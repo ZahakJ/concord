@@ -416,12 +416,104 @@ final class BioUnlock {
         }
     }
 
+    // ---- running a cipher under its key's rule ---------------------------------
+
+    /**
+     * One use of a key. make() returns the initialised cipher; use() runs it
+     * (doFinal first, side effects after, so a refusal leaves nothing done).
+     */
+    abstract static class Run {
+        abstract Cipher make() throws Exception;
+
+        abstract void use(Cipher c) throws Exception;
+
+        /** A Keystore or cipher failure that is not "outside the window". */
+        abstract void failed(Exception e);
+
+        /** The prompt ended without a success (BiometricPrompt error code). */
+        abstract void cancelled(int err);
+    }
+
+    /**
+     * Runs r under the rule of a key with this window. Every open (0): a
+     * strong biometric releases the key for this one operation (CryptoObject).
+     * Windowed: the key is tried with no prompt; when the Keystore answers that
+     * the user has not authenticated inside the window (or the phone is locked),
+     * the prompt (biometric or the phone's credential) comes up and the key is
+     * tried once more. promptFirst shows the prompt before the first try (a
+     * panic lock, a setting change, an enrolment). Main thread.
+     */
+    static void withKey(FragmentActivity act, int window, boolean enrol, boolean promptFirst, Run r) {
+        Context ctx = act.getApplicationContext();
+        if (window == 0) {
+            Cipher c;
+            try {
+                c = r.make();
+            } catch (Exception e) {
+                r.failed(e);
+                return;
+            }
+            new BiometricPrompt(act, ContextCompat.getMainExecutor(ctx), new BiometricPrompt.AuthenticationCallback() {
+                @Override
+                public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult res) {
+                    BiometricPrompt.CryptoObject co = res.getCryptoObject();
+                    Cipher ac = co == null ? null : co.getCipher();
+                    if (ac == null) {
+                        r.failed(new IllegalStateException("no cipher"));
+                        return;
+                    }
+                    try {
+                        r.use(ac);
+                    } catch (Exception e) {
+                        r.failed(e);
+                    }
+                }
+
+                @Override
+                public void onAuthenticationError(int err, @NonNull CharSequence msg) {
+                    r.cancelled(err);
+                }
+            }).authenticate(prompt(ctx, enrol, 0), new BiometricPrompt.CryptoObject(c));
+            return;
+        }
+        if (!promptFirst) {
+            try {
+                r.use(r.make());
+                return;
+            } catch (UserNotAuthenticatedException e) {
+                // outside the window: ask, then try again below
+            } catch (Exception e) {
+                r.failed(e);
+                return;
+            }
+        }
+        new BiometricPrompt(act, ContextCompat.getMainExecutor(ctx), new BiometricPrompt.AuthenticationCallback() {
+            @Override
+            public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult res) {
+                try {
+                    r.use(r.make());
+                } catch (Exception e) {
+                    r.failed(e);
+                }
+            }
+
+            @Override
+            public void onAuthenticationError(int err, @NonNull CharSequence msg) {
+                r.cancelled(err);
+            }
+        }).authenticate(prompt(ctx, enrol, window));
+    }
+
+    private static boolean deadKey(Exception e) {
+        return e instanceof KeyPermanentlyInvalidatedException || e instanceof UnrecoverableKeyException;
+    }
+
     // ---- enrol ---------------------------------------------------------------
 
     /**
-     * Turns fingerprint unlock on. passphrase is the one typed in Settings, or
-     * "" right after a passphrase unlock (the core holds that proof for a
-     * minute, once). Must run on the main thread.
+     * Turns fingerprint unlock on, with a key for the current window setting.
+     * passphrase is the one typed in Settings, or "" right after a passphrase
+     * unlock (the core holds that proof for a minute, once). Main thread.
      */
     static void enrol(FragmentActivity act, Node node, String passphrase, Done done) {
         Context ctx = act.getApplicationContext();
@@ -436,95 +528,95 @@ final class BioUnlock {
             done.done(FAILED, "locked");
             return;
         }
+        int win = LockWindow.get(ctx);
         SecureRandom rnd = new SecureRandom();
         byte[] id = new byte[ID_SIZE];
         rnd.nextBytes(id);
-        String alias = alias(id);
+        String alias = alias(id, win);
         synchronized (LOCK) {
             pendingAlias = alias;
         }
-        Cipher c;
+        SecretKey key;
         try {
-            SecretKey key = newKey(ctx, alias, 0); // TODO(0.66 resume): LockWindow.get(ctx)
+            key = newKey(ctx, alias, win);
             if (!hardwareBacked(key)) {
-                abandon(id);
+                abandon(alias);
                 done.done(UNAVAILABLE, "software");
                 return;
             }
-            c = cipher();
-            c.init(Cipher.ENCRYPT_MODE, key); // the Keystore picks the IV
         } catch (Exception e) {
-            abandon(id);
+            abandon(alias);
             done.done(FAILED, "");
             return;
         }
-        BiometricPrompt bp = new BiometricPrompt(act, ContextCompat.getMainExecutor(ctx),
-                new BiometricPrompt.AuthenticationCallback() {
-                    @Override
-                    public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult r) {
-                        synchronized (LOCK) {
-                            succeeded(r);
-                        }
-                    }
+        withKey(act, win, true, true, new Run() {
+            @Override
+            Cipher make() throws Exception {
+                Cipher c = cipher();
+                c.init(Cipher.ENCRYPT_MODE, key); // the Keystore picks the IV
+                return c;
+            }
 
-                    private void succeeded(BiometricPrompt.AuthenticationResult r) {
-                        byte[] u = new byte[SECRET_SIZE];
+            @Override
+            void use(Cipher ac) throws Exception {
+                byte[] u = new byte[SECRET_SIZE];
+                try {
+                    rnd.nextBytes(u);
+                    ac.updateAAD(aad(id, win));
+                    byte[] ct = ac.doFinal(u);
+                    byte[] iv = ac.getIV();
+                    synchronized (LOCK) {
                         try {
-                            BiometricPrompt.CryptoObject co = r.getCryptoObject();
-                            Cipher ac = co == null ? null : co.getCipher();
-                            if (ac == null) throw new IllegalStateException("no cipher");
-                            rnd.nextBytes(u);
-                            ac.updateAAD(aad(id));
-                            byte[] ct = ac.doFinal(u);
-                            byte[] iv = ac.getIV();
-                            try {
-                                // Slot first, then the wrapper: a crash between
-                                // leaves a slot nothing can open, which the next
-                                // passphrase unlock drops.
-                                node.enrolDeviceSecret(id, u, passphrase);
-                            } catch (Exception e) {
-                                // The core kept the slot it had: so does the phone.
-                                abandon(id);
-                                done.done(FAILED, e.getMessage() == null ? "" : e.getMessage());
-                                return;
-                            }
-                            try {
-                                write(ctx, new Wrapper(id, iv, ct));
-                            } catch (Exception e) {
-                                abandon(id);
-                                node.setDeviceWrapper(new byte[0]); // the core drops the slot
-                                done.done(FAILED, "");
-                                return;
-                            }
-                            pendingAlias = null;
-                            node.setDeviceWrapper(id);
-                            sweepAliases(alias);
-                            done.done(OK, "");
+                            // Slot first, then the wrapper: a crash between
+                            // leaves a slot nothing can open, which the next
+                            // passphrase unlock drops.
+                            node.enrolDeviceSecret(id, u, passphrase);
                         } catch (Exception e) {
-                            abandon(id);
-                            done.done(FAILED, "");
-                        } finally {
-                            Arrays.fill(u, (byte) 0);
+                            // The core kept the slot it had: so does the phone.
+                            abandon(alias);
+                            done.done(FAILED, e.getMessage() == null ? "" : e.getMessage());
+                            return;
                         }
+                        try {
+                            write(ctx, new Wrapper(id, win, iv, ct));
+                        } catch (Exception e) {
+                            abandon(alias);
+                            node.setDeviceWrapper(new byte[0]); // the core drops the slot
+                            done.done(FAILED, "");
+                            return;
+                        }
+                        pendingAlias = null;
+                        node.setDeviceWrapper(id);
+                        sweepAliases(alias);
                     }
+                    done.done(OK, "");
+                } finally {
+                    Arrays.fill(u, (byte) 0);
+                }
+            }
 
-                    @Override
-                    public void onAuthenticationError(int err, @NonNull CharSequence msg) {
-                        // Cancelled or failed: only the new key goes; the
-                        // enrolment that was working stays.
-                        abandon(id);
-                        done.done(errorCode(err), "");
-                    }
-                });
-        bp.authenticate(prompt(ctx, true), new BiometricPrompt.CryptoObject(c));
+            @Override
+            void failed(Exception e) {
+                abandon(alias);
+                done.done(FAILED, "");
+            }
+
+            @Override
+            void cancelled(int err) {
+                // Cancelled or failed: only the new key goes; the enrolment
+                // that was working stays.
+                abandon(alias);
+                done.done(errorCode(err), "");
+            }
+        });
     }
 
-    /** Drops an enrolment that did not complete: its key only, never the wrapper file. */
-    private static void abandon(byte[] id) {
+    /** Drops a key that did not complete (an enrolment or a rewrap): its key only, never the wrapper file. */
+    private static void abandon(String alias) {
         synchronized (LOCK) {
-            if (pendingAlias != null && pendingAlias.equals(alias(id))) pendingAlias = null;
+            if (alias.equals(pendingAlias)) pendingAlias = null;
         }
-        deleteAlias(alias(id));
+        deleteAlias(alias);
     }
 
     /** A session is open and the App Lock gate is not closed. */
@@ -541,90 +633,315 @@ final class BioUnlock {
 
     // ---- unlock (and the App Lock gate) ----------------------------------------
 
+    /** The wrapper that pairs with the core's slot, or null (reconciled). */
+    private static Wrapper paired(Context ctx, Node node) throws IOException {
+        Wrapper w = read(ctx);
+        byte[] slot = node.deviceSlotID();
+        if (w == null || slot == null || !Arrays.equals(w.id, slot)) {
+            reconcile(ctx, node);
+            return null;
+        }
+        return w;
+    }
+
+    private static SecretKey keyOf(Wrapper w) throws Exception {
+        KeyStore ks = KeyStore.getInstance(KEYSTORE);
+        ks.load(null);
+        return (SecretKey) ks.getKey(alias(w), null);
+    }
+
+    private static Cipher decryptor(SecretKey key, Wrapper w) throws Exception {
+        Cipher c = cipher();
+        c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, w.iv));
+        c.updateAAD(aad(w.id, w.window));
+        return c;
+    }
+
     /**
-     * Unlocks with the fingerprint, or opens the App Lock gate when a session
-     * is already open. Must run on the main thread.
+     * Unlocks, or opens the App Lock gate when a session is already open.
+     * Inside a windowed key's window there is no prompt; outside it, or with
+     * "every open", or after a panic lock, the prompt comes up. Main thread.
      */
     static void unlock(FragmentActivity act, Node node, Done done) {
         Context ctx = act.getApplicationContext();
         Wrapper w;
+        SecretKey key;
         try {
-            w = read(ctx);
+            w = paired(ctx, node);
+            if (w == null) {
+                done.done(NO_SLOT, "");
+                return;
+            }
+            key = keyOf(w);
         } catch (IOException e) {
             done.done(FAILED, "");
             return;
-        }
-        byte[] slot = node.deviceSlotID();
-        if (w == null || slot == null || !Arrays.equals(w.id, slot)) {
-            reconcile(ctx, node);
-            done.done(NO_SLOT, "");
+        } catch (Exception e) {
+            if (deadKey(e)) {
+                // A key the Keystore can no longer recover: the enrolment is gone.
+                try {
+                    Wrapper dw = read(ctx);
+                    if (dw != null) dead(ctx, node, dw);
+                } catch (IOException ignored) {
+                    // unreadable: reconcile looks again next time
+                }
+                done.done(INVALIDATED, "");
+            } else {
+                done.done(FAILED, "");
+            }
             return;
         }
-        Cipher c;
-        try {
-            KeyStore ks = KeyStore.getInstance(KEYSTORE);
-            ks.load(null);
-            SecretKey key = (SecretKey) ks.getKey(alias(w), null);
-            if (key == null) {
-                dead(ctx, node, w);
-                done.done(INVALIDATED, "");
-                return;
-            }
-            c = cipher();
-            c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, w.iv));
-        } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException e) {
-            // The key is gone for good (an enrolment change, or a key the
-            // Keystore can no longer recover): so is this enrolment.
+        if (key == null) {
             dead(ctx, node, w);
             done.done(INVALIDATED, "");
             return;
+        }
+        boolean forced = LockWindow.forced(ctx);
+        withKey(act, w.window, false, LockWindow.promptFirst(w.window, forced), new Run() {
+            @Override
+            Cipher make() throws Exception {
+                return decryptor(key, w);
+            }
+
+            @Override
+            void use(Cipher ac) throws Exception {
+                byte[] u;
+                try {
+                    u = ac.doFinal(w.ct);
+                } catch (AEADBadTagException e) {
+                    dead(ctx, node, w);
+                    done.done(INVALIDATED, "");
+                    return;
+                }
+                try {
+                    done.done(open(ctx, node, w, u), "");
+                } finally {
+                    Arrays.fill(u, (byte) 0);
+                }
+            }
+
+            @Override
+            void failed(Exception e) {
+                if (deadKey(e)) {
+                    // The key is gone for good (an enrolment change, or a key
+                    // the Keystore can no longer recover): so is this enrolment.
+                    dead(ctx, node, w);
+                    done.done(INVALIDATED, "");
+                } else {
+                    // A Keystore or provider error is not proof the enrolment is dead.
+                    done.done(FAILED, "");
+                }
+            }
+
+            @Override
+            void cancelled(int err) {
+                done.done(errorCode(err), "");
+            }
+        });
+    }
+
+    /** Hands U to the core; on success clears a panic lock and moves the key to the window setting. */
+    private static String open(Context ctx, Node node, Wrapper w, byte[] u) {
+        long res = node.unlockWithDeviceSecret(w.id, u);
+        if (res == Concord.DeviceSecretOK) {
+            LockWindow.force(ctx, false);
+            rewrapIfDue(ctx, w, u);
+            return OK;
+        }
+        if (res == Concord.DeviceSecretDead) {
+            // U unwrapped fine and still does not open the slot: this
+            // enrolment is dead.
+            dead(ctx, node, w);
+            return INVALIDATED;
+        }
+        return FAILED;
+    }
+
+    /**
+     * Opens Concord with no prompt when that is allowed: a windowed key, no
+     * panic lock pending, and the Keystore's window still open (the phone was
+     * unlocked lately). Returns false, changing nothing, in every other case;
+     * the page then asks through unlock(). Any thread.
+     */
+    static boolean openSilently(Context ctx, Node node) {
+        if (node == null || LockWindow.forced(ctx)) return false;
+        Wrapper w;
+        SecretKey key;
+        try {
+            w = paired(ctx, node);
+            if (w == null || w.window == 0) return false;
+            key = keyOf(w);
+            if (key == null) return false;
         } catch (Exception e) {
-            // A Keystore or provider error is not proof the enrolment is dead.
+            return false;
+        }
+        byte[] u;
+        try {
+            u = decryptor(key, w).doFinal(w.ct);
+        } catch (Exception e) {
+            return false; // outside the window, or a fault: the page's unlock sorts it out
+        }
+        try {
+            return OK.equals(open(ctx, node, w, u));
+        } finally {
+            Arrays.fill(u, (byte) 0);
+        }
+    }
+
+    /**
+     * After a successful unlock, moves the enrolment to a key for the current
+     * window setting (and moves 0.64's every-open keys to the default). A move
+     * to "every open" needs a prompt to make its first use, so it happens only
+     * from Settings (setWindow). Best effort: any failure keeps the working
+     * wrapper and key.
+     */
+    static void rewrapIfDue(Context ctx, Wrapper w, byte[] u) {
+        int want = LockWindow.get(ctx);
+        if (want == w.window || want == 0) return;
+        String fresh = alias(w.id, want);
+        synchronized (LOCK) {
+            pendingAlias = fresh;
+            try {
+                SecretKey key = newKey(ctx, fresh, want);
+                if (!hardwareBacked(key)) throw new IllegalStateException("software");
+                Cipher c = cipher();
+                c.init(Cipher.ENCRYPT_MODE, key);
+                c.updateAAD(aad(w.id, want));
+                byte[] ct = c.doFinal(u);
+                write(ctx, new Wrapper(w.id, want, c.getIV(), ct));
+            } catch (Exception e) {
+                pendingAlias = null;
+                deleteAlias(fresh);
+                return;
+            }
+            pendingAlias = null;
+            deleteAlias(alias(w));
+        }
+    }
+
+    /**
+     * The Settings choice. Not enrolled: only the setting changes. Enrolled:
+     * the old key is used behind a prompt (changing the lock is a thing with
+     * consequences), U is checked against the core's slot, and a key for the
+     * new window wraps it (behind a second, crypto-bound prompt for "every
+     * open"). The setting is stored only once the new wrapper is on disk, so
+     * it never claims a lock the key does not enforce. Main thread.
+     */
+    static void setWindow(FragmentActivity act, Node node, int want, Done done) {
+        Context ctx = act.getApplicationContext();
+        if (!LockWindow.valid(want)) {
+            done.done(FAILED, "window");
+            return;
+        }
+        Wrapper w;
+        SecretKey key;
+        try {
+            w = node == null ? null : paired(ctx, node);
+            if (w == null) {
+                LockWindow.set(ctx, want);
+                done.done(OK, "");
+                return;
+            }
+            if (w.window == want) {
+                LockWindow.set(ctx, want);
+                done.done(OK, "");
+                return;
+            }
+            key = keyOf(w);
+            if (key == null) {
+                done.done(FAILED, "");
+                return;
+            }
+        } catch (Exception e) {
             done.done(FAILED, "");
             return;
         }
-        BiometricPrompt bp = new BiometricPrompt(act, ContextCompat.getMainExecutor(ctx),
-                new BiometricPrompt.AuthenticationCallback() {
-                    @Override
-                    public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult r) {
-                        byte[] u = null;
-                        try {
-                            BiometricPrompt.CryptoObject co = r.getCryptoObject();
-                            Cipher ac = co == null ? null : co.getCipher();
-                            if (ac == null) throw new IllegalStateException("no cipher");
-                            ac.updateAAD(aad(w.id, w.window));
-                            u = ac.doFinal(w.ct);
-                        } catch (AEADBadTagException e) {
-                            dead(ctx, node, w);
-                            done.done(INVALIDATED, "");
-                            return;
-                        } catch (Exception e) {
-                            done.done(FAILED, "");
-                            return;
-                        }
-                        try {
-                            long res = node.unlockWithDeviceSecret(w.id, u);
-                            if (res == Concord.DeviceSecretOK) {
-                                done.done(OK, "");
-                            } else if (res == Concord.DeviceSecretDead) {
-                                // U unwrapped fine and still does not open the
-                                // slot: this enrolment is dead.
-                                dead(ctx, node, w);
-                                done.done(INVALIDATED, "");
-                            } else {
-                                done.done(FAILED, "");
-                            }
-                        } finally {
-                            Arrays.fill(u, (byte) 0);
-                        }
-                    }
+        if (!sessionOpen(node)) {
+            done.done(FAILED, "locked");
+            return;
+        }
+        withKey(act, w.window, false, true, new Run() {
+            @Override
+            Cipher make() throws Exception {
+                return decryptor(key, w);
+            }
 
-                    @Override
-                    public void onAuthenticationError(int err, @NonNull CharSequence msg) {
-                        done.done(errorCode(err), "");
-                    }
-                });
-        bp.authenticate(prompt(ctx, false), new BiometricPrompt.CryptoObject(c));
+            @Override
+            void use(Cipher ac) throws Exception {
+                byte[] u = ac.doFinal(w.ct);
+                if (node.unlockWithDeviceSecret(w.id, u) != Concord.DeviceSecretOK) {
+                    Arrays.fill(u, (byte) 0);
+                    done.done(FAILED, "");
+                    return;
+                }
+                rewrapTo(act, w, u, want, done);
+            }
+
+            @Override
+            void failed(Exception e) {
+                done.done(FAILED, "");
+            }
+
+            @Override
+            void cancelled(int err) {
+                done.done(errorCode(err), "");
+            }
+        });
+    }
+
+    /** Wraps u under a new key for window want, then stores the setting. Zeroes u. */
+    private static void rewrapTo(FragmentActivity act, Wrapper w, byte[] u, int want, Done done) {
+        Context ctx = act.getApplicationContext();
+        String fresh = alias(w.id, want);
+        SecretKey key;
+        synchronized (LOCK) {
+            pendingAlias = fresh;
+        }
+        try {
+            key = newKey(ctx, fresh, want);
+            if (!hardwareBacked(key)) throw new IllegalStateException("software");
+        } catch (Exception e) {
+            Arrays.fill(u, (byte) 0);
+            abandon(fresh);
+            done.done(FAILED, "");
+            return;
+        }
+        withKey(act, want, false, false, new Run() {
+            @Override
+            Cipher make() throws Exception {
+                Cipher c = cipher();
+                c.init(Cipher.ENCRYPT_MODE, key);
+                return c;
+            }
+
+            @Override
+            void use(Cipher c) throws Exception {
+                c.updateAAD(aad(w.id, want));
+                byte[] ct = c.doFinal(u);
+                Arrays.fill(u, (byte) 0);
+                synchronized (LOCK) {
+                    write(ctx, new Wrapper(w.id, want, c.getIV(), ct));
+                    pendingAlias = null;
+                    deleteAlias(alias(w));
+                }
+                LockWindow.set(ctx, want);
+                done.done(OK, "");
+            }
+
+            @Override
+            void failed(Exception e) {
+                Arrays.fill(u, (byte) 0);
+                abandon(fresh);
+                done.done(FAILED, "");
+            }
+
+            @Override
+            void cancelled(int err) {
+                Arrays.fill(u, (byte) 0);
+                abandon(fresh);
+                done.done(errorCode(err), "");
+            }
+        });
     }
 
     private static void dead(Context ctx, Node node, Wrapper w) {

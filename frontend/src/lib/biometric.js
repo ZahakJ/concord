@@ -93,3 +93,32 @@ export function bioMessage(code) {
       return "";
   }
 }
+
+// The lock window (phone, 0.66): how long Concord opens with no prompt after
+// the phone was unlocked. The Android Keystore enforces it; the page only
+// shows and changes the setting. 0 is "every open", the 0.64 behaviour.
+export const LOCK_WINDOWS = [
+  { seconds: 60, label: "1 minute" },
+  { seconds: 300, label: "5 minutes" },
+  { seconds: 900, label: "15 minutes" },
+  { seconds: 0, label: "Every open" },
+];
+
+// lockWindow is the phone's setting in seconds, or null off the phone.
+export async function lockWindow() {
+  const p = core();
+  if (!p || typeof p.bioWindow !== "function") return null;
+  try {
+    const r = await p.bioWindow();
+    return Number.isInteger(r?.window) ? r.window : null;
+  } catch {
+    return null;
+  }
+}
+
+// setLockWindow changes it. With fingerprint unlock on, the phone asks for
+// a fingerprint (or its own PIN) first. Resolves an outcome code.
+export function setLockWindow(seconds) {
+  if (!LOCK_WINDOWS.some((c) => c.seconds === seconds)) return Promise.resolve("failed");
+  return run("setBioWindow", { window: seconds });
+}
