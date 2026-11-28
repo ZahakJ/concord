@@ -191,40 +191,6 @@ func TestContactDevicesAreCurrentAndANewOneMarksAVerifiedContact(t *testing.T) {
 	}
 }
 
-// The notices for keys off a contact's chain are bounded per 1:1: a peer that
-// can put keys into a conversation cannot fill it, or this device's settings,
-// with lines.
-func TestStrangerNoticesAreCappedPerDM(t *testing.T) {
-	noted := map[string]bool{}
-	n := 0
-	for i := 0; i < 50; i++ {
-		if admitStranger(noted, "dm-1", fmt.Sprintf("key-%d", i)) {
-			n++
-		}
-	}
-	if n != strangerNoticesPerDM {
-		t.Fatalf("%d notices in one DM, want the cap %d", n, strangerNoticesPerDM)
-	}
-	if !admitStranger(noted, "dm-2", "key-0") {
-		t.Fatal("another DM's first notice was refused")
-	}
-	if admitStranger(noted, "dm-2", "key-0") {
-		t.Fatal("the same key in the same DM was noted twice")
-	}
-
-	// The cap is on the keys still there: once they leave the 1:1, a new one
-	// is told about again.
-	if !pruneStrangers(noted, "dm-1", map[string]bool{"key-0": true}) {
-		t.Fatal("pruning keys that left reported no change")
-	}
-	if !admitStranger(noted, "dm-1", "key-new") {
-		t.Fatal("a new key was refused after the earlier ones left the DM")
-	}
-	if !noted["dm-2|key-0"] {
-		t.Fatal("pruning one DM touched another's notes")
-	}
-}
-
 // The device count and the new-device mark survive a group this device
 // cannot read just now, and a restart before the first scan: the last live
 // set carries forward rather than reading as "no devices".

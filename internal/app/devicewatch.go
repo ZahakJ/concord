@@ -511,45 +511,76 @@ func (s *Service) NewDeviceSinceVerifiedAmong(fpr string, verified map[string]bo
 	return false
 }
 
-// strangerNoticesPerDM caps the notices one 1:1 can hold for keys off its
-// contact's chain: past it, a peer that can put keys into the conversation
-// is already being told about, and more lines would only bury the chat.
-const strangerNoticesPerDM = 4
+// strangerNoticesPerDM caps the notices one 1:1 can get in a window of
+// strangerNoticeWindow for keys off its contact's chain: past it, a peer that
+// can put keys into the conversation is already being told about, and more
+// lines would only bury the chat. The cap counts notices written, not keys
+// still present, so adding a key, dropping it and adding another buys no
+// more lines than adding them all at once.
+const (
+	strangerNoticesPerDM = 4
+	strangerNoticeWindow = 24 * time.Hour
+)
 
-// admitStranger notes key in the 1:1 dmID and reports whether it is a new
-// notice to write: not noted before, and the 1:1 is under its cap.
-func admitStranger(noted map[string]bool, dmID, key string) bool {
+// admitStranger notes key in the 1:1 dmID at now and reports whether it is a
+// new notice to write: not noted before, and the 1:1 has had fewer than the
+// cap of notices inside the window. noted maps "dm|key" to the Unix second of
+// its notice (0 for keys known from before times were kept).
+func admitStranger(noted map[string]int64, dmID, key string, now time.Time) bool {
 	k := dmID + "|" + key
-	if noted[k] {
+	if _, ok := noted[k]; ok {
 		return false
 	}
+	since := now.Add(-strangerNoticeWindow).Unix()
 	n := 0
-	for e := range noted {
-		if strings.HasPrefix(e, dmID+"|") {
+	for e, at := range noted {
+		if at > since && strings.HasPrefix(e, dmID+"|") {
 			n++
 		}
 	}
 	if n >= strangerNoticesPerDM {
 		return false
 	}
-	noted[k] = true
+	noted[k] = now.Unix()
 	return true
 }
 
 // pruneStrangers forgets the keys noted in dmID that are no longer in it
-// (present holds the stranger keys there now), so the cap counts only keys
-// still present, and reports whether anything was dropped. A key that comes
-// back is told about again.
-func pruneStrangers(noted map[string]bool, dmID string, present map[string]bool) bool {
+// (present holds the stranger keys there now) once their notice is older
+// than the window, and reports whether anything was dropped. Until then they
+// still count against the cap; after it, a key that comes back is told about
+// again. Keys still present are kept however old, so they are never retold.
+func pruneStrangers(noted map[string]int64, dmID string, present map[string]bool, now time.Time) bool {
 	prefix := dmID + "|"
+	since := now.Add(-strangerNoticeWindow).Unix()
 	dropped := false
-	for e := range noted {
-		if strings.HasPrefix(e, prefix) && !present[strings.TrimPrefix(e, prefix)] {
+	for e, at := range noted {
+		if strings.HasPrefix(e, prefix) && !present[strings.TrimPrefix(e, prefix)] && at <= since {
 			delete(noted, e)
 			dropped = true
 		}
 	}
 	return dropped
+}
+
+// decodeStrangerNotes reads the stored notes: a map of "dm|key" to the Unix
+// second of its notice, or the earlier list of "dm|key" (read as time 0).
+func decodeStrangerNotes(raw string) map[string]int64 {
+	noted := map[string]int64{}
+	if raw == "" {
+		return noted
+	}
+	if json.Unmarshal([]byte(raw), &noted) == nil {
+		return noted
+	}
+	noted = map[string]int64{}
+	var keys []string
+	if json.Unmarshal([]byte(raw), &keys) == nil {
+		for _, k := range keys {
+			noted[k] = 0
+		}
+	}
+	return noted
 }
 
 const strangerKeysKey = "contacts.dmstrangers"
@@ -584,15 +615,9 @@ func (s *Service) noteStrangersInDMs() {
 	if len(dms) == 0 {
 		return
 	}
-	noted := map[string]bool{}
-	if raw, err := s.store.GetSetting(strangerKeysKey); err == nil && raw != "" {
-		var keys []string
-		if json.Unmarshal([]byte(raw), &keys) == nil {
-			for _, k := range keys {
-				noted[k] = true
-			}
-		}
-	}
+	raw, _ := s.store.GetSetting(strangerKeysKey)
+	noted := decodeStrangerNotes(raw)
+	now := time.Now()
 	me := s.id.Fingerprint()
 	added := false
 	for _, d := range dms {
@@ -606,7 +631,7 @@ func (s *Service) noteStrangersInDMs() {
 				present[hex.EncodeToString(mailboxKeyOf(c))] = true
 			}
 		}
-		if pruneStrangers(noted, d.id, present) {
+		if pruneStrangers(noted, d.id, present, now) {
 			added = true // the shorter list is written back below
 		}
 		for _, c := range creds {
@@ -614,7 +639,7 @@ func (s *Service) noteStrangersInDMs() {
 			if fpr == "" || fpr == me || fpr == d.peer {
 				continue
 			}
-			if !admitStranger(noted, d.id, hex.EncodeToString(mailboxKeyOf(c))) {
+			if !admitStranger(noted, d.id, hex.EncodeToString(mailboxKeyOf(c)), now) {
 				continue
 			}
 			added = true
@@ -630,11 +655,7 @@ func (s *Service) noteStrangersInDMs() {
 		}
 	}
 	if added {
-		keys := make([]string, 0, len(noted))
-		for k := range noted {
-			keys = append(keys, k)
-		}
-		if raw, err := json.Marshal(keys); err == nil {
+		if raw, err := json.Marshal(noted); err == nil {
 			_ = s.store.SetSetting(strangerKeysKey, string(raw))
 		}
 	}

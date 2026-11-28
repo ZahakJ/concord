@@ -12,7 +12,10 @@ const ok = (cond, msg) => {
   }
 };
 const nameOf = (fpr) => ({ f1: "Bashir" })[fpr] || fpr.slice(0, 9);
-const note = (content, senderName = "", sender = "f1") => systemNote({ content, senderName, sender }, { nameOf, guildName: "Lantern Makers" });
+const general = { name: "general", type: "text" };
+const lounge = { name: "Lounge", type: "voice" };
+const note = (content, senderName = "", sender = "f1", channel = general) =>
+  systemNote({ content, senderName, sender }, { nameOf, guildName: "Lantern Makers", channel });
 
 // Ordinary notice: the sender's real name, whatever the row says.
 let n = note("has joined the guild", "Concord");
@@ -49,8 +52,27 @@ ok(oneLine("Sa" + blank + "m") === "Sam", "halfwidth filler and blank braille ar
 // Event reminders: the guild's own name, not the row's.
 n = note("⏰ Kiln night is starting here in #general — come on in", "Totally The Guild");
 ok(n.actor === "Lantern Makers" && n.text === "⏰ Kiln night is starting here in #general — come on in", `event: ${JSON.stringify(n)}`);
-n = note("⏰ Kiln night is starting — join the call in 🔊 Lounge", "x");
+n = note("⏰ Kiln night is starting — join the call in 🔊 Lounge", "x", "f1", lounge);
 ok(n.actor === "Lantern Makers", "a voice event reminder is the guild's");
+// The reminder is only the guild's in the channel it names, in that channel's
+// own shape (events.go eventAnnounceText): text channels say "here in #name",
+// voice channels "join the call in 🔊 name".
+n = note("⏰ Kiln night is starting here in #announcements — come on in");
+ok(n.actor === "Bashir", "a reminder naming another channel is the member's");
+n = note("⏰ Kiln night is starting — join the call in 🔊 Lounge");
+ok(n.actor === "Bashir", "a voice-shaped reminder in a text channel is the member's");
+n = note("⏰ Kiln night is starting here in #Lounge — come on in", "", "f1", lounge);
+ok(n.actor === "Bashir", "a text-shaped reminder in a voice channel is the member's");
+n = note("⏰ Kiln night is starting here in #general — come on in", "", "f1", null);
+ok(n.actor === "Bashir", "no channel known, no guild voice");
+n = note("⏰ " + "k".repeat(121) + " is starting here in #general — come on in");
+ok(n.actor === "Bashir", "a title over the core's 120 characters is the member's");
+n = note("⏰ " + "k".repeat(120) + " is starting here in #general — come on in");
+ok(n.actor === "Lantern Makers", "a 120-character title is the guild's");
+n = note("⏰ Kiln\nnight is starting here in #general — come on in");
+ok(n.actor === "Bashir", "a title with a line break is the member's");
+n = note("⏰  Kiln night is starting here in #general — come on in");
+ok(n.actor === "Bashir", "a title with outer space is the member's (the core trims it)");
 
 // The cleaner drops what renders as nothing: soft hyphen, invisible
 // operators, deprecated format characters, Hangul fillers, tag characters.

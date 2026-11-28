@@ -20,7 +20,24 @@ function guestName(raw) {
   if (GUEST_NAME_BARRED.test(raw) || new TextEncoder().encode(raw).length > GUEST_NAME_BYTES) return "";
   return oneLine(raw);
 }
-const EVENT = /^⏰ .{1,200} is starting(?: here in #.{1,100} — come on in| — join the call in 🔊 .{1,100})$/u;
+// An event reminder is only the guild's when it is, byte for byte, the text
+// the core writes for the channel the row sits in (events.go
+// eventAnnounceText), with a title the core would accept (validEvent: 1–120
+// code points, trimmed, no control or format characters). Anywhere else it is
+// the member's own line.
+const EVENT_TITLE_RUNES = 120;
+const EVENT_TITLE_BARRED = /[\p{Cc}\p{Cf}\p{Cs}]/u;
+function eventTitle(content, channel) {
+  const name = String(channel?.name ?? "");
+  if (!name) return "";
+  const [head, tail] =
+    channel.type === "voice" ? ["⏰ ", ` is starting — join the call in 🔊 ${name}`] : ["⏰ ", ` is starting here in #${name} — come on in`];
+  if (!content.startsWith(head) || !content.endsWith(tail)) return "";
+  const title = content.slice(head.length, content.length - tail.length);
+  const runes = [...title].length;
+  if (runes < 1 || runes > EVENT_TITLE_RUNES || title !== title.trim() || EVENT_TITLE_BARRED.test(title)) return "";
+  return title;
+}
 
 // Characters that hide, reorder or blank text: C0/C1 controls, soft hyphen,
 // bidi marks and overrides, zero-width and invisible operators, Hangul fillers,
@@ -50,8 +67,9 @@ export function oneLine(s) {
 // systemNote returns { actor, text } for a system row m ({ content,
 // senderName, sender }). actor "" means the line stands alone.
 // ctx.nameOf(fingerprint) is the authenticated name lookup (nameFor);
-// ctx.guildName is the guild the row is in.
-export function systemNote(m, { nameOf, guildName = "" }) {
+// ctx.guildName is the guild the row is in, ctx.channel ({ name, type }) the
+// channel.
+export function systemNote(m, { nameOf, guildName = "", channel = null }) {
   const content = String(m?.content ?? "");
   let g = GUEST_JOIN.exec(content);
   let name = g ? guestName(g[1]) : "";
@@ -59,6 +77,6 @@ export function systemNote(m, { nameOf, guildName = "" }) {
   g = GUEST_LEFT.exec(content);
   name = g ? guestName(g[1]) : "";
   if (name) return { actor: "", text: `👤 ${name} (guest) left` };
-  if (EVENT.test(content) && guildName) return { actor: guildName, text: content };
+  if (guildName && eventTitle(content, channel)) return { actor: guildName, text: content };
   return { actor: nameOf(m?.sender || ""), text: content };
 }

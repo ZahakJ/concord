@@ -1894,15 +1894,20 @@ func (s *Service) sendCore(channelID, content, kind, replyTo, guestName, dir str
 	if err := s.mintBarred(guildID); err != nil {
 		return domain.Message{}, err
 	}
+	// Every kind that is not an action is a posted row, and the receivers'
+	// gates below (deliverMessage) hold for all of them: a "system", "guest",
+	// "invite" or "call-missed" row is as visible as a message. The send side
+	// holds the same gates, so the sender never keeps a row nobody else will.
+	posted := !isMessageAction(kind)
 	// A muted member can't post new messages (moderation actions like delete are
 	// still allowed).
-	if kind == "" && s.isMuted(guildID, s.id.Fingerprint()) {
+	if posted && s.isMuted(guildID, s.id.Fingerprint()) {
 		return domain.Message{}, fmt.Errorf("app: you're muted in this guild")
 	}
 	// Announcement channel, send side. Every other peer drops this on receive
 	// anyway, so the value here is honesty: an error beats writing into a room
 	// where nobody will ever see it.
-	if kind == "" && s.channelIsAnnouncement(channelID) {
+	if posted && s.channelIsAnnouncement(channelID) {
 		self := s.id.Fingerprint()
 		if !s.memberHasPerm(guildID, self, PermManageMessages) &&
 			!s.memberHasPerm(guildID, self, PermManageChannels) {
@@ -1912,15 +1917,15 @@ func (s *Service) sendCore(channelID, content, kind, replyTo, guestName, dir str
 	// Slow mode, send side: the composer's countdown should make this error
 	// rare, but the composer is UI and this is the contract. Moderators are
 	// exempt — the interval exists to pace the room, not the people running it.
-	if kind == "" {
-		if wait := s.slowModeWait(guildID, channelID, s.id.Fingerprint(), time.Now()); wait > 0 {
+	if posted {
+		if wait := s.slowModeWait(guildID, channelID, s.id.Fingerprint(), kind, time.Now()); wait > 0 {
 			return domain.Message{}, fmt.Errorf("app: slow mode: wait %ds", int(wait/time.Second))
 		}
 	}
 	// A closed forum post takes no more messages. Moderators are not exempt:
 	// the point of closing a thread is that the conversation is over, and a
 	// moderator who wants the last word can reopen it, which leaves a trace.
-	if kind == "" && s.postIsLocked(channelID) {
+	if posted && s.postIsLocked(channelID) {
 		return domain.Message{}, fmt.Errorf("app: this post is closed")
 	}
 	// An action names a message in the channel it is sent on. Receivers refuse
@@ -2010,8 +2015,8 @@ func (s *Service) sendCore(channelID, content, kind, replyTo, guestName, dir str
 	// Also stash a sealed copy in the mailbox of any member who is offline, so
 	// they receive it on reconnect even if no peer is online to sync from.
 	go s.depositForOffline(groupID, ct)
-	if msg.Kind == "" {
-		s.noteSlowSend(channelID, s.id.Fingerprint(), msg.Sent)
+	if !isMessageAction(msg.Kind) {
+		s.noteSlowSend(channelID, slowKind(s.id.Fingerprint(), msg.Kind), msg.Sent)
 	}
 	// An action is out too, and what fails from here is only this device's
 	// copy of it: applied again in the background, once (actionsonce.go).
@@ -4735,10 +4740,7 @@ func (s *Service) deliverMessage(carrierGuild string, m domain.Message, senderID
 				// Paced per kind: a member's own join notice must not use up the
 				// slot for the first thing they type. Each kind still waits out
 				// the interval, so the most a member gets is one row of each.
-				key := m.ChannelID + "|" + fpr // the composer's own key (govern.go)
-				if m.Kind != "" {
-					key += "|" + m.Kind
-				}
+				key := m.ChannelID + "|" + slowKind(fpr, m.Kind) // the sender's own key (govern.go)
 				sent := m.Sent.Unix()
 				s.mu.Lock()
 				last := s.slowSeen[key]

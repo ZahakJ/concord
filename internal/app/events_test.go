@@ -148,7 +148,7 @@ func TestEventFreshJoinerConverges(t *testing.T) {
 }
 
 // TestEventChannelAnnouncement: a channel-located event posts exactly ONE
-// in-channel start announcement, spoken in the guild's name, fired only by
+// in-channel start announcement, fired only by
 // the event's author — and a record pointing at another guild's channel
 // (whether a local typo or a doctored frame) posts nothing anywhere.
 func TestEventChannelAnnouncement(t *testing.T) {
@@ -199,9 +199,9 @@ func TestEventChannelAnnouncement(t *testing.T) {
 		n := 0
 		for _, m := range msgs {
 			if m.Kind == "system" && m.Content == want {
-				if m.Name != "Announce" {
-					t.Fatalf("announcement speaks as %q, want the guild name", m.Name)
-				}
+				// The row carries no name of its own (0.65): the page shows the
+				// guild's name for a reminder that matches its channel
+				// (frontend lib/systemnote.js).
 				n++
 			}
 		}
