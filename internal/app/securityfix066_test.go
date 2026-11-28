@@ -148,3 +148,23 @@ func TestSendSideGatesMatchReceiveForEveryPostedKind(t *testing.T) {
 		t.Error("a second system row inside the interval was sent")
 	}
 }
+
+// A reminder the gates refuse for good is marked as announced, not retried
+// on every tick for the whole window.
+func TestEventReminderRefusedByAGateIsNotRetried(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	owner := startService(t, ctx)
+	member := startService(t, ctx)
+	g := guildWith(t, owner, member)
+	ch := g.Channels[0]
+	member.mu.Lock()
+	member.guilds[g.ID].Channels[0].Type = "announcement"
+	member.mu.Unlock()
+	ev := domain.Event{ID: domain.NewID(), GuildID: g.ID, Title: "Standup", LocationChannelID: ch.ID,
+		StartUnix: time.Now().Add(time.Minute).Unix()}
+	member.announceEventStart(ev)
+	if done, err := member.store.EventAnnounced(ev.ID); err != nil || !done {
+		t.Fatalf("a reminder refused by the announcement gate was left to retry (done=%v err=%v)", done, err)
+	}
+}

@@ -17,7 +17,7 @@ public class LockReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context ctx, Intent i) {
         if (i == null || !ACTION.equals(i.getAction())) return;
-        LockWindow.force(ctx, true);
-        AppLockTimer.engage();
+        LockWindow.panic(ctx);
+        AppLockTimer.panic();
     }
 }

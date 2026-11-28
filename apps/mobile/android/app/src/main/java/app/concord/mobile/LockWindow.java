@@ -68,6 +68,27 @@ final class LockWindow {
     }
 
     /** The setting, "Lock after the phone has been unlocked for". */
+    /** Whether the owner (or the one-time 0.64 move) has stored a choice. */
+    static boolean isSet(Context ctx) {
+        return prefs(ctx).contains(KEY_WINDOW);
+    }
+
+    /**
+     * Counts panic locks in this process. An open reads it before its Keystore
+     * operation and gives up if it moved meanwhile, so a lock that lands during
+     * an open is not undone by it.
+     */
+    private static final java.util.concurrent.atomic.AtomicLong PANICS = new java.util.concurrent.atomic.AtomicLong();
+
+    static long panics() {
+        return PANICS.get();
+    }
+
+    static void panic(Context ctx) {
+        PANICS.incrementAndGet();
+        force(ctx, true);
+    }
+
     static int get(Context ctx) {
         return orDefault(prefs(ctx).getInt(KEY_WINDOW, DEFAULT));
     }

@@ -77,6 +77,31 @@ final class AppLockTimer {
         }
     }
 
+    /**
+     * Jayb's "lock everything now": the gate closes; where App Lock does not
+     * apply (it is off, or there is no fingerprint enrolment), the session ends
+     * instead, so the next open needs the passphrase. Never conditional.
+     */
+    static void panic() {
+        MAIN.removeCallbacks(ENGAGE);
+        Node n = NodeHolder.get();
+        if (n == null) return;
+        try {
+            if (!n.engageAppLock() && unlocked(n)) n.dispatchJSON("Logout", "[]");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean unlocked(Node n) {
+        try {
+            org.json.JSONObject r = new org.json.JSONObject(n.dispatchJSON("SessionState", "[]"));
+            org.json.JSONObject st = r.optJSONObject("result");
+            return st != null && st.optBoolean("unlocked", false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static boolean gated(Node n) {
         try {
             org.json.JSONObject r = new org.json.JSONObject(n.dispatchJSON("SessionState", "[]"));
