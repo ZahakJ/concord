@@ -405,7 +405,9 @@ final class BioUnlock {
             // cancel goes back to the lock screen and its passphrase.
             return new BiometricPrompt.PromptInfo.Builder()
                     .setTitle(ctx.getString(enrol ? R.string.bio_enrol_title : R.string.bio_unlock_title))
-                    .setSubtitle(ctx.getString(R.string.bio_window_subtitle))
+                    .setSubtitle(enrol
+                            ? ctx.getString(R.string.bio_enrol_window_subtitle, windowLabel(ctx, window))
+                            : ctx.getString(R.string.bio_window_subtitle))
                     .setAllowedAuthenticators(AUTHENTICATORS_WINDOWED)
                     .setConfirmationRequired(false)
                     .build();
@@ -793,7 +795,12 @@ final class BioUnlock {
             Arrays.fill(give, (byte) 0);
         }
         if (res == Concord.DeviceSecretOK) {
-            if (LockWindow.panics() == panics) LockWindow.force(ctx, false);
+            if (LockWindow.panics() != panics) {
+                // A panic lock landed while the core was opening: it wins.
+                AppLockTimer.panic();
+                return FAILED;
+            }
+            LockWindow.force(ctx, false);
             migrateIfDue(ctx, w, u);
             return OK;
         }
@@ -902,6 +909,12 @@ final class BioUnlock {
         try {
             w = paired(ctx, node);
             if (w == null) {
+                // Not enrolled: the choice decides the next enrolment's window,
+                // so it too needs an open session (and the enrol prompt names it).
+                if (!sessionOpen(node)) {
+                    done.done(FAILED, "locked");
+                    return;
+                }
                 LockWindow.set(ctx, want);
                 done.done(OK, "");
                 return;
