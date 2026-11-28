@@ -47,6 +47,7 @@ public class MainActivity extends BridgeActivity {
         // 0.63's fingerprint unlock kept the passphrase where any script in
         // the page could read it. Its data goes before the WebView loads.
         BioUnlock.sweepLegacy(getApplicationContext());
+        AppLockTimer.init(getApplicationContext());
         // Local plugins must be registered before super.onCreate wires the bridge.
         registerPlugin(ConcordCorePlugin.class);
         registerPlugin(CallAudioPlugin.class);
@@ -115,6 +116,7 @@ public class MainActivity extends BridgeActivity {
         super.onStart();
         visible = true;
         ConcordCorePlugin.setForeground(true);
+        AppLockTimer.started(this);
     }
 
     @Override
@@ -122,14 +124,10 @@ public class MainActivity extends BridgeActivity {
         visible = false;
         ConcordCorePlugin.setForeground(false);
         // App Lock: the gate is the core's, so the page behind it sees nothing
-        // until the fingerprint opens it. The core decides whether it applies.
-        concord.Node n = NodeHolder.get();
-        if (n != null) {
-            try {
-                n.engageAppLock();
-            } catch (Exception ignored) {
-            }
-        }
+        // until it opens. It closes now with "every open", otherwise after the
+        // window in the background or at screen-off (AppLockTimer). The core
+        // decides whether it applies.
+        AppLockTimer.stopped(this);
         super.onStop();
     }
 

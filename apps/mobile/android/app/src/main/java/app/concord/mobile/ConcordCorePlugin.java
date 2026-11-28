@@ -919,6 +919,26 @@ public class ConcordCorePlugin extends Plugin {
         }
     }
 
+    /** {window}: seconds Concord stays open after the phone's unlock; 0 is every open (LockWindow). */
+    @PluginMethod
+    public void bioWindow(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("window", LockWindow.get(getContext()));
+        call.resolve(r);
+    }
+
+    /** {window}: one of LockWindow.CHOICES. Resolves {code}; enrolled, it goes through a prompt. */
+    @PluginMethod
+    public void setBioWindow(PluginCall call) {
+        Node n = NodeHolder.get();
+        Integer w = call.getInt("window");
+        if (w == null || !LockWindow.valid(w) || !(getActivity() instanceof androidx.fragment.app.FragmentActivity)) {
+            bioResult(call, BioUnlock.FAILED, "window");
+            return;
+        }
+        getActivity().runOnUiThread(() -> BioUnlock.setWindow(getActivity(), n, w, (code, detail) -> bioResult(call, code, detail)));
+    }
+
     /** App Lock on → FLAG_SECURE, so the recents thumbnail and screenshots blank. */
     @PluginMethod
     public void setSecure(PluginCall call) {

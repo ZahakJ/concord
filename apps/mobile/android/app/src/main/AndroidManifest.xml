@@ -122,6 +122,18 @@
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- The owner's Jayb's "lock everything now" (jaybos CONTRACTS.md
+             §6): only an app holding LOCK below; closes the App Lock gate and
+             makes the next unlock prompt. -->
+        <receiver
+            android:name=".LockReceiver"
+            android:exported="true"
+            android:permission="app.concord.mobile.permission.LOCK">
+            <intent-filter>
+                <action android:name="app.concord.mobile.action.LOCK" />
+            </intent-filter>
+        </receiver>
+
         <!-- Concord's cards for the owner's Jayb (jaybos CONTRACTS.md §2-§3):
              one read-only row of unread counts, no words. Behind READ_CARDS
              below for everything (android:permission: queries, observers,
@@ -193,6 +205,11 @@
         tools:targetApi="s" />
     <permission
         android:name="app.concord.mobile.permission.OPEN_CONVERSATION"
+        android:protectionLevel="signature|knownSigner"
+        android:knownCerts="@array/card_readers"
+        tools:targetApi="s" />
+    <permission
+        android:name="app.concord.mobile.permission.LOCK"
         android:protectionLevel="signature|knownSigner"
         android:knownCerts="@array/card_readers"
         tools:targetApi="s" />

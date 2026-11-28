@@ -15,7 +15,14 @@
   import SettingRow from "./SettingRow.svelte";
   import { api } from "../lib/api.js";
   import { hasOwnStun } from "../lib/callice.js";
-  import { bioState, enableBiometric, disableBiometric } from "../lib/biometric.js";
+  import {
+    bioState,
+    enableBiometric,
+    disableBiometric,
+    lockWindow,
+    setLockWindow,
+    LOCK_WINDOWS,
+  } from "../lib/biometric.js";
   import { humanError } from "../lib/errors.js";
   import { S, setPref, flash, setOffDeviceSearch } from "../lib/state.svelte.js";
   import { refreshReadReceiptsSetting } from "../lib/receipts.svelte.js";
@@ -36,9 +43,13 @@
   let askBioPass = $state(false);
   let bioPass = $state("");
   let bioBusy = $state(false);
+  // Seconds Concord opens with no prompt after the phone's unlock (0: every
+  // open); null off the phone or on an older shell.
+  let lockWin = $state(null);
   async function refreshBio() {
     if (!S.isMobile) return;
     bio = await bioState();
+    lockWin = await lockWindow();
     try {
       appLockOn = !!(await api.appLock())?.on;
     } catch {
@@ -76,6 +87,14 @@
     } else if (code !== "cancelled") {
       flash("Fingerprint unlock wasn't turned on. Check your passphrase and try again.", "error");
     }
+    await refreshBio();
+  }
+  async function chooseLockWindow(seconds) {
+    if (bioBusy || seconds === lockWin) return;
+    bioBusy = true;
+    const code = await setLockWindow(seconds);
+    bioBusy = false;
+    if (code !== "ok" && code !== "cancelled") flash("The lock time wasn't changed. Try again.", "error");
     await refreshBio();
   }
   async function toggleAppLock() {
@@ -377,12 +396,34 @@
         icon="lock"
         title="App lock"
         sub={bio.enrolled
-          ? "Ask for your fingerprint when you come back to Concord"
+          ? "Ask for your fingerprint once the phone's unlock is a while ago"
           : "Turn on fingerprint unlock first"}
         checked={bio.enrolled && appLockOn}
         disabled={!bio.enrolled}
         onclick={toggleAppLock}
       />
+      {#if bio.enrolled && appLockOn && lockWin !== null}
+        <SettingRow
+          icon="clock"
+          title="Stay open after the phone unlocks for"
+          sub="Inside this time Concord opens with no fingerprint"
+          info="Unlocking the phone opens Concord too, for this long. After it, or after the screen turns off and this time passes, Concord asks again. The phone's secure hardware keeps the time, not Concord. Every open asks each time you come back."
+        >
+          <div class="seg" role="radiogroup" aria-label="Lock time">
+            {#each LOCK_WINDOWS as c (c.seconds)}
+              <button
+                type="button"
+                class="seg-btn"
+                class:on={lockWin === c.seconds}
+                role="radio"
+                aria-checked={lockWin === c.seconds}
+                disabled={bioBusy}
+                onclick={() => chooseLockWindow(c.seconds)}>{c.label}</button
+              >
+            {/each}
+          </div>
+        </SettingRow>
+      {/if}
     {/if}
     <SettingRow
       icon="trash"
@@ -410,6 +451,26 @@
 {/if}
 
 <style>
+  .seg {
+    display: flex;
+    flex-wrap: wrap;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+  .seg-btn {
+    flex: 1;
+    padding: var(--sp-2) var(--sp-2);
+    border: none;
+    background: var(--bg-2);
+    color: var(--text-muted);
+    font-size: var(--fs-compact);
+    white-space: nowrap;
+  }
+  .seg-btn.on {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
   .bio-pass {
     display: flex;
     flex-direction: column;

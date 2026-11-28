@@ -1,0 +1,89 @@
+package app.concord.mobile;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Handler;
+import android.os.Looper;
+
+import androidx.core.content.ContextCompat;
+
+import concord.Node;
+
+/**
+ * When the App Lock gate closes (LockWindow): at screen-off; after the window
+ * in the background; on every stop with "every open"; and when Jayb asks
+ * (LockReceiver). The core decides whether App Lock applies at all.
+ */
+final class AppLockTimer {
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Runnable ENGAGE = AppLockTimer::engage;
+    private static boolean registered;
+
+    private AppLockTimer() {}
+
+    /** Once per process: the screen turning off closes the gate at once. */
+    static synchronized void init(Context ctx) {
+        if (registered) return;
+        registered = true;
+        BroadcastReceiver off = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                    MAIN.removeCallbacks(ENGAGE);
+                    engage();
+                }
+            }
+        };
+        ContextCompat.registerReceiver(ctx.getApplicationContext(), off,
+                new IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED);
+    }
+
+    /** Concord left the screen. */
+    static void stopped(Context ctx) {
+        MAIN.removeCallbacks(ENGAGE);
+        int w = LockWindow.get(ctx);
+        if (LockWindow.engageOnStop(w)) engage();
+        else MAIN.postDelayed(ENGAGE, LockWindow.backgroundDelayMs(w));
+    }
+
+    /**
+     * Concord is on screen again: the timer stops, and a closed gate opens
+     * with no prompt if the phone's unlock is recent enough (the Keystore
+     * decides). Otherwise the page asks, as before.
+     */
+    static void started(Context ctx) {
+        MAIN.removeCallbacks(ENGAGE);
+        Node n = NodeHolder.get();
+        if (n == null) return;
+        Context app = ctx.getApplicationContext();
+        new Thread(() -> {
+            try {
+                if (gated(n)) BioUnlock.openSilently(app, n);
+            } catch (Exception ignored) {
+                // the page's own unlock covers it
+            }
+        }, "concord-applock").start();
+    }
+
+    /** Closes the gate now. */
+    static void engage() {
+        Node n = NodeHolder.get();
+        if (n == null) return;
+        try {
+            n.engageAppLock();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean gated(Node n) {
+        try {
+            org.json.JSONObject r = new org.json.JSONObject(n.dispatchJSON("SessionState", "[]"));
+            org.json.JSONObject st = r.optJSONObject("result");
+            return st != null && st.optBoolean("gated", false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}
