@@ -352,7 +352,7 @@
                 class="v-badge"
                 class:newdev={mem.newDevice}
                 class:pop={freshlyVerified(mem.fingerprint)}
-                title={mem.newDevice ? `Identity verified · ${NEW_DEVICE_MARK}` : "Identity verified"}
+                title={mem.newDevice ? `You verified them · ${NEW_DEVICE_MARK}` : "You verified them"}
                 ><Icon name="check" size={11} />{#if mem.newDevice}<span class="nd-dot" aria-hidden="true"></span><span class="sr-only"
                     >{NEW_DEVICE_MARK}</span
                   >{/if}</span

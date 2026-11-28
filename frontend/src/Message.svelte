@@ -504,6 +504,9 @@
       dx = 0;
     }
     function onStart(e) {
+      // A drag whose touchend never came (the WebView lost it) would leave the
+      // row pulled aside: any new touch puts it back first.
+      if (claimed || dx) settle();
       if (e.touches.length !== 1) return;
       // Same stand-downs as the shell's drawer: text fields keep their touches
       // (an edit-in-place textarea lives inside the row), and a live selection
@@ -522,7 +525,7 @@
       if (!tracking) return;
       const t = e.touches[0];
       if (!t || e.touches.length !== 1) {
-        tracking = false;
+        settle(); // a second finger: this is not a swipe any more
         return;
       }
       dx = t.clientX - sx;
@@ -568,8 +571,14 @@
     node.addEventListener("touchmove", onMove, { passive: true });
     node.addEventListener("touchend", onEnd);
     node.addEventListener("touchcancel", onCancel);
+    // Leaving the app mid-drag loses the touch's end too.
+    const onHide = () => {
+      if (document.hidden && (claimed || dx)) settle();
+    };
+    document.addEventListener("visibilitychange", onHide);
     return {
       destroy() {
+        document.removeEventListener("visibilitychange", onHide);
         node.removeEventListener("touchstart", onStart);
         node.removeEventListener("touchmove", onMove);
         node.removeEventListener("touchend", onEnd);
@@ -1225,7 +1234,7 @@
       m.edited &&
         S.isMobile && {
           label: "Edit history",
-          icon: "clock",
+          icon: "docpen",
           onClick: () => {
             expanded = true;
             historyOpen = true;

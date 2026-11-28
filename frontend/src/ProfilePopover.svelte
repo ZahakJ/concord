@@ -589,8 +589,8 @@
         />
       </div>
       {#if mem.verified && !mem.isSelf}
-        <span class="verified" title="You've verified this identity">
-          <Icon name="check" size={12} /> Verified
+        <span class="verified" title="You checked their safety code: this is really them">
+          <Icon name="check" size={12} /> You verified them
         </span>
       {/if}
     </div>
