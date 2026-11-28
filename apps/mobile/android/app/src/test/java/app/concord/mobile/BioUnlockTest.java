@@ -38,7 +38,7 @@ public class BioUnlockTest {
         assertNull(BioUnlock.parse(null));
         assertNull(BioUnlock.parse(new byte[0]));
         byte[] v = good.clone();
-        v[0] = 2;
+        v[0] = 3;
         assertNull("another version", BioUnlock.parse(v));
         byte[] iv = good.clone();
         iv[17] = 4;
@@ -67,9 +67,10 @@ public class BioUnlockTest {
     public void theSweepSparesTheEnrolmentInProgress() {
         byte[] kept = seq(16, 1), pending = seq(16, 30), stale = seq(16, 60);
         String keep = BioUnlock.alias(kept);
-        assertFalse(BioUnlock.sweeps(keep, keep, pending));
-        assertFalse("the alias being enrolled is swept", BioUnlock.sweeps(BioUnlock.alias(pending), keep, pending));
-        assertTrue(BioUnlock.sweeps(BioUnlock.alias(stale), keep, pending));
+        String pend = BioUnlock.alias(pending);
+        assertFalse(BioUnlock.sweeps(keep, keep, pend));
+        assertFalse("the alias being enrolled is swept", BioUnlock.sweeps(pend, keep, pend));
+        assertTrue(BioUnlock.sweeps(BioUnlock.alias(stale), keep, pend));
         assertTrue(BioUnlock.sweeps(BioUnlock.alias(stale), null, null));
         assertFalse("another app's alias", BioUnlock.sweeps("app.concord.mobile", null, null));
     }

@@ -9,6 +9,7 @@ import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.security.keystore.StrongBoxUnavailableException;
+import android.security.keystore.UserNotAuthenticatedException;
 
 import androidx.annotation.NonNull;
 import androidx.biometric.BiometricManager;
@@ -59,9 +60,15 @@ final class BioUnlock {
     static final int ID_SIZE = 16;
     private static final String FILE = "bio-unlock.bin";
     private static final byte FILE_VERSION = 1;
+    /** Version 2 carries the key's auth window (LockWindow), in minutes. */
+    private static final byte FILE_VERSION_WINDOWED = 2;
     private static final String AAD = "concord-bio-unlock-v1";
+    private static final String AAD_WINDOWED = "concord-bio-unlock-v2";
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final int AUTHENTICATORS = BiometricManager.Authenticators.BIOMETRIC_STRONG;
+    /** A windowed key: the phone's own unlock (PIN, pattern, password) counts too. */
+    private static final int AUTHENTICATORS_WINDOWED =
+            BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
 
     /** Outcome codes the page sees (never U, never key material). */
     static final String OK = "ok";
@@ -86,39 +93,62 @@ final class BioUnlock {
      */
     private static final Object LOCK = new Object();
 
-    /** The enrolment in progress (its id), whose fresh alias sweepAliases leaves alone. */
-    private static byte[] pendingId;
+    /** The key being made (an enrolment or a rewrap), which sweepAliases leaves alone. */
+    private static String pendingAlias;
 
     // ---- the wrapped U on disk -------------------------------------------
 
     static final class Wrapper {
         final byte[] id;
+        /** The key's auth window in seconds (LockWindow); 0 is every open. */
+        final int window;
         final byte[] iv;
         final byte[] ct;
 
         Wrapper(byte[] id, byte[] iv, byte[] ct) {
+            this(id, 0, iv, ct);
+        }
+
+        Wrapper(byte[] id, int window, byte[] iv, byte[] ct) {
             this.id = id;
+            this.window = window;
             this.iv = iv;
             this.ct = ct;
         }
     }
 
-    /** version(1) id(16) ivLen(1) iv ct — parsed strictly; anything else is null. */
+    /**
+     * version 1: version(1) id(16) ivLen(1) iv ct, every open (0.64).
+     * version 2: version(1) id(16) minutes(1) ivLen(1) iv ct, a windowed key.
+     * Parsed strictly; anything else is null.
+     */
     static Wrapper parse(byte[] b) {
-        if (b == null || b.length < 2 + ID_SIZE || b[0] != FILE_VERSION) return null;
-        int ivLen = b[1 + ID_SIZE] & 0xff;
-        int off = 2 + ID_SIZE;
+        if (b == null || b.length < 2 + ID_SIZE) return null;
+        int window = 0;
+        int off = 1 + ID_SIZE;
+        if (b[0] == FILE_VERSION_WINDOWED) {
+            window = (b[off] & 0xff) * 60;
+            if (window == 0 || !LockWindow.valid(window)) return null;
+            off++;
+        } else if (b[0] != FILE_VERSION) {
+            return null;
+        }
+        if (b.length <= off) return null;
+        int ivLen = b[off] & 0xff;
+        off++;
         if (ivLen < 12 || ivLen > 16 || b.length <= off + ivLen + 16) return null;
         return new Wrapper(
                 Arrays.copyOfRange(b, 1, 1 + ID_SIZE),
+                window,
                 Arrays.copyOfRange(b, off, off + ivLen),
                 Arrays.copyOfRange(b, off + ivLen, b.length));
     }
 
     static byte[] format(Wrapper w) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(FILE_VERSION);
+        out.write(w.window == 0 ? FILE_VERSION : FILE_VERSION_WINDOWED);
         out.write(w.id, 0, w.id.length);
+        if (w.window != 0) out.write(w.window / 60);
         out.write(w.iv.length);
         out.write(w.iv, 0, w.iv.length);
         out.write(w.ct, 0, w.ct.length);
@@ -126,9 +156,16 @@ final class BioUnlock {
     }
 
     static byte[] aad(byte[] id) {
-        byte[] a = AAD.getBytes(StandardCharsets.US_ASCII);
-        byte[] r = Arrays.copyOf(a, a.length + id.length);
+        return aad(id, 0);
+    }
+
+    /** The AAD binds the enrolment and, for a windowed key, its window. */
+    static byte[] aad(byte[] id, int window) {
+        byte[] a = (window == 0 ? AAD : AAD_WINDOWED).getBytes(StandardCharsets.US_ASCII);
+        int extra = window == 0 ? 0 : 1;
+        byte[] r = Arrays.copyOf(a, a.length + id.length + extra);
         System.arraycopy(id, 0, r, a.length, id.length);
+        if (extra == 1) r[r.length - 1] = (byte) (window / 60);
         return r;
     }
 
@@ -136,6 +173,15 @@ final class BioUnlock {
         StringBuilder sb = new StringBuilder(ALIAS_PREFIX);
         for (byte x : id) sb.append(String.format("%02x", x & 0xff));
         return sb.toString();
+    }
+
+    /** Each window has its own key: the Keystore fixes a key's window when it is made. */
+    static String alias(byte[] id, int window) {
+        return window == 0 ? alias(id) : alias(id) + ".w" + (window / 60);
+    }
+
+    static String alias(Wrapper w) {
+        return alias(w.id, w.window);
     }
 
     private static File file(Context ctx) {
@@ -192,7 +238,7 @@ final class BioUnlock {
                 deleteLocal(ctx, w.id);
                 w = null;
             }
-            sweepAliases(w == null ? null : alias(w.id));
+            sweepAliases(w == null ? null : alias(w));
             if (node != null) node.setDeviceWrapper(w == null ? new byte[0] : w.id);
             return paired && available(ctx);
         }
@@ -214,30 +260,30 @@ final class BioUnlock {
         } catch (IOException ignored) {
             // unreadable: leave it, reconcile will look again
         }
-        deleteAlias(id);
+        for (int win : LockWindow.CHOICES) deleteAlias(alias(id, win));
     }
 
-    /** Deletes only the key of enrolment id. */
-    static void deleteAlias(byte[] id) {
-        if (id == null) return;
+    /** Deletes only one key. */
+    static void deleteAlias(String alias) {
+        if (alias == null) return;
         try {
             KeyStore ks = KeyStore.getInstance(KEYSTORE);
             ks.load(null);
-            ks.deleteEntry(alias(id));
+            ks.deleteEntry(alias);
         } catch (Exception ignored) {
         }
     }
 
-    /** Whether sweepAliases deletes alias a, keeping keep and the enrolment in progress. */
-    static boolean sweeps(String a, String keep, byte[] pending) {
+    /** Whether sweepAliases deletes alias a, keeping keep and the key being made. */
+    static boolean sweeps(String a, String keep, String pending) {
         if (!a.startsWith(ALIAS_PREFIX) || a.equals(keep)) return false;
-        return pending == null || !a.equals(alias(pending));
+        return pending == null || !a.equals(pending);
     }
 
     private static void sweepAliases(String keep) {
-        byte[] pending;
+        String pending;
         synchronized (LOCK) {
-            pending = pendingId;
+            pending = pendingAlias;
         }
         try {
             KeyStore ks = KeyStore.getInstance(KEYSTORE);
@@ -251,7 +297,7 @@ final class BioUnlock {
 
     // ---- the key -----------------------------------------------------------
 
-    private static SecretKey generate(Context ctx, String alias, boolean strongBox) throws Exception {
+    private static SecretKey generate(Context ctx, String alias, int window, boolean strongBox) throws Exception {
         KeyGenParameterSpec.Builder b = new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -259,11 +305,26 @@ final class BioUnlock {
                 .setKeySize(256)
                 .setUserAuthenticationRequired(true)
                 .setInvalidatedByBiometricEnrollment(true);
-        if (Build.VERSION.SDK_INT >= 30) {
-            b.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
+        if (window == 0) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                b.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
+            } else {
+                //noinspection deprecation
+                b.setUserAuthenticationValidityDurationSeconds(-1);
+            }
         } else {
-            //noinspection deprecation
-            b.setUserAuthenticationValidityDurationSeconds(-1);
+            // Usable for window seconds after the phone's unlock or a prompt,
+            // and never while the phone is locked: secure hardware enforces
+            // both. (A windowed key is not invalidated by a new fingerprint;
+            // adding one needs the phone's own credential.)
+            if (Build.VERSION.SDK_INT >= 30) {
+                b.setUserAuthenticationParameters(window,
+                        KeyProperties.AUTH_BIOMETRIC_STRONG | KeyProperties.AUTH_DEVICE_CREDENTIAL);
+            } else {
+                //noinspection deprecation
+                b.setUserAuthenticationValidityDurationSeconds(window);
+            }
+            if (Build.VERSION.SDK_INT >= 28) b.setUnlockedDeviceRequired(true);
         }
         if (strongBox && Build.VERSION.SDK_INT >= 28) b.setIsStrongBoxBacked(true);
         KeyGenerator g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
@@ -272,17 +333,17 @@ final class BioUnlock {
     }
 
     /** Makes the key in StrongBox if the phone has one, else the TEE. */
-    private static SecretKey newKey(Context ctx, String alias) throws Exception {
+    private static SecretKey newKey(Context ctx, String alias, int window) throws Exception {
         boolean sb = Build.VERSION.SDK_INT >= 28
                 && ctx.getPackageManager().hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE);
         if (sb) {
             try {
-                return generate(ctx, alias, true);
+                return generate(ctx, alias, window, true);
             } catch (StrongBoxUnavailableException e) {
                 // fall through to the TEE
             }
         }
-        return generate(ctx, alias, false);
+        return generate(ctx, alias, window, false);
     }
 
     /**
@@ -312,7 +373,22 @@ final class BioUnlock {
     }
 
     private static BiometricPrompt.PromptInfo prompt(Context ctx, boolean enrol) {
+        return prompt(ctx, enrol, 0);
+    }
+
+    private static BiometricPrompt.PromptInfo prompt(Context ctx, boolean enrol, int window) {
         // Fixed strings: never taken from the page.
+        if (window != 0) {
+            // The phone's credential is allowed, so there is no negative
+            // button (BiometricPrompt forbids one with DEVICE_CREDENTIAL):
+            // cancel goes back to the lock screen and its passphrase.
+            return new BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(ctx.getString(enrol ? R.string.bio_enrol_title : R.string.bio_unlock_title))
+                    .setSubtitle(ctx.getString(R.string.bio_window_subtitle))
+                    .setAllowedAuthenticators(AUTHENTICATORS_WINDOWED)
+                    .setConfirmationRequired(false)
+                    .build();
+        }
         return new BiometricPrompt.PromptInfo.Builder()
                 .setTitle(ctx.getString(enrol ? R.string.bio_enrol_title : R.string.bio_unlock_title))
                 .setSubtitle(ctx.getString(enrol ? R.string.bio_enrol_subtitle : R.string.bio_unlock_subtitle))
@@ -365,11 +441,11 @@ final class BioUnlock {
         rnd.nextBytes(id);
         String alias = alias(id);
         synchronized (LOCK) {
-            pendingId = id;
+            pendingAlias = alias;
         }
         Cipher c;
         try {
-            SecretKey key = newKey(ctx, alias);
+            SecretKey key = newKey(ctx, alias, 0); // TODO(0.66 resume): LockWindow.get(ctx)
             if (!hardwareBacked(key)) {
                 abandon(id);
                 done.done(UNAVAILABLE, "software");
@@ -420,7 +496,7 @@ final class BioUnlock {
                                 done.done(FAILED, "");
                                 return;
                             }
-                            pendingId = null;
+                            pendingAlias = null;
                             node.setDeviceWrapper(id);
                             sweepAliases(alias);
                             done.done(OK, "");
@@ -446,9 +522,9 @@ final class BioUnlock {
     /** Drops an enrolment that did not complete: its key only, never the wrapper file. */
     private static void abandon(byte[] id) {
         synchronized (LOCK) {
-            if (pendingId != null && Arrays.equals(pendingId, id)) pendingId = null;
+            if (pendingAlias != null && pendingAlias.equals(alias(id))) pendingAlias = null;
         }
-        deleteAlias(id);
+        deleteAlias(alias(id));
     }
 
     /** A session is open and the App Lock gate is not closed. */
@@ -488,7 +564,7 @@ final class BioUnlock {
         try {
             KeyStore ks = KeyStore.getInstance(KEYSTORE);
             ks.load(null);
-            SecretKey key = (SecretKey) ks.getKey(alias(w.id), null);
+            SecretKey key = (SecretKey) ks.getKey(alias(w), null);
             if (key == null) {
                 dead(ctx, node, w);
                 done.done(INVALIDATED, "");
@@ -516,7 +592,7 @@ final class BioUnlock {
                             BiometricPrompt.CryptoObject co = r.getCryptoObject();
                             Cipher ac = co == null ? null : co.getCipher();
                             if (ac == null) throw new IllegalStateException("no cipher");
-                            ac.updateAAD(aad(w.id));
+                            ac.updateAAD(aad(w.id, w.window));
                             u = ac.doFinal(w.ct);
                         } catch (AEADBadTagException e) {
                             dead(ctx, node, w);
@@ -570,7 +646,7 @@ final class BioUnlock {
             }
             //noinspection ResultOfMethodCallIgnored
             file(ctx).delete(); // turning it off: whatever wrapper there is
-            if (w != null) deleteAlias(w.id);
+            if (w != null) deleteAlias(alias(w));
             sweepAliases(null);
             node.setDeviceWrapper(new byte[0]);
         }
