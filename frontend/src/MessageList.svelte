@@ -1836,7 +1836,7 @@
         {/if}
       </div>
     {:else if it.row.m.kind === "system"}
-      {@const note = systemNote(it.row.m, { nameOf: (f) => nameFor(f), guildName: activeGuild()?.name || "" })}
+      {@const note = systemNote(it.row.m, { nameOf: (f) => nameFor(f), guildName: activeGuild()?.name || "", channel: activeChannel() })}
       <div class="system-msg" class:enter={it.row.m.id === animateId}>
         <span>
           <Icon name="spark" size={11} />

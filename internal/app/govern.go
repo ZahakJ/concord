@@ -933,7 +933,19 @@ func (s *Service) SlowModeSeconds(guildID, channelID string) int64 {
 // slowModeWait: how much longer fpr must wait before posting in channelID
 // (0 = free to post). The owner and channel/message managers are exempt — the
 // interval paces the room, not the people running it.
-func (s *Service) slowModeWait(guildID, channelID, fpr string, at time.Time) time.Duration {
+// slowKind is the slow-mode pacing key for a member's rows of one kind: the
+// fingerprint alone for plain messages (what the composer counts down), and
+// fingerprint|kind for every other posted kind, so each kind is paced on its
+// own on the send side and the receive side alike. The caller prefixes the
+// channel id.
+func slowKind(fpr, kind string) string {
+	if kind == "" {
+		return fpr
+	}
+	return fpr + "|" + kind
+}
+
+func (s *Service) slowModeWait(guildID, channelID, fpr, kind string, at time.Time) time.Duration {
 	interval := s.SlowModeSeconds(guildID, channelID)
 	if interval <= 0 {
 		return 0
@@ -943,7 +955,7 @@ func (s *Service) slowModeWait(guildID, channelID, fpr string, at time.Time) tim
 		return 0
 	}
 	s.mu.RLock()
-	last := s.slowSeen[channelID+"|"+fpr]
+	last := s.slowSeen[channelID+"|"+slowKind(fpr, kind)]
 	s.mu.RUnlock()
 	if last == 0 {
 		return 0
