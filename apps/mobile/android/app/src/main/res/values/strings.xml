@@ -16,5 +16,6 @@
     <string name="bio_window_1">1 minute</string>
     <string name="bio_window_5">5 minutes</string>
     <string name="bio_window_15">15 minutes</string>
+    <string name="bio_enrol_window_subtitle">Concord will stay open for %1$s after you unlock your phone</string>
     <string name="bio_window_subtitle">Confirm it is you to open your messages</string>
 </resources>

@@ -18,6 +18,15 @@ public class LockReceiver extends BroadcastReceiver {
     public void onReceive(Context ctx, Intent i) {
         if (i == null || !ACTION.equals(i.getAction())) return;
         LockWindow.panic(ctx);
-        AppLockTimer.panic();
+        // Ending a session closes the core, which may take a moment: off the
+        // main thread, with the broadcast held open until it is done.
+        PendingResult pr = goAsync();
+        new Thread(() -> {
+            try {
+                AppLockTimer.panic();
+            } finally {
+                pr.finish();
+            }
+        }, "concord-panic").start();
     }
 }

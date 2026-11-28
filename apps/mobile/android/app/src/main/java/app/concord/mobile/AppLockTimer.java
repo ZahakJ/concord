@@ -83,7 +83,7 @@ final class AppLockTimer {
      * instead, so the next open needs the passphrase. Never conditional.
      */
     static void panic() {
-        MAIN.removeCallbacks(ENGAGE);
+        MAIN.removeCallbacks(ENGAGE); // safe from any thread
         Node n = NodeHolder.get();
         if (n == null) return;
         try {
