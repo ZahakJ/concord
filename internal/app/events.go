@@ -681,6 +681,13 @@ func (s *Service) announceEventStart(ev domain.Event) {
 	if !inGuild || chName == "" || guildName == "" {
 		return
 	}
+	// A gate that refuses this author here for good (the send side holds the
+	// receivers' gates) is not a transient failure: mark it, or the reminder
+	// would be retried every tick for the whole window.
+	if s.eventPostRefused(ev.GuildID, ev.LocationChannelID) {
+		_ = s.store.MarkEventAnnounced(ev.ID)
+		return
+	}
 	content := eventAnnounceText(ev.Title, chName, chType)
 	// Cross-device dedup: if the identical announcement already sits in the
 	// channel (posted by our other device, or by us before a lost marker),
@@ -711,4 +718,17 @@ func eventAnnounceText(title, chName, chType string) string {
 		return fmt.Sprintf("⏰ %s is starting — join the call in 🔊 %s", title, chName)
 	}
 	return fmt.Sprintf("⏰ %s is starting here in #%s — come on in", title, chName)
+}
+
+// eventPostRefused reports whether sendCore would refuse a "system" row from
+// us in channelID for a reason that a retry does not change: an announcement
+// channel without the right, a mute, or a closed post.
+func (s *Service) eventPostRefused(guildID, channelID string) bool {
+	self := s.id.Fingerprint()
+	if s.isMuted(guildID, self) || s.postIsLocked(channelID) {
+		return true
+	}
+	return s.channelIsAnnouncement(channelID) &&
+		!s.memberHasPerm(guildID, self, PermManageMessages) &&
+		!s.memberHasPerm(guildID, self, PermManageChannels)
 }

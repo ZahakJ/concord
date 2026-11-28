@@ -376,8 +376,29 @@ final class BioUnlock {
         return prompt(ctx, enrol, 0);
     }
 
+    /** What a prompt is for: its title says so (a lock change must not read as an unlock). */
+    static final int FOR_UNLOCK = 0, FOR_ENROL = 1, FOR_CHANGE = 2;
+
     private static BiometricPrompt.PromptInfo prompt(Context ctx, boolean enrol, int window) {
+        return prompt(ctx, enrol ? FOR_ENROL : FOR_UNLOCK, window, 0);
+    }
+
+    private static BiometricPrompt.PromptInfo prompt(Context ctx, int purpose, int window, int target) {
         // Fixed strings: never taken from the page.
+        if (purpose == FOR_CHANGE) {
+            String title = ctx.getString(R.string.bio_change_title, windowLabel(ctx, target));
+            BiometricPrompt.PromptInfo.Builder b = new BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(title)
+                    .setSubtitle(ctx.getString(R.string.bio_change_subtitle))
+                    .setConfirmationRequired(true);
+            if (window != 0) {
+                b.setAllowedAuthenticators(AUTHENTICATORS_WINDOWED);
+            } else {
+                b.setAllowedAuthenticators(AUTHENTICATORS).setNegativeButtonText(ctx.getString(android.R.string.cancel));
+            }
+            return b.build();
+        }
+        boolean enrol = purpose == FOR_ENROL;
         if (window != 0) {
             // The phone's credential is allowed, so there is no negative
             // button (BiometricPrompt forbids one with DEVICE_CREDENTIAL):
@@ -396,6 +417,19 @@ final class BioUnlock {
                 .setAllowedAuthenticators(AUTHENTICATORS)
                 .setConfirmationRequired(true)
                 .build();
+    }
+
+    static String windowLabel(Context ctx, int window) {
+        switch (window) {
+            case 0:
+                return ctx.getString(R.string.bio_window_every);
+            case 60:
+                return ctx.getString(R.string.bio_window_1);
+            case 900:
+                return ctx.getString(R.string.bio_window_15);
+            default:
+                return ctx.getString(R.string.bio_window_5);
+        }
     }
 
     private static String errorCode(int err) {
@@ -444,6 +478,10 @@ final class BioUnlock {
      * panic lock, a setting change, an enrolment). Main thread.
      */
     static void withKey(FragmentActivity act, int window, boolean enrol, boolean promptFirst, Run r) {
+        withKey(act, window, enrol ? FOR_ENROL : FOR_UNLOCK, 0, promptFirst, r);
+    }
+
+    static void withKey(FragmentActivity act, int window, int purpose, int target, boolean promptFirst, Run r) {
         Context ctx = act.getApplicationContext();
         if (window == 0) {
             Cipher c;
@@ -473,7 +511,7 @@ final class BioUnlock {
                 public void onAuthenticationError(int err, @NonNull CharSequence msg) {
                     r.cancelled(err);
                 }
-            }).authenticate(prompt(ctx, enrol, 0), new BiometricPrompt.CryptoObject(c));
+            }).authenticate(prompt(ctx, purpose, 0, target), new BiometricPrompt.CryptoObject(c));
             return;
         }
         if (!promptFirst) {
@@ -501,7 +539,7 @@ final class BioUnlock {
             public void onAuthenticationError(int err, @NonNull CharSequence msg) {
                 r.cancelled(err);
             }
-        }).authenticate(prompt(ctx, enrol, window));
+        }).authenticate(prompt(ctx, purpose, window, target));
     }
 
     private static boolean deadKey(Exception e) {
@@ -697,6 +735,7 @@ final class BioUnlock {
             return;
         }
         boolean forced = LockWindow.forced(ctx);
+        long panics = LockWindow.panics();
         withKey(act, w.window, false, LockWindow.promptFirst(w.window, forced), new Run() {
             @Override
             Cipher make() throws Exception {
@@ -714,7 +753,7 @@ final class BioUnlock {
                     return;
                 }
                 try {
-                    done.done(open(ctx, node, w, u), "");
+                    done.done(open(ctx, node, w, u, panics), "");
                 } finally {
                     Arrays.fill(u, (byte) 0);
                 }
@@ -741,11 +780,21 @@ final class BioUnlock {
     }
 
     /** Hands U to the core; on success clears a panic lock and moves the key to the window setting. */
-    private static String open(Context ctx, Node node, Wrapper w, byte[] u) {
-        long res = node.unlockWithDeviceSecret(w.id, u);
+    private static String open(Context ctx, Node node, Wrapper w, byte[] u, long panics) {
+        // A panic lock that landed during the Keystore operation wins.
+        if (LockWindow.panics() != panics) return FAILED;
+        // The core zeroes what it is given (gomobile writes the array back),
+        // so it gets a copy and u stays whole for the rewrap below.
+        byte[] give = u.clone();
+        long res;
+        try {
+            res = node.unlockWithDeviceSecret(w.id, give);
+        } finally {
+            Arrays.fill(give, (byte) 0);
+        }
         if (res == Concord.DeviceSecretOK) {
-            LockWindow.force(ctx, false);
-            rewrapIfDue(ctx, w, u);
+            if (LockWindow.panics() == panics) LockWindow.force(ctx, false);
+            migrateIfDue(ctx, w, u);
             return OK;
         }
         if (res == Concord.DeviceSecretDead) {
@@ -765,6 +814,7 @@ final class BioUnlock {
      */
     static boolean openSilently(Context ctx, Node node) {
         if (node == null || LockWindow.forced(ctx)) return false;
+        long panics = LockWindow.panics();
         Wrapper w;
         SecretKey key;
         try {
@@ -782,24 +832,33 @@ final class BioUnlock {
             return false; // outside the window, or a fault: the page's unlock sorts it out
         }
         try {
-            return OK.equals(open(ctx, node, w, u));
+            return OK.equals(open(ctx, node, w, u, panics));
         } finally {
             Arrays.fill(u, (byte) 0);
         }
     }
 
     /**
-     * After a successful unlock, moves the enrolment to a key for the current
-     * window setting (and moves 0.64's every-open keys to the default). A move
-     * to "every open" needs a prompt to make its first use, so it happens only
-     * from Settings (setWindow). Best effort: any failure keeps the working
-     * wrapper and key.
+     * The one move made without asking: a 0.64 every-open enrolment, with no
+     * window ever chosen on this phone, goes to the default window at its first
+     * unlock after the update (the owner's rule). Every other change of window
+     * goes through setWindow and its prompt, so nothing the page can set moves
+     * the key behind the owner's back. Best effort: any failure keeps the
+     * working wrapper and key; the old key is left for the alias sweep, so a
+     * crash between the rename and the disk catching up cannot lose both.
      */
-    static void rewrapIfDue(Context ctx, Wrapper w, byte[] u) {
-        int want = LockWindow.get(ctx);
-        if (want == w.window || want == 0) return;
+    static void migrateIfDue(Context ctx, Wrapper w, byte[] u) {
+        if (w.window != 0 || LockWindow.isSet(ctx)) return;
+        int want = LockWindow.DEFAULT;
         String fresh = alias(w.id, want);
         synchronized (LOCK) {
+            try {
+                // Another open may have moved it already.
+                Wrapper now = read(ctx);
+                if (now == null || now.window != w.window || !Arrays.equals(now.id, w.id) || !Arrays.equals(now.ct, w.ct)) return;
+            } catch (IOException e) {
+                return;
+            }
             pendingAlias = fresh;
             try {
                 SecretKey key = newKey(ctx, fresh, want);
@@ -809,13 +868,12 @@ final class BioUnlock {
                 c.updateAAD(aad(w.id, want));
                 byte[] ct = c.doFinal(u);
                 write(ctx, new Wrapper(w.id, want, c.getIV(), ct));
+                LockWindow.set(ctx, want);
             } catch (Exception e) {
-                pendingAlias = null;
                 deleteAlias(fresh);
-                return;
+            } finally {
+                pendingAlias = null;
             }
-            pendingAlias = null;
-            deleteAlias(alias(w));
         }
     }
 
@@ -833,10 +891,16 @@ final class BioUnlock {
             done.done(FAILED, "window");
             return;
         }
+        if (node == null) {
+            // Concord's core is stopped: no way to tell whether an enrolment
+            // stands behind the setting, so it is not changed.
+            done.done(FAILED, "stopped");
+            return;
+        }
         Wrapper w;
         SecretKey key;
         try {
-            w = node == null ? null : paired(ctx, node);
+            w = paired(ctx, node);
             if (w == null) {
                 LockWindow.set(ctx, want);
                 done.done(OK, "");
@@ -860,7 +924,7 @@ final class BioUnlock {
             done.done(FAILED, "locked");
             return;
         }
-        withKey(act, w.window, false, true, new Run() {
+        withKey(act, w.window, FOR_CHANGE, want, true, new Run() {
             @Override
             Cipher make() throws Exception {
                 return decryptor(key, w);
@@ -869,7 +933,14 @@ final class BioUnlock {
             @Override
             void use(Cipher ac) throws Exception {
                 byte[] u = ac.doFinal(w.ct);
-                if (node.unlockWithDeviceSecret(w.id, u) != Concord.DeviceSecretOK) {
+                byte[] give = u.clone(); // the core zeroes what it is given
+                long res;
+                try {
+                    res = node.unlockWithDeviceSecret(w.id, give);
+                } finally {
+                    Arrays.fill(give, (byte) 0);
+                }
+                if (res != Concord.DeviceSecretOK) {
                     Arrays.fill(u, (byte) 0);
                     done.done(FAILED, "");
                     return;
@@ -906,7 +977,7 @@ final class BioUnlock {
             done.done(FAILED, "");
             return;
         }
-        withKey(act, want, false, false, new Run() {
+        withKey(act, want, FOR_CHANGE, want, false, new Run() {
             @Override
             Cipher make() throws Exception {
                 Cipher c = cipher();
@@ -922,7 +993,9 @@ final class BioUnlock {
                 synchronized (LOCK) {
                     write(ctx, new Wrapper(w.id, want, c.getIV(), ct));
                     pendingAlias = null;
-                    deleteAlias(alias(w));
+                    // The old key goes at the next alias sweep (reconcile), not
+                    // here: a crash before the rename reaches the disk must
+                    // still find the key the old wrapper needs.
                 }
                 LockWindow.set(ctx, want);
                 done.done(OK, "");

@@ -10,5 +10,11 @@
     <string name="bio_enrol_title">Turn on fingerprint unlock</string>
     <string name="bio_enrol_subtitle">Touch the sensor to let your fingerprint open Concord</string>
     <string name="bio_use_passphrase">Use passphrase</string>
+    <string name="bio_change_title">Change Concord\'s lock: %1$s</string>
+    <string name="bio_change_subtitle">Confirm it is you to change how long Concord stays open</string>
+    <string name="bio_window_every">every open</string>
+    <string name="bio_window_1">1 minute</string>
+    <string name="bio_window_5">5 minutes</string>
+    <string name="bio_window_15">15 minutes</string>
     <string name="bio_window_subtitle">Confirm it is you to open your messages</string>
 </resources>
