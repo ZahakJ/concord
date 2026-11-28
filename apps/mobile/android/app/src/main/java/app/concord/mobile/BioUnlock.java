@@ -1,6 +1,8 @@
 package app.concord.mobile;
 
 import android.content.Context;
+import android.os.Looper;
+import android.os.Handler;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -690,11 +692,20 @@ final class BioUnlock {
         return (SecretKey) ks.getKey(alias(w), null);
     }
 
+    /**
+     * The cipher only: the AAD goes in through unwrap(), after any prompt. An
+     * "every open" key refuses an AAD update made before the prompt's auth
+     * token reaches the operation.
+     */
     private static Cipher decryptor(SecretKey key, Wrapper w) throws Exception {
         Cipher c = cipher();
         c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, w.iv));
-        c.updateAAD(aad(w.id, w.window));
         return c;
+    }
+
+    private static byte[] unwrap(Cipher c, Wrapper w) throws Exception {
+        c.updateAAD(aad(w.id, w.window));
+        return c.doFinal(w.ct);
     }
 
     /**
@@ -748,7 +759,7 @@ final class BioUnlock {
             void use(Cipher ac) throws Exception {
                 byte[] u;
                 try {
-                    u = ac.doFinal(w.ct);
+                    u = unwrap(ac, w);
                 } catch (AEADBadTagException e) {
                     dead(ctx, node, w);
                     done.done(INVALIDATED, "");
@@ -834,7 +845,7 @@ final class BioUnlock {
         }
         byte[] u;
         try {
-            u = decryptor(key, w).doFinal(w.ct);
+            u = unwrap(decryptor(key, w), w);
         } catch (Exception e) {
             return false; // outside the window, or a fault: the page's unlock sorts it out
         }
@@ -945,7 +956,7 @@ final class BioUnlock {
 
             @Override
             void use(Cipher ac) throws Exception {
-                byte[] u = ac.doFinal(w.ct);
+                byte[] u = unwrap(ac, w);
                 byte[] give = u.clone(); // the core zeroes what it is given
                 long res;
                 try {
@@ -990,6 +1001,16 @@ final class BioUnlock {
             done.done(FAILED, "");
             return;
         }
+        // This runs from the first prompt's success callback, while that prompt
+        // is still going away; a second prompt started now loses its result.
+        // It waits for the first to be gone.
+        new Handler(Looper.getMainLooper()).postDelayed(() -> rewrapPrompt(act, ctx, w, u, want, fresh, key, done), CHAINED_PROMPT_DELAY_MS);
+    }
+
+    /** The gap between two prompts in a row: androidx.biometric tears the first down in steps. */
+    static final long CHAINED_PROMPT_DELAY_MS = 600;
+
+    private static void rewrapPrompt(FragmentActivity act, Context ctx, Wrapper w, byte[] u, int want, String fresh, SecretKey key, Done done) {
         withKey(act, want, FOR_CHANGE, want, false, new Run() {
             @Override
             Cipher make() throws Exception {
