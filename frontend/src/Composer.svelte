@@ -1987,12 +1987,21 @@
       },
     });
     gridSess = g;
-    try {
-      await g.open();
-      if (gridSess === g) gridLive = g.session;
-    } catch {
-      if (gridSess === g) endGrid();
+    // Android's permission dialog pauses the activity, and its answer can
+    // arrive a moment before the activity is resumed, when the plugin still
+    // refuses ("not in the foreground"): try again briefly.
+    for (let i = 0; i < 4; i++) {
+      try {
+        await g.open();
+        if (gridSess === g) gridLive = g.session;
+        return;
+      } catch (err) {
+        if (gridSess !== g) return;
+        if (!/foreground/.test(String(err?.message || err)) || i === 3) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
     }
+    if (gridSess === g) endGrid();
   }
   // The panel opening reads access and opens a session; closing ends it.
   const attachOpen = $derived(mobile && isAttach(dock));

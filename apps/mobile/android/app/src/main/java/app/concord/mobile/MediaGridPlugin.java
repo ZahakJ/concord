@@ -149,8 +149,9 @@ public class MediaGridPlugin extends Plugin {
         // reads as a denial; the page offers the system picker either way.
         boolean canAsk = selected || !prefs().getBoolean(KEY_ASKED, false) || rationale();
         o.put("state", st);
-        o.put("images", images || (selected && !videos));
-        o.put("videos", videos || (selected && !images));
+        // A partial grant covers the chosen photos and videos alike.
+        o.put("images", images || selected);
+        o.put("videos", videos || selected);
         o.put("canAsk", "full".equals(st) || canAsk);
         return o;
     }
