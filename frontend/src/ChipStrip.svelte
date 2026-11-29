@@ -1,0 +1,279 @@
+<script>
+  // ChipStrip — what is staged for the next message, on a phone.
+  //
+  // One row of 64-point chips above the field, in the order things were
+  // added, scrolling sideways. A chip is the picture itself (or the file's
+  // type), with a cross at its corner; tapping the rest of it opens the
+  // options a staged attachment already has (edit, spoiler, name,
+  // description). A pick still being read shows as a chip with a ring, so the
+  // tap in the grid is answered at once.
+  import { flip } from "svelte/animate";
+  import Icon from "./Icon.svelte";
+  import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel } from "./lib/chips.js";
+  import { reducedMotion } from "./lib/motion.js";
+
+  // items: Composer's `pending`. staging: picks still being read, each
+  // { key, thumb?, kind }. loading: how many other attachments are being read
+  // (paste, File, a share). thumbOf / durOf: a grid pick's thumbnail and
+  // length, which a staged video has no other way to show. editing: the id
+  // whose options are open.
+  let {
+    items = [],
+    staging = [],
+    loading = 0,
+    max = 10,
+    editing = "",
+    thumbOf = () => "",
+    durOf = () => 0,
+    onOpen,
+    onRemove,
+  } = $props();
+
+  const total = $derived(items.length + staging.length + loading);
+  const count = $derived(countLabel(items.length + staging.length, max));
+
+  // In: 160 ms, the width opening and the chip fading up. Out: 120 ms. Under
+  // reduced motion both are an 80 ms fade.
+  function chipIn(node) {
+    if (reducedMotion()) return { duration: 80, css: (t) => `opacity:${t}` };
+    return {
+      duration: 160,
+      easing: (t) => 1 - Math.pow(1 - t, 3),
+      css: (t) => `opacity:${t};width:${64 * t}px;margin-right:${16 * t - 16}px;transform:scale(${0.85 + 0.15 * t})`,
+    };
+  }
+  function chipOut() {
+    if (reducedMotion()) return { duration: 80, css: (t) => `opacity:${t}` };
+    return { duration: 120, css: (t) => `opacity:${t};transform:scale(${0.85 + 0.15 * t})` };
+  }
+  const flipMs = () => (reducedMotion() ? 0 : 160);
+</script>
+
+{#if total > 0}
+  <div class="chips" role="list" aria-label="Attached to this message">
+    {#if count}<span class="count" aria-label="{items.length + staging.length} of {max} attached">{count}</span>{/if}
+    {#each items as p, i (p.id)}
+      {@const kind = chipKind(p)}
+      {@const thumb = kind === "image" ? p.dataUrl : thumbOf(p)}
+      <div class="chip-wrap" role="listitem" in:chipIn out:chipOut animate:flip={{ duration: flipMs() }}>
+        <button
+          type="button"
+          class="chip"
+          class:open={editing === p.id}
+          class:spoiler={p.spoiler}
+          aria-label={chipLabel(p, i, items.length)}
+          aria-expanded={editing === p.id}
+          onclick={() => onOpen?.(p.id)}
+        >
+          {#if thumb}
+            <img src={thumb} alt="" draggable="false" decoding="async" />
+          {:else}
+            <span class="glyph">
+              <Icon name={kind === "video" ? "play" : "attach"} size={20} />
+              {#if kind === "file" && fileExt(p.name)}<span class="ext">{fileExt(p.name)}</span>{/if}
+            </span>
+          {/if}
+          {#if p.spoiler}<span class="veil" aria-hidden="true"><Icon name="spoiler" size={18} /></span>{/if}
+          {#if kind === "video" && fmtDuration(durOf(p))}
+            <span class="dur">{fmtDuration(durOf(p))}</span>
+          {/if}
+        </button>
+        <button type="button" class="x" aria-label={removeLabel(p, i)} onclick={() => onRemove?.(p.id)}>
+          <span class="x-disc" aria-hidden="true"><Icon name="close" size={12} /></span>
+        </button>
+      </div>
+    {/each}
+    {#each staging as s (s.key)}
+      <div class="chip-wrap" role="listitem" in:chipIn out:chipOut>
+        <span class="chip busy" aria-label="Adding {s.kind === 'video' ? 'a video' : 'a photo'}">
+          {#if s.thumb}<img src={s.thumb} alt="" draggable="false" />{/if}
+          <span class="shade" aria-hidden="true"></span>
+          <svg class="ring" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /></svg>
+        </span>
+      </div>
+    {/each}
+    {#each Array.from({ length: loading }, (_, k) => k) as k (k)}
+      <div class="chip-wrap" role="listitem" in:chipIn out:chipOut>
+        <span class="chip busy" aria-label="Adding an attachment">
+          <span class="shade" aria-hidden="true"></span>
+          <svg class="ring" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /></svg>
+        </span>
+      </div>
+    {/each}
+  </div>
+{/if}
+
+<style>
+  /* 80 high: 64 chips, 12 above (room for the cross's reach) and 4 below. */
+  .chips {
+    display: flex;
+    align-items: center;
+    height: 80px;
+    box-sizing: border-box;
+    padding: var(--sp-3) var(--sp-3) var(--sp-1);
+    gap: var(--sp-4);
+    /* Edge to edge: the composer's form pads its sides by --sp-3, and the
+       strip's own 12 leading padding is measured from the screen. */
+    margin: 0 calc(-1 * var(--sp-3));
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chips::-webkit-scrollbar {
+    display: none;
+  }
+  .count {
+    flex: none;
+    margin-right: calc(-1 * var(--sp-1));
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .chip-wrap {
+    position: relative;
+    flex: none;
+    width: 64px;
+    height: 64px;
+  }
+  .chip {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 64px;
+    height: 64px;
+    padding: 0;
+    overflow: hidden;
+    border: none;
+    border-radius: 12px;
+    background: var(--bg-3);
+    color: var(--text-muted);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      transform var(--dur-quick) var(--ease-out),
+      box-shadow var(--dur-quick) var(--ease-out);
+  }
+  .chip:active {
+    transform: scale(0.95);
+  }
+  .chip.open {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .chip img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .chip.spoiler img {
+    filter: blur(10px) saturate(0.8);
+    transform: scale(1.15);
+  }
+  .glyph {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    color: var(--accent-hover);
+  }
+  .ext {
+    font-size: var(--fs-micro);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+  .veil {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.25);
+  }
+  .dur {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font-size: var(--fs-micro);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+  }
+  /* The cross: a 20 disc near the corner, inside a 48 target centred 12 in
+     from it, so the target reaches 12 past the chip's top and right edges
+     (the strip's 12 top padding and 16 gap leave it room). */
+  .x {
+    position: absolute;
+    top: -12px;
+    right: -12px;
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    background: transparent;
+    border: none;
+    -webkit-tap-highlight-color: transparent;
+    z-index: 1;
+  }
+  .x-disc {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--bg-2) 70%, transparent);
+    transition: transform var(--dur-quick) var(--ease-out);
+  }
+  .x:active .x-disc {
+    transform: scale(0.85);
+    background: color-mix(in srgb, var(--danger) 80%, black);
+  }
+  .x:focus-visible {
+    outline: none;
+  }
+  .x:focus-visible .x-disc {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+  }
+  /* A pick being read: a 40% scrim and a 2-wide ring. */
+  .chip.busy {
+    pointer-events: none;
+  }
+  /* Over the picture itself: black on every theme, as on a photograph. */
+  .shade {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.4);
+  }
+  .ring {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    animation: ring-turn 0.9s linear infinite;
+  }
+  .ring circle {
+    fill: none;
+    stroke: #fff;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-dasharray: 44 63;
+  }
+  @keyframes ring-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  :global(:root[data-motion="reduced"]) .ring {
+    animation-duration: 2.4s;
+  }
+</style>

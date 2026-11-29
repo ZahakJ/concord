@@ -17,6 +17,7 @@
   import ComposerDock from "./ComposerDock.svelte";
   import ExpressPanel from "./ExpressPanel.svelte";
   import AttachPanel from "./AttachPanel.svelte";
+  import ChipStrip from "./ChipStrip.svelte";
   import { next as dockNext, isPanel, isSearch, isExpress, isAttach, expressTab, KB_MIN } from "./lib/dock.js";
   import Menu from "./Menu.svelte";
   import { untrack, onDestroy, flushSync } from "svelte";
@@ -344,6 +345,11 @@
   let dock = $state("none");
   let lastExpress = "emoji";
   let fieldQuiet = $state(false); // inputmode="none" on the field
+  // Grid picks: what each staged item came from (its grid handle, thumbnail
+  // and length), kept beside `pending` rather than in it, so nothing of the
+  // grid can reach the attachment token. gridStaging: picks still being read.
+  let gridMeta = $state({});
+  let gridStaging = $state([]);
   const panelOpen = $derived(mobile && isPanel(dock));
   let kbFallback = 0;
   const kbNow = () => parseFloat(document.documentElement.style.getPropertyValue("--kb")) || 0;
@@ -2312,7 +2318,22 @@
         {/if}
       </div>
     {/if}
-    {#if pending.length || uploading > 0}
+    {#if pending.length || uploading > 0 || gridStaging.length}
+      {#if mobile}
+        <!-- The phone: one row of chips, the picture itself with a cross at
+             its corner; a tap opens the options below (att-edit). -->
+        <ChipStrip
+          items={pending}
+          staging={gridStaging}
+          loading={Math.max(0, uploading - gridStaging.length)}
+          max={PICK_MAX}
+          editing={editingAtt}
+          thumbOf={(p) => gridMeta[p.id]?.thumb || ""}
+          durOf={(p) => gridMeta[p.id]?.durMs || 0}
+          onOpen={(id) => (editingAtt = editingAtt === id ? "" : id)}
+          onRemove={removePending}
+        />
+      {:else}
       <div class="attach-tray">
         {#each pending as p (p.id)}
           <!-- One card per staged file, the shape it will have once sent: the
@@ -2446,6 +2467,7 @@
         {/each}
         {#if uploading > 0}<div class="att-chip loading"><span class="att-spin"></span></div>{/if}
       </div>
+      {/if}
       {#if pending.some((p) => p.asIs)}
         <!-- Said before the send, for a file the core sends unchanged (a
              document, most audio): pictures, videos and M4A audio are
