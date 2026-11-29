@@ -6,7 +6,11 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.regex.Pattern;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 import java.util.Locale;
@@ -16,15 +20,22 @@ import java.util.Locale;
  * market:, intent:, concord: and the rest, is refused here, before Capacitor's launchIntent could hand it to
  * another app. A plugin's shouldOverrideLoad can't do this: it is given the URL alone, not which frame asked.
  *
- * It also closes two of Capacitor's local-server routes to page script. /_capacitor_content_/ opens any
- * content:// URI with the app's own ContentResolver, so once the photo grid's permission is granted a script
- * could read every photo by its guessable MediaStore id, around ConcordMedia's handles and caps; Concord never
- * uses it, so it is refused outright. /_capacitor_file_/ opens any path the app can read, its keys and
- * databases included; Concord uses it only for files ShareIntake staged, so it answers inside that folder alone.
+ * It also keeps page script away from the app's own files. Capacitor's local server has two routes for that:
+ * /_capacitor_content_/ opens any content:// URI with the app's ContentResolver, and /_capacitor_file_/ opens
+ * any path the app can read, its keys and databases included. Concord never uses the first, so it is refused.
+ * The second it uses only to fetch the copies ShareIntake made of shared or picked files, so FrameGuard answers
+ * it itself, for a regular file directly inside that folder with the UUID name ShareIntake gives it, and never
+ * hands it to Capacitor: Capacitor opens a different string than the one a check would see (it strips the route
+ * from the whole path, not just its start). Any other path naming a Capacitor route is refused, and nothing is
+ * served at all if the server has been moved off the bundled assets (Capacitor's WebView plugin can do that; it
+ * is replaced by NoWebViewPlugin, and this is the second lock).
  */
 final class FrameGuard extends BridgeWebViewClient {
+    private final Bridge bridge;
+
     FrameGuard(Bridge bridge) {
         super(bridge);
+        this.bridge = bridge;
     }
 
     static boolean refuse(boolean mainFrame, String scheme) {
@@ -36,42 +47,71 @@ final class FrameGuard extends BridgeWebViewClient {
 
     static final String CONTENT_ROUTE = "/_capacitor_content_";
     static final String FILE_ROUTE = "/_capacitor_file_";
+    static final String ROUTE_MARK = "_capacitor_";
+    // Capacitor's bundled web assets (Bridge.DEFAULT_WEB_ASSET_DIR).
+    static final String ASSET_DIR = "public";
+    private static final Pattern STAGED_NAME =
+        Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
+    /** Whether a local-server path names a Capacitor route anywhere, so must not reach Capacitor. Pure. */
+    static boolean namesRoute(String path) {
+        return path != null && path.toLowerCase(Locale.ROOT).contains(ROUTE_MARK);
+    }
 
     /**
-     * Whether a local-server path may be served. shareDir is ShareIntake's folder, canonical. Paths outside both
-     * routes are Capacitor's bundled assets and pass. Pure, for tests.
+     * The staged copy a /_capacitor_file_ path names, or null to refuse. shareDir is ShareIntake's folder,
+     * canonical. The file must sit directly in it under a UUID name, and the path must name no other route.
+     * Pure apart from the canonicalisation, for tests.
      */
-    static boolean allowLocal(String path, String shareDir) {
-        if (path == null) return true;
-        if (path.startsWith(CONTENT_ROUTE)) return false;
-        if (!path.startsWith(FILE_ROUTE)) return true;
-        if (shareDir == null || shareDir.isEmpty()) return false;
+    static File stagedFile(String path, String shareDir) {
+        if (path == null || shareDir == null || shareDir.isEmpty()) return null;
+        if (!path.startsWith(FILE_ROUTE)) return null;
         String rest = path.substring(FILE_ROUTE.length());
-        String canon;
+        if (namesRoute(rest)) return null;
+        File f;
         try {
-            canon = new File(rest).getCanonicalPath();
+            f = new File(rest).getCanonicalFile();
         } catch (IOException e) {
-            return false;
+            return null;
         }
-        return canon.startsWith(shareDir + File.separator);
+        String parent = f.getParent();
+        if (parent == null || !parent.equals(shareDir)) return null;
+        if (!STAGED_NAME.matcher(f.getName()).matches()) return null;
+        return f;
+    }
+
+    private static WebResourceResponse forbidden() {
+        return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", null, new ByteArrayInputStream(new byte[0]));
+    }
+
+    private boolean isLocal(Uri u) {
+        String host = u.getHost();
+        return host != null && host.equalsIgnoreCase(bridge.getHost());
     }
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
         Uri u = request.getUrl();
+        // Every host, not just the app's: Capacitor decides for itself which authorities it serves.
+        if (!ASSET_DIR.equals(bridge.getServerBasePath())) return forbidden();
         String path = u.getPath();
-        if (path != null && (path.startsWith(CONTENT_ROUTE) || path.startsWith(FILE_ROUTE))) {
-            String share;
-            try {
-                share = ShareIntake.dir(view.getContext()).getCanonicalPath();
-            } catch (IOException e) {
-                share = null;
-            }
-            if (!allowLocal(path, share)) {
-                return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", null, new ByteArrayInputStream(new byte[0]));
-            }
+        if (!namesRoute(path)) return super.shouldInterceptRequest(view, request);
+        if (!isLocal(u) || !path.startsWith(FILE_ROUTE)) return forbidden();
+        String share;
+        try {
+            share = ShareIntake.dir(view.getContext()).getCanonicalPath();
+        } catch (IOException e) {
+            return forbidden();
         }
-        return super.shouldInterceptRequest(view, request);
+        File f = stagedFile(path, share);
+        if (f == null || !f.isFile()) return forbidden();
+        try {
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            return new WebResourceResponse("application/octet-stream", null, 200, "OK", headers, new FileInputStream(f));
+        } catch (IOException e) {
+            return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0]));
+        }
     }
 
     @Override
