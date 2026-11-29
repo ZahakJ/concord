@@ -30,6 +30,22 @@ public class MediaGridStateTest {
     }
 
     @Test
+    public void aLateCloseLeavesTheNewerSessionOpen() {
+        MediaGridState s = fresh();
+        String a = s.open();
+        String h = s.mint(MediaGridState.IMAGE, 7);
+        String b = s.open(); // a superseded panel's session is gone...
+        String hb = s.mint(MediaGridState.IMAGE, 7);
+        assertFalse(s.closeIf(a)); // ...and its late close is a no-op
+        assertTrue(s.isCurrent(b));
+        assertNotNull(s.resolve(hb));
+        assertNull(s.resolve(h));
+        assertFalse(s.closeIf(null));
+        assertTrue(s.closeIf(b));
+        assertFalse(s.isCurrent(b));
+    }
+
+    @Test
     public void capsAreTheDesignedOnes() {
         assertEquals(60, MediaGridState.LIST_MAX);
         assertEquals(24, MediaGridState.THUMBS_MAX);

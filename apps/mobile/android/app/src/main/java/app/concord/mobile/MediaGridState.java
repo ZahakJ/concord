@@ -113,6 +113,13 @@ final class MediaGridState {
         cursors.clear();
     }
 
+    /** Closes the session only when s is the current one; true when it did. */
+    boolean closeIf(String s) {
+        if (!isCurrent(s)) return false;
+        close();
+        return true;
+    }
+
     boolean isCurrent(String s) {
         return session != null && s != null && session.equals(s);
     }

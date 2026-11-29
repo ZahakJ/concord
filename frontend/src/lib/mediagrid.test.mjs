@@ -166,6 +166,134 @@ const cache = () => new ThumbCache(LRU_MAX, { make: () => `blob:${++made}`, revo
   eq(p.calls.some((c) => c[0] === "list"), false, "no list after close");
 }
 
+// ---- one native session at a time ----
+// The native side as it is: one current session, a new open() ends the last,
+// and every call naming any other is refused "stale session". closeAny: the
+// 0.67 build's close(), which ended whatever session was current.
+function native(total, { closeAny = false, refuse = 0 } = {}) {
+  const calls = [];
+  let n = 0;
+  let cur = "";
+  const stale = (s) => {
+    if (s !== cur) throw new Error("stale session");
+  };
+  return {
+    calls,
+    refuse, // the next `refuse` thumbs calls are refused "too many calls"
+    pause() {
+      cur = "";
+    },
+    async open() {
+      calls.push(["open"]);
+      cur = `n${++n}`;
+      return { session: cur };
+    },
+    async list({ session: s }) {
+      calls.push(["list", s]);
+      stale(s);
+      return { items: Array.from({ length: total }, (_, i) => ({ h: `${s}-${i}`, kind: "image", w: 4, hgt: 3, taken: 0 })) };
+    },
+    async thumbs({ session: s, handles }) {
+      calls.push(["thumbs", s, handles.length]);
+      stale(s);
+      if (this.refuse > 0) {
+        this.refuse--;
+        throw new Error("too many calls");
+      }
+      return { thumbs: Object.fromEntries(handles.map((h) => [h, "AA=="])), gone: [] };
+    },
+    async close({ session: s }) {
+      calls.push(["close", s]);
+      if (closeAny || s === cur) cur = "";
+    },
+  };
+}
+const settle = async (g) => {
+  for (let i = 0; i < 50 && (g.pumping || g.retryTimer || g.wanted.size); i++) await new Promise((r) => setTimeout(r, 2));
+};
+const shown = (g) => g.items.filter((it) => g.thumb(it.h)).length;
+
+{
+  // The device check: after Send the panel's session was replaced, and an
+  // open() from the superseded one (Composer's retry after "not in the
+  // foreground") landed late. It ended the new session natively, every
+  // thumbs call after was "stale session", swallowed, and the cells stayed
+  // empty however far one scrolled.
+  const p = native(10, { closeAny: true });
+  const old = new GridSession(p, { cache: cache() });
+  old.close(); // the next panel's endGrid, while old's retry was waiting
+  let lost = 0;
+  const g = new GridSession(p, { cache: cache(), onLost: () => lost++ });
+  await g.open();
+  eq(g.items.length, 10, "the new session lists");
+  await old.open(); // the retry wakes
+  eq(p.calls.filter((c) => c[0] === "open").length, 1, "a closed session never opens");
+  g.want(g.items.map((i) => i.h));
+  await settle(g);
+  eq(shown(g), 10, "every thumbnail arrives after a superseded open");
+  g.want(g.items.map((i) => i.h)); // a scroll
+  await settle(g);
+  eq(shown(g), 10, "and they stay");
+  eq(lost, 0, "nothing lost");
+}
+
+{
+  // The native side ended the session without the page seeing it hidden (a
+  // pause): the session says so (onLost) instead of leaving empty cells,
+  // and does not close what is now someone else's session.
+  const p = native(6);
+  let lost = 0;
+  const g = new GridSession(p, { cache: cache(), onLost: () => lost++ });
+  await g.open();
+  p.pause();
+  const other = await p.open(); // say, the next session already open
+  g.want(g.items.map((i) => i.h));
+  await settle(g);
+  eq(lost, 1, "a stale session is reported lost");
+  eq(g.closed, true, "and closed");
+  eq(p.calls.some((c) => c[0] === "close"), false, "no native close for a stale session");
+  const g2 = new GridSession(p, { cache: cache() });
+  await g2.open();
+  g2.want(g2.items.map((i) => i.h));
+  await settle(g2);
+  eq(shown(g2), 6, "the reopened session draws");
+  eq(other.session !== g2.session, true, "a fresh session");
+}
+
+{
+  // A refusal that passes (the call cap): the cells are asked for again by
+  // the session, once, after a pause, not in a loop and not only on scroll.
+  const p = native(30, { refuse: 1 });
+  let updates = 0;
+  const g = new GridSession(p, { cache: cache(), retryMs: 20, onUpdate: () => updates++ });
+  await g.open();
+  g.want(g.items.slice(0, 24).map((i) => i.h));
+  await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 5; i++) g.want(g.items.slice(0, 24).map((i) => i.h)); // redraws meanwhile
+  eq(p.calls.filter((c) => c[0] === "thumbs").length, 1, "no spin against a refusal");
+  await settle(g);
+  eq(shown(g), 24, "retried by itself");
+  eq(p.calls.filter((c) => c[0] === "thumbs").length, 2, "once");
+  g.close();
+}
+
+{
+  // Refresh: the library changed. Handles are per row in a session, so the
+  // thumbnails already fetched are kept, and nothing is fetched twice.
+  const p = native(8);
+  const g = new GridSession(p, { cache: cache() });
+  await g.open();
+  g.want(g.items.map((i) => i.h));
+  await settle(g);
+  const before = p.calls.filter((c) => c[0] === "thumbs").length;
+  await g.refresh();
+  g.want(g.items.map((i) => i.h));
+  await settle(g);
+  eq(shown(g), 8, "thumbnails survive a refresh");
+  eq(p.calls.filter((c) => c[0] === "thumbs").length, before, "not fetched again");
+  g.close();
+}
+
 eq(accessChanged({ code: "ACCESS_CHANGED" }), true, "code");
 eq(accessChanged(new Error("too many thumbnails")), false, "a rate refusal is not lost access");
 
