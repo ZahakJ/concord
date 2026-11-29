@@ -201,7 +201,10 @@
   $effect(() => {
     if (!pageEl || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(([entry]) => {
-      const kb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--kb")) || 0;
+      const css = getComputedStyle(document.documentElement);
+      // The keyboard or the composer's dock in its place: either one leaves
+      // the page this short.
+      const kb = Math.max(parseFloat(css.getPropertyValue("--kb")) || 0, parseFloat(css.getPropertyValue("--dock-h")) || 0);
       cramped = kb > 0 && entry.contentRect.height < CRAMPED_BELOW;
     });
     ro.observe(pageEl);
@@ -1036,13 +1039,22 @@
        was a 24px strip of the shell's --bg-2 under Home's --bg-1 tab bar, a
        seam where the bar visibly stopped short of the screen's edge. */
     --inset-b: max(var(--safe-bottom), var(--sa-bottom, 0px));
-    padding-bottom: var(--kb, 0px);
+    /* The keyboard, or the composer's dock panel in its place
+       (ComposerDock.svelte), whichever is taller: the swap between the two
+       then moves nothing above them. */
+    padding-bottom: max(var(--kb, 0px), var(--dock-h, 0px));
     padding-left: max(var(--safe-left), var(--sa-left, 0px));
     padding-right: max(var(--safe-right), var(--sa-right, 0px));
   }
   /* The two pages fill THIS, not the shell: an absolutely positioned child
      of the shell would stretch over the shell's own padding — the keyboard
      and the gesture bar — and the composer would be back under the IME. */
+  /* While the dock is up it pays the gesture bar inside itself, as the
+     keyboard does; the page paying it again would sit the composer that much
+     higher over the panel than over the keyboard. */
+  :global(:root[data-dock]) .mshell {
+    --inset-b: 0px;
+  }
   .stack {
     position: relative;
     flex: 1;
@@ -1660,7 +1672,7 @@
      gesture nav bar. */
   .drawer {
     padding-top: max(var(--safe-top), var(--sa-top, 0px));
-    padding-bottom: calc(max(var(--safe-bottom), var(--sa-bottom, 0px)) + var(--kb, 0px));
+    padding-bottom: calc(max(var(--safe-bottom), var(--sa-bottom, 0px)) + max(var(--kb, 0px), var(--dock-h, 0px)));
   }
   /* A hairline edge highlight so the panel's rim catches the light. */
   .drawer.right {

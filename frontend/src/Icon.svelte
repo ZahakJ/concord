@@ -15,6 +15,10 @@
     trash: "M3 4.5h10 M6.5 4V2.5h3V4 M4.5 4.5l.7 9h5.6l.7-9 M6.7 7v4 M9.3 7v4",
     smile: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12z M5.7 6.4h.01 M10.3 6.4h.01 M5.5 9.2a3.2 3.2 0 0 0 5 0",
     plus: "M8 3v10 M3 8h10",
+    // Phone composer dock: the emoji button's glyph while Express is open
+    // (tap returns to the keyboard), and the action row's "More".
+    keyboard: "M2 4.5h12v7H2z M4.5 6.6h.01 M6.8 6.6h.01 M9.2 6.6h.01 M11.5 6.6h.01 M4.5 8.8h.01 M11.5 8.8h.01 M6.5 9.4h3",
+    apps: "M3 3h3.5v3.5H3z M9.5 3H13v3.5H9.5z M3 9.5h3.5V13H3z M9.5 9.5H13V13H9.5z",
     eye: "M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
     eyeOff: "M6.2 6.3A2 2 0 0 0 8 10a2 2 0 0 0 1.8-1.2 M4.3 4.5A9.6 9.6 0 0 0 1.5 8s2.5 4.5 6.5 4.5c1.2 0 2.3-.4 3.2-.9 M6.6 3.7A6.6 6.6 0 0 1 8 3.5c4 0 6.5 4.5 6.5 4.5a12 12 0 0 1-2 2.6 M2 2l12 12",
     folder: "M2.5 4.5h3.4l1.3 1.6h6.3v6.9h-11z M2.5 7.6h11",
