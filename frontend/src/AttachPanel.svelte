@@ -105,47 +105,64 @@
           {/if}
         {:else if view === "hidden"}
           <div class="state">
-            <span class="state-ic" aria-hidden="true"><Icon name="screenOff" size={22} /></span>
-            <p class="state-h">Hidden while you share your screen</p>
-            <p class="state-sub">Your photos come back here when sharing stops.</p>
+            <div class="state-in">
+              <span class="state-ic" aria-hidden="true"><Icon name="screenOff" size={22} /></span>
+              <p class="state-h">Hidden while you share your screen</p>
+              <p class="state-sub">Your photos come back here when sharing stops.</p>
+            </div>
           </div>
         {:else if view === "empty"}
           <div class="state">
-            <span class="state-ic" aria-hidden="true"><Icon name="image" size={22} /></span>
-            <p class="state-h">No photos on this phone yet</p>
-            <button type="button" class="primary state-btn" onclick={onCamera}>
-              <Icon name="camera" size={16} /> Take a photo
-            </button>
+            <div class="state-in">
+              <span class="state-ic" aria-hidden="true"><Icon name="image" size={22} /></span>
+              <p class="state-h">No photos on this phone yet</p>
+              <div class="acts">
+                <button type="button" class="primary state-btn" onclick={onCamera}>
+                  <Icon name="camera" size={16} /> Take a photo
+                </button>
+              </div>
+            </div>
           </div>
         {:else if view === "loading"}
           <div class="state" aria-busy="true"></div>
         {:else}
           <!-- No thumbnails: three tilted cards in the brand light, then
                what the grid would be and how to get there. Nothing here asks
-               for anything until a button is pressed. -->
+               for anything until a button is pressed. The block is measured
+               against the panel (a size container) and steps down as the
+               panel gets shorter: smaller cards, then none, then the words
+               under the heading, the buttons side by side. -->
           <div class="state invite">
-            <div class="cards" aria-hidden="true">
-              <span class="card c1"></span>
-              <span class="card c2"><Icon name="image" size={20} /></span>
-              <span class="card c3"></span>
-            </div>
-            {#if view === "ask"}
-              <p class="state-h">Your recent photos, right here</p>
-              <p class="state-sub">Concord reads them on this phone only. Nothing is uploaded until you press Send.</p>
-              <button type="button" class="primary state-btn" onclick={onAsk} disabled={busy}>Show recent photos</button>
-              <button type="button" class="link quiet" onclick={onPicker}>Choose with Android's picker</button>
-            {:else if view === "web"}
-              <p class="state-h">Add a photo or a file</p>
-              <p class="state-sub">Nothing is uploaded until you press Send.</p>
-              <button type="button" class="primary state-btn" onclick={onPicker}>Photo or file</button>
-            {:else}
-              <p class="state-h">Add photos and videos</p>
-              <p class="state-sub">Android's picker shows your library. Concord gets only what you pick.</p>
-              <button type="button" class="primary state-btn" onclick={onPicker}>Choose photos</button>
-              {#if view === "declined"}
-                <button type="button" class="link quiet" onclick={onSettings}>Allow recent photos in Settings</button>
+            <div class="state-in">
+              <div class="cards" aria-hidden="true">
+                <span class="card c1"></span>
+                <span class="card c2"><Icon name="image" size={20} /></span>
+                <span class="card c3"></span>
+              </div>
+              {#if view === "ask"}
+                <p class="state-h">Your recent photos, right here</p>
+                <p class="state-sub">Concord reads them on this phone only. Nothing is uploaded until you press Send.</p>
+                <div class="acts">
+                  <button type="button" class="primary state-btn" onclick={onAsk} disabled={busy}>Show recent photos</button>
+                  <button type="button" class="link quiet" onclick={onPicker}>Choose with Android's picker</button>
+                </div>
+              {:else if view === "web"}
+                <p class="state-h">Add a photo or a file</p>
+                <p class="state-sub">Nothing is uploaded until you press Send.</p>
+                <div class="acts">
+                  <button type="button" class="primary state-btn" onclick={onPicker}>Photo or file</button>
+                </div>
+              {:else}
+                <p class="state-h">Add photos and videos</p>
+                <p class="state-sub">Android's picker shows your library. Concord gets only what you pick.</p>
+                <div class="acts">
+                  <button type="button" class="primary state-btn" onclick={onPicker}>Choose photos</button>
+                  {#if view === "declined"}
+                    <button type="button" class="link quiet" onclick={onSettings}>Allow recent photos in Settings</button>
+                  {/if}
+                </div>
               {/if}
-            {/if}
+            </div>
           </div>
         {/if}
       </div>
@@ -254,65 +271,142 @@
     animation: page-in var(--dur-quick) var(--ease-out);
   }
 
-  /* ---- the states ---- */
+  /* ---- the states ----
+     .state fills the grid area and is a size container; .state-in is the
+     block, centred by auto margins (so a block taller than the area starts
+     at its top and scrolls, never clipped above). Every child keeps its own
+     height: nothing is squeezed into, or drawn over, its neighbour. The
+     steps below trade the illustration, then the words, for room, against
+     the area's height (a 240 panel leaves 184; a compact landscape one,
+     104). */
   .state {
+    container: state / size;
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .state-in {
+    margin: auto 0;
+    display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 6px;
     padding: var(--sp-3) var(--sp-5);
     text-align: center;
-    overflow-y: auto;
+  }
+  .state-in > * {
+    flex: none;
   }
   .state-ic {
     display: grid;
     place-items: center;
     width: 48px;
     height: 48px;
-    margin-bottom: var(--sp-1);
+    margin-bottom: var(--sp-3);
     border-radius: 50%;
     background: var(--bg-3);
     color: var(--text-muted);
   }
   .state-h {
     margin: 0;
+    max-width: 36ch;
     font-size: var(--fs-body);
     font-weight: 650;
+    line-height: 1.3;
     color: var(--text);
     letter-spacing: -0.005em;
+    text-wrap: balance;
   }
   .state-sub {
-    margin: 0 0 var(--sp-2);
-    max-width: 32ch;
+    margin: 6px 0 0;
+    max-width: 34ch;
     font-size: var(--fs-compact);
     line-height: 1.45;
     color: var(--text-muted);
+    text-wrap: pretty;
+  }
+  .acts {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-top: var(--sp-4);
   }
   .state-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: var(--sp-2);
     min-height: 44px;
     padding: 0 22px;
     border-radius: 999px;
     font-size: var(--fs-ui);
     font-weight: 650;
+    white-space: nowrap;
   }
   .link.quiet {
     min-height: 44px;
+    margin-top: 2px;
     padding: 0 var(--sp-3);
     font-size: var(--fs-compact);
     font-weight: 550;
+    white-space: nowrap;
   }
   /* Three cards fanned out, lit by the brand gradient: what will be here. */
   .cards {
     position: relative;
     width: 132px;
     height: 76px;
-    margin-bottom: var(--sp-2);
+    margin-bottom: var(--sp-3);
+  }
+
+  /* Under 300: the cards at two thirds, the spacing a step tighter. */
+  @container state (max-height: 299px) {
+    .cards {
+      zoom: 0.66;
+      margin-bottom: var(--sp-3);
+    }
+    .acts {
+      margin-top: var(--sp-3);
+    }
+    .link.quiet {
+      min-height: 40px;
+      margin-top: 0;
+    }
+  }
+  /* Under 250: no cards; the words and the buttons carry it. (The round
+     icon of the hidden and empty states is small enough to stay.) */
+  @container state (max-height: 249px) {
+    .cards {
+      display: none;
+    }
+    .state-in {
+      padding-block: var(--sp-2);
+    }
+    .link.quiet {
+      min-height: 36px;
+    }
+  }
+  /* Under 175 (a compact landscape panel): the heading over one row of
+     buttons; the icon and the line under the heading go, the buttons say
+     enough. */
+  @container state (max-height: 174px) {
+    .state-sub,
+    .state-ic {
+      display: none;
+    }
+    .acts {
+      flex-direction: row;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: var(--sp-1) var(--sp-3);
+      margin-top: var(--sp-2);
+    }
+    .link.quiet {
+      min-height: 44px;
+    }
   }
   .card {
     position: absolute;
