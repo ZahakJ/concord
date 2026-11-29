@@ -23,4 +23,19 @@ public class FrameGuardTest {
         assertFalse(FrameGuard.refuse(true, "tel"));
         assertFalse(FrameGuard.refuse(true, "https"));
     }
+
+    @org.junit.Test
+    public void localRoutes() {
+        String share = "/data/user/0/app.concord.mobile/cache/share-in";
+        org.junit.Assert.assertTrue(FrameGuard.allowLocal("/index.html", share));
+        org.junit.Assert.assertTrue(FrameGuard.allowLocal("/assets/app.js", share));
+        org.junit.Assert.assertFalse(FrameGuard.allowLocal("/_capacitor_content_/media/external/images/media/1000000016", share));
+        org.junit.Assert.assertFalse(FrameGuard.allowLocal("/_capacitor_content_", share));
+        org.junit.Assert.assertTrue(FrameGuard.allowLocal("/_capacitor_file_" + share + "/5b3c-uuid", share));
+        org.junit.Assert.assertFalse(FrameGuard.allowLocal("/_capacitor_file_" + share, share));
+        org.junit.Assert.assertFalse(FrameGuard.allowLocal("/_capacitor_file_" + share + "/../../shared_prefs/concord.bio.xml", share));
+        org.junit.Assert.assertFalse(FrameGuard.allowLocal("/_capacitor_file_" + share + "-evil/x", share));
+        org.junit.Assert.assertFalse(FrameGuard.allowLocal("/_capacitor_file_/data/user/0/app.concord.mobile/files/x", share));
+        org.junit.Assert.assertFalse(FrameGuard.allowLocal("/_capacitor_file_/sdcard/x", null));
+    }
 }
