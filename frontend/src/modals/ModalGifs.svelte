@@ -32,6 +32,7 @@
   import { loadAttachment } from "../lib/attachments.js";
   import { pickedPicture } from "../lib/pickimage.js";
   import { PERM, has } from "../lib/perms.js";
+  import { ratio, balance, matchPack, DEAD_END, SOFT, explain as explainFor } from "../lib/gifgrid.js";
 
   let { onClose } = $props();
 
@@ -56,15 +57,7 @@
 
   // Search is a plain substring match over name and tags, run in memory over a
   // list we already hold. Deliberately dumb: nothing to send anywhere.
-  const filtered = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return gifs;
-    const terms = q.split(/\s+/);
-    return gifs.filter((x) => {
-      const hay = `${x.name} ${(x.tags || []).join(" ")}`.toLowerCase();
-      return terms.every((t) => hay.includes(t));
-    });
-  });
+  const filtered = $derived(matchPack(gifs, query));
 
   async function load() {
     if (!g) return;
@@ -94,25 +87,7 @@
   let gridW = $state(0);
   const nCols = $derived(Math.max(2, Math.min(5, Math.round(gridW / 150) || 2)));
 
-  // One number for both the packer's height estimate and the tile's rendered
-  // aspect-ratio — if they ever disagree, the column balance is a lie. The
-  // clamp stops a 10:1 banner or a 1:10 strip from wrecking a column; 0x0
-  // means the record didn't know, and 4:3 is the least-wrong guess.
-  function ratio(x) {
-    const r = x.w > 0 && x.h > 0 ? x.w / x.h : 4 / 3;
-    return Math.min(2.2, Math.max(0.55, r));
-  }
-  function balance(list, n) {
-    const cols = Array.from({ length: n }, () => []);
-    const hts = Array(n).fill(0);
-    for (const x of list) {
-      let k = 0;
-      for (let i = 1; i < n; i++) if (hts[i] < hts[k]) k = i;
-      cols[k].push(x);
-      hts[k] += 1 / ratio(x);
-    }
-    return cols;
-  }
+  // ratio and balance: lib/gifgrid.js, shared with the phone's GIF tab.
   const packColumns = $derived(balance(filtered, nCols));
 
   // Tiles fetch their image only when scrolled within a screen of view: one
@@ -297,7 +272,6 @@
   // "off" belongs here even though nothing is broken: leaving the input live
   // would invite someone to type a query the backend has been told to refuse.
   // Unlike the other two, this one has a fix the user owns, offered inline.
-  const DEAD_END = new Set(["no_rendezvous", "unavailable", "off"]);
   let thumbs = $state({});
   let thumbFailed = $state({});
   const startedThumbs = new Set();
@@ -326,41 +300,12 @@
   // explain turns a status into the sentence shown in place of results. It also
   // says what to DO about it, because "unavailable" on its own tells the user
   // nothing they can act on.
-  function explain(st) {
-    if (!st) return "";
-    switch (st.status) {
-      case "off":
-        return "GIF search is switched off, so nothing you type here is sent anywhere. The terms would go to your own rendezvous, which asks a GIF service on your behalf — the service never sees you, but whoever runs the node can see what you searched for.";
-      case "no_rendezvous":
-        return "You have no rendezvous configured, so there is nothing to search through. Add one under Settings → Connection — or use this guild's own GIFs, which need no server at all.";
-      case "unreachable":
-        return "Your rendezvous didn't answer, so there is nothing to search through right now. This guild's own GIFs still work — they come from members, not from a server.";
-      case "unavailable":
-        // The node's own detail names the provider it is configured for and the
-        // variable to set — including, if that provider is Tenor, that its
-        // public API no longer exists. Preferred over anything written here,
-        // because only the node knows how it was configured.
-        return st.detail
-          ? `Your rendezvous is reachable but can't search: ${st.detail}.`
-          : "Your rendezvous is reachable but has no GIF search key, so it can't search. Whoever runs it can set CONCORD_GIF_KEY on the rendezvous — with a key from developers.giphy.com — to turn this on.";
-      case "rate_limited":
-        return "Your rendezvous is limiting GIF requests right now. Wait a few seconds and try again.";
-      case "expired":
-        return "Those results went stale — the rendezvous restarted since you searched. Search again.";
-      case "upstream":
-        return `Your rendezvous couldn't reach ${source}${st.detail ? ` (${st.detail})` : ""}. That's between it and ${source}; nothing on your machine is wrong.`;
-      case "bad_request":
-        return st.detail || "That search couldn't be run.";
-      default:
-        return st.detail || "GIF search isn't working right now.";
-    }
-  }
+  const explain = (st) => explainFor(st, source);
 
   // Probed when the tab is first opened, so an unusable tab explains itself
   // BEFORE the user types rather than after they've handed over a query.
   // SOFT: states that are somebody's settled choice rather than something
   // going wrong, so the notice is plain rather than a warning colour.
-  const SOFT = new Set(["unavailable", "off"]);
 
   // Flipping the switch from here must re-probe, because probe() answers once
   // per open and would otherwise leave the tab reporting the old verdict.

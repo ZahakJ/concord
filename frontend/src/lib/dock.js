@@ -32,7 +32,7 @@ export const wantsKeyboard = (s) => s === "keyboard" || isSearch(s);
 // "gif"), which the emoji button reopens.
 //
 // Events: tapField, kbHidden, tapPlus, tapEmoji, tapMore, tapPhotosBack,
-// tabEmoji, tabGif, tapSearch, searchBack, systemBack, openModal, reset, send,
+// tabEmoji, tabGif, openGif, tapSearch, searchBack, systemBack, openModal, reset, send,
 // pick.
 export function next(state, ev, ctx = {}) {
   const s = state === "sticker" ? "gif" : PANEL_SET.has(state) || state === "keyboard" ? state : "none";
@@ -58,6 +58,9 @@ export function next(state, ev, ctx = {}) {
       return s === "attach" ? "attach.more" : s;
     case "tapPhotosBack":
       return s === "attach.more" ? "attach" : s;
+    case "openGif":
+      // The More page's GIF tile: straight to the GIF tab, from anywhere.
+      return "gif";
     case "tabGif":
       return s === "emoji" ? "gif" : s;
     case "tabEmoji":
