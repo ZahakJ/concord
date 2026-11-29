@@ -14,6 +14,9 @@
   import { roving } from "./lib/roving.js";
   import { pushLayer } from "./lib/navstack.svelte.js";
   import EmojiPicker from "./EmojiPicker.svelte";
+  import ComposerDock from "./ComposerDock.svelte";
+  import ExpressPanel from "./ExpressPanel.svelte";
+  import { next as dockNext, isPanel, isSearch, isExpress, expressTab, KB_MIN } from "./lib/dock.js";
   import BottomSheet from "./BottomSheet.svelte";
   import Menu from "./Menu.svelte";
   import { untrack, onDestroy, flushSync } from "svelte";
@@ -329,6 +332,98 @@
   // TOP of it like a keyboard accessory instead of behind it.
   let pickerH = $state(0);
 
+  // ---- the phone's dock (ComposerDock, lib/dock.js) ----
+  //
+  // On a phone "+" and the emoji button open a panel in the keyboard's place
+  // instead of a sheet over the conversation. `dock` is which of them (or the
+  // keyboard, or nothing) owns the space under the composer; every change
+  // goes through dockEv, so the rules live in one table (lib/dock.js).
+  //
+  // While a panel is open the field keeps focus with inputmode="none": the
+  // caret stays where it was, emoji land at it, and no keyboard comes up.
+  // Tapping the field gives the keyboard back inside the same tap.
+  let dock = $state("none");
+  let lastExpress = "emoji";
+  let fieldQuiet = $state(false); // inputmode="none" on the field
+  const panelOpen = $derived(mobile && isPanel(dock));
+  let kbFallback = 0;
+  const kbNow = () => parseFloat(document.documentElement.style.getPropertyValue("--kb")) || 0;
+  function dockEv(ev) {
+    const was = dock;
+    const n = dockNext(was, ev, { lastExpress });
+    if (isExpress(n)) lastExpress = expressTab(n);
+    if (n === was) return n;
+    dock = n;
+    if (isPanel(n) && !isPanel(was)) quietField();
+    else if (n === "none" && isPanel(was)) releaseField();
+    return n;
+  }
+  // Into a panel: the field stays focused if it was (the keyboard goes down
+  // under inputmode="none"), and is not focused if it was not, so opening a
+  // panel from rest never raises a keyboard first.
+  function quietField() {
+    fieldQuiet = true;
+    flushSync();
+    clearTimeout(kbFallback);
+    // A WebView that ignores a change of inputmode keeps its keyboard up. Then
+    // the field lets go of focus instead; its selection survives, so a pick
+    // still lands where the caret was.
+    kbFallback = setTimeout(() => {
+      if (!isPanel(dock) || isSearch(dock)) return;
+      if (kbNow() > KB_MIN && document.activeElement === composerEl) composerEl.blur();
+    }, 450);
+  }
+  // Out to nothing: blur first, so dropping inputmode="none" cannot raise
+  // the keyboard on its way out.
+  function releaseField() {
+    clearTimeout(kbFallback);
+    if (document.activeElement === composerEl) composerEl.blur();
+    fieldQuiet = false;
+  }
+  // The keyboard, from inside a tap (the field's own, or the keyboard glyph).
+  function raiseKeyboard() {
+    clearTimeout(kbFallback);
+    fieldQuiet = false;
+    flushSync();
+    const el = composerEl;
+    if (!el) return;
+    // A field already focused under inputmode="none" does not show the
+    // keyboard when the mode changes; a fresh focus inside the tap does.
+    if (document.activeElement === el) el.blur();
+    el.focus({ preventScroll: true });
+  }
+  let fieldWasFocused = false;
+  function onFieldPointerDown() {
+    fieldWasFocused = document.activeElement === composerEl;
+    if (panelOpen) {
+      // Before the browser's own focus, so it raises the keyboard.
+      fieldQuiet = false;
+      flushSync();
+    }
+  }
+  function onFieldClick() {
+    if (!panelOpen) return;
+    if (fieldWasFocused) raiseKeyboard();
+    dockEv("tapField");
+  }
+  function onFieldFocus() {
+    if (mobile && !fieldQuiet && dock === "none") dock = "keyboard";
+  }
+  function onFieldBlur() {
+    if (dock === "keyboard") dock = "none";
+  }
+  // Hardware back (and Escape) closes a panel before anything under it.
+  // Keyed on the search strip too: back there returns to the full panel,
+  // which then needs a layer of its own.
+  const dockLayer = $derived(panelOpen ? (isSearch(dock) ? "strip" : "panel") : "");
+  $effect(() => {
+    if (dockLayer) return pushLayer("panel", () => dockEv("systemBack"));
+  });
+  // A dialog opened from anywhere closes the dock first.
+  $effect(() => {
+    if (S.modal && panelOpen) untrack(() => dockEv("openModal"));
+  });
+
   // Publish the composer's height as --composer-h, so the toast stack can sit
   // ABOVE it instead of on top of it. Toasts were pinned to the bottom-right
   // corner, which on every desktop window is precisely where the composer's
@@ -396,6 +491,7 @@
       // it into whichever conversation came next cost.
       stashStaged(prevChannel, pending);
       pending = takeStaged(cur);
+      dockEv("reset");
       editingAtt = "";
       prevChannel = cur;
       queueAutosize();
@@ -1649,6 +1745,9 @@
       S.pickerTarget = null;
       return;
     }
+    insertEmoji(e);
+  }
+  function insertEmoji(e) {
     // Insert at the caret the way accept() does. `draft += e` put the emoji at
     // the END of the message however far back you'd moved to fix a typo.
     const start = composerEl?.selectionStart ?? draft.length;
@@ -1673,6 +1772,13 @@
   }
 
   function toggleEmojiPicker() {
+    if (mobile) {
+      // The dock's Express panel; while it is open this is the keyboard key.
+      haptic("light");
+      if (isExpress(dock)) raiseKeyboard();
+      dockEv("tapEmoji");
+      return;
+    }
     if (S.pickerTarget === "composer") {
       S.pickerTarget = null;
       return;
@@ -1979,7 +2085,12 @@
     onblur={() => {
       hasSel = false;
       setTimeout(() => (suggest = null), 150);
+      onFieldBlur();
     }}
+    inputmode={fieldQuiet ? "none" : undefined}
+    onpointerdown={onFieldPointerDown}
+    onclick={onFieldClick}
+    onfocus={onFieldFocus}
   ></textarea>
   <!-- Shown only while an override is in force. Off by default it costs the
        people who never write bidirectional text nothing at all, and the ones
@@ -2046,7 +2157,10 @@
       {/each}
     </div>
   {/if}
-  {#if S.pickerTarget}
+  <!-- On a phone the composer's own emoji picker is the dock's Express panel;
+       a reaction picker (pickerTarget is a message) keeps the sheet, since
+       there is no composer to dock it under. -->
+  {#if S.pickerTarget && !(mobile && S.pickerTarget === "composer")}
     <!-- onHeight: on a phone the picker is a fixed panel at the bottom edge, so
          it covered the very box it types into. Reporting its height lets the
          composer sit on top of it, the way a keyboard accessory bar does. -->
@@ -2506,15 +2620,25 @@
           <Icon name="plus" size={22} />
         </button>
         {@render draftBox()}
+        <!-- While Express is open this is the way back to the keyboard, and
+             says so with its glyph. Neither it nor "+" takes focus from the
+             field: the caret, and whichever of keyboard or panel is up, stay. -->
         <button
           type="button"
-          class="iconbtn"
-          use:tooltip={"Emoji"}
-          aria-label="Emoji picker"
+          class="iconbtn xbtn"
+          class:on={isExpress(dock)}
+          use:tooltip={isExpress(dock) ? "Keyboard" : "Emoji"}
+          aria-label={isExpress(dock) ? "Back to the keyboard" : "Emoji and GIFs"}
+          aria-expanded={isExpress(dock)}
+          aria-controls="composer-dock"
           disabled={!ch}
+          onpointerdown={(e) => e.preventDefault()}
+          onmousedown={(e) => e.preventDefault()}
           onclick={toggleEmojiPicker}
         >
-          <Icon name="smile" size={22} />
+          {#key isExpress(dock)}
+            <span class="xbtn-ic"><Icon name={isExpress(dock) ? "keyboard" : "smile"} size={22} /></span>
+          {/key}
         </button>
         {#if canRecord && !hasDraft}
           <!-- Mic and send share one slot, the way every phone messenger does
@@ -2688,6 +2812,35 @@
   </form>
   {/if}
 </div>
+
+{#if mobile}
+  <ComposerDock mode={dock} anchor={wrapEl} onKbHidden={() => dockEv("kbHidden")}>
+    {#snippet express(m, { strip, cramped })}
+      <ExpressPanel
+        mode={m}
+        {strip}
+        {cramped}
+        onEvent={(ev) => {
+          if (ev === "tabGif") {
+            // The GIF tab, until it lives in the panel: the dialog.
+            dockEv("openModal");
+            S.modal = { kind: "gifs" };
+            return;
+          }
+          dockEv(ev);
+          if (ev === "searchBack" && composerEl && document.activeElement !== composerEl) {
+            // The caret comes back to the field, quietly.
+            composerEl.focus({ preventScroll: true });
+          }
+        }}
+        onEmoji={(e) => {
+          insertEmoji(e);
+          dockEv("pick");
+        }}
+      />
+    {/snippet}
+  </ComposerDock>
+{/if}
 
 {#if moreOpen}
   <!-- A sheet, not a popover: this is the phone's "everything else" tray. A
@@ -4050,6 +4203,30 @@
     border-radius: 20px;
     min-height: 40px;
     padding: 9px 14px;
+  }
+  /* The emoji key: its glyph turns to a keyboard while Express is open, and
+     the new glyph arrives with a small turn so the change is noticed. */
+  .composer.mobile .xbtn.on {
+    color: var(--accent-hover);
+  }
+  .xbtn-ic {
+    display: grid;
+    place-items: center;
+    animation: xbtn-in 160ms var(--ease-out);
+  }
+  @keyframes xbtn-in {
+    from {
+      opacity: 0;
+      transform: scale(0.72) rotate(-24deg);
+    }
+  }
+  :global(:root[data-motion="reduced"]) .xbtn-ic {
+    animation: xbtn-fade 80ms linear;
+  }
+  @keyframes xbtn-fade {
+    from {
+      opacity: 0;
+    }
   }
   .composer.mobile .morebtn,
   .composer.mobile .mic-round {
