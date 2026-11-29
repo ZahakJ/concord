@@ -1949,6 +1949,7 @@
   let gridLive = $state(""); // the session id the badges belong to
   let gridEmpty = $state(false);
   let asking = $state(false);
+  let gridLosses = []; // when sessions were lost lately (onLost)
   // Devtools: window.__concordMediaForce = "ask" | "declined" | "partial" | …
   // (FORCEABLE in lib/mediagrid.js), read each time the panel opens.
   let gridForce = $state("");
@@ -1979,11 +1980,20 @@
         gridEmpty = g.done && g.items.length === 0;
         gridTick++;
       },
+      // Access changed, or the native side ended the session under us (a
+      // pause the page never saw as hidden): a fresh session at once, so the
+      // cells never sit empty. Three in ten seconds is a fault, not a
+      // hiccup; the grid then waits for the panel to be opened again.
       onLost: () => {
         if (gridSess !== g) return;
         gridSess = null;
         gridLive = "";
-        readAccess().then(() => isAttach(dock) && startGrid());
+        gridTick++;
+        const now = Date.now();
+        gridLosses = gridLosses.filter((t) => now - t < 10_000);
+        gridLosses.push(now);
+        if (gridLosses.length > 3) return;
+        readAccess().then(() => isAttach(dock) && !gridSess && startGrid());
       },
     });
     gridSess = g;
@@ -1999,6 +2009,9 @@
         if (gridSess !== g) return;
         if (!/foreground/.test(String(err?.message || err)) || i === 3) break;
         await new Promise((r) => setTimeout(r, 250));
+        // Superseded while waiting: opening now would end the newer
+        // session on the native side, which holds one at a time.
+        if (gridSess !== g) return;
       }
     }
     if (gridSess === g) endGrid();
@@ -2009,6 +2022,7 @@
     if (!attachOpen) return;
     untrack(() => {
       gridForce = (typeof window !== "undefined" && window.__concordMediaForce) || "";
+      gridLosses = [];
       readAccess().then(() => attachOpen && startGrid());
     });
     // Back from Settings, or from another app: access may have changed, and

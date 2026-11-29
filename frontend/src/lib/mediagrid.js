@@ -108,15 +108,28 @@ function b64ToUrl(b64) {
 // Settings. The session is over; re-read access() and redraw, do not retry.
 export const accessChanged = (err) => err?.code === "ACCESS_CHANGED" || /access changed/.test(String(err?.message || err));
 
+// "stale session": the native side no longer knows this session (the app was
+// paused, or another open() replaced it). Nothing it holds will ever answer
+// again, so it is over just as surely: the page opens a fresh one.
+export const staleSession = (err) => /stale session/.test(String(err?.message || err));
+
+// Any other refusal (the per-minute caps, "not in the foreground", "locked")
+// passes; the session waits RETRY_MS and asks again by itself.
+export const RETRY_MS = 1000;
+
 // GridSession: one open panel's worth of the library. Pages in 60 at a time,
 // fetches thumbnails in batches of 24 for what is near the screen, and ends
 // (handles, cursors and every blob URL) on close. Everything it learns goes
-// through onUpdate, so the component only redraws.
+// through onUpdate, so the component only redraws. A session that is no
+// longer the native side's (onLost) never lingers on screen as empty cells.
 export class GridSession {
-  constructor(plugin, { onUpdate = () => {}, onLost = () => {}, cache } = {}) {
+  constructor(plugin, { onUpdate = () => {}, onLost = () => {}, cache, retryMs = RETRY_MS } = {}) {
     this.p = plugin;
     this.onUpdate = onUpdate;
     this.onLost = onLost;
+    this.retryMs = retryMs;
+    this.retryTimer = 0;
+    this.listCool = 0;
     this.cache = cache || new ThumbCache();
     this.session = "";
     this.items = [];
@@ -128,7 +141,10 @@ export class GridSession {
     this.gone = new Set();
   }
 
+  // Once closed, a session never opens: the native side holds one session at
+  // a time, so a late open from a superseded panel would end the live one.
   async open() {
+    if (this.closed) return;
     const { session } = await this.p.open();
     if (this.closed) {
       this.p.close({ session }).catch?.(() => {});
@@ -144,7 +160,7 @@ export class GridSession {
 
   // The next page; nothing while one is on its way or after the last.
   async more() {
-    if (this.loading || this.done || !this.session || this.closed) return;
+    if (this.loading || this.done || !this.session || this.closed || Date.now() < this.listCool) return;
     this.loading = true;
     try {
       const args = { session: this.session, limit: PAGE };
@@ -154,7 +170,7 @@ export class GridSession {
       this.items = [...this.items, ...(r?.items || [])];
       this.next = r?.next || null;
     } catch (err) {
-      this.fail(err);
+      if (!this.fail(err)) this.later(() => this.onUpdate(), true);
     } finally {
       this.loading = false;
       if (!this.closed) this.onUpdate();
@@ -169,10 +185,13 @@ export class GridSession {
     try {
       const r = await this.p.list({ session: this.session, limit: PAGE });
       if (this.closed) return;
-      // New handles every time, so the old page is replaced and paging
-      // starts over from it.
+      // The handles of rows already shown come back the same (the native
+      // side keeps one per row a session), so their thumbnails stay; paging
+      // starts over from the new first page. Something that was gone may be
+      // readable again: it is asked for once more.
       this.items = r?.items || [];
       this.next = r?.next || null;
+      this.gone.clear();
     } catch (err) {
       this.fail(err);
     } finally {
@@ -193,7 +212,7 @@ export class GridSession {
   }
 
   async pump() {
-    if (this.pumping || this.closed || !this.session) return;
+    if (this.pumping || this.closed || !this.session || this.retryTimer) return;
     this.pumping = true;
     try {
       while (this.wanted.size && !this.closed) {
@@ -202,17 +221,26 @@ export class GridSession {
           this.wanted.delete(h);
           this.inflight.add(h);
         }
+        let refused = false;
         try {
           const r = await this.p.thumbs({ session: this.session, handles: batch });
           if (this.closed) return;
           for (const [h, b64] of Object.entries(r?.thumbs || {})) this.cache.put(h, b64);
           for (const h of r?.gone || []) this.gone.add(h);
         } catch (err) {
-          // A rate refusal: those cells stay on their placeholder and ask again
-          // when next scrolled to.
-          if (accessChanged(err)) return this.fail(err);
+          if (this.fail(err)) return;
+          // A refusal that passes (a cap, the app not yet in front): those
+          // cells keep their places and are asked for again shortly, by the
+          // session itself rather than at the next scroll, and without
+          // spinning against the refusal meanwhile.
+          refused = true;
         } finally {
           for (const h of batch) this.inflight.delete(h);
+        }
+        if (refused) {
+          for (const h of batch) if (!this.cache.has(h)) this.wanted.add(h);
+          this.later(() => this.pump());
+          return;
         }
         this.onUpdate();
       }
@@ -221,27 +249,50 @@ export class GridSession {
     }
   }
 
+  // Runs fn after retryMs, once; list: also holds more() back until then.
+  later(fn, list = false) {
+    if (this.closed) return;
+    if (list) {
+      this.listCool = Date.now() + this.retryMs;
+      setTimeout(() => !this.closed && fn(), this.retryMs);
+      return;
+    }
+    if (this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = 0;
+      if (!this.closed) fn();
+    }, this.retryMs);
+  }
+
   // One cell's original, as a share-shaped result for stageShare.
   stage(hs) {
     return this.p.stage({ session: this.session, handles: hs });
   }
 
+  // The session is over (access changed, or the native side no longer knows
+  // it): close it and tell the page, which re-reads access and opens a new
+  // one. True when it was over.
   fail(err) {
-    if (accessChanged(err)) {
-      this.close();
-      this.onLost();
-    }
+    const stale = staleSession(err);
+    if (!stale && !accessChanged(err)) return false;
+    // A stale session is not the native side's to close any more; the
+    // current one may be someone else's.
+    this.close({ native: !stale });
+    this.onLost(err);
+    return true;
   }
 
-  close() {
+  close({ native = true } = {}) {
     if (this.closed) return;
     this.closed = true;
     const s = this.session;
     this.session = "";
     this.items = [];
     this.wanted.clear();
+    clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
     this.cache.clear();
-    if (s) Promise.resolve(this.p.close({ session: s })).catch(() => {});
+    if (s && native) Promise.resolve(this.p.close({ session: s })).catch(() => {});
   }
 }
 

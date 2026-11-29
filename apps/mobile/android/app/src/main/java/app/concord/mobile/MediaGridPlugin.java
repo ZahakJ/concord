@@ -48,7 +48,7 @@ import java.util.concurrent.Executors;
  *   list(session, cursor?, limit<=60)    newest first: {h, kind, w, hgt, durMs, taken}
  *   thumbs(session, handles<=24)         256-px JPEGs re-encoded here; 600 a minute
  *   stage(session, handles<=10)          private copies, neutral names, via ShareIntake
- *   close(session)
+ *   close(session)   that session only; any other is left open
  *   event mediaChanged, debounced 1 s, only while a session is open
  *
  * What never crosses the bridge: a MediaStore id, a URI, a path in the
@@ -189,9 +189,17 @@ public class MediaGridPlugin extends Plugin {
         call.resolve(o);
     }
 
+    /**
+     * Ends the named session, and only that one: a late close from a page
+     * that has since opened another must not end the newer session.
+     */
     @PluginMethod
     public void close(PluginCall call) {
-        endSession();
+        boolean ended;
+        synchronized (state) {
+            ended = state.closeIf(call.getString("session"));
+        }
+        if (ended) watch(false);
         call.resolve();
     }
 
