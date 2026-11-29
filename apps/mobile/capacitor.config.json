@@ -7,7 +7,9 @@
     "androidScheme": "http"
   },
   "android": {
-    "backgroundColor": "#FF16181C"
+    "_comment": "resolveServiceWorkerRequests is off: Concord registers no service worker, and Capacitor would answer a worker's requests from its local server without FrameGuard's checks (the file and content routes).",
+    "backgroundColor": "#FF16181C",
+    "resolveServiceWorkerRequests": false
   },
   "plugins": {
     "App": {
