@@ -51,6 +51,12 @@ public class MainActivity extends BridgeActivity {
         // Local plugins must be registered before super.onCreate wires the bridge.
         registerPlugin(ConcordCorePlugin.class);
         registerPlugin(CallAudioPlugin.class);
+        // Capacitor's WebView, CapacitorHttp and CapacitorCookies plugins, replaced by empty ones of the same
+        // name (FrameGuard). A server path an older build let page script persist is dropped before the bridge reads it.
+        registerPlugin(NoWebViewPlugin.class);
+        registerPlugin(NoHttpPlugin.class);
+        registerPlugin(NoCookiesPlugin.class);
+        getSharedPreferences("CapWebViewSettings", MODE_PRIVATE).edit().clear().commit();
         super.onCreate(savedInstanceState);
         if (webViewTooOld) {
             WebViewGate.showTooOld(this);
@@ -108,7 +114,12 @@ public class MainActivity extends BridgeActivity {
         if (webViewTooOld) return;
         super.load();
         // Before the page can make a frame: subframes navigate over http(s) only (FrameGuard).
-        if (bridge != null) bridge.setWebViewClient(new FrameGuard(bridge));
+        if (bridge != null) {
+            bridge.setWebViewClient(new FrameGuard(bridge));
+            // The page is served by the local server; it never needs file:// or content:// itself.
+            bridge.getWebView().getSettings().setAllowFileAccess(false);
+            bridge.getWebView().getSettings().setAllowContentAccess(false);
+        }
     }
 
     @Override
