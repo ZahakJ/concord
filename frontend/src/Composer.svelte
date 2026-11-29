@@ -16,8 +16,8 @@
   import EmojiPicker from "./EmojiPicker.svelte";
   import ComposerDock from "./ComposerDock.svelte";
   import ExpressPanel from "./ExpressPanel.svelte";
-  import { next as dockNext, isPanel, isSearch, isExpress, expressTab, KB_MIN } from "./lib/dock.js";
-  import BottomSheet from "./BottomSheet.svelte";
+  import AttachPanel from "./AttachPanel.svelte";
+  import { next as dockNext, isPanel, isSearch, isExpress, isAttach, expressTab, KB_MIN } from "./lib/dock.js";
   import Menu from "./Menu.svelte";
   import { untrack, onDestroy, flushSync } from "svelte";
   import { replaceShortcodes, activeShortcode, searchEmoji } from "./lib/emoji.js";
@@ -50,7 +50,7 @@
   import { displayFileName } from "./lib/attachments.js";
   import { fmtBytes } from "./lib/chronicle.js";
   import { midTrunc, fileLabel } from "./lib/attachments.js";
-  import { nativePicker, pickAndStage } from "./lib/pickmedia.js";
+  import { nativePicker, pickAndStage, PICK_MAX } from "./lib/pickmedia.js";
   import { cachedAttachment } from "./lib/attachments.js";
   import { voiceMembersFor } from "./lib/state.svelte.js";
   import {
@@ -322,12 +322,11 @@
     const el = composerEl;
     hasSel = !!el && document.activeElement === el && el.selectionEnd > el.selectionStart;
   }
-  // The phone composer is ONE row — "+", the text, emoji, and mic-or-send. The
-  // other five controls (GIF, poll, formatting, advanced compose, schedule) live
-  // in this sheet. Eight 44px targets came to 352px, which wrapped to a second
-  // row at 393px and a third at 360px, and the row's height then changed on the
-  // first keystroke as the mic dropped out.
-  let moreOpen = $state(false);
+  // The phone composer is ONE row — "+", the text, emoji, and mic-or-send.
+  // Everything else "+" offers is in the dock's Attach panel (below). Eight
+  // 44px targets came to 352px, which wrapped to a second row at 393px and a
+  // third at 360px, and the row's height then changed on the first keystroke
+  // as the mic dropped out.
   // Height of the mobile emoji panel while it's open, so the composer can sit ON
   // TOP of it like a keyboard accessory instead of behind it.
   let pickerH = $state(0);
@@ -1789,19 +1788,24 @@
     S.pickerTarget = "composer";
   }
 
-  // ---- the "+" sheet (phone) ----
+  // ---- "+" on the phone: the dock's Attach panel ----
   function openMore() {
     haptic("light");
-    composerEl?.blur(); // same reason as the emoji panel
-    moreOpen = true;
-    loadRecent();
+    dockEv("tapPlus");
   }
-  // Every row does its thing and dismisses — a sheet that stays up over the
-  // modal it just opened is a second scrim to get out of.
-  function fromSheet(run) {
-    moreOpen = false;
-    run();
+  // An action from the panel. One that opens a dialog closes the dock first
+  // (the S.modal effect above), so no panel stands under the dialog; a switch
+  // (seal, formatting) flips and the panel stays, lit; the pickers leave the
+  // panel up for the next pick.
+  function runDockAction(it) {
+    if (it.disabled) return;
+    haptic("light");
+    it.run();
   }
+  // "Recent" on the More page: asked for when that page opens.
+  $effect(() => {
+    if (dock === "attach.more") untrack(loadRecent);
+  });
 
   // ---- "Recent": what this account sent or received lately, anywhere ----
   // Asked of the core only when the menu or the sheet opens (lib/recent.js),
@@ -1829,9 +1833,14 @@
   $effect(() => {
     if (!recentOk) untrack(clearRecent);
   });
-  // The phone's sheet closing.
+  // The phone's panel closing.
   $effect(() => {
-    if (!moreOpen) untrack(clearRecent);
+    if (!isAttach(dock)) untrack(clearRecent);
+  });
+  // Sharing starting, or a guest arriving: the panel closes, and with it every
+  // thumbnail it held.
+  $effect(() => {
+    if (!recentOk && panelOpen) untrack(() => dockEv("reset"));
   });
   async function listRecent() {
     try {
@@ -1916,6 +1925,8 @@
   // library, the app gets only what is picked, and no permission is asked.
   // "Photo or file" is then "Files", the document picker it always was.
   const picker = nativePicker(typeof window !== "undefined" ? window.Capacitor : null);
+  // What the Attach panel's grid area shows (AttachPanel's VIEWS).
+  const attachView = $derived(!recentOk ? "hidden" : !picker ? "web" : "unsupported");
   let picking = $state(false);
   async function pickPhotos() {
     if (picking) return;
@@ -1931,18 +1942,18 @@
   }
   const addItems = $derived(
     [
-      picker && { id: "media", label: "Photos and videos", icon: "image", wide: true, title: "Pick up to 10 from your photos — Concord sees only what you pick", disabled: !ch || uploading > 0 || picking, run: pickPhotos },
-      { id: "file", label: picker ? "Files" : "Photo or file", icon: "attach", title: "Up to 5 MB images, 25 MB files", disabled: !ch || uploading > 0, run: () => fileInput.click() },
+      picker && { id: "media", row: true, label: "Photos and videos", icon: "image", wide: true, title: "Pick up to 10 from your photos — Concord sees only what you pick", disabled: !ch || uploading > 0 || picking, run: pickPhotos },
+      { id: "file", row: true, label: picker ? "Files" : "Photo or file", icon: "attach", title: "Up to 5 MB images, 25 MB files", disabled: !ch || uploading > 0, run: () => fileInput.click() },
       // coarse, not mobile: the sheet also shows in a narrowed desktop window,
       // where "take a photo" would open a file picker and shrug.
-      coarse && { id: "camera", label: "Camera", icon: "camera", title: "Straight from the camera", disabled: !ch, run: () => cameraInput.click() },
+      coarse && { id: "camera", row: true, label: "Camera", icon: "camera", title: "Straight from the camera", disabled: !ch, run: () => cameraInput.click() },
       // No vendor named: which service the Search tab reaches is the
       // rendezvous operator's choice, and the picker reports it.
       { id: "gif", label: "GIF", icon: "image", glyph: "GIF", title: "This guild's pack, or a search via your rendezvous", disabled: !ch, run: () => (S.modal = { kind: "gifs" }) },
       // The phone records from the bar's own mic button.
       canRecord && !mobile && { id: "voice", label: "Voice message", icon: "mic", disabled: !ch, run: startRecording },
-      { id: "poll", label: "Poll", icon: "poll", disabled: !ch, run: () => (S.modal = { kind: "poll" }) },
-      canStartThread && { id: "thread", label: "Thread", icon: "forum", title: "A side conversation with its own unread count", run: () => (S.modal = { kind: "newPost", forum: ch }) },
+      { id: "poll", row: true, label: "Poll", icon: "poll", disabled: !ch, run: () => (S.modal = { kind: "poll" }) },
+      canStartThread && { id: "thread", row: true, label: "Thread", icon: "forum", title: "A side conversation with its own unread count", run: () => (S.modal = { kind: "newPost", forum: ch }) },
       { id: "doodle", label: "Doodle", icon: "edit", title: "Draw — sent as strokes, not a picture", disabled: !ch, run: () => (S.modal = { kind: "doodle" }) },
       { id: "sound", label: "Sound", icon: "speaker", title: "A recipe, not a file — a few dozen bytes each", disabled: !ch, run: () => (S.modal = { kind: "soundboard" }) },
       { id: "game", label: "Game", icon: "die", title: "Play in the channel — the board is folded from the messages", disabled: !ch, run: () => (S.modal = { kind: "game" }) },
@@ -1952,16 +1963,13 @@
       { id: "advanced", label: "Advanced", icon: "docpen", title: "Colours, rich embeds, preview", disabled: !ch, run: openAdvanced },
     ].filter(Boolean),
   );
-  // The picker leads with what people add most — pictures and files, GIFs,
-  // polls, a voice note or the camera — as large tiles; the rest follow as a
-  // quieter list. Same items, same order of preference, both presentations.
+  // The desktop menu leads with what people add most — pictures and files,
+  // GIFs, polls, a voice note — as large tiles; the rest follow as a quieter
+  // list. The phone's panel reads the same list in its own order: the five
+  // marked `row` in its bottom row, the others on its More page.
   const PRIMARY = ["media", "file", "camera", "gif", "voice", "poll"];
   const primaryItems = $derived(addItems.filter((it) => PRIMARY.includes(it.id)).slice(0, 4));
   const restItems = $derived(addItems.filter((it) => !primaryItems.includes(it)));
-  // Hardware back closes the sheet before it reaches the drawers or exits.
-  $effect(() => {
-    if (moreOpen) return pushLayer("sheet", () => (moreOpen = false));
-  });
 
   function openAdvanced() {
     S.modal = {
@@ -2045,6 +2053,10 @@
       </div>
     </div>
   {/if}
+{/snippet}
+
+{#snippet phoneRecent()}
+  {@render recentRow(false)}
 {/snippet}
 
 <!-- One textarea, two layouts. A snippet rather than a copy in each branch: two
@@ -2608,16 +2620,21 @@
              one line, at any width from 360px up — and the fourth slot is always
              occupied, so the composer no longer changed height on the first
              keystroke as the mic dropped out from under the text. -->
+        <!-- Turns into a cross while the Attach panel is open, and closes it. -->
         <button
           type="button"
           class="iconbtn morebtn"
-          use:tooltip={"More"}
-          aria-label="Attach a file, GIF, poll, or more"
-          aria-expanded={moreOpen}
+          class:open={isAttach(dock)}
+          use:tooltip={isAttach(dock) ? "Close" : "Add"}
+          aria-label="Add photos and more"
+          aria-expanded={isAttach(dock)}
+          aria-controls="composer-dock"
           disabled={!ch}
+          onpointerdown={(e) => e.preventDefault()}
+          onmousedown={(e) => e.preventDefault()}
           onclick={openMore}
         >
-          <Icon name="plus" size={22} />
+          <span class="morebtn-ic"><Icon name="plus" size={22} /></span>
         </button>
         {@render draftBox()}
         <!-- While Express is open this is the way back to the keyboard, and
@@ -2815,6 +2832,21 @@
 
 {#if mobile}
   <ComposerDock mode={dock} anchor={wrapEl} onKbHidden={() => dockEv("kbHidden")}>
+    {#snippet attach(m)}
+      <AttachPanel
+        mode={m}
+        actions={addItems}
+        view={attachView}
+        count={pending.length}
+        max={PICK_MAX}
+        busy={picking}
+        recent={phoneRecent}
+        onEvent={dockEv}
+        onRun={runDockAction}
+        onPicker={() => (picker ? pickPhotos() : fileInput?.click())}
+        onCamera={() => cameraInput?.click()}
+      />
+    {/snippet}
     {#snippet express(m, { strip, cramped })}
       <ExpressPanel
         mode={m}
@@ -2842,43 +2874,6 @@
   </ComposerDock>
 {/if}
 
-{#if moreOpen}
-  <!-- A sheet, not a popover: this is the phone's "everything else" tray. A
-       GRID of labelled tiles, not a list of rows with subtitles: the list was
-       ten rows of 56px plus explanatory lines, which on an 844px phone ran
-       past the bottom of the sheet and had to be scrolled to reach Send later
-       — a tray you scroll is a settings page. Twelve tiles fit in three rows
-       with the label under each, which is what a thumb expects an attach tray
-       to be. The sentence each row used to carry is the tile's tooltip/title,
-       for anybody who long-presses to ask. -->
-  <BottomSheet title="Add to your message" onClose={() => (moreOpen = false)} maxHeight="calc(76 * var(--vh))">
-    {@render recentRow(false)}
-    <div class="sheet-grid">
-      {#each addItems as it (it.id)}
-        {@const prime = primaryItems.includes(it)}
-        {#if !prime && it === restItems[0]}<span class="sheet-rule" aria-hidden="true"></span>{/if}
-        <button
-          type="button"
-          class="tile"
-          class:wide={it.wide}
-          class:prime
-          class:on={it.pressed}
-          aria-pressed={it.pressed ?? undefined}
-          disabled={it.disabled}
-          title={it.title}
-          onclick={() => fromSheet(it.run)}
-        >
-          {#if it.glyph}
-            <span class="tile-ic hue-{primaryItems.indexOf(it) + 1}" class:tile-gif={it.glyph === "GIF"} class:tile-aa={it.glyph === "Aa"}>{it.glyph}</span>
-          {:else}
-            <span class="tile-ic hue-{primaryItems.indexOf(it) + 1}"><Icon name={it.icon} size={prime ? 24 : 20} /></span>
-          {/if}
-          <span class="tile-lbl">{it.label}</span>
-        </button>
-      {/each}
-    </div>
-  </BottomSheet>
-{/if}
 
 <style>
   .card-ask {
@@ -4228,6 +4223,17 @@
       opacity: 0;
     }
   }
+  .morebtn-ic {
+    display: grid;
+    place-items: center;
+    transition: transform var(--dur-move) var(--ease-out);
+  }
+  .morebtn.open .morebtn-ic {
+    transform: rotate(45deg);
+  }
+  .composer.mobile .morebtn.open {
+    color: var(--text);
+  }
   .composer.mobile .morebtn,
   .composer.mobile .mic-round {
     color: var(--text-muted);
@@ -4273,8 +4279,6 @@
      select: a long press (or a tap misread as one) raises the blue handles and
      the Copy/Share bar over the composer. */
   .gifbtn,
-  .tile-gif,
-  .tile-aa,
   .s-enter {
     -webkit-user-select: none;
     user-select: none;
@@ -4574,106 +4578,11 @@
     white-space: nowrap;
   }
 
-  /* ---- the "+" sheet: a tray of tiles ---- */
   /* A switch in the + menu (seal, formatting) says it is on with a tick at
      the row's end, the menu's own idiom for a toggled item. */
   .add-on {
     margin-left: auto;
     display: inline-flex;
     color: var(--accent-hover);
-  }
-  .sheet-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: var(--sp-1);
-    padding: var(--sp-1) var(--sp-2) var(--sp-3);
-  }
-  .sheet-rule {
-    grid-column: 1 / -1;
-    height: 1px;
-    margin: var(--sp-1) var(--sp-2);
-    background: var(--hairline);
-  }
-  .tile {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    padding: var(--sp-2) var(--sp-1);
-    background: transparent;
-    color: var(--text);
-    border: none;
-    border-radius: var(--radius-lg);
-    -webkit-tap-highlight-color: transparent;
-  }
-  .tile:active {
-    background: var(--bg-2);
-  }
-  /* The photo picker's tile: the whole first row, the thing a thumb is there
-     for most of the time. Icon beside the label rather than above it. */
-  .tile.wide {
-    grid-column: 1 / -1;
-    flex-direction: row;
-    justify-content: flex-start;
-    gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-3);
-    background: color-mix(in srgb, var(--aurora-1) 10%, var(--bg-2));
-  }
-  .tile.wide .tile-lbl {
-    font-size: var(--fs-ui);
-  }
-  .tile:active .tile-ic {
-    transform: scale(0.94);
-  }
-  .tile-ic {
-    display: grid;
-    place-items: center;
-    width: 48px;
-    height: 48px;
-    border-radius: var(--radius-lg);
-    /* --bg-2, not --bg-3: the sheet itself is grounded on --bg-elevated, which
-       aliases --bg-3, so a plate in the same colour vanished into it. */
-    background: var(--bg-2);
-    color: var(--text-muted);
-    transition: transform var(--dur-quick) ease, background var(--dur-quick) ease;
-  }
-  .tile.prime .tile-ic {
-    width: 60px;
-    height: 60px;
-    border-radius: var(--radius-xl);
-    background: color-mix(in srgb, var(--well) 18%, var(--bg-elevated));
-    color: color-mix(in srgb, var(--well) 74%, var(--text));
-  }
-  /* A lit tile is a switch that is ON — Formatting is the one tile that stays
-     rather than opens. */
-  .tile.on .tile-ic {
-    background: var(--accent);
-    color: var(--accent-fg);
-  }
-  /* Word, not glyph: no icon for "GIF" reads correctly, and every other client
-     spells it out. Sized to sit as one optical weight with the glyphs. */
-  .tile-gif {
-    font-size: var(--fs-ui);
-    font-weight: 800;
-    letter-spacing: 0.02em;
-  }
-  .tile-aa {
-    font-size: var(--fs-title);
-    font-weight: 700;
-  }
-  .tile-lbl {
-    max-width: 100%;
-    font-size: var(--fs-small);
-    font-weight: 600;
-    line-height: 1.15;
-    text-align: center;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .tile:not(.prime) .tile-lbl {
-    font-weight: 500;
-    color: var(--text-muted);
   }
 </style>
