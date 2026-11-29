@@ -72,6 +72,10 @@ const rows = [
   ["none", "tapMore", "none"],
   ["attach", "tabGif", "attach"],
   ["gif", "tabGif", "gif"],
+  ["attach.more", "openGif", "gif"],
+  ["none", "openGif", "gif"],
+  ["keyboard", "openGif", "gif"],
+  ["emoji.search", "openGif", "gif"],
   ["attach", "tapSearch", "attach"],
   ["none", "nonsense", "none"],
 ];

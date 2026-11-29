@@ -18,6 +18,8 @@
   import ExpressPanel from "./ExpressPanel.svelte";
   import AttachPanel from "./AttachPanel.svelte";
   import ChipStrip from "./ChipStrip.svelte";
+  import GifBrowser from "./GifBrowser.svelte";
+  import { gifFileName } from "./lib/gifgrid.js";
   import MediaGrid from "./MediaGrid.svelte";
   import { mediaPlugin, viewFor, GridSession } from "./lib/mediagrid.js";
   import { gridBadges } from "./lib/chips.js";
@@ -2088,6 +2090,20 @@
       done();
     }
   }
+  // A GIF from the panel's GIF tab: staged as a chip like any picture, so
+  // text can follow it before Send. It goes through attachFile's cleaning.
+  async function stageGif({ dataUrl, name }) {
+    if (pending.length + gridStaging.length >= PICK_MAX) {
+      haptic("light");
+      flash(`${PICK_MAX} at most per message`, "error");
+      return;
+    }
+    const mime = /^data:([^;,]+)/.exec(dataUrl || "")?.[1] || "image/gif";
+    const ext = mime === "image/gif" ? "" : `.${mime.split("/")[1] || "bin"}`;
+    await attachFile(dataUrlToFile(dataUrl, ext ? gifFileName({ name }).replace(/\.gif$/, ext) : gifFileName({ name }), mime));
+    haptic("light");
+    dockEv("pick");
+  }
   async function blobToDataUrl(url) {
     const b = await (await fetch(url)).blob();
     return readAsDataURL(b);
@@ -2114,7 +2130,7 @@
       coarse && { id: "camera", row: true, label: "Camera", icon: "camera", title: "Straight from the camera", disabled: !ch, run: () => cameraInput.click() },
       // No vendor named: which service the Search tab reaches is the
       // rendezvous operator's choice, and the picker reports it.
-      { id: "gif", label: "GIF", icon: "image", glyph: "GIF", title: "This guild's pack, or a search via your rendezvous", disabled: !ch, run: () => (S.modal = { kind: "gifs" }) },
+      { id: "gif", label: "GIF", icon: "image", glyph: "GIF", title: "This guild's pack, or a search via your rendezvous", disabled: !ch, run: () => (mobile ? dockEv("openGif") : (S.modal = { kind: "gifs" })) },
       // The phone records from the bar's own mic button.
       canRecord && !mobile && { id: "voice", label: "Voice message", icon: "mic", disabled: !ch, run: startRecording },
       { id: "poll", row: true, label: "Poll", icon: "poll", disabled: !ch, run: () => (S.modal = { kind: "poll" }) },
@@ -2232,6 +2248,10 @@
     onAddMore={askMedia}
     onLimit={() => haptic("light")}
   />
+{/snippet}
+
+{#snippet dockGifs({ query, strip })}
+  <GifBrowser {query} {strip} onPick={stageGif} onAbout={() => (S.modal = { kind: "gifs" })} />
 {/snippet}
 
 {#snippet phoneRecent()}
@@ -3051,13 +3071,8 @@
         mode={m}
         {strip}
         {cramped}
+        gif={dockGifs}
         onEvent={(ev) => {
-          if (ev === "tabGif") {
-            // The GIF tab, until it lives in the panel: the dialog.
-            dockEv("openModal");
-            S.modal = { kind: "gifs" };
-            return;
-          }
           dockEv(ev);
           if (ev === "searchBack" && composerEl && document.activeElement !== composerEl) {
             // The caret comes back to the field, quietly.
