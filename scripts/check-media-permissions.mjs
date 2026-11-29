@@ -1,9 +1,13 @@
 #!/usr/bin/env node
-// Concord never asks for access to the photo library or to shared storage:
-// photos come in through the system photo picker, the share sheet and the
-// Files picker, each of which hands over only what the person chose. This
-// check fails when an Android manifest asks for any of those permissions, so
-// a dependency cannot add one quietly.
+// Concord never asks for access to shared storage. Photos come in through the
+// system photo picker, the share sheet and the Files picker, each of which
+// hands over only what the person chose, and through the photo grid in the
+// "+" panel, which is opt-in: Android asks only when the person taps "Show
+// recent photos", and "selected photos only" is a full answer. The grid needs
+// exactly the three narrow media permissions in ALLOWED, declared together;
+// everything in FORBIDDEN stays refused. This check fails when an Android
+// manifest asks for a forbidden permission, or for some of the three but not
+// all, so a dependency cannot add one quietly.
 //
 //   node scripts/check-media-permissions.mjs <AndroidManifest.xml>...
 //   node scripts/check-media-permissions.mjs --merged <android project dir>
@@ -14,10 +18,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const FORBIDDEN = [
+// The photo grid's permissions (MediaGridPlugin.java). Images and video, and
+// Android 14's "selected photos only"; never one without the others, or the
+// grid could not offer the partial choice.
+export const ALLOWED = [
   "android.permission.READ_MEDIA_IMAGES",
   "android.permission.READ_MEDIA_VIDEO",
   "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+];
+
+export const FORBIDDEN = [
   "android.permission.READ_MEDIA_AUDIO",
   "android.permission.READ_EXTERNAL_STORAGE",
   "android.permission.WRITE_EXTERNAL_STORAGE",
@@ -29,12 +39,23 @@ export const FORBIDDEN = [
 // is any uses-permission (or uses-permission-sdk-23) element naming one,
 // unless it is a tools:node="remove" that takes one away.
 export function forbiddenIn(xml) {
+  return requested(xml).filter((n) => FORBIDDEN.includes(n));
+}
+
+// partialAllowed lists the ALLOWED permissions missing from a manifest that
+// asks for some of them but not all ([] when it asks for all or none).
+export function partialAllowed(xml) {
+  const have = requested(xml).filter((n) => ALLOWED.includes(n));
+  return have.length && have.length < ALLOWED.length ? ALLOWED.filter((n) => !have.includes(n)) : [];
+}
+
+function requested(xml) {
   const text = String(xml).replace(/<!--[\s\S]*?-->/g, "");
   const found = new Set();
   for (const m of text.matchAll(/<uses-permission(?:-sdk-23)?\b([^>]*)>/g)) {
     const attrs = m[1];
     const name = /android:name\s*=\s*"([^"]+)"/.exec(attrs)?.[1];
-    if (!name || !FORBIDDEN.includes(name)) continue;
+    if (!name) continue;
     if (/tools:node\s*=\s*"remove"/.test(attrs)) continue;
     found.add(name);
   }
@@ -76,11 +97,18 @@ function main(argv) {
   }
   let bad = 0;
   for (const f of files) {
-    const hits = forbiddenIn(fs.readFileSync(f, "utf8"));
+    const xml = fs.readFileSync(f, "utf8");
+    const hits = forbiddenIn(xml);
+    const missing = partialAllowed(xml);
     if (hits.length) {
       bad++;
-      console.error(`${f}: asks for ${hits.join(", ")}. Concord uses the system photo picker and never asks for library or storage access.`);
-    } else console.log(`${f}: no photo-library or storage permission`);
+      console.error(`${f}: asks for ${hits.join(", ")}. Concord never asks for storage access; the photo grid needs only ${ALLOWED.join(", ")}.`);
+    }
+    if (missing.length) {
+      bad++;
+      console.error(`${f}: the photo grid's permissions must be declared together; missing ${missing.join(", ")}.`);
+    }
+    if (!hits.length && !missing.length) console.log(`${f}: no storage permission; photo-grid permissions all or none`);
   }
   return bad ? 1 : 0;
 }
