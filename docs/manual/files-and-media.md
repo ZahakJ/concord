@@ -4,9 +4,9 @@ How images, videos, voice messages and other files are sent, encrypted and fetch
 
 ## Attaching files
 
-Click **Attach a file** beside the composer, paste a file, or drop it onto the conversation. On a phone, use **+**: **Photos and videos** at the top opens your phone's own photo picker, where you can pick up to 10; **Files** opens the file browser; **Camera** takes a picture. Attachments are staged above the text box and nothing is sent until you send the message.
+Click **Attach a file** beside the composer, paste a file, or drop it onto the conversation. On a phone, use **+**: a panel opens where the keyboard was, with a row along the bottom. **Photos** opens your phone's own photo picker, where you can pick up to 10; **Camera** takes a picture; **File** opens the file browser; **More** has the rest (GIFs, doodles, sounds, games, scheduling, formatting). Attachments appear as small previews above the text box; tap one for its options, or its cross to remove it. Nothing is sent until you send the message.
 
-Concord never asks for access to your photo library or your phone's storage. The photo picker is drawn by Android, and Concord receives only the items you pick.
+Above that row the panel can show your recent photos, if you want it to. Tap **Show recent photos** and Android asks whether Concord may see them; choosing **Select photos** (selected photos only) works fully, and the panel shows just those with an **Add photos** tile to choose more. Until you tap it Concord has no access to your photo library, and if you say no, the photo picker still works as before. On Android 12 and older there is no grid, because it would need access to all of your phone's storage, which Concord never asks for. Photos are read on the phone, and nothing is uploaded until you send.
 
 An edit changes only a message's text, so pasting an image while you edit a message does nothing. Send the image as a new message.
 

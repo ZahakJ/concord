@@ -26,4 +26,12 @@ public class ShareIntakeTest {
     public void tenItemsAtMost() {
         assertEquals(10, ShareIntake.MAX_ITEMS);
     }
+
+    @Test
+    public void gridCopiesGetNeutralNames() {
+        assertEquals("photo-1.jpg", ShareIntake.neutralName("image/jpeg", 1, "jpg"));
+        assertEquals("video-3.mp4", ShareIntake.neutralName("video/mp4", 3, "mp4"));
+        assertEquals("photo-2", ShareIntake.neutralName("image/x-odd", 2, null));
+        assertEquals("photo-2", ShareIntake.neutralName("image/x-odd", 2, "../../x"));
+    }
 }

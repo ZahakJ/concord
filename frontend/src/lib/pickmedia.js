@@ -1,20 +1,24 @@
-// pickmedia.js — the "+" sheet's "Photos and videos" tile on Android.
+// pickmedia.js — photos and videos from Android, into the composer.
 //
-// The tile opens the system photo picker (ConcordCore.pickMedia, which uses
-// androidx's PickMultipleVisualMedia): the system draws the library, the
-// person picks up to ten, and only those reach the app. Concord never asks
-// for photo-library or storage access; the merged manifest is checked for
-// that in CI (scripts/check-media-permissions.mjs).
+// Two ways in, both ending here. The "+" panel's Photos button opens the
+// system photo picker (ConcordCore.pickMedia, androidx's
+// PickMultipleVisualMedia): the system draws the library, the person picks up
+// to ten, and only those reach the app, with no permission at all. The
+// panel's photo grid (lib/mediagrid.js, MediaGridPlugin) is opt-in: Android
+// asks only when the person taps "Show recent photos", "selected photos only"
+// is a full answer, and the page sees opaque handles, never paths or names.
+// Concord never asks for storage access; CI checks the merged manifest for
+// that (scripts/check-media-permissions.mjs).
 //
-// What comes back has the shape of a share-sheet event: the native side
+// What either returns has the shape of a share-sheet event: the native side
 // copied each pick into the app's private cache (ShareIntake, same caps and
 // skip reasons), so staging is the share path's, through the composer's own
-// attachFile. A PNG, JPEG, GIF or WebP photo has its location and the rest
-// of its metadata removed when it is sealed (cleanImage in internal/app), as
-// for every other way a picture is attached. A video, and a HEIC or HEIF photo
-// this renderer cannot read, go as files and lose their location and device
-// details in the core (internal/bmffmeta); one it cannot clean is held for
-// the person's choice (lib/mediastrip.js).
+// attachFile (stageShare below). A PNG, JPEG, GIF or WebP photo has its
+// location and the rest of its metadata removed when it is sealed (cleanImage
+// in internal/app), as for every other way a picture is attached. A video,
+// and a HEIC or HEIF photo this renderer cannot read, go as files and lose
+// their location and device details in the core (internal/bmffmeta); one it
+// cannot clean is held for the person's choice (lib/mediastrip.js).
 
 import { parseShare, fileSrc, skippedNote } from "./sharein.js";
 
@@ -38,6 +42,14 @@ export function nativePicker(cap) {
 // person backed out). `fetchImpl` is the page's fetch; tests pass their own.
 export async function pickAndStage({ core, cap, attach, fetchImpl = fetch }) {
   const res = await core.pickMedia({ max: PICK_MAX });
+  return stageShare({ res, core, cap, attach, fetchImpl });
+}
+
+// stageShare is the second half of a pick: every private copy in `res` (a
+// share-shaped result) is fetched once and staged through `attach(file)`,
+// then all of them are deleted, staged or not. `core` is the plugin with
+// releaseShared (ConcordCore).
+export async function stageShare({ res, core, cap, attach, fetchImpl = fetch }) {
   const share = parseShare(res);
   const paths = [...share.files.map((f) => f.path), ...share.skipped.filter((s) => s.path).map((s) => s.path)];
   const skipped = [...share.skipped];

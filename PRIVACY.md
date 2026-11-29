@@ -284,8 +284,15 @@ cleaned in the same way as a sent picture, and its other files, HEIC and AVIF
 pictures and videos among them, go to the guild as they are. Pictures and videos
 sent before Concord 0.61 keep their details on every device that holds them.
 
-On Android, the attach sheet opens the system photo picker. Concord asks for no
-access to your photo library and receives only the photos and videos you pick.
+On Android, the **+** panel can show your recent photos, but only if you ask it
+to. Until you tap "Show recent photos" Concord has no access to your photo
+library, and the panel offers Android's own photo picker instead, which hands
+over only what you pick. When you tap it, Android asks, and "selected photos
+only" is a full answer: the panel then shows just those, with a way to add
+more. On Android 12 and older there is no grid, because reading the library
+there needs access to all of your phone's storage, which Concord never asks
+for. The photos are read on the phone; nothing is uploaded until you send the
+message, and what you send is cleaned as above.
 
 ## How long anything is kept
 

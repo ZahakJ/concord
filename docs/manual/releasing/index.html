@@ -131,6 +131,26 @@ the rare case where you want CI-built Windows and macOS desktop apps.</p>
 <pre data-lang="sh"><code class="language-sh">scripts/stamp-site.sh v0.9.0 &amp;&amp; git commit -am &quot;Point the site at v0.9.0&quot;
 git tag v0.9.0 &amp;&amp; git push origin main v0.9.0
 scripts/publish-release.sh v0.9.0 notes.md      # notes file is optional</code></pre>
+<p>The release notes live in <code>frontend/src/releases/vX.Y.Z.md</code>, and that file is
+the notes file to give <code>publish-release.sh</code>
+(<code>scripts/publish-release.sh v0.9.0 frontend/src/releases/v0.9.0.md</code>). The
+in-app &quot;What's new&quot; deck is built from the same file, so the splash and the
+GitHub release say the same thing. Commit the notes before you build: the deck
+is bundled into the frontend. Its shape: a lead paragraph that says the release
+in one sentence, then one <code>## </code> section per feature with its bullets, then the
+fine print (<code>## Security</code>, <code>## Also</code>, <code>## Known limits</code>,
+<code>## Before you downgrade</code>), which the deck shows word for word under Full notes
+and never as a slide. A feature may name its drawing on the line under its
+heading (<code>&lt;!-- hero: attach --&gt;</code>; the list is <code>HEROES</code> in
+<code>frontend/src/lib/releasenotes.js</code>); GitHub does not render the comment. A
+slide shows only a headline and one sentence, so give each feature its own
+under the heading: <code>&lt;!-- headline: Recent photos, one tap away --&gt;</code> (about six
+words, the benefit) and <code>&lt;!-- tagline: … --&gt;</code> (one sentence, twenty words at
+most). The bullets appear only under Full notes. Without the fields the slide
+falls back to the heading and a short first sentence, and <code>npm test</code> fails on
+any shipped notes that lack them. A
+patch release without notes of its own shows nothing new on devices that
+already saw the previous notes.</p>
 <p>The project's own releases build its rendezvous in. Export it before publishing
 (and pass the same value to <code>make android-app</code>):</p>
 <pre data-lang="sh"><code class="language-sh">export RENDEZVOUS=/dns4/concord-rdv-zahak.fly.dev/tcp/4001/p2p/12D3KooWCzonwxmETSLwgDY9JAe9WczUHssnYTrSpCqkp6UXZg1q</code></pre>

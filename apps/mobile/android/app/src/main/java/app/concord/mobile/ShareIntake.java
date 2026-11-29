@@ -103,13 +103,27 @@ final class ShareIntake {
      * thread, and handed to {@code done} as {files, skipped?}.
      */
     static void takePicked(Context ctx, List<Uri> uris, java.util.function.Consumer<JSObject> done) {
+        takePicked(ctx, uris, false, done);
+    }
+
+    /**
+     * As above; with {@code neutral}, the copies are named "photo-1.jpg",
+     * "video-2.mp4" and so on from their type alone, and the provider's file
+     * name is never read (MediaGridPlugin: the photo grid gives the page no
+     * names).
+     */
+    static void takePicked(Context ctx, List<Uri> uris, boolean neutral, java.util.function.Consumer<JSObject> done) {
         final Context app = ctx.getApplicationContext();
         final List<Uri> list = new ArrayList<>(uris);
-        exec.execute(() -> done.accept(copyAll(app, list, null)));
+        exec.execute(() -> done.accept(copyAll(app, list, null, neutral)));
+    }
+
+    private static JSObject copyAll(Context app, List<Uri> uris, String intentType) {
+        return copyAll(app, uris, intentType, false);
     }
 
     /** Copies up to MAX_ITEMS of the streams; the rest are reported as skipped. */
-    private static JSObject copyAll(Context app, List<Uri> uris, String intentType) {
+    private static JSObject copyAll(Context app, List<Uri> uris, String intentType, boolean neutral) {
         JSArray files = new JSArray();
         JSArray skipped = new JSArray();
         int n = 0;
@@ -118,7 +132,7 @@ final class ShareIntake {
                 skipped.put(skip(null, "count"));
                 continue;
             }
-            JSObject item = copy(app, uri, intentType, skipped);
+            JSObject item = copy(app, uri, intentType, skipped, neutral ? n + 1 : 0);
             if (item != null) {
                 files.put(item);
                 n++;
@@ -179,7 +193,8 @@ final class ShareIntake {
         return o;
     }
 
-    private static JSObject copy(Context ctx, Uri uri, String intentType, JSArray skipped) {
+    /** neutral: 0 to use the provider's name, else this item's 1-based place. */
+    private static JSObject copy(Context ctx, Uri uri, String intentType, JSArray skipped, int neutral) {
         if (uri == null) return null;
         // content:// only. A file:// URI names a path, and a share sheet is a
         // door any installed app can knock on: "share" this app's own private
@@ -195,7 +210,10 @@ final class ShareIntake {
         ContentResolver cr = ctx.getContentResolver();
         String name = null;
         long declared = -1;
-        try (Cursor c = cr.query(uri, new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE }, null, null, null)) {
+        String[] cols = neutral > 0
+            ? new String[] { OpenableColumns.SIZE }
+            : new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE };
+        try (Cursor c = cr.query(uri, cols, null, null, null)) {
             if (c != null && c.moveToFirst()) {
                 int ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                 int si = c.getColumnIndex(OpenableColumns.SIZE);
@@ -219,7 +237,9 @@ final class ShareIntake {
             skipped.put(skip(name, "type"));
             return null;
         }
-        if (name == null || name.trim().isEmpty()) {
+        if (neutral > 0) {
+            name = neutralName(type, neutral, MimeTypeMap.getSingleton().getExtensionFromMimeType(type));
+        } else if (name == null || name.trim().isEmpty()) {
             String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
             name = "shared" + (ext != null ? "." + ext : "");
         }
@@ -265,6 +285,13 @@ final class ShareIntake {
         o.put("type", type);
         o.put("size", total);
         return o;
+    }
+
+    /** "photo-3.jpg", "video-1.mp4": a name that says nothing of the original. */
+    static String neutralName(String type, int n, String ext) {
+        String base = type != null && type.startsWith("video/") ? "video-" : "photo-";
+        boolean okExt = ext != null && ext.matches("[A-Za-z0-9]{1,5}");
+        return base + n + (okExt ? "." + ext : "");
     }
 
     static boolean isMedia(String type) {
