@@ -115,11 +115,21 @@ public class MainActivity extends BridgeActivity {
         super.load();
         // Before the page can make a frame: subframes navigate over http(s) only (FrameGuard).
         if (bridge != null) {
+            // The replacements hold only while Capacitor registers its built-ins before ours; refuse to run if not.
+            if (!replaced("WebView", NoWebViewPlugin.class) || !replaced("CapacitorHttp", NoHttpPlugin.class)
+                || !replaced("CapacitorCookies", NoCookiesPlugin.class)) {
+                throw new IllegalStateException("Capacitor built-in plugin not replaced");
+            }
             bridge.setWebViewClient(new FrameGuard(bridge));
             // The page is served by the local server; it never needs file:// or content:// itself.
             bridge.getWebView().getSettings().setAllowFileAccess(false);
             bridge.getWebView().getSettings().setAllowContentAccess(false);
         }
+    }
+
+    private boolean replaced(String name, Class<?> ours) {
+        com.getcapacitor.PluginHandle h = bridge.getPlugin(name);
+        return h != null && h.getPluginClass() == ours;
     }
 
     @Override

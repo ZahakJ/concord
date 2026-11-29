@@ -108,6 +108,7 @@ final class FrameGuard extends BridgeWebViewClient {
         try {
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-store");
+            headers.put("X-Content-Type-Options", "nosniff");
             return new WebResourceResponse("application/octet-stream", null, 200, "OK", headers, new FileInputStream(f));
         } catch (IOException e) {
             return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0]));
