@@ -454,10 +454,11 @@
   }
   // Hardware back (and Escape) closes a panel before anything under it.
   // Keyed on the search strip too: back there returns to the full panel,
-  // which then needs a layer of its own.
+  // which then needs a layer of its own. Closing the dock leaves it at rest
+  // with no keyboard (releaseField), so the layer hands no focus back.
   const dockLayer = $derived(panelOpen ? (isSearch(dock) ? "strip" : "panel") : "");
   $effect(() => {
-    if (dockLayer) return pushLayer("panel", () => dockEv("systemBack"));
+    if (dockLayer) return pushLayer("panel", () => dockEv("systemBack"), { restore: false });
   });
   // A dialog opened from anywhere closes the dock first.
   $effect(() => {
