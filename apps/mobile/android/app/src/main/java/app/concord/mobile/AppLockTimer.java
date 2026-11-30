@@ -69,6 +69,7 @@ final class AppLockTimer {
 
     /** Closes the gate now. */
     static void engage() {
+        PickerPlugin.lockNow();
         Node n = NodeHolder.get();
         if (n == null) return;
         try {
@@ -84,6 +85,7 @@ final class AppLockTimer {
      */
     static void panic() {
         MAIN.removeCallbacks(ENGAGE); // safe from any thread
+        PickerPlugin.lockNow();
         Node n = NodeHolder.get();
         if (n == null) return;
         try {

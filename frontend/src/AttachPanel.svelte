@@ -1,36 +1,31 @@
 <script>
   // AttachPanel — the phone dock's "+" panel.
   //
-  // Top to bottom: the grid area, and one row of actions where the thumb is.
-  // The grid area is the photo grid when Concord may show it (MediaGrid,
-  // passed in as `grid`), or one of the states that explain why not, each with
-  // a way forward that needs no permission (Android's own picker). "More"
-  // swaps the grid area, in place, for everything else "+" offers: same
-  // panel, same height, no sheet.
+  // Top to bottom: the photo area, and one row of actions where the thumb is.
+  // The photo area is Android's embedded photo picker where the phone has it
+  // (PickerSlot, passed in as `photos`), or a state with one way forward that
+  // needs no permission either: Android's full picker. "More" swaps the
+  // photo area, in place, for everything else "+" offers: same panel, same
+  // height, no sheet.
   import Icon from "./Icon.svelte";
 
   // mode: "attach" or "attach.more". actions: the composer's one ordered
   // list; `row: true` marks the five that live in the bottom row. view: what
-  // the grid area shows (see VIEWS below). partial: the person allowed some
-  // photos only. grid: snippet drawing the grid. recent: snippet drawing
-  // Concord's own "Recent" row. onEvent: a dock event (tapMore,
-  // tapPhotosBack). onAsk / onPicker / onSettings / onCamera: the grid area's
-  // buttons. busy: an ask in flight.
+  // the photo area shows (see VIEWS below). resting: the dock is not moving.
+  // photos: snippet drawing the picker's slot, given whether the picker may
+  // be on screen. recent: snippet drawing Concord's own "Recent" row.
+  // onEvent: a dock event (tapMore, tapPhotosBack). onPicker: Android's full
+  // picker. busy: a pick in flight.
   let {
     mode = "attach",
     actions = [],
-    view = "unsupported",
-    partial = false,
-    count = 0,
-    max = 10,
-    grid = null,
+    view = "fallback",
+    resting = false,
+    photos = null,
     recent = null,
     busy = false,
     onEvent,
-    onAsk,
     onPicker,
-    onSettings,
-    onCamera,
     onRun,
   } = $props();
 
@@ -54,15 +49,12 @@
   let rowW = $state(411);
   const labels = $derived(rowW >= 360);
 
-  // VIEWS, what the grid area can be:
-  //   grid         the photos (full or partial access)
-  //   empty        allowed, and there are none
-  //   ask          not allowed yet, and Android may still ask
-  //   declined     "don't ask again": Settings is the only way to allow
-  //   unsupported  Android 12 and older (no narrow permission exists there)
-  //   web          no photo library at all (a browser, a narrow desktop)
-  //   hidden       the screen is shared, or a guest is in the call
-  //   loading      the access state is being read
+  // VIEWS, what the photo area can be:
+  //   picker    Android's embedded photo picker (Android 14 and later, with a
+  //             current photo picker module)
+  //   fallback  no embedded picker, or it failed: Android's full picker
+  //   web       no photo library at all (a browser, a narrow desktop)
+  //   hidden    the screen is shared, or a guest is in the call
 </script>
 
 <div class="attach">
@@ -91,18 +83,8 @@
               {/each}
             </div>
           </div>
-        {:else if view === "grid"}
-          {#if partial}
-            <div class="partial-line">
-              <span>Showing the photos you chose</span>
-              <span aria-hidden="true">·</span>
-              <button type="button" class="link" onclick={onAsk} disabled={busy}>Manage</button>
-            </div>
-          {/if}
-          <div class="grid-slot">{@render grid?.()}</div>
-          {#if count >= max}
-            <p class="limit" role="status">{max} at most per message</p>
-          {/if}
+        {:else if view === "picker"}
+          {@render photos?.(resting && !more)}
         {:else if view === "hidden"}
           <div class="state">
             <div class="state-in">
@@ -111,24 +93,9 @@
               <p class="state-sub">Your photos come back here when sharing stops.</p>
             </div>
           </div>
-        {:else if view === "empty"}
-          <div class="state">
-            <div class="state-in">
-              <span class="state-ic" aria-hidden="true"><Icon name="image" size={22} /></span>
-              <p class="state-h">No photos on this phone yet</p>
-              <div class="acts">
-                <button type="button" class="primary state-btn" onclick={onCamera}>
-                  <Icon name="camera" size={16} /> Take a photo
-                </button>
-              </div>
-            </div>
-          </div>
-        {:else if view === "loading"}
-          <div class="state" aria-busy="true"></div>
         {:else}
-          <!-- No thumbnails: three tilted cards in the brand light, then
-               what the grid would be and how to get there. Nothing here asks
-               for anything until a button is pressed. The block is measured
+          <!-- No embedded picker: three tilted cards in the brand light, then
+               one line and Android's full picker. Nothing is asked for. The block is measured
                against the panel (a size container) and steps down as the
                panel gets shorter: smaller cards, then none, then the words
                under the heading, the buttons side by side. -->
@@ -139,14 +106,7 @@
                 <span class="card c2"><Icon name="image" size={20} /></span>
                 <span class="card c3"></span>
               </div>
-              {#if view === "ask"}
-                <p class="state-h">Your recent photos, right here</p>
-                <p class="state-sub">Concord reads them on this phone only. Nothing is uploaded until you press Send.</p>
-                <div class="acts">
-                  <button type="button" class="primary state-btn" onclick={onAsk} disabled={busy}>Show recent photos</button>
-                  <button type="button" class="link quiet" onclick={onPicker}>Choose with Android's picker</button>
-                </div>
-              {:else if view === "web"}
+              {#if view === "web"}
                 <p class="state-h">Add a photo or a file</p>
                 <p class="state-sub">Nothing is uploaded until you press Send.</p>
                 <div class="acts">
@@ -156,10 +116,7 @@
                 <p class="state-h">Add photos and videos</p>
                 <p class="state-sub">Android's picker shows your library. Concord gets only what you pick.</p>
                 <div class="acts">
-                  <button type="button" class="primary state-btn" onclick={onPicker}>Choose photos</button>
-                  {#if view === "declined"}
-                    <button type="button" class="link quiet" onclick={onSettings}>Allow recent photos in Settings</button>
-                  {/if}
+                  <button type="button" class="primary state-btn" onclick={onPicker} disabled={busy}>Choose photos</button>
                 </div>
               {/if}
             </div>
@@ -226,51 +183,6 @@
       transform: translateY(8px);
     }
   }
-  .grid-slot {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-
-  /* ---- partial access ---- */
-  .partial-line {
-    flex: none;
-    height: 32px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 var(--sp-3);
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-  }
-  .link {
-    padding: 0;
-    min-height: 32px;
-    background: none;
-    border: 0;
-    color: var(--accent-hover);
-    font: inherit;
-    font-weight: 600;
-  }
-  .limit {
-    position: absolute;
-    left: 50%;
-    bottom: var(--sp-3);
-    transform: translateX(-50%);
-    margin: 0;
-    padding: 6px 14px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--bg-0) 88%, transparent);
-    color: var(--text);
-    font-size: var(--fs-small);
-    font-weight: 600;
-    white-space: nowrap;
-    box-shadow: var(--shadow-rest);
-    pointer-events: none;
-    animation: page-in var(--dur-quick) var(--ease-out);
-  }
-
   /* ---- the states ----
      .state fills the grid area and is a size container; .state-in is the
      block, centred by auto margins (so a block taller than the area starts
@@ -346,14 +258,6 @@
     font-weight: 650;
     white-space: nowrap;
   }
-  .link.quiet {
-    min-height: 44px;
-    margin-top: 2px;
-    padding: 0 var(--sp-3);
-    font-size: var(--fs-compact);
-    font-weight: 550;
-    white-space: nowrap;
-  }
   /* Three cards fanned out, lit by the brand gradient: what will be here. */
   .cards {
     position: relative;
@@ -371,10 +275,6 @@
     .acts {
       margin-top: var(--sp-3);
     }
-    .link.quiet {
-      min-height: 40px;
-      margin-top: 0;
-    }
   }
   /* Under 250: no cards; the words and the buttons carry it. (The round
      icon of the hidden and empty states is small enough to stay.) */
@@ -384,9 +284,6 @@
     }
     .state-in {
       padding-block: var(--sp-2);
-    }
-    .link.quiet {
-      min-height: 36px;
     }
   }
   /* Under 175 (a compact landscape panel): the heading over one row of
@@ -403,9 +300,6 @@
       justify-content: center;
       gap: var(--sp-1) var(--sp-3);
       margin-top: var(--sp-2);
-    }
-    .link.quiet {
-      min-height: 44px;
     }
   }
   .card {

@@ -109,13 +109,60 @@ final class ShareIntake {
     /**
      * As above; with {@code neutral}, the copies are named "photo-1.jpg",
      * "video-2.mp4" and so on from their type alone, and the provider's file
-     * name is never read (MediaGridPlugin: the photo grid gives the page no
-     * names).
+     * name is never read.
      */
     static void takePicked(Context ctx, List<Uri> uris, boolean neutral, java.util.function.Consumer<JSObject> done) {
         final Context app = ctx.getApplicationContext();
         final List<Uri> list = new ArrayList<>(uris);
         exec.execute(() -> done.accept(copyAll(app, list, null, neutral)));
+    }
+
+    /**
+     * Most staged copies share-in may hold at once, and their total size. A
+     * copy is refused (skipped as "count") while the folder is over either,
+     * so nothing that hands Concord URIs, a human tapping the embedded picker
+     * included, can fill the cache faster than the page reads and releases.
+     */
+    static final int MAX_HELD_FILES = 10;
+    static final long MAX_HELD_BYTES = 250L * 1024 * 1024;
+
+    /** Whether a folder holding {@code files} copies of {@code bytes} in all may take one more. Pure. */
+    static boolean hasRoom(int files, long bytes) {
+        return files < MAX_HELD_FILES && bytes < MAX_HELD_BYTES;
+    }
+
+    /** hasRoom for the folder as it is now. */
+    static boolean hasRoom(Context ctx) {
+        File[] held = dir(ctx).listFiles();
+        if (held == null) return true;
+        long bytes = 0;
+        for (File f : held) bytes += f.length();
+        return hasRoom(held.length, bytes);
+    }
+
+    /**
+     * The embedded picker's grants (PickerPlugin), one at a time: the copy is
+     * made on ShareIntake's own worker, under a neutral name ("photo-3.jpg"),
+     * with the same caps and skip reasons as a pick, and handed to
+     * {@code done} as {files, skipped?}. Refused as "count" while the folder
+     * has no room (hasRoom).
+     */
+    static void takeGranted(Context ctx, Uri uri, int place, java.util.function.Consumer<JSObject> done) {
+        final Context app = ctx.getApplicationContext();
+        exec.execute(() -> {
+            JSArray files = new JSArray();
+            JSArray skipped = new JSArray();
+            if (!hasRoom(app)) {
+                skipped.put(skip(null, "count"));
+            } else {
+                JSObject item = copy(app, uri, null, skipped, Math.max(1, place));
+                if (item != null) files.put(item);
+            }
+            JSObject data = new JSObject();
+            data.put("files", files);
+            if (skipped.length() > 0) data.put("skipped", skipped);
+            done.accept(data);
+        });
     }
 
     private static JSObject copyAll(Context app, List<Uri> uris, String intentType) {

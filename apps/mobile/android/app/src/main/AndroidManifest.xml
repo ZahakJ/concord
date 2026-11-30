@@ -254,15 +254,17 @@
         android:name="android.permission.USE_FINGERPRINT"
         android:maxSdkVersion="27"
         tools:node="replace" />
-    <!-- The "+" panel's photo grid (MediaGridPlugin), and nothing broader.
-         Asked for only when the person taps "Show recent photos"; "selected
-         photos only" (Android 14+) is a full answer. No storage permission:
-         on Android 12 and older the panel uses the system picker alone.
-         scripts/check-media-permissions.mjs keeps these three together and
-         refuses every broader one. -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- The embedded photo picker in the "+" panel (PickerPlugin) runs as a
+         service of Android's photo picker, and package visibility hides that
+         service from an app that does not name it here. This is visibility of
+         one system service, not a permission: the app still sees only the
+         photos the person taps in the picker. -->
+    <queries>
+        <intent>
+            <action android:name="com.android.photopicker.core.embedded.EmbeddedService.BIND" />
+        </intent>
+    </queries>
 </manifest>
