@@ -1,14 +1,13 @@
 // pickmedia.js — photos and videos from Android, into the composer.
 //
-// Two ways in, both ending here. The "+" panel's Photos button opens the
-// system photo picker (ConcordCore.pickMedia, androidx's
-// PickMultipleVisualMedia): the system draws the library, the person picks up
-// to ten, and only those reach the app, with no permission at all. The
-// panel's photo grid (lib/mediagrid.js, MediaGridPlugin) is opt-in: Android
-// asks only when the person taps "Show recent photos", "selected photos only"
-// is a full answer, and the page sees opaque handles, never paths or names.
-// Concord never asks for storage access; CI checks the merged manifest for
-// that (scripts/check-media-permissions.mjs).
+// Two ways in, both ending here, and neither asks for any permission. The
+// "+" panel's photo area is Android's embedded photo picker (lib/embedpicker.js,
+// PickerPlugin), where the phone has one; its Photos button, and the photo
+// area where there is no embedded picker, open the full system photo picker
+// (ConcordCore.pickMedia, androidx's PickMultipleVisualMedia). Either way the
+// system draws the library, the person picks up to ten, and only those reach
+// the app. Concord never asks for access to the photo library or to storage;
+// CI checks the merged manifest for that (scripts/check-media-permissions.mjs).
 //
 // What either returns has the shape of a share-sheet event: the native side
 // copied each pick into the app's private cache (ShareIntake, same caps and
