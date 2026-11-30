@@ -5,8 +5,8 @@
   // added, scrolling sideways. A chip is the picture itself (or the file's
   // type), with a cross at its corner; tapping the rest of it opens the
   // options a staged attachment already has (edit, spoiler, name,
-  // description). A pick still being read shows as a chip with a ring, so the
-  // tap in the grid is answered at once.
+  // description). A pick still being read shows as a chip with a ring, so a
+  // tap in the photo picker is answered at once.
   import { flip } from "svelte/animate";
   import Icon from "./Icon.svelte";
   import { chipKind, fileExt, fmtDuration, chipLabel, removeLabel, countLabel } from "./lib/chips.js";
@@ -14,7 +14,7 @@
 
   // items: Composer's `pending`. staging: picks still being read, each
   // { key, thumb?, kind }. loading: how many other attachments are being read
-  // (paste, File, a share). thumbOf / durOf: a grid pick's thumbnail and
+  // (paste, File, a share). thumbOf / durOf: a picked video's still and
   // length, which a staged video has no other way to show. editing: the id
   // whose options are open.
   let {

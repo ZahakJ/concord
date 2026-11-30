@@ -1,10 +1,8 @@
-// chips.js — what the phone composer's chips and the photo grid's badges say.
+// chips.js — what the phone composer's chips say.
 //
 // Everything staged for the next message is a chip above the field, in the
-// order it was added, whatever brought it (the grid, Android's picker, a
-// paste, a share, a GIF). A photo staged from the grid also wears a numbered
-// badge in the grid; the number is its place among the grid's own picks, so
-// the grid and the chips never disagree about order. No DOM here: the words
+// order it was added, whatever brought it (Android's photo picker in the
+// panel or its full picker, a paste, a share, a GIF). No DOM here: the words
 // and the numbers, tested in chips.test.mjs.
 
 // chipKind: "image", "video" or "file" for a staged item (Composer's
@@ -50,42 +48,6 @@ export function removeLabel(p, i) {
 // countLabel: "3 / 10" beside the first chip once there are two or more.
 export function countLabel(n, max) {
   return n >= 2 ? `${n} / ${max}` : "";
-}
-
-// gridBadges: handle -> badge number, for the entries of `items` that came
-// from the grid (handleOf returns their handle, or nothing for the rest).
-// `items` is the staged list in order, with any picks still being staged at
-// its end, so a tapped cell is numbered at once.
-export function gridBadges(items, handleOf) {
-  const out = new Map();
-  let k = 0;
-  for (const it of items || []) {
-    const h = handleOf(it);
-    if (!h || out.has(h)) continue;
-    out.set(h, ++k);
-  }
-  return out;
-}
-
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-// cellLabel: a grid cell's accessible name. Never a file name: the page is
-// not given one. `taken` is ms since the epoch (0 when unknown), `number`
-// the badge (0 when not selected), `selected` how many grid picks there are.
-export function cellLabel(item, number, selected, now = Date.now()) {
-  const parts = [item?.kind === "video" ? "Video" : "Photo"];
-  if (item?.kind === "video") {
-    const d = fmtDuration(item.durMs);
-    if (d) parts.push(d);
-  }
-  const t = Number(item?.taken) || 0;
-  if (t > 0) {
-    const d = new Date(t);
-    const year = d.getFullYear() !== new Date(now).getFullYear() ? ` ${d.getFullYear()}` : "";
-    parts.push(`${d.getDate()} ${MONTHS[d.getMonth()]}${year}`);
-  }
-  parts.push(number > 0 ? `${number} of ${selected} selected` : "not selected");
-  return parts.join(", ");
 }
 
 // atLimit: no more may be staged for this message.

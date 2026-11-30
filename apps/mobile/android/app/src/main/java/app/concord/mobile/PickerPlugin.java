@@ -1,0 +1,746 @@
+package app.concord.mobile;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.os.ext.SdkExtensions;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebView;
+import android.widget.FrameLayout;
+import android.widget.photopicker.EmbeddedPhotoPickerClient;
+import android.widget.photopicker.EmbeddedPhotoPickerFeatureInfo;
+import android.widget.photopicker.EmbeddedPhotoPickerProvider;
+import android.widget.photopicker.EmbeddedPhotoPickerProviderFactory;
+import android.widget.photopicker.EmbeddedPhotoPickerSession;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * ConcordPicker: Android's embedded photo picker, drawn in the "+" panel.
+ *
+ * The picker runs in the system's photo picker process and draws into a
+ * SurfaceView this plugin lays over the WebView, exactly where the page's
+ * panel leaves room for it. Concord asks for no permission: the system shows
+ * the library, and the app is granted read access to each item only when the
+ * person taps it, and loses it when they untap it. Page script cannot tap
+ * inside the picker (its input goes to the other process), so every grant is
+ * a human's tap.
+ *
+ * The whole surface the page gets:
+ *   available()               whether this phone has the embedded picker
+ *   open({x,y,w,h,night,keep?})  a session sized to the panel; keep: keys still staged
+ *   show({x,y,w,h})           the surface over that rectangle (CSS px); resolves once drawn
+ *   cover({idle?})            the surface off screen; resolves once drawn
+ *   deselect({keys}) / reset()  untick some or all picks in the picker
+ *   close()                   ends the session and removes the surface
+ *   events: picking {key, kind}, picked {key, files, skipped?, thumb?, durMs?},
+ *           unpicked {keys}, closed {reason}, covered {}
+ *
+ * What never crosses the bridge: a URI, a file name from the library, a path
+ * anywhere but share-in. A pick is named by an opaque key (PickerState.Keys).
+ * Each grant is copied through ShareIntake (neutral name, UUID file, its caps
+ * and skip reasons, and no copy while share-in is full); the page fetches the
+ * copy through the file route FrameGuard serves and releases it.
+ *
+ * Refused while App Lock is up, while the activity is not resumed, and past
+ * the call rates. Pause, lock (AppLockTimer) and a session error close the
+ * session and remove the surface; a copy that finishes after that is deleted.
+ *
+ * Placement. The surface sits above the window (setZOrderOnTop), so nothing
+ * of the page can be drawn over the picker and an empty surface shows the
+ * page's own panel through it. The page never moves the panel while the
+ * picker is on it: it covers first (cover() resolves once the frame without
+ * the surface has been committed), runs its own motion over its own
+ * placeholder, and shows the picker again when the panel is at rest. A
+ * change of the WebView's size (rotation, a split screen) covers it here, in
+ * the same layout pass, before the page has drawn its new layout.
+ */
+@CapacitorPlugin(name = "ConcordPicker")
+public class PickerPlugin extends Plugin {
+    /** Concord teal, opaque. */
+    static final long ACCENT = 0xFF14A394L;
+    static final int MAX_PICKS = ShareIntake.MAX_ITEMS;
+    /** The picker needs a moment to lay out again at a new size before it is shown. */
+    private static final long RESIZE_SETTLE_MS = 140;
+    /** ... and to draw again after being told it is visible. */
+    private static final long VISIBLE_SETTLE_MS = 48;
+    private static final long FRAME_TIMEOUT_MS = 100;
+    private static final long LOCK_CHECK_MS = 1000;
+    private static final int THUMB_PX = 192;
+
+    private static volatile PickerPlugin live;
+
+    // resumed and gen are read and written under `lock` only: an open cannot
+    // slip in between a pause and the session it ends.
+    private final Object lock = new Object();
+    private boolean resumed = true;
+    private int gen;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final PickerState.Keys<Uri> keys = new PickerState.Keys<>(new SecureRandom(), 64);
+    private final PickerState.Rate opens = new PickerState.Rate(8, 60_000);
+    private final PickerState.Rate moves = new PickerState.Rate(120, 10_000);
+
+    // Main thread only.
+    private SurfaceView view;
+    private EmbeddedPhotoPickerSession session;
+    private boolean opening;
+    private int sessionNight = -1;
+    private boolean pickerVisible;
+    private boolean onScreen;
+    private int viewW, viewH;
+    private int placeOp;
+    private int place; // neutral-name counter for this session
+
+    // ---- availability ----
+
+    /** API 34+ with SDK extension 15: the platform's embedded picker. */
+    @SuppressLint("NewApi")
+    static boolean supported() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false;
+        try {
+            return SdkExtensions.getExtensionVersion(Build.VERSION_CODES.UPSIDE_DOWN_CAKE) >= 15;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    @Override
+    public void load() {
+        live = this;
+        WebView wv = getBridge().getWebView();
+        if (wv != null) {
+            wv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if ((r - l != or - ol || b - t != ob - ot) && onScreen) {
+                    park();
+                    notifyListeners("covered", new JSObject());
+                }
+            });
+        }
+    }
+
+    @PluginMethod
+    public void available(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("embedded", supported());
+        call.resolve(o);
+    }
+
+    // ---- the session ----
+
+    /** Why a call is refused now, or null. resumed is read under the lock. */
+    private String refusal(PluginCall call, PickerState.Rate rate) {
+        if (!supported()) return "unsupported";
+        synchronized (lock) {
+            if (!resumed) return "not in the foreground";
+        }
+        if (!sessionUnlocked()) return "locked";
+        if (rate != null && !rate.take(SystemClock.elapsedRealtime())) return "too many calls";
+        return null;
+    }
+
+    /** The app has a session open and the App Lock gate is not up. */
+    private static boolean sessionUnlocked() {
+        concord.Node n = NodeHolder.get();
+        if (n == null) return false;
+        try {
+            org.json.JSONObject st = new org.json.JSONObject(n.dispatchJSON("SessionState", "[]")).optJSONObject("result");
+            return st != null && st.optBoolean("unlocked", false) && !st.optBoolean("gated", false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @PluginMethod
+    public void open(PluginCall call) {
+        String no = refusal(call, opens);
+        if (no != null) {
+            call.reject(no);
+            return;
+        }
+        final int night = Boolean.TRUE.equals(call.getBoolean("night", false))
+            ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+        final List<String> keep = strings(call.getArray("keep"));
+        final double x = num(call, "x"), y = num(call, "y"), w = num(call, "w"), h = num(call, "h");
+        main.post(() -> {
+            if (session != null && sessionNight == night) {
+                call.resolve(state("open"));
+                return;
+            }
+            if (opening) {
+                call.reject("opening");
+                return;
+            }
+            // Only the size matters here: the panel may still be sliding in,
+            // partly below the screen. Where it goes is show()'s business.
+            int[] px = toPx(0, 0, w, h);
+            if (px == null) {
+                call.reject("bad rect");
+                return;
+            }
+            endSession(false);
+            final int g;
+            synchronized (lock) {
+                if (!resumed) {
+                    call.reject("not in the foreground");
+                    return;
+                }
+                g = ++gen;
+            }
+            if (!ensureView(px[2], px[3])) {
+                call.reject("no window");
+                return;
+            }
+            keys.retain(keep);
+            openSession(g, night, px[2], px[3], keys.uris(), call);
+        });
+    }
+
+    @SuppressLint("NewApi")
+    private void openSession(int g, int night, int w, int h, List<Uri> pre, PluginCall call) {
+        IBinder token = view.getHostToken();
+        if (token == null || view.getDisplay() == null) {
+            call.reject("no window");
+            return;
+        }
+        EmbeddedPhotoPickerFeatureInfo.Builder b = new EmbeddedPhotoPickerFeatureInfo.Builder()
+            .setAccentColor(ACCENT)
+            .setMaxSelectionLimit(MAX_PICKS)
+            .setMimeTypes(Arrays.asList("image/*", "video/*"))
+            .setOrderedSelection(true)
+            .setThemeNightMode(night);
+        if (!pre.isEmpty()) b.setPreSelectedUris(pre);
+        opening = true;
+        try {
+            EmbeddedPhotoPickerProvider p = EmbeddedPhotoPickerProviderFactory.create(getContext());
+            p.openSession(token, view.getDisplay().getDisplayId(), w, h, b.build(), getContext().getMainExecutor(),
+                new Client(g, night, w, h, pre, call));
+        } catch (Throwable t) {
+            opening = false;
+            android.util.Log.w("ConcordPicker", "open: " + t.getClass().getSimpleName());
+            call.reject("picker failed");
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private final class Client implements EmbeddedPhotoPickerClient {
+        private final int g;
+        private final int night;
+        private final int w, h;
+        private final List<Uri> pre;
+        private PluginCall call;
+
+        Client(int g, int night, int w, int h, List<Uri> pre, PluginCall call) {
+            this.g = g;
+            this.night = night;
+            this.w = w;
+            this.h = h;
+            this.pre = pre;
+            this.call = call;
+        }
+
+        private boolean current() {
+            synchronized (lock) {
+                return g == gen && resumed;
+            }
+        }
+
+        @Override
+        public void onSessionOpened(EmbeddedPhotoPickerSession s) {
+            opening = false;
+            if (!current() || view == null) {
+                try {
+                    s.close();
+                } catch (Throwable ignored) {
+                }
+                answer(false, "closed");
+                return;
+            }
+            session = s;
+            sessionNight = night;
+            pickerVisible = true;
+            place = 0;
+            try {
+                view.setChildSurfacePackage(s.getSurfacePackage());
+                s.notifyPhotoPickerExpanded(false);
+            } catch (Throwable t) {
+                endSession(true);
+                answer(false, "picker failed");
+                return;
+            }
+            answer(true, null);
+        }
+
+        @Override
+        public void onSessionError(Throwable t) {
+            opening = false;
+            android.util.Log.w("ConcordPicker", "session error: " + (t == null ? "?" : t.getClass().getSimpleName()));
+            if (!current()) return;
+            boolean wasOpen = session != null;
+            if (!wasOpen && !pre.isEmpty() && call != null && view != null) {
+                // The picks kept from before a pause could not be pre-selected
+                // (their grants may have gone with the old session): open bare.
+                PluginCall c = call;
+                call = null;
+                keys.clear();
+                openSession(g, night, w, h, new ArrayList<>(), c);
+                return;
+            }
+            endSession(false);
+            // Picks staged before the error may not be pre-selectable any
+            // more; the page gets the fallback and nothing of the session.
+            if (call == null && wasOpen) notifyListeners("closed", reason("error"));
+            answer(false, "picker failed");
+        }
+
+        @Override
+        public void onUriPermissionGranted(List<Uri> uris) {
+            if (!current() || uris == null) return;
+            for (Uri u : uris) granted(g, u);
+        }
+
+        @Override
+        public void onUriPermissionRevoked(List<Uri> uris) {
+            List<String> gone = keys.dropUris(uris);
+            if (gone.isEmpty()) return;
+            JSObject o = new JSObject();
+            o.put("keys", new JSArray(gone));
+            notifyListeners("unpicked", o);
+        }
+
+        @Override
+        public void onSelectionComplete() {
+            // Only the expanded picker has a Done button; the panel keeps it collapsed.
+        }
+
+        private void answer(boolean ok, String why) {
+            PluginCall c = call;
+            call = null;
+            if (c == null) return;
+            if (ok) c.resolve(state("open"));
+            else c.reject(why);
+        }
+    }
+
+    /** One tap in the picker: a key at once, then the copy, then the chip. */
+    private void granted(int g, Uri uri) {
+        if (keys.keyOf(uri) != null) return; // a pre-selected item, already staged
+        String key = keys.add(uri);
+        if (key == null) {
+            revoke(Arrays.asList(uri));
+            return;
+        }
+        String type = null;
+        try {
+            type = getContext().getContentResolver().getType(uri);
+        } catch (Exception ignored) {
+        }
+        JSObject start = new JSObject();
+        start.put("key", key);
+        start.put("kind", type != null && type.startsWith("video/") ? "video" : "image");
+        notifyListeners("picking", start);
+        final int n = ++place;
+        ShareIntake.takeGranted(getContext(), uri, n, data -> copied(g, key, uri, data));
+    }
+
+    /** On ShareIntake's worker: the copy is made, or was refused. */
+    private void copied(int g, String key, Uri uri, JSObject data) {
+        List<String> paths = new ArrayList<>();
+        org.json.JSONArray files = data.optJSONArray("files");
+        if (files == null) files = new org.json.JSONArray();
+        for (int i = 0; i < files.length(); i++) {
+            org.json.JSONObject f = files.optJSONObject(i);
+            if (f != null) paths.add(f.optString("path", null));
+        }
+        boolean stale;
+        synchronized (lock) {
+            stale = g != gen || !resumed;
+        }
+        if (!stale && !sessionUnlocked()) stale = true;
+        if (stale) {
+            // The session this tap belonged to has ended: the copy goes too.
+            ShareIntake.release(getContext(), paths);
+            return;
+        }
+        if (paths.isEmpty()) {
+            // Refused (size, type, unreadable, share-in full): untick it so
+            // the picker and the chips agree, and say why.
+            keys.dropKey(key);
+            main.post(() -> revoke(Arrays.asList(uri)));
+        } else {
+            org.json.JSONObject f = files.optJSONObject(0);
+            if (f != null && f.optString("type", "").startsWith("video/")) still(f.optString("path", ""), data);
+        }
+        data.put("key", key);
+        notifyListeners("picked", data);
+    }
+
+    /** A video's chip has no picture of its own: one frame, re-encoded, and its length. */
+    private static void still(String path, JSObject data) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(path);
+            String d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (d != null) data.put("durMs", Long.parseLong(d));
+            Bitmap b = r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMB_PX, THUMB_PX);
+            if (b != null) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                b.compress(Bitmap.CompressFormat.JPEG, 72, out);
+                b.recycle();
+                data.put("thumb", "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+            }
+        } catch (Throwable ignored) {
+            // the chip shows the video glyph instead
+        } finally {
+            try {
+                r.release();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private void revoke(List<Uri> uris) {
+        if (session == null || uris.isEmpty()) return;
+        try {
+            session.requestRevokeUriPermission(uris);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @PluginMethod
+    public void deselect(PluginCall call) {
+        List<Uri> uris = keys.urisOf(strings(call.getArray("keys")));
+        main.post(() -> revoke(uris));
+        call.resolve();
+    }
+
+    /** After Send: nothing is ticked in the picker any more. */
+    @PluginMethod
+    public void reset(PluginCall call) {
+        List<Uri> uris = keys.uris();
+        main.post(() -> {
+            revoke(uris);
+            place = 0;
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void close(PluginCall call) {
+        main.post(() -> {
+            endSession(false);
+            keys.clear();
+        });
+        call.resolve();
+    }
+
+    // ---- placement ----
+
+    @PluginMethod
+    public void show(PluginCall call) {
+        String no = refusal(call, moves);
+        if (no != null) {
+            call.reject(no);
+            return;
+        }
+        final double x = num(call, "x"), y = num(call, "y"), w = num(call, "w"), h = num(call, "h");
+        main.post(() -> {
+            if (session == null || view == null) {
+                call.reject("no session");
+                return;
+            }
+            int[] px = toPx(x, y, w, h);
+            if (px == null) {
+                call.reject("bad rect");
+                return;
+            }
+            final int op = ++placeOp;
+            long wait = 0;
+            if (px[2] != viewW || px[3] != viewH) {
+                park();
+                size(px[2], px[3]);
+                notifyResized(px[2], px[3]);
+                wait = RESIZE_SETTLE_MS;
+            }
+            if (!pickerVisible) {
+                setVisible(true);
+                wait = Math.max(wait, VISIBLE_SETTLE_MS);
+            }
+            Runnable put = () -> {
+                if (op != placeOp || view == null) {
+                    call.resolve(shown(false));
+                    return;
+                }
+                view.setTranslationX(px[0]);
+                view.setTranslationY(px[1]);
+                onScreen = true;
+                watchLock();
+                afterFrame(() -> call.resolve(shown(op == placeOp)));
+            };
+            if (wait > 0) main.postDelayed(put, wait);
+            else put.run();
+        });
+    }
+
+    /** Off screen, and with idle the picker is told it is not seen. Never refused. */
+    @PluginMethod
+    public void cover(PluginCall call) {
+        final boolean idle = Boolean.TRUE.equals(call.getBoolean("idle", false));
+        main.post(() -> {
+            placeOp++;
+            boolean moved = park();
+            if (idle && pickerVisible) setVisible(false);
+            if (moved) afterFrame(call::resolve);
+            else call.resolve();
+        });
+    }
+
+    private int[] toPx(double x, double y, double w, double h) {
+        WebView wv = getBridge().getWebView();
+        Activity a = getActivity();
+        if (wv == null || a == null) return null;
+        View content = a.findViewById(android.R.id.content);
+        if (content == null) return null;
+        int[] wl = new int[2], cl = new int[2];
+        wv.getLocationInWindow(wl);
+        content.getLocationInWindow(cl);
+        float density = wv.getResources().getDisplayMetrics().density;
+        return PickerState.toPx(x, y, w, h, density, wl[0] - cl[0], wl[1] - cl[1], wv.getWidth(), wv.getHeight());
+    }
+
+    private boolean ensureView(int w, int h) {
+        if (view != null) {
+            size(w, h);
+            return true;
+        }
+        Activity a = getActivity();
+        if (a == null) return false;
+        ViewGroup content = a.findViewById(android.R.id.content);
+        if (content == null) return false;
+        SurfaceView v = new SurfaceView(a);
+        // Above the window: the page cannot draw over the picker, and until
+        // the picker has drawn, the page's own panel shows through.
+        v.setZOrderOnTop(true);
+        v.setFocusable(false);
+        v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.TOP | Gravity.START);
+        v.setLayoutParams(lp);
+        viewW = w;
+        viewH = h;
+        view = v;
+        park();
+        content.addView(v);
+        return v.isAttachedToWindow();
+    }
+
+    private void size(int w, int h) {
+        if (view == null || (w == viewW && h == viewH)) return;
+        ViewGroup.LayoutParams lp = view.getLayoutParams();
+        lp.width = w;
+        lp.height = h;
+        view.setLayoutParams(lp);
+        viewW = w;
+        viewH = h;
+    }
+
+    /** Off the left edge, whatever the size; true if that moved it. */
+    private boolean park() {
+        if (view == null) return false;
+        onScreen = false;
+        float off = -(viewW + 64f);
+        if (view.getTranslationX() == off) return false;
+        view.setTranslationX(off);
+        return true;
+    }
+
+    @SuppressLint("NewApi")
+    private void notifyResized(int w, int h) {
+        try {
+            if (session != null) session.notifyResized(w, h);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private void setVisible(boolean on) {
+        pickerVisible = on;
+        try {
+            if (session != null) session.notifyVisibilityChanged(on);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Runs r once the frame with the latest change is on its way to the display. */
+    private void afterFrame(Runnable r) {
+        AtomicBoolean once = new AtomicBoolean();
+        Runnable go = () -> {
+            if (once.compareAndSet(false, true)) r.run();
+        };
+        if (view == null || !view.isAttachedToWindow()) {
+            go.run();
+            return;
+        }
+        view.getViewTreeObserver().registerFrameCommitCallback(go);
+        view.invalidate();
+        main.postDelayed(go, FRAME_TIMEOUT_MS);
+    }
+
+    /** While the picker is on screen, App Lock closing the gate takes it down within a second. */
+    private final Runnable lockCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (!onScreen || session == null) return;
+            new Thread(() -> {
+                if (!sessionUnlocked()) main.post(() -> shut("lock"));
+                else main.postDelayed(lockCheck, LOCK_CHECK_MS);
+            }, "concord-picker-lock").start();
+        }
+    };
+
+    private void watchLock() {
+        main.removeCallbacks(lockCheck);
+        main.postDelayed(lockCheck, LOCK_CHECK_MS);
+    }
+
+    // ---- ending ----
+
+    /** Main thread. Closes the session and removes the surface; keys are kept for a reopen unless cleared. */
+    @SuppressLint("NewApi")
+    private void endSession(boolean emit) {
+        synchronized (lock) {
+            gen++;
+        }
+        placeOp++;
+        main.removeCallbacks(lockCheck);
+        opening = false;
+        boolean had = session != null || view != null;
+        if (session != null) {
+            try {
+                session.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        session = null;
+        sessionNight = -1;
+        pickerVisible = false;
+        onScreen = false;
+        if (view != null) {
+            ViewGroup p = (ViewGroup) view.getParent();
+            if (p != null) p.removeView(view);
+            view = null;
+        }
+        viewW = viewH = 0;
+        if (emit && had) notifyListeners("closed", reason("closed"));
+    }
+
+    private void shut(String why) {
+        boolean had = session != null || view != null;
+        endSession(false);
+        if (!"pause".equals(why)) keys.clear();
+        if (had) notifyListeners("closed", reason(why));
+    }
+
+    /** AppLockTimer: the gate closed (screen off, the timer, Jayb's lock-now). */
+    static void lockNow() {
+        PickerPlugin p = live;
+        if (p != null) p.main.post(() -> p.shut("lock"));
+    }
+
+    @Override
+    protected void handleOnPause() {
+        synchronized (lock) {
+            resumed = false;
+            gen++;
+        }
+        shut("pause");
+    }
+
+    @Override
+    protected void handleOnResume() {
+        synchronized (lock) {
+            resumed = true;
+        }
+        // Back in front: the session ended at the pause, and an open the page
+        // asked for meanwhile was refused. "covered" makes the page ask again
+        // if the panel is still showing the photos (refused while locked).
+        notifyListeners("covered", new JSObject());
+    }
+
+    @SuppressLint("NewApi")
+    @Override
+    protected void handleOnConfigurationChanged(Configuration c) {
+        if (onScreen) {
+            park();
+            notifyListeners("covered", new JSObject());
+        }
+        try {
+            if (session != null) session.notifyConfigurationChanged(c);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (live == this) live = null;
+        endSession(false);
+        keys.clear();
+    }
+
+    // ---- small things ----
+
+    private static JSObject state(String s) {
+        JSObject o = new JSObject();
+        o.put("state", s);
+        return o;
+    }
+
+    private static JSObject shown(boolean on) {
+        JSObject o = new JSObject();
+        o.put("shown", on);
+        return o;
+    }
+
+    private static JSObject reason(String r) {
+        JSObject o = new JSObject();
+        o.put("reason", r);
+        return o;
+    }
+
+    private static double num(PluginCall call, String k) {
+        Double d = call.getDouble(k);
+        return d == null ? Double.NaN : d;
+    }
+
+    private static List<String> strings(JSArray a) {
+        List<String> out = new ArrayList<>();
+        if (a == null) return out;
+        for (int i = 0; i < a.length() && i < 64; i++) {
+            String s = a.optString(i, null);
+            if (s != null && s.length() <= 32) out.add(s);
+        }
+        return out;
+    }
+}

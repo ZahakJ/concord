@@ -20,9 +20,8 @@
   import ChipStrip from "./ChipStrip.svelte";
   import GifBrowser from "./GifBrowser.svelte";
   import { gifFileName } from "./lib/gifgrid.js";
-  import MediaGrid from "./MediaGrid.svelte";
-  import { mediaPlugin, viewFor, GridSession } from "./lib/mediagrid.js";
-  import { gridBadges } from "./lib/chips.js";
+  import PickerSlot from "./PickerSlot.svelte";
+  import { embedPlugin, EmbedPicker } from "./lib/embedpicker.js";
   import { next as dockNext, isPanel, isSearch, isExpress, isAttach, expressTab, KB_MIN } from "./lib/dock.js";
   import Menu from "./Menu.svelte";
   import { untrack, onDestroy, flushSync } from "svelte";
@@ -350,19 +349,32 @@
   let dock = $state("none");
   let lastExpress = "emoji";
   let fieldQuiet = $state(false); // inputmode="none" on the field
-  // Grid picks: what each staged item came from (its grid handle, thumbnail
-  // and length), kept beside `pending` rather than in it, so nothing of the
-  // grid can reach the attachment token. gridStaging: picks still being read.
-  let gridMeta = $state({});
-  let gridStaging = $state([]);
+  // Picks from Android's embedded picker: what each staged item came from (its
+  // key, and a video's still and length), kept beside `pending` rather than
+  // in it, so nothing of the picker can reach the attachment token.
+  // pickStaging: taps whose copy is still being made or read.
+  let pickMeta = $state({});
+  let pickStaging = $state([]);
   const panelOpen = $derived(mobile && isPanel(dock));
   let kbFallback = 0;
   const kbNow = () => parseFloat(document.documentElement.style.getPropertyValue("--kb")) || 0;
   function dockEv(ev) {
     const was = dock;
     const n = dockNext(was, ev, { lastExpress });
-    if (isExpress(n)) lastExpress = expressTab(n);
     if (n === was) return n;
+    // The photo picker is a system surface over the panel and does not move
+    // with it: take it off first, then move (lib/embedpicker.js).
+    if (was === "attach" && embed?.showing) {
+      embed.cover({ idle: true }).then(() => {
+        if (dock === was) applyDock(was, n);
+      });
+      return n;
+    }
+    applyDock(was, n);
+    return n;
+  }
+  function applyDock(was, n) {
+    if (isExpress(n)) lastExpress = expressTab(n);
     dock = n;
     if (isPanel(n) && !isPanel(was)) quietField();
     else if (n === "none" && isPanel(was)) releaseField();
@@ -502,6 +514,11 @@
       stashStaged(prevChannel, pending);
       pending = takeStaged(cur);
       dockEv("reset");
+      // The picker's session is this conversation's; the stashed chips keep
+      // their copies but not their ticks.
+      embed?.release();
+      pickMeta = {};
+      pickStaging = [];
       editingAtt = "";
       prevChannel = cur;
       queueAutosize();
@@ -1098,6 +1115,9 @@
     draft = "";
     linkAbove = false;
     pending = [];
+    // The picker unticks what was just sent, so it starts the next message clear.
+    if (Object.keys(pickMeta).length) embed?.reset();
+    pickMeta = {};
     saveDraft(chId, "");
     suggest = null;
     wrapOffer = null;
@@ -1239,6 +1259,12 @@
 
   function removePending(id) {
     haptic("light"); // destructive and undoable by nothing — confirm it by feel
+    // Removed from the chips: unticked in the picker too.
+    const key = pickMeta[id]?.key;
+    if (key) {
+      embed?.deselect(key);
+      delete pickMeta[id];
+    }
     pending = pending.filter((p) => p.id !== id);
     if (editingAtt === id) editingAtt = "";
   }
@@ -1808,9 +1834,11 @@
   // (the S.modal effect above), so no panel stands under the dialog; a switch
   // (seal, formatting) flips and the panel stays, lit; the pickers leave the
   // panel up for the next pick.
-  function runDockAction(it) {
+  async function runDockAction(it) {
     if (it.disabled) return;
     haptic("light");
+    // A dialog over the panel would open under the picker's surface.
+    if (embed?.showing) await embed.cover({ idle: true });
     it.run();
   }
   // "Recent" on the More page: asked for when that page opens.
@@ -1936,187 +1964,127 @@
   // library, the app gets only what is picked, and no permission is asked.
   // "Photo or file" is then "Files", the document picker it always was.
   const picker = nativePicker(typeof window !== "undefined" ? window.Capacitor : null);
-  // ---- the photo grid (lib/mediagrid.js, MediaGridPlugin) ----
+  // ---- Android's embedded photo picker (lib/embedpicker.js, PickerPlugin) ----
   //
-  // Opt-in: access is READ while the panel is open (cheap, no prompt) and
-  // ASKED only from "Show recent photos" or "Add photos". A session lives
-  // while the Attach panel is open and the app is in front; its handles mean
-  // nothing after.
-  const gridPlugin = mediaPlugin(typeof window !== "undefined" ? window.Capacitor : null);
-  let mediaAccess = $state(null);
-  let gridSess = $state.raw(null);
-  let gridTick = $state(0);
-  let gridLive = $state(""); // the session id the badges belong to
-  let gridEmpty = $state(false);
-  let asking = $state(false);
-  let gridLosses = []; // when sessions were lost lately (onLost)
-  // Devtools: window.__concordMediaForce = "ask" | "declined" | "partial" | …
-  // (FORCEABLE in lib/mediagrid.js), read each time the panel opens.
-  let gridForce = $state("");
-  const gridView = $derived(viewFor({ access: mediaAccess, plugin: gridPlugin, picker, recentOk, empty: gridEmpty, force: gridForce }));
-  const attachView = $derived(gridView.view);
-
-  async function readAccess() {
-    if (!gridPlugin) return;
-    try {
-      mediaAccess = await gridPlugin.access();
-    } catch {
-      mediaAccess = { state: "unsupported" };
-    }
-  }
-  function endGrid() {
-    gridSess?.close();
-    gridSess = null;
-    gridLive = "";
-    gridEmpty = false;
-    gridTick++;
-  }
-  async function startGrid() {
-    endGrid();
-    if (!gridPlugin || !recentOk || !["full", "partial"].includes(mediaAccess?.state)) return;
-    const g = new GridSession(gridPlugin, {
-      onUpdate: () => {
-        if (gridSess !== g) return;
-        gridEmpty = g.done && g.items.length === 0;
-        gridTick++;
-      },
-      // Access changed, or the native side ended the session under us (a
-      // pause the page never saw as hidden): a fresh session at once, so the
-      // cells never sit empty. Three in ten seconds is a fault, not a
-      // hiccup; the grid then waits for the panel to be opened again.
-      onLost: () => {
-        if (gridSess !== g) return;
-        gridSess = null;
-        gridLive = "";
-        gridTick++;
-        const now = Date.now();
-        gridLosses = gridLosses.filter((t) => now - t < 10_000);
-        gridLosses.push(now);
-        if (gridLosses.length > 3) return;
-        readAccess().then(() => isAttach(dock) && !gridSess && startGrid());
-      },
-    });
-    gridSess = g;
-    // Android's permission dialog pauses the activity, and its answer can
-    // arrive a moment before the activity is resumed, when the plugin still
-    // refuses ("not in the foreground"): try again briefly.
-    for (let i = 0; i < 4; i++) {
-      try {
-        await g.open();
-        if (gridSess === g) gridLive = g.session;
-        return;
-      } catch (err) {
-        if (gridSess !== g) return;
-        if (!/foreground/.test(String(err?.message || err)) || i === 3) break;
-        await new Promise((r) => setTimeout(r, 250));
-        // Superseded while waiting: opening now would end the newer
-        // session on the native side, which holds one at a time.
-        if (gridSess !== g) return;
-      }
-    }
-    if (gridSess === g) endGrid();
-  }
-  // The panel opening reads access and opens a session; closing ends it.
-  const attachOpen = $derived(mobile && isAttach(dock));
-  $effect(() => {
-    if (!attachOpen) return;
-    untrack(() => {
-      gridForce = (typeof window !== "undefined" && window.__concordMediaForce) || "";
-      gridLosses = [];
-      readAccess().then(() => attachOpen && startGrid());
-    });
-    // Back from Settings, or from another app: access may have changed, and
-    // Android ended the session on pause.
-    const onVis = () => {
-      if (document.visibilityState === "visible") readAccess().then(() => attachOpen && startGrid());
-      else endGrid();
-    };
-    document.addEventListener("visibilitychange", onVis);
-    let sub = null;
-    gridPlugin?.addListener?.("mediaChanged", () => gridSess?.refresh())?.then?.((h) => (sub = h));
-    return () => {
-      document.removeEventListener("visibilitychange", onVis);
-      sub?.remove?.();
-      untrack(endGrid);
-    };
+  // The Attach panel's photo area is Android's own picker, drawn by the
+  // system over the panel. Concord asks for no permission: it gets only what
+  // is tapped there, and each tap is a chip at once. A phone without the
+  // embedded picker (before Android 14, or an older photo picker module), or
+  // one where it fails, gets a button for Android's full picker instead.
+  // The session opens on the first "+" in a conversation and stays warm
+  // while the conversation is open, so the panel comes back at once; it is
+  // let go on a channel switch, in the background, on lock, and after three
+  // minutes with the panel shut.
+  const embedPlug = embedPlugin(typeof window !== "undefined" ? window.Capacitor : null);
+  let embedOk = $state(false);
+  let embedState = $state("idle");
+  embedPlug
+    ?.available?.()
+    .then((r) => (embedOk = !!r?.embedded))
+    .catch(() => {});
+  // Devtools: window.__concordPickerForce = "picker" | "fallback" | "web" |
+  // "hidden", read each time the panel opens (for screenshots).
+  let pickForce = $state("");
+  const attachView = $derived.by(() => {
+    if (["picker", "fallback", "web", "hidden"].includes(pickForce)) return pickForce;
+    if (!recentOk) return "hidden";
+    if (!picker) return "web";
+    return embedOk && embedState !== "error" ? "picker" : "fallback";
   });
-  async function askMedia() {
-    if (!gridPlugin || asking) return;
-    asking = true;
-    try {
-      mediaAccess = await gridPlugin.requestAccess();
-      if (attachOpen) await startGrid();
-    } catch {
-      await readAccess();
-    } finally {
-      asking = false;
-    }
-  }
+  let pickNight = $state(true);
+  const readNight = () => document.documentElement.getAttribute("data-theme") !== "light";
+  const pickKeys = () => Object.values(pickMeta).map((m) => m.key);
 
-  // Grid picks. A tap stages at once: a chip with a ring, then the copy is
-  // read and attached the way the system picker's are. One at a time, in
-  // tap order, so each lands as its own chip in the order tapped.
-  let gridQueue = Promise.resolve();
-  const gridCancel = new Set();
-  const gridBadgeMap = $derived(
-    gridBadges([...pending, ...gridStaging], (it) => (it.key ? it.key : gridMeta[it.id]?.sess === gridLive && gridLive ? gridMeta[it.id].h : "")),
-  );
-  const gridStagingSet = $derived(new Set(gridStaging.map((s) => s.key)));
-  const gridFull = $derived(pending.length + gridStaging.length >= PICK_MAX);
-  function toggleGridItem(it, on) {
-    haptic("light");
-    if (!on) {
-      if (gridStagingSet.has(it.h)) {
-        gridCancel.add(it.h);
-        gridStaging = gridStaging.filter((s) => s.key !== it.h);
-        return;
-      }
-      const p = pending.find((x) => gridMeta[x.id]?.h === it.h && gridMeta[x.id]?.sess === gridLive);
-      if (p) removePending(p.id);
-      return;
-    }
-    const g = gridSess;
-    if (!g) return;
-    const thumb = g.thumb(it.h);
-    gridStaging = [...gridStaging, { key: it.h, kind: it.kind, thumb }];
-    gridQueue = gridQueue.then(() => stageGridItem(g, it, thumb));
-  }
-  async function stageGridItem(g, it, thumb) {
-    const done = () => {
-      gridStaging = gridStaging.filter((s) => s.key !== it.h);
-      gridCancel.delete(it.h);
-    };
-    if (gridCancel.has(it.h) || gridSess !== g) return done();
+  let pickQueue = Promise.resolve();
+  const pickCancel = new Set();
+  const embed = embedPlug
+    ? new EmbedPicker(embedPlug, {
+        onState: (st) => (embedState = st),
+        // A tap: the chip appears at once, with a ring, while the copy is made.
+        onPicking: (key, kind) => {
+          if (pending.length + pickStaging.length >= PICK_MAX) {
+            pickCancel.add(key);
+            embed.deselect(key);
+            haptic("light");
+            flash(`${PICK_MAX} at most per message`, "error");
+            return;
+          }
+          pickStaging = [...pickStaging, { key, kind, thumb: "" }];
+        },
+        onPicked: (ev) => {
+          pickQueue = pickQueue.then(() => stagePicked(ev));
+        },
+        // Unticked in the picker: its chip goes.
+        onUnpicked: (keys) => {
+          for (const key of keys) {
+            if (pickStaging.some((x) => x.key === key)) {
+              pickCancel.add(key);
+              pickStaging = pickStaging.filter((x) => x.key !== key);
+            }
+            for (const [id, m] of Object.entries(pickMeta)) {
+              if (m.key !== key) continue;
+              delete pickMeta[id];
+              pending = pending.filter((p) => p.id !== id);
+              if (editingAtt === id) editingAtt = "";
+            }
+          }
+        },
+      }).listen()
+    : null;
+  // One at a time, in tap order, so each lands as its own chip in that order.
+  async function stagePicked({ key, files, skipped, thumb, durMs }) {
+    const cancelled = () => !key || pickCancel.has(key);
     try {
-      const res = await g.stage([it.h]);
-      const cancelled = () => gridCancel.has(it.h);
       const before = new Set(pending.map((p) => p.id));
-      // A video's chip has no picture of its own: keep the grid's, as a data
-      // URL, since the blob URL dies with the session.
-      const still = it.kind === "video" && thumb ? await blobToDataUrl(thumb).catch(() => "") : "";
       const r = await stageShare({
-        res,
+        res: { files, skipped },
         core: picker,
         cap: window.Capacitor,
         attach: async (f) => {
           if (!cancelled()) await attachFile(f);
         },
       });
+      let got = false;
       for (const p of pending) {
-        if (before.has(p.id) || gridMeta[p.id]) continue;
-        gridMeta[p.id] = { h: it.h, sess: g.session, thumb: still, durMs: it.durMs || 0 };
+        if (before.has(p.id) || pickMeta[p.id]) continue;
+        pickMeta[p.id] = { key, thumb, durMs };
+        got = true;
       }
-      if (r.note) flash(r.note, "error");
+      // Nothing staged from it (refused, unreadable, or unticked meanwhile):
+      // the picker should not show it ticked either.
+      if (!got && key && !pickCancel.has(key)) embed?.deselect(key);
+      if (r.note && !cancelled()) flash(r.note, "error");
     } catch (err) {
+      embed?.deselect(key);
       flash(`Couldn't add that photo: ${humanError(err)}`, "error");
     } finally {
-      done();
+      pickStaging = pickStaging.filter((x) => x.key !== key);
+      pickCancel.delete(key);
     }
   }
+  // The panel opening reads the force hook and the theme, and gives a picker
+  // that failed one more try.
+  const attachOpen = $derived(mobile && isAttach(dock));
+  $effect(() => {
+    if (!attachOpen) return;
+    untrack(() => {
+      pickForce = (typeof window !== "undefined" && window.__concordPickerForce) || "";
+      pickNight = readNight();
+      embed?.retry();
+    });
+  });
+  // In the background, and on lock, the native side ends the session itself
+  // (PickerPlugin) and says so ("closed"); picks still staged are kept as
+  // keys there, so a session reopened after a pause shows them ticked.
+  $effect(() => () => embed?.destroy());
+  $effect(() => {
+    if (!recentOk) untrack(() => embed?.release());
+  });
+
   // A GIF from the panel's GIF tab: staged as a chip like any picture, so
   // text can follow it before Send. It goes through attachFile's cleaning.
   async function stageGif({ dataUrl, name }) {
-    if (pending.length + gridStaging.length >= PICK_MAX) {
+    if (pending.length + pickStaging.length >= PICK_MAX) {
       haptic("light");
       flash(`${PICK_MAX} at most per message`, "error");
       return;
@@ -2126,10 +2094,6 @@
     await attachFile(dataUrlToFile(dataUrl, ext ? gifFileName({ name }).replace(/\.gif$/, ext) : gifFileName({ name }), mime));
     haptic("light");
     dockEv("pick");
-  }
-  async function blobToDataUrl(url) {
-    const b = await (await fetch(url)).blob();
-    return readAsDataURL(b);
   }
   let picking = $state(false);
   async function pickPhotos() {
@@ -2259,18 +2223,8 @@
   {/if}
 {/snippet}
 
-{#snippet phoneGrid()}
-  <MediaGrid
-    grid={gridSess}
-    tick={gridTick}
-    badges={gridBadgeMap}
-    staging={gridStagingSet}
-    full={gridFull}
-    partial={gridView.partial}
-    onToggle={toggleGridItem}
-    onAddMore={askMedia}
-    onLimit={() => haptic("light")}
-  />
+{#snippet phonePhotos(active)}
+  <PickerSlot ctl={embed} {active} night={pickNight} keep={pickKeys} />
 {/snippet}
 
 {#snippet dockGifs({ query, strip })}
@@ -2534,18 +2488,18 @@
         {/if}
       </div>
     {/if}
-    {#if pending.length || uploading > 0 || gridStaging.length}
+    {#if pending.length || uploading > 0 || pickStaging.length}
       {#if mobile}
         <!-- The phone: one row of chips, the picture itself with a cross at
              its corner; a tap opens the options below (att-edit). -->
         <ChipStrip
           items={pending}
-          staging={gridStaging}
-          loading={Math.max(0, uploading - gridStaging.length)}
+          staging={pickStaging}
+          loading={Math.max(0, uploading - pickStaging.length)}
           max={PICK_MAX}
           editing={editingAtt}
-          thumbOf={(p) => gridMeta[p.id]?.thumb || ""}
-          durOf={(p) => gridMeta[p.id]?.durMs || 0}
+          thumbOf={(p) => pickMeta[p.id]?.thumb || ""}
+          durOf={(p) => pickMeta[p.id]?.durMs || 0}
           onOpen={(id) => (editingAtt = editingAtt === id ? "" : id)}
           onRemove={removePending}
         />
@@ -3070,23 +3024,18 @@
 
 {#if mobile}
   <ComposerDock mode={dock} anchor={wrapEl} onKbHidden={() => dockEv("kbHidden")}>
-    {#snippet attach(m)}
+    {#snippet attach(m, resting)}
       <AttachPanel
         mode={m}
         actions={addItems}
         view={attachView}
-        count={pending.length}
-        max={PICK_MAX}
-        busy={picking || asking}
-        partial={gridView.partial}
+        {resting}
+        busy={picking}
         recent={phoneRecent}
-        grid={phoneGrid}
-        onAsk={askMedia}
-        onSettings={() => gridPlugin?.openSettings?.()}
+        photos={phonePhotos}
         onEvent={dockEv}
         onRun={runDockAction}
         onPicker={() => (picker ? pickPhotos() : fileInput?.click())}
-        onCamera={() => cameraInput?.click()}
       />
     {/snippet}
     {#snippet express(m, { strip, cramped })}

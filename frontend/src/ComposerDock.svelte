@@ -29,7 +29,8 @@
   // mode: the dock state from lib/dock.js. anchor: the composer's element,
   // whose column a tablet's panel lines up with. attach / express: snippets
   // that draw the two panels, given the state being shown and whether it is
-  // the search strip. onKbHidden: the keyboard went down by itself.
+  // the search strip; attach is also told whether the panel is at rest.
+  // onKbHidden: the keyboard went down by itself.
   let { mode = "none", anchor = null, attach, express, onKbHidden } = $props();
 
   const root = typeof document !== "undefined" ? document.documentElement : null;
@@ -94,6 +95,7 @@
   let dockH = $state(0); // px, what --dock-h says
   let entering = $state(false);
   let leaving = $state(false);
+  let holding = $state(false); // the panel waits for the keyboard (settle rule)
   let tween = 0;
   // The gesture-bar inset the composer's page stops paying while the dock is
   // up (MobileShell zeroes --inset-b under data-dock): the dock pays it
@@ -149,6 +151,7 @@
     }
     if (!kbSettled(samples, settleSince, performance.now())) return;
     settleSince = 0;
+    holding = false;
     clearTimeout(settleTimer);
     // The keyboard is up. If it came up shorter than the panel, ease the
     // padding down to it; if taller, max() has already followed it.
@@ -163,6 +166,7 @@
     untrack(() => {
       clearTimeout(settleTimer);
       settleSince = 0;
+      holding = false;
       if (isPanel(m)) {
         const was = shown;
         shown = m;
@@ -187,6 +191,7 @@
       if (m === "keyboard") {
         // Hold the panel until the keyboard has arrived.
         settleSince = performance.now();
+        holding = true;
         settleTimer = setTimeout(checkSettle, SETTLE_MS + 10);
         checkSettle();
         return;
@@ -257,6 +262,9 @@
   }
 
   const search = $derived(isSearch(shown));
+  // At rest: drawn where it will stay, nothing of ours moving it. The Attach
+  // panel shows Android's photo picker only then (lib/embedpicker.js).
+  const resting = $derived(isPanel(shown) && shown === mode && !entering && !leaving && !holding);
   // Full panel: fixed at H and slid by the difference while --dock-h moves,
   // so its top edge is always the composer's bottom edge. Search strip: as
   // tall as --dock-h, the keyboard covering its lower part.
@@ -289,7 +297,7 @@
     {#key isAttach(shown) ? "attach" : "express"}
       <div class="dock-body">
         {#if isAttach(shown)}
-          {@render attach?.(shown)}
+          {@render attach?.(shown, resting)}
         {:else}
           {@render express?.(shown, { strip: search, cramped })}
         {/if}

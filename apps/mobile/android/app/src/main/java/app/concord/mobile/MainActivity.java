@@ -51,7 +51,7 @@ public class MainActivity extends BridgeActivity {
         // Local plugins must be registered before super.onCreate wires the bridge.
         registerPlugin(ConcordCorePlugin.class);
         registerPlugin(CallAudioPlugin.class);
-        registerPlugin(MediaGridPlugin.class);
+        registerPlugin(PickerPlugin.class);
         // Capacitor's WebView, CapacitorHttp and CapacitorCookies plugins, replaced by empty ones of the same
         // name (FrameGuard). A server path an older build let page script persist is dropped before the bridge reads it.
         registerPlugin(NoWebViewPlugin.class);
