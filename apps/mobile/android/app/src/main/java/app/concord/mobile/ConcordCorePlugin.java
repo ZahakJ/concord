@@ -211,6 +211,7 @@ public class ConcordCorePlugin extends Plugin {
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) paths.add(arr.optString(i, null));
         }
+        PickerPlugin.forget(paths);
         ShareIntake.release(getContext(), paths);
         call.resolve();
     }

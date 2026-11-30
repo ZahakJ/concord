@@ -24,6 +24,8 @@ import android.widget.photopicker.EmbeddedPhotoPickerFeatureInfo;
 import android.widget.photopicker.EmbeddedPhotoPickerProvider;
 import android.widget.photopicker.EmbeddedPhotoPickerProviderFactory;
 import android.widget.photopicker.EmbeddedPhotoPickerSession;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -35,6 +37,8 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -51,12 +55,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * The whole surface the page gets:
  *   available()               whether this phone has the embedded picker
  *   open({x,y,w,h,night,keep?})  a session sized to the panel; keep: keys still staged
- *   show({x,y,w,h})           the surface over that rectangle (CSS px); resolves once drawn
- *   cover({idle?})            the surface off screen; resolves once drawn
+ *   show({x,y,w,h,expanded?}) the surface over that rectangle (CSS px); resolves once drawn
+ *   prime({x,y,w,h}?)         a hidden picker told it is seen again; with a rect, put back there
+ *   cover({idle?,expanded?})  the surface off screen; resolves once drawn
  *   deselect({keys}) / reset()  untick some or all picks in the picker
  *   close()                   ends the session and removes the surface
  *   events: picking {key, kind}, picked {key, files, skipped?, thumb?, durMs?},
- *           unpicked {keys}, closed {reason}, covered {}
+ *           unpicked {keys}, closed {reason}, covered {}, done {}
  *
  * What never crosses the bridge: a URI, a file name from the library, a path
  * anywhere but share-in. A pick is named by an opaque key (PickerState.Keys).
@@ -65,8 +70,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * copy through the file route FrameGuard serves and releases it.
  *
  * Refused while App Lock is up, while the activity is not resumed, and past
- * the call rates. Pause, lock (AppLockTimer) and a session error close the
- * session and remove the surface; a copy that finishes after that is deleted.
+ * the call rates. Pause, lock (AppLockTimer, the core's gate and sign-out
+ * through NativeNotifier, and a check each second while a session exists), a
+ * session error, and three minutes hidden close the session and remove the
+ * surface; a copy that finishes after that is deleted, and so are the copies
+ * delivered to the page and not yet released, on lock and close.
+ *
+ * Taps. Page script cannot tap inside the picker, but it can move the
+ * picker: put it under a spot the person is about to tap for something
+ * else, and the tap lands on a photo. So show() places it only where the
+ * dock's photo area is (PickerState.toShowPx: full width, a panel's height,
+ * docked above the row), and a grant is staged only if the surface was on
+ * screen and had not been placed, resized or made visible in the 500 ms
+ * before it arrived (PickerState.grantAllowed); any other is revoked at once.
  *
  * Placement. The surface sits above the window (setZOrderOnTop), so nothing
  * of the page can be drawn over the picker and an empty surface shows the
@@ -88,7 +104,12 @@ public class PickerPlugin extends Plugin {
     private static final long VISIBLE_SETTLE_MS = 48;
     private static final long FRAME_TIMEOUT_MS = 100;
     private static final long LOCK_CHECK_MS = 1000;
+    /** Hidden this long, the session is let go; the next show opens another. */
+    private static final long IDLE_CLOSE_MS = 3 * 60 * 1000;
     private static final int THUMB_PX = 192;
+    /** Copies handed to the page and not yet released, at most (share-in holds no more). */
+    private static final int MAX_DELIVERED = ShareIntake.MAX_ITEMS;
+    private static final ExecutorService checks = Executors.newSingleThreadExecutor();
 
     private static volatile PickerPlugin live;
 
@@ -113,6 +134,16 @@ public class PickerPlugin extends Plugin {
     private int viewW, viewH;
     private int placeOp;
     private int place; // neutral-name counter for this session
+    private boolean expanded;
+    /** elapsedRealtime of the last placement, resize or visibility change. */
+    private long lastMove;
+    /** elapsedRealtime of the last notifyVisibilityChanged(true). */
+    private long visibleAt;
+    /** One lock-check chain at a time: a chain whose number is not this one stops. */
+    private int lockGen;
+
+    // The paths of copies handed to the page, until it releases them.
+    private final List<String> delivered = new ArrayList<>();
 
     // ---- availability ----
 
@@ -281,7 +312,13 @@ public class PickerPlugin extends Plugin {
             session = s;
             sessionNight = night;
             pickerVisible = true;
+            visibleAt = SystemClock.elapsedRealtime();
             place = 0;
+            expanded = false;
+            watchLock();
+            // Opened while the panel slides in: hidden until shown, so the
+            // idle close applies from the start.
+            armIdle();
             try {
                 view.setChildSurfacePackage(s.getSurfacePackage());
                 s.notifyPhotoPickerExpanded(false);
@@ -332,7 +369,8 @@ public class PickerPlugin extends Plugin {
 
         @Override
         public void onSelectionComplete() {
-            // Only the expanded picker has a Done button; the panel keeps it collapsed.
+            // The expanded picker's Done: the page lets the panel down again.
+            if (current()) notifyListeners("done", new JSObject());
         }
 
         private void answer(boolean ok, String why) {
@@ -347,6 +385,12 @@ public class PickerPlugin extends Plugin {
     /** One tap in the picker: a key at once, then the copy, then the chip. */
     private void granted(int g, Uri uri) {
         if (keys.keyOf(uri) != null) return; // a pre-selected item, already staged
+        if (!PickerState.grantAllowed(onScreen, lastMove, SystemClock.elapsedRealtime())) {
+            // Not on screen, or only just put there: not a tap on a picker
+            // the person could see where it was. Untick it, stage nothing.
+            revoke(Arrays.asList(uri));
+            return;
+        }
         String key = keys.add(uri);
         if (key == null) {
             revoke(Arrays.asList(uri));
@@ -379,8 +423,9 @@ public class PickerPlugin extends Plugin {
             stale = g != gen || !resumed;
         }
         if (!stale && !sessionUnlocked()) stale = true;
-        if (stale) {
-            // The session this tap belonged to has ended: the copy goes too.
+        if (stale || keys.uriOf(key) == null) {
+            // The session this tap belonged to has ended, or the pick was
+            // unticked while it was being copied: the copy goes too.
             ShareIntake.release(getContext(), paths);
             return;
         }
@@ -394,7 +439,37 @@ public class PickerPlugin extends Plugin {
             if (f != null && f.optString("type", "").startsWith("video/")) still(f.optString("path", ""), data);
         }
         data.put("key", key);
+        deliver(paths);
         notifyListeners("picked", data);
+    }
+
+    /** Remembers copies handed to the page; past MAX_DELIVERED the oldest are deleted. */
+    private void deliver(List<String> paths) {
+        List<String> drop = new ArrayList<>();
+        synchronized (delivered) {
+            for (String p : paths) if (p != null) delivered.add(p);
+            while (delivered.size() > MAX_DELIVERED) drop.add(delivered.remove(0));
+        }
+        if (!drop.isEmpty()) ShareIntake.release(getContext(), drop);
+    }
+
+    /** Deletes every copy handed to the page and not yet released. */
+    private void releaseDelivered() {
+        List<String> all;
+        synchronized (delivered) {
+            all = new ArrayList<>(delivered);
+            delivered.clear();
+        }
+        if (!all.isEmpty()) ShareIntake.release(getContext(), all);
+    }
+
+    /** ConcordCore.releaseShared: the page has these copies, or gave up on them. */
+    static void forget(List<String> paths) {
+        PickerPlugin p = live;
+        if (p == null || paths == null) return;
+        synchronized (p.delivered) {
+            p.delivered.removeAll(paths);
+        }
     }
 
     /** A video's chip has no picture of its own: one frame, re-encoded, and its length. */
@@ -453,6 +528,7 @@ public class PickerPlugin extends Plugin {
         main.post(() -> {
             endSession(false);
             keys.clear();
+            releaseDelivered();
         });
         call.resolve();
     }
@@ -467,37 +543,42 @@ public class PickerPlugin extends Plugin {
             return;
         }
         final double x = num(call, "x"), y = num(call, "y"), w = num(call, "w"), h = num(call, "h");
+        final boolean grow = Boolean.TRUE.equals(call.getBoolean("expanded", false));
         main.post(() -> {
             if (session == null || view == null) {
                 call.reject("no session");
                 return;
             }
-            int[] px = toPx(x, y, w, h);
+            int[] px = toShowPx(x, y, w, h);
             if (px == null) {
                 call.reject("bad rect");
                 return;
             }
             final int op = ++placeOp;
+            main.removeCallbacks(idleClose);
             long wait = 0;
-            if (px[2] != viewW || px[3] != viewH) {
+            // Park, resize, let it lay out, then show: a picker half laid out
+            // at its new size is never on screen, so never touchable.
+            if (px[2] != viewW || px[3] != viewH || grow != expanded) {
                 park();
+                if (grow != expanded) setExpanded(grow);
                 size(px[2], px[3]);
                 notifyResized(px[2], px[3]);
+                lastMove = SystemClock.elapsedRealtime();
                 wait = RESIZE_SETTLE_MS;
             }
-            if (!pickerVisible) {
-                setVisible(true);
-                wait = Math.max(wait, VISIBLE_SETTLE_MS);
-            }
+            if (!pickerVisible) setVisible(true);
+            wait = Math.max(wait, VISIBLE_SETTLE_MS - (SystemClock.elapsedRealtime() - visibleAt));
             Runnable put = () -> {
-                if (op != placeOp || view == null) {
+                if (op != placeOp || view == null || session == null) {
                     call.resolve(shown(false));
                     return;
                 }
+                boolean moved = view.getTranslationX() != px[0] || view.getTranslationY() != px[1] || !onScreen;
                 view.setTranslationX(px[0]);
                 view.setTranslationY(px[1]);
+                if (moved) lastMove = SystemClock.elapsedRealtime();
                 onScreen = true;
-                watchLock();
                 afterFrame(() -> call.resolve(shown(op == placeOp)));
             };
             if (wait > 0) main.postDelayed(put, wait);
@@ -505,17 +586,104 @@ public class PickerPlugin extends Plugin {
         });
     }
 
-    /** Off screen, and with idle the picker is told it is not seen. Never refused. */
+    /**
+     * The panel is about to show the photos again (back from Express, the
+     * More page or the keyboard): the hidden picker is told it is seen,
+     * while still off screen, so it has drawn by the time it is put back.
+     * With the rectangle it was last shown at, and the surface still that
+     * size, it is put back there once drawn, a frame before the page draws
+     * its panel, so no frame shows the panel without it. The same checks as
+     * show() (the dock's place, the moves rate, the tap guard re-armed).
+     * Resolves {placed} once that has happened, or the settle has passed.
+     */
+    @PluginMethod
+    public void prime(PluginCall call) {
+        String no = refusal(call, moves);
+        if (no != null) {
+            call.reject(no);
+            return;
+        }
+        final double x = num(call, "x"), y = num(call, "y"), w = num(call, "w"), h = num(call, "h");
+        main.post(() -> {
+            if (session == null || view == null) {
+                call.resolve(state("none"));
+                return;
+            }
+            main.removeCallbacks(idleClose);
+            final int op = ++placeOp;
+            int[] px = Double.isNaN(x) ? null : toShowPx(x, y, w, h);
+            final int[] at = px != null && px[2] == viewW && px[3] == viewH ? px : null;
+            if (!pickerVisible) setVisible(true);
+            long left = Math.max(0, VISIBLE_SETTLE_MS - (SystemClock.elapsedRealtime() - visibleAt));
+            main.postDelayed(() -> {
+                JSObject o = state("open");
+                if (at != null && op == placeOp && view != null && session != null) {
+                    view.setTranslationX(at[0]);
+                    view.setTranslationY(at[1]);
+                    lastMove = SystemClock.elapsedRealtime();
+                    onScreen = true;
+                    o.put("placed", true);
+                    afterFrame(() -> call.resolve(o));
+                    return;
+                }
+                call.resolve(o);
+            }, left);
+        });
+    }
+
+    /**
+     * Off screen, and with idle the picker is told it is not seen. Never
+     * refused. The session stays (the dock may come back to the photos at
+     * once) and closes after IDLE_CLOSE_MS off screen.
+     */
     @PluginMethod
     public void cover(PluginCall call) {
         final boolean idle = Boolean.TRUE.equals(call.getBoolean("idle", false));
+        final Boolean grow = call.getBoolean("expanded", null);
         main.post(() -> {
             placeOp++;
             boolean moved = park();
+            // About to grow or come down: the picker changes its layout
+            // while hidden, not on screen after the panel has settled.
+            if (grow != null && grow != expanded && session != null) setExpanded(grow);
             if (idle && pickerVisible) setVisible(false);
+            armIdle();
             if (moved) afterFrame(call::resolve);
             else call.resolve();
         });
+    }
+
+    /** Main thread: hidden from now, the session closes in IDLE_CLOSE_MS unless shown. */
+    private void armIdle() {
+        main.removeCallbacks(idleClose);
+        if (session != null) main.postDelayed(idleClose, IDLE_CLOSE_MS);
+    }
+
+    private final Runnable idleClose = () -> {
+        if (session != null && !onScreen) shut("idle");
+    };
+
+    /** toPx with show()'s shape and place (PickerState.toShowPx). */
+    private int[] toShowPx(double x, double y, double w, double h) {
+        WebView wv = getBridge().getWebView();
+        Activity a = getActivity();
+        if (wv == null || a == null) return null;
+        View content = a.findViewById(android.R.id.content);
+        if (content == null) return null;
+        int[] wl = new int[2], cl = new int[2];
+        wv.getLocationInWindow(wl);
+        content.getLocationInWindow(cl);
+        float density = wv.getResources().getDisplayMetrics().density;
+        // The gesture bar's inset as the page pays it: the part of the
+        // navigation bar that lies over the WebView.
+        int inset = 0;
+        WindowInsetsCompat wi = ViewCompat.getRootWindowInsets(wv);
+        View root = wv.getRootView();
+        if (wi != null && root != null) {
+            int bars = wi.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;
+            inset = Math.max(0, bars - Math.max(0, root.getHeight() - (wl[1] + wv.getHeight())));
+        }
+        return PickerState.toShowPx(x, y, w, h, density, wl[0] - cl[0], wl[1] - cl[1], wv.getWidth(), wv.getHeight(), inset);
     }
 
     private int[] toPx(double x, double y, double w, double h) {
@@ -569,6 +737,7 @@ public class PickerPlugin extends Plugin {
     /** Off the left edge, whatever the size; true if that moved it. */
     private boolean park() {
         if (view == null) return false;
+        if (onScreen) lastMove = SystemClock.elapsedRealtime();
         onScreen = false;
         float off = -(viewW + 64f);
         if (view.getTranslationX() == off) return false;
@@ -587,8 +756,19 @@ public class PickerPlugin extends Plugin {
     @SuppressLint("NewApi")
     private void setVisible(boolean on) {
         pickerVisible = on;
+        lastMove = SystemClock.elapsedRealtime();
+        if (on) visibleAt = lastMove;
         try {
             if (session != null) session.notifyVisibilityChanged(on);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private void setExpanded(boolean on) {
+        expanded = on;
+        try {
+            if (session != null) session.notifyPhotoPickerExpanded(on);
         } catch (Throwable ignored) {
         }
     }
@@ -608,21 +788,28 @@ public class PickerPlugin extends Plugin {
         main.postDelayed(go, FRAME_TIMEOUT_MS);
     }
 
-    /** While the picker is on screen, App Lock closing the gate takes it down within a second. */
-    private final Runnable lockCheck = new Runnable() {
-        @Override
-        public void run() {
-            if (!onScreen || session == null) return;
-            new Thread(() -> {
-                if (!sessionUnlocked()) main.post(() -> shut("lock"));
-                else main.postDelayed(lockCheck, LOCK_CHECK_MS);
-            }, "concord-picker-lock").start();
-        }
-    };
-
+    /**
+     * While a session exists, on screen or not, App Lock closing the gate or
+     * the session ending takes it down within a second. The gate's own event
+     * (NativeNotifier) and AppLockTimer are quicker; this is the floor. One
+     * chain at a time: a chain started before the newest stops at its next
+     * tick, so watchLock() never stacks a second one.
+     */
     private void watchLock() {
-        main.removeCallbacks(lockCheck);
-        main.postDelayed(lockCheck, LOCK_CHECK_MS);
+        final int lg = ++lockGen;
+        main.postDelayed(() -> lockTick(lg), LOCK_CHECK_MS);
+    }
+
+    private void lockTick(int lg) {
+        if (lg != lockGen || session == null) return;
+        checks.execute(() -> {
+            boolean ok = sessionUnlocked();
+            main.post(() -> {
+                if (lg != lockGen || session == null) return;
+                if (!ok) shut("lock");
+                else main.postDelayed(() -> lockTick(lg), LOCK_CHECK_MS);
+            });
+        });
     }
 
     // ---- ending ----
@@ -634,7 +821,8 @@ public class PickerPlugin extends Plugin {
             gen++;
         }
         placeOp++;
-        main.removeCallbacks(lockCheck);
+        lockGen++;
+        main.removeCallbacks(idleClose);
         opening = false;
         boolean had = session != null || view != null;
         if (session != null) {
@@ -646,6 +834,7 @@ public class PickerPlugin extends Plugin {
         session = null;
         sessionNight = -1;
         pickerVisible = false;
+        expanded = false;
         onScreen = false;
         if (view != null) {
             ViewGroup p = (ViewGroup) view.getParent();
@@ -659,11 +848,16 @@ public class PickerPlugin extends Plugin {
     private void shut(String why) {
         boolean had = session != null || view != null;
         endSession(false);
-        if (!"pause".equals(why)) keys.clear();
+        if (!"pause".equals(why) && !"idle".equals(why)) keys.clear();
+        if ("lock".equals(why)) releaseDelivered();
         if (had) notifyListeners("closed", reason(why));
     }
 
-    /** AppLockTimer: the gate closed (screen off, the timer, Jayb's lock-now). */
+    /**
+     * The gate closed (AppLockTimer: screen off, the timer, Jayb's lock-now;
+     * NativeNotifier: the core's own gate event), or the session ended (sign
+     * out). Safe from any thread.
+     */
     static void lockNow() {
         PickerPlugin p = live;
         if (p != null) p.main.post(() -> p.shut("lock"));
@@ -707,6 +901,7 @@ public class PickerPlugin extends Plugin {
         if (live == this) live = null;
         endSession(false);
         keys.clear();
+        releaseDelivered();
     }
 
     // ---- small things ----

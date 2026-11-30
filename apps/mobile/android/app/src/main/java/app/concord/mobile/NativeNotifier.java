@@ -50,6 +50,13 @@ final class NativeNotifier implements concord.EventSink {
 
     @Override
     public void onEvent(String name, String data) {
+        // The App Lock gate closing, or the session ending (Logout, whoever
+        // asked): the embedded photo picker comes down at once. On the core's
+        // own goroutine, under its lock: lockNow only posts.
+        if ("session-end".equals(name) || ("applock".equals(name) && data != null && data.contains("true"))) {
+            PickerPlugin.lockNow();
+            return;
+        }
         if ("guild-updated".equals(name)) {
             dmChannels = null; // membership or channels moved; relearn lazily
             return;

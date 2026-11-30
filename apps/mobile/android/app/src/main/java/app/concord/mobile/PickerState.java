@@ -157,8 +157,26 @@ final class PickerState {
 
     /** The smallest panel the picker is placed in, in dp: a row of its cells. */
     static final double MIN_DP = 96;
-    /** The tallest, as a share of the WebView's height: the dock is at most half. */
+    /** The tallest, as a share of the WebView's height: the dock grown to its most. */
     static final double MAX_HEIGHT_SHARE = 0.62;
+    /** Where the picker may be shown: at least this share of the WebView's width ... */
+    static final double SHOW_MIN_WIDTH_SHARE = 0.90;
+    /** ... at least this tall, in dp ... */
+    static final double SHOW_MIN_DP = 160;
+    /**
+     * ... and docked: its bottom edge this many dp, at most, from where the
+     * dock's picker ends. The Attach panel puts its row of actions (56 dp,
+     * AttachPanel.svelte .bar) and the gesture bar's inset under the picker;
+     * native knows the inset, the row is this constant.
+     */
+    static final double DOCK_ROW_DP = 56;
+    static final double DOCK_SLACK_DP = 6;
+    /**
+     * No grant is staged within this long of the surface last being placed,
+     * resized or made visible: a tap meant for something else cannot land on
+     * a picker that has just been put under it (PickerPlugin.granted).
+     */
+    static final long GUARD_MS = 500;
 
     /**
      * The page's rectangle (CSS px, relative to the WebView, from
@@ -171,6 +189,7 @@ final class PickerState {
      * rectangle must lie inside the WebView (one pixel of rounding slack) and
      * be no taller than MAX_HEIGHT_SHARE of it: the page places the picker in
      * its panel and nowhere else, and cannot cover the conversation with it.
+     * This is the check for open(), where only the size matters.
      */
     static int[] toPx(double x, double y, double w, double h, double density, int webLeft, int webTop, int webW, int webH) {
         if (!finite(x) || !finite(y) || !finite(w) || !finite(h) || !(density > 0) || webW <= 0 || webH <= 0) return null;
@@ -187,6 +206,39 @@ final class PickerState {
         if (r - l < min || b - t < min) return null;
         if (b - t > webH * MAX_HEIGHT_SHARE) return null;
         return new int[] { webLeft + l, webTop + t, r - l, b - t };
+    }
+
+    /**
+     * toPx for show(): the same, and the rectangle must also be shaped and
+     * placed like the dock's photo area. Nearly full width, at least
+     * SHOW_MIN_DP tall, and its bottom edge where the dock's picker ends:
+     * DOCK_ROW_DP above the WebView's bottom, plus at most {@code
+     * bottomInsetPx} (the gesture bar, which the panel pays under its row
+     * except while a keyboard is still leaving), give or take DOCK_SLACK_DP.
+     * So a script in the page
+     * cannot shrink the picker under one button, or float it anywhere else a
+     * tap is expected: the only place it can be shown is the panel.
+     */
+    static int[] toShowPx(double x, double y, double w, double h, double density, int webLeft, int webTop, int webW, int webH, int bottomInsetPx) {
+        int[] px = toPx(x, y, w, h, density, webLeft, webTop, webW, webH);
+        if (px == null) return null;
+        if (px[2] < webW * SHOW_MIN_WIDTH_SHARE) return null;
+        if (px[3] < Math.ceil(SHOW_MIN_DP * density)) return null;
+        int bottom = px[1] - webTop + px[3];
+        double slack = DOCK_SLACK_DP * density;
+        double highest = webH - DOCK_ROW_DP * density - Math.max(0, bottomInsetPx) - slack;
+        double lowest = webH - DOCK_ROW_DP * density + slack;
+        if (bottom < highest || bottom > lowest) return null;
+        return px;
+    }
+
+    /**
+     * Whether a grant arriving at {@code now} may be staged: the surface is on
+     * screen and has been still (no placement, resize or visibility change)
+     * for GUARD_MS. Anything else is revoked unstaged.
+     */
+    static boolean grantAllowed(boolean onScreen, long lastMove, long now) {
+        return onScreen && now - lastMove >= GUARD_MS;
     }
 
     private static boolean finite(double v) {
