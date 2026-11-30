@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -419,7 +420,8 @@ public class MediaGridPlugin extends Plugin {
     private static String thumb(ContentResolver cr, MediaGridState.Ref r) {
         Bitmap bm = null;
         try {
-            bm = cr.loadThumbnail(ContentUris.withAppendedId(collection(r.kind), r.id), new Size(THUMB_PX, THUMB_PX), new CancellationSignal());
+            bm = small(cr, ContentUris.withAppendedId(collection(r.kind), r.id), r.kind != MediaGridState.VIDEO);
+            if (bm == null) return null;
             ByteArrayOutputStream out = new ByteArrayOutputStream(16 * 1024);
             if (!bm.compress(Bitmap.CompressFormat.JPEG, THUMB_QUALITY, out)) return null;
             return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
@@ -430,6 +432,26 @@ public class MediaGridPlugin extends Plugin {
         } finally {
             if (bm != null) bm.recycle();
         }
+    }
+
+    /**
+     * The system's thumbnail, or for a photo whose cached thumbnail is broken (MediaProvider keeps a zero-byte one
+     * after a crash, and serves it until the file changes) the photo itself decoded small. Null when neither works.
+     */
+    private static Bitmap small(ContentResolver cr, Uri u, boolean image) throws Exception {
+        try {
+            return cr.loadThumbnail(u, new Size(THUMB_PX, THUMB_PX), new CancellationSignal());
+        } catch (SecurityException e) {
+            throw e;
+        } catch (Exception e) {
+            if (!image) return null;
+        }
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(cr, u), (d, info, src) -> {
+            int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+            float k = Math.min(1f, (float) THUMB_PX / Math.max(1, Math.min(w, h)));
+            d.setTargetSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+            d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+        });
     }
 
     // ---- stage ----
