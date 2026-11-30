@@ -241,6 +241,77 @@ final class PickerState {
         return onScreen && now - lastMove >= GUARD_MS;
     }
 
+    /** The unexpanded panel's photo area is never taller than this share of the WebView (the page's cap is 0.5). */
+    static final double BASE_MAX_SHARE = 0.5;
+    /** Grown, the photo area stays under this share ... */
+    static final double GROW_MAX_SHARE = 0.62;
+    /** ... and leaves at least this much of the WebView above it (the page: vh - 300). */
+    static final double GROW_KEEP_DP = 300;
+
+    /**
+     * Whether a photo area {@code h} px tall may be shown. Up to the
+     * unexpanded panel's ceiling, always; above it, only as the page grows
+     * the panel: at most GROW_MAX_SHARE of the WebView, and GROW_KEEP_DP of
+     * the conversation left above.
+     */
+    static boolean heightAllowed(int h, int webH, double density) {
+        if (h <= webH * BASE_MAX_SHARE) return true;
+        return h <= Math.min(webH * GROW_MAX_SHARE, webH - GROW_KEEP_DP * density);
+    }
+
+    /**
+     * Whether the session is told it is expanded for a show {@code h} px tall:
+     * only when the page asks and the area is taller than the last unexpanded
+     * one shown ({@code baseH}, 0 before any).
+     */
+    static boolean expandedFor(boolean grow, int h, int baseH) {
+        return grow && baseH > 0 && h > baseH;
+    }
+
+    /**
+     * How long to wait before a surface may be put on screen at {@code now}:
+     * until the last resize or expand change has settled ({@code settleUntil})
+     * and {@code visibleSettle} has passed since it was made visible.
+     */
+    static long settleWait(long now, long settleUntil, long visibleAt, long visibleSettle) {
+        return Math.max(0, Math.max(settleUntil - now, visibleAt + visibleSettle - now));
+    }
+
+    /**
+     * The idle close's clock: armed once when the surface goes off screen,
+     * not re-armed by later covers or primes, cleared only when it is on
+     * screen again. So a hidden session closes {@code after} the moment it was
+     * first hidden, whatever the page calls meanwhile.
+     */
+    static final class Idle {
+        private final long after;
+        private long armedAt = -1;
+
+        Idle(long after) {
+            this.after = after;
+        }
+
+        /** Arms it if it is not armed; returns the delay to schedule, or -1 if already armed. */
+        long arm(long now) {
+            if (armedAt >= 0) return -1;
+            armedAt = now;
+            return after;
+        }
+
+        boolean armed() {
+            return armedAt >= 0;
+        }
+
+        /** Due at {@code now}: armed and the time has run out. */
+        boolean due(long now) {
+            return armedAt >= 0 && now - armedAt >= after;
+        }
+
+        void clear() {
+            armedAt = -1;
+        }
+    }
+
     private static boolean finite(double v) {
         return !Double.isNaN(v) && !Double.isInfinite(v);
     }

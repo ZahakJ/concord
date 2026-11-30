@@ -184,4 +184,60 @@ public class PickerStateTest {
         assertFalse(ShareIntake.hasRoom(10, 0));
         assertFalse(ShareIntake.hasRoom(3, 250L * 1024 * 1024));
     }
+
+    @Test
+    public void reValidationCatchesAWebViewThatMovedOrShrank() {
+        // The same CSS rect, mapped again after the WebView changed: a
+        // keyboard arriving (adjustResize) leaves it mid-screen, so refused.
+        int[] before = show(0, 834.2857 - 280, 411.4286, 280);
+        assertNotNull(before);
+        int[] after = PickerState.toShowPx(0, 834.2857 - 280, 411.4286, 280, D, 0, 0, 1080, 1400, NAV);
+        assertNull(after);
+        // Unchanged, it maps to exactly the same pixels.
+        assertArrayEquals(before, show(0, 834.2857 - 280, 411.4286, 280));
+    }
+
+    @Test
+    public void growthStaysWithinThePagesBounds() {
+        double d = 2.625;
+        int webH = 2400;
+        assertTrue("a panel's height", PickerState.heightAllowed(1100, webH, d));
+        assertTrue("grown to 60%", PickerState.heightAllowed(1440, webH, d));
+        assertFalse("past 62%", PickerState.heightAllowed(1500, webH, d));
+        // A short screen: 300 dp of conversation stay above.
+        int shortH = 1700;
+        assertFalse(PickerState.heightAllowed((int) (shortH * 0.6), shortH, d));
+        assertTrue(PickerState.heightAllowed(shortH - (int) (300 * d) - 10, shortH, d));
+        // Expanded only above the last unexpanded height, and never before one.
+        assertFalse(PickerState.expandedFor(true, 1100, 0));
+        assertFalse(PickerState.expandedFor(true, 700, 735));
+        assertTrue(PickerState.expandedFor(true, 1110, 735));
+        assertFalse(PickerState.expandedFor(false, 1110, 735));
+    }
+
+    @Test
+    public void settleWaitsForTheLaterOfResizeAndVisibility() {
+        assertEquals(140, PickerState.settleWait(1000, 1140, 0, 48));
+        assertEquals(30, PickerState.settleWait(1000, 900, 982, 48));
+        assertEquals(0, PickerState.settleWait(1000, 900, 900, 48));
+        // A later expand change pushes it on.
+        assertEquals(140, PickerState.settleWait(1100, 1240, 1000, 48));
+    }
+
+    @Test
+    public void idleCloseIsArmedOnceAndNotPushedBack() {
+        PickerState.Idle idle = new PickerState.Idle(180_000);
+        assertFalse(idle.armed());
+        assertEquals(180_000, idle.arm(1000));
+        // Covers and primes meanwhile do not re-arm it.
+        assertEquals(-1, idle.arm(60_000));
+        assertEquals(-1, idle.arm(170_000));
+        assertFalse(idle.due(180_999));
+        assertTrue(idle.due(181_000));
+        // On screen again clears it; hidden again starts a fresh three minutes.
+        idle.clear();
+        assertFalse(idle.due(400_000));
+        assertEquals(180_000, idle.arm(400_000));
+        assertTrue(idle.due(580_000));
+    }
 }
