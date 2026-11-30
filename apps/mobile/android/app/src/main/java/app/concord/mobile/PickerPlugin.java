@@ -627,7 +627,8 @@ public class PickerPlugin extends Plugin {
      */
     private boolean placeAgain(double x, double y, double w, double h, int[] px) {
         int[] now = toShowPx(x, y, w, h);
-        if (now == null || !Arrays.equals(now, px) || now[2] != viewW || now[3] != viewH) {
+        if (now == null || !Arrays.equals(now, px) || now[2] != viewW || now[3] != viewH
+                || !PickerState.heightAllowed(now[3], webH(), density())) {
             park();
             notifyListeners("covered", new JSObject());
             return false;
