@@ -11,17 +11,30 @@
   // being swapped.
   //
   // active: the panel is at rest and showing the photos. ctl: the composer's
-  // EmbedPicker. night: the app's theme is dark. keep: the keys still staged
-  // from this session, for a session reopened after a pause.
+  // EmbedPicker. expanded: the panel is grown. night: the app's theme is
+  // dark. keep: the keys still staged from this session, for a session
+  // reopened after a pause.
   import { onDestroy } from "svelte";
   import { rectOf, sameRect } from "./lib/embedpicker.js";
 
-  let { ctl = null, active = false, night = false, keep = () => [] } = $props();
+  let { ctl = null, active = false, expanded = false, night = false, keep = () => [] } = $props();
+
+  // Whether a running animation moves or resizes the box (a fade does not:
+  // the picker is drawn over it at full strength either way, and waiting for
+  // the panel's cross-fade would show the placeholder for its length).
+  const moves = (a) => {
+    try {
+      return a.effect.getKeyframes().some((k) => "transform" in k || "translate" in k || "scale" in k || "height" in k);
+    } catch {
+      return true;
+    }
+  };
 
   let el = $state(null);
   let last = null;
   let raf = 0;
   let warmed = false;
+  let shownGrown = false;
 
   function sync() {
     cancelAnimationFrame(raf);
@@ -40,25 +53,27 @@
         last = null;
         return;
       }
-      if (ctl.showing && sameRect(r, last)) return;
+      if (ctl.showing && sameRect(r, last) && shownGrown === expanded) return;
       // A CSS animation still moving or fading the panel's body (the page
       // cross-fade, the More page's slide): show once it has finished, so the
       // picker lands on the box where it will stay.
       const moving = (document.getAnimations?.() || []).filter(
-        (a) => a.playState === "running" && a.effect?.target instanceof Element && a.effect.target.contains(el),
+        (a) => a.playState === "running" && a.effect?.target instanceof Element && a.effect.target.contains(el) && moves(a),
       );
       if (moving.length) {
         Promise.all(moving.map((a) => a.finished.catch(() => {}))).then(sync);
         return;
       }
       last = r;
-      ctl.show(r, { night, keep: keep() });
+      shownGrown = expanded;
+      ctl.show(r, { night, keep: keep(), expanded });
     });
   }
 
   $effect(() => {
     active;
     night;
+    expanded;
     sync();
   });
 
@@ -85,9 +100,13 @@
 </script>
 
 <div class="slot" bind:this={el} data-testid="picker-slot" aria-label="Your photos, shown by Android" role="region">
-  <div class="cells" aria-hidden="true">
-    {#each { length: 12 } as _}<span></span>{/each}
-  </div>
+  <!-- Grown, the picker draws its own tabs and leaves parts of its surface
+       clear: the empty cells would show through there, so none are drawn. -->
+  {#if !(expanded && active)}
+    <div class="cells" aria-hidden="true">
+      {#each { length: 12 } as _}<span></span>{/each}
+    </div>
+  {/if}
 </div>
 
 <style>

@@ -31,13 +31,18 @@ function fake({ openFails = "", slow = 0 } = {}) {
       return { state: "open" };
     },
     show: async (r) => {
-      log.push(["show", r.x, r.y]);
+      log.push(r.expanded ? ["show", r.x, r.y, true] : ["show", r.x, r.y]);
       await wait();
       return { shown: true };
     },
     cover: async (o) => {
-      log.push(["cover", !!o?.idle]);
+      log.push(typeof o?.expanded === "boolean" ? ["cover", !!o?.idle, o.expanded] : ["cover", !!o?.idle]);
       await wait();
+    },
+    prime: async (o) => {
+      log.push(o && o.y !== undefined ? ["prime", o.y] : ["prime"]);
+      await wait();
+      return { state: "open", placed: o?.y !== undefined };
     },
     deselect: async (o) => log.push(["deselect", o.keys]),
     reset: async () => log.push(["reset"]),
@@ -161,7 +166,9 @@ async function run() {
     p.emit("closed", { reason: "error" });
     eq(e.state, "error", "closed by an error");
   }
-  // The idle cover lets the session go after a while; destroy closes it.
+  // The idle cover only hides: the session stays for the panel's return
+  // (native closes it after three minutes hidden, and says "closed"). A
+  // prime comes before the return; release closes; destroy ends it all.
   {
     const p = fake();
     const timers = [];
@@ -169,12 +176,28 @@ async function run() {
     await e.show(R(578));
     e.cover({ idle: true });
     await e.q;
-    const idle = timers.find((t) => t.ms > 60_000);
-    eq(!!idle, true, "idle release scheduled");
-    idle.fn();
+    eq(timers.some((t) => t.ms > 60_000), false, "no page timer: native owns the idle close");
+    eq(e.state, "open", "still open while hidden");
+    await e.cover({ expanded: true });
+    eq(p.log.at(-1), ["cover", false, true], "told it will grow while hidden");
+    await e.prime();
+    eq(p.log.at(-1), ["prime", 578], "primed, put back where it was last shown");
+    eq(e.showing, true, "put back: a cover is needed before the panel moves");
+    await e.cover({ idle: true });
+    await e.show(R(578), { expanded: true });
+    eq(p.log.at(-1), ["show", 0, 578, true], "shown expanded");
+    p.emit("closed", { reason: "idle" });
+    eq(e.state, "idle", "closed by native after idling");
+    await e.prime();
+    eq(p.log.at(-1)[0], "show", "nothing to prime without a session");
+    await e.show(R(578));
+    e.release();
     await e.q;
-    eq(p.log.at(-1), ["close"], "released when idle");
-    eq(e.state, "idle", "idle");
+    eq(p.log.at(-1), ["close"], "released");
+    let done = 0;
+    e.onDone = () => done++;
+    p.emit("done", {});
+    eq(done, 1, "the expanded picker's Done");
     e.destroy();
     eq(await e.show(R(578)), false, "nothing after destroy");
   }

@@ -13,11 +13,19 @@
 // does not move with the page's own motion. The rule that keeps the two
 // together: the picker is on screen only while the panel is at rest. Before
 // the panel moves (closing, switching to Express or the More page, a
-// keyboard coming up) the page asks for it to be covered and waits until the
-// frame without it has been committed; the panel then moves with its own
-// placeholder in the picker's place, and once at rest shows the picker
-// again. A change of the WebView's size is covered by native itself, in the
-// same layout pass ("covered"), and the page shows it again at the new place.
+// keyboard coming up, growing) the page asks for it to be covered and waits
+// until the frame without it has been committed; the panel then moves with
+// its own placeholder in the picker's place, and once at rest shows the
+// picker again. A change of the WebView's size is covered by native itself,
+// in the same layout pass ("covered"), and the page shows it again at the
+// new place.
+//
+// The session lives as long as the dock is open: Express, the keyboard and
+// the More page only hide it (off screen, and told it is not seen), and
+// coming back the page primes it first (told it is seen, still off screen),
+// so the photos are drawn by the time the panel is back. It is closed when
+// the dock closes, and by native on pause, lock, sign-out, an error, and
+// after three minutes hidden.
 //
 // Everything here is the transport and its ordering, tested with a fake
 // plugin in embedpicker.test.mjs. Svelte holds the rest (Composer.svelte,
@@ -57,9 +65,9 @@ export function parsePicked(ev) {
   return { key, files: ev?.files || [], skipped: ev?.skipped || [], share, thumb, durMs };
 }
 
-// After this long with the Attach panel shut, the session is let go; it
-// reopens on the next "+".
-export const IDLE_RELEASE_MS = 3 * 60 * 1000;
+// The most a prime may hold up the panel's return: native answers after the
+// picker's own settle (48 ms).
+export const PRIME_WAIT_MS = 90;
 // The most a cover may hold up the panel's own motion if native is slow to
 // answer. A committed frame is normally 1 to 3 frames away.
 export const COVER_WAIT_MS = 120;
@@ -67,13 +75,14 @@ export const COVER_WAIT_MS = 120;
 // EmbedPicker: one per composer. State: "idle" (no session), "opening",
 // "open", "error" (the panel shows the fallback until the next try).
 export class EmbedPicker {
-  constructor(plugin, { onState, onPicking, onPicked, onUnpicked, setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (t) => clearTimeout(t) } = {}) {
+  constructor(plugin, { onState, onPicking, onPicked, onUnpicked, onDone, setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (t) => clearTimeout(t) } = {}) {
     this.p = plugin;
     this.state = "idle";
     this.onState = onState;
     this.onPicking = onPicking;
     this.onPicked = onPicked;
     this.onUnpicked = onUnpicked;
+    this.onDone = onDone;
     // Kept as plain functions: a bare setTimeout called as this.setTimer()
     // throws "Illegal invocation" in a browser.
     this.setTimer = setTimer;
@@ -82,7 +91,8 @@ export class EmbedPicker {
     this.wanted = null; // the rect the page wants it shown at, or null for covered
     this.onScreen = false; // shown, or a show is on its way
     this.night = false;
-    this.idleTimer = 0;
+    this.lastShown = null; // where it was last shown, for prime
+    this.lastGrown = false;
     this.subs = [];
     this.closed = false;
     this.openNight = null;
@@ -101,7 +111,9 @@ export class EmbedPicker {
     });
     on("picked", (ev) => this.onPicked?.(parsePicked(ev)));
     on("unpicked", (ev) => this.onUnpicked?.(Array.isArray(ev?.keys) ? ev.keys.filter((k) => typeof k === "string") : []));
-    // Native ended the session (pause, lock, an error): the slot asks again
+    // The expanded picker's Done.
+    on("done", () => this.onDone?.());
+    // Native ended the session (pause, lock, idle, an error): the slot asks again
     // when it can, which opens a new one, or shows the fallback after an error.
     on("closed", (ev) => {
       this.onScreen = false;
@@ -136,7 +148,6 @@ export class EmbedPicker {
   // the time the panel is at rest.
   open(rect, { night = false, keep = [] } = {}) {
     if (this.closed || !rect) return Promise.resolve(false);
-    this.clearTimer(this.idleTimer);
     return this.enqueue(() => this.ensure(rect, night, keep));
   }
 
@@ -164,11 +175,11 @@ export class EmbedPicker {
   }
 
   // show places the picker over `rect` (CSS px), opening a session first if
-  // there is none. The latest call wins: a show or cover queued after this
-  // one makes it a no-op.
-  show(rect, { night = false, keep = [] } = {}) {
+  // there is none. expanded: the panel is grown, and the picker is told so.
+  // The latest call wins: a show or cover queued after this one makes it a
+  // no-op.
+  show(rect, { night = false, keep = [], expanded = false } = {}) {
     if (this.closed || !rect) return Promise.resolve(false);
-    this.clearTimer(this.idleTimer);
     this.wanted = rect;
     this.night = night;
     this.onScreen = true;
@@ -177,7 +188,11 @@ export class EmbedPicker {
       if (!(await this.ensure(rect, night, keep))) return false;
       if (!sameRect(this.wanted, rect) || this.closed) return false;
       try {
-        const r = await this.p.show(rect);
+        const r = await this.p.show({ ...rect, expanded: !!expanded });
+        if (r?.shown) {
+          this.lastShown = rect;
+          this.lastGrown = !!expanded;
+        }
         return !!r?.shown;
       } catch {
         this.onScreen = false;
@@ -188,19 +203,45 @@ export class EmbedPicker {
 
   // cover takes it off screen and resolves once that frame is committed, or
   // after COVER_WAIT_MS at most. idle: the panel is leaving the photos, so
-  // the picker is told it is not seen, and the session is let go after
-  // IDLE_RELEASE_MS.
-  cover({ idle = false } = {}) {
+  // the picker is told it is not seen; the session stays for the panel's
+  // return (native lets it go after three minutes hidden).
+  // expanded: the panel is about to grow (true) or come down (false), and
+  // the hidden picker is told now, so its own change of layout is done by
+  // the time it is shown.
+  cover({ idle = false, expanded } = {}) {
     const was = this.onScreen || this.wanted;
     this.wanted = null;
     this.onScreen = false;
-    if (idle) {
-      this.clearTimer(this.idleTimer);
-      this.idleTimer = this.setTimer(() => this.release(), IDLE_RELEASE_MS);
-    }
-    if (!was && !idle) return Promise.resolve();
-    const done = this.enqueue(() => (this.state === "open" ? this.p.cover({ idle }).catch(() => {}) : undefined));
+    const grow = typeof expanded === "boolean";
+    if (!was && !idle && !grow) return Promise.resolve();
+    const o = grow ? { idle, expanded } : { idle };
+    const done = this.enqueue(() => (this.state === "open" ? this.p.cover(o).catch(() => {}) : undefined));
     return Promise.race([done, new Promise((r) => this.setTimer(r, COVER_WAIT_MS))]);
+  }
+
+  // prime: the panel is about to come back to the photos. A hidden session is
+  // told it is seen while still off screen, so it has drawn by the time the
+  // panel is at rest, and native puts it back where it was last shown (if
+  // the panel is the same; the slot's own show corrects it otherwise).
+  // Resolves when that is done, or after PRIME_WAIT_MS at most. The caller
+  // covers again if it then does not go back to the photos after all.
+  // Nothing to do without an open session.
+  prime() {
+    if (this.closed || this.state !== "open" || typeof this.p.prime !== "function") return Promise.resolve();
+    const rect = this.lastShown && !this.lastGrown ? this.lastShown : null;
+    const done = this.enqueue(async () => {
+      if (this.state !== "open") return;
+      try {
+        const r = await this.p.prime(rect || {});
+        if (r?.placed && rect) {
+          this.wanted = rect;
+          this.onScreen = true;
+        }
+      } catch {
+        /* refused: the slot's show does it */
+      }
+    });
+    return Promise.race([done, new Promise((r) => this.setTimer(r, PRIME_WAIT_MS))]);
   }
 
   // Whether a cover is needed before the panel may move.
@@ -219,9 +260,9 @@ export class EmbedPicker {
     if (this.state === "open") this.p.reset().catch(() => {});
   }
 
-  // release ends the session (the next show opens a new one).
+  // release ends the session (the next show opens a new one): the dock
+  // closed, or the conversation changed.
   release() {
-    this.clearTimer(this.idleTimer);
     this.wanted = null;
     this.onScreen = false;
     const was = this.state;
