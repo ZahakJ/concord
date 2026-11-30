@@ -47,8 +47,9 @@ type Bridge struct {
 	gated        atomic.Bool
 	// OnAppLock is told when the App Lock gate closes or opens.
 	OnAppLock func(gated bool)
-	// OnSessionEnd is told when Logout ends the session. It is called with
-	// mu held and must not call back into the bridge.
+	// OnSessionEnd is told whenever the running session ends (Logout,
+	// Close, an unlinked device, a wipe or reset). It is called with mu
+	// held and must not call back into the bridge.
 	OnSessionEnd func()
 
 	mu  sync.Mutex
@@ -201,6 +202,15 @@ func (b *Bridge) Close() {
 		_ = b.svc.Close()
 		b.svc = nil
 		b.setGate(false)
+		b.sessionEnded()
+	}
+}
+
+// sessionEnded tells OnSessionEnd; mu is held. Every place that drops svc
+// calls it, so nothing the shell shows outlives the session.
+func (b *Bridge) sessionEnded() {
+	if b.OnSessionEnd != nil {
+		b.OnSessionEnd()
 	}
 }
 
@@ -476,9 +486,7 @@ func (b *Bridge) Logout() error {
 		_ = b.svc.Close()
 		b.svc = nil
 		b.setGate(false)
-		if b.OnSessionEnd != nil {
-			b.OnSessionEnd()
-		}
+		b.sessionEnded()
 	}
 	b.enrolUntil = time.Time{}
 	b.lockReason = LockSignedOut
@@ -728,6 +736,7 @@ func (b *Bridge) noteUnlinked(svc weak.Pointer[appsvc.Service], erased error) {
 	case b.svc != nil && weak.Make(b.svc) == svc:
 		b.svc = nil
 		b.setGate(false)
+		b.sessionEnded()
 		b.lockReason = unlinkedReason(erased)
 		b.unlinkedFrom = svc
 	case b.svc == nil && b.unlinkedFrom == svc && b.lockReason == LockUnlinkedNotErased:
