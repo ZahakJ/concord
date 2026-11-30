@@ -114,8 +114,13 @@ function restoreFocus(entry) {
 // The revision bump happens on a microtask, so it never runs inside the
 // registering effect either; the getters on `layer()` below are how you read
 // it.
-export function pushLayer(kind, close, { blocking = false } = {}) {
-  const entry = { id: ++seq, kind, close, blocking, opener: openerNow() };
+//
+// `restore: false` is for a layer whose closing must not hand focus back:
+// the composer's dock, opened while the keyboard was up, would otherwise
+// focus the field again as it closes and raise the keyboard the person just
+// closed it to be rid of.
+export function pushLayer(kind, close, { blocking = false, restore = true } = {}) {
+  const entry = { id: ++seq, kind, close, blocking, opener: restore ? openerNow() : null };
   layers.push(entry);
   touch();
   return () => removeLayer(entry.id);
