@@ -76,6 +76,9 @@ final class AppLockTimer {
             n.engageAppLock();
         } catch (Exception ignored) {
         }
+        // Again once the gate is shut: an open that passed the gate check
+        // just before it closed is caught here.
+        PickerPlugin.lockNow();
     }
 
     /**
@@ -92,6 +95,7 @@ final class AppLockTimer {
             if (!n.engageAppLock() && unlocked(n)) n.dispatchJSON("Logout", "[]");
         } catch (Exception ignored) {
         }
+        PickerPlugin.lockNow();
     }
 
     private static boolean unlocked(Node n) {

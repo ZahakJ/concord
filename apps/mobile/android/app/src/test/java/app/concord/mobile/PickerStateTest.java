@@ -127,6 +127,56 @@ public class PickerStateTest {
         assertEquals(1080, px[2]);
     }
 
+    // The dock's photo area on that phone: full width, a 56-dp row and a
+    // 24-dp gesture bar (63 px) under it. WebView 2400 px = 914.29 dp, so the
+    // area ends at 914.29 - 56 - 24 = 834.29 dp.
+    private static final int NAV = 63;
+
+    private static int[] show(double x, double y, double w, double h) {
+        return PickerState.toShowPx(x, y, w, h, D, 0, 0, 1080, 2400, NAV);
+    }
+
+    @Test
+    public void showTakesTheDocksPhotoArea() {
+        int[] px = show(0, 834.2857 - 280, 411.4286, 280);
+        assertNotNull(px);
+        assertEquals(1080, px[2]);
+        assertEquals(2400 - 147 - NAV, px[1] + px[3]);
+        // Grown to its most: 62% of the WebView, still docked.
+        assertNotNull(show(0, 834.2857 - 560, 411.4286, 560));
+        // A keyboard still leaving: the panel pays no gesture bar yet.
+        assertNotNull(show(0, 858.2857 - 280, 411.4286, 280));
+    }
+
+    @Test
+    public void showRefusesARectNotShapedOrPlacedLikeTheDock() {
+        assertNull("one button wide", show(150, 500, 100, 200));
+        assertNull("under 90% of the width", show(0, 834.2857 - 280, 360, 280));
+        assertNull("shorter than 160 dp", show(0, 834.2857 - 150, 411.4286, 150));
+        assertNull("floating mid-screen", show(0, 300, 411.4286, 280));
+        assertNull("just above the dock's place", show(0, 834.2857 - 280 - 12, 411.4286, 280));
+        assertNull("over the row", show(0, 914.2857 - 280, 411.4286, 280));
+        assertNull("taller than 62%", show(0, 834.2857 - 600, 411.4286, 600));
+        // Within a few dp of the place: rounding, not a move.
+        assertNotNull(show(0, 834.2857 - 280 + 3, 411.4286, 280));
+    }
+
+    @Test
+    public void openStillTakesAnySizeInsideTheCap() {
+        // open() is sized while the panel slides in: no place yet.
+        assertNotNull(PickerState.toPx(0, 0, 411.4286, 280, D, 0, 0, 1080, 2400));
+    }
+
+    @Test
+    public void grantsWaitOutTheGuardWindowAndNeedTheScreen() {
+        long moved = 10_000;
+        assertFalse("off screen", PickerState.grantAllowed(false, moved, moved + 5_000));
+        assertFalse("just placed", PickerState.grantAllowed(true, moved, moved));
+        assertFalse(PickerState.grantAllowed(true, moved, moved + PickerState.GUARD_MS - 1));
+        assertTrue(PickerState.grantAllowed(true, moved, moved + PickerState.GUARD_MS));
+        assertTrue(PickerState.grantAllowed(true, moved, moved + 60_000));
+    }
+
     @Test
     public void shareInRefusesPastTenFilesOr250MB() {
         assertTrue(ShareIntake.hasRoom(0, 0));

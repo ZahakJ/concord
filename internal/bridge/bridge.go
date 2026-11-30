@@ -47,6 +47,9 @@ type Bridge struct {
 	gated        atomic.Bool
 	// OnAppLock is told when the App Lock gate closes or opens.
 	OnAppLock func(gated bool)
+	// OnSessionEnd is told when Logout ends the session. It is called with
+	// mu held and must not call back into the bridge.
+	OnSessionEnd func()
 
 	mu  sync.Mutex
 	svc *appsvc.Service
@@ -473,6 +476,9 @@ func (b *Bridge) Logout() error {
 		_ = b.svc.Close()
 		b.svc = nil
 		b.setGate(false)
+		if b.OnSessionEnd != nil {
+			b.OnSessionEnd()
+		}
 	}
 	b.enrolUntil = time.Time{}
 	b.lockReason = LockSignedOut

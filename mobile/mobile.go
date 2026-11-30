@@ -324,6 +324,22 @@ func (n *Node) SetEventSink(sink EventSink) {
 		}
 		emit("story", u)
 	}
+	// The gate and the session's end, for what the shell holds open over the
+	// page (the embedded photo picker): "applock" {gated}, "session-end".
+	prevAppLock := b.OnAppLock
+	b.OnAppLock = func(gated bool) {
+		if prevAppLock != nil {
+			prevAppLock(gated)
+		}
+		emit("applock", map[string]bool{"gated": gated})
+	}
+	prevEnd := b.OnSessionEnd
+	b.OnSessionEnd = func() {
+		if prevEnd != nil {
+			prevEnd()
+		}
+		emit("session-end", nil)
+	}
 	prevImport := b.OnChronicleImport
 	b.OnChronicleImport = func(p appsvc.ChatImportProgress) {
 		if prevImport != nil {
