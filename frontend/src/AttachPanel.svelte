@@ -15,7 +15,9 @@
   // photos: snippet drawing the picker's slot, given whether the picker may
   // be on screen. recent: snippet drawing Concord's own "Recent" row.
   // onEvent: a dock event (tapMore, tapPhotosBack). onPicker: Android's full
-  // picker. busy: a pick in flight.
+  // picker. busy: a pick in flight. grip: ComposerDock's, to grow the panel
+  // ({can, tall, start(event, cover)}); onGrip: covers the picker before the
+  // panel moves under a finger.
   let {
     mode = "attach",
     actions = [],
@@ -24,6 +26,8 @@
     photos = null,
     recent = null,
     busy = false,
+    grip = null,
+    onGrip,
     onEvent,
     onPicker,
     onRun,
@@ -31,23 +35,38 @@
 
   const more = $derived(mode === "attach.more");
 
-  // The row: up to five, in the order given, then More. Thread only where a
-  // thread can be started; otherwise Doodle takes its slot.
+  // The row: Photos, Camera, File, Poll, then Thread where a thread can be
+  // started or Doodle where not, then More. Five and More fit with labels
+  // from 360 wide; narrower, the fifth goes to More (Doodle, or Poll when
+  // Thread holds the slot).
+  const ORDER = ["media", "camera", "file", "poll", "thread", "doodle"];
+  let rowW = $state(411);
+  const labels = $derived(rowW >= 340);
   const row = $derived.by(() => {
-    const r = actions.filter((a) => a.row);
+    let r = actions.filter((a) => a.row && ORDER.includes(a.id));
     if (!r.some((a) => a.id === "thread")) {
       const d = actions.find((a) => a.id === "doodle");
       if (d) r.push(d);
     }
-    return r.slice(0, 5);
+    r.sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
+    const room = rowW >= 360 ? 5 : 4;
+    while (r.length > room) {
+      const drop = r.find((a) => a.id === "doodle") || r.find((a) => a.id === "poll") || r[r.length - 1];
+      r = r.filter((a) => a !== drop);
+    }
+    return r;
   });
   const rest = $derived(actions.filter((a) => !row.includes(a)));
 
   // Short labels for the row; the full ones stay in aria-label and title.
   const SHORT = { media: "Photos", camera: "Camera", file: "File", poll: "Poll", thread: "Thread", doodle: "Doodle" };
 
-  let rowW = $state(411);
-  const labels = $derived(rowW >= 360);
+  // The picker needs a panel's worth of room (native refuses less than 160
+  // tall): a compact landscape panel offers Android's full picker instead.
+  const GRIP_H = 20;
+  let areaH = $state(0);
+  const shown = $derived(view === "picker" && areaH > 0 && areaH < 164 + GRIP_H ? "fallback" : view);
+  const showGrip = $derived(shown === "picker" && !more && !!grip?.can);
 
   // VIEWS, what the photo area can be:
   //   picker    Android's embedded photo picker (Android 14 and later, with a
@@ -58,9 +77,29 @@
 </script>
 
 <div class="attach">
-  <div class="area" class:more>
+  <div class="area" class:more bind:clientHeight={areaH}>
+    {#if showGrip}
+      <!-- The grip: drag it up for more photos, down for fewer; a tap
+           toggles. Outside the picker's rectangle, so the page gets the touch. -->
+      <button
+        type="button"
+        class="grip"
+        aria-label={grip.tall ? "Show fewer photos" : "Show more photos"}
+        aria-expanded={grip.tall}
+        onpointerdown={(e) => grip.start(e, onGrip)}
+        onclick={(e) => e.preventDefault()}
+        onkeydown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            grip.toggle();
+          }
+        }}
+      >
+        <span class="grip-bar" aria-hidden="true"></span>
+      </button>
+    {/if}
     {#key more}
-      <div class="area-body">
+      <div class="area-body" class:fadeonly={shown === "picker"}>
         {#if more}
           <div class="more-page" role="group" aria-label="More to add">
             {@render recent?.()}
@@ -83,9 +122,9 @@
               {/each}
             </div>
           </div>
-        {:else if view === "picker"}
+        {:else if shown === "picker"}
           {@render photos?.(resting && !more)}
-        {:else if view === "hidden"}
+        {:else if shown === "hidden"}
           <div class="state">
             <div class="state-in">
               <span class="state-ic" aria-hidden="true"><Icon name="screenOff" size={22} /></span>
@@ -106,7 +145,7 @@
                 <span class="card c2"><Icon name="image" size={20} /></span>
                 <span class="card c3"></span>
               </div>
-              {#if view === "web"}
+              {#if shown === "web"}
                 <p class="state-h">Add a photo or a file</p>
                 <p class="state-sub">Nothing is uploaded until you press Send.</p>
                 <div class="acts">
@@ -182,6 +221,45 @@
       opacity: 0;
       transform: translateY(8px);
     }
+  }
+  /* The photos come back in place: Android draws them over this box at
+     once, so the box only fades and never moves under them. */
+  .area-body.fadeonly {
+    animation-name: fade;
+  }
+  /* ---- the grip ----
+     A short pill on the panel's top edge, the one handle the panel has:
+     it grows the photos to about 60% of the screen and back. 20 tall, the
+     whole width a target. */
+  .grip {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 20px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    touch-action: none;
+    cursor: ns-resize;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .grip-bar {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 22%, transparent);
+    transition:
+      background var(--dur-quick) var(--ease-out),
+      width var(--dur-quick) var(--ease-out);
+  }
+  .grip:active .grip-bar {
+    width: 44px;
+    background: var(--accent);
+  }
+  .grip:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: -2px;
   }
   /* ---- the states ----
      .state fills the grid area and is a size container; .state-in is the

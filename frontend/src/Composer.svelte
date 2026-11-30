@@ -253,6 +253,7 @@
   // in a narrow window keeps Enter-to-send.
   const mobile = $derived(S.isMobile);
   const coarse = window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
+  const androidApp = window.Capacitor?.getPlatform?.() === "android";
   // "There is something to send" and "it may be sent now" are two different
   // states, and only the first used to exist: the desktop Send button appears
   // with a draft and vanishes without one, which meant that during a slow-mode
@@ -355,6 +356,9 @@
   // pickStaging: taps whose copy is still being made or read.
   let pickMeta = $state({});
   let pickStaging = $state([]);
+  // The Attach panel grown to about 60% of the screen (ComposerDock's grip);
+  // let down again on Send, close, and any other panel.
+  let pickTall = $state(false);
   const panelOpen = $derived(mobile && isPanel(dock));
   let kbFallback = 0;
   const kbNow = () => parseFloat(document.documentElement.style.getPropertyValue("--kb")) || 0;
@@ -370,12 +374,26 @@
       });
       return n;
     }
+    // Back to the photos from Express, the More page or the keyboard: the
+    // hidden picker draws first, off screen, so it is there the moment the
+    // panel is (a few frames, at most PRIME_WAIT_MS).
+    if (n === "attach" && was !== "none" && embed?.state === "open") {
+      embed.prime().then(() => {
+        if (dock === was) applyDock(was, n);
+        else if (dock !== "attach") embed.cover({ idle: true });
+      });
+      return n;
+    }
     applyDock(was, n);
     return n;
   }
   function applyDock(was, n) {
     if (isExpress(n)) lastExpress = expressTab(n);
     dock = n;
+    // The panel grows only while it shows the photos.
+    if (n !== "attach") pickTall = false;
+    // The dock closed: the picker's session ends with it.
+    if (n === "none") embed?.release();
     if (isPanel(n) && !isPanel(was)) quietField();
     else if (n === "none" && isPanel(was)) releaseField();
     return n;
@@ -1118,6 +1136,7 @@
     // The picker unticks what was just sent, so it starts the next message clear.
     if (Object.keys(pickMeta).length) embed?.reset();
     pickMeta = {};
+    pickTall = false;
     saveDraft(chId, "");
     suggest = null;
     wrapOffer = null;
@@ -2000,6 +2019,8 @@
   const embed = embedPlug
     ? new EmbedPicker(embedPlug, {
         onState: (st) => (embedState = st),
+        // The grown picker's Done: the panel comes down with the picks.
+        onDone: () => (pickTall = false),
         // A tap: the chip appears at once, with a ring, while the copy is made.
         onPicking: (key, kind) => {
           if (pending.length + pickStaging.length >= PICK_MAX) {
@@ -2113,8 +2134,10 @@
       picker && { id: "media", row: true, label: "Photos and videos", icon: "image", wide: true, title: "Pick up to 10 from your photos — Concord sees only what you pick", disabled: !ch || uploading > 0 || picking, run: pickPhotos },
       { id: "file", row: true, label: picker ? "Files" : "Photo or file", icon: "attach", title: "Up to 5 MB images, 25 MB files", disabled: !ch || uploading > 0, run: () => fileInput.click() },
       // coarse, not mobile: the sheet also shows in a narrowed desktop window,
-      // where "take a photo" would open a file picker and shrug.
-      coarse && { id: "camera", row: true, label: "Camera", icon: "camera", title: "Straight from the camera", disabled: !ch, run: () => cameraInput.click() },
+      // where "take a photo" would open a file picker and shrug. The Android
+      // app always has a camera: an emulator, or a phone with a mouse paired,
+      // reports a fine pointer.
+      (coarse || androidApp) && { id: "camera", row: true, label: "Camera", icon: "camera", title: "Straight from the camera", disabled: !ch, run: () => cameraInput.click() },
       // No vendor named: which service the Search tab reaches is the
       // rendezvous operator's choice, and the picker reports it.
       { id: "gif", label: "GIF", icon: "image", glyph: "GIF", title: "This guild's pack, or a search via your rendezvous", disabled: !ch, run: () => (mobile ? dockEv("openGif") : (S.modal = { kind: "gifs" })) },
@@ -2224,7 +2247,7 @@
 {/snippet}
 
 {#snippet phonePhotos(active)}
-  <PickerSlot ctl={embed} {active} night={pickNight} keep={pickKeys} />
+  <PickerSlot ctl={embed} {active} expanded={pickTall} night={pickNight} keep={pickKeys} />
 {/snippet}
 
 {#snippet dockGifs({ query, strip })}
@@ -3023,13 +3046,15 @@
 </div>
 
 {#if mobile}
-  <ComposerDock mode={dock} anchor={wrapEl} onKbHidden={() => dockEv("kbHidden")}>
-    {#snippet attach(m, resting)}
+  <ComposerDock mode={dock} anchor={wrapEl} tall={pickTall} onTall={(v) => (pickTall = v)} cover={(grow) => (embed ? embed.cover(grow === undefined ? {} : { expanded: grow }) : null)} onKbHidden={() => dockEv("kbHidden")}>
+    {#snippet attach(m, resting, grip)}
       <AttachPanel
         mode={m}
         actions={addItems}
         view={attachView}
         {resting}
+        {grip}
+        onGrip={() => (embed?.showing ? embed.cover() : null)}
         busy={picking}
         recent={phoneRecent}
         photos={phonePhotos}
