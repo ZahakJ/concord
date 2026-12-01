@@ -532,3 +532,7 @@ func stripGIF(in []byte) ([]byte, error) {
 	}
 	return append(out, 0x3B), nil
 }
+
+// TIFFOrientation reads the Orientation tag (1 to 8) from IFD0 of the TIFF
+// block an EXIF segment carries after its "Exif\0\0" header, or 0.
+func TIFFOrientation(t []byte) int { return tiffOrientation(t) }
