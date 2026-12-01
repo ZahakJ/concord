@@ -243,13 +243,15 @@ func TestAnimatedGIFGivesTheFirstFrame(t *testing.T) {
 }
 
 // pngWithHeader is a PNG whose IHDR claims w×h, followed by no real data.
-func pngWithHeader(w, h uint32) []byte {
+func pngWithHeader(w, h uint32) []byte { return pngWithDepth(w, h, 8) }
+
+func pngWithDepth(w, h uint32, depth byte) []byte {
 	var b bytes.Buffer
 	b.WriteString("\x89PNG\r\n\x1a\n")
 	ihdr := make([]byte, 13)
 	binary.BigEndian.PutUint32(ihdr, w)
 	binary.BigEndian.PutUint32(ihdr[4:], h)
-	ihdr[8], ihdr[9] = 8, 6 // 8-bit RGBA
+	ihdr[8], ihdr[9] = depth, 6 // RGBA
 	chunk := func(typ string, data []byte) {
 		var n [4]byte
 		binary.BigEndian.PutUint32(n[:], uint32(len(data)))
@@ -275,8 +277,49 @@ func TestHugeDeclaredSizeRefusedBeforeDecode(t *testing.T) {
 			t.Fatalf("%v: got %v, want chip", wh, err)
 		}
 	}
-	if !withinCaps(4000, 4000) || withinCaps(4001, 4000) {
-		t.Fatal("16 MP is the cap")
+	if !withinCaps(4000, 3000) || withinCaps(4001, 3000) {
+		t.Fatal("12 MP is the cap")
+	}
+}
+
+// Pictures whose decode holds more a pixel are capped at 8 MP, read from
+// the header: progressive and CMYK JPEGs, 16-bit PNGs.
+func TestHeavyPicturesHaveTheLowerCap(t *testing.T) {
+	base := encJPEG(t, noise(64, 48, 9))
+	prog := append([]byte(nil), base...)
+	i := bytes.Index(prog, []byte{0xFF, 0xC0})
+	if i < 0 {
+		t.Fatal("no SOF0")
+	}
+	prog[i+1] = 0xC2
+	cmyk, err := os.ReadFile("testdata/video-001.cmyk.jpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img16 := image.NewRGBA64(image.Rect(0, 0, 8, 8))
+	cases := map[string]struct {
+		src []byte
+		cap int64
+	}{
+		"baseline jpeg":    {base, MaxPixels},
+		"progressive jpeg": {prog, MaxHeavyPixels},
+		"cmyk jpeg":        {cmyk, MaxHeavyPixels},
+		"8-bit png":        {encPNG(t, noise(8, 8, 1)), MaxPixels},
+		"16-bit png":       {encPNG(t, img16), MaxHeavyPixels},
+	}
+	for name, c := range cases {
+		if got := pixelCap(c.src); got != c.cap {
+			t.Fatalf("%s: cap %d, want %d", name, got, c.cap)
+		}
+	}
+	// A 16-bit PNG declaring 9 MP is refused before decoding; at 8-bit the
+	// same size passes the caps (and fails later, on its missing data).
+	h16 := pngWithDepth(3000, 3000, 16)
+	if _, _, err := decode(h16); err != ErrChip {
+		t.Fatalf("16-bit 9 MP: %v", err)
+	}
+	if _, _, err := decode(pngWithHeader(3000, 3000)); err == ErrChip {
+		t.Fatal("8-bit 9 MP refused by the caps")
 	}
 }
 

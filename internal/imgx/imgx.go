@@ -44,8 +44,13 @@ var (
 
 // The caps.
 const (
-	MaxPixels = 16_000_000
-	MaxSide   = 16384
+	// MaxPixels bounds a picture's pixels; MaxHeavyPixels those whose
+	// decode holds more per pixel: a progressive JPEG (its coefficients for
+	// the whole frame, besides the image), a CMYK or YCCK JPEG (four
+	// channels, converted) and a 16-bit PNG (eight bytes a pixel).
+	MaxPixels      = 12_000_000
+	MaxHeavyPixels = 8_000_000
+	MaxSide        = 16384
 
 	ThumbSide  = 320
 	ThumbBytes = 32 << 10
@@ -129,7 +134,7 @@ func decode(src []byte) (image.Image, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	if !withinCaps(cfg.Width, cfg.Height) {
+	if !withinCaps(cfg.Width, cfg.Height) || int64(cfg.Width)*int64(cfg.Height) > pixelCap(src) {
 		return nil, 0, ErrChip
 	}
 	img, err := dec(src)
@@ -147,6 +152,66 @@ func decode(src []byte) (image.Image, int, error) {
 
 func withinCaps(w, h int) bool {
 	return w > 0 && h > 0 && w <= MaxSide && h <= MaxSide && int64(w)*int64(h) <= MaxPixels
+}
+
+// pixelCap is the most pixels src may declare, from its header alone.
+func pixelCap(src []byte) int64 {
+	if heavy(src) {
+		return MaxHeavyPixels
+	}
+	return MaxPixels
+}
+
+// heavy reports, from the header alone, a picture whose decode costs more
+// memory a pixel than the plain cap allows for (see MaxHeavyPixels).
+func heavy(src []byte) bool {
+	switch imgmeta.Format(src) {
+	case "jpeg":
+		progressive, comps := jpegFrame(src)
+		return progressive || comps == 4
+	case "png":
+		// The signature (8), IHDR's length and type (8), width and height
+		// (8), then the bit depth.
+		return len(src) > 24 && src[24] == 16
+	}
+	return false
+}
+
+// jpegFrame reads a JPEG's frame header: whether it is progressive, and its
+// number of components (0 when no frame header was found).
+func jpegFrame(b []byte) (progressive bool, comps int) {
+	i := 2
+	for i+4 <= len(b) {
+		if b[i] != 0xFF {
+			return false, 0
+		}
+		m := b[i+1]
+		if m == 0xFF {
+			i++
+			continue
+		}
+		if m == 0xDA || m == 0xD9 {
+			return false, 0
+		}
+		if m == 0x01 || (m >= 0xD0 && m <= 0xD7) {
+			i += 2
+			continue
+		}
+		n := int(binary.BigEndian.Uint16(b[i+2:]))
+		if n < 2 || n > len(b)-i-2 {
+			return false, 0
+		}
+		// SOF0..SOF15, less DHT (C4), JPG (C8) and DAC (CC).
+		if m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC {
+			if n < 8 {
+				return false, 0
+			}
+			prog := m == 0xC2 || m == 0xC6 || m == 0xCA || m == 0xCE
+			return prog, int(b[i+9])
+		}
+		i += 2 + n
+	}
+	return false, 0
 }
 
 // fit is the size w×h takes inside side×side, never larger than it is.
