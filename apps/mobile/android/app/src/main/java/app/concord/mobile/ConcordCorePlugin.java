@@ -263,8 +263,8 @@ public class ConcordCorePlugin extends Plugin {
     // (and the in-process libp2p node) alive while backgrounded.
     @PluginMethod
     public void startBackground(PluginCall call) {
-        ConcordForegroundService.start(getContext());
-        call.resolve();
+        if (ConcordForegroundService.start(getContext())) call.resolve();
+        else call.reject("Android did not let Concord stay connected from the background");
     }
 
     @PluginMethod
