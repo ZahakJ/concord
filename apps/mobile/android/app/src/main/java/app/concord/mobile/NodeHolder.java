@@ -35,6 +35,8 @@ final class NodeHolder {
             // foreground service because this is the one place whose lifetime
             // is the core's own — see NetworkWatch.
             NetworkWatch.attach(app, node);
+            // The DM slice's events and the owner's switch, at every boot (DmHub).
+            DmHub.attachCore(app, node);
         }
         return node;
     }

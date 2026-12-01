@@ -18,4 +18,9 @@
     <string name="bio_window_15">15 minutes</string>
     <string name="bio_enrol_window_subtitle">Concord will stay open for %1$s after you unlock your phone</string>
     <string name="bio_window_subtitle">Confirm it is you to open your messages</string>
+    <!-- Direct messages in Jayb (DmGateActivity, ConcordDmPlugin). Fixed here, never from the page. -->
+    <string name="dm_unlock_title">Unlock messages for Jayb</string>
+    <string name="dm_unlock_subtitle">Jayb shows your direct messages while it is open</string>
+    <string name="dm_optin_title">Direct messages in Jayb</string>
+    <string name="dm_optin_subtitle">Jayb may read and send your direct messages, see their pictures, and reach the latest 500 messages of each conversation, while Jayb is open</string>
 </resources>

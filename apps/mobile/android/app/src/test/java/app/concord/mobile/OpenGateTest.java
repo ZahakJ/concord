@@ -29,6 +29,13 @@ public class OpenGateTest {
         }
         assertFalse(OpenGate.isConversationLink("concord://link?c=CL1abc"));
         assertFalse(OpenGate.isConversationLink(null));
+        // Jayb's "Turn on in Concord" rides the same gate.
+        assertTrue(OpenGate.isConversationLink("concord://settings?s=dm"));
+        assertTrue(OpenGate.isConversationLink("CONCORD:settings?s=dm&on=1"));
+        assertTrue(OpenGate.settingsLink("concord://settings?s=dm"));
+        assertFalse(OpenGate.settingsLink("concord://settings?s=dm&on=1"));
+        assertFalse(OpenGate.settingsLink("concord://settings?s=privacy"));
+        assertFalse(OpenGate.settingsLink(null));
     }
 
     @Test
