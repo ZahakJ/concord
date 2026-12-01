@@ -171,6 +171,42 @@ public class DmRulesTest {
     }
 
     @Test
+    public void presenceCountsOnlyWithTheSwitchTheLeaseAndTheScreen() {
+        assertEquals("c1", DmRules.effectivePresence("c1", true, true, true));
+        assertEquals(null, DmRules.effectivePresence("c1", false, true, true));
+        assertEquals(null, DmRules.effectivePresence("c1", true, false, true));
+        assertEquals(null, DmRules.effectivePresence("c1", true, true, false));
+        assertEquals(null, DmRules.effectivePresence(null, true, true, true));
+        // With presence void, a new message routes as today (audible).
+        assertEquals(DmRules.Route.AS_TODAY, DmRules.route(DmRules.effectivePresence("c1", false, true, true), "c1"));
+    }
+
+    @Test
+    public void aHeldLineEndsSilentOnlyIfJaybStillShowsIt() {
+        assertEquals(DmRules.Held.DROP, DmRules.holdEnds(true, "c1", "c1"));
+        assertEquals(DmRules.Held.SILENT, DmRules.holdEnds(false, "c1", "c1"));
+        assertEquals(DmRules.Held.AUDIBLE, DmRules.holdEnds(false, "c2", "c1"));
+        assertEquals(DmRules.Held.AUDIBLE, DmRules.holdEnds(false, "", "c1"));
+        assertEquals(DmRules.Held.AUDIBLE, DmRules.holdEnds(false, null, "c1"));
+    }
+
+    @Test
+    public void heldLinesFlushWhenPresenceLeavesTheirConversation() {
+        assertFalse("still in front", DmRules.flushNow("c1", "c1"));
+        assertTrue("another conversation", DmRules.flushNow("c2", "c1"));
+        assertTrue("Messages but no conversation", DmRules.flushNow("", "c1"));
+        assertTrue("lease, client, screen or LOCK gone", DmRules.flushNow(null, "c1"));
+    }
+
+    @Test
+    public void aMarkClearsTheTrayOnlyThroughItsNewestLine() {
+        assertTrue("nothing posted", DmRules.markClears(0, 5));
+        assertTrue(DmRules.markClears(1_000, 1_000));
+        assertTrue(DmRules.markClears(1_000, 2_000));
+        assertFalse("a newer line arrived after the mark", DmRules.markClears(1_000, 999));
+    }
+
+    @Test
     public void ids() {
         assertTrue(DmRules.validId("a_b-C9"));
         assertFalse(DmRules.validId(""));

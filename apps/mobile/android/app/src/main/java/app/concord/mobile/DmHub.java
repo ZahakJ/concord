@@ -7,13 +7,18 @@ import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.RemoteException;
 
 import androidx.core.content.ContextCompat;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
@@ -49,6 +54,12 @@ final class DmHub {
 
     /** Bumped by every start of a silent open and by everything that must end one. */
     private static final AtomicLong OPENING = new AtomicLong();
+    /** A silent open's worker is under way: another hello does not queue a second (F5). */
+    private static final AtomicBoolean OPEN_BUSY = new AtomicBoolean();
+
+    /** Notifications held for Jayb's read mark (§4.4), and the newest line posted per conversation (L1). */
+    private static final List<Held> HELD = new ArrayList<>();
+    private static final Map<String, Long> POSTED = new HashMap<>();
 
     private DmHub() {}
 
@@ -135,10 +146,27 @@ final class DmHub {
         } else {
             startLeaseTimer();
         }
+        flushHeld(effectivePresence());
     }
 
-    static String presence() {
-        return presence;
+    /**
+     * Jayb's presence as it may quiet Concord (F1): only with the switch on,
+     * the lease held and the screen on; null (as today) otherwise.
+     */
+    static String effectivePresence() {
+        Context c = app;
+        String p = presence;
+        if (c == null || p == null) return null;
+        Node n = NodeHolder.get();
+        boolean lease = false;
+        if (n != null) {
+            try {
+                lease = n.dmLease();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        return DmRules.effectivePresence(p, DmOptIn.on(c), lease, pm != null && pm.isInteractive());
     }
 
     /** The window after presence goes null (§6): the same delay Concord's own gate keeps in the background. */
@@ -161,6 +189,7 @@ final class DmHub {
      */
     static void endLease(String why) {
         presence = null;
+        flushHeld(null);
         OPENING.incrementAndGet();
         MAIN.removeCallbacks(LEASE_TIMEOUT);
         Node n = NodeHolder.get();
@@ -230,11 +259,22 @@ final class DmHub {
      */
     static void openSilently(Context ctx) {
         Context c = ctx.getApplicationContext();
+        if (!OPEN_BUSY.compareAndSet(false, true)) return; // the open under way answers this hello too
         long gen = OPENING.incrementAndGet();
         MAIN.postDelayed(() -> {
             if (OPENING.get() == gen) sendState(DmRules.LOCKED);
         }, DmRules.OPENING_DEADLINE_MS);
         WORK.execute(() -> {
+            try {
+                openOnWorker(c, gen);
+            } finally {
+                OPEN_BUSY.set(false);
+            }
+        });
+    }
+
+    private static void openOnWorker(Context c, long gen) {
+        {
             boolean ok = false;
             try {
                 Node n = NodeHolder.ensureStarted(c);
@@ -251,7 +291,7 @@ final class DmHub {
             OPENING.incrementAndGet(); // the deadline's fallback stands down
             if (ok) leaseGranted();
             else sendState(currentState(c) == DmRules.READY ? DmRules.READY : lockedOrState(c));
-        });
+        }
     }
 
     private static int lockedOrState(Context c) {
@@ -275,8 +315,83 @@ final class DmHub {
         return m != null && DmRules.covered(m[0], m[1], heldAt, msgAt);
     }
 
-    static void hold(Runnable after) {
-        MAIN.postDelayed(after, DmRules.HOLD_MS);
+    /** A message notification waiting on Jayb's read mark. */
+    static final class Held {
+        final String title, body, conv, id;
+        final long heldAt, msgAt;
+
+        Held(String title, String body, String conv, String id, long heldAt, long msgAt) {
+            this.title = title;
+            this.body = body;
+            this.conv = conv;
+            this.id = id;
+            this.heldAt = heldAt;
+            this.msgAt = msgAt;
+        }
+    }
+
+    /** Holds h for HOLD_MS; then the shade silently if Jayb still shows it, else as today (F2). */
+    static void hold(Held h) {
+        synchronized (HELD) {
+            HELD.add(h);
+        }
+        MAIN.postDelayed(() -> {
+            boolean mine;
+            synchronized (HELD) {
+                mine = HELD.remove(h);
+            }
+            if (!mine) return; // already flushed
+            WORK.execute(() -> post(h, DmRules.holdEnds(covered(h.conv, h.heldAt, h.msgAt), effectivePresence(), h.conv)));
+        }, DmRules.HOLD_MS);
+    }
+
+    /** Every held line whose conversation is not [now] goes out at once, audibly (F2). */
+    static void flushHeld(String now) {
+        List<Held> out = new ArrayList<>();
+        synchronized (HELD) {
+            for (Iterator<Held> it = HELD.iterator(); it.hasNext(); ) {
+                Held h = it.next();
+                if (DmRules.flushNow(now, h.conv)) {
+                    it.remove();
+                    out.add(h);
+                }
+            }
+        }
+        if (out.isEmpty()) return;
+        WORK.execute(() -> {
+            for (Held h : out) post(h, covered(h.conv, h.heldAt, h.msgAt) ? DmRules.Held.DROP : DmRules.Held.AUDIBLE);
+        });
+    }
+
+    private static void post(Held h, DmRules.Held how) {
+        Context c = app;
+        if (c == null || how == DmRules.Held.DROP) return;
+        ConcordCorePlugin.postMessageNotification(c, h.title, h.body, h.conv, h.id, how == DmRules.Held.SILENT);
+        notePosted(h.conv, h.msgAt > 0 ? h.msgAt : h.heldAt);
+        UnreadCard.bump(c, h.conv);
+    }
+
+    /** The newest line Concord put in the tray for conv (its time, ms). */
+    static void notePosted(String conv, long at) {
+        synchronized (POSTED) {
+            Long old = POSTED.get(conv);
+            if (old == null || at > old) POSTED.put(conv, at);
+        }
+    }
+
+    /** L1: Jayb's mark through atMs reaches the newest line in the tray. */
+    static boolean markClears(String conv, long atMs) {
+        Long newest;
+        synchronized (POSTED) {
+            newest = POSTED.get(conv);
+        }
+        boolean ok = DmRules.markClears(newest == null ? 0 : newest, atMs);
+        if (ok) {
+            synchronized (POSTED) {
+                POSTED.remove(conv);
+            }
+        }
+        return ok;
     }
 
     // ---- events to Jayb ---------------------------------------------------------------
@@ -294,7 +409,7 @@ final class DmHub {
     /** A notification's tap (DmTapActivity): Jayb opens it when it shows Messages. */
     static boolean open(String conv) {
         IDmEvents ev = events();
-        if (ev == null || presence == null || !ev.asBinder().isBinderAlive()) return false;
+        if (ev == null || effectivePresence() == null || !ev.asBinder().isBinderAlive()) return false;
         try {
             ev.open(conv);
             return true;
@@ -345,6 +460,7 @@ final class DmHub {
             boolean panic = "logout".equals(why) && AppLockTimer.takePanicLogout();
             WORK.execute(() -> {
                 presence = null;
+                flushHeld(null);
                 MAIN.removeCallbacks(LEASE_TIMEOUT);
                 if ("logout".equals(why) && !panic) {
                     // The owner's own sign-out: the switch resets and nothing opens silently again.

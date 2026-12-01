@@ -30,6 +30,44 @@ final class DmRules {
 
     private DmRules() {}
 
+    /**
+     * The presence that may quiet Concord (Fable F1): Jayb's claim counts
+     * only with the owner's switch on, a lease held and the screen on.
+     */
+    static String effectivePresence(String stored, boolean optIn, boolean lease, boolean interactive) {
+        return optIn && lease && interactive ? stored : null;
+    }
+
+    /** What happens to a held notification. */
+    enum Held { DROP, SILENT, AUDIBLE }
+
+    /**
+     * When the hold's 10 s end (F2): covered by Jayb's mark, nothing; still in
+     * front in Jayb (effective presence), the shade silently; else as today.
+     */
+    static Held holdEnds(boolean covered, String effective, String conv) {
+        if (covered) return Held.DROP;
+        return conv.equals(effective) ? Held.SILENT : Held.AUDIBLE;
+    }
+
+    /**
+     * Before the 10 s are up (F2): presence moved to [now] (null when the
+     * lease, the client, the screen or a LOCK ended it). A held line whose
+     * conversation is no longer in front goes out at once, audibly, unless
+     * covered.
+     */
+    static boolean flushNow(String now, String conv) {
+        return !conv.equals(now);
+    }
+
+    /**
+     * Jayb's mark through atMs clears the tray and Jayb's tile only when it
+     * reaches the newest line Concord posted there (L1); newest 0 is none.
+     */
+    static boolean markClears(long newestPosted, long atMs) {
+        return newestPosted <= 0 || atMs >= newestPosted;
+    }
+
     /** The write end of a pipe as drain() sees it. */
     interface PipeOut {
         /** Waits up to ms for room; false when there was none. */
