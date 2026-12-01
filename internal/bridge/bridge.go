@@ -106,8 +106,7 @@ type Bridge struct {
 	voiceOnce sync.Once
 
 	// The DM slice's client (dmclient.go), made on first use.
-	dmc    *DmClient
-	dmOnce sync.Once
+	dmc atomic.Pointer[DmClient]
 
 	// Event sinks, set by whichever transport owns the bridge.
 	OnMessage       func(MessageView)
@@ -206,13 +205,19 @@ func (b *Bridge) Close() {
 		_ = b.svc.Close()
 		b.svc = nil
 		b.setGate(false)
-		b.sessionEnded()
+		b.sessionEnded("close")
 	}
 }
 
-// sessionEnded tells OnSessionEnd; mu is held. Every place that drops svc
-// calls it, so nothing the shell shows outlives the session.
-func (b *Bridge) sessionEnded() {
+// sessionEnded tells OnSessionEnd, and ends the DM lease; mu is held. Every
+// place that drops svc calls it, so nothing the shell shows outlives the
+// session. why is the DM slice's word for it: "logout" (Logout), "close"
+// (Close), "unlinked" (this device was unlinked) or "wipe" (an erase, or
+// another account put on the device).
+func (b *Bridge) sessionEnded(why string) {
+	if d := b.dmc.Load(); d != nil {
+		d.sessionEnded(why)
+	}
 	if b.OnSessionEnd != nil {
 		b.OnSessionEnd()
 	}
@@ -490,7 +495,7 @@ func (b *Bridge) Logout() error {
 		_ = b.svc.Close()
 		b.svc = nil
 		b.setGate(false)
-		b.sessionEnded()
+		b.sessionEnded("logout")
 	}
 	b.enrolUntil = time.Time{}
 	b.lockReason = LockSignedOut
@@ -740,7 +745,7 @@ func (b *Bridge) noteUnlinked(svc weak.Pointer[appsvc.Service], erased error) {
 	case b.svc != nil && weak.Make(b.svc) == svc:
 		b.svc = nil
 		b.setGate(false)
-		b.sessionEnded()
+		b.sessionEnded("unlinked")
 		b.lockReason = unlinkedReason(erased)
 		b.unlinkedFrom = svc
 	case b.svc == nil && b.unlinkedFrom == svc && b.lockReason == LockUnlinkedNotErased:
@@ -938,7 +943,7 @@ func (b *Bridge) Login(passphrase string) error {
 		}
 		return nil
 	}
-	if err := b.startLocked(appsvc.Config{DataDir: dataDir, Passphrase: passphrase}); err != nil {
+	if err := b.startLocked(appsvc.Config{DataDir: dataDir, Passphrase: passphrase}, "login"); err != nil {
 		return err
 	}
 	// The passphrase was just typed: for about a minute, turning on
@@ -950,8 +955,10 @@ func (b *Bridge) Login(passphrase string) error {
 }
 
 // startLocked opens the session cfg unlocks, for a caller holding b.mu that
-// has checked nothing is open.
-func (b *Bridge) startLocked(cfg appsvc.Config) error {
+// has checked nothing is open. via says whose unlock it is, for the DM
+// slice: "login" (the passphrase), "device" (the page's fingerprint unlock)
+// or "dm" (DmClient.Grant, which leaves the App Lock gate shut).
+func (b *Bridge) startLocked(cfg appsvc.Config, via string) error {
 	// The gate guards a session; with none open it must not be closed.
 	b.setGate(false)
 	dataDir := cfg.DataDir
@@ -996,6 +1003,7 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 		if svc.SenderBlocked(m.Sender) {
 			return
 		}
+		b.dmTap(func(d *DmClient) { d.tapMessage(svc, m) })
 		if b.OnMessage != nil {
 			// A re-emit carries the message's reactions, so this is also how a
 			// blocked account's reaction on somebody else's message would
@@ -1038,6 +1046,7 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 		if svc.IsBlocked(from) {
 			return
 		}
+		b.dmTap(func(d *DmClient) { d.tapTyping(svc, from, channelID, stop) })
 		if b.OnTyping != nil {
 			name := svc.ProfileName(from)
 			// Your own account: typing relayed from your other device. The
@@ -1061,16 +1070,19 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 		}
 	})
 	svc.OnReadState(func(channelID string, at int64) {
+		b.dmTap(func(d *DmClient) { d.tapChanged(svc, channelID) })
 		if b.OnReadState != nil {
 			b.OnReadState(ReadStateView{ChannelID: channelID, At: at})
 		}
 	})
 	svc.OnReceipts(func(channelID string) {
+		b.dmTap(func(d *DmClient) { d.tapChanged(svc, channelID) })
 		if b.OnReceipts != nil {
 			b.OnReceipts(ReceiptsView{ChannelID: channelID})
 		}
 	})
 	svc.OnHidden(func(channelID, messageID string, hidden bool) {
+		b.dmTap(func(d *DmClient) { d.tapChanged(svc, channelID) })
 		if b.OnHidden != nil {
 			b.OnHidden(HiddenView{ChannelID: channelID, MessageID: messageID, Hidden: hidden})
 		}
@@ -1111,9 +1123,20 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 	// peers running an older one can pull it from us. Off the critical path:
 	// it hashes the executable and may touch the network.
 	go adoptOwnRelease()
-	// An unlock that finished with the app already off screen: onStop came
-	// before there was a session to gate, and will not come again.
-	b.gateIfBackgroundedLocked()
+	if via == "dm" {
+		// Opened for the DM lease, by a process that may have no activity
+		// at all (bound by Jayb): shellBackground is false there, and
+		// gateIfBackgroundedLocked would leave the whole bridge open to the
+		// page. The gate shuts whenever App Lock applies.
+		b.setGate(b.appLockAppliesLocked())
+	} else {
+		// An unlock that finished with the app already off screen: onStop
+		// came before there was a session to gate, and will not come again.
+		b.gateIfBackgroundedLocked()
+	}
+	if d := b.dmc.Load(); d != nil {
+		d.sessionStarted(via)
+	}
 	return nil
 }
 
