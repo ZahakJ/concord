@@ -451,7 +451,7 @@
         sub={dm.on
           ? `Jayb reads and sends your direct messages while it is open. ${countsLine(dm)}`
           : "Let Jayb read and send your direct messages while it is open"}
-        info="With this on, Jayb on this phone can read your direct messages and group DMs, send text replies as you, see their pictures, and reach the latest 500 messages of each conversation, while Jayb is open. Concord keeps every key and the message store; Jayb keeps nothing on disk. It asks for your fingerprint to turn on, and turns off at once with one tap here. Signing out turns it off."
+        info="With this on, Jayb on this phone can read your direct messages and group DMs, send text replies as you, see their pictures, and reach the latest 500 messages of each conversation, while Jayb is open. Concord keeps every key and the message store; Jayb keeps nothing on disk. It asks for your fingerprint to turn on, and turns off at once with one tap here. Signing out turns it off. With App Lock off, unlocking messages for Jayb also unlocks Concord."
         checked={dm.on}
         disabled={dmBusy || (!dm.on && !dm.available)}
         onclick={toggleDm}
