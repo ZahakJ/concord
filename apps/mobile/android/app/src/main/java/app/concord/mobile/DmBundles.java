@@ -26,7 +26,8 @@ final class DmBundles {
     private static final String[] ROW_BOOL = {"mine", "edited", "deleted", "expired", "unverified"};
     private static final String[] ROW_LONG = {"at", "expires"};
 
-    static List<Bundle> conversations(String json) throws Exception {
+    /** quiet: the conversation's level, which lives in NotifyPolicy, not in the core's row. */
+    static List<Bundle> conversations(String json, java.util.function.Predicate<String> quiet) throws Exception {
         JSONArray a = new JSONArray(json == null || json.isEmpty() ? "[]" : json);
         List<Bundle> out = new ArrayList<>();
         for (int i = 0; i < a.length() && out.size() < MAX_CONVERSATIONS; i++) {
@@ -37,6 +38,7 @@ final class DmBundles {
             bool(o, b, CONV_BOOL);
             if (o.has("lastAt")) b.putLong("lastAt", o.optLong("lastAt", 0));
             if (o.has("unread")) b.putInt("unread", o.optInt("unread", 0));
+            b.putBoolean("quiet", quiet.test(o.optString("id", "")));
             out.add(b);
         }
         return out;

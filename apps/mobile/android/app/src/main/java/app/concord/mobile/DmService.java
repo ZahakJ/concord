@@ -151,7 +151,7 @@ public class DmService extends Service {
             }
             if (!inFlight.acquire()) return Collections.emptyList();
             try {
-                List<Bundle> rows = DmBundles.conversations(n.dmConversations());
+                List<Bundle> rows = DmBundles.conversations(n.dmConversations(), id -> NotifyPolicy.quiet(DmService.this, id));
                 DmOptIn.count(DmService.this, DmOptIn.READS);
                 return rows;
             } catch (Exception e) {
