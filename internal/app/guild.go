@@ -3945,7 +3945,26 @@ const (
 )
 
 func (s *Service) sendTypingSignal(channelID string, b byte) error {
-	if !s.TypingEnabled() || s.backgrounded() || s.invisible() {
+	if s.backgrounded() {
+		return nil
+	}
+	return s.sendTypingSignalShown(channelID, b)
+}
+
+// SendTypingShown and StopTypingShown are for a surface that is on screen
+// while this app is not (DMs drawn in Jayb): the owner is typing there, so
+// the backgrounded rule does not apply. The typing setting and invisibility
+// still do.
+func (s *Service) SendTypingShown(channelID string) error {
+	return s.sendTypingSignalShown(channelID, typingStart)
+}
+
+func (s *Service) StopTypingShown(channelID string) error {
+	return s.sendTypingSignalShown(channelID, typingStop)
+}
+
+func (s *Service) sendTypingSignalShown(channelID string, b byte) error {
+	if !s.TypingEnabled() || s.invisible() {
 		return nil
 	}
 	if gid, ok := s.channelGuild(channelID); ok {

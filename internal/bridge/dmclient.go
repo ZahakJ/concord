@@ -1024,9 +1024,9 @@ func (d *DmClient) Typing(conv string, on bool) error {
 		return err
 	}
 	if on {
-		err = svc.SendTyping(conv)
+		err = svc.SendTypingShown(conv)
 	} else {
-		err = svc.StopTyping(conv)
+		err = svc.StopTypingShown(conv)
 	}
 	if err != nil {
 		return DmError
