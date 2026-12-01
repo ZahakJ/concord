@@ -105,6 +105,10 @@ type Bridge struct {
 	voiceOwn  *voiceOwners
 	voiceOnce sync.Once
 
+	// The DM slice's client (dmclient.go), made on first use.
+	dmc    *DmClient
+	dmOnce sync.Once
+
 	// Event sinks, set by whichever transport owns the bridge.
 	OnMessage       func(MessageView)
 	OnPresence      func()

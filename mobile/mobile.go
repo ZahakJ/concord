@@ -157,7 +157,11 @@ const (
 // UnlockWithDeviceSecret is UseDeviceSecret answering with one of the
 // DeviceSecret codes.
 func (n *Node) UnlockWithDeviceSecret(slotID, u []byte) int {
-	err := n.srv.Bridge().UseDeviceSecret(slotID, u)
+	return deviceSecretCode(n.srv.Bridge().UseDeviceSecret(slotID, u))
+}
+
+// deviceSecretCode maps a device-secret unlock's error to its code.
+func deviceSecretCode(err error) int {
 	switch {
 	case err == nil:
 		return DeviceSecretOK
