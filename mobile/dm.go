@@ -58,6 +58,11 @@ func (n *Node) DmGrant(slotID, u []byte) int {
 // presence timeout).
 func (n *Node) DmEndLease() { n.srv.Bridge().Dm().EndLease() }
 
+// DmSessionEndHandled tells the core Java has finished handling the last
+// SessionEnded (its marks are written). Until it is called, DmGrant opens no
+// session: a hello racing the sign-out answers "signed_out".
+func (n *Node) DmSessionEndHandled() { n.srv.Bridge().Dm().SessionEndHandled() }
+
 // DmLease reports whether the lease is held.
 func (n *Node) DmLease() bool { return n.srv.Bridge().Dm().Lease() }
 
