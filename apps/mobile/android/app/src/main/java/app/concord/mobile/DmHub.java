@@ -459,20 +459,27 @@ final class DmHub {
             if (c == null) return;
             boolean panic = "logout".equals(why) && AppLockTimer.takePanicLogout();
             WORK.execute(() -> {
-                presence = null;
-                flushHeld(null);
-                MAIN.removeCallbacks(LEASE_TIMEOUT);
-                if ("logout".equals(why) && !panic) {
-                    // The owner's own sign-out: the switch resets and nothing opens silently again.
-                    DmOptIn.setSignedOut(c, true);
-                    setOptIn(c, false);
-                    return;
+                try {
+                    presence = null;
+                    flushHeld(null);
+                    MAIN.removeCallbacks(LEASE_TIMEOUT);
+                    if ("logout".equals(why) && !panic) {
+                        // The owner's own sign-out: the switch resets and nothing opens silently again.
+                        DmOptIn.setSignedOut(c, true);
+                        setOptIn(c, false);
+                        return;
+                    }
+                    if ("wipe".equals(why) || "unlinked".equals(why)) {
+                        setOptIn(c, false);
+                        return;
+                    }
+                    sendState(currentState(c));
+                } finally {
+                    // The marks are written: the core may start a session for Jayb again
+                    // (it refuses to until now, so a racing hello cannot reopen one).
+                    Node n = NodeHolder.get();
+                    if (n != null) n.dmSessionEndHandled();
                 }
-                if ("wipe".equals(why) || "unlinked".equals(why)) {
-                    setOptIn(c, false);
-                    return;
-                }
-                sendState(currentState(c));
             });
         }
     }
