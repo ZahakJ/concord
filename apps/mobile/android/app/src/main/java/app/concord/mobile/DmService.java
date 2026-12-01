@@ -10,9 +10,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 
+import java.io.FileDescriptor;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -283,17 +288,57 @@ public class DmService extends Service {
             final ParcelFileDescriptor writeEnd = pipe[1];
             // Written on a worker, never a file: the reader's end goes back now.
             PIPE_WRITERS.execute(() -> {
-                try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(writeEnd)) {
-                    out.write(jpeg);
+                try {
+                    boolean done = DmRules.drain(jpeg, new FdOut(writeEnd.getFileDescriptor()),
+                            SystemClock.elapsedRealtime() + DmRules.PIPE_DEADLINE_MS, SystemClock::elapsedRealtime);
+                    if (!done) android.util.Log.w("ConcordDm", "image pipe not drained in time: closed");
                 } catch (IOException ignored) {
                     // the reader closed early
                 } finally {
+                    try {
+                        writeEnd.close();
+                    } catch (IOException ignored) {
+                    }
                     PIPES.release();
                 }
             });
             return pipe[0];
         }
     };
+
+    /** A pipe's write end through poll(2) and write(2): never blocks past the deadline. */
+    private static final class FdOut implements DmRules.PipeOut {
+        private final FileDescriptor fd;
+
+        FdOut(FileDescriptor fd) {
+            this.fd = fd;
+        }
+
+        @Override
+        public boolean waitWritable(long ms) throws IOException {
+            StructPollfd p = new StructPollfd();
+            p.fd = fd;
+            p.events = (short) OsConstants.POLLOUT;
+            try {
+                int n = Os.poll(new StructPollfd[] {p}, (int) Math.min(Integer.MAX_VALUE, Math.max(1, ms)));
+                if (n <= 0) return false;
+                if ((p.revents & (OsConstants.POLLERR | OsConstants.POLLHUP)) != 0) throw new IOException("reader gone");
+                return (p.revents & OsConstants.POLLOUT) != 0;
+            } catch (ErrnoException e) {
+                if (e.errno == OsConstants.EINTR) return waitWritable(ms);
+                throw new IOException(e);
+            }
+        }
+
+        @Override
+        public int write(byte[] b, int off, int len) throws IOException {
+            try {
+                return Os.write(fd, b, off, len);
+            } catch (ErrnoException | java.io.InterruptedIOException e) {
+                throw new IOException(e);
+            }
+        }
+    }
 
     private static String nz(String s) {
         return s == null ? "" : s;
