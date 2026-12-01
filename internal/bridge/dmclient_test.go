@@ -1128,6 +1128,11 @@ func TestDmGrantWaitsForTheEndToBeHandled(t *testing.T) {
 		t.Fatalf("with the owner's session: %v", err)
 	}
 	_ = b.Logout()
+	// Two ends, so two handled calls (N2: a count, not a flag).
+	d.SessionEndHandled()
+	if err := d.Grant(slotID, clone(u)); !errors.Is(err, DmSignedOut) {
+		t.Fatalf("with one of two ends handled: %v", err)
+	}
 	d.SessionEndHandled()
 	if err := d.Grant(slotID, clone(u)); err != nil || !b.Session() {
 		t.Fatalf("after the end was handled: %v", err)

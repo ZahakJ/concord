@@ -359,7 +359,10 @@ final class DmHub {
         }
         if (out.isEmpty()) return;
         WORK.execute(() -> {
-            for (Held h : out) post(h, covered(h.conv, h.heldAt, h.msgAt) ? DmRules.Held.DROP : DmRules.Held.AUDIBLE);
+            // Back to the Messages list (presence ""): Jayb's pill shows it, so
+            // it goes to the shade silently, as for the Sessions place.
+            DmRules.Held loud = "".equals(now) ? DmRules.Held.SILENT : DmRules.Held.AUDIBLE;
+            for (Held h : out) post(h, covered(h.conv, h.heldAt, h.msgAt) ? DmRules.Held.DROP : loud);
         });
     }
 
@@ -459,27 +462,36 @@ final class DmHub {
             if (c == null) return;
             boolean panic = "logout".equals(why) && AppLockTimer.takePanicLogout();
             WORK.execute(() -> {
+                // The marks first; the core may start a session for Jayb again
+                // only once they are on disk (it refuses to until then, so a
+                // racing hello cannot reopen one). A mark that failed to land
+                // keeps that refusal for the life of the process.
+                boolean marked = false;
+                boolean reset = false;
                 try {
-                    presence = null;
-                    flushHeld(null);
-                    MAIN.removeCallbacks(LEASE_TIMEOUT);
                     if ("logout".equals(why) && !panic) {
                         // The owner's own sign-out: the switch resets and nothing opens silently again.
-                        DmOptIn.setSignedOut(c, true);
+                        boolean ok = DmOptIn.setSignedOut(c, true);
                         setOptIn(c, false);
-                        return;
-                    }
-                    if ("wipe".equals(why) || "unlinked".equals(why)) {
+                        reset = true;
+                        marked = ok;
+                    } else if ("wipe".equals(why) || "unlinked".equals(why)) {
                         setOptIn(c, false);
-                        return;
+                        reset = true;
+                        marked = true;
+                    } else {
+                        marked = true;
                     }
-                    sendState(currentState(c));
                 } finally {
-                    // The marks are written: the core may start a session for Jayb again
-                    // (it refuses to until now, so a racing hello cannot reopen one).
-                    Node n = NodeHolder.get();
-                    if (n != null) n.dmSessionEndHandled();
+                    if (marked) {
+                        Node n = NodeHolder.get();
+                        if (n != null) n.dmSessionEndHandled();
+                    }
                 }
+                presence = null;
+                flushHeld(null);
+                MAIN.removeCallbacks(LEASE_TIMEOUT);
+                if (!reset) sendState(currentState(c));
             });
         }
     }

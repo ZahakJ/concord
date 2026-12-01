@@ -45,6 +45,9 @@ type Bridge struct {
 	wrapperID    []byte
 	wrapperKnown bool
 	gated        atomic.Bool
+	// starts counts sessions started (under mu): Dispatch withholds an answer
+	// only when a session started behind the gate while the call ran.
+	starts uint64
 	// OnAppLock is told when the App Lock gate closes or opens.
 	OnAppLock func(gated bool)
 	// OnSessionEnd is told whenever the running session ends (Logout,
@@ -961,6 +964,7 @@ func (b *Bridge) Login(passphrase string) error {
 func (b *Bridge) startLocked(cfg appsvc.Config, via string) error {
 	// The gate guards a session; with none open it must not be closed.
 	b.setGate(false)
+	b.starts++
 	dataDir := cfg.DataDir
 	if bs := os.Getenv("CONCORD_BOOTSTRAP"); bs != "" {
 		cfg.BootstrapPeers = strings.Split(bs, ",")
@@ -4335,14 +4339,20 @@ func messageView(m domain.Message) MessageView {
 func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 	// The App Lock gate: while it is closed the page may only ask whether it
 	// is. Only the phone's fingerprint call opens it (devslot.go).
-	if b.gateShuts(method) {
+	shut, starts := b.gateShutsAt(method)
+	if shut {
 		return nil, ErrAppLocked
 	}
 	v, err := b.dispatch(method, args)
-	// A gate that shut while the call ran (a session started behind it, for
-	// the DM lease or in the background) keeps what the call found.
-	if b.gateShuts(method) {
-		return nil, ErrAppLocked
+	// A gate that shut while the call ran because a session started behind
+	// it (for the DM lease, or in the background) keeps what the call found.
+	// A gate that shut on the same session (screen-off) does not undo a call
+	// that already ran. Login's answer is only its notice, which the gate
+	// does not guard.
+	if method != "Login" {
+		if shutNow, startsNow := b.gateShutsAt(method); shutNow && startsNow != starts {
+			return nil, ErrAppLocked
+		}
 	}
 	return v, err
 }
@@ -4351,10 +4361,17 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 // b.mu: a call that arrives while a session is starting waits for the start,
 // and sees the gate as the start left it.
 func (b *Bridge) gateShuts(method string) bool {
+	shut, _ := b.gateShutsAt(method)
+	return shut
+}
+
+// gateShutsAt is gateShuts with the count of sessions started so far.
+func (b *Bridge) gateShutsAt(method string) (bool, uint64) {
 	b.mu.Lock()
 	gated := b.gated.Load()
+	starts := b.starts
 	b.mu.Unlock()
-	return gated && !b.gateAllows(method)
+	return gated && !b.gateAllows(method), starts
 }
 
 func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {

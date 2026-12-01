@@ -168,7 +168,9 @@ func heavy(src []byte) bool {
 	switch imgmeta.Format(src) {
 	case "jpeg":
 		progressive, comps := jpegFrame(src)
-		return progressive || comps == 4
+		// A frame header this scan cannot find (junk between segments,
+		// which Go's decoder skips) counts as heavy: the lower cap.
+		return progressive || comps == 4 || comps == 0
 	case "png":
 		// The signature (8), IHDR's length and type (8), width and height
 		// (8), then the bit depth.
