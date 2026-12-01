@@ -122,7 +122,7 @@ type DmClient struct {
 	// endPending: a session ended and Java has not finished handling it
 	// (DmSessionEndHandled). Grant opens no session meanwhile, so a hello
 	// racing the sign-out cannot reopen what the owner just closed.
-	endPending bool
+	endPending int
 
 	// The event queue, run by one goroutine.
 	evMu   sync.Mutex
@@ -246,7 +246,7 @@ func (d *DmClient) grantLocked(svc *appsvc.Service) {
 func (d *DmClient) endHandlePending() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.endPending
+	return d.endPending > 0
 }
 
 // SessionEndHandled is Java's word that it has finished with the last
@@ -254,7 +254,9 @@ func (d *DmClient) endHandlePending() bool {
 func (d *DmClient) SessionEndHandled() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.endPending = false
+	if d.endPending > 0 {
+		d.endPending--
+	}
 }
 
 // EndLease ends the lease.
@@ -295,7 +297,7 @@ func (d *DmClient) sessionEnded(why string) {
 	d.leaseSvc = nil
 	d.typingAt = map[string]time.Time{}
 	d.typingOn = map[string]bool{}
-	d.endPending = true
+	d.endPending++
 	d.mu.Unlock()
 	d.emitKept(func(h *DmHooks) {
 		if h.SessionEnded != nil {

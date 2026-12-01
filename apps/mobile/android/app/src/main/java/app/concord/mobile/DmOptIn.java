@@ -40,24 +40,27 @@ final class DmOptIn {
         return new File(ctx.getNoBackupFilesDir(), SIGNED_OUT_FILE).exists();
     }
 
-    static void setSignedOut(Context ctx, boolean on) {
-        flag(ctx, SIGNED_OUT_FILE, on);
+    /** False when the mark could not be written. */
+    static boolean setSignedOut(Context ctx, boolean on) {
+        return flag(ctx, SIGNED_OUT_FILE, on);
     }
 
-    private static synchronized void flag(Context ctx, String name, boolean on) {
+    private static synchronized boolean flag(Context ctx, String name, boolean on) {
         File f = new File(ctx.getNoBackupFilesDir(), name);
         if (!on) {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
-            return;
+            return true;
         }
         try (FileOutputStream out = new FileOutputStream(f)) {
             out.write('1');
             out.getFD().sync();
+            return true;
         } catch (IOException ignored) {
             // Not written: it stays off (or the mark absent), which for the
             // switch is the safe side. The signed-out mark failing to land
             // leaves silent grants to the forced flag and the window.
+            return false;
         }
     }
 
