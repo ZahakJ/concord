@@ -4,6 +4,8 @@ android {
     namespace = "app.concord.mobile"
     buildFeatures {
         buildConfig = true
+        // DmService's two AIDL files (src/main/aidl): the DM slice's wire with Jayb.
+        aidl = true
     }
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {

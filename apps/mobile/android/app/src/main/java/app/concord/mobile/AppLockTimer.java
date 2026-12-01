@@ -92,10 +92,30 @@ final class AppLockTimer {
         Node n = NodeHolder.get();
         if (n == null) return;
         try {
-            if (!n.engageAppLock() && unlocked(n)) n.dispatchJSON("Logout", "[]");
+            if (!n.engageAppLock() && unlocked(n)) {
+                // A panic lock's Logout is not the owner's own sign-out: the DM
+                // switch stays as it is and no signed-out mark is set (DM-SLICE
+                // §6). The forced flag already blocks a silent grant.
+                markPanicLogout();
+                n.dispatchJSON("Logout", "[]");
+            }
         } catch (Exception ignored) {
         }
         PickerPlugin.lockNow();
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong PANIC_LOGOUT_AT = new java.util.concurrent.atomic.AtomicLong();
+    /** How long after panic()'s Logout its SessionEnded("logout") still counts as the panic's. */
+    static final long PANIC_LOGOUT_MS = 10_000;
+
+    static void markPanicLogout() {
+        PANIC_LOGOUT_AT.set(android.os.SystemClock.elapsedRealtime());
+    }
+
+    /** SessionEnded("logout") asks once: was this panic()'s Logout? */
+    static boolean takePanicLogout() {
+        long at = PANIC_LOGOUT_AT.getAndSet(0);
+        return at != 0 && android.os.SystemClock.elapsedRealtime() - at < PANIC_LOGOUT_MS;
     }
 
     private static boolean unlocked(Node n) {

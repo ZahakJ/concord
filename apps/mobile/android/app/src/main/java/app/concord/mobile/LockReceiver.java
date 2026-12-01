@@ -18,6 +18,8 @@ public class LockReceiver extends BroadcastReceiver {
     public void onReceive(Context ctx, Intent i) {
         if (i == null || !ACTION.equals(i.getAction())) return;
         LockWindow.panic(ctx);
+        // Jayb's DM lease and presence end with it; no silent grant follows (DM-SLICE §6).
+        DmHub.onLock(ctx);
         // Ending a session closes the core, which may take a moment: off the
         // main thread, with the broadcast held open until it is done.
         PendingResult pr = goAsync();

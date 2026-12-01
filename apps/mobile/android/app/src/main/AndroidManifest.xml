@@ -146,6 +146,43 @@
             android:exported="true"
             android:permission="app.concord.mobile.permission.READ_CARDS" />
 
+        <!-- Direct messages in Jayb (DM-SLICE §2, CONTRACTS §10): words and
+             re-encoded pictures for one client, the owner's Jayb. Bound only by
+             an app holding DM_CLIENT below (a list of its own, @array/dm_clients),
+             and DmService checks every package of the caller's UID again on
+             every call. Serves nothing until the owner turns it on in Concord's
+             settings, and then only under the core's DM lease. -->
+        <service
+            android:name=".DmService"
+            android:exported="true"
+            android:permission="app.concord.mobile.permission.DM_CLIENT" />
+
+        <!-- Jayb's "Messages are locked" row: Concord's own prompt, started for
+             result by DM_CLIENT holders only; the caller is checked again. -->
+        <activity
+            android:name=".DmGateActivity"
+            android:exported="true"
+            android:permission="app.concord.mobile.permission.DM_CLIENT"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@style/AppTheme.Translucent">
+            <intent-filter>
+                <action android:name="app.concord.mobile.dm.action.UNLOCK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- A message notification's tap: hands the conversation to Jayb while
+             it shows Messages (IDmEvents.open), opens Concord otherwise. Only
+             Concord's own immutable PendingIntent reaches it. -->
+        <activity
+            android:name=".DmTapActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -212,6 +249,13 @@
         android:name="app.concord.mobile.permission.LOCK"
         android:protectionLevel="signature|knownSigner"
         android:knownCerts="@array/card_readers"
+        tools:targetApi="s" />
+    <!-- Direct messages in Jayb: its own list (@array/dm_clients), so a card
+         reader never gets words. -->
+    <permission
+        android:name="app.concord.mobile.permission.DM_CLIENT"
+        android:protectionLevel="signature|knownSigner"
+        android:knownCerts="@array/dm_clients"
         tools:targetApi="s" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Wi-Fi vs cellular, so peer discovery can run at a gentler cadence on a

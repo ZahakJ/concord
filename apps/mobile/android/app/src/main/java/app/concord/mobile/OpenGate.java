@@ -33,11 +33,23 @@ final class OpenGate {
         return ID.matcher(id).matches() ? id : null;
     }
 
-    /** concord://open or concord://channel in any case or shape: what only a gated intent may carry. */
+    /** The one settings screen another app may open: Jayb's "Turn on in Concord" (DM-SLICE §6). */
+    static final String DM_SETTINGS = "concord://settings?s=dm";
+
+    /** concord://settings?s=dm exactly, or false. */
+    static boolean settingsLink(String url) {
+        return DM_SETTINGS.equals(url);
+    }
+
+    /**
+     * concord://open, concord://channel or concord://settings in any case or
+     * shape: what only a gated intent may carry.
+     */
     static boolean isConversationLink(String url) {
         if (url == null) return false;
         String u = url.trim().toLowerCase(java.util.Locale.ROOT);
-        return u.startsWith("concord://open") || u.startsWith("concord://channel") || u.startsWith("concord:open") || u.startsWith("concord:channel");
+        return u.startsWith("concord://open") || u.startsWith("concord://channel") || u.startsWith("concord:open") || u.startsWith("concord:channel")
+            || u.startsWith("concord://settings") || u.startsWith("concord:settings");
     }
 
     static synchronized String secret(Context ctx) {

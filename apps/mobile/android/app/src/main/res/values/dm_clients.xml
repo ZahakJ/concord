@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Who may bind DmService and read the owner's direct messages (DM-SLICE §2,
+     CONTRACTS §10): SHA-256 of each client's signing certificate. A list of its
+     own, apart from card_readers, so a future card reader never gets words. A
+     release lists release keys only; the shared debug key is added by src/debug
+     and refused by scripts/check-card-readers.mjs anywhere else. -->
+<resources>
+    <string-array name="dm_clients" translatable="false">
+        <!-- Jayb (space.avicenna.jayb), the owner's release key. -->
+        <item>9024547629d08815f4003501036306f3bf44064200a6ad23b7fecf2b6c34210c</item>
+    </string-array>
+</resources>

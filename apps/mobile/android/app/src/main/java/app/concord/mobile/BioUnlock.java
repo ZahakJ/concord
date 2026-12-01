@@ -379,7 +379,7 @@ final class BioUnlock {
     }
 
     /** What a prompt is for: its title says so (a lock change must not read as an unlock). */
-    static final int FOR_UNLOCK = 0, FOR_ENROL = 1, FOR_CHANGE = 2;
+    static final int FOR_UNLOCK = 0, FOR_ENROL = 1, FOR_CHANGE = 2, FOR_DM = 3;
 
     private static BiometricPrompt.PromptInfo prompt(Context ctx, boolean enrol, int window) {
         return prompt(ctx, enrol ? FOR_ENROL : FOR_UNLOCK, window, 0);
@@ -398,6 +398,17 @@ final class BioUnlock {
             } else {
                 b.setAllowedAuthenticators(AUTHENTICATORS).setNegativeButtonText(ctx.getString(android.R.string.cancel));
             }
+            return b.build();
+        }
+        if (purpose == FOR_DM) {
+            // DmGateActivity: Jayb's "Messages are locked" row. The title says
+            // whom the unlock is for; it opens the DM lease, not Concord.
+            BiometricPrompt.PromptInfo.Builder b = new BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(ctx.getString(R.string.dm_unlock_title))
+                    .setSubtitle(ctx.getString(R.string.dm_unlock_subtitle))
+                    .setConfirmationRequired(false);
+            if (window != 0) b.setAllowedAuthenticators(AUTHENTICATORS_WINDOWED);
+            else b.setAllowedAuthenticators(AUTHENTICATORS).setNegativeButtonText(ctx.getString(android.R.string.cancel));
             return b.build();
         }
         boolean enrol = purpose == FOR_ENROL;
@@ -1049,6 +1060,165 @@ final class BioUnlock {
                 done.done(errorCode(err), "");
             }
         });
+    }
+
+    // ---- the DM lease (DM-SLICE §6, H1) ---------------------------------------------
+
+    /**
+     * The silent DM grant: openSilently's conditions and unwrap, but U goes to
+     * node.dmGrant, which grants the DM lease and never opens the App Lock gate.
+     * It does not clear the forced flag (a LOCK is undone only by a prompt) and
+     * gives up when a panic lock lands during it. Any thread.
+     */
+    static boolean dmSilently(Context ctx, Node node) {
+        if (node == null || LockWindow.forced(ctx)) return false;
+        long panics = LockWindow.panics();
+        Wrapper w;
+        SecretKey key;
+        try {
+            w = paired(ctx, node);
+            if (w == null || w.window == 0) return false;
+            key = keyOf(w);
+            if (key == null) return false;
+        } catch (Exception e) {
+            return false;
+        }
+        byte[] u;
+        try {
+            u = unwrap(decryptor(key, w), w);
+        } catch (Exception e) {
+            return false; // outside the window, or a fault: Jayb shows the locked row
+        }
+        try {
+            return OK.equals(dmOpen(ctx, node, w, u, panics, false));
+        } finally {
+            Arrays.fill(u, (byte) 0);
+        }
+    }
+
+    /**
+     * DmGateActivity's UNLOCK: always behind Concord's prompt, titled "Unlock
+     * messages for Jayb", the key used as unlock() uses it (a CryptoObject for
+     * "every open"). Success grants the DM lease and clears a forced lock.
+     * Main thread.
+     */
+    static void dmUnlock(FragmentActivity act, Node node, Done done) {
+        Context ctx = act.getApplicationContext();
+        Wrapper w;
+        SecretKey key;
+        try {
+            w = paired(ctx, node);
+            if (w == null) {
+                done.done(NO_SLOT, "");
+                return;
+            }
+            key = keyOf(w);
+        } catch (Exception e) {
+            done.done(FAILED, "");
+            return;
+        }
+        if (key == null) {
+            done.done(FAILED, "");
+            return;
+        }
+        long panics = LockWindow.panics();
+        withKey(act, w.window, FOR_DM, 0, true, new Run() {
+            @Override
+            Cipher make() throws Exception {
+                return decryptor(key, w);
+            }
+
+            @Override
+            void use(Cipher ac) throws Exception {
+                byte[] u;
+                try {
+                    u = unwrap(ac, w);
+                } catch (AEADBadTagException e) {
+                    done.done(FAILED, "");
+                    return;
+                }
+                try {
+                    done.done(dmOpen(ctx, node, w, u, panics, true), "");
+                } finally {
+                    Arrays.fill(u, (byte) 0);
+                }
+            }
+
+            @Override
+            void failed(Exception e) {
+                done.done(FAILED, "");
+            }
+
+            @Override
+            void cancelled(int err) {
+                done.done(errorCode(err), "");
+            }
+        });
+    }
+
+    /** U to node.dmGrant. Never the gate, never SetForeground, never AppLockTimer's timer. */
+    private static String dmOpen(Context ctx, Node node, Wrapper w, byte[] u, long panics, boolean prompted) {
+        if (LockWindow.panics() != panics) return FAILED;
+        byte[] give = u.clone(); // the core zeroes what it is given
+        long res;
+        try {
+            res = node.dmGrant(w.id, give);
+        } finally {
+            Arrays.fill(give, (byte) 0);
+        }
+        if (res == Concord.DeviceSecretOK) {
+            if (LockWindow.panics() != panics) {
+                // A panic lock landed while the core granted: it wins.
+                node.dmEndLease();
+                return FAILED;
+            }
+            // Only Concord's own prompt undoes a LOCK, never a window.
+            if (prompted) LockWindow.force(ctx, false);
+            return OK;
+        }
+        if (res == Concord.DeviceSecretDead) {
+            dead(ctx, node, w);
+            return INVALIDATED;
+        }
+        return FAILED;
+    }
+
+    /**
+     * The settings switch "Direct messages in Jayb": a plain strong-biometric
+     * authentication (no CryptoObject, BIOMETRIC_STRONG only, no device
+     * credential). The phone's unlock window cannot satisfy it: no key is used,
+     * so no time-bound authentication counts; the prompt itself must see a
+     * finger, and a result that is not a biometric is refused. Main thread.
+     */
+    static void strongPrompt(FragmentActivity act, String title, String subtitle, Done done) {
+        Context ctx = act.getApplicationContext();
+        if (!available(ctx)) {
+            done.done(UNAVAILABLE, "");
+            return;
+        }
+        BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setAllowedAuthenticators(AUTHENTICATORS)
+                .setNegativeButtonText(ctx.getString(android.R.string.cancel))
+                .setConfirmationRequired(true)
+                .build();
+        new BiometricPrompt(act, ContextCompat.getMainExecutor(ctx), new BiometricPrompt.AuthenticationCallback() {
+            @Override
+            public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult res) {
+                done.done(strongResult(res.getAuthenticationType()), "");
+            }
+
+            @Override
+            public void onAuthenticationError(int err, @NonNull CharSequence msg) {
+                done.done(errorCode(err), "");
+            }
+        }).authenticate(info);
+    }
+
+    /** Only a biometric the prompt saw counts for the switch. */
+    static String strongResult(int authenticationType) {
+        return authenticationType == BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC ? OK : FAILED;
     }
 
     private static void dead(Context ctx, Node node, Wrapper w) {
