@@ -660,3 +660,32 @@ func (s *Service) noteStrangersInDMs() {
 		}
 	}
 }
+
+// StrangerInDM reports whether the 1:1 guildID holds, now, a key whose
+// account is neither ours nor the contact's: what the conversation's
+// "keychange" line warns of (noteStrangersInDMs). A group is never a 1:1.
+func (s *Service) StrangerInDM(guildID string) bool {
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	peer := s.dmPeers[guildID]
+	var group []byte
+	isDM := ok && g.Kind == "dm"
+	if isDM {
+		group = g.GroupID
+	}
+	s.mu.RUnlock()
+	if !isDM || peer == "" {
+		return false
+	}
+	creds, err := s.mls.Members(s.ctx, group)
+	if err != nil {
+		return false
+	}
+	me := s.id.Fingerprint()
+	for _, c := range creds {
+		if fpr := accountFingerprintOf(c); fpr != "" && fpr != me && fpr != peer {
+			return true
+		}
+	}
+	return false
+}

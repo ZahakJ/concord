@@ -546,22 +546,32 @@ func showable(plain []byte) error {
 
 // FetchAttachment resolves an image token to a plaintext image data URL.
 func (s *Service) FetchAttachment(channelID, blobID, keys, subtype string) (string, error) {
-	switch subtype {
-	case "png", "jpeg", "gif", "webp":
-	default:
-		return "", fmt.Errorf("app: bad attachment type")
-	}
-	plain, err := s.fetchBlobPlaintext(channelID, blobID, keys)
+	plain, err := s.AttachmentBytes(channelID, blobID, keys, subtype)
 	if err != nil {
-		return "", err
-	}
-	// The sender's checks bound what an honest client sends; a hostile one can
-	// seal anything, so the same bounds hold here before a renderer sees it.
-	if err := showable(plain); err != nil {
 		return "", err
 	}
 	// A viewed image is a decrypted image — queue its text for local search.
 	return "data:image/" + subtype + ";base64," + base64.StdEncoding.EncodeToString(plain), nil
+}
+
+// AttachmentBytes is FetchAttachment's picture as bytes: the same fetch (the
+// local store, else the guild's connected members) and the same checks.
+func (s *Service) AttachmentBytes(channelID, blobID, keys, subtype string) ([]byte, error) {
+	switch subtype {
+	case "png", "jpeg", "gif", "webp":
+	default:
+		return nil, fmt.Errorf("app: bad attachment type")
+	}
+	plain, err := s.fetchBlobPlaintext(channelID, blobID, keys)
+	if err != nil {
+		return nil, err
+	}
+	// The sender's checks bound what an honest client sends; a hostile one can
+	// seal anything, so the same bounds hold here before a renderer sees it.
+	if err := showable(plain); err != nil {
+		return nil, err
+	}
+	return plain, nil
 }
 
 // FetchFile resolves a file token to a plaintext data URL of the given mime.
