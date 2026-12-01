@@ -23,7 +23,37 @@ final class DmRules {
     /** DmGateActivity shows at most one prompt in this long (§6). */
     static final long GATE_GAP_MS = 10_000;
 
+    /** An image pipe the reader has not drained in this long is closed, and its slot freed. */
+    static final long PIPE_DEADLINE_MS = 10_000;
+    /** Written in PIPE_BUF pieces: once poll says the pipe takes more, a piece never blocks. */
+    static final int PIPE_CHUNK = 4096;
+
     private DmRules() {}
+
+    /** The write end of a pipe as drain() sees it. */
+    interface PipeOut {
+        /** Waits up to ms for room; false when there was none. */
+        boolean waitWritable(long ms) throws java.io.IOException;
+
+        /** Writes up to len bytes, returning how many went. */
+        int write(byte[] b, int off, int len) throws java.io.IOException;
+    }
+
+    /**
+     * Writes all of data before deadline (on clock's time), else stops: false
+     * means the reader never drained the pipe in time, and the caller closes it.
+     */
+    static boolean drain(byte[] data, PipeOut out, long deadline, java.util.function.LongSupplier clock) throws java.io.IOException {
+        int off = 0;
+        while (off < data.length) {
+            long left = deadline - clock.getAsLong();
+            if (left <= 0 || !out.waitWritable(left)) return false;
+            int n = out.write(data, off, Math.min(PIPE_CHUNK, data.length - off));
+            if (n <= 0) return false;
+            off += n;
+        }
+        return true;
+    }
 
     /**
      * What hello answers, at once and without the Keystore (§2, §6, SPEC).

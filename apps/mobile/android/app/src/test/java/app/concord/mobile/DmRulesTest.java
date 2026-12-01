@@ -123,6 +123,53 @@ public class DmRulesTest {
         assertEquals(BioUnlock.FAILED, BioUnlock.strongResult(androidx.biometric.BiometricPrompt.AUTHENTICATION_RESULT_TYPE_UNKNOWN));
     }
 
+    /** A fake pipe: room for `room` bytes; the reader takes `drains` bytes each time a writer waits. */
+    private static final class FakePipe implements DmRules.PipeOut {
+        int room, drains, written;
+        long[] now;
+
+        FakePipe(int room, int drains, long[] now) {
+            this.room = room;
+            this.drains = drains;
+            this.now = now;
+        }
+
+        @Override
+        public boolean waitWritable(long ms) {
+            room += drains;
+            if (room > 0) return true;
+            now[0] += ms; // poll timed out
+            return false;
+        }
+
+        @Override
+        public int write(byte[] b, int off, int len) {
+            int n = Math.min(room, len);
+            room -= n;
+            written += n;
+            return n;
+        }
+    }
+
+    @Test
+    public void aPipeTheReaderDrainsIsWrittenWhole() throws Exception {
+        long[] now = {0};
+        FakePipe p = new FakePipe(65536, 4096, now);
+        assertTrue(DmRules.drain(new byte[200_000], p, DmRules.PIPE_DEADLINE_MS, () -> now[0]));
+        assertEquals(200_000, p.written);
+    }
+
+    @Test
+    public void aPipeNobodyReadsIsGivenUpAtTheDeadline() throws Exception {
+        long[] now = {0};
+        FakePipe p = new FakePipe(65536, 0, now);
+        assertFalse(DmRules.drain(new byte[200_000], p, DmRules.PIPE_DEADLINE_MS, () -> now[0]));
+        assertEquals(65536, p.written);
+        assertEquals(DmRules.PIPE_DEADLINE_MS, now[0]);
+        assertEquals(10_000, DmRules.PIPE_DEADLINE_MS);
+        assertTrue("a piece never outgrows PIPE_BUF", DmRules.PIPE_CHUNK <= 4096);
+    }
+
     @Test
     public void ids() {
         assertTrue(DmRules.validId("a_b-C9"));
