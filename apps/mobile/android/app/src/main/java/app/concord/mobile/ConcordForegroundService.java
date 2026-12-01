@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 /**
  * A foreground service whose only job is to keep this process alive while the
@@ -138,12 +139,21 @@ public class ConcordForegroundService extends Service {
     }
 
     // start/stop helpers the plugin calls.
-    static void start(Context ctx) {
+    // false when Android refused (from the background since 12, the call is
+    // ForegroundServiceStartNotAllowedException): the app stays up, the
+    // connection is not kept, and the page asks again when it is in front.
+    static boolean start(Context ctx) {
         Intent i = new Intent(ctx, ConcordForegroundService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(i);
-        } else {
-            ctx.startService(i);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(i);
+            } else {
+                ctx.startService(i);
+            }
+            return true;
+        } catch (IllegalStateException | SecurityException e) {
+            Log.w("ConcordFg", "stay connected not started: " + e.getClass().getSimpleName());
+            return false;
         }
     }
 
