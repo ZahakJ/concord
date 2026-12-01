@@ -1,5 +1,5 @@
 // Zero-dependency test for openlink.js (`npm test` runs it).
-import { conversationFromURL, isConversationLink } from "./openlink.js";
+import { conversationFromURL, isConversationLink, settingsFromURL, isSettingsLink } from "./openlink.js";
 
 let failures = 0;
 const eq = (a, b, msg) => {
@@ -39,6 +39,14 @@ for (const bad of [
 }
 eq(isConversationLink(`concord://open?c=${id}&send=1`), true, "a malformed open link is still not a device link");
 eq(isConversationLink("concord://link?c=CL1abc"), false, "the device link is not a conversation link");
+
+eq(settingsFromURL("concord://settings?s=dm"), "dm", "Jayb's Turn on in Concord");
+for (const bad of ["concord://settings", "concord://settings?s=dm&on=1", "concord://settings?s=DM", "CONCORD://settings?s=dm", "concord://settings?s=dm#x", "concord://settings?s=privacy", null, 7]) {
+  eq(settingsFromURL(bad), "", `settings refused: ${String(bad)}`);
+}
+eq(isSettingsLink("concord://settings?s=dm&on=1"), true, "a malformed settings link is still not a device link");
+eq(isSettingsLink("concord://link?c=CL1abc"), false, "the device link is not a settings link");
+eq(conversationFromURL("concord://settings?s=dm"), "", "a settings link opens no conversation");
 
 if (failures) process.exit(1);
 console.log("openlink: ok");

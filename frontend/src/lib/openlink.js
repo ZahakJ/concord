@@ -26,3 +26,16 @@ export function conversationFromURL(url) {
 export function isConversationLink(url) {
   return /^concord:\/\/(open|channel)(\?|$|\/)/i.test(url || "");
 }
+
+// The one settings screen another of the owner's apps may open: Jayb's "Turn
+// on in Concord" opens the "Direct messages in Jayb" switch (DM-SLICE §6), and
+// nothing more. Exactly concord://settings?s=dm; anything else is "".
+export function settingsFromURL(url) {
+  return url === "concord://settings?s=dm" ? "dm" : "";
+}
+
+// isSettingsLink: a concord://settings link of any shape, valid or not, so the
+// device-linking path never sees it.
+export function isSettingsLink(url) {
+  return /^concord:\/\/settings(\?|$|\/)/i.test(url || "");
+}
