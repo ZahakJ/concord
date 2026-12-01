@@ -969,6 +969,12 @@ func (b *Bridge) startLocked(cfg appsvc.Config, via string) error {
 		cfg.DisableMDNS = true
 	}
 	svc, err := appsvc.Start(b.ctx, cfg)
+	if err == nil && via == "dm" {
+		// Shut before a single handler is registered or b.svc is published:
+		// no event of this session reaches the page, and no call of the page
+		// gets an answer from it, until the fingerprint opens the gate.
+		b.setGate(appLockApplies(svc))
+	}
 	if err != nil {
 		if errors.Is(err, identity.ErrWrongPassphrase) {
 			return wrongPassphrase()
@@ -4329,9 +4335,29 @@ func messageView(m domain.Message) MessageView {
 func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 	// The App Lock gate: while it is closed the page may only ask whether it
 	// is. Only the phone's fingerprint call opens it (devslot.go).
-	if b.gated.Load() && !b.gateAllows(method) {
+	if b.gateShuts(method) {
 		return nil, ErrAppLocked
 	}
+	v, err := b.dispatch(method, args)
+	// A gate that shut while the call ran (a session started behind it, for
+	// the DM lease or in the background) keeps what the call found.
+	if b.gateShuts(method) {
+		return nil, ErrAppLocked
+	}
+	return v, err
+}
+
+// gateShuts reports whether the gate refuses method. The gate is read under
+// b.mu: a call that arrives while a session is starting waits for the start,
+// and sees the gate as the start left it.
+func (b *Bridge) gateShuts(method string) bool {
+	b.mu.Lock()
+	gated := b.gated.Load()
+	b.mu.Unlock()
+	return gated && !b.gateAllows(method)
+}
+
+func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	switch method {
 	case "AppLock":
 		return b.AppLock()
