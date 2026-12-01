@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // seedUnread writes n messages round-robin over chans channels from four
@@ -68,7 +70,7 @@ func TestUnreadCountsMatchesPerChannelCount(t *testing.T) {
 	for ch, at := range since {
 		var want int
 		if err := st.db.QueryRow(`SELECT COUNT(*) FROM messages
-			WHERE channel_id = ? AND sent > ? AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest')`, ch, at).Scan(&want); err != nil {
+			WHERE channel_id = ? AND sent > ? AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest')`, ch, throughMilli(at)).Scan(&want); err != nil {
 			t.Fatal(err)
 		}
 		if got[ch] != want {
@@ -113,5 +115,35 @@ func BenchmarkUnreadCounts(b *testing.B) {
 		if _, err := st.UnreadCounts(since); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// A read mark is whole milliseconds; a message's time has sub-millisecond
+// digits. Marking read through the newest message's own (truncated) time must
+// leave nothing unread (the DM e2e found a DM stuck at 1).
+func TestUnreadMarkThroughTruncatedMillisecond(t *testing.T) {
+	st := sidebarStore(t)
+	const ch = "ms-channel"
+	sent := time.Date(2026, 12, 1, 12, 0, 0, 123456789, time.UTC)
+	if _, err := st.SaveMessage(domain.Message{ID: "m-ms", ChannelID: ch, Sender: []byte("someone"), Content: "hi", Sent: sent}); err != nil {
+		t.Fatal(err)
+	}
+	mark := sent.UnixMilli() * int64(time.Millisecond) // the mark, back in ns
+	got, err := st.UnreadCounts(map[string]int64{ch: mark})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[ch] != 0 {
+		t.Fatalf("marked through its own millisecond, yet %d unread", got[ch])
+	}
+	if rows, err := st.UnreadRows(ch, mark, 10); err != nil || len(rows) != 0 {
+		t.Fatalf("UnreadRows: %d rows, %v", len(rows), err)
+	}
+	if bs, err := st.UnreadBySender(ch, mark); err != nil || len(bs) != 0 {
+		t.Fatalf("UnreadBySender: %v, %v", bs, err)
+	}
+	// One millisecond earlier, it is unread.
+	if got, _ := st.UnreadCounts(map[string]int64{ch: mark - int64(time.Millisecond)}); got[ch] != 1 {
+		t.Fatalf("a mark a millisecond earlier: %d unread, want 1", got[ch])
 	}
 }

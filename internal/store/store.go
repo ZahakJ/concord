@@ -1707,7 +1707,7 @@ func (s *Store) UnreadCounts(sinceNano map[string]int64) (map[string]int, error)
 	if len(sinceNano) == 0 {
 		return out, nil
 	}
-	cursors, err := json.Marshal(sinceNano)
+	cursors, err := json.Marshal(throughMillis(sinceNano))
 	if err != nil {
 		return nil, err
 	}
@@ -1753,7 +1753,7 @@ func (s *Store) UnreadBySender(channelID string, since int64) ([]SenderCount, er
 		 WHERE channel_id = ? AND sent > ? AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest')
 		 AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1)
 		 GROUP BY sender`,
-		channelID, since)
+		channelID, throughMilli(since))
 	if err != nil {
 		return nil, err
 	}
@@ -1777,7 +1777,7 @@ func (s *Store) UnreadBySenderAll(sinceNano map[string]int64) (map[string][]Send
 	if len(sinceNano) == 0 {
 		return out, nil
 	}
-	cursors, err := json.Marshal(sinceNano)
+	cursors, err := json.Marshal(throughMillis(sinceNano))
 	if err != nil {
 		return nil, err
 	}
@@ -1896,7 +1896,7 @@ func (s *Store) UnreadRows(channelID string, afterNano int64, limit int) ([]doma
 	rows, err := s.rd().Query(
 		`SELECT id, channel_id, sender, name, kind, reply_to, content_enc, nonce, sent
 		 FROM messages WHERE channel_id = ? AND sent > ? AND deleted = 0 AND quiet = 0 AND kind IN ('', 'guest')
-		 AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sent DESC LIMIT ?`, channelID, afterNano, limit)
+		 AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sent DESC LIMIT ?`, channelID, throughMilli(afterNano), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -4987,4 +4987,24 @@ func (s *Store) GuildActivitySince(channelIDs []string, sinceNano int64, weeks i
 	}
 	rows3.Close()
 	return out, rows3.Err()
+}
+
+// Read marks are kept in whole milliseconds (readstate.go) while a message's
+// sent time is in nanoseconds, so a mark made "through" a message's own time
+// truncates below it. An unread cursor therefore covers the whole millisecond
+// it names: a row is unread only if it was sent in a later millisecond. 0 (from
+// the beginning) stays 0.
+func throughMilli(ns int64) int64 {
+	if ns <= 0 {
+		return ns
+	}
+	return ns - ns%int64(time.Millisecond) + int64(time.Millisecond) - 1
+}
+
+func throughMillis(sinceNano map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(sinceNano))
+	for ch, ns := range sinceNano {
+		out[ch] = throughMilli(ns)
+	}
+	return out
 }
