@@ -29,6 +29,11 @@ final class NotifyPolicy {
         return AlertRules.nativeMayPost(p.getBoolean("dnd", false), quiet, channelId);
     }
 
+    /** The conversation's level keeps it quiet, as the page last said (DmService's "quiet"). */
+    static boolean quiet(Context ctx, String channelId) {
+        return prefs(ctx).getStringSet("quiet", Collections.emptySet()).contains(channelId);
+    }
+
     private static SharedPreferences prefs(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
