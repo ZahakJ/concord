@@ -100,8 +100,11 @@ func (b *Bridge) EngageAppLock() bool {
 // appLockAppliesLocked reports whether the gate may close now: a session is
 // open, fingerprint unlock is on and App Lock has not been turned off. For a
 // caller holding b.mu.
-func (b *Bridge) appLockAppliesLocked() bool {
-	if b.svc == nil || b.svc.AppLockOff() {
+func (b *Bridge) appLockAppliesLocked() bool { return appLockApplies(b.svc) }
+
+// appLockApplies is appLockAppliesLocked for a session not yet published.
+func appLockApplies(svc *appsvc.Service) bool {
+	if svc == nil || svc.AppLockOff() {
 		return false
 	}
 	dir, err := appsvc.DataDir()
