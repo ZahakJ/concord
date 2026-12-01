@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // snippet.go — one message, one line, no source.
@@ -235,6 +237,15 @@ func (s *Service) LastSaid(channelID string) (text string, mine bool, atMillis i
 	if err != nil || !ok {
 		return "", false, 0
 	}
+	if s.SenderBlocked(m.Sender) {
+		// A blocked member of a group DM: their words and their timing stay
+		// out of the list, as they stay out of the conversation. Look back a
+		// little for the newest line from anyone else.
+		var found bool
+		if m, found = s.newestUnblocked(channelID); !found {
+			return "", false, 0
+		}
+	}
 	if m.Deleted {
 		return "", false, m.Sent.UnixMilli()
 	}
@@ -442,4 +453,22 @@ func PlainText(kind, content string, mine bool) (text string, ok bool) {
 		out = append(out, l)
 	}
 	return strings.TrimSpace(strings.Join(out, "\n")), true
+}
+
+// lastSaidLook is how far LastSaid looks back past a blocked sender.
+const lastSaidLook = 50
+
+// newestUnblocked is the newest of the channel's last lastSaidLook messages
+// whose sender is not blocked.
+func (s *Service) newestUnblocked(channelID string) (domain.Message, bool) {
+	msgs, err := s.store.Messages(channelID, lastSaidLook)
+	if err != nil {
+		return domain.Message{}, false
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if !s.SenderBlocked(msgs[i].Sender) {
+			return msgs[i], true
+		}
+	}
+	return domain.Message{}, false
 }
