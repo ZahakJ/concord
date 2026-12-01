@@ -246,6 +246,16 @@ func (s *Service) LastSaid(channelID string) (text string, mine bool, atMillis i
 	return snippet(m.Content), mine, m.Sent.UnixMilli()
 }
 
+// PreviewLine words a message for a DM list as LastSaid does. you: the
+// line should be prefixed "You:" (a call record never is; it already says
+// who did what).
+func PreviewLine(kind, content string, mine bool) (text string, you bool) {
+	if t, ok := callPreview(kind, content, mine); ok {
+		return t, false
+	}
+	return snippet(content), mine
+}
+
 // callPreview words a call record for the DM list the way the conversation
 // words it (frontend/src/lib/callflow.js recordText). The raw content is a
 // token for the renderer, and the caller's list used to read "You: Missed

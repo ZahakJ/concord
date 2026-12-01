@@ -117,11 +117,17 @@ type DmClient struct {
 	sends, reads, marks, thumbs, images *dmLimiter
 	typingAt                            map[string]time.Time // conv -> last "on" let through
 	typingOn                            map[string]bool
+	typingAll                           *dmLimiter // every typing signal, all conversations
+
+	// endPending: a session ended and Java has not finished handling it
+	// (DmSessionEndHandled). Grant opens no session meanwhile, so a hello
+	// racing the sign-out cannot reopen what the owner just closed.
+	endPending bool
 
 	// The event queue, run by one goroutine.
 	evMu   sync.Mutex
 	evCond *sync.Cond
-	evQ    []func()
+	evQ    []dmEvent
 	evBusy bool
 }
 
@@ -150,6 +156,7 @@ func newDmClient(b *Bridge, now func() time.Time) *DmClient {
 		images:    newDmLimiter(30, time.Minute),
 		typingAt:  map[string]time.Time{},
 		typingOn:  map[string]bool{},
+		typingAll: newDmLimiter(2, time.Second),
 	}
 	d.evCond = sync.NewCond(&d.evMu)
 	return d
@@ -210,6 +217,9 @@ func (d *DmClient) Grant(slotID, u []byte) error {
 	if b.linking {
 		return errLinkInProgress
 	}
+	if d.endHandlePending() {
+		return DmSignedOut
+	}
 	dataDir, err := appsvc.DataDir()
 	if err != nil {
 		return err
@@ -233,11 +243,32 @@ func (d *DmClient) grantLocked(svc *appsvc.Service) {
 	}
 }
 
+func (d *DmClient) endHandlePending() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.endPending
+}
+
+// SessionEndHandled is Java's word that it has finished with the last
+// SessionEnded (its marks are written); Grant may open a session again.
+func (d *DmClient) SessionEndHandled() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.endPending = false
+}
+
 // EndLease ends the lease.
 func (d *DmClient) EndLease() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.leaseSvc = nil
+}
+
+// leased: opted in and the lease held.
+func (d *DmClient) leased() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.optIn && d.leaseSvc != nil
 }
 
 // Lease reports whether the lease is held.
@@ -252,7 +283,7 @@ func (d *DmClient) MaxText() int { return DmMaxText }
 
 // sessionStarted and sessionEnded are the bridge's, with b.mu held.
 func (d *DmClient) sessionStarted(via string) {
-	d.emit(func(h *DmHooks) {
+	d.emitKept(func(h *DmHooks) {
 		if h.SessionStarted != nil {
 			h.SessionStarted(via)
 		}
@@ -264,8 +295,9 @@ func (d *DmClient) sessionEnded(why string) {
 	d.leaseSvc = nil
 	d.typingAt = map[string]time.Time{}
 	d.typingOn = map[string]bool{}
+	d.endPending = true
 	d.mu.Unlock()
-	d.emit(func(h *DmHooks) {
+	d.emitKept(func(h *DmHooks) {
 		if h.SessionEnded != nil {
 			h.SessionEnded(why)
 		}
@@ -505,8 +537,7 @@ func dmWordsKind(kind string) bool {
 }
 
 // dmSenderName names a group member as the page does: their profile name,
-// else the name they put on the message, else the start of their
-// fingerprint.
+// else the name they put on the message, else "Unknown".
 func dmSenderName(svc dmService, fpr, claimed string) string {
 	if n := dmLine(cleanName(svc.ProfileName(fpr)), dmLabelMax); n != "" {
 		return n
@@ -514,7 +545,8 @@ func dmSenderName(svc dmService, fpr, claimed string) string {
 	if n := dmLine(cleanName(claimed), dmLabelMax); n != "" {
 		return n
 	}
-	return fpr[:min(9, len(fpr))]
+	// Never a fingerprint: it identifies the account to whoever reads it.
+	return "Unknown"
 }
 
 // dmReactions counts each emoji's reactors, blocked accounts left out; most
@@ -651,14 +683,62 @@ func (d *DmClient) ConversationsJSON() (string, error) {
 	if err != nil {
 		return "", DmError
 	}
-	return dmJSON(dmConversationRows(views, prefs, marks, svc.UnreadCounts))
+	now := d.now()
+	last := func(ch string) dmLast { return dmLastSaid(svc, ch, now) }
+	return dmJSON(dmConversationRows(views, prefs, marks, svc.UnreadCounts, last))
+}
+
+// dmLast is what a conversation row says of its newest message.
+type dmLast struct {
+	text string
+	at   int64 // unix ms; 0: nothing to show
+	// blockedOnly: the newest messages looked at were all from blocked
+	// senders, so the conversation's own activity time would tell of them.
+	blockedOnly bool
+}
+
+// dmLastLook is how many of the newest messages a conversation row looks
+// through for its line.
+const dmLastLook = 50
+
+// dmLastSaid is the newest message a page would show with words: by the same
+// filters as dmRow (a blocked sender, a deleted or expired message, a
+// notice that is nobody's words are passed over), worded as the DM list
+// words it.
+func dmLastSaid(svc dmService, ch string, now time.Time) dmLast {
+	msgs, err := svc.Messages(ch, dmLastLook)
+	if err != nil {
+		return dmLast{}
+	}
+	self := svc.Fingerprint()
+	sawBlocked := false
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if svc.SenderBlocked(m.Sender) {
+			sawBlocked = true
+			continue
+		}
+		if !dmWordsKind(m.Kind) || m.Deleted || m.Expired {
+			continue
+		}
+		if exp := store.EphemeralExpiry(m.Content); exp > 0 && exp*1000 <= now.UnixMilli() {
+			continue
+		}
+		fpr := svc.AccountFingerprintOf(m.Sender)
+		text, you := appsvc.PreviewLine(m.Kind, m.Content, fpr != "" && fpr == self)
+		if you && text != "" {
+			text = "You: " + text
+		}
+		return dmLast{text: text, at: m.Sent.UnixMilli()}
+	}
+	return dmLast{blockedOnly: sawBlocked}
 }
 
 // dmConversationRows makes the conversation rows from the guild views, in
 // the DM list's order: pinned first in their pinned order, then the rest,
 // most recent first, archived ones after them.
 func dmConversationRows(views []GuildView, prefs map[string]store.ChatPref, marks map[string]int64,
-	unread func(map[string]int64) (map[string]int, error)) []DmConversation {
+	unread func(map[string]int64) (map[string]int, error), lastOf func(ch string) dmLast) []DmConversation {
 	type ranked struct {
 		row      DmConversation
 		pinKey   float64
@@ -678,12 +758,11 @@ func dmConversationRows(views []GuildView, prefs map[string]store.ChatPref, mark
 		if v.DMPeer != "" {
 			kind = "dm"
 		}
-		last := v.DMPreview
-		if last != "" && v.DMPreviewMine {
-			last = "You: " + last
-		}
-		at := v.DMPreviewAt
-		if at == 0 && v.LastActivity > 0 {
+		// Not the view's DMPreview: that is the newest stored message,
+		// a blocked sender's included.
+		l := lastOf(ch)
+		last, at := l.text, l.at
+		if at == 0 && !l.blockedOnly && v.LastActivity > 0 {
 			at = v.LastActivity / int64(time.Millisecond)
 		}
 		p := prefs[ch]
@@ -1041,7 +1120,7 @@ func (d *DmClient) admitTyping(conv string, on bool) error {
 	defer d.mu.Unlock()
 	now := d.now()
 	if !on {
-		if !d.typingOn[conv] {
+		if !d.typingOn[conv] || !d.typingAll.allow(now) {
 			return DmLimit
 		}
 		delete(d.typingOn, conv)
@@ -1059,6 +1138,9 @@ func (d *DmClient) admitTyping(conv string, on bool) error {
 		if len(d.typingAt) >= 256 {
 			return DmLimit
 		}
+	}
+	if !d.typingAll.allow(now) { // at most 2 a second, all conversations
+		return DmLimit
 	}
 	d.typingAt[conv] = now
 	d.typingOn[conv] = true
@@ -1154,23 +1236,45 @@ func (d *DmClient) SetHooks(h *DmHooks) {
 	d.hooks = h
 }
 
-// emit queues an event for the hooks registered when it runs.
-func (d *DmClient) emit(fn func(*DmHooks)) {
+// dmEvent is one queued event. kept: a session event, never dropped.
+type dmEvent struct {
+	fn   func()
+	kept bool
+}
+
+// emit queues an event that may be dropped (Changed, Typing).
+func (d *DmClient) emit(fn func(*DmHooks)) { d.queue(fn, false) }
+
+// emitKept queues an event that is never dropped (SessionStarted,
+// SessionEnded): Java must not miss a session's end.
+func (d *DmClient) emitKept(fn func(*DmHooks)) { d.queue(fn, true) }
+
+// dmQueueMax bounds the droppable events waiting.
+const dmQueueMax = 1024
+
+// queue adds an event for the hooks registered when it runs.
+func (d *DmClient) queue(fn func(*DmHooks), kept bool) {
 	d.evMu.Lock()
 	defer d.evMu.Unlock()
-	// A reader that stopped reading must not grow the core: past 1024
-	// waiting events the oldest are dropped.
-	if len(d.evQ) >= 1024 {
-		d.evQ = d.evQ[1:]
+	// A reader that stopped reading must not grow the core: past dmQueueMax
+	// waiting events the oldest droppable one goes. Session events are kept;
+	// there are at most a few per sign-in.
+	if len(d.evQ) >= dmQueueMax {
+		for i, e := range d.evQ {
+			if !e.kept {
+				d.evQ = append(d.evQ[:i], d.evQ[i+1:]...)
+				break
+			}
+		}
 	}
-	d.evQ = append(d.evQ, func() {
+	d.evQ = append(d.evQ, dmEvent{kept: kept, fn: func() {
 		d.mu.Lock()
 		h := d.hooks
 		d.mu.Unlock()
 		if h != nil {
 			fn(h)
 		}
-	})
+	}})
 	d.evCond.Broadcast()
 }
 
@@ -1180,7 +1284,7 @@ func (d *DmClient) runEvents() {
 		for len(d.evQ) == 0 {
 			d.evCond.Wait()
 		}
-		fn := d.evQ[0]
+		fn := d.evQ[0].fn
 		d.evQ = d.evQ[1:]
 		d.evBusy = true
 		d.evMu.Unlock()
@@ -1203,7 +1307,9 @@ func (d *DmClient) drainEvents() {
 // changed queues a Changed for conv, while the opt-in is on.
 func (d *DmClient) changed(conv string, fresh bool) {
 	d.mu.Lock()
-	if !d.optIn {
+	// Only to a reader holding the lease: an event says which conversation
+	// moved, and when.
+	if !d.optIn || d.leaseSvc == nil {
 		d.mu.Unlock()
 		return
 	}
@@ -1228,7 +1334,7 @@ type dmTapService interface {
 // check.
 func (d *DmClient) tapMessage(svc dmTapService, m domain.Message) {
 	// Opted out, nothing is announced, and nothing is remembered as told.
-	if !dmIDRe.MatchString(m.ChannelID) || !d.OptIn() {
+	if !dmIDRe.MatchString(m.ChannelID) || !d.leased() {
 		return
 	}
 	if _, direct, _ := svc.DirectChatGuild(m.ChannelID); !direct {
@@ -1271,7 +1377,7 @@ func (d *DmClient) tapChanged(svc dmTapService, channelID string) {
 
 // tapTyping is someone typing in a channel (blocked accounts already gone).
 func (d *DmClient) tapTyping(svc dmTapService, from, channelID string, stop bool) {
-	if from == svc.Fingerprint() || !dmIDRe.MatchString(channelID) || !d.OptIn() {
+	if from == svc.Fingerprint() || !dmIDRe.MatchString(channelID) || !d.leased() {
 		return
 	}
 	if _, direct, _ := svc.DirectChatGuild(channelID); !direct {

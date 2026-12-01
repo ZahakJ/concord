@@ -86,6 +86,7 @@ func TestDmGrantWithNoSessionLeavesTheGateShut(t *testing.T) {
 	if err := b.Logout(); err != nil {
 		t.Fatal(err)
 	}
+	d.SessionEndHandled()
 	b.mu.Lock()
 	bg := b.shellBackground
 	b.mu.Unlock()
@@ -133,6 +134,7 @@ func TestDmGrantFollowsAppLockOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = b.Logout()
+	d.SessionEndHandled()
 	if err := d.Grant(slotID, clone(u)); err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +181,7 @@ func TestDmGrantWithASessionNeverChangesTheGate(t *testing.T) {
 func TestDmGrantNeedsTheOptInAndASlot(t *testing.T) {
 	b, d, _, slotID, u := enrolledDm(t)
 	_ = b.Logout()
+	d.SessionEndHandled()
 	d.SetOptIn(false)
 	if err := d.Grant(slotID, clone(u)); !errors.Is(err, DmOff) {
 		t.Fatalf("opted out: %v", err)
@@ -194,6 +197,7 @@ func TestDmGrantNeedsTheOptInAndASlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = b.Logout()
+	d.SessionEndHandled()
 	if err := d.Grant(slotID, clone(u)); !errors.Is(err, identity.ErrNoDeviceSlot) {
 		t.Fatalf("no slot: %v", err)
 	}
@@ -391,19 +395,35 @@ func TestDmTypingLimit(t *testing.T) {
 	if err := d.admitTyping("b", true); err != nil {
 		t.Fatalf("another conversation: %v", err)
 	}
+	c.add(time.Second) // past the 2-a-second cap of all conversations
 	if err := d.admitTyping("a", false); err != nil {
 		t.Fatalf("off after on: %v", err)
 	}
 	if err := d.admitTyping("a", false); !errors.Is(err, DmLimit) {
 		t.Fatal("a second off")
 	}
-	c.add(2999 * time.Millisecond)
+	c.add(1999 * time.Millisecond)
 	if err := d.admitTyping("a", true); !errors.Is(err, DmLimit) {
 		t.Fatal("an on before 3 s")
 	}
 	c.add(time.Millisecond)
 	if err := d.admitTyping("a", true); err != nil {
 		t.Fatalf("an on at 3 s: %v", err)
+	}
+	// At most 2 signals a second across every conversation.
+	c.add(time.Hour)
+	if d.admitTyping("x1", true) != nil || d.admitTyping("x2", true) != nil {
+		t.Fatal("two first signals refused")
+	}
+	if err := d.admitTyping("x3", true); !errors.Is(err, DmLimit) {
+		t.Fatalf("a third signal in the same second: %v", err)
+	}
+	if err := d.admitTyping("x1", false); !errors.Is(err, DmLimit) {
+		t.Fatalf("an off is a signal too: %v", err)
+	}
+	c.add(time.Second)
+	if err := d.admitTyping("x3", true); err != nil {
+		t.Fatalf("a second later: %v", err)
 	}
 	// The table stays bounded.
 	c.add(time.Hour)
@@ -644,6 +664,12 @@ func TestDmRowSenderNamesInGroupsOnly(t *testing.T) {
 	if rows[0].Sender != "Bob" || rows[1].Sender != "Eve says" {
 		t.Fatalf("group senders: %q %q", rows[0].Sender, rows[1].Sender)
 	}
+	// With no name at all: "Unknown", never the fingerprint.
+	f.names[bobFpr] = "\u202e"
+	f.msgs["conv1"][0].Name = ""
+	if s := pageOf(t, f, "", 10).Rows[0].Sender; s != "Unknown" {
+		t.Fatalf("nameless sender: %q", s)
+	}
 }
 
 func TestDmPagesWalkTheReach(t *testing.T) {
@@ -756,7 +782,7 @@ func TestDmConversationRows(t *testing.T) {
 		asked = m
 		return map[string]int{"c-old": 3, "c-group": 7}, nil
 	}
-	rows := dmConversationRows(views, prefs, marks, unread)
+	rows := dmConversationRows(views, prefs, marks, unread, lastFromViews(views))
 	var ids []string
 	for _, r := range rows {
 		ids = append(ids, r.ID)
@@ -785,7 +811,7 @@ func TestDmConversationRows(t *testing.T) {
 	for i := 0; i < 250; i++ {
 		views = append(views, GuildView{Kind: "dm", DMPeer: bobFpr, Channels: ch(fmt.Sprintf("c%d", i)), DMPreviewAt: int64(i)})
 	}
-	if rows := dmConversationRows(views, nil, nil, unread); len(rows) != DmConversations || rows[0].ID != "c249" {
+	if rows := dmConversationRows(views, nil, nil, unread, lastFromViews(views)); len(rows) != DmConversations || rows[0].ID != "c249" {
 		t.Fatalf("%d rows, first %s", len(rows), rows[0].ID)
 	}
 	raw, _ := json.Marshal(rows[0])
@@ -798,6 +824,67 @@ func TestDmConversationRows(t *testing.T) {
 	}
 	if len(keys) != 9 {
 		t.Fatalf("conversation row keys: %v", keys)
+	}
+}
+
+// lastFromViews stands for dmLastSaid with the views' own preview fields.
+func lastFromViews(views []GuildView) func(string) dmLast {
+	m := map[string]dmLast{}
+	for _, v := range views {
+		if len(v.Channels) == 0 {
+			continue
+		}
+		text := v.DMPreview
+		if text != "" && v.DMPreviewMine {
+			text = "You: " + text
+		}
+		m[v.Channels[0].ID] = dmLast{text: text, at: v.DMPreviewAt}
+	}
+	return func(ch string) dmLast { return m[ch] }
+}
+
+// "last" is the newest message a page would show: never a blocked sender's,
+// a deleted one or one whose timer ran out.
+func TestDmLastSkipsWhatAPageHides(t *testing.T) {
+	f := oneToOne()
+	now := t0.Add(time.Hour)
+	del := msg("m3", bobFpr, "deleted words", 3)
+	del.Deleted = true
+	sys := msg("m4", bobFpr, "joined", 4)
+	sys.Kind = "system"
+	f.blocked[eveFpr] = true
+	f.msgs["conv1"] = []domain.Message{
+		msg("m1", bobFpr, "the one to show", 1),
+		msg("m2", selfFpr, fmt.Sprintf("[eph](concord://eph/v1/%d)timed out", t0.Unix()), 2),
+		del, sys,
+		msg("m5", eveFpr, "blocked words", 5),
+	}
+	if l := dmLastSaid(f, "conv1", now); l.text != "the one to show" || l.at != t0.Add(time.Second).UnixMilli() {
+		t.Fatalf("last: %+v", l)
+	}
+	f.msgs["conv1"] = append(f.msgs["conv1"], msg("m6", selfFpr, "**mine**", 6))
+	if l := dmLastSaid(f, "conv1", now); l.text != "You: mine" {
+		t.Fatalf("mine: %+v", l)
+	}
+	call := msg("m7", selfFpr, "Declined", 7)
+	call.Kind = "call-missed"
+	f.msgs["conv1"] = append(f.msgs["conv1"], call)
+	if l := dmLastSaid(f, "conv1", now); l.text != "Call declined" {
+		t.Fatalf("a call: %+v", l)
+	}
+	// Only a blocked sender's: nothing, and no activity time that would
+	// tell of them.
+	f.msgs["conv1"] = []domain.Message{msg("m1", eveFpr, "blocked", 1)}
+	l := dmLastSaid(f, "conv1", now)
+	if l.text != "" || l.at != 0 || !l.blockedOnly {
+		t.Fatalf("blocked only: %+v", l)
+	}
+	rows := dmConversationRows([]GuildView{{Kind: "dm", DMPeer: bobFpr, Channels: []ChannelView{{ID: "conv1"}},
+		DMPreview: "blocked", DMPreviewAt: 1, LastActivity: int64(time.Second)}}, nil, nil,
+		func(map[string]int64) (map[string]int, error) { return nil, nil },
+		func(string) dmLast { return l })
+	if rows[0].Last != "" || rows[0].LastAt != 0 {
+		t.Fatalf("row: %+v", rows[0])
 	}
 }
 
@@ -925,6 +1012,12 @@ func TestDmEvents(t *testing.T) {
 	in := msg("m1", bobFpr, "hello", 1)
 	d.tapMessage(f, in) // opted out: nothing
 	d.SetOptIn(true)
+	d.tapMessage(f, in) // no lease: nothing
+	d.tapChanged(f, "conv1")
+	d.tapTyping(f, bobFpr, "conv1", false)
+	d.mu.Lock()
+	d.leaseSvc = &appsvc.Service{}
+	d.mu.Unlock()
 	d.tapMessage(f, in)                         // fresh
 	d.tapMessage(f, in)                         // re-emit (a reaction): not fresh again
 	d.tapMessage(f, msg("m2", selfFpr, "x", 2)) // ours
@@ -958,11 +1051,28 @@ func TestDmEvents(t *testing.T) {
 	// The queue stays bounded when nobody reads.
 	d2 := newTestDm(c)
 	d2.SetOptIn(true)
+	d2.leaseSvc = &appsvc.Service{}
+	d2.sessionStarted("dm")
 	for i := 0; i < 5000; i++ {
 		d2.tapChanged(f, "conv1")
+		if i == 2000 {
+			d2.sessionEnded("logout")
+		}
 	}
-	if n := len(d2.evQ); n > 1024 {
+	if n := len(d2.evQ); n > dmQueueMax+2 {
 		t.Fatalf("queue grew to %d", n)
+	}
+	// The session events were kept, in order; only Changed was dropped.
+	rec2 := &dmRecorder{}
+	d2.SetHooks(rec2.hooks())
+	go d2.runEvents()
+	d2.drainEvents()
+	started, ended, changed2, _ := rec2.snapshot()
+	if !reflect.DeepEqual(started, []string{"dm"}) || !reflect.DeepEqual(ended, []string{"logout"}) {
+		t.Fatalf("session events dropped: %v %v", started, ended)
+	}
+	if len(changed2) == 0 || len(changed2) > dmQueueMax {
+		t.Fatalf("%d Changed kept", len(changed2))
 	}
 }
 
@@ -970,6 +1080,7 @@ func TestDmEvents(t *testing.T) {
 func TestDmHooksMayCallBack(t *testing.T) {
 	b, d, _, slotID, u := enrolledDm(t)
 	_ = b.Logout()
+	d.SessionEndHandled()
 	d.drainEvents() // the setup's events run before the hooks change
 	done := make(chan bool, 4)
 	d.SetHooks(&DmHooks{
@@ -993,4 +1104,80 @@ func TestDmHooksMayCallBack(t *testing.T) {
 	wait()
 	_ = b.Logout()
 	wait()
+}
+
+// F5: a hello racing the sign-out cannot reopen the session before Java has
+// handled its end.
+func TestDmGrantWaitsForTheEndToBeHandled(t *testing.T) {
+	b, d, _, slotID, u := enrolledDm(t)
+	if err := d.Grant(slotID, clone(u)); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Logout()
+	if err := d.Grant(slotID, clone(u)); !errors.Is(err, DmSignedOut) {
+		t.Fatalf("a grant before the end was handled: %v", err)
+	}
+	if b.Session() || d.Lease() {
+		t.Fatal("the session was reopened")
+	}
+	// A session the owner opens is still leased on.
+	if err := b.Login("ada-pass-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Grant(slotID, clone(u)); err != nil {
+		t.Fatalf("with the owner's session: %v", err)
+	}
+	_ = b.Logout()
+	d.SessionEndHandled()
+	if err := d.Grant(slotID, clone(u)); err != nil || !b.Session() {
+		t.Fatalf("after the end was handled: %v", err)
+	}
+}
+
+// F3: a page call racing a session started for the DM lease never gets an
+// answer from that session: it waits for the start and finds the gate shut.
+func TestAPageCallRacingADmStartGetsNothing(t *testing.T) {
+	b, d, _, slotID, u := enrolledDm(t)
+	for round := 0; round < 5; round++ {
+		_ = b.Logout()
+		d.SessionEndHandled()
+		stop := make(chan struct{})
+		leaked := make(chan string, 1)
+		var wg sync.WaitGroup
+		for w := 0; w < 4; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					for _, m := range []string{"Guilds", "Identity"} {
+						if v, err := b.Dispatch(m, nil); err == nil {
+							select {
+							case leaked <- fmt.Sprintf("%s answered %v", m, v):
+							default:
+							}
+						}
+					}
+				}
+			}()
+		}
+		if err := d.Grant(slotID, clone(u)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+		close(stop)
+		wg.Wait()
+		select {
+		case s := <-leaked:
+			t.Fatalf("round %d: %s", round, s)
+		default:
+		}
+		if !b.Gated() {
+			t.Fatal("not gated")
+		}
+	}
 }
