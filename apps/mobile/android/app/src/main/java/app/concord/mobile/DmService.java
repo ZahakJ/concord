@@ -142,6 +142,7 @@ public class DmService extends Service {
         public void presence(String front) {
             guard();
             if (!DmHub.CLIENTS.mayCall(Binder.getCallingPid(), true)) return;
+            if (!DmOptIn.on(DmService.this)) return; // F1: no presence while the switch is off
             if (front != null && !front.isEmpty() && !DmRules.validId(front)) front = "";
             DmHub.presence(front);
         }
@@ -217,7 +218,8 @@ public class DmService extends Service {
                 inFlight.release();
             }
             DmHub.noteMarkRead(conversation, atMs);
-            clearTray(DmService.this, conversation);
+            // L1: only a mark that reaches the newest line Concord posted clears it.
+            if (DmHub.markClears(conversation, atMs)) clearTray(DmService.this, conversation);
         }
 
         @Override
