@@ -69,6 +69,23 @@ func (s *Service) isDirectChat(chatID string) bool {
 	return ok && g.Kind == "dm" && !isNotesGuild(*g, s.PublicKey())
 }
 
+// DirectChatGuild reads a channel for the DM slice: its guild, whether it
+// is a known, non-Notes direct conversation's (a 1:1 or a group DM), and
+// whether this device knows the channel at all.
+func (s *Service) DirectChatGuild(channelID string) (guildID string, direct, known bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	gid, ok := s.channelToGuild[channelID]
+	if !ok {
+		return "", false, false
+	}
+	g, ok := s.guilds[gid]
+	if !ok {
+		return "", false, false
+	}
+	return gid, g.Kind == "dm" && !isNotesGuild(*g, s.PublicKey()), true
+}
+
 // stampAfter is a stamp that beats an existing one even if our clock is behind.
 func stampAfter(prev int64) int64 {
 	at := time.Now().UnixMilli()
