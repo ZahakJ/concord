@@ -147,7 +147,7 @@
     padding: 0;
     overflow: hidden;
     border: none;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     background: var(--bg-3);
     color: var(--text-muted);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent);
