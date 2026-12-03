@@ -20,7 +20,7 @@
          the tile should get out of its way. -->
     <color name="concord_icon_bg">#0C0D0E</color> <!-- kit: Dark.bg -->
     <!-- The AppCompat theme colours. Until these existed the shell's windows took
-         Capacitor's library defaults, indigo #3F51B5 and pink #FF4081. -->
+         Capacitor's library defaults, an indigo and a pink. -->
     <color name="colorPrimary">#0C0D0E</color> <!-- kit: Dark.bg -->
     <color name="colorPrimaryDark">#0C0D0E</color> <!-- kit: Dark.bg -->
     <color name="colorAccent">#14A394</color> <!-- own accent: the aurora teal, the accent token in app.css -->
