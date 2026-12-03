@@ -91,10 +91,10 @@ export function tileColor(g) {
 //   soft tint, and the badge fill (--accent itself) ≥ 3:1 on the sidebar.
 // The surfaces and mixes are app.css's, both themes.
 const SURFACES = {
-  dark: { bg1: [18, 21, 22], bg2: [23, 26, 28], hoverMix: [255, 255, 255, 0.24], soft: 0.16 },
-  light: { bg1: [234, 236, 230], bg2: [252, 252, 251], hoverMix: [0, 0, 0, 0.22], soft: 0.12 },
+  dark: { bg1: [12, 13, 14], bg2: [20, 22, 23], hoverMix: [255, 255, 255, 0.24], soft: 0.16 },
+  light: { bg1: [245, 243, 238], bg2: [255, 255, 255], hoverMix: [0, 0, 0, 0.22], soft: 0.12 },
 };
-export const TEAL = { dark: "#14a394", light: "#0e7c70" };
+export const TEAL = { dark: "#14a394", light: "#0c7368" };
 
 function parseRGB(color) {
   const s = String(color || "").trim();

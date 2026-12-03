@@ -42,6 +42,8 @@ tagged value equals Kit's, and "DRIFTS" with each difference when Kit changes an
 | sheet | A 36px handle, a 10px or 16px side margin, and a body-size title. | Kit's 32px handle, the 20px gutter, and a heading-size title. |
 | mark | The connection strip's dot was a 7px circle whose colour alone said "connecting" or "offline". | Kit's 12px marks: a ring with a gap in ink2 that steps round at ten a second while connecting, and a danger square when offline. |
 | bar | The phone's top bar was 52px. | 56px, and `--mchrome` follows it. |
+| 5.1 | In light, the teal as ink measured 4.19:1 on sunk and 4.00:1 on well, under the 4.5 text needs. Before the pass it measured 3.77 to 4.27 on the old paper. | The light accent is `#0c7368`: 4.72 on sunk, 5.16 on bg, 5.73 on raised, 4.51 on well, and 5.73 under white text. The splash and the accent clamp in `guildaccent.js` follow it, and the clamp measures against Kit's grounds. |
+| lock | The App Lock screen sat on raised, white in light, so it read as a card rather than the app's ground. | It sits on Kit's bg. |
 
 Kit's cell (a number over a label) has no counterpart in Concord: no screen shows figures that way.
 
@@ -61,10 +63,9 @@ Kit's cell (a number over a label) has no counterpart in Concord: no screen show
 - **`--border-strong`** for the edges of controls, which must clear 3:1.
 - **Presence dots on avatars** keep Concord's shapes. They describe another person, not the state of the app.
 
-## Not reached
+## Not changed
 
-- **BiometricPrompt.** App Lock was not engaged on the test account, and engaging it would mean changing lock
-  settings, so the prompt was not shot. It is the system's sheet and Concord draws none of it. The colours in
-  `styles.xml` are the only change near it.
+- **BiometricPrompt** is the system's sheet, and Concord draws none of it. It was shot over the lock screen in both
+  themes, on the emulator's test account, and only the screen behind it changed.
 - **§5.4's rule that no app asks for a finger to open or to look** is Concord's appendix A (stream B), a security
   change, not part of this pass. The fingerprint glyph on Concord's own fingerprint actions waits for it too.
