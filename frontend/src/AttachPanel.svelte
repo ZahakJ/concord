@@ -386,7 +386,7 @@
     left: 38px;
     width: 56px;
     height: 64px;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     display: grid;
     place-items: center;
     color: color-mix(in srgb, white 88%, transparent);

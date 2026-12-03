@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- kit-copies: hand copy of Kit.kt's colours for the shell's native surfaces.
+     Every colour here is one of Kit's palette (jayb docs/REDESIGN-2026-11-28.md §5.1;
+     Concord docs/KIT-CHECK.md), except the line marked own accent, and
+     jayb scripts/kit-copies.sh checks it. The shell draws no text of its own, so
+     Kit's type has nothing to reach here. -->
 <resources>
-    <!-- The bg-1 token from frontend/src/app.css. Used for the window background and the
+    <!-- Kit's dark ground, the same value as the page's bg-1 token in
+         frontend/src/app.css. Used for the window background and the
          launch splash so the frame before the WebView paints is Concord's own
          colour rather than the platform white, which flashed on every cold start
          and on every sign-out (which reloads the page). -->
-    <color name="concord_bg">#16181C</color>
+    <color name="concord_bg">#0C0D0E</color> <!-- kit: Dark.bg -->
     <!-- The launcher icon's background layer. It must cover the full adaptive
          canvas, so it is a colour rather than an inset drawable.
 
@@ -12,5 +18,10 @@
          is what every generated-default icon in this class looks like, and on a
          home screen it read as "some green app". The mark carries the brand;
          the tile should get out of its way. -->
-    <color name="concord_icon_bg">#16181C</color>
+    <color name="concord_icon_bg">#0C0D0E</color> <!-- kit: Dark.bg -->
+    <!-- The AppCompat theme colours. Until these existed the shell's windows took
+         Capacitor's library defaults, indigo #3F51B5 and pink #FF4081. -->
+    <color name="colorPrimary">#0C0D0E</color> <!-- kit: Dark.bg -->
+    <color name="colorPrimaryDark">#0C0D0E</color> <!-- kit: Dark.bg -->
+    <color name="colorAccent">#14A394</color> <!-- own accent: the aurora teal, the accent token in app.css -->
 </resources>

@@ -1156,7 +1156,7 @@
     padding: 0;
     background: transparent;
     border: none;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
     line-height: 0;
   }
   /* Advanced disclosure: quiet until you want it. */

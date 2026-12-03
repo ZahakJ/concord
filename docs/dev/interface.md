@@ -27,15 +27,17 @@ Components read tokens and never repeat their values. A literal that is byte-ide
 
 ### Surfaces and lines
 
+The grounds, line, ink, danger and warn are the family's shared palette (Kit; see `docs/KIT-CHECK.md`). The accent is Concord's own.
+
 | Token | Dark | Light | Used for |
 |---|---|---|---|
-| `--bg-0` | `#0d0f10` | `#e4e6e1` | wells: code blocks, slider grooves |
-| `--bg-1` | `#121516` | `#eaece6` | sidebar, member panel, tab bar |
-| `--bg-2` | `#171a1c` | `#fcfcfb` | the canvas: conversations and pages |
-| `--bg-3` | `#212528` | `#dcdfd9` | hover, selected rows, quiet buttons |
+| `--bg-0` | `#090a0b` | `#ece9e2` | wells: code blocks, slider grooves |
+| `--bg-1` | `#0c0d0e` | `#f5f3ee` | sidebar, member panel, tab bar |
+| `--bg-2` | `#141617` | `#ffffff` | the canvas: conversations and pages |
+| `--bg-3` | `#1b1e20` | `#e8e4db` | hover, selected rows, quiet buttons |
 | `--bg-input` | `--bg-3` | `#ffffff` | text fields |
-| `--bg-elevated` | `#1d2124` | `#ffffff` | dialogs, menus, popovers, sheets, toasts; always opaque |
-| `--border` | `#30363a` | `#d3d7d1` | the edges of floating surfaces, outlined chips |
+| `--bg-elevated` | `#141617` | `#ffffff` | dialogs, menus, popovers, sheets, toasts; always opaque |
+| `--border` | `#25292b` | `#dcd7cc` | the edges of floating surfaces, outlined chips |
 | `--border-strong` | `#6a7277` | `#7a817d` | edges that identify a control: fields, the switch's off track, the selected segment (3:1 or better) |
 | `--hairline` | `--border` at 62% | same | dividers between regions and rows |
 | `--scrim` | `rgba(4,6,7,.62)` | `rgba(22,25,26,.32)` | behind dialogs; `--scrim-sheet` (`.40` in light) behind phone sheets |
@@ -44,12 +46,12 @@ Components read tokens and never repeat their values. A literal that is byte-ide
 
 | Token | Dark | Light | Lowest contrast where it is allowed |
 |---|---|---|---|
-| `--text` | `#eceeef` | `#16191a` | 12.0:1 / 13.1:1 |
-| `--text-muted` | `#a4abb0` | `#474f54` | 6.0:1 / 6.2:1 |
-| `--text-faint` | `#8f979d` | `#576064` | 4.7:1 / 4.8:1 |
+| `--text` | `#ece8e1` | `#1a1a17` | 13.7:1 / 13.8:1 |
+| `--text-muted` | `#a3a7a4` | `#55544d` | 6.9:1 / 6.0:1 |
+| `--text-faint` | `#a3a7a4` | `#55544d` | 6.9:1 / 6.0:1 |
 | `--accent-hover` (the accent as ink) | teal mixed toward white | teal mixed toward black | 5.9:1 / 5.5:1 |
 
-`--text-faint` is a text tier: timestamps, metadata and hints use it. The token test measures it on every surface, the hover fill included, in both themes and in every theme pack. Placeholders use `--text-muted`.
+`--text-faint` is a text tier: timestamps, metadata and hints use it. It now takes the same ink as `--text-muted`, because Kit's third ink is for marks, not words (docs/KIT-CHECK.md). The token test measures it on every surface, the hover fill included, in both themes and in every theme pack. Placeholders use `--text-muted`.
 
 ### Accent and status
 
@@ -61,7 +63,7 @@ A guild's own colour is `--guild-accent` (`lib/guildaccent.js`), set only on tha
 
 ### Shape, elevation and focus
 
-Radii: `--radius-sm` 6px, `--radius-md` 10px, `--radius-lg` 14px, and `--radius-sheet` 18px; the Shape setting in Appearance moves all of them. `--shadow-pop` is the one shadow for floating surfaces. There are no glows: `--accent-glow` resolves to `none` and `--float-shadow` to `--shadow-pop`, and the token test fails any component that paints with either. `--focus-ring` is `2px solid var(--accent-hover)`. It is drawn only once the person has moved through the app with the keyboard (Tab, F6, Escape, arrows outside a text field, or a shortcut; `lib/inputmode.js` marks `<html data-kbd>`), and a pointer press turns rings off again, so a dialog opened with the mouse moves focus without painting one. Typing in a field does not count.
+Radii: `--radius-sm` 8px, `--radius-md` 12px, `--radius-lg` 16px, `--radius-sheet` 28px and `--radius-pill` for action buttons and marks; the Shape setting in Appearance moves all of them. `--shadow-pop` is the one shadow for floating surfaces. There are no glows: `--accent-glow` resolves to `none` and `--float-shadow` to `--shadow-pop`, and the token test fails any component that paints with either. `--focus-ring` is `2px solid var(--accent-hover)`. It is drawn only once the person has moved through the app with the keyboard (Tab, F6, Escape, arrows outside a text field, or a shortcut; `lib/inputmode.js` marks `<html data-kbd>`), and a pointer press turns rings off again, so a dialog opened with the mouse moves focus without painting one. Typing in a field does not count.
 
 ### Type
 
@@ -75,14 +77,14 @@ The default face is Inter, served from the app's own `public/fonts`; no font is 
 | `--fs-compact` | 12.5px | 13px | descriptions, toasts, nudges |
 | `--fs-ui` | 13px | 14px | default interface text |
 | `--fs-body` | 15.5px | 16px | message and post content |
-| `--fs-title` | 17px | 19px | pane titles |
-| `--fs-display` | 22px | 24px | empty-state headlines |
+| `--fs-title` | 17px | 17px | pane titles |
+| `--fs-display` | 22px | 22px | empty-state headlines |
 
 Nothing is set below 11px. Times, counts and tables use tabular figures.
 
 ### Space, layout and layers
 
-Spacing is the 4px rhythm `--sp-1` to `--sp-6` (4 to 32px), with `--sp-edge` 16px on desktop and 14px on a phone. `--header-h` (60px; 52px on a phone), `--sidebar-w` (280px) and `--inspector-w` (320px) are the layout defaults the redesigned shell is built on. The header row's names sit on one line 26px down: the conversation header keeps `--header-pad-b` (8px) clear under its single row, and the sidebar's place header starts its two lines (the guild's name in a `--place-name-h` row, "N reachable" under it) `--place-pad-t` down, so the guild's and the channel's names share a baseline with their cap tops about 20px from the window's edge, and the hairlines under the sidebar, the conversation and a docked inspector stay level (its tab row sits on the hairline). The desktop shell's native title bar adds nothing to this; on a phone the row is the unchanged 52px with nothing reserved. Message text is capped at `--measure`, 76 characters. Stacking uses the layer scale in `lib/layers.js` (`--z-sticky` to `--z-tooltip`); a menu opened from inside a dialog takes the dialog's layer plus one.
+Spacing is the 4px rhythm `--sp-1` to `--sp-6` (4 to 32px), with `--sp-edge` 16px on desktop and 20px (Kit's gutter) on a phone. `--header-h` (60px; 56px on a phone), `--sidebar-w` (280px) and `--inspector-w` (320px) are the layout defaults the redesigned shell is built on. The header row's names sit on one line 26px down: the conversation header keeps `--header-pad-b` (8px) clear under its single row, and the sidebar's place header starts its two lines (the guild's name in a `--place-name-h` row, "N reachable" under it) `--place-pad-t` down, so the guild's and the channel's names share a baseline with their cap tops about 20px from the window's edge, and the hairlines under the sidebar, the conversation and a docked inspector stay level (its tab row sits on the hairline). The desktop shell's native title bar adds nothing to this; on a phone the row is Kit's 56px bar with nothing reserved. Message text is capped at `--measure`, 76 characters. Stacking uses the layer scale in `lib/layers.js` (`--z-sticky` to `--z-tooltip`); a menu opened from inside a dialog takes the dialog's layer plus one.
 
 ### Breakpoints
 

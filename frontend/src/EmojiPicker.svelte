@@ -751,7 +751,7 @@
     min-height: 48px;
     padding: 0;
     font-size: 28px;
-    border-radius: 12px;
+    border-radius: var(--radius-md);
   }
   .picker.docked .cell:hover {
     transform: none;
