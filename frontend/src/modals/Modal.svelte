@@ -729,7 +729,8 @@
     .dialog.l,
     .dialog.xl,
     .dialog.railed {
-      --dlg-pad: var(--sp-4);
+      /* Kit's gutter. */
+      --dlg-pad: var(--sp-edge);
       width: auto;
       max-width: none;
       height: auto;
@@ -809,7 +810,7 @@
     /* The pill grip — the universal "grab me and pull down" affordance. */
     .grip {
       display: block;
-      width: 36px;
+      width: 32px;
       height: 4px;
       margin: var(--sp-2) auto 0;
       border-radius: 999px;

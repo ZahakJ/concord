@@ -2768,8 +2768,17 @@
       min-height: var(--tap-min);
       font-size: var(--fs-body);
     }
+    /* Kit's row: 56 where it has an action, card radius, the press. */
     .dm-item {
-      min-height: 48px;
+      min-height: 56px;
+      border-radius: var(--radius-lg);
+      transition:
+        background var(--dur-standard) ease,
+        color var(--dur-standard) ease,
+        scale var(--dur-enter) var(--ease-out);
+    }
+    .dm-item:active {
+      scale: var(--press-scale);
     }
     .dm-name {
       font-size: var(--fs-body);
