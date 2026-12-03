@@ -510,7 +510,7 @@
   /* The brand teal is too light to carry white (3.1:1) or to be ink on paper;
      this is the same hue a step darker, 5.08:1 under white. An accent the
      user chose in Appearance still replaces it at runtime (applyAccent). */
-  --accent: #0e7c70; /* own accent: the aurora's teal, a step darker */
+  --accent: #0c7368; /* own accent: the aurora's teal, dark enough to read as ink on every Kit light ground */
   --accent-hover: color-mix(in srgb, var(--accent) 78%, black);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --accent-fg: #ffffff;

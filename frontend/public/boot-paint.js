@@ -7,7 +7,7 @@
       var prefs = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
       var t = prefs.theme || "dark";
       var light = t === "light" || (t === "system" && matchMedia("(prefers-color-scheme: light)").matches);
-      if (light) paint = { bg: "#fcfcfb", fg: "#0e7c70" };
+      if (light) paint = { bg: "#F5F3EE", fg: "#0c7368" };
     }
     if (paint && paint.bg) boot.style.background = paint.bg;
     if (paint && paint.fg) boot.querySelector("svg").style.color = paint.fg;

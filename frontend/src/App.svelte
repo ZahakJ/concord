@@ -2878,7 +2878,7 @@
     z-index: 500;
     display: grid;
     place-items: center;
-    background: var(--bg-2);
+    background: var(--bg-1);
   }
   .lock-inner {
     display: flex;
