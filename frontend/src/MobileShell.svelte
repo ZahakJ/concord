@@ -285,7 +285,7 @@
     const rows = (searchOpen ? 46 : 0) + (conn.show ? 30 : 0);
     document.documentElement.style.setProperty(
       "--mchrome",
-      `calc(52px + var(--safe-top) + ${rows}px)`,
+      `calc(56px + var(--safe-top) + ${rows}px)`,
     );
     return () => document.documentElement.style.removeProperty("--mchrome");
   });
@@ -1296,7 +1296,8 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    height: 52px;
+    /* Kit's bar: 56. */
+    height: 56px;
     flex-shrink: 0;
     padding: 0 6px;
     padding-top: max(var(--safe-top), var(--sa-top, 0px));
@@ -1584,10 +1585,13 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* Kit's status mark, 12px: the shape carries the meaning, so colour never
+     does alone. Working is a ring with a gap in ink2 that steps round at ten a
+     second; a fault is a danger square. */
   .conn-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
+    width: 12px;
+    height: 12px;
+    box-sizing: border-box;
     flex-shrink: 0;
   }
   .conn.connecting,
@@ -1596,18 +1600,23 @@
   }
   .conn.connecting .conn-dot,
   .conn.syncing .conn-dot {
-    background: var(--accent);
-    animation: conn-pulse 1.1s ease-in-out infinite;
+    border: 2px solid var(--text-muted);
+    border-top-color: transparent;
+    border-radius: var(--radius-pill);
+    animation: conn-tick 1s steps(10) infinite;
   }
   .conn.offline {
     background: color-mix(in srgb, var(--danger, #d9534f) 24%, var(--bg-1));
   }
   .conn.offline .conn-dot {
+    width: 10px;
+    height: 10px;
+    margin: 1px;
     background: var(--danger, #d9534f);
   }
-  @keyframes conn-pulse {
-    50% {
-      opacity: 0.35;
+  @keyframes conn-tick {
+    to {
+      rotate: 1turn;
     }
   }
 

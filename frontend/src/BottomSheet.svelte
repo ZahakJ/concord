@@ -128,10 +128,10 @@
   }
   .bs-handle {
     display: block;
-    width: 36px;
+    width: 32px;
     height: 4px;
     margin: 0 auto;
-    border-radius: 2px;
+    border-radius: var(--radius-pill);
     background: var(--border);
   }
   /* This is the title of every sheet in the app, and it names a real thing —
@@ -140,7 +140,7 @@
      title read as a title. */
   .bs-title {
     padding: 8px 4px 6px;
-    font-size: var(--fs-body);
+    font-size: var(--fs-title);
     font-weight: 600;
     color: var(--text);
     overflow: hidden;
@@ -156,7 +156,7 @@
        remainder is handed to the message feed behind the scrim, which is the
        classic "the wrong thing moved" feeling. */
     overscroll-behavior: contain;
-    padding: 0 10px calc(18px + var(--safe-bottom));
+    padding: 0 var(--sp-edge) calc(var(--sp-5) + var(--safe-bottom));
   }
   /* The same fade the dialog sheets get: long content should look like it is
      running out under the gesture pill, not like it was cut with scissors. */
