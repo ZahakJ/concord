@@ -44,6 +44,7 @@ tagged value equals Kit's, and "DRIFTS" with each difference when Kit changes an
 | bar | The phone's top bar was 52px. | 56px, and `--mchrome` follows it. |
 | 5.1 | In light, the teal as ink measured 4.19:1 on sunk and 4.00:1 on well, under the 4.5 text needs. Before the pass it measured 3.77 to 4.27 on the old paper. | The light accent is `#0c7368`: 4.72 on sunk, 5.16 on bg, 5.73 on raised, 4.51 on well, and 5.73 under white text. The splash and the accent clamp in `guildaccent.js` follow it, and the clamp measures against Kit's grounds. |
 | lock | The App Lock screen sat on raised, white in light, so it read as a card rather than the app's ground. | It sits on Kit's bg. |
+| bar | With three-button navigation the system laid its grey contrast scrim over the bar, so the light theme ended in a dark strip. | The shell turns the scrim off (`setNavigationBarContrastEnforced(false)`). The page already paints its ground under the bar and the bar icons already follow the theme, so the bar shows Kit's bg in both themes. |
 
 Kit's cell (a number over a label) has no counterpart in Concord: no screen shows figures that way.
 
