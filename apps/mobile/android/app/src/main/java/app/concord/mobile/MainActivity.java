@@ -82,6 +82,14 @@ public class MainActivity extends BridgeActivity {
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Three-button navigation: without this the system lays its own
+            // grey scrim over the bar, whatever the page paints beneath it, so
+            // the light theme ended in a dark strip. The page already paints
+            // its ground under the bar and the bar icons follow the theme
+            // (applySystemBarStyle), so the scrim has nothing to fix.
+            getWindow().setNavigationBarContrastEnforced(false);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             // Without this the default cutout mode letterboxes the app in
             // landscape — a black bar down the notch side — instead of letting
