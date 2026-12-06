@@ -221,6 +221,7 @@ android-app: frontend android-core
 	node scripts/check-apk-jsi.mjs apps/mobile/android/app/build/outputs/apk/release/app-release.apk
 	# Only MainActivity is exported; no permission of Concord's own, no other app's key.
 	node scripts/check-exports.mjs apps/mobile/android/app/src/main/AndroidManifest.xml
+	node scripts/check-exports.mjs --merged apps/mobile/android
 	cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk \
 		apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)-android.apk
 	@echo "built apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)-android.apk"

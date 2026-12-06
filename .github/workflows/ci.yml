@@ -137,6 +137,8 @@ jobs:
         run: node scripts/check-media-permissions.mjs --merged apps/mobile/android
       - name: Nothing leaves the phone by backup or transfer
         run: node scripts/check-no-backup.mjs --merged apps/mobile/android
+      - name: Only MainActivity is exported, with no permission of Concord's own (merged manifest)
+        run: node scripts/check-exports.mjs --merged apps/mobile/android
 
   # The network integration suite: every test the gate above skips. Scheduled
   # rather than blocking, because it drives multi-node message propagation and
