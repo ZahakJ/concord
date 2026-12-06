@@ -1427,6 +1427,8 @@
   .icon-btn.call-btn {
     width: max(48px, var(--tap-min));
     height: max(48px, var(--tap-min));
+    flex-shrink: 0;
+    padding: 0;
     border-radius: 50%;
     color: var(--accent);
   }
@@ -1436,6 +1438,7 @@
   .call-disc {
     display: grid;
     place-items: center;
+    flex: none;
     width: 40px;
     height: 40px;
     border-radius: 50%;
