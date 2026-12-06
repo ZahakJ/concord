@@ -1,9 +1,9 @@
 // openlink.js — which conversation a concord:// link asks to open, if any.
 //
 // Two shapes open a conversation, and nothing else:
-//   concord://open?c=<id>       a plain deep link anyone may use (a launcher,
-//                               a shortcut); the id is untrusted
 //   concord://channel?id=<id>   a tapped message notification
+//   concord://open?c=<id>       the same, in an older shape
+// On Android both reach the page only when Concord itself sent them (OpenGate).
 // The whole URL must be exactly that: one parameter, an id of 1 to 64
 // characters of [A-Za-z0-9_-], no fragment, no second parameter, nothing
 // encoded. Anything else is no conversation (""), and the caller does nothing.

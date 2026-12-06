@@ -54,14 +54,12 @@
             <!-- concord:// deep links — the device-linking QR encodes
                  concord://link?c=<code>, so scanning it with the system camera
                  opens the app with the code (handled via @capacitor/app's
-                 appUrlOpen in frontend/src/lib/deeplink.js).
-                 concord://open?c=<id> opens a conversation from anywhere (a
-                 launcher, a shortcut): the id is untrusted, it opens only
-                 behind App Lock and only if it names one of the owner's own
-                 conversations. concord://channel?id=<id> is a notification
-                 tap's and counts only when Concord itself sent it (OpenGate's
-                 secret); from anywhere else MainActivity drops it. The page
-                 parses both strictly (lib/openlink.js). -->
+                 appUrlOpen in frontend/src/lib/deeplink.js). concord://open?c=<id>
+                 and concord://channel?id=<id> open a conversation only when
+                 Concord itself sent them (OpenGate's secret: a notification
+                 tap); from anywhere else MainActivity drops the link, because
+                 opening marks read. The page parses them strictly
+                 (lib/openlink.js). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -33,16 +33,12 @@ public class OpenGateTest {
     }
 
     @Test
-    public void aWellFormedOpenLinkIsPublic() {
+    public void everyConversationLinkNeedsTheSecret() {
         String s = "ab".repeat(32);
-        assertTrue(OpenGate.keeps("concord://open?c=" + ID, null, s));
-        assertTrue(OpenGate.keeps("concord://open?c=" + ID, "wrong", s));
-    }
-
-    @Test
-    public void everythingElseConversationShapedNeedsTheSecret() {
-        String s = "ab".repeat(32);
-        for (String u : new String[] {"concord://channel?id=" + ID, "CONCORD://Channel?id=x", "concord:open?c=x",
+        // Review D1 (0.65.0): opening marks read, so even a well-formed open link from a web page or another app is dropped.
+        assertFalse(OpenGate.keeps("concord://open?c=" + ID, null, s));
+        assertFalse(OpenGate.keeps("concord://open?c=" + ID, "wrong", s));
+        for (String u : new String[] {"concord://open?c=" + ID, "concord://channel?id=" + ID, "CONCORD://Channel?id=x", "concord:open?c=x",
                 "concord://open?c=" + ID + "&send=hi", "concord://open/x", "concord://open?c=a%2Fb"}) {
             assertFalse(u, OpenGate.keeps(u, null, s));
             assertFalse(u, OpenGate.keeps(u, "ab".repeat(31) + "ac", s));

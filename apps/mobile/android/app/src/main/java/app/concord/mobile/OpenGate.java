@@ -10,19 +10,13 @@ import java.security.SecureRandom;
 import java.util.regex.Pattern;
 
 /**
- * Which conversation links reach the page (review D1). Opening a conversation
- * marks it read once it is shown, so a link arriving at MainActivity's
- * BROWSABLE filter is checked before Capacitor sees it:
- *
- *   concord://channel?id=<id>  only with this install's gate secret: random,
- *       kept in private prefs, and put there by Concord's own notification
- *       taps. Without it the link loses its data.
- *   concord://open?c=<id>      a plain deep link anyone may use (a launcher, a
- *       shortcut). Only the exact shape is kept; the id is untrusted, and the
- *       page opens it only behind App Lock and only if it names one of the
- *       owner's own conversations.
- *
- * Any other conversation-shaped link loses its data.
+ * Only Concord itself opens a conversation from outside the page (review D1).
+ * Opening one marks it read and sends read receipts, so concord://open and
+ * concord://channel arriving at MainActivity's BROWSABLE filter from a web
+ * page or another app must not do it. A conversation link counts only when
+ * the intent carries this install's gate secret: random, kept in private
+ * prefs, and put there by Concord's own notification taps. Any other
+ * conversation link loses its data before Capacitor sees it.
  */
 final class OpenGate {
     static final String EXTRA = "app.concord.mobile.extra.OPEN_GATE";
@@ -48,7 +42,6 @@ final class OpenGate {
     /** Whether MainActivity keeps [url], given the intent's gate extra and this install's secret. */
     static boolean keeps(String url, String given, String secret) {
         if (!isConversationLink(url)) return true;
-        if (openId(url) != null) return true;
         return matches(given, secret);
     }
 
