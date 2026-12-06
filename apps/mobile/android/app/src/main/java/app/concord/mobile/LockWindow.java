@@ -18,9 +18,9 @@ import android.content.SharedPreferences;
  * must release for each use.
  *
  * Re-lock: the App Lock gate closes at screen-off, after the window in the
- * background, on every stop with "every open", and when the owner's Jayb asks
- * (LockReceiver). Opening the gate again goes through the same key, so it is
- * silent only while the Keystore's window is open.
+ * background, and on every stop with "every open". Opening the gate again
+ * goes through the same key, so it is silent only while the Keystore's
+ * window is open.
  */
 final class LockWindow {
     /** Seconds. 0 is "every open". */

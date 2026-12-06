@@ -971,7 +971,7 @@ public class PickerPlugin extends Plugin {
     }
 
     /**
-     * The gate closed (AppLockTimer: screen off, the timer, Jayb's lock-now;
+     * The gate closed (AppLockTimer: screen off, the timer;
      * NativeNotifier: the core's own gate event), or the session ended (sign
      * out). Safe from any thread.
      */

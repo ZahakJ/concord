@@ -10,14 +10,19 @@ import java.security.SecureRandom;
 import java.util.regex.Pattern;
 
 /**
- * Only Concord itself opens a conversation from outside the page (jaybos
- * CONTRACTS.md §5, review D1). Opening one marks it read and sends read
- * receipts, so concord://open and concord://channel arriving at MainActivity's
- * BROWSABLE filter from a web page or another app must not do it. A conversation
- * link counts only when the intent carries this install's gate secret: random,
- * kept in private prefs, put there by Concord's own notification taps and by
- * OpenConversationActivity (which Android lets only the owner's Jayb start).
- * Any other conversation link loses its data before Capacitor sees it.
+ * Which conversation links reach the page (review D1). Opening a conversation
+ * marks it read once it is shown, so a link arriving at MainActivity's
+ * BROWSABLE filter is checked before Capacitor sees it:
+ *
+ *   concord://channel?id=<id>  only with this install's gate secret: random,
+ *       kept in private prefs, and put there by Concord's own notification
+ *       taps. Without it the link loses its data.
+ *   concord://open?c=<id>      a plain deep link anyone may use (a launcher, a
+ *       shortcut). Only the exact shape is kept; the id is untrusted, and the
+ *       page opens it only behind App Lock and only if it names one of the
+ *       owner's own conversations.
+ *
+ * Any other conversation-shaped link loses its data.
  */
 final class OpenGate {
     static final String EXTRA = "app.concord.mobile.extra.OPEN_GATE";
@@ -33,23 +38,18 @@ final class OpenGate {
         return ID.matcher(id).matches() ? id : null;
     }
 
-    /** The one settings screen another app may open: Jayb's "Turn on in Concord" (DM-SLICE §6). */
-    static final String DM_SETTINGS = "concord://settings?s=dm";
-
-    /** concord://settings?s=dm exactly, or false. */
-    static boolean settingsLink(String url) {
-        return DM_SETTINGS.equals(url);
-    }
-
-    /**
-     * concord://open, concord://channel or concord://settings in any case or
-     * shape: what only a gated intent may carry.
-     */
+    /** concord://open or concord://channel in any case or shape. */
     static boolean isConversationLink(String url) {
         if (url == null) return false;
         String u = url.trim().toLowerCase(java.util.Locale.ROOT);
-        return u.startsWith("concord://open") || u.startsWith("concord://channel") || u.startsWith("concord:open") || u.startsWith("concord:channel")
-            || u.startsWith("concord://settings") || u.startsWith("concord:settings");
+        return u.startsWith("concord://open") || u.startsWith("concord://channel") || u.startsWith("concord:open") || u.startsWith("concord:channel");
+    }
+
+    /** Whether MainActivity keeps [url], given the intent's gate extra and this install's secret. */
+    static boolean keeps(String url, String given, String secret) {
+        if (!isConversationLink(url)) return true;
+        if (openId(url) != null) return true;
+        return matches(given, secret);
     }
 
     static synchronized String secret(Context ctx) {
@@ -76,18 +76,20 @@ final class OpenGate {
         return MessageDigest.isEqual(given.getBytes(java.nio.charset.StandardCharsets.UTF_8), secret.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
-    /** Strips a conversation link that isn't Concord's own. Returns true when it stripped one. */
+    /** Strips a conversation link MainActivity must not keep (keeps). Returns true when it stripped one. */
     static boolean sanitize(Context ctx, Intent i) {
         if (i == null) return false;
         Uri d = i.getData();
-        if (d == null || !isConversationLink(d.toString())) return false;
+        if (d == null) return false;
+        String url = d.toString();
+        if (!isConversationLink(url)) return false;
         String given = null;
         try {
             given = i.getStringExtra(EXTRA);
         } catch (RuntimeException ignored) {
             // A malformed extras bundle from a stranger: not ours.
         }
-        if (matches(given, secret(ctx))) return false;
+        if (keeps(url, given, secret(ctx))) return false;
         i.setData(null);
         return true;
     }
