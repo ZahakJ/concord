@@ -64,6 +64,21 @@ The life of a message through MLS is in [§8 of DESIGN.md](../DESIGN.md#8-the-li
 
 A chat message is a JSON-encoded `domain.Message` (`internal/domain/model.go`): ID, channel ID, sender account key, display name, `Kind`, `ReplyTo`, content, send time, and flags for edited, deleted and pinned. The author signs it (`Sig`) before it is MLS-encrypted and published to the channel topic. A sealed copy is also deposited in the mailbox of each member who is offline.
 
+### Mailbox envelopes
+
+The deposit's plaintext is JSON `{"g": group id, "c": MLS ciphertext, "q": sender's advert}` (`q` from 0.69; older builds ignore it). It is sealed per recipient device (`internal/mbxseal`):
+
+| Version | Layout | Sent to |
+|---|---|---|
+| 2 | `0x02` ‖ ephemeral X25519 (32) ‖ ML-KEM-768 ciphertext (1088) ‖ nonce (12) ‖ AES-256-GCM ciphertext and tag | a device whose advert we pinned |
+| 1 | ephemeral X25519 (32) ‖ nonce (24) ‖ NaCl box | a device that never advertised |
+
+Version 2: `key = HKDF-SHA256(ikm = ML-KEM secret ‖ X25519(E, recipient), salt = T, info = "concord mailbox v2")`, where `T = SHA-256` over the 4-byte length-prefixed parts `"concord mailbox v2"`, recipient X25519 key, recipient ML-KEM key, E, ML-KEM ciphertext (`hybrid.Transcript`); `AAD = "concord mbox v2" 0x00 ‖ header (1133 bytes)`. The receiver tries version 2 when the first byte is `0x02` and the length allows, and falls back to version 1 (one version 1 envelope in 256 starts with `0x02`).
+
+Keys: X25519 private key `HKDF-SHA256(account seed, info "concord-mbx-enc-v1")` (unchanged from version 1); ML-KEM-768 seed `HKDF-SHA256(account seed, info "concord-mbx-mlkem-v1")`, 64 bytes. Neither is stored.
+
+Advert (1345 bytes, in profile field `mbxpq` as a list, and in `q`): `0x01` ‖ account Ed25519 key (32) ‖ device key (32) ‖ X25519 key (32) ‖ ML-KEM-768 key (1184) ‖ Ed25519 signature by the account key over `"concord mbx-pq advert v1" 0x00` ‖ the first 1281 bytes. Accepted only when the account key's fingerprint is the profile's (or the MLS sender's) account. Pinned per (account, device), one way; a different key for a pinned device is refused. A version 1 envelope whose MLS sender is a pinned device is refused (kept, not delivered) unless `q` holds that device's own advert. Vectors: `internal/mbxseal/testdata` (`vector.py` is an independent Python implementation).
+
 Message actions are messages too. A `Kind` of `edit`, `delete`, `reaction` or `pin` acts on the message named in `ReplyTo`, and `system` marks a notice. An edit carries `RowSig`, the author's signature over the row as it will read after the edit.
 
 Author signatures matter because of history sync. Live gossip authenticates the sender through MLS, but a sync answer is authenticated only as coming from whichever member responded. Signed records (messages, stories, pack records, archive manifests) are checked against their author's key on arrival, so the responder is a courier rather than a witness. `internal/app/recordsig.go` states which records are covered and which are not.

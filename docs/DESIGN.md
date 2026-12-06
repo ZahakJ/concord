@@ -830,8 +830,9 @@ answer: a bounded, in-memory, opaque drop box.
    sender                                   rendezvous                recipient
    ──────                                   ──────────                ─────────
    tag = SHA-256(recipient account key ‖ "concord-mbx-v1")[0:16]
-   seal MLS ciphertext in a NaCl box to the recipient's X25519 mailbox key,
-   using a FRESH EPHEMERAL sender key
+   seal MLS ciphertext to the recipient device's mailbox keys, using a FRESH
+   EPHEMERAL sender key: version 2 (ML-KEM-768 + X25519) to a device that
+   advertised a hybrid key, version 1 (NaCl box, X25519) to one that has not
         │
         └── deposit(tag, sealed) ─────────►  map[tag] → []envelope
                                                     │
@@ -847,6 +848,18 @@ Each of its properties is a refusal:
 - The envelope is sealed with an **ephemeral sender key**, so the node cannot
   learn who deposited it even in principle. It learns only which peer's
   connection carried the deposit, which it needs for fair accounting.
+- It is **post-quantum where both ends allow it** (0.69). Envelope version 2 is
+  `0x02 ‖ ephemeral X25519 (32) ‖ ML-KEM-768 ciphertext (1088) ‖ nonce (12) ‖
+  AES-256-GCM`, the key `HKDF-SHA256(ML-KEM secret ‖ X25519 secret)` with a salt
+  that hashes the recipient's two keys, the ephemeral key and the ciphertext
+  (`internal/hybrid`, the combiner nod and ferry use; `internal/mbxseal`). Both
+  keys derive from the account seed and are never stored. A device announces
+  that it opens version 2 with an advert signed by its account key; the first
+  valid advert pins that (account, device) and it is sent version 2 only from
+  then on. Mailboxes are per device, so the choice is too: a phone still on an
+  older build keeps getting version 1. A classical envelope from a pinned device
+  is refused once MLS names its sender, kept on disk with its message, and
+  logged; `require_pq` refuses classical envelopes from everyone.
 - It is **memory only**: 64 KiB per envelope, 200 envelopes per box, 64 MiB
   total, 14-day expiry. Nothing is written to disk, which is also why losing the
   node loses nothing that matters. An undelivered envelope is recovered by
@@ -921,7 +934,7 @@ patched out; onion-routed discovery is the only real answer and is future work.
 | Read any message, edit, reaction, attachment or history batch | it is not a member of any MLS group and holds no group key |
 | Read the peer-to-peer session it relays | it is not an endpoint of that Noise handshake (§5.3) |
 | Read any voice or video | media is DTLS-SRTP between browsers and never transits it (§9) |
-| Read a mailbox envelope | it is a NaCl box to a key derived from a seed it never sees |
+| Read a mailbox envelope | it is sealed to keys derived from a seed it never sees; since 0.69, between updated devices, with ML-KEM-768 and X25519 together, so a recording stays closed against a future quantum computer too |
 | Learn who is in a guild, or that a guild exists | membership lives in MLS ratchet trees on members' devices; topic names are hashes |
 | Impersonate anybody | a PeerID *is* a public key; the handshake would fail (§3) |
 | Forge, alter or reorder a message | every message is authenticated under the group key |
@@ -1338,7 +1351,8 @@ is online. Carol is asleep with her laptop shut.
        │                                                     ⑦ stored, rendered
        │
        └──── ⑧ for CAROL, who is offline: the same ciphertext is sealed
-                again in a NaCl box to her mailbox key, using a fresh
+                again to her device's mailbox keys (hybrid ML-KEM-768 +
+                X25519 if her device advertised it, else a NaCl box), using a fresh
                 ephemeral sender key, and deposited at the rendezvous under
                 her opaque 16-byte tag. It sits in memory for up to 14 days.
                      │

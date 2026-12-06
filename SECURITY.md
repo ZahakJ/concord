@@ -135,6 +135,16 @@ list:
   access, which they keep until the process restarts.
 - GIF-pack and custom-emoji records arriving over sync are bounded by format
   validation and pack ceilings, not by authority.
+- Post-quantum protection covers mailbox envelopes only, and only between
+  devices that both run 0.69 or later. Since 0.69 an envelope for a device that
+  advertised a hybrid key is sealed with ML-KEM-768 and X25519 together
+  (envelope version 2), so a recording of it stays closed unless both are
+  broken. MLS itself (live messages, history sync) and the libp2p transport
+  are still classical X25519, so a recording of those can be opened by whoever
+  later breaks X25519. A device that never advertised a hybrid key, such as a
+  phone still on 0.68, is sent the classical version 1, and its own envelopes
+  are accepted unless `require_pq` is on. Once a device is pinned, a classical
+  envelope from it is refused and kept, not delivered.
 - A removed member can still watch membership churn. Commits are signed but not
   encrypted, and a former member still knows the group identifier. Content stays
   sealed.
