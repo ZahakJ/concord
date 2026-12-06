@@ -1294,7 +1294,12 @@
     cap?.Plugins?.ConcordCore?.addListener?.("opencall", () => S.voice && openCallStage());
     // A fresh page holds no call. A mic service still up from the page before
     // it (a reload, a renderer that died) announces a call nobody is on.
-    if (!S.voice) cap?.Plugins?.ConcordCore?.stopCallService?.().catch(() => {});
+    // The core may still be in that call's room (the page joins with no
+    // client id on the phone, so nothing reaps it): it leaves too.
+    if (!S.voice) {
+      cap?.Plugins?.ConcordCore?.stopCallService?.().catch(() => {});
+      cap?.Plugins?.ConcordCore?.leaveAllVoice?.().catch(() => {});
+    }
     // Text, pictures and videos shared from another app (the OS share
     // sheet). The native side retains the event across a cold start, so this
     // listener catches both warm and cold shares once it's attached in onMount.

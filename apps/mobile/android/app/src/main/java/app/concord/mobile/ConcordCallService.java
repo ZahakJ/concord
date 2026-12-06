@@ -16,6 +16,8 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.util.Log;
 
+import concord.Node;
+
 /**
  * Call-scoped foreground service of type "microphone". Android 14+ hard-blocks
  * microphone capture for backgrounded apps unless exactly this is running, so
@@ -278,5 +280,22 @@ public class ConcordCallService extends Service {
         boolean was = active;
         stop(ctx);
         if (was) ConcordCorePlugin.emitCallEvent("hangup", reason);
+        // The page may not be there to leave (Recents, the activity finishing):
+        // the core leaves every room itself, so it stops announcing us and the
+        // App Lock gate closes behind the call.
+        leaveAllVoice();
+    }
+
+    /** Leaves every voice room in the core, off the main thread. Safe with no node. */
+    static void leaveAllVoice() {
+        Node n = NodeHolder.get();
+        if (n == null) return;
+        new Thread(() -> {
+            try {
+                n.leaveAllVoice();
+            } catch (Exception e) {
+                Log.w(TAG, "leaveAllVoice", e);
+            }
+        }, "concord-leavevoice").start();
     }
 }

@@ -382,6 +382,13 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve();
     }
 
+    /** A fresh page holds no call: the core leaves any room the page before it was in. */
+    @PluginMethod
+    public void leaveAllVoice(PluginCall call) {
+        ConcordCallService.leaveAllVoice();
+        call.resolve();
+    }
+
     @PluginMethod
     public void stopCallService(PluginCall call) {
         ConcordCallService.stop(getContext());

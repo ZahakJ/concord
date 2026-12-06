@@ -465,3 +465,33 @@ func TestTheGateKeepsAPhonesAnonymousCall(t *testing.T) {
 		t.Errorf("SignalCall behind the gate after the call: %v", err)
 	}
 }
+
+// A phone's call can end with no page to say so (swiped out of Recents, the
+// activity finishing, a renderer that died). The shell then leaves every
+// room in process, and the gate closes behind the call it was holding open.
+func TestLeavingAllVoiceClosesTheGateBehindTheCall(t *testing.T) {
+	b := slotBridge(t)
+	slotID, u := newSecret()
+	if err := b.EnrolDeviceSecret(slotID, clone(u), ""); err != nil {
+		t.Fatal(err)
+	}
+	g, err := b.CreateGuild("study")
+	if err != nil || len(g.Channels) == 0 {
+		t.Fatalf("guild: %v %+v", err, g)
+	}
+	if err := b.JoinVoiceFor(g.Channels[0].ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	b.EngageAppLock()
+	if !b.GateEventAllowed("voice-presence") {
+		t.Fatal("the call's presence is held back behind the gate")
+	}
+	b.LeaveAllVoice()
+	if b.GateEventAllowed("voice-presence") {
+		t.Error("no call is up and its presence still passes the gate")
+	}
+	if _, err := b.Dispatch("SignalCall", nil); !errors.Is(err, ErrAppLocked) {
+		t.Errorf("SignalCall behind the gate with no call: %v", err)
+	}
+	b.LeaveAllVoice() // nothing left to leave: a no-op
+}

@@ -104,6 +104,17 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 	})
 }
 
+// VoiceRoomIDs lists the channels whose voice room this node is in.
+func (s *Service) VoiceRoomIDs() []string {
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	ids := make([]string, 0, len(s.voiceRooms))
+	for ch := range s.voiceRooms {
+		ids = append(ids, ch)
+	}
+	return ids
+}
+
 // InVoice reports whether this node is in any voice room.
 func (s *Service) InVoice() bool {
 	s.voiceMu.Lock()
