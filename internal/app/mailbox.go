@@ -81,10 +81,12 @@ func (s *Service) depositForOffline(groupID []byte, ct []byte) {
 		if online[string(mailboxKeyOf(cred))] {
 			continue
 		}
-		env, _, ok := s.mbxSealFor(cred, payload)
-		if ok && len(env) > mailbox.MaxEnvelope {
+		env, v, ok := s.mbxSealFor(cred, payload)
+		if ok && v == 2 && len(env) > mailbox.MaxEnvelope {
 			// The advert is a convenience; the message is not. Without it
-			// the envelope may fit.
+			// the envelope may fit. Only for version 2: a classical
+			// envelope without the advert reads as a downgrade to a
+			// device that has pinned us.
 			env, _, ok = s.mbxSealFor(cred, bare)
 		}
 		if !ok {

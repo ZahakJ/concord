@@ -527,6 +527,13 @@ type Service struct {
 	mbxPins  map[string]*mbxseal.Advert
 	// mbxRequirePQ refuses classical envelopes from everyone (require_pq).
 	mbxRequirePQ atomic.Bool
+	// mbxNudged is when we last announced our profile to a group because a
+	// member sealed us a classical envelope while carrying its own advert
+	// (it has not learned our key yet). Keyed by group ID; rate limit.
+	mbxNudgeMu sync.Mutex
+	mbxNudged  map[string]time.Time
+	// onMailboxHeld (guarded by mbxNudgeMu) hears of messages require_pq held.
+	onMailboxHeld []func(account string)
 	// mbxTick counts heal ticks so the mailbox sweep can run on a slower beat
 	// than the loop it rides (see sweepMailbox). Only touched from that loop.
 	mbxTick int

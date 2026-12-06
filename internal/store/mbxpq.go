@@ -18,10 +18,15 @@ import (
 // a classical envelope from it. A pin is never removed or replaced: an advert
 // with different keys for a pinned device is refused (ErrPinChanged).
 //
-// A refused envelope is one that opened and whose MLS sender is authentic,
-// but that policy turned away (a classical envelope from a pinned device).
-// It is kept here with the message it carried, never deleted by Concord, so
-// the owner can see what was refused and why.
+// mbx_refused records classical envelopes that met the policy. Two kinds:
+//   - delivered (Delivered): a classical envelope from a pinned device. The
+//     message was delivered as usual; the row records only that it came
+//     classical, and keeps no message.
+//   - held: refused under require_pq. The row keeps the envelope and the
+//     message (sealed at rest) so the owner can see it and release it.
+// Rows follow the erase paths of the messages they stand beside (guild and
+// channel delete, erase, purge, retention), are dropped after RefusedMaxAge,
+// and the table holds at most RefusedCap rows.
 
 // ErrPinChanged means a pinned device advertised different mailbox keys.
 var ErrPinChanged = errors.New("store: mailbox keys differ from the pinned ones")
@@ -45,15 +50,23 @@ CREATE TABLE IF NOT EXISTS mbx_pq_pins (
   PRIMARY KEY (account, device)
 );
 CREATE TABLE IF NOT EXISTS mbx_refused (
-  id        INTEGER PRIMARY KEY AUTOINCREMENT,
-  at        INTEGER NOT NULL,
-  device    BLOB NOT NULL,
-  account   TEXT NOT NULL,
-  group_id  BLOB NOT NULL,
-  envelope  BLOB NOT NULL,
-  plaintext BLOB NOT NULL,
-  reason    TEXT NOT NULL
-)`); err != nil {
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  at          INTEGER NOT NULL,
+  device      BLOB NOT NULL,
+  account     TEXT NOT NULL,
+  group_id    BLOB NOT NULL,
+  channel_id  TEXT NOT NULL DEFAULT '',
+  message_id  TEXT NOT NULL DEFAULT '',
+  sent        INTEGER NOT NULL DEFAULT 0,
+  sender_cred BLOB NOT NULL DEFAULT x'',
+  sender_key  BLOB NOT NULL DEFAULT x'',
+  envelope    BLOB NOT NULL,
+  plaintext   BLOB NOT NULL,
+  reason      TEXT NOT NULL,
+  delivered   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_mbx_refused_channel ON mbx_refused(channel_id);
+CREATE INDEX IF NOT EXISTS idx_mbx_refused_message ON mbx_refused(message_id)`); err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
 	}
 	return nil
@@ -127,55 +140,184 @@ func (s *Store) MailboxPins() ([]MailboxPin, error) {
 	return out, rows.Err()
 }
 
-// RefusedEnvelope is an authentic envelope that policy refused.
+// RefusedEnvelope is an authentic classical envelope that met the policy.
 type RefusedEnvelope struct {
-	ID        int64
-	At        time.Time
-	Device    []byte
-	Account   string
-	GroupID   []byte
-	Envelope  []byte
-	Plaintext []byte
-	Reason    string
+	ID         int64
+	At         time.Time
+	Device     []byte
+	Account    string
+	GroupID    []byte
+	ChannelID  string // of the message inside, "" for a frame with no channel
+	MessageID  string
+	Sent       int64 // the message's send time, UnixNano, for retention
+	SenderCred []byte
+	SenderKey  []byte
+	Envelope   []byte // held rows only
+	Plaintext  []byte // held rows only: the MLS plaintext
+	Reason     string
+	Delivered  bool
 }
 
-// KeepRefusedEnvelope records a refused envelope. The plaintext is the MLS
-// plaintext, sealed at rest like a message body.
+// Bounds of mbx_refused.
+const (
+	RefusedMaxAge = 30 * 24 * time.Hour
+	RefusedCap    = 200
+)
+
+// KeepRefusedEnvelope records r, first dropping rows past RefusedMaxAge and
+// the oldest beyond RefusedCap. A delivered record keeps no envelope and no
+// message.
 func (s *Store) KeepRefusedEnvelope(r RefusedEnvelope) error {
-	sealed, err := s.sealBlob(r.Plaintext)
+	if err := s.failAt(OpKeepRefused); err != nil {
+		return err
+	}
+	var sealed []byte
+	env := r.Envelope
+	if r.Delivered {
+		env = nil
+	} else {
+		var err error
+		if sealed, err = s.sealBlob(r.Plaintext); err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO mbx_refused (at, device, account, group_id, envelope, plaintext, reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, time.Now().UnixMilli(), r.Device, r.Account, r.GroupID, r.Envelope, sealed, r.Reason)
-	if err != nil {
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	now := time.Now()
+	if _, err := tx.Exec(`DELETE FROM mbx_refused WHERE at < ?`, now.Add(-RefusedMaxAge).UnixMilli()); err != nil {
 		return fmt.Errorf("store: keep refused envelope: %w", err)
 	}
-	return nil
+	if _, err := tx.Exec(`DELETE FROM mbx_refused WHERE id NOT IN (SELECT id FROM mbx_refused ORDER BY id DESC LIMIT ?)`, RefusedCap-1); err != nil {
+		return fmt.Errorf("store: keep refused envelope: %w", err)
+	}
+	delivered := 0
+	if r.Delivered {
+		delivered = 1
+	}
+	if _, err := tx.Exec(`INSERT INTO mbx_refused (at, device, account, group_id, channel_id, message_id, sent,
+		sender_cred, sender_key, envelope, plaintext, reason, delivered) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		now.UnixMilli(), r.Device, r.Account, r.GroupID, r.ChannelID, r.MessageID, r.Sent,
+		nz(r.SenderCred), nz(r.SenderKey), nz(env), nz(sealed), r.Reason, delivered); err != nil {
+		return fmt.Errorf("store: keep refused envelope: %w", err)
+	}
+	return tx.Commit()
 }
 
-// RefusedEnvelopes lists every refused envelope, oldest first.
+func nz(b []byte) []byte {
+	if b == nil {
+		return []byte{}
+	}
+	return b
+}
+
+const refusedCols = `id, at, device, account, group_id, channel_id, message_id, sent, sender_cred, sender_key, envelope, plaintext, reason, delivered`
+
+func (s *Store) scanRefused(sc interface{ Scan(...any) error }) (RefusedEnvelope, error) {
+	var r RefusedEnvelope
+	var at int64
+	var sealed []byte
+	var delivered int
+	if err := sc.Scan(&r.ID, &at, &r.Device, &r.Account, &r.GroupID, &r.ChannelID, &r.MessageID, &r.Sent,
+		&r.SenderCred, &r.SenderKey, &r.Envelope, &sealed, &r.Reason, &delivered); err != nil {
+		return r, err
+	}
+	r.At, r.Delivered = time.UnixMilli(at), delivered == 1
+	if len(sealed) > 0 {
+		var err error
+		if r.Plaintext, err = s.openBlob(sealed); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
+}
+
+// RefusedEnvelopes lists the rows, oldest first.
 func (s *Store) RefusedEnvelopes() ([]RefusedEnvelope, error) {
-	rows, err := s.rd().Query(`SELECT id, at, device, account, group_id, envelope, plaintext, reason FROM mbx_refused ORDER BY id`)
+	rows, err := s.rd().Query(`SELECT ` + refusedCols + ` FROM mbx_refused ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: refused envelopes: %w", err)
 	}
 	defer rows.Close()
 	var out []RefusedEnvelope
 	for rows.Next() {
-		var r RefusedEnvelope
-		var at int64
-		var sealed []byte
-		if err := rows.Scan(&r.ID, &at, &r.Device, &r.Account, &r.GroupID, &r.Envelope, &sealed, &r.Reason); err != nil {
-			return nil, err
-		}
-		r.At = time.UnixMilli(at)
-		if r.Plaintext, err = s.openBlob(sealed); err != nil {
+		r, err := s.scanRefused(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// RefusedEnvelopeByID returns one row.
+func (s *Store) RefusedEnvelopeByID(id int64) (RefusedEnvelope, bool, error) {
+	r, err := s.scanRefused(s.rd().QueryRow(`SELECT `+refusedCols+` FROM mbx_refused WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	return r, err == nil, err
+}
+
+// DeleteRefusedEnvelope removes one row.
+func (s *Store) DeleteRefusedEnvelope(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM mbx_refused WHERE id = ?`, id)
+	return err
+}
+
+// PruneRefusedEnvelopes drops rows past RefusedMaxAge.
+func (s *Store) PruneRefusedEnvelopes(now time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM mbx_refused WHERE at < ?`, now.Add(-RefusedMaxAge).UnixMilli())
+	return err
+}
+
+// refusedExec runs one erase-path deletion on mbx_refused.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func forgetRefusedTx(x execer, where string, args ...any) error {
+	_, err := x.Exec(`DELETE FROM mbx_refused WHERE `+where, args...)
+	return err
+}
+
+// EvictMailboxPins removes account's pins for every device not in keep, and
+// reports how many went. Used when the per-account bound is reached: a pin of
+// a device that is in no roster any more is stale.
+func (s *Store) EvictMailboxPins(account string, keep [][]byte) (int, error) {
+	s.pqMu.Lock()
+	defer s.pqMu.Unlock()
+	rows, err := s.db.Query(`SELECT device FROM mbx_pq_pins WHERE account = ?`, account)
+	if err != nil {
+		return 0, err
+	}
+	var drop [][]byte
+	for rows.Next() {
+		var d []byte
+		if err := rows.Scan(&d); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		kept := false
+		for _, k := range keep {
+			if bytes.Equal(k, d) {
+				kept = true
+				break
+			}
+		}
+		if !kept {
+			drop = append(drop, d)
+		}
+	}
+	rows.Close()
+	for _, d := range drop {
+		if _, err := s.db.Exec(`DELETE FROM mbx_pq_pins WHERE account = ? AND device = ?`, account, d); err != nil {
+			return 0, err
+		}
+	}
+	return len(drop), nil
 }
 
 // sealBlob and openBlob keep a refused message sealed at rest under the

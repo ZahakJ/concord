@@ -83,6 +83,7 @@ func (s *Service) sweepRetention(now time.Time) {
 		}
 		pruned += n
 	}
+	_ = s.store.PruneRefusedEnvelopes(time.Now())            // mailbox records past 30 days
 	_, _ = s.store.SweepHidden(time.Now())                   // hides whose message is gone
 	_, _ = s.store.SweepChatPrefs(s.haveChannel, time.Now()) // pins of chats long gone
 	// Something vanished underneath whatever is on screen, so tell the UI to

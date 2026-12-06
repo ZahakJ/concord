@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/ZahakJ/concord/internal/app"
@@ -20,6 +22,9 @@ func runREPL(ctx context.Context, svc *app.Service) error {
 	// Live message feed.
 	svc.OnMessage(func(m domain.Message) {
 		fmt.Printf("\n%s\n> ", replLine(m))
+	})
+	svc.OnMailboxHeld(func(account string) {
+		fmt.Printf("\n  * held a classical offline message from %s (see 'mailbox')\n> ", short(account))
 	})
 	svc.OnPeerConnected(func(p app.PeerPresence) {
 		fmt.Printf("\n  * peer online %s\n> ", short(p.PeerID))
@@ -59,6 +64,8 @@ func dispatch(svc *app.Service, line string) bool {
 		return false
 	case "whoami":
 		fmt.Printf("PeerID: %s\nFingerprint: %s\n", svc.PeerID(), svc.Fingerprint())
+	case "mailbox":
+		mailboxCmd(svc, rest)
 	case "contacts":
 		listContacts(svc)
 	case "verify":
@@ -230,6 +237,9 @@ func printHelp() {
   contacts                 list known peers + verification status
   verify <peerID>          mark a peer verified (after out-of-band check)
   whoami                   show this peer's identity
+  mailbox                  classical offline messages held or recorded
+  mailbox release|discard <id>
+  mailbox require-pq on|off  hold classical offline messages
   help | quit`)
 }
 
@@ -253,4 +263,64 @@ func short(s string) string {
 		return s[:10]
 	}
 	return s
+}
+
+// mailboxCmd lists the classical mailbox envelopes the post-quantum policy
+// met, releases or discards one, or sets require_pq.
+func mailboxCmd(svc *app.Service, rest string) {
+	sub, arg, _ := strings.Cut(rest, " ")
+	arg = strings.TrimSpace(arg)
+	switch sub {
+	case "":
+		rs, err := svc.MailboxRefused()
+		if err != nil {
+			fmt.Println("error:", err)
+			return
+		}
+		fmt.Printf("require-pq: %v\n", svc.MailboxRequirePQ())
+		if len(rs) == 0 {
+			fmt.Println("no held or recorded classical offline messages")
+		}
+		for _, r := range rs {
+			state := "delivered"
+			text := ""
+			if !r.Delivered {
+				state = "HELD"
+				var m domain.Message
+				if json.Unmarshal(r.Plaintext, &m) == nil {
+					text = ": " + cleanLine(m.Content)
+				}
+			}
+			fmt.Printf("  #%d %s %s from %s (%s)%s\n", r.ID, r.At.Format("2006-01-02 15:04"), state, short(r.Account), r.Reason, text)
+		}
+	case "release", "discard":
+		id, err := strconv.ParseInt(arg, 10, 64)
+		if err != nil {
+			fmt.Println("usage: mailbox release|discard <id>  (see 'mailbox')")
+			return
+		}
+		done := "released"
+		if sub == "release" {
+			err = svc.ReleaseMailboxRefused(id)
+		} else {
+			err, done = svc.DiscardMailboxRefused(id), "discarded"
+		}
+		if err != nil {
+			fmt.Println("error:", err)
+			return
+		}
+		fmt.Printf("%s #%d\n", done, id)
+	case "require-pq":
+		if arg != "on" && arg != "off" {
+			fmt.Println("usage: mailbox require-pq on|off")
+			return
+		}
+		if err := svc.SetMailboxRequirePQ(arg == "on"); err != nil {
+			fmt.Println("error:", err)
+			return
+		}
+		fmt.Println("require-pq:", arg)
+	default:
+		fmt.Println("usage: mailbox [release|discard <id> | require-pq on|off]")
+	}
 }

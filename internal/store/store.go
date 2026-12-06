@@ -980,6 +980,9 @@ func (s *Store) DeleteChannel(channelID string) error {
 	if _, err := tx.Exec(`DELETE FROM messages WHERE channel_id=?`, channelID); err != nil {
 		return err
 	}
+	if err := forgetRefusedTx(tx, `channel_id = ?`, channelID); err != nil {
+		return err
+	}
 	if err := forgetSyncMarksTx(tx, channelID); err != nil {
 		return err
 	}
@@ -1393,9 +1396,16 @@ func (s *Store) DeleteGuild(guildID string) error {
 		if _, err := tx.Exec(`DELETE FROM messages WHERE channel_id = ?`, ch); err != nil {
 			return err
 		}
+		if err := forgetRefusedTx(tx, `channel_id = ?`, ch); err != nil {
+			return err
+		}
 		if err := forgetSyncMarksTx(tx, ch); err != nil {
 			return err
 		}
+	}
+	// Refused frames with no channel are bound to the guild's group.
+	if err := forgetRefusedTx(tx, `group_id IN (SELECT group_id FROM guilds WHERE id = ?)`, guildID); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM channels WHERE guild_id = ?`, guildID); err != nil {
 		return err
@@ -2735,6 +2745,9 @@ func (s *Store) EraseContent(id string) error {
 	if err != nil {
 		return err
 	}
+	if err := forgetRefusedTx(s.db, `message_id = ?`, id); err != nil {
+		return err
+	}
 	return dropVersions(s.db, id)
 }
 
@@ -2863,6 +2876,9 @@ func (s *Store) PurgeDeletedContent(channelIDs []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := forgetRefusedTx(s.db, `message_id IN (SELECT id FROM messages WHERE deleted = 1)`); err != nil {
+		return 0, err
+	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
 		s.CheckpointDeletes()
@@ -2986,6 +3002,16 @@ func (s *Store) clearDeletedBodiesChunk(keepChannels []string, limit int) (int, 
 const pruneBatch = 2000
 
 func (s *Store) PruneMessagesBefore(channelIDs []string, cutoff int64) (int, error) {
+	if len(channelIDs) > 0 {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(channelIDs)), ",")
+		args := make([]any, 0, len(channelIDs)+1)
+		for _, id := range channelIDs {
+			args = append(args, id)
+		}
+		if err := forgetRefusedTx(s.db, `channel_id IN (`+ph+`) AND sent < ?`, append(args, cutoff)...); err != nil {
+			return 0, err
+		}
+	}
 	total := 0
 	for {
 		n, err := s.pruneMessagesChunk(channelIDs, cutoff)

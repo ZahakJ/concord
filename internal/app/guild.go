@@ -4597,13 +4597,6 @@ func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 		// retries pay for it again.
 		return errors.Is(err, secrettree.ErrGenerationTooFar)
 	}
-	if lane != nil && !s.admitMailbox(groupID, msg.SenderID, msg.Plaintext, lane) {
-		return true // refused by policy and kept (mailboxpq.go): finished
-	}
-	var m domain.Message
-	if err := json.Unmarshal(msg.Plaintext, &m); err != nil {
-		return true
-	}
 	var carrier string
 	s.mu.RLock()
 	for id, g := range s.guilds {
@@ -4613,7 +4606,15 @@ func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 		}
 	}
 	s.mu.RUnlock()
-	s.deliverMessage(carrier, m, msg.SenderID, msg.SenderKey, s.frameFlagged(carrier, msg))
+	flagged := s.frameFlagged(carrier, msg)
+	if lane != nil && !s.admitMailbox(carrier, groupID, msg, flagged, lane) {
+		return true // held by require_pq (mailboxpq.go): finished
+	}
+	var m domain.Message
+	if err := json.Unmarshal(msg.Plaintext, &m); err != nil {
+		return true
+	}
+	s.deliverMessage(carrier, m, msg.SenderID, msg.SenderKey, flagged)
 	return true
 }
 

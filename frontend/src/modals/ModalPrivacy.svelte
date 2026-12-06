@@ -200,7 +200,46 @@
     }
   }
 
+  // Post-quantum mailbox (internal/app/mailboxpq.go). Offline messages travel
+  // in hybrid envelopes between updated devices. With require_pq on, a
+  // classical one is held here instead of delivered; off, it is delivered,
+  // and one from a device that had moved to hybrid is listed as a record.
+  let requirePQ = $state(false);
+  let mbxRecords = $state([]);
+  const heldRecords = $derived(mbxRecords.filter((r) => r.held));
+  const downgradeRecords = $derived(mbxRecords.filter((r) => !r.held));
+  async function loadMailboxRecords() {
+    try {
+      mbxRecords = (await api.mailboxRecords()) || [];
+    } catch {
+      mbxRecords = [];
+    }
+  }
+  async function toggleRequirePQ() {
+    requirePQ = !requirePQ;
+    try {
+      await api.setMailboxRequirePQ(requirePQ);
+    } catch (err) {
+      requirePQ = !requirePQ;
+      flash(err);
+    }
+  }
+  async function mailboxAct(fn, id) {
+    try {
+      await fn(id);
+    } catch (err) {
+      flash(err);
+    }
+    loadMailboxRecords();
+  }
+
   (async () => {
+    try {
+      requirePQ = await api.mailboxRequirePQ();
+    } catch {
+      /* older backend */
+    }
+    loadMailboxRecords();
     try {
       readReceipts = await api.readReceiptsEnabled();
     } catch {
@@ -331,6 +370,50 @@
         options={NOTIFY_MODES.map((o) => ({ value: o.id, label: o.label }))}
       />
     </SettingRow>
+  </SettingGroup>
+
+  <SettingGroup
+    label="Offline delivery"
+    info="Messages that wait for you on a rendezvous while you are offline are sealed to this device. Between updated devices they use a hybrid of ML-KEM-768 and X25519, so recording them today and breaking X25519 later with a quantum computer does not open them. Devices that have not updated still use X25519 alone."
+  >
+    <SettingRow
+      icon="lock"
+      title="Require post-quantum delivery"
+      sub={heldRecords.length
+        ? `${heldRecords.length} held ${heldRecords.length === 1 ? "message" : "messages"} below`
+        : "Hold offline messages that arrive without post-quantum protection"}
+      info="Off by default. Off, a message sealed the old way is delivered as usual. On, it is held here, out of the conversation, until you let it in or discard it; held messages go after 30 days. Turn it on once everyone you talk to has updated, or a person on an old version can only reach you while you are both online."
+      checked={requirePQ}
+      onclick={toggleRequirePQ}
+    />
+    {#each heldRecords as r (r.id)}
+      <div class="mbx-rec">
+        <div class="mbx-text">
+          <span class="mbx-who">{r.account.slice(0, 9)}</span>
+          {new Date(r.at).toLocaleString()} · {r.text || "(no text)"}
+        </div>
+        <div class="bio-actions">
+          <button class="primary" type="button" onclick={() => mailboxAct(api.releaseMailboxRecord, r.id)}>Let in</button>
+          <button class="quiet" type="button" onclick={() => mailboxAct(api.discardMailboxRecord, r.id)}>Discard</button>
+        </div>
+      </div>
+    {/each}
+    {#if downgradeRecords.length}
+      <Caution
+        class="ip-note"
+        text={`${downgradeRecords.length} ${downgradeRecords.length === 1 ? "message" : "messages"} came without post-quantum protection from a device that had it before.`}
+        detail="They were delivered. The usual cause is a device that went back to an older version; a sender stripping the protection would look the same."
+      />
+      {#each downgradeRecords as r (r.id)}
+        <div class="mbx-rec">
+          <div class="mbx-text">
+            <span class="mbx-who">{r.account.slice(0, 9)}</span>
+            {new Date(r.at).toLocaleString()}
+          </div>
+          <button class="quiet" type="button" onclick={() => mailboxAct(api.discardMailboxRecord, r.id)}>Dismiss</button>
+        </div>
+      {/each}
+    {/if}
   </SettingGroup>
 
   <SettingGroup label="Deleted messages">
@@ -525,6 +608,24 @@
   /* Full-strength, not a faded disabled row: locking a privacy switch without
      saying why is how this read as broken. Sits in the group's card under
      Hide my IP so the reason is on the setting, not in an ⓘ. */
+  .mbx-rec {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 0 0 var(--sp-2) var(--sp-5);
+  }
+  .mbx-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+  }
+  .mbx-who {
+    font-family: var(--font-mono, monospace);
+    color: var(--text);
+    margin-right: var(--sp-1);
+  }
   :global(.warn-line.ip-note) {
     padding: 0 0 var(--sp-2) var(--sp-5);
   }

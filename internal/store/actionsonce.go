@@ -36,6 +36,7 @@ const (
 	OpPin            = "pin"
 	OpReact          = "react"
 	OpAction         = "action" // recording an action as applied
+	OpKeepRefused    = "keep-refused"
 )
 
 // InjectFault makes the store step named by op fail with what f returns, while

@@ -4194,6 +4194,84 @@ func (b *Bridge) RichPresenceEnabled() (bool, error) {
 	return svc.RichPresenceEnabled(), nil
 }
 
+// MailboxRecordView is one classical mailbox envelope the post-quantum policy
+// met: Held is a message require_pq kept out of the conversation (Text is
+// its words), otherwise a message delivered from a device that had moved to
+// hybrid envelopes, recorded so the owner can see it happened.
+type MailboxRecordView struct {
+	ID        int64  `json:"id"`
+	At        int64  `json:"at"` // unix ms
+	Account   string `json:"account"`
+	ChannelID string `json:"channelId"`
+	MessageID string `json:"messageId"`
+	Reason    string `json:"reason"`
+	Held      bool   `json:"held"`
+	Text      string `json:"text,omitempty"`
+}
+
+// MailboxRecords lists the classical mailbox envelopes the policy met.
+func (b *Bridge) MailboxRecords() ([]MailboxRecordView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	rs, err := svc.MailboxRefused()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MailboxRecordView, 0, len(rs))
+	for _, r := range rs {
+		v := MailboxRecordView{ID: r.ID, At: r.At.UnixMilli(), Account: r.Account, ChannelID: r.ChannelID,
+			MessageID: r.MessageID, Reason: r.Reason, Held: !r.Delivered}
+		if v.Held {
+			var m domain.Message
+			if json.Unmarshal(r.Plaintext, &m) == nil {
+				v.Text = m.Content
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// ReleaseMailboxRecord delivers a held message into its conversation (or
+// forgets a delivered record).
+func (b *Bridge) ReleaseMailboxRecord(id int64) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ReleaseMailboxRefused(id)
+}
+
+// DiscardMailboxRecord forgets a record, and a held message with it.
+func (b *Bridge) DiscardMailboxRecord(id int64) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DiscardMailboxRefused(id)
+}
+
+// SetMailboxRequirePQ turns require_pq on or off: on, classical mailbox
+// envelopes are held for the owner instead of delivered.
+func (b *Bridge) SetMailboxRequirePQ(on bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetMailboxRequirePQ(on)
+}
+
+// MailboxRequirePQ reports require_pq.
+func (b *Bridge) MailboxRequirePQ() (bool, error) {
+	svc, err := b.service()
+	if err != nil {
+		return false, nil
+	}
+	return svc.MailboxRequirePQ(), nil
+}
+
 // RenameDM sets (or, with an empty name, resets) a group DM's name.
 func (b *Bridge) RenameDM(guildID, name string) error {
 	svc, err := b.service()
@@ -4542,6 +4620,16 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetRichPresence(argBool(args, 0))
 	case "RichPresenceEnabled":
 		return b.RichPresenceEnabled()
+	case "MailboxRecords":
+		return b.MailboxRecords()
+	case "ReleaseMailboxRecord":
+		return nil, b.ReleaseMailboxRecord(argInt64(args, 0))
+	case "DiscardMailboxRecord":
+		return nil, b.DiscardMailboxRecord(argInt64(args, 0))
+	case "SetMailboxRequirePQ":
+		return nil, b.SetMailboxRequirePQ(argBool(args, 0))
+	case "MailboxRequirePQ":
+		return b.MailboxRequirePQ()
 	case "StartDM":
 		return b.StartDM(argStr(args, 0))
 	case "InviteCode":

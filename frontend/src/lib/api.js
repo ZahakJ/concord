@@ -411,6 +411,11 @@ export const api = {
   renameDM: (guildID, name) => call("RenameDM", guildID, name),
   setRichPresence: (enabled) => call("SetRichPresence", enabled),
   richPresenceEnabled: () => call("RichPresenceEnabled"),
+  mailboxRecords: () => call("MailboxRecords"),
+  releaseMailboxRecord: (id) => call("ReleaseMailboxRecord", id),
+  discardMailboxRecord: (id) => call("DiscardMailboxRecord", id),
+  setMailboxRequirePQ: (on) => call("SetMailboxRequirePQ", on),
+  mailboxRequirePQ: () => call("MailboxRequirePQ"),
   addCustomEmoji: (guildID, name, dataURI) => call("AddCustomEmoji", guildID, name, dataURI),
   removeCustomEmoji: (guildID, name) => call("RemoveCustomEmoji", guildID, name),
   // Guild GIF packs. The list is metadata only — each entry points at an

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/mbxseal"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // Post-quantum mailbox: envelope version 2 between updated devices, pins,
@@ -94,7 +96,7 @@ func TestMailboxPQ(t *testing.T) {
 		}
 	})
 
-	t.Run("a stripped classical envelope from a pinned device is refused and kept", func(t *testing.T) {
+	t.Run("a stripped classical envelope from a pinned device is delivered and recorded", func(t *testing.T) {
 		m, ct := mailboxCT(t, ctx, a, groupID, ch, "downgraded")
 		plain, _ := json.Marshal(mbxPayload{GroupID: groupID, CT: ct}) // no advert: what a downgrade looks like
 		env, err := mbxseal.SealV1(b.mbxKeys.Public().X25519, plain)
@@ -103,16 +105,20 @@ func TestMailboxPQ(t *testing.T) {
 		}
 		before := refusedCount(t, b)
 		b.receiveMailboxEnvelope(env)
-		if mbxDelivered(b, m.ID) {
-			t.Fatal("classical envelope from a pinned device was delivered")
+		if !mbxDelivered(b, m.ID) {
+			t.Fatal("classical envelope from a pinned device was not delivered (G1 M2)")
 		}
 		r, _ := b.MailboxRefused()
-		if len(r) != before+1 || !bytes.Equal(r[len(r)-1].Envelope, env) || r[len(r)-1].Account != a.Fingerprint() {
-			t.Fatal("refused envelope not kept", len(r), before)
+		if len(r) != before+1 {
+			t.Fatal("the classical envelope was not recorded", len(r), before)
 		}
-		var kept domain.Message
-		if json.Unmarshal(r[len(r)-1].Plaintext, &kept) != nil || kept.ID != m.ID {
-			t.Fatal("refused envelope kept without its message")
+		last := r[len(r)-1]
+		if !last.Delivered || last.Account != a.Fingerprint() || last.MessageID != m.ID || last.ChannelID != ch ||
+			len(last.Plaintext) != 0 || len(last.Envelope) != 0 {
+			t.Fatalf("wrong record %+v", last)
+		}
+		if b.MailboxHeldCount() != 0 {
+			t.Fatal("a delivered record counts as held")
 		}
 	})
 
@@ -122,9 +128,15 @@ func TestMailboxPQ(t *testing.T) {
 		m, ct := mailboxCT(t, ctx, a, groupID, ch, "not yet learned")
 		plain, _ := json.Marshal(mbxPayload{GroupID: groupID, CT: ct, Q: a.mbxAdvert})
 		env, _ := mbxseal.SealV1(b.mbxKeys.Public().X25519, plain)
+		before := refusedCount(t, b)
 		b.receiveMailboxEnvelope(env)
-		if !mbxDelivered(b, m.ID) {
-			t.Fatal("version 1 with the sender's advert was refused")
+		if !mbxDelivered(b, m.ID) || refusedCount(t, b) != before {
+			t.Fatal("version 1 with the sender's advert was refused or recorded")
+		}
+		// L4: the sender has not learned our key; we announce our profile
+		// to the group once (rate-limited) so it does.
+		if b.mbxNudgedAt(groupID).IsZero() {
+			t.Fatal("no profile nudge after a classical envelope carrying an advert")
 		}
 	})
 
@@ -134,20 +146,21 @@ func TestMailboxPQ(t *testing.T) {
 		env, _ := mbxseal.SealV1(b.mbxKeys.Public().X25519, plain)
 		before := refusedCount(t, b)
 		b.receiveMailboxEnvelope(env)
-		if mbxDelivered(b, m.ID) || refusedCount(t, b) != before+1 {
-			t.Fatal("a classical envelope with someone else's advert was not refused and kept")
+		r, _ := b.MailboxRefused()
+		if !mbxDelivered(b, m.ID) || len(r) != before+1 || !r[len(r)-1].Delivered {
+			t.Fatal("a classical envelope with someone else's advert was not delivered and recorded")
 		}
 	})
 
-	t.Run("a refused classical ciphertext stays refused through the retry stash", func(t *testing.T) {
+	t.Run("a classical ciphertext is still recorded through the retry stash", func(t *testing.T) {
 		m, ct := mailboxCT(t, ctx, a, groupID, ch, "stashed")
 		plain, _ := json.Marshal(mbxPayload{GroupID: groupID, CT: ct})
 		env, _ := mbxseal.SealV1(b.mbxKeys.Public().X25519, plain)
 		before := refusedCount(t, b)
 		b.stashCiphertextVia(groupID, ct, &mbxLane{version: 1, env: env})
 		b.retryPendingCiphertexts(groupID)
-		if mbxDelivered(b, m.ID) || refusedCount(t, b) != before+1 {
-			t.Fatal("a classical mailbox ciphertext slipped through the retry stash")
+		if !mbxDelivered(b, m.ID) || refusedCount(t, b) != before+1 {
+			t.Fatal("a classical mailbox ciphertext lost its record through the retry stash")
 		}
 	})
 
@@ -162,6 +175,37 @@ func TestMailboxPQ(t *testing.T) {
 		pub, v, ok := b.mbxTargetFor(a.myCredential)
 		if !ok || v != 2 || !bytes.Equal(pub.KEM, a.mbxKeys.Public().KEM) {
 			t.Fatal("a's pin moved")
+		}
+	})
+
+	t.Run("a full pin bound evicts devices in no roster", func(t *testing.T) {
+		// L3: 16 stale devices of a's account fill the bound; a new
+		// device's advert evicts the ones in no group roster.
+		advertFor := func(dev []byte) *mbxseal.Advert {
+			raw, err := mbxseal.SignAdvert(a.id.PrivateKey(), dev, a.mbxKeys.Public())
+			if err != nil {
+				t.Fatal(err)
+			}
+			adv, err := mbxseal.ParseAdvert(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return adv
+		}
+		for i := 0; len(b.pinsOf(a.Fingerprint())) < 16; i++ {
+			dev := bytes.Repeat([]byte{byte(i + 1)}, 32)
+			b.pinMailboxAdvert(a.Fingerprint(), advertFor(dev))
+		}
+		fresh := bytes.Repeat([]byte{0xEE}, 32)
+		b.pinMailboxAdvert(a.Fingerprint(), advertFor(fresh))
+		if !b.mbxPinned(a.Fingerprint(), fresh) {
+			t.Fatal("a full bound of stale pins kept a new device out")
+		}
+		if !b.mbxPinned(a.Fingerprint(), mailboxKeyOf(a.myCredential)) {
+			t.Fatal("eviction dropped a device that is in a roster")
+		}
+		if n := len(b.pinsOf(a.Fingerprint())); n != 2 {
+			t.Fatalf("%d pins after eviction, want 2", n)
 		}
 	})
 }
@@ -208,8 +252,49 @@ func TestMailboxClassicalPeer(t *testing.T) {
 	m2, ct2 := mailboxCT(t, ctx, old, groupID, ch, "after require_pq")
 	env2, _, _ := old.mbxSealFor(b.myCredential, old.mbxPayloadFor(groupID, ct2))
 	b.receiveMailboxEnvelope(env2)
-	if mbxDelivered(b, m2.ID) || refusedCount(t, b) != 1 {
+	if mbxDelivered(b, m2.ID) || refusedCount(t, b) != 1 || b.MailboxHeldCount() != 1 {
 		t.Fatal("require_pq did not refuse (and keep) a classical envelope")
+	}
+	held, _ := b.MailboxRefused()
+	if held[0].Delivered || held[0].MessageID != m2.ID {
+		t.Fatalf("wrong held row %+v", held[0])
+	}
+	// M1: the owner can see it and let it in.
+	if err := b.ReleaseMailboxRefused(held[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if !mbxDelivered(b, m2.ID) || refusedCount(t, b) != 0 {
+		t.Fatal("releasing a held message did not deliver it")
+	}
+
+	// A third one, discarded.
+	m3, ct3 := mailboxCT(t, ctx, old, groupID, ch, "discard me")
+	env3, _, _ := old.mbxSealFor(b.myCredential, old.mbxPayloadFor(groupID, ct3))
+	b.receiveMailboxEnvelope(env3)
+	held, _ = b.MailboxRefused()
+	if len(held) != 1 {
+		t.Fatal("not held")
+	}
+	if err := b.DiscardMailboxRefused(held[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if mbxDelivered(b, m3.ID) || refusedCount(t, b) != 0 {
+		t.Fatal("discard delivered or kept the message")
+	}
+
+	// L2: if the held copy cannot be kept, the message is delivered, not lost.
+	b.store.InjectFault(func(op string) error {
+		if op == store.OpKeepRefused {
+			return errors.New("disk full")
+		}
+		return nil
+	})
+	m4, ct4 := mailboxCT(t, ctx, old, groupID, ch, "cannot keep")
+	env4, _, _ := old.mbxSealFor(b.myCredential, old.mbxPayloadFor(groupID, ct4))
+	b.receiveMailboxEnvelope(env4)
+	b.store.InjectFault(nil)
+	if !mbxDelivered(b, m4.ID) {
+		t.Fatal("a message whose held copy failed to save was lost")
 	}
 }
 
@@ -234,6 +319,21 @@ func TestMailboxPinSurvivesRestart(t *testing.T) {
 	}
 	if _, v, ok := b2.mbxSealFor(a.myCredential, []byte("x")); !ok || v != 2 {
 		t.Fatalf("after a restart b sealed version %d to a pinned device", v)
+	}
+
+	// L7: a pin row whose advert does not match its account, device or keys
+	// is not loaded.
+	bogus := bytes.Repeat([]byte{7}, 32)
+	if _, err := b2.store.PinMailboxDevice(bogus, "SOMEONE-ELSE", []byte("k"), b2.mbxPin(a.Fingerprint(), aDev).Raw); err != nil {
+		t.Fatal(err)
+	}
+	_ = b2.Close()
+	b3 := startServiceWithBootstrap(t, ctx, bDir, nil)
+	if b3.mbxPinned("SOMEONE-ELSE", bogus) || b3.mbxPinned("SOMEONE-ELSE", aDev) {
+		t.Fatal("an inconsistent pin row was loaded")
+	}
+	if !b3.mbxPinned(a.Fingerprint(), aDev) {
+		t.Fatal("the good pin was lost")
 	}
 }
 

@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/ZahakJ/concord/internal/crypto/mls"
+	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/mbxseal"
 	"github.com/ZahakJ/concord/internal/store"
@@ -25,12 +29,20 @@ import (
 // version 2. A device that never advertised gets version 1, as before.
 //
 // WHAT WE ACCEPT. Version 1 still opens, and the envelope names no sender, so
-// the downgrade check waits until MLS has authenticated the message inside:
-// a classical envelope from a pinned device is refused, unless it carries
-// that device's own advert, which is what an updated sender does while it
-// has not learned OUR key yet. A refused envelope is authentic: it is kept in
-// the store with its message (store.KeepRefusedEnvelope) and logged, never
-// dropped. require_pq refuses every classical envelope.
+// the downgrade check waits until MLS has authenticated the message inside.
+// A classical envelope from a pinned device that does not carry that
+// device's own advert (which is what an updated sender carries while it has
+// not learned OUR key yet) is a downgrade: the message is delivered, since
+// MLS authenticated it and refusing would only lose it, and the event is
+// recorded and logged (store.KeepRefusedEnvelope, Delivered). require_pq
+// holds every classical envelope instead: the message is kept, sealed, out
+// of the conversation, where the owner sees it and can release or discard
+// it (MailboxRefused, ReleaseMailboxRefused, DiscardMailboxRefused).
+
+// mbxDebug (CONCORD_DEBUG_MAILBOX=1) logs the version and first byte of
+// every envelope sealed and drained, so an interop run can show which
+// version crossed the node (scripts/interop-pqmail.py).
+var mbxDebug = os.Getenv("CONCORD_DEBUG_MAILBOX") == "1"
 
 // requirePQSetting is the store setting behind require_pq ("1" = on).
 const requirePQSetting = "mailbox_require_pq"
@@ -60,9 +72,14 @@ func (s *Service) initMailboxKeys(classicalOnly bool) error {
 		return err
 	}
 	for _, p := range pins {
-		if a, err := mbxseal.ParseAdvert(p.Advert); err == nil {
-			s.mbxPins[pinKey(p.Account, p.Device)] = a
+		a, err := mbxseal.ParseAdvert(p.Advert)
+		// The row must agree with the signed advert it holds.
+		if err != nil || identity.FingerprintOf(a.Account) != p.Account || !bytes.Equal(a.Device, p.Device) ||
+			!bytes.Equal(p.Keys, advertKeys(a.Pub)) {
+			log.Printf("concord/app: mailbox: ignored a pin row that does not match its advert (%s)", p.Account)
+			continue
 		}
+		s.mbxPins[pinKey(p.Account, p.Device)] = a
 	}
 	return nil
 }
@@ -77,6 +94,23 @@ func (s *Service) mbxPin(account string, device []byte) *mbxseal.Advert {
 
 func (s *Service) mbxPinned(account string, device []byte) bool {
 	return s.mbxPin(account, device) != nil
+}
+
+func advertKeys(p mbxseal.Public) []byte {
+	return append(append([]byte(nil), p.X25519[:]...), p.KEM...)
+}
+
+// pinsOf lists account's pinned devices.
+func (s *Service) pinsOf(account string) [][]byte {
+	s.mbxPinMu.RLock()
+	defer s.mbxPinMu.RUnlock()
+	var out [][]byte
+	for _, a := range s.mbxPins {
+		if identity.FingerprintOf(a.Account) == account {
+			out = append(out, a.Device)
+		}
+	}
+	return out
 }
 
 func sameKeys(a, b mbxseal.Public) bool {
@@ -94,7 +128,16 @@ func (s *Service) learnMailboxAdverts(fingerprint string, raws [][]byte) {
 	if len(raws) > store.MaxPinsPerAccount {
 		raws = raws[:store.MaxPinsPerAccount]
 	}
+	known := map[string]bool{}
+	s.mbxPinMu.RLock()
+	for _, a := range s.mbxPins {
+		known[string(a.Raw)] = true
+	}
+	s.mbxPinMu.RUnlock()
 	for _, raw := range raws {
+		if known[string(raw)] {
+			continue // already pinned, byte for byte: nothing to verify
+		}
 		a, err := mbxseal.ParseAdvert(raw)
 		if err != nil || identity.FingerprintOf(a.Account) != fingerprint {
 			continue
@@ -115,8 +158,20 @@ func (s *Service) pinMailboxAdvert(account string, a *mbxseal.Advert) {
 	if have := s.mbxPin(account, a.Device); have != nil && sameKeys(have.Pub, a.Pub) {
 		return
 	}
-	keys := append(append([]byte(nil), a.Pub.X25519[:]...), a.Pub.KEM...)
-	if _, err := s.store.PinMailboxDevice(a.Device, account, keys, a.Raw); err != nil {
+	keys := advertKeys(a.Pub)
+	_, err := s.store.PinMailboxDevice(a.Device, account, keys, a.Raw)
+	if errors.Is(err, store.ErrTooManyPins) {
+		// The bound is reached. Pins of devices that are in no roster of
+		// ours any more are stale: drop them and try once more.
+		log.Printf("concord/app: mailbox: %s has %d pinned devices; evicting those in no roster", account, store.MaxPinsPerAccount)
+		if n := s.evictStalePins(account); n > 0 {
+			_, err = s.store.PinMailboxDevice(a.Device, account, keys, a.Raw)
+		}
+		if err != nil {
+			log.Printf("concord/app: mailbox: could not pin a device of %s: %v", account, err)
+		}
+	}
+	if err != nil {
 		if errors.Is(err, store.ErrPinChanged) {
 			log.Printf("concord/app: mailbox: %s advertised different hybrid keys for a pinned device; kept the pin", account)
 		}
@@ -125,6 +180,45 @@ func (s *Service) pinMailboxAdvert(account string, a *mbxseal.Advert) {
 	s.mbxPinMu.Lock()
 	s.mbxPins[pinKey(account, a.Device)] = a
 	s.mbxPinMu.Unlock()
+}
+
+// evictStalePins drops account's pins for devices in no group roster we
+// hold, and reports how many went.
+func (s *Service) evictStalePins(account string) int {
+	s.mu.RLock()
+	var groups [][]byte
+	for _, g := range s.guilds {
+		groups = append(groups, g.GroupID)
+	}
+	s.mu.RUnlock()
+	var live [][]byte
+	for _, gid := range groups {
+		creds, err := s.mls.Members(s.ctx, gid)
+		if err != nil {
+			return 0 // cannot tell who is live: evict nothing
+		}
+		for _, c := range creds {
+			if accountFingerprintOf(c) == account {
+				live = append(live, mailboxKeyOf(c))
+			}
+		}
+	}
+	n, err := s.store.EvictMailboxPins(account, live)
+	if err != nil || n == 0 {
+		return 0
+	}
+	s.mbxPinMu.Lock()
+	for k, a := range s.mbxPins {
+		if identity.FingerprintOf(a.Account) != account {
+			continue
+		}
+		if !slices.ContainsFunc(live, func(d []byte) bool { return bytes.Equal(d, a.Device) }) {
+			delete(s.mbxPins, k)
+		}
+	}
+	s.mbxPinMu.Unlock()
+	log.Printf("concord/app: mailbox: evicted %d stale pins of %s", n, account)
+	return n
 }
 
 // ownMailboxAdverts is what our profile carries: this device's advert and
@@ -196,6 +290,9 @@ func (s *Service) mbxSealFor(cred, payload []byte) ([]byte, int, bool) {
 	if err != nil {
 		return nil, 0, false
 	}
+	if mbxDebug {
+		log.Printf("concord/app: mailbox debug: sealed version %d envelope, %d bytes, first byte 0x%02x", v, len(env), env[0])
+	}
 	return env, v, true
 }
 
@@ -215,6 +312,9 @@ func (s *Service) receiveMailboxEnvelope(env []byte) {
 	if err != nil {
 		return
 	}
+	if mbxDebug && len(env) > 0 {
+		log.Printf("concord/app: mailbox debug: drained version %d envelope, %d bytes, first byte 0x%02x", version, len(env), env[0])
+	}
 	if version == 2 && s.mbxAdvert == nil {
 		return // the classical-only stand-in cannot read version 2
 	}
@@ -225,16 +325,25 @@ func (s *Service) receiveMailboxEnvelope(env []byte) {
 	s.receiveCiphertextVia(p.GroupID, p.CT, &mbxLane{version: version, advert: p.Q, env: env})
 }
 
+// mbxNudgeEvery bounds the profile announces admitMailbox triggers.
+const mbxNudgeEvery = 10 * time.Minute
+
 // admitMailbox is the downgrade gate, run after MLS decrypted a mailbox
-// message and authenticated its sender. False means refused: the envelope and
-// its message are kept in the store and logged.
-func (s *Service) admitMailbox(groupID, senderCred, plaintext []byte, lane *mbxLane) bool {
+// message and authenticated its sender. False means held under require_pq:
+// the message is kept out of the conversation, in the store.
+func (s *Service) admitMailbox(carrier string, groupID []byte, msg *mls.Message, flagged bool, lane *mbxLane) bool {
 	if s.mbxAdvert == nil {
 		return true
 	}
+	senderCred := msg.SenderID
 	account, device := accountFingerprintOf(senderCred), mailboxKeyOf(senderCred)
+	pin := s.mbxPin(account, device)
 	var carried *mbxseal.Advert
-	if len(lane.advert) > 0 {
+	switch {
+	case len(lane.advert) == 0:
+	case pin != nil && bytes.Equal(pin.Raw, lane.advert):
+		carried = pin // the pinned advert, byte for byte: no need to verify again
+	default:
 		if a, err := mbxseal.ParseAdvert(lane.advert); err == nil &&
 			identity.FingerprintOf(a.Account) == account && bytes.Equal(a.Device, device) {
 			carried = a
@@ -244,24 +353,70 @@ func (s *Service) admitMailbox(groupID, senderCred, plaintext []byte, lane *mbxL
 	if lane.version == 2 {
 		return true
 	}
-	var reason string
-	switch pin := s.mbxPin(account, device); {
+	if carried != nil {
+		// An updated sender that has not learned our key. Tell it.
+		s.nudgeMailboxPeer(carrier, groupID, account)
+	}
+	var m domain.Message
+	_ = json.Unmarshal(msg.Plaintext, &m)
+	rec := store.RefusedEnvelope{
+		Device: device, Account: account, GroupID: groupID,
+		ChannelID: m.ChannelID, MessageID: m.ID, Sent: m.Sent.UnixNano(),
+		SenderCred: senderCred, SenderKey: msg.SenderKey,
+	}
+	switch {
 	case s.mbxRequirePQ.Load():
-		reason = "classical envelope; require_pq is on"
+		rec.Reason = "classical envelope; require_pq is on"
+		if flagged {
+			rec.Reason += "; sender flagged"
+		}
+		rec.Envelope, rec.Plaintext = lane.env, msg.Plaintext
+		if err := s.store.KeepRefusedEnvelope(rec); err != nil {
+			// Never lose an authentic message to a failed write.
+			log.Printf("concord/app: mailbox: could not hold a classical envelope from %s (%v); delivered it", account, err)
+			return true
+		}
+		log.Printf("concord/app: mailbox: held a classical envelope from %s (require_pq)", account)
+		s.emitMailboxHeld(account)
+		return false
 	case pin != nil && (carried == nil || !sameKeys(carried.Pub, pin.Pub)):
-		reason = "classical envelope from a device pinned to hybrid envelopes"
-	default:
+		rec.Reason = "classical envelope from a device pinned to hybrid envelopes"
+		rec.Delivered = true
+		if err := s.store.KeepRefusedEnvelope(rec); err != nil {
+			log.Printf("concord/app: mailbox: could not record a classical envelope from %s: %v", account, err)
+		}
+		log.Printf("concord/app: mailbox: classical envelope from %s, a device pinned to hybrid envelopes; delivered and recorded", account)
 		return true
 	}
-	if err := s.store.KeepRefusedEnvelope(store.RefusedEnvelope{
-		Device: device, Account: account, GroupID: groupID,
-		Envelope: lane.env, Plaintext: plaintext, Reason: reason,
-	}); err != nil {
-		log.Printf("concord/app: mailbox: refused an envelope from %s (%s) and could not keep it: %v", account, reason, err)
-		return false
+	return true
+}
+
+// nudgeMailboxPeer announces our profile (which carries our advert) to the
+// group, at most once per mbxNudgeEvery per group.
+func (s *Service) nudgeMailboxPeer(carrier string, groupID []byte, account string) {
+	if carrier == "" {
+		return
 	}
-	log.Printf("concord/app: mailbox: refused an envelope from %s (%s); kept", account, reason)
-	return false
+	s.mbxNudgeMu.Lock()
+	if s.mbxNudged == nil {
+		s.mbxNudged = map[string]time.Time{}
+	}
+	last := s.mbxNudged[string(groupID)]
+	now := time.Now()
+	if !last.IsZero() && now.Sub(last) < mbxNudgeEvery {
+		s.mbxNudgeMu.Unlock()
+		return
+	}
+	s.mbxNudged[string(groupID)] = now
+	s.mbxNudgeMu.Unlock()
+	log.Printf("concord/app: mailbox: %s sealed us a classical envelope with its advert; announcing our profile to the group", account)
+	go s.announceProfileForce(carrier)
+}
+
+func (s *Service) mbxNudgedAt(groupID []byte) time.Time {
+	s.mbxNudgeMu.Lock()
+	defer s.mbxNudgeMu.Unlock()
+	return s.mbxNudged[string(groupID)]
 }
 
 // SetMailboxRequirePQ turns require_pq on or off: on, every classical
@@ -281,8 +436,80 @@ func (s *Service) SetMailboxRequirePQ(on bool) error {
 // MailboxRequirePQ reports require_pq.
 func (s *Service) MailboxRequirePQ() bool { return s.mbxRequirePQ.Load() }
 
-// MailboxRefused lists the mailbox envelopes refused by policy, with the
-// messages they carried.
+// MailboxRefused lists the classical envelopes the policy met: held ones
+// (require_pq) with their messages, and delivered ones (a pinned device sent
+// classical) as records.
 func (s *Service) MailboxRefused() ([]store.RefusedEnvelope, error) {
 	return s.store.RefusedEnvelopes()
+}
+
+// MailboxHeldCount is how many messages require_pq is holding.
+func (s *Service) MailboxHeldCount() int {
+	rs, err := s.store.RefusedEnvelopes()
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, r := range rs {
+		if !r.Delivered {
+			n++
+		}
+	}
+	return n
+}
+
+// ReleaseMailboxRefused delivers a held message into its conversation, as it
+// would have been delivered without require_pq, and forgets the row. A
+// delivered record is simply forgotten.
+func (s *Service) ReleaseMailboxRefused(id int64) error {
+	r, ok, err := s.store.RefusedEnvelopeByID(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("no such held message")
+	}
+	if !r.Delivered {
+		var m domain.Message
+		if err := json.Unmarshal(r.Plaintext, &m); err != nil {
+			return errors.New("the held message does not read as a message")
+		}
+		var carrier string
+		s.mu.RLock()
+		for gid, g := range s.guilds {
+			if bytes.Equal(g.GroupID, r.GroupID) {
+				carrier = gid
+				break
+			}
+		}
+		s.mu.RUnlock()
+		if carrier == "" {
+			return errors.New("the conversation of this message is gone")
+		}
+		flagged := strings.Contains(r.Reason, "sender flagged") || s.keyFlagged(carrier, r.SenderKey)
+		s.deliverMessage(carrier, m, r.SenderCred, r.SenderKey, flagged)
+	}
+	return s.store.DeleteRefusedEnvelope(id)
+}
+
+// DiscardMailboxRefused forgets a row and, for a held one, its message.
+func (s *Service) DiscardMailboxRefused(id int64) error {
+	return s.store.DeleteRefusedEnvelope(id)
+}
+
+// OnMailboxHeld fires when require_pq holds a message; fn gets the sender's
+// account fingerprint.
+func (s *Service) OnMailboxHeld(fn func(account string)) {
+	s.mbxNudgeMu.Lock()
+	s.onMailboxHeld = append(s.onMailboxHeld, fn)
+	s.mbxNudgeMu.Unlock()
+}
+
+func (s *Service) emitMailboxHeld(account string) {
+	s.mbxNudgeMu.Lock()
+	cbs := append([]func(string){}, s.onMailboxHeld...)
+	s.mbxNudgeMu.Unlock()
+	for _, cb := range cbs {
+		cb(account)
+	}
 }
