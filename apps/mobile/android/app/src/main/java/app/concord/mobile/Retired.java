@@ -23,19 +23,18 @@ final class Retired {
 
     private Retired() {}
 
+    /** Never throws: a failure here must not keep the core from starting. */
     static void sweep(Context ctx) {
-        Context app = ctx.getApplicationContext();
-        for (String p : PREFS) {
-            try {
-                app.deleteSharedPreferences(p);
-            } catch (RuntimeException ignored) {
-                // Nothing to delete, or the platform refused: it is never read.
+        try {
+            Context app = ctx.getApplicationContext();
+            for (String p : PREFS) app.deleteSharedPreferences(p);
+            deleteFiles(app.getNoBackupFilesDir());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null && nm.getNotificationChannel(CHANNEL) != null) nm.deleteNotificationChannel(CHANNEL);
             }
-        }
-        deleteFiles(app.getNoBackupFilesDir());
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null && nm.getNotificationChannel(CHANNEL) != null) nm.deleteNotificationChannel(CHANNEL);
+        } catch (RuntimeException ignored) {
+            // Left for the next start; nothing reads any of it.
         }
     }
 
