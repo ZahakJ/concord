@@ -154,6 +154,12 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         visible = false;
         ConcordCorePlugin.setForeground(false);
+        // A live call, Concord leaving the screen: "Keep calls going in the
+        // background" on, it carries on under its notification; off, it ends
+        // here, mic service first, so it never runs where nobody can see it.
+        if (CallPolicy.onAppStopped(ConcordCallService.isActive(), ConcordCallService.keepsInBackground()) == CallPolicy.END) {
+            ConcordCallService.endNow(this, "left");
+        }
         // App Lock: the gate is the core's, so the page behind it sees nothing
         // until it opens. It closes now with "every open", otherwise after the
         // window in the background or at screen-off (AppLockTimer). The core
@@ -165,6 +171,10 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         if (current == this) current = null;
+        // The WebView, and any call in it, goes with this activity (Back out
+        // of the app, or the system finishing it): so do the mic service and
+        // its notification. Rotation does not come here (configChanges).
+        if (isFinishing()) ConcordCallService.endNow(this);
         super.onDestroy();
     }
 
@@ -180,6 +190,33 @@ public class MainActivity extends BridgeActivity {
         if (wv != null) wv.post(this::forcePushInsets);
     }
 
+    // ---- a call's renderer ----
+    // The WebView's renderer process runs WebRTC. Its priority binding is
+    // waived while the WebView is not visible unless told otherwise, so with
+    // Concord in the background or the screen off Android could freeze or
+    // reclaim it, mic service or not, and the call would go silent both ways.
+    // For a call the user keeps in the background it stays important until
+    // the call ends (CallPolicy.holdRendererImportant).
+    private static Boolean rendererWaivedDefault = null;
+
+    static void callRenderer(boolean important) {
+        MainActivity a = current;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            WebView wv = a.getBridge() != null ? a.getBridge().getWebView() : null;
+            if (wv == null) return;
+            if (rendererWaivedDefault == null) rendererWaivedDefault = wv.getRendererPriorityWaivedWhenNotVisible();
+            int priority = wv.getRendererRequestedPriority();
+            if (important) {
+                wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            } else {
+                wv.setRendererPriorityPolicy(priority, rendererWaivedDefault);
+            }
+            android.util.Log.i("ConcordCall", "renderer priority=" + wv.getRendererRequestedPriority()
+                + " waivedWhenNotVisible=" + wv.getRendererPriorityWaivedWhenNotVisible());
+        });
+    }
+
     // ---- share-sheet target ----
     // ACTION_SEND text/*, and ACTION_SEND / ACTION_SEND_MULTIPLE image/* and
     // video/* (the manifest filters) land here — warm via onNewIntent
@@ -192,6 +229,12 @@ public class MainActivity extends BridgeActivity {
         OpenGate.sanitize(this, intent);
         super.onNewIntent(intent);
         if (webViewTooOld) return;
+        // The call notification's tap: the page opens the call, behind
+        // whatever App Lock gate is closed (the page draws the gate on top).
+        if (intent != null && ConcordCallService.ACTION_OPEN_CALL.equals(intent.getAction())) {
+            ConcordCorePlugin.emitCallEvent("opencall");
+            return;
+        }
         handleShareIntent(intent);
     }
 

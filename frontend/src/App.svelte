@@ -63,6 +63,7 @@
     toggleDeafen,
     setPref,
   } from "./lib/state.svelte.js";
+  import { keepsCallsInBackground, backAtRoot, LEFT_CALL_NOTE } from "./lib/callbg.js";
 
   import { guildAccent } from "./lib/guildaccent.js";
   import { bioMessage, unlockWithBiometric } from "./lib/biometric.js";
@@ -488,8 +489,12 @@
   // window back were looking for exactly that. With the sidebar hidden it also
   // covers the call's own conversation, where nothing else carries the call.
   // The sidebar bar folds to one line while this is up (one call surface).
+  //
+  // On a phone the call's own conversation counts too: nothing else there
+  // carries the call (the sidebar dock is a desktop thing), so putting the
+  // stage away to read the chat left mute and hang-up two taps deep in ⋯.
   const callFloats = $derived(
-    !!S.voice && !S.callStage && (S.isMobile ? callElsewhere : callElsewhere || sidebarHidden),
+    !!S.voice && !S.callStage && (S.isMobile || callElsewhere || sidebarHidden),
   );
   const call = $derived(incomingCall());
 
@@ -1009,6 +1014,16 @@
     window.Capacitor?.Plugins?.ConcordCore?.setNotifyPrivacy?.({ mode }).catch(() => {});
   });
 
+  // ---- the call notification follows the call ----
+  // Its Mute reads Unmute while muted, whichever control did it, and turning
+  // "Keep calls going in the background" off mid-call applies to this call.
+  $effect(() => {
+    if (!S.voice) return;
+    const muted = S.muted;
+    const background = keepsCallsInBackground(S.prefs);
+    window.Capacitor?.Plugins?.ConcordCore?.updateCallService?.({ muted, background }).catch(() => {});
+  });
+
   // ---- keep the screen awake during a call ----
   // Without this the display times out (typically 30s) with no touch input,
   // which is precisely what a call is; once the WebView is hidden the voice
@@ -1132,6 +1147,9 @@
   });
 
   let exitArmed = $state(0);
+  // A call ended because Concord left the screen (background calls off): said
+  // once, on the way back in.
+  let leftCallNote = false;
   let exitTimer;
   // How many presses this app still has an answer for: one per open layer, one
   // per place left to walk out of, and one for the "press back again" ask. The
@@ -1154,7 +1172,12 @@
     // Double-tap to leave. A single press dropping the user on the launcher
     // mid-conversation is the thing that made back feel dangerous.
     if (Date.now() < exitArmed) {
-      App.exitApp();
+      // Leaving finishes the activity and the call's WebView with it: a call
+      // kept in the background steps aside to the home screen instead.
+      if (backAtRoot({ inCall: !!S.voice, background: keepsCallsInBackground(S.prefs) }) === "minimize" && App.minimizeApp) {
+        exitArmed = 0;
+        App.minimizeApp();
+      } else App.exitApp();
       return;
     }
     exitArmed = Date.now() + 2000;
@@ -1241,6 +1264,10 @@
     else App.addListener("backButton", ({ canGoBack }) => handleBack(App, canGoBack));
     App.addListener("resume", () => {
       nudge();
+      if (leftCallNote) {
+        leftCallNote = false;
+        flash(LEFT_CALL_NOTE);
+      }
       // The core closed its gate when the phone left the app; the event may
       // not have reached a page the phone had frozen.
       if (S.ready) syncGate();
@@ -1256,7 +1283,18 @@
     });
     // The ongoing-call notification's "Hang up" action, relayed by the native
     // call service. Same teardown as any in-app leave.
-    cap?.Plugins?.ConcordCore?.addListener?.("hangup", () => leaveVoice());
+    // "left": Concord left the screen with background calls off (the shell
+    // has already stopped the mic service); said on the way back in.
+    cap?.Plugins?.ConcordCore?.addListener?.("hangup", (e) => {
+      if (e?.reason === "left" && S.voice) leftCallNote = true;
+      leaveVoice();
+    });
+    // The notification's Mute, and its tap, which opens the call.
+    cap?.Plugins?.ConcordCore?.addListener?.("callmute", () => S.voice && toggleMicMute());
+    cap?.Plugins?.ConcordCore?.addListener?.("opencall", () => S.voice && openCallStage());
+    // A fresh page holds no call. A mic service still up from the page before
+    // it (a reload, a renderer that died) announces a call nobody is on.
+    if (!S.voice) cap?.Plugins?.ConcordCore?.stopCallService?.().catch(() => {});
     // Text, pictures and videos shared from another app (the OS share
     // sheet). The native side retains the event across a cold start, so this
     // listener catches both warm and cold shares once it's attached in onMount.
@@ -1645,7 +1683,7 @@
     // Android: a microphone-type foreground service for the call's duration —
     // without it, Android 14+ cuts the mic the moment the app leaves the
     // screen, and the room hears you silently drop.
-    window.Capacitor?.Plugins?.ConcordCore?.startCallService?.().catch(() => {});
+    window.Capacitor?.Plugins?.ConcordCore?.startCallService?.({ background: keepsCallsInBackground(S.prefs) }).catch(() => {});
     playVoiceJoin();
     publishVoiceState();
     haptic("medium"); // the phone is usually at the ear by now — say it connected

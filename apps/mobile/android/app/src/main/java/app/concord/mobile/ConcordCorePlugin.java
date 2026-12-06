@@ -366,7 +366,19 @@ public class ConcordCorePlugin extends Plugin {
 
     @PluginMethod
     public void startCallService(PluginCall call) {
-        ConcordCallService.start(getContext());
+        // background: the page's "Keep calls going in the background" (default
+        // on). Resolves {running}: false where Android would refuse the mic
+        // service (off screen, or no mic permission for a listen-only call).
+        boolean running = ConcordCallService.start(getContext(), call.getBoolean("background", true));
+        JSObject r = new JSObject();
+        r.put("running", running);
+        call.resolve(r);
+    }
+
+    /** Mid-call: the mute state (for the notification) or the background setting changed. */
+    @PluginMethod
+    public void updateCallService(PluginCall call) {
+        ConcordCallService.update(getContext(), call.getBoolean("muted"), call.getBoolean("background"));
         call.resolve();
     }
 
@@ -376,10 +388,22 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve();
     }
 
-    /** The call notification's Hang up button → a "hangup" event JS acts on. */
-    static void emitHangup() {
+    /**
+     * The call notification and the shell, to the page: "hangup" (Hang up,
+     * Recents, or leaving Concord with background calls off), "callmute" (the
+     * notification's Mute) and "opencall" (the notification's tap).
+     */
+    static void emitCallEvent(String name) {
+        emitCallEvent(name, null);
+    }
+
+    /** reason "left": the call ended because Concord left the screen with background calls off. */
+    static void emitCallEvent(String name, String reason) {
         ConcordCorePlugin p = instance;
-        if (p != null) p.notifyListeners("hangup", new JSObject());
+        if (p == null) return;
+        JSObject d = new JSObject();
+        if (reason != null) d.put("reason", reason);
+        p.notifyListeners(name, d);
     }
 
     // ---- local message notifications ----
