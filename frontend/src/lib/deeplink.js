@@ -4,8 +4,9 @@
 //                               in-app scanner/paste box accept it or the raw code
 //   concord://channel?id=<id>   open a conversation; this is what a message
 //                               notification's tap carries
-//   concord://open?c=<id>       open a conversation from a launcher or a
-//                               shortcut. Both conversation shapes are parsed
+//   concord://open?c=<id>       the older shape of the same link. Both reach
+//                               the page only when Concord itself sent them
+//                               (the Android shell's OpenGate), are parsed
 //                               strictly by lib/openlink.js and only open.
 // Reached via the Capacitor runtime global (like biometric.js) so the
 // web/desktop bundle carries no Capacitor dependency.
@@ -50,10 +51,9 @@ export function consumePendingChannel() {
 function handleURL(url) {
   const u = url || "";
 
-  // A tapped message notification, or a launcher's open link. Landing the
-  // user in the conversation they were just told about is the whole point of
-  // the notification; without this the tap dropped them wherever they last
-  // were.
+  // A tapped message notification. Landing the user in the conversation they
+  // were just told about is the whole point of the notification; without this
+  // the tap dropped them wherever they last were.
   if (isConversationLink(u)) {
     // Only opens, and only one of his own conversations: a malformed link, or
     // an id that names none of them, does nothing at all (no toast, no screen).
