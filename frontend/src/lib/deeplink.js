@@ -4,18 +4,15 @@
 //                               in-app scanner/paste box accept it or the raw code
 //   concord://channel?id=<id>   open a conversation; this is what a message
 //                               notification's tap carries
-//   concord://open?c=<id>       open a conversation from another of the owner's
-//                               apps (Jayb's board). Both conversation shapes are
-//                               parsed strictly by lib/openlink.js and only open.
-//   concord://settings?s=dm     Jayb's "Turn on in Concord": opens Privacy &
-//                               safety, where the "Direct messages in Jayb"
-//                               switch is. Only opens; the switch needs a finger.
+//   concord://open?c=<id>       open a conversation from a launcher or a
+//                               shortcut. Both conversation shapes are parsed
+//                               strictly by lib/openlink.js and only open.
 // Reached via the Capacitor runtime global (like biometric.js) so the
 // web/desktop bundle carries no Capacitor dependency.
 
 import { S, jumpToChannel } from "./state.svelte.js";
 import { api } from "./api.js";
-import { conversationFromURL, isConversationLink, settingsFromURL, isSettingsLink } from "./openlink.js";
+import { conversationFromURL, isConversationLink } from "./openlink.js";
 
 // linkCodeFrom extracts a link code from scanned/pasted text: a concord://link
 // URL or a raw CL1… code. Returns "" when it's neither.
@@ -50,30 +47,13 @@ export function consumePendingChannel() {
   return c;
 }
 
-// Privacy & safety, asked for before the session was up.
-let pendingSettings = false;
-export function consumePendingSettings() {
-  const s = pendingSettings;
-  pendingSettings = false;
-  return s;
-}
-
 function handleURL(url) {
   const u = url || "";
 
-  // Jayb's "Turn on in Concord" (MainActivity keeps it only when Concord's own
-  // gated route carried it). Opens the screen; changes nothing.
-  if (isSettingsLink(u)) {
-    if (settingsFromURL(u)) {
-      if (S.ready) S.modal = { kind: "privacy" };
-      else pendingSettings = true;
-    }
-    return;
-  }
-
-  // A tapped message notification, or a board item in Jayb. Landing the user in the conversation they
-  // were just told about is the whole point of the notification; without this
-  // the tap dropped them wherever they last were.
+  // A tapped message notification, or a launcher's open link. Landing the
+  // user in the conversation they were just told about is the whole point of
+  // the notification; without this the tap dropped them wherever they last
+  // were.
   if (isConversationLink(u)) {
     // Only opens, and only one of his own conversations: a malformed link, or
     // an id that names none of them, does nothing at all (no toast, no screen).
