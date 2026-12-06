@@ -94,6 +94,7 @@ public class CallAudioPlugin extends Plugin {
         }
         am.setMode(AudioManager.MODE_NORMAL);
         holdProximity(false);
+        proximityWanted = false;
         call.resolve();
     }
 
@@ -158,6 +159,25 @@ public class CallAudioPlugin extends Plugin {
         } else if (proximity != null && proximity.isHeld()) {
             proximity.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY);
         }
+    }
+
+    // Off screen (a call kept in the background), the earpiece's proximity
+    // lock would blank the screen of whatever app the user went to whenever a
+    // hand passed over the sensor. A phone app holds it only while its call
+    // screen is up; so does this. The proximity blanking itself does not stop
+    // the activity, so this cannot flap.
+    private boolean proximityWanted;
+
+    @Override
+    protected void handleOnStop() {
+        proximityWanted = proximity != null && proximity.isHeld();
+        if (proximityWanted) holdProximity(false);
+    }
+
+    @Override
+    protected void handleOnStart() {
+        if (proximityWanted && "earpiece".equals(currentRoute(am()))) holdProximity(true);
+        proximityWanted = false;
     }
 
     @Override
