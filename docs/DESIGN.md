@@ -858,8 +858,13 @@ Each of its properties is a refusal:
   valid advert pins that (account, device) and it is sent version 2 only from
   then on. Mailboxes are per device, so the choice is too: a phone still on an
   older build keeps getting version 1. A classical envelope from a pinned device
-  is refused once MLS names its sender, kept on disk with its message, and
-  logged; `require_pq` refuses classical envelopes from everyone.
+  is delivered once MLS names its sender, and recorded and logged (most often a
+  device that went back to an older build; a sender stripping the protection
+  looks the same). `require_pq` holds every classical envelope instead: the
+  message waits on disk, sealed, under Privacy & safety (or `mailbox` in the
+  console) until the owner lets it in or discards it. The records follow every
+  erase path of the conversation they belong to, go after 30 days, and are
+  capped at 200.
 - It is **memory only**: 64 KiB per envelope, 200 envelopes per box, 64 MiB
   total, 14-day expiry. Nothing is written to disk, which is also why losing the
   node loses nothing that matters. An undelivered envelope is recovered by

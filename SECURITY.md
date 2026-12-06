@@ -144,7 +144,12 @@ list:
   later breaks X25519. A device that never advertised a hybrid key, such as a
   phone still on 0.68, is sent the classical version 1, and its own envelopes
   are accepted unless `require_pq` is on. Once a device is pinned, a classical
-  envelope from it is refused and kept, not delivered.
+  envelope from it is still delivered (MLS has authenticated it), and the event
+  is recorded and shown under Privacy & safety, Offline delivery. With
+  `require_pq` on, every classical envelope is held there instead, sealed at
+  rest, until the owner lets it in or discards it (30 days at most, 200 rows).
+  `require_pq` covers the mailbox only: history sync from an online member is
+  classical whatever it says.
 - A removed member can still watch membership churn. Commits are signed but not
   encrypted, and a former member still knows the group identifier. Content stays
   sealed.
