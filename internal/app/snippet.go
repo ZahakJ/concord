@@ -257,16 +257,6 @@ func (s *Service) LastSaid(channelID string) (text string, mine bool, atMillis i
 	return snippet(m.Content), mine, m.Sent.UnixMilli()
 }
 
-// PreviewLine words a message for a DM list as LastSaid does. you: the
-// line should be prefixed "You:" (a call record never is; it already says
-// who did what).
-func PreviewLine(kind, content string, mine bool) (text string, you bool) {
-	if t, ok := callPreview(kind, content, mine); ok {
-		return t, false
-	}
-	return snippet(content), mine
-}
-
 // callPreview words a call record for the DM list the way the conversation
 // words it (frontend/src/lib/callflow.js recordText). The raw content is a
 // token for the renderer, and the caller's list used to read "You: Missed
@@ -389,70 +379,6 @@ func snCard(body string) (title, dom, rest string, ok bool) {
 		}
 	}
 	return title, dom, strings.Join(lines[:len(lines)-1], "\n"), true
-}
-
-// PlainText is a message's words for a reader that draws plain text (the DM
-// slice): riders dropped, attachments dropped (a reader gets them as items of
-// their own), a card named as the inbox names it, a link card as its title and
-// where it goes, formatting flattened by the inbox's rule with a masked web
-// link followed by its domain, code kept as written, and line breaks kept.
-// ok is false for a row that is not somebody's words: system notices, machine
-// payloads, local lines, invitations.
-func PlainText(kind, content string, mine bool) (text string, ok bool) {
-	switch kind {
-	case "", "guest":
-	case "call", "call-missed":
-		return callPreview(kind, content, mine)
-	default:
-		return "", false
-	}
-	s := snRiderRe.ReplaceAllString(content, "")
-	if snPollRe.MatchString(s) || snAnnounceRe.MatchString(s) || snEventRe.MatchString(s) ||
-		snGameRe.MatchString(s) || snDoodleRe.MatchString(s) || snSfxRe.MatchString(s) {
-		return flattenBody(s), true
-	}
-	if _, ok := parseInviteSnippet(s); ok {
-		return flattenBody(s), true
-	}
-	card := ""
-	if title, dom, rest, ok := snCard(s); ok {
-		card, s = title+" ("+dom+")", rest
-	}
-	s = snImageRe.ReplaceAllString(s, "")
-	s = snFileRe.ReplaceAllString(s, "")
-	// Code is kept as written: set aside while the formatting is flattened.
-	var code []string
-	s = snFenceRe.ReplaceAllStringFunc(s, func(m string) string {
-		inner := strings.TrimSuffix(strings.TrimPrefix(m, "```"), "```")
-		if first, rest, cut := strings.Cut(inner, "\n"); cut && !strings.ContainsAny(strings.TrimSpace(first), " \t") {
-			inner = rest // the language tag
-		}
-		code = append(code, strings.Trim(inner, "\n"))
-		return "\x00" + strconv.Itoa(len(code)-1) + "\x00"
-	})
-	s = flattenMarkdown(s)
-	for i, c := range code {
-		s = strings.Replace(s, "\x00"+strconv.Itoa(i)+"\x00", c, 1)
-	}
-	if card != "" {
-		s += "\n" + card
-	}
-	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	out := make([]string, 0, len(lines))
-	blank := 0
-	for _, l := range lines {
-		l = strings.TrimRight(l, " \t\r")
-		if l == "" {
-			blank++
-			if blank > 1 {
-				continue
-			}
-		} else {
-			blank = 0
-		}
-		out = append(out, l)
-	}
-	return strings.TrimSpace(strings.Join(out, "\n")), true
 }
 
 // lastSaidLook is how far LastSaid looks back past a blocked sender.

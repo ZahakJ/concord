@@ -146,7 +146,7 @@ func (b *Bridge) UseDeviceSecret(slotID, u []byte) error {
 		return identity.ErrNoDeviceSlot
 	}
 	// startLocked closes the gate if the app went to the background meanwhile.
-	return b.startLocked(appsvc.Config{DataDir: dataDir, DeviceSlotID: slotID, DeviceSecret: u}, "device")
+	return b.startLocked(appsvc.Config{DataDir: dataDir, DeviceSlotID: slotID, DeviceSecret: u})
 }
 
 // EnrolDeviceSecret turns fingerprint unlock on: it adds a slot sealed under

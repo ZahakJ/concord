@@ -211,7 +211,7 @@ func (b *Bridge) ConfirmWipe(ticket, typed string) error {
 		_ = b.svc.Close()
 		b.svc = nil
 		b.setGate(false)
-		b.sessionEnded("wipe")
+		b.sessionEnded()
 		closed = true
 	})
 	if !closed && errors.Is(err, identity.ErrKeystoreChanged) {
@@ -221,7 +221,7 @@ func (b *Bridge) ConfirmWipe(ticket, typed string) error {
 			_ = b.svc.Close()
 			b.svc = nil
 			b.setGate(false)
-			b.sessionEnded("wipe")
+			b.sessionEnded()
 			b.lockReason = LockSignedOut
 			b.mu.Unlock()
 			if b.OnPresence != nil {
