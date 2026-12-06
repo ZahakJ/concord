@@ -52,7 +52,6 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ConcordCorePlugin.class);
         registerPlugin(CallAudioPlugin.class);
         registerPlugin(PickerPlugin.class);
-        registerPlugin(ConcordDmPlugin.class);
         // Capacitor's WebView, CapacitorHttp and CapacitorCookies plugins, replaced by empty ones of the same
         // name (FrameGuard). A server path an older build let page script persist is dropped before the bridge reads it.
         registerPlugin(NoWebViewPlugin.class);

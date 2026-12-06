@@ -4,8 +4,6 @@ android {
     namespace = "app.concord.mobile"
     buildFeatures {
         buildConfig = true
-        // DmService's two AIDL files (src/main/aidl): the DM slice's wire with Jayb.
-        aidl = true
     }
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
@@ -88,6 +86,8 @@ dependencies {
     // WebViewGate: refuse a WebView without WEB_MESSAGE_LISTENER (the same version Capacitor uses).
     implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     testImplementation "junit:junit:$junitVersion"
+    // Retired.sweep(Context) against a real Context (prefs, files, notification channels).
+    testImplementation "org.robolectric:robolectric:4.17"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')

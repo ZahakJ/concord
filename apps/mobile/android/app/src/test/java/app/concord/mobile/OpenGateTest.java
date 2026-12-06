@@ -7,7 +7,7 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
-/** Only Concord itself opens a conversation (jaybos CONTRACTS.md §5, review D1). */
+/** Which conversation links reach the page (review D1). */
 public class OpenGateTest {
     private static final String ID = "0123456789abcdef0123456789abcdef";
 
@@ -22,20 +22,29 @@ public class OpenGateTest {
     }
 
     @Test
-    public void everyConversationShapeNeedsTheGate() {
+    public void everyConversationShapeIsRecognised() {
         for (String u : new String[] {"concord://open?c=" + ID, "concord://channel?id=" + ID, "CONCORD://Channel?id=x",
                 "concord:open?c=x", " concord://open", "concord://open/x"}) {
             assertTrue(u, OpenGate.isConversationLink(u));
         }
         assertFalse(OpenGate.isConversationLink("concord://link?c=CL1abc"));
         assertFalse(OpenGate.isConversationLink(null));
-        // Jayb's "Turn on in Concord" rides the same gate.
-        assertTrue(OpenGate.isConversationLink("concord://settings?s=dm"));
-        assertTrue(OpenGate.isConversationLink("CONCORD:settings?s=dm&on=1"));
-        assertTrue(OpenGate.settingsLink("concord://settings?s=dm"));
-        assertFalse(OpenGate.settingsLink("concord://settings?s=dm&on=1"));
-        assertFalse(OpenGate.settingsLink("concord://settings?s=privacy"));
-        assertFalse(OpenGate.settingsLink(null));
+        assertFalse(OpenGate.isConversationLink("concord://settings?s=dm"));
+    }
+
+    @Test
+    public void everyConversationLinkNeedsTheSecret() {
+        String s = "ab".repeat(32);
+        // Review D1 (0.65.0): opening marks read, so even a well-formed open link from a web page or another app is dropped.
+        assertFalse(OpenGate.keeps("concord://open?c=" + ID, null, s));
+        assertFalse(OpenGate.keeps("concord://open?c=" + ID, "wrong", s));
+        for (String u : new String[] {"concord://open?c=" + ID, "concord://channel?id=" + ID, "CONCORD://Channel?id=x", "concord:open?c=x",
+                "concord://open?c=" + ID + "&send=hi", "concord://open/x", "concord://open?c=a%2Fb"}) {
+            assertFalse(u, OpenGate.keeps(u, null, s));
+            assertFalse(u, OpenGate.keeps(u, "ab".repeat(31) + "ac", s));
+            assertTrue(u, OpenGate.keeps(u, s, s));
+        }
+        assertTrue(OpenGate.keeps("concord://link?c=CL1abc", null, s));
     }
 
     @Test

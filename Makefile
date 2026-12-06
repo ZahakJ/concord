@@ -219,8 +219,9 @@ android-app: frontend android-core
 	# The built APK, jars included: addJavascriptInterface only where it can't run (scripts/check-apk-jsi.mjs).
 	node scripts/check-apk-jsi.test.mjs
 	node scripts/check-apk-jsi.mjs apps/mobile/android/app/build/outputs/apk/release/app-release.apk
-	# Jayb's card readers: no debug key in what ships (jaybos CONTRACTS.md §1).
-	node scripts/check-card-readers.mjs --merged apps/mobile/android/app
+	# Only MainActivity is exported; no permission of Concord's own, no other app's key.
+	node scripts/check-exports.mjs apps/mobile/android/app/src/main/AndroidManifest.xml
+	node scripts/check-exports.mjs --merged apps/mobile/android
 	cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk \
 		apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)-android.apk
 	@echo "built apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)-android.apk"

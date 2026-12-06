@@ -13,8 +13,8 @@ import concord.Node;
 
 /**
  * When the App Lock gate closes (LockWindow): at screen-off; after the window
- * in the background; on every stop with "every open"; and when Jayb asks
- * (LockReceiver). The core decides whether App Lock applies at all.
+ * in the background; and on every stop with "every open". The core decides
+ * whether App Lock applies at all.
  */
 final class AppLockTimer {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -82,7 +82,8 @@ final class AppLockTimer {
     }
 
     /**
-     * Jayb's "lock everything now": the gate closes; where App Lock does not
+     * A panic lock (one that landed while an unlock was opening the gate,
+     * BioUnlock.open): the gate closes; where App Lock does not
      * apply (it is off, or there is no fingerprint enrolment), the session ends
      * instead, so the next open needs the passphrase. Never conditional.
      */
@@ -92,30 +93,10 @@ final class AppLockTimer {
         Node n = NodeHolder.get();
         if (n == null) return;
         try {
-            if (!n.engageAppLock() && unlocked(n)) {
-                // A panic lock's Logout is not the owner's own sign-out: the DM
-                // switch stays as it is and no signed-out mark is set (DM-SLICE
-                // §6). The forced flag already blocks a silent grant.
-                markPanicLogout();
-                n.dispatchJSON("Logout", "[]");
-            }
+            if (!n.engageAppLock() && unlocked(n)) n.dispatchJSON("Logout", "[]");
         } catch (Exception ignored) {
         }
         PickerPlugin.lockNow();
-    }
-
-    private static final java.util.concurrent.atomic.AtomicLong PANIC_LOGOUT_AT = new java.util.concurrent.atomic.AtomicLong();
-    /** How long after panic()'s Logout its SessionEnded("logout") still counts as the panic's. */
-    static final long PANIC_LOGOUT_MS = 10_000;
-
-    static void markPanicLogout() {
-        PANIC_LOGOUT_AT.set(android.os.SystemClock.elapsedRealtime());
-    }
-
-    /** SessionEnded("logout") asks once: was this panic()'s Logout? */
-    static boolean takePanicLogout() {
-        long at = PANIC_LOGOUT_AT.getAndSet(0);
-        return at != 0 && android.os.SystemClock.elapsedRealtime() - at < PANIC_LOGOUT_MS;
     }
 
     private static boolean unlocked(Node n) {

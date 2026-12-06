@@ -68,7 +68,7 @@
   import { bioMessage, unlockWithBiometric } from "./lib/biometric.js";
   import { fingerprintUsed } from "./lib/passnudge.js";
   import PassNudge from "./PassNudge.svelte";
-  import { initDeepLinks, consumePendingChannel, consumePendingSettings } from "./lib/deeplink.js";
+  import { initDeepLinks, consumePendingChannel } from "./lib/deeplink.js";
   import { closeSearch } from "./lib/search.js";
   import { armGuildSetup } from "./lib/setup.js";
   import { templateById, slugChannelName } from "./lib/guildtemplates.js";
@@ -867,8 +867,6 @@
     // guild list only exists now, so this is the first moment it can be opened.
     const pending = consumePendingChannel();
     if (pending) jumpToChannel(pending).catch(() => {});
-    // Jayb's "Turn on in Concord", parked the same way.
-    if (consumePendingSettings()) S.modal = { kind: "privacy" };
     // Likewise a share that arrived before login: the composer exists (or is
     // about to — insertShare retries while it mounts) only from here on.
     if (pendingShareText) {

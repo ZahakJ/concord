@@ -1,9 +1,9 @@
 // openlink.js — which conversation a concord:// link asks to open, if any.
 //
 // Two shapes open a conversation, and nothing else:
-//   concord://open?c=<id>       from another of the owner's apps (Jayb's board;
-//                               jaybos CONTRACTS.md §5)
 //   concord://channel?id=<id>   a tapped message notification
+//   concord://open?c=<id>       the same, in an older shape
+// On Android both reach the page only when Concord itself sent them (OpenGate).
 // The whole URL must be exactly that: one parameter, an id of 1 to 64
 // characters of [A-Za-z0-9_-], no fragment, no second parameter, nothing
 // encoded. Anything else is no conversation (""), and the caller does nothing.
@@ -25,17 +25,4 @@ export function conversationFromURL(url) {
 // the device-linking path never sees it.
 export function isConversationLink(url) {
   return /^concord:\/\/(open|channel)(\?|$|\/)/i.test(url || "");
-}
-
-// The one settings screen another of the owner's apps may open: Jayb's "Turn
-// on in Concord" opens the "Direct messages in Jayb" switch (DM-SLICE §6), and
-// nothing more. Exactly concord://settings?s=dm; anything else is "".
-export function settingsFromURL(url) {
-  return url === "concord://settings?s=dm" ? "dm" : "";
-}
-
-// isSettingsLink: a concord://settings link of any shape, valid or not, so the
-// device-linking path never sees it.
-export function isSettingsLink(url) {
-  return /^concord:\/\/settings(\?|$|\/)/i.test(url || "");
 }

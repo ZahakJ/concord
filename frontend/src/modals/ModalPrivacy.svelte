@@ -24,7 +24,6 @@
     LOCK_WINDOWS,
   } from "../lib/biometric.js";
   import { humanError } from "../lib/errors.js";
-  import { dmState, setDm, countsLine } from "../lib/dmoptin.js";
   import { S, setPref, flash, setOffDeviceSearch } from "../lib/state.svelte.js";
   import { refreshReadReceiptsSetting } from "../lib/receipts.svelte.js";
 
@@ -98,23 +97,6 @@
     if (code !== "ok" && code !== "cancelled") flash("The lock time wasn't changed. Try again.", "error");
     await refreshBio();
   }
-  // "Direct messages in Jayb" (phone): the switch is native; on asks for a
-  // fingerprint the phone's unlock cannot stand in for, off is at once.
-  let dm = $state({ supported: false, on: false, available: false, reads: 0, sends: 0, images: 0, refused: 0 });
-  let dmBusy = $state(false);
-  async function toggleDm() {
-    if (dmBusy) return;
-    dmBusy = true;
-    const want = !dm.on;
-    const r = await setDm(want);
-    dmBusy = false;
-    dm = r.state.supported ? r.state : await dmState();
-    if (want && r.code === "ok") flash("Jayb can show your direct messages while it is open.", "info");
-    else if (!want) flash("Jayb no longer has your direct messages.", "info");
-    else if (r.code === "unavailable") flash("This needs a fingerprint set up on this phone.", "error");
-    else if (r.code !== "cancelled") flash("It wasn't turned on. Try again.", "error");
-  }
-
   async function toggleAppLock() {
     try {
       await api.setAppLock(!appLockOn);
@@ -126,7 +108,6 @@
 
   onMount(async () => {
     refreshBio();
-    if (S.isMobile) dmState().then((v) => (dm = v));
     try {
       const cfg = await api.callIceServers();
       mediaRelay = cfg?.relayAvailable === true;
@@ -526,19 +507,6 @@
           </div>
         </SettingRow>
       {/if}
-    {/if}
-    {#if S.isMobile && dm.supported}
-      <SettingRow
-        icon="lock"
-        title="Direct messages in Jayb"
-        sub={dm.on
-          ? `Jayb reads and sends your direct messages while it is open. ${countsLine(dm)}`
-          : "Let Jayb read and send your direct messages while it is open"}
-        info="With this on, Jayb on this phone can read your direct messages and group DMs, send text replies as you, see their pictures, and reach the latest 500 messages of each conversation, while Jayb is open. Concord keeps every key and the message store; Jayb keeps nothing on disk. It asks for your fingerprint to turn on, and turns off at once with one tap here. Signing out turns it off. With App Lock off, unlocking messages for Jayb also unlocks Concord."
-        checked={dm.on}
-        disabled={dmBusy || (!dm.on && !dm.available)}
-        onclick={toggleDm}
-      />
     {/if}
     <SettingRow
       icon="trash"

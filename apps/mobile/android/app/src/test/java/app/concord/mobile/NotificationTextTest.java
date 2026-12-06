@@ -8,7 +8,7 @@ import org.junit.Test;
 public class NotificationTextTest {
     private static final String YT = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
     private static final String THUMB = "![image](concord://attach/v2/" + "a".repeat(64) + "/" + "B".repeat(75)
-        + "/jpeg/480x270/2//UmljayBBc3RsZXk)";
+        + "/jpeg/480x270/2//TmV2ZXIgR29ubmE)";
 
     @Test
     public void aRetiredPreviewRiderLeavesNoWord() {
