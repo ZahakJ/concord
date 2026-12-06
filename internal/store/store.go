@@ -50,6 +50,8 @@ type Store struct {
 	// forget the pages it has read. Guarded by capMu.
 	capMu        sync.RWMutex
 	chronicleCap int64
+	// pqMu serialises read-modify-write of the mailbox pins (mbxpq.go).
+	pqMu sync.Mutex
 
 	// emoji caches each guild's custom emoji rows. The sidebar asks for every
 	// guild's set on each refresh, and each set is a handful of inline images
@@ -554,6 +556,9 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 		return err
 	}
 	if err := s.migrateChroniclePins(); err != nil {
+		return err
+	}
+	if err := s.migrateMailboxPQ(); err != nil {
 		return err
 	}
 	if err := s.migrateImportPins(); err != nil {

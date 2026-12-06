@@ -28,6 +28,7 @@ import (
 	"github.com/ZahakJ/concord/internal/crypto/mls"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/mbxseal"
 	cnet "github.com/ZahakJ/concord/internal/net"
 	"github.com/ZahakJ/concord/internal/store"
 )
@@ -514,10 +515,18 @@ type Service struct {
 	// previews caches link-preview scrapes (see preview.go).
 	previews *previewCache
 
-	// Mailbox: X25519 keypair for sealing offline envelopes, and the parsed
-	// rendezvous nodes that host our mailbox (see mailbox.go).
-	mbxPriv [32]byte
-	mbxPub  [32]byte
+	// Mailbox: the hybrid (ML-KEM-768 + X25519) mailbox keys, both derived
+	// from the account seed, the X25519 public half older builds know us by,
+	// and this device's signed advert (see mailbox.go, mailboxpq.go).
+	mbxKeys   *mbxseal.Keys
+	mbxPub    [32]byte
+	mbxAdvert []byte
+	// mbxPins mirrors the store's pinned hybrid devices, keyed by pinKey.
+	// mbxPinMu guards it; writes go through the store's pin lock first.
+	mbxPinMu sync.RWMutex
+	mbxPins  map[string]*mbxseal.Advert
+	// mbxRequirePQ refuses classical envelopes from everyone (require_pq).
+	mbxRequirePQ atomic.Bool
 	// mbxTick counts heal ticks so the mailbox sweep can run on a slower beat
 	// than the loop it rides (see sweepMailbox). Only touched from that loop.
 	mbxTick int
@@ -671,6 +680,10 @@ type Profile struct {
 	// MailboxPub is this member's X25519 mailbox key, shared so others can seal
 	// offline envelopes to them (see mailbox.go). Not user-facing.
 	MailboxPub []byte `json:"mbx,omitempty"`
+	// MailboxPQ is the signed adverts of this account's devices that open
+	// hybrid envelopes (mbxseal.Advert). Pinned on arrival, never stored in
+	// the profile row; older builds ignore it.
+	MailboxPQ [][]byte `json:"mbxpq,omitempty"`
 	// Activity is the structured rich-presence payload (now playing: art,
 	// duration, position snapshot). Ephemeral — never persisted, never hashed
 	// into the sync inventory, and on the wire it is the ONLY thing a change of
@@ -1192,6 +1205,10 @@ type PeerPresence struct {
 type Config struct {
 	// DataDir is where the keystore and database live.
 	DataDir string
+	// mailboxClassicalOnly makes this service behave, for the mailbox, like a
+	// build from before envelope version 2: no advert, version 1 only. Tests
+	// use it to stand in for an older peer.
+	mailboxClassicalOnly bool
 	// Passphrase unlocks the identity keystore.
 	Passphrase string
 	// DeviceSlotID and DeviceSecret, when DeviceSecret is set, unlock it
@@ -1379,7 +1396,11 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		bootstrap:        bootstrap,
 		erase:            newEraseGate(),
 	}
-	s.mbxPriv, s.mbxPub = deriveMailboxKeys(id)
+	if err := s.initMailboxKeys(cfg.mailboxClassicalOnly); err != nil {
+		_ = host.Close()
+		_ = st.Close()
+		return nil, fmt.Errorf("app: mailbox keys: %w", err)
+	}
 	ps.OnOverflow(s.noteLiveGap)
 
 	// Before ANYTHING else reads the account: has this device been unlinked?
@@ -2240,7 +2261,7 @@ func (s *Service) selfProfileFields() Profile {
 	return Profile{
 		Name: s.DisplayName(), Status: status, Emoji: emoji, Color: color, Avatar: avatar,
 		Banner: banner, Presence: presence, Bio: bio, Birthday: birthday,
-		MailboxPub: s.mbxPub[:], Activity: act,
+		MailboxPub: s.mbxPub[:], MailboxPQ: s.ownMailboxAdverts(), Activity: act,
 		Games: decodeGames(rawGames), Color2: color2, Frame: frame, Effect: effect, Style: style,
 		// This device read its own games out of the store, so whatever it says
 		// — including "none" — is the truth about this account's collection.
@@ -2544,6 +2565,11 @@ func (s *Service) rememberNick(guildID, fingerprint, nick string) {
 // announce, invite handshake, history sync). Reports whether the fingerprint
 // was previously unknown.
 func (s *Service) learnProfile(fingerprint string, p Profile) bool {
+	// Adverts first, and for our own account too: they are signed by the
+	// account they name and pinned on their own, whatever the profile's
+	// fate below. Never kept in the profile itself.
+	s.learnMailboxAdverts(fingerprint, p.MailboxPQ)
+	p.MailboxPQ = nil
 	if fingerprint == "" || fingerprint == s.id.Fingerprint() {
 		return false
 	}

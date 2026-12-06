@@ -2782,6 +2782,7 @@ type guildMeta struct {
 	TypingOn    *bool           `json:"typingOn,omitempty"` // typing_pref (Notes only): the account's choice, stamped by UpdatedAt
 	Bio         string          `json:"bio,omitempty"`
 	MailboxPub  []byte          `json:"mbx,omitempty"`
+	MailboxPQ   [][]byte        `json:"mbxpq,omitempty"`     // profile: signed hybrid mailbox adverts (mailboxpq.go)
 	Activity    *Activity       `json:"activity,omitempty"`  // profile + activity: structured now-playing
 	Games       []Game          `json:"games,omitempty"`     // profile: curated game collection
 	Color2      string          `json:"color2,omitempty"`    // profile: gradient partner color
@@ -2906,7 +2907,7 @@ func profileFrame(p Profile, fingerprint string) guildMeta {
 	return guildMeta{
 		Type: "profile", Fingerprint: fingerprint,
 		Name: p.Name, Status: p.Status, Emoji: p.Emoji, Color: p.Color, Avatar: p.Avatar,
-		Banner: p.Banner, Presence: p.Presence, Bio: p.Bio, MailboxPub: p.MailboxPub,
+		Banner: p.Banner, Presence: p.Presence, Bio: p.Bio, MailboxPub: p.MailboxPub, MailboxPQ: p.MailboxPQ,
 		Activity: p.Activity, Games: p.Games,
 		Color2: p.Color2, Frame: p.Frame, Effect: p.Effect, Style: p.Style,
 		UpdatedAt: p.UpdatedAt,
@@ -2916,7 +2917,7 @@ func profileFrame(p Profile, fingerprint string) guildMeta {
 func profileFromFrame(m guildMeta) Profile {
 	return Profile{
 		Name: m.Name, Status: m.Status, Emoji: m.Emoji, Color: m.Color, Avatar: m.Avatar,
-		Banner: m.Banner, Presence: m.Presence, Bio: m.Bio, MailboxPub: m.MailboxPub,
+		Banner: m.Banner, Presence: m.Presence, Bio: m.Bio, MailboxPub: m.MailboxPub, MailboxPQ: m.MailboxPQ,
 		Activity: m.Activity, Games: m.Games,
 		Color2: m.Color2, Frame: m.Frame, Effect: m.Effect, Style: m.Style,
 		UpdatedAt: m.UpdatedAt,
@@ -4473,6 +4474,7 @@ func (s *Service) flagUndecryptable(groupID []byte) {
 type pendingCipher struct {
 	ct    []byte
 	added time.Time
+	lane  *mbxLane // set when it came in a mailbox envelope (mailboxpq.go)
 }
 
 // pendingCipherTTL bounds how long an unreadable ciphertext is kept for retry.
@@ -4486,6 +4488,10 @@ const pendingCipherCap = 64
 
 // stashCiphertext keeps an undecryptable channel message for a later retry.
 func (s *Service) stashCiphertext(groupID, ct []byte) {
+	s.stashCiphertextVia(groupID, ct, nil)
+}
+
+func (s *Service) stashCiphertextVia(groupID, ct []byte, lane *mbxLane) {
 	key := string(groupID)
 	s.pendingCTMu.Lock()
 	defer s.pendingCTMu.Unlock()
@@ -4496,7 +4502,7 @@ func (s *Service) stashCiphertext(groupID, ct []byte) {
 	if len(q) >= pendingCipherCap {
 		q = q[1:]
 	}
-	s.pendingCT[key] = append(q, pendingCipher{ct: ct, added: time.Now()})
+	s.pendingCT[key] = append(q, pendingCipher{ct: ct, added: time.Now(), lane: lane})
 }
 
 // retryPendingCiphertexts re-attempts every stashed ciphertext for a group.
@@ -4519,7 +4525,7 @@ func (s *Service) retryPendingCiphertexts(groupID []byte) {
 		// deliverCiphertext, not receiveCiphertext: a still-unreadable entry
 		// must be re-queued by age here, not re-stashed as brand new (which
 		// would also re-kick recovery and make the stash immortal).
-		if !s.deliverCiphertext(groupID, p.ct) && time.Since(p.added) < pendingCipherTTL {
+		if !s.deliverCiphertextVia(groupID, p.ct, p.lane) && time.Since(p.added) < pendingCipherTTL {
 			keep = append(keep, p)
 		}
 	}
@@ -4545,7 +4551,14 @@ func (s *Service) pendingCiphertexts(groupID []byte) int {
 // notify the UI. A message we cannot read yet is kept and retried — see
 // deliverCiphertext for the delivery half and the stash for the retry half.
 func (s *Service) receiveCiphertext(groupID, ct []byte) {
-	if s.deliverCiphertext(groupID, ct) {
+	s.receiveCiphertextVia(groupID, ct, nil)
+}
+
+// receiveCiphertextVia is receiveCiphertext for a ciphertext that may have
+// come in a mailbox envelope (lane non-nil), whose downgrade check must run
+// after decryption, now or on a retry from the stash.
+func (s *Service) receiveCiphertextVia(groupID, ct []byte, lane *mbxLane) {
+	if s.deliverCiphertextVia(groupID, ct, lane) {
 		return
 	}
 	// A message arrived, was addressed to a group we are in, and we could not
@@ -4564,7 +4577,7 @@ func (s *Service) receiveCiphertext(groupID, ct []byte) {
 	// re-add heal if no reachable member can bridge us. The "Catching up…"
 	// banner appears only when recovery finds a real gap — not for a
 	// two-millisecond race.
-	s.stashCiphertext(groupID, ct)
+	s.stashCiphertextVia(groupID, ct, lane)
 	s.flagUndecryptable(groupID)
 }
 
@@ -4573,12 +4586,19 @@ func (s *Service) receiveCiphertext(groupID, ct []byte) {
 // channel, mutes, duplicates) still counts as delivered — those messages are
 // finished, not pending.
 func (s *Service) deliverCiphertext(groupID, ct []byte) bool {
+	return s.deliverCiphertextVia(groupID, ct, nil)
+}
+
+func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 	msg, err := s.mls.Decrypt(s.ctx, groupID, ct)
 	if err != nil {
 		// A frame naming a generation far past its sender's (secrettree) can
 		// never be read: it is consumed here, so neither the stash nor its
 		// retries pay for it again.
 		return errors.Is(err, secrettree.ErrGenerationTooFar)
+	}
+	if lane != nil && !s.admitMailbox(groupID, msg.SenderID, msg.Plaintext, lane) {
+		return true // refused by policy and kept (mailboxpq.go): finished
 	}
 	var m domain.Message
 	if err := json.Unmarshal(msg.Plaintext, &m); err != nil {

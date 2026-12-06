@@ -130,6 +130,10 @@ const maxDigestOps = 4096
 // selfWireProfile), which is what makes this hash stand still.
 func digestProfile(p Profile) string {
 	p.Activity = nil
+	// Mailbox adverts are pinned on arrival and never kept in a stored
+	// profile, so our own copy (which carries them) and a peer's copy of it
+	// (which does not) must digest alike, or sync would resend it forever.
+	p.MailboxPQ = nil
 	return digestOf(p)
 }
 
