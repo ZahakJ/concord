@@ -27,6 +27,8 @@ final class NodeHolder {
     static synchronized Node ensureStarted(Context ctx) throws Exception {
         if (node == null) {
             Context app = ctx.getApplicationContext();
+            // What 0.68.0's launcher bridge stored: gone before anything starts.
+            Retired.sweep(app);
             File dataDir = new File(app.getFilesDir(), "concord");
             node = Concord.start(dataDir.getAbsolutePath());
             NativeNotifier.attach(app, node);
@@ -35,8 +37,6 @@ final class NodeHolder {
             // foreground service because this is the one place whose lifetime
             // is the core's own — see NetworkWatch.
             NetworkWatch.attach(app, node);
-            // The DM slice's events and the owner's switch, at every boot (DmHub).
-            DmHub.attachCore(app, node);
         }
         return node;
     }

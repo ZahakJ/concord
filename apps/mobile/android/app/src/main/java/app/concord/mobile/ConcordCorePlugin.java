@@ -390,7 +390,6 @@ public class ConcordCorePlugin extends Plugin {
     // decrypted locally. Tapping opens the app. Needs no Firebase/push creds.
     private static final String MSG_CHANNEL_ID = "concord_messages";
     static final int MSG_NOTIF_ID = 2; // package-private: MarkReadReceiver cancels by it
-    private static final String MSG_QUIET_CHANNEL_ID = "concord_messages_quiet";
 
     // The stacked lines behind each conversation's entry live in TrayHistory.
 
@@ -425,27 +424,6 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve();
     }
 
-    /**
-     * The page's unread counts for Jayb's tile ({counts: {conversationId: n}},
-     * lib/unreadcard.js): numbers only, capped, at most 2000 conversations.
-     * They replace the stored card and clear its "partial" mark (CardsProvider).
-     */
-    @PluginMethod
-    public void setUnreadSummary(PluginCall call) {
-        JSObject in = call.getObject("counts");
-        java.util.Map<String, Long> counts = new java.util.LinkedHashMap<>();
-        if (in != null) {
-            java.util.Iterator<String> keys = in.keys();
-            while (keys.hasNext() && counts.size() < UnreadSummary.MAX_CONVERSATIONS) {
-                String id = keys.next();
-                long n = in.optLong(id, 0);
-                if (UnreadSummary.validId(id) && n > 0) counts.put(id, n);
-            }
-        }
-        UnreadCard.replace(getContext(), counts);
-        call.resolve();
-    }
-
     @PluginMethod
     public void postNotification(PluginCall call) {
         postMessageNotification(
@@ -465,15 +443,6 @@ public class ConcordCorePlugin extends Plugin {
     // other instead of stacking. Both paths therefore carry the same actions,
     // Reply included, without either knowing about them.
     static void postMessageNotification(Context ctx, String title, String body, String tag, String id) {
-        postMessageNotification(ctx, title, body, tag, id, false);
-    }
-
-    /**
-     * silent: a shade entry with no heads-up, sound or vibration, on its own
-     * low-importance channel (DM-SLICE §4.4: Jayb shows Messages, so the
-     * message is quieted, never dropped).
-     */
-    static void postMessageNotification(Context ctx, String title, String body, String tag, String id, boolean silent) {
         // The "Notification shows" setting, applied here as well as in JS: the
         // native DM path (NativeNotifier) posts with no JavaScript running, so
         // this is the one place both routes pass. Idempotent on text JS has
@@ -489,14 +458,12 @@ public class ConcordCorePlugin extends Plugin {
             if (lines == null) return;
             // A burst in one conversation sounds once: inside the gap the entry is
             // updated with setOnlyAlertOnce, no sound and no second heads-up.
-            boolean quiet = silent;
-            if (!silent) {
-                synchronized (LAST_ALERT) {
-                    quiet = !AlertRules.shouldAlert(LAST_ALERT.get(tag), now);
-                    if (!quiet) LAST_ALERT.put(tag, now);
-                }
+            boolean quiet;
+            synchronized (LAST_ALERT) {
+                quiet = !AlertRules.shouldAlert(LAST_ALERT.get(tag), now);
+                if (!quiet) LAST_ALERT.put(tag, now);
             }
-            render(ctx, tag, lines, quiet || silent, silent);
+            render(ctx, tag, lines, quiet);
         }
     }
 
@@ -511,14 +478,14 @@ public class ConcordCorePlugin extends Plugin {
      */
     static void postReplyResult(Context ctx, String tag, String text, boolean sent) {
         synchronized (TRAY_LOCK) {
-            render(ctx, tag, TrayHistory.append(tag, new TrayHistory.Line(null, text, System.currentTimeMillis(), !sent)), true, false);
+            render(ctx, tag, TrayHistory.append(tag, new TrayHistory.Line(null, text, System.currentTimeMillis(), !sent)), true);
         }
     }
 
     /** An empty reply: nothing to add, but the spinner still needs an update. */
     static void repostQuietly(Context ctx, String tag) {
         synchronized (TRAY_LOCK) {
-            render(ctx, tag, TrayHistory.snapshot(tag), true, false);
+            render(ctx, tag, TrayHistory.snapshot(tag), true);
         }
     }
 
@@ -553,7 +520,7 @@ public class ConcordCorePlugin extends Plugin {
                     clearNotificationHistory(tag);
                     break;
                 case REPOST:
-                    render(ctx, tag, rest, true, false);
+                    render(ctx, tag, rest, true);
                     break;
                 default:
                     break;
@@ -589,7 +556,7 @@ public class ConcordCorePlugin extends Plugin {
     // an update the user is already looking at (the result of their own
     // reply), and for a message inside its conversation's alert gap
     // (AlertRules.ALERT_GAP_MS), so a burst sounds once.
-    private static void render(Context ctx, String tag, ArrayDeque<TrayHistory.Line> lines, boolean quiet, boolean silent) {
+    private static void render(Context ctx, String tag, ArrayDeque<TrayHistory.Line> lines, boolean quiet) {
         NotificationManager nm =
             (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
 
@@ -598,14 +565,7 @@ public class ConcordCorePlugin extends Plugin {
                 MSG_CHANNEL_ID, "Messages", NotificationManager.IMPORTANCE_HIGH);
             ch.setDescription("New messages and mentions.");
             nm.createNotificationChannel(ch);
-            if (silent) {
-                NotificationChannel q = new NotificationChannel(
-                    MSG_QUIET_CHANNEL_ID, "Messages while Jayb shows them", NotificationManager.IMPORTANCE_LOW);
-                q.setDescription("Messages Jayb is showing: in the shade, with no sound and no pop-up.");
-                nm.createNotificationChannel(q);
-            }
         }
-        final String channel = silent ? MSG_QUIET_CHANNEL_ID : MSG_CHANNEL_ID;
 
         // ACTION_VIEW + concord://channel?id=<tag>: the tap has to land in the
         // conversation it announced. A bare launch intent dropped the user
@@ -613,10 +573,12 @@ public class ConcordCorePlugin extends Plugin {
         // the way into the app — cost a hamburger tap and a scroll every time.
         // Capacitor surfaces this to appUrlOpen (warm) and getLaunchUrl (cold);
         // lib/deeplink.js routes it.
-        // 0.68: through DmTapActivity, which hands the conversation to Jayb
-        // while Jayb shows Messages (DM-SLICE §4.4) and otherwise opens it here
-        // with the same gated link as before (OpenGate).
-        Intent launch = DmTapActivity.intent(ctx, tag);
+        Intent launch = new Intent(ctx, MainActivity.class);
+        launch.setAction(Intent.ACTION_VIEW);
+        launch.setData(Uri.parse("concord://channel?id=" + Uri.encode(tag)));
+        launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        // Concord's own tap: gated, so MainActivity keeps the link (OpenGate).
+        OpenGate.stamp(ctx, launch);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             piFlags |= PendingIntent.FLAG_IMMUTABLE;
@@ -667,7 +629,7 @@ public class ConcordCorePlugin extends Plugin {
         PendingIntent mrPi = PendingIntent.getBroadcast(ctx, tag.hashCode(), markRead, piFlags);
 
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            ? new Notification.Builder(ctx, channel)
+            ? new Notification.Builder(ctx, MSG_CHANNEL_ID)
             : new Notification.Builder(ctx);
         b.setContentTitle(title)
             .setContentText(text)
@@ -679,7 +641,7 @@ public class ConcordCorePlugin extends Plugin {
             .setDeleteIntent(delPi)
             .setOnlyAlertOnce(quiet)
             .setAutoCancel(true)
-            .setPriority(silent ? Notification.PRIORITY_LOW : Notification.PRIORITY_HIGH);
+            .setPriority(Notification.PRIORITY_HIGH);
         // Lock screen. "Full" is VISIBILITY_PRIVATE: on a secured lock screen
         // the system swaps in the public version, which says what "Nothing"
         // says, so message text and names appear only once unlocked. "Name
@@ -689,7 +651,7 @@ public class ConcordCorePlugin extends Plugin {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             if (full) {
                 Notification.Builder pub = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? new Notification.Builder(ctx, channel)
+                    ? new Notification.Builder(ctx, MSG_CHANNEL_ID)
                     : new Notification.Builder(ctx);
                 pub.setContentTitle(GENERIC_TITLE)
                     .setContentText(GENERIC_BODY)

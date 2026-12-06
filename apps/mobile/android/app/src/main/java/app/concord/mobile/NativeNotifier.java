@@ -98,37 +98,9 @@ final class NativeNotifier implements concord.EventSink {
 
             String title = m.optString("senderName", "");
             if (title.isEmpty()) title = sender.length() > 9 ? sender.substring(0, 9) : sender;
-            final String t = title, body = preview(m.optString("content", "")), id = m.optString("id", "");
-            // Jayb's presence only quiets (DM-SLICE §4.4): never drops a message.
-            switch (DmRules.route(DmHub.effectivePresence(), chId)) {
-                case HOLD:
-                    // In front in Jayb: wait for Jayb's read mark (DmHub flushes
-                    // it audibly the moment Jayb's presence leaves it).
-                    DmHub.hold(new DmHub.Held(t, body, chId, id, System.currentTimeMillis(), sentAt(m.optString("sent", ""))));
-                    return;
-                case SILENT:
-                    ConcordCorePlugin.postMessageNotification(app, t, body, chId, id, true);
-                    break;
-                default:
-                    ConcordCorePlugin.postMessageNotification(app, t, body, chId, id);
-                    break;
-            }
-            long at = sentAt(m.optString("sent", ""));
-            DmHub.notePosted(chId, at > 0 ? at : System.currentTimeMillis());
-            // Jayb's tile: one more unread here, counted without the page (partial).
-            UnreadCard.bump(app, chId);
+            ConcordCorePlugin.postMessageNotification(app, title, preview(m.optString("content", "")), chId, m.optString("id", ""));
         } catch (Exception ignored) {
             // A malformed event must never take the sink down with it.
-        }
-    }
-
-    /** MessageView.sent (RFC 3339) in epoch ms; 0 when it does not parse (the hold then needs only a later mark). */
-    static long sentAt(String sent) {
-        if (sent == null || sent.isEmpty()) return 0;
-        try {
-            return java.time.OffsetDateTime.parse(sent).toInstant().toEpochMilli();
-        } catch (RuntimeException e) {
-            return 0;
         }
     }
 
