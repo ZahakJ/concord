@@ -4324,15 +4324,10 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 	return v, err
 }
 
-// gateShuts reports whether the gate refuses method. The gate is read under
-// b.mu: a call that arrives while a session is starting waits for the start,
-// and sees the gate as the start left it.
-func (b *Bridge) gateShuts(method string) bool {
-	shut, _ := b.gateShutsAt(method)
-	return shut
-}
-
-// gateShutsAt is gateShuts with the count of sessions started so far.
+// gateShutsAt reports whether the gate refuses method, with the count of
+// sessions started so far. The gate is read under b.mu: a call that arrives
+// while a session is starting waits for the start, and sees the gate as the
+// start left it.
 func (b *Bridge) gateShutsAt(method string) (bool, uint64) {
 	b.mu.Lock()
 	gated := b.gated.Load()
