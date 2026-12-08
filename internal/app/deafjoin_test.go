@@ -16,10 +16,16 @@ func TestJoinQuitRestartStillHears(t *testing.T) {
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
+	// The peer cache keeps no loopback address (Host.DialableAddrs), so the
+	// three listen on this machine's LAN address, and nothing wider.
+	lan := lanIP(t)
+	if lan == "" {
+		t.Skip("no private non-loopback interface; the peer cache would have no address to find the owner by")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	a := startService(t, ctx)
+	a := startServiceListening(t, ctx, lanListen(lan))
 	g, err := a.CreateGuild("Exp")
 	if err != nil {
 		t.Fatalf("CreateGuild: %v", err)
@@ -31,14 +37,14 @@ func TestJoinQuitRestartStillHears(t *testing.T) {
 	}
 	bDir, cDir := t.TempDir(), t.TempDir()
 	for _, dir := range []string{bDir, cDir} {
-		s := startServiceInDir(t, ctx, dir)
+		s := startServiceInDirListening(t, ctx, dir, lanListen(lan))
 		if _, err := s.JoinViaInvite(code); err != nil {
 			t.Fatalf("JoinViaInvite: %v", err)
 		}
 		_ = s.Close()
 	}
-	b := startServiceInDir(t, ctx, bDir)
-	c := startServiceInDir(t, ctx, cDir)
+	b := startServiceInDirListening(t, ctx, bDir, lanListen(lan))
+	c := startServiceInDirListening(t, ctx, cDir, lanListen(lan))
 	rb, rc := &recorder{}, &recorder{}
 	b.OnMessage(rb.add)
 	c.OnMessage(rc.add)

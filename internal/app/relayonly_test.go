@@ -117,7 +117,10 @@ func startNATed(t *testing.T, ctx context.Context, dir, boot, ownIP string, unre
 func relayOnlyPair(t *testing.T, ctx context.Context, boot string) (desk, phone *Service, textCh, voiceCh string) {
 	t.Helper()
 	deskDir, phoneDir := t.TempDir(), t.TempDir()
-	desk, phone, textCh, voiceCh = linkedPair(t, ctx, deskDir, phoneDir, boot)
+	// Side by side means a rendezvous that grants no circuits: with one in
+	// the link code, the code drops loopback (compactcode.RankAddrs) and the
+	// test nodes listen on nothing else.
+	desk, phone, textCh, voiceCh = linkedPair(t, ctx, deskDir, phoneDir, testRendezvous(t, ctx))
 
 	// The move: both devices go home to different networks. Their remembered
 	// direct addresses are useless there, so clear them like a changed network

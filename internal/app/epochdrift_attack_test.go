@@ -36,11 +36,15 @@ import (
 func natTrio(t *testing.T, ctx context.Context) (desk, phone, friend *Service, guildID, textCh string) {
 	t.Helper()
 	boot := productionRendezvous(t, ctx)
+	// Met side by side, on a rendezvous that grants no circuits: with one in
+	// the link and invite codes, the codes drop loopback
+	// (compactcode.RankAddrs) and the test nodes listen on nothing else.
+	setup := testRendezvous(t, ctx)
 	deskDir, phoneDir, friendDir := t.TempDir(), t.TempDir(), t.TempDir()
-	desk, phone, textCh, _ = linkedPair(t, ctx, deskDir, phoneDir, boot)
+	desk, phone, textCh, _ = linkedPair(t, ctx, deskDir, phoneDir, setup)
 	guildID = theGuild(t, desk).ID
 
-	friend = startServiceOn(t, ctx, friendDir, boot)
+	friend = startServiceOn(t, ctx, friendDir, setup)
 	if err := friend.SetDisplayName("Friend"); err != nil {
 		t.Fatalf("SetDisplayName: %v", err)
 	}

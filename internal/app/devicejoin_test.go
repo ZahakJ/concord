@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -73,12 +74,31 @@ func TestOfferedGuildIsRetriedOnceTheOwnerIsBack(t *testing.T) {
 	desk, phone, _, _ := linkedPair(t, ctx, t.TempDir(), phoneDir, boot)
 
 	// The owner comes back on the port it left from, as a desktop with a
-	// pinned port does, so the code the desk hands over still names it.
-	cyDir := t.TempDir()
-	if err := SaveListenPort(cyDir, freePort(t)); err != nil {
-		t.Fatalf("SaveListenPort: %v", err)
+	// pinned port does, so the code the desk hands over still names it. The
+	// desk builds that code from its peer cache, which keeps no loopback
+	// address (Host.DialableAddrs), so Cy listens on this machine's LAN
+	// address, with the port spelled in: a pinned port alone binds every
+	// interface (internal/net listenAddrs).
+	lan := lanIP(t)
+	if lan == "" {
+		t.Skip("no private non-loopback interface; the desk would remember no address for the owner")
 	}
-	cy := startServiceOn(t, ctx, cyDir, boot)
+	cyDir, port := t.TempDir(), freePort(t)
+	cyListen := []string{fmt.Sprintf("/ip4/%s/tcp/%d", lan, port), fmt.Sprintf("/ip4/%s/udp/%d/quic-v1", lan, port)}
+	startCy := func() *Service {
+		t.Helper()
+		svc, err := Start(ctx, Config{
+			DataDir: cyDir, Passphrase: "test-pass", DisableMDNS: true,
+			BootstrapPeers: []string{boot},
+			listenAddrs:    cyListen,
+		})
+		if err != nil {
+			t.Fatalf("Start Cy: %v", err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+		return svc
+	}
+	cy := startCy()
 	if err := cy.SetDisplayName("Cy"); err != nil {
 		t.Fatalf("SetDisplayName: %v", err)
 	}
@@ -109,7 +129,7 @@ func TestOfferedGuildIsRetriedOnceTheOwnerIsBack(t *testing.T) {
 		t.Fatal("the phone joined through an owner that was offline")
 	}
 
-	startServiceOn(t, ctx, cyDir, boot)
+	startCy()
 	waitUntil(t, 90*time.Second, func() bool { return holdsGuild(phone, g.ID) },
 		"the phone never got the guild once the owner was back")
 }

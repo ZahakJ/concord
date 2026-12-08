@@ -714,6 +714,7 @@ func RedeemLinkWatch(ctx context.Context, dataDir, code, passphrase, confirm str
 		EnableMDNS:     true,
 		EnableDHT:      len(bootstrap) > 0,
 		BootstrapPeers: bootstrap,
+		ListenAddrs:    testListenAddrs,
 	})
 	if err != nil {
 		return LinkResult{}, fmt.Errorf("app: link host: %w", err)

@@ -261,7 +261,7 @@ func TestLinkNewJoinerRefusesOldIssuer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := cnet.New(ctx, cnet.Config{Identity: old})
+	h, err := cnet.New(ctx, cnet.Config{Identity: old, ListenAddrs: testListenAddrs})
 	if err != nil {
 		t.Fatal(err)
 	}
