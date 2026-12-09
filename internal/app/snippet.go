@@ -41,8 +41,11 @@ var (
 	snRiderRe = regexp.MustCompile(`\[(?:fx|eph|ts|lp)\]\(concord://(?:fx|eph|ts|lp)/v1/[A-Za-z0-9_-]+\)`)
 	// Attachments, image and file, v1 and v2. Mirrors lib/attachments.js and
 	// internal/store's own pair.
-	snImageRe  = regexp.MustCompile(`!\[image\]\(concord://attach/v[12]/[^)\s]+\)`)
-	snFileRe   = regexp.MustCompile(`\[file\]\(concord://file/v1/[^)\s]+\)`)
+	snImageRe = regexp.MustCompile(`!\[image\]\(concord://attach/v[12]/[^)\s]+\)`)
+	snFileRe  = regexp.MustCompile(`\[file\]\(concord://file/v[12]/[^)\s]+\)`)
+	// A large file's token is followed by the line older builds show in its
+	// place (LargeFileFallbackLine); a preview drops both.
+	snLargeRe  = regexp.MustCompile(`(\[file\]\(concord://file/v2/[^)\s]+\))\n` + regexp.QuoteMeta(LargeFileFallbackLine) + `(\n|$)`)
 	snFenceRe  = regexp.MustCompile("(?s)```.*?(?:```|$)")
 	snInlineRe = regexp.MustCompile("`([^`]*)`")
 	snImgMdRe  = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
@@ -177,6 +180,7 @@ func flattenBody(body string) string {
 
 	// Attachments to a placeholder. The caption, if there is one, is the
 	// preview; otherwise the placeholder is.
+	s = snLargeRe.ReplaceAllString(s, "$1$2")
 	hasImage := snImageRe.MatchString(s)
 	hasFile := snFileRe.MatchString(s)
 	if hasImage || hasFile {
