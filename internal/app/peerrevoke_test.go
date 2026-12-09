@@ -87,6 +87,12 @@ func TestAMembersDoorRefusesADeviceTheAccountUnlinked(t *testing.T) {
 
 	// The door. The binding check passes the phone (its certificate verifies and
 	// names its key); the revocation is what refuses it.
+	// Under load Alice can briefly hold the guild as out of sync, and then her
+	// door refuses everyone ("catching up") before it looks at the device.
+	// That is not the refusal under test: wait for the door to open.
+	for end := time.Now().Add(20 * time.Second); w.alice.doorShut(g.ID) && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
 	ireq, _ := json.Marshal(inviteRequest{GuildID: g.ID, KeyPackage: kp, Credential: cred, Heal: true})
 	out, err := w.alice.handleInviteRequest(ctx, pid, ireq)
 	if err != nil {
