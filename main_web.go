@@ -122,6 +122,8 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rpc", srv.HandleRPC)
 	mux.HandleFunc("/events", srv.HandleEvents)
+	mux.HandleFunc("/files/ingest", srv.HandleFileIngest)
+	mux.HandleFunc("/files/read", srv.HandleFileRead)
 	mux.HandleFunc("/launch", srv.HandleLaunch)
 	mux.Handle("/", staticAssets())
 

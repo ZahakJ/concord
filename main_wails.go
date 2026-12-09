@@ -105,6 +105,10 @@ func main() {
 						api.HandleRPC(w, r)
 					case "/events":
 						api.HandleEvents(w, r)
+					case "/files/ingest":
+						api.HandleFileIngest(w, r)
+					case "/files/read":
+						api.HandleFileRead(w, r)
 					default:
 						next.ServeHTTP(w, r)
 					}

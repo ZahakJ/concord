@@ -4645,6 +4645,22 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SendFile(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
 	case "SendFileAsIs":
 		return nil, b.SendFileAsIs(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
+	case "BeginFileIngest":
+		return b.BeginFileIngest(argInt64(args, 0), argStr(args, 1), argStr(args, 2))
+	case "SendStagedFile":
+		return nil, b.SendStagedFile(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
+	case "DiscardStagedFile":
+		return nil, b.DiscardStagedFile(argStr(args, 0))
+	case "FileReadTicket":
+		return b.FileReadTicket(argStr(args, 0), argStr(args, 1))
+	case "DownloadLargeFile":
+		return nil, b.DownloadLargeFile(argStr(args, 0), argStr(args, 1))
+	case "LargeFileStatus":
+		return b.LargeFileStatus(argStr(args, 0))
+	case "LargeFileCeiling":
+		return b.LargeFileCeiling()
+	case "SetLargeFileCeiling":
+		return nil, b.SetLargeFileCeiling(argInt64(args, 0))
 	case "SendFileWithoutText":
 		return nil, b.SendFileWithoutText(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
 	case "SendVoiceClip":

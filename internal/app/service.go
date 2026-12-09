@@ -489,6 +489,9 @@ type Service struct {
 	// attachFlight collapses concurrent fetches of one attachment blob (e.g.
 	// the same image rendered several times) into a single network request.
 	attachFlight singleflight.Group
+	// files is the large-file state: the chunk store, tickets for the local
+	// endpoints, staged files and downloads (largefile.go, filexfer.go).
+	files *largeFiles
 	// chronicleFlight does the same for a page of a history archive, where the
 	// duplication is easier to provoke: a scroll that crosses a chunk boundary
 	// asks for the same megabyte from the render and from the prefetch, and both
@@ -1501,6 +1504,16 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 
 	// Serve attachment blobs to peers rendering images we hold.
 	host.HandleAttachments(s.handleAttachRequest)
+
+	// Large files: the chunk store, swept of what nothing keeps, and the
+	// stream members pull them over.
+	if files, ferr := newLargeFiles(largeFilesDir(cfg.DataDir)); ferr != nil {
+		log.Printf("concord/app: large files unavailable: %v", ferr)
+	} else {
+		s.files = files
+		s.sweepLargeFiles()
+		host.HandleFiles(s.handleFileRequest)
+	}
 
 	// Serve pages of a guild's history archive to members reading it.
 	host.HandleChronicle(s.handleChronicleRequest)
@@ -2885,6 +2898,7 @@ func (s *Service) closeNow() {
 	s.waitBeats()
 	s.stopOfferGaps()
 	s.stopGreetRetries()
+	s.closeLargeFiles()
 	if s.peers != nil {
 		// Flush past the write throttle: everything learned in the last few
 		// seconds of a session is exactly what the next launch wants. The

@@ -53,6 +53,10 @@ type Server struct {
 	// dispatch runs one RPC: the bridge's Dispatch, replaced only by tests.
 	dispatch func(method string, args []json.RawMessage) (any, error)
 
+	// files serves the large-file endpoints when set (tests); otherwise the
+	// bridge's service does (files.go).
+	files func() (fileEndpoints, error)
+
 	// launch holds the single-use codes that buy authToken (launch.go).
 	launch *launchCodes
 

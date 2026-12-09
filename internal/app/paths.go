@@ -376,6 +376,11 @@ func resetDataIn(dataDir string) error {
 	if err := eraseStep("mls"); err != nil {
 		return err
 	}
+	// Large files: ciphertext whose keys were in the database, but the
+	// account's all the same.
+	if err := os.RemoveAll(largeFilesDir(dataDir)); err != nil {
+		left = append(left, "files")
+	}
 	// The linked-device marker goes last, and only once everything else is
 	// gone. It is the certificate saying "the account key signed FOR this
 	// device key". The device key does not survive here — the next unlock

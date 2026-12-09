@@ -95,6 +95,8 @@ func Start(dataDir string) (*Node, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rpc", srv.HandleRPC)
 	mux.HandleFunc("/events", srv.HandleEvents)
+	mux.HandleFunc("/files/ingest", srv.HandleFileIngest)
+	mux.HandleFunc("/files/read", srv.HandleFileRead)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

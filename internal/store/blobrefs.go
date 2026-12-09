@@ -589,3 +589,22 @@ func (s *Store) BlobServeScope(blobID string) (BlobScope, bool) {
 	}
 	return sc, true
 }
+
+// MessagesNamingBlob lists up to limit ids of held messages whose bodies
+// name blobID (a blob or a large file).
+func (s *Store) MessagesNamingBlob(blobID string, limit int) ([]string, error) {
+	rows, err := s.rd().Query(`SELECT message_id FROM blob_refs WHERE blob_id = ? LIMIT ?`, blobID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

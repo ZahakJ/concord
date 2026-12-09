@@ -7,7 +7,10 @@ import "time"
 // keeps no deleted bodies, by its disappearing timer, or by Empty trash. A
 // blob nothing else keeps is removed and banned (store.ReleaseBlobs).
 func (s *Service) releaseBlobs(messageID string) {
-	_, _ = s.store.ReleaseBlobs(messageID)
+	banned, _ := s.store.ReleaseBlobs(messageID)
+	// A large file's row went with the release; its chunks leave the disk
+	// here (and any this misses, at the next start's sweep).
+	s.removeReleasedFiles(banned)
 }
 
 // runBlobRefsBackfill indexes the blobs of rows stored before the index
