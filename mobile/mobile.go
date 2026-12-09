@@ -240,6 +240,11 @@ func (n *Node) SetDeviceWrapper(slotID []byte) { n.srv.Bridge().SetDeviceWrapper
 // are on. The phone calls it when the app goes to the background.
 func (n *Node) EngageAppLock() bool { return n.srv.Bridge().EngageAppLock() }
 
+// LeaveAllVoice leaves every voice room (Bridge.LeaveAllVoice). The shell
+// calls it when a call ends without the page: Recents, the activity
+// finishing, a fresh page after a reload.
+func (n *Node) LeaveAllVoice() { n.srv.Bridge().LeaveAllVoice() }
+
 // SetEventSink registers sink to receive every bridge event alongside the SSE
 // stream. Pass nil to detach. Must be called after Start (it chains the hooks
 // WireSSE installed).

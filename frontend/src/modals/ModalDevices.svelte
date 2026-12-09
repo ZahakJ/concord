@@ -40,12 +40,20 @@
   import { rangefill } from "../lib/rangefill.js";
   import Switch from "../Switch.svelte";
   import { bindLabel, makeRecorder, typesCharacter } from "../lib/keybind.js";
+  import { keepsCallsInBackground } from "../lib/callbg.js";
 
   let { onClose } = $props();
 
   let devices = $state({ mic: [], speaker: [], camera: [], labelled: true });
   let loading = $state(true);
   let advanced = $state(false);
+  // "Keep calls going in the background" (lib/callbg.js). The shell reads it
+  // at the start of each call, and App.svelte pushes a change to a live one.
+  const nativeCalls = !!window.Capacitor?.Plugins?.ConcordCore?.startCallService;
+  const callsBg = $derived(keepsCallsInBackground(S.prefs));
+  function toggleCallsBg() {
+    setPref("callsInBackground", !callsBg);
+  }
 
   const chosen = (which) => S.prefs[PREF[which]] || "";
   const pct = (v) => `${Math.round(v * 100)}%`;
@@ -683,6 +691,29 @@
       ></video>
     {/if}
   </section>
+
+  <!-- CALLS (Android): whether a call outlives the screen. -->
+  {#if S.isMobile && nativeCalls}
+    <section class="dev">
+      <div class="dev-head">
+        <span class="chip"><Icon name="phone" size={16} /></span>
+        <span class="dev-title">Calls</span>
+      </div>
+      <button class="toggle" role="switch" aria-checked={callsBg} onclick={toggleCallsBg}>
+        <span class="toggle-text">
+          <span class="toggle-title">
+            Keep calls going in the background
+            <InfoDot
+              text="While a call runs, a notification stays up with Mute and Hang up, and the call keeps your microphone. Turned off, leaving Concord ends the call."
+              label="Why? Keep calls going in the background"
+            />
+          </span>
+          <span class="hint">Keep talking in other apps or with the screen off</span>
+        </span>
+        <Switch on={callsBg} />
+      </button>
+    </section>
+  {/if}
 
   <!-- ADVANCED: everything you only reach for when something's wrong. -->
   <button class="disclose" onclick={() => (advanced = !advanced)} aria-expanded={advanced}>

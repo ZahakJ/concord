@@ -104,6 +104,24 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 	})
 }
 
+// VoiceRoomIDs lists the channels whose voice room this node is in.
+func (s *Service) VoiceRoomIDs() []string {
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	ids := make([]string, 0, len(s.voiceRooms))
+	for ch := range s.voiceRooms {
+		ids = append(ids, ch)
+	}
+	return ids
+}
+
+// InVoice reports whether this node is in any voice room.
+func (s *Service) InVoice() bool {
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	return len(s.voiceRooms) > 0
+}
+
 // JoinVoice enters the voice room for a channel: it periodically announces its
 // presence so peers (including late joiners) discover it and open a media
 // connection. Presence listening is already handled by watchVoice. Idempotent.

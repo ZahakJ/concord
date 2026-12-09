@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log"
 	"strings"
@@ -371,7 +372,14 @@ func TestTheGateLetsACallThroughOnlyWhileInOne(t *testing.T) {
 	if !b.GateEventAllowed("applock") {
 		t.Error("the gate's own event is held back")
 	}
-	b.noteVoiceOwner("chan-1", "client-1")
+	g, err := b.CreateGuild("study")
+	if err != nil || len(g.Channels) == 0 {
+		t.Fatalf("guild: %v %+v", err, g)
+	}
+	ch := g.Channels[0].ID
+	if err := b.JoinVoiceFor(ch, "client-1"); err != nil {
+		t.Fatal(err)
+	}
 	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers"} {
 		if _, err := b.Dispatch(m, nil); errors.Is(err, ErrAppLocked) {
 			t.Errorf("%s refused behind the gate during a call", m)
@@ -380,7 +388,9 @@ func TestTheGateLetsACallThroughOnlyWhileInOne(t *testing.T) {
 	if !b.GateEventAllowed("voice-signal") || b.GateEventAllowed("message") {
 		t.Error("during a call: the signalling must pass, and nothing else")
 	}
-	b.forgetVoiceOwner("chan-1")
+	if _, err := b.Dispatch("LeaveVoice", []json.RawMessage{json.RawMessage(`"` + ch + `"`)}); err != nil {
+		t.Fatal(err)
+	}
 	if v, err := b.Dispatch("MarkRead", nil); errors.Is(err, ErrAppLocked) || v != nil {
 		t.Fatalf("MarkRead behind the gate: %v, %v", v, err)
 	}
@@ -413,4 +423,75 @@ func TestTheNotifierHasItsContextBehindTheGate(t *testing.T) {
 	if _, err := b.NotifyContext(); err == nil {
 		t.Fatal("a notify context with no session")
 	}
+}
+
+// The phone joins a call with no client id (lib/api.js: a native shell is
+// never hung up on by a dropped stream), so the owner table holds nothing for
+// it. Behind the gate its call must still be a call: the screen turning off
+// closes the gate at once, and a gate that held back the other side's
+// heartbeat ended every call nine seconds after the screen went dark.
+func TestTheGateKeepsAPhonesAnonymousCall(t *testing.T) {
+	b := slotBridge(t)
+	slotID, u := newSecret()
+	if err := b.EnrolDeviceSecret(slotID, clone(u), ""); err != nil {
+		t.Fatal(err)
+	}
+	g, err := b.CreateGuild("study")
+	if err != nil || len(g.Channels) == 0 {
+		t.Fatalf("guild: %v %+v", err, g)
+	}
+	ch := g.Channels[0].ID
+	if err := b.JoinVoiceFor(ch, ""); err != nil {
+		t.Fatal(err)
+	}
+	b.EngageAppLock()
+	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers"} {
+		if _, err := b.Dispatch(m, nil); errors.Is(err, ErrAppLocked) {
+			t.Errorf("%s refused behind the gate during the phone's call", m)
+		}
+	}
+	for _, ev := range []string{"voice-signal", "voice-presence"} {
+		if !b.GateEventAllowed(ev) {
+			t.Errorf("%s held back behind the gate during the phone's call", ev)
+		}
+	}
+	if _, err := b.Dispatch("LeaveVoice", []json.RawMessage{json.RawMessage(`"` + ch + `"`)}); err != nil {
+		t.Fatal(err)
+	}
+	if b.GateEventAllowed("voice-presence") {
+		t.Error("the call is over and its signalling still passes the gate")
+	}
+	if _, err := b.Dispatch("SignalCall", nil); !errors.Is(err, ErrAppLocked) {
+		t.Errorf("SignalCall behind the gate after the call: %v", err)
+	}
+}
+
+// A phone's call can end with no page to say so (swiped out of Recents, the
+// activity finishing, a renderer that died). The shell then leaves every
+// room in process, and the gate closes behind the call it was holding open.
+func TestLeavingAllVoiceClosesTheGateBehindTheCall(t *testing.T) {
+	b := slotBridge(t)
+	slotID, u := newSecret()
+	if err := b.EnrolDeviceSecret(slotID, clone(u), ""); err != nil {
+		t.Fatal(err)
+	}
+	g, err := b.CreateGuild("study")
+	if err != nil || len(g.Channels) == 0 {
+		t.Fatalf("guild: %v %+v", err, g)
+	}
+	if err := b.JoinVoiceFor(g.Channels[0].ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	b.EngageAppLock()
+	if !b.GateEventAllowed("voice-presence") {
+		t.Fatal("the call's presence is held back behind the gate")
+	}
+	b.LeaveAllVoice()
+	if b.GateEventAllowed("voice-presence") {
+		t.Error("no call is up and its presence still passes the gate")
+	}
+	if _, err := b.Dispatch("SignalCall", nil); !errors.Is(err, ErrAppLocked) {
+		t.Errorf("SignalCall behind the gate with no call: %v", err)
+	}
+	b.LeaveAllVoice() // nothing left to leave: a no-op
 }

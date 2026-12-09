@@ -59,13 +59,17 @@ func (b *Bridge) GateEventAllowed(name string) bool {
 	return false
 }
 
-// inCall reports whether a page of this node holds a call (voicelife's
-// owner table).
+// inCall reports whether this node is in a call: the service's own rooms,
+// not voicelife's owner table. The phone joins with no client id, so the owner
+// table never holds its call, and the gate — closed at once by the screen
+// turning off — held back the other side's heartbeat until the page dropped
+// them nine seconds later.
 func (b *Bridge) inCall() bool {
-	v := b.voice()
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return len(v.rooms) > 0
+	svc, err := b.service()
+	if err != nil {
+		return false
+	}
+	return svc.InVoice()
 }
 
 // Gated reports whether the App Lock gate is closed.

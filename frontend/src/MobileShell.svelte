@@ -53,7 +53,9 @@
     notifLevel,
     setChannelNotifs,
     markRead,
+    voiceMembersFor,
   } from "./lib/state.svelte.js";
+  import { dmCallButton } from "./lib/callbg.js";
   import { LEVELS } from "./lib/notifs.js";
   import { isNotesLike, isPersonDM } from "./lib/notes.js";
   import { untrack } from "svelte";
@@ -89,6 +91,27 @@
 
 
   const isDM = $derived(activeGuild()?.kind === "dm");
+  // The call, one tap from the conversation's top bar (0.69). It was in the ⋯
+  // sheet, two taps and a read away, which is not where a phone keeps "call".
+  const callBtn = $derived.by(() => {
+    const g = activeGuild();
+    const ch = S.activeChannelId;
+    if (!g || !ch) return null;
+    return dmCallButton({
+      kind: g.kind,
+      notes: isNotesLike(g),
+      evicted: !!g.evicted,
+      hasChannel: true,
+      activeChannelId: ch,
+      voiceChannelId: S.voice?.channelId || "",
+      joiningVoice: S.joiningVoice || "",
+      peerLive: (voiceMembersFor(ch) || []).some((m) => !m.self),
+    });
+  });
+  function startCall() {
+    haptic("light");
+    onJoinVoice();
+  }
   const hasChannel = $derived(!!S.activeChannelId && !!activeGuild());
   // Forum channels swap the chat feed for the post board.
   const activeChannelObj = $derived(
@@ -440,7 +463,7 @@
         !isNotesLike(g) &&
           (inCall
             ? { label: dm ? "End call" : "Leave the call", icon: "door", onClick: () => onLeaveVoice() }
-            : { label: dm ? "Start a call" : "Join voice", icon: "speaker", onClick: () => onJoinVoice() }),
+            : { label: dm ? "Start a call" : "Join voice", icon: dm ? "phone" : "speaker", onClick: () => onJoinVoice() }),
         !dm && { sep: true },
         !dm && { label: "Guild settings", icon: "gear", onClick: openGuildHub },
         !isNotesLike(g) && { sep: true },
@@ -823,6 +846,18 @@
             {#if subtitle}<span class="mtitle-sub">{subtitle}</span>{/if}
           </span>
         </button>
+        {#if callBtn === "start"}
+          <button class="icon-btn call-btn" aria-label="Call {title}" onclick={startCall}>
+            <span class="call-disc"><Icon name="phone" size={20} /></span>
+          </button>
+        {:else if callBtn === "join"}
+          <!-- They are on already: the same one tap, saying so. -->
+          <button class="call-join" aria-label="Join the call with {title}, it's live" onclick={startCall}>
+            <span class="live-dot" aria-hidden="true"></span>
+            <Icon name="phone" size={16} />
+            <span>Join</span>
+          </button>
+        {/if}
         {#if canRight && isDM}
           <!-- A DM's page from the right is its media; a guild channel's is
                the whole inspector. -->
@@ -1387,6 +1422,76 @@
   }
   .icon-btn:active {
     background: var(--bg-3);
+  }
+  /* The call: a 48px target around a 40px accent disc. The one tinted thing on
+     the bar, because it is the one thing on it a phone is for; the accent ink
+     on its own soft fill clears 4.5:1 in both themes. */
+  .icon-btn.call-btn {
+    width: max(48px, var(--tap-min));
+    height: max(48px, var(--tap-min));
+    flex-shrink: 0;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--accent);
+  }
+  .icon-btn.call-btn:active {
+    background: transparent;
+  }
+  .call-disc {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    transition: scale var(--dur-quick) var(--ease-out), background var(--dur-quick) ease;
+  }
+  .icon-btn.call-btn:active .call-disc {
+    scale: var(--press-scale);
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  /* They are already on: the live red the desktop's "Live · Join" wears. */
+  .call-join {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    position: relative;
+    height: 36px;
+    padding: 0 14px;
+    margin: 0 2px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
+    color: var(--danger-text);
+    font-size: var(--fs-compact);
+    font-weight: 600;
+    background-clip: padding-box;
+  }
+  /* A 36px pill on the bar, a 48px target under the thumb. */
+  .call-join::after {
+    content: "";
+    position: absolute;
+    inset: -6px -2px;
+  }
+  .call-join:active {
+    scale: var(--press-scale);
+  }
+  .call-join .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--danger);
+    animation: m-live-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes m-live-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  :global(:root[data-motion="reduced"]) .call-join .live-dot {
+    animation: none;
   }
   .pane-body {
     position: relative;

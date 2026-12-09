@@ -355,8 +355,10 @@
     >
       <Icon name={S.deafened ? "deafened" : "speaker"} size={17} />
     </button>
-    <button class="callbtn hang" title="Leave call" aria-label="Leave call" onclick={tap(onLeave, "heavy")}>
-      <Icon name="door" size={17} />
+    <!-- The phone's own hang-up glyph, the receiver turned down: on a phone a
+         door read as "leave the room", not "end the call". -->
+    <button class="callbtn hang" title="Hang up" aria-label="Hang up" onclick={tap(onLeave, "heavy")}>
+      <span class="hang-glyph"><Icon name="phone" size={18} /></span>
     </button>
     </div>
     {#if share}
@@ -753,6 +755,10 @@
     animation: none;
   }
 
+  .hang-glyph {
+    display: grid;
+    rotate: 135deg;
+  }
   @media (max-width: 768px) {
     .callbtn {
       width: var(--tap-min);

@@ -1856,6 +1856,22 @@ func (b *Bridge) LeaveVoice(channelID string) error {
 	return b.LeaveVoiceBecause(channelID, "")
 }
 
+// LeaveAllVoice leaves every voice room this node is in. In process only, not
+// an RPC: the phone's shell calls it when a call ends with no page to say so
+// (swiped out of Recents, the activity finishing, a page that reloaded
+// mid-call). The page joins with no client id there, so nothing else would
+// ever take the room away, and the App Lock gate would keep passing a call's
+// signalling for a call that is over.
+func (b *Bridge) LeaveAllVoice() {
+	svc, err := b.service()
+	if err != nil {
+		return
+	}
+	for _, ch := range svc.VoiceRoomIDs() {
+		_ = b.LeaveVoice(ch)
+	}
+}
+
 // LeaveVoiceBecause is LeaveVoice with the goodbye's reason: "unload" from a
 // page being torn down (lib/api.js leaveVoiceOnUnload), "" otherwise. Any
 // other value is dropped rather than published.
