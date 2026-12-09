@@ -67,6 +67,8 @@
         >
           {#if thumb}
             <img src={thumb} alt="" draggable="false" decoding="async" />
+          {:else if p.large}
+            <span class="glyph large"><span class="ext">{fileExt(p.name) || "FILE"}</span></span>
           {:else}
             <span class="glyph">
               <Icon name={kind === "video" ? "play" : "attach"} size={20} />
@@ -74,6 +76,15 @@
             </span>
           {/if}
           {#if p.spoiler}<span class="veil" aria-hidden="true"><Icon name="spoiler" size={18} /></span>{/if}
+          {#if p.large}
+            <!-- A large file being prepared in the core: a ring filling to
+                 its edge, then a tick when it can be sent. -->
+            <span class="prep" class:ready={!!p.ls.stagedId} style={`--p:${Math.floor(p.ls.pct)}`} aria-hidden="true">
+              <!-- The svg turns -90° so the arc starts at the top; cx 40 lands the ring at (32, 24). -->
+              <svg viewBox="0 0 64 64"><circle class="trk" cx="40" cy="32" r="17" /><circle class="arc" cx="40" cy="32" r="17" pathLength="100" /></svg>
+              {#if p.ls.stagedId}<span class="tick"><Icon name="check" size={16} /></span>{:else}<span class="pct">{Math.floor(p.ls.pct)}%</span>{/if}
+            </span>
+          {/if}
           {#if kind === "video" && fmtDuration(durOf(p))}
             <span class="dur">{fmtDuration(durOf(p))}</span>
           {/if}
@@ -275,5 +286,58 @@
   }
   :global(:root[data-motion="reduced"]) .ring {
     animation-duration: 2.4s;
+  }
+  .prep {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+  }
+  .prep svg {
+    position: absolute;
+    inset: 0;
+    transform: rotate(-90deg);
+  }
+  .prep circle {
+    fill: none;
+    stroke-width: 3;
+  }
+  .prep .trk {
+    stroke: color-mix(in srgb, var(--aurora-2) 18%, transparent);
+  }
+  .prep .arc {
+    stroke: var(--aurora-2);
+    stroke-linecap: round;
+    stroke-dasharray: calc(var(--p) * 1px) 100px;
+    opacity: min(1, var(--p));
+    transition: stroke-dasharray 0.4s ease;
+  }
+  .prep.ready .arc {
+    stroke: var(--accent);
+  }
+  .prep.ready {
+    color: var(--accent);
+  }
+  .glyph.large {
+    align-self: end;
+    margin-bottom: var(--sp-1);
+  }
+  /* Centred on the ring (cy 24 of the 64-point chip), not the chip. */
+  .prep .tick,
+  .pct {
+    position: absolute;
+    top: 24px;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    display: grid;
+    place-items: center;
+    line-height: 1;
+  }
+  .pct {
+    font-size: var(--fs-micro);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
   }
 </style>

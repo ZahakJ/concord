@@ -2746,6 +2746,17 @@
         <!-- Inline rather than a dialog: you're mid-message, and a modal over
              the composer to rename a file is a heavier interruption than the
              edit is worth. -->
+        {#if p.large}
+          <!-- A large file: its name is the file's own, and the one choice
+               is for a format Concord cannot clean. -->
+          <div class="att-edit large">
+            <span class="lf-line">{p.name} · {p.ls.stagedId ? (p.ls.route === "held" && !p.asIs ? "Concord can't remove its details" : `${fmtBytes(p.bytes)} · Ready to send`) : `Preparing ${Math.floor(p.ls.pct)}%`}</span>
+            {#if p.ls.route === "held"}
+              <button type="button" class="att-tool asis" class:on={p.asIs} aria-pressed={!!p.asIs} onclick={() => setAtt(p.id, "asIs", !p.asIs)}>Send as it is</button>
+            {/if}
+            <button type="button" class="att-done" onclick={() => (editingAtt = "")}>Done</button>
+          </div>
+        {:else}
         <div class="att-edit">
           <label>
             <span>File name</span>
@@ -2795,6 +2806,7 @@
           {/if}
           <button type="button" class="att-done" onclick={() => (editingAtt = "")}>Done</button>
         </div>
+        {/if}
       {/if}
     {/if}
     {#if showFmtBar}
@@ -3949,6 +3961,19 @@
     padding: var(--sp-2);
     border-radius: var(--radius-md);
     background: var(--bg-3);
+  }
+  .att-edit.large {
+    align-items: center;
+  }
+  .lf-line {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
   }
   .att-edit label {
     display: flex;
