@@ -1,9 +1,8 @@
 /* Concord design tokens — dark-first, its own identity (not another blurple).
    kit-copies: CSS copy of Kit.kt. The grounds, ink, line, danger and warn
    below, the radii and the phone's type and gutter are the family's shared
-   language (jayb docs/REDESIGN-2026-11-28.md §5; Concord docs/KIT-CHECK.md).
-   Each value tagged "kit: Dark.x", "kit: Light.x" or "kit: KitShape.x" is
-   checked against Kit.kt by jayb scripts/kit-copies.sh; change Kit, not these.
+   language (docs/KIT-CHECK.md). Each value tagged "kit: Dark.x",
+   "kit: Light.x" or "kit: KitShape.x" is a copy of Kit.kt; change Kit, not these.
    The aurora (--accent, --aurora-*) is Concord's own accent, the one colour
    here that is not Kit's.
    Depth scale: bg-0 (deepest, guild rail) → bg-3 (inputs/hover). The legacy

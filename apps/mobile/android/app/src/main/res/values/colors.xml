@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- kit-copies: hand copy of Kit.kt's colours for the shell's native surfaces.
-     Every colour here is one of Kit's palette (jayb docs/REDESIGN-2026-11-28.md §5.1;
-     Concord docs/KIT-CHECK.md), except the line marked own accent, and
-     jayb scripts/kit-copies.sh checks it. The shell draws no text of its own, so
-     Kit's type has nothing to reach here. -->
+     Every colour here is one of Kit's palette (docs/KIT-CHECK.md), except the
+     line marked own accent. The shell draws no text of its own, so Kit's type
+     has nothing to reach here. -->
 <resources>
     <!-- Kit's dark ground, the same value as the page's bg-1 token in
          frontend/src/app.css. Used for the window background and the
