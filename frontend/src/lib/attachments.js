@@ -24,8 +24,10 @@ export const ATTACH_SPOILER = 1;
 export const ATTACH_CARD = 2;
 
 // File tokens: [file](concord://file/v1/<blobID>/<keys>/<size>/<mimeB64url>/<nameB64url>)
+// and the large file (internal/filecrypt), groups 6-12:
+// [file](concord://file/v2/<fileID>/<key>/<size>/<plainHash>/<mimeB64url>/<nameB64url>/<extrasB64url>)
 export const FILE_RE =
-  /\[file\]\(concord:\/\/file\/v1\/([0-9a-f]{64})\/([A-Za-z0-9_-]{75})\/(\d{1,9})\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]*)\)/g;
+  /\[file\]\(concord:\/\/file\/v1\/([0-9a-f]{64})\/([A-Za-z0-9_-]{75})\/(\d{1,9})\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]*)\)|\[file\]\(concord:\/\/file\/v2\/([0-9a-f]{64})\/([A-Za-z0-9_-]{43})\/([1-9][0-9]{0,11})\/([0-9a-f]{64})\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]*)\/([A-Za-z0-9_-]*)\)/g;
 
 const ANY_RE = new RegExp(`${ATTACH_RE.source}|${FILE_RE.source}`, "g");
 
@@ -75,17 +77,39 @@ export function displayFileName(name) {
   return String(name || "").replace(BIDI_CONTROLS, "");
 }
 
-// parseFileTokens returns FILE tokens [{blobId, keys, size, mime, name}].
+// parseFileTokens returns FILE tokens [{blobId, keys, size, mime, name, v}].
+// A large file (v: 2) adds plainHash and extras ({d, w, h, p} when the token
+// carries them); its blobId is the file id and keys its 43-character key.
 export function parseFileTokens(content) {
   const out = [];
   for (const m of content.matchAll(FILE_RE)) {
-    out.push({
-      blobId: m[1],
-      keys: m[2],
-      size: +m[3],
-      mime: b64urlDecode(m[4]),
-      name: displayFileName(b64urlDecode(m[5])) || "file",
-    });
+    if (m[1]) {
+      out.push({
+        blobId: m[1],
+        keys: m[2],
+        size: +m[3],
+        mime: b64urlDecode(m[4]),
+        name: displayFileName(b64urlDecode(m[5])) || "file",
+        v: 1,
+      });
+    } else {
+      let extras = {};
+      try {
+        extras = m[12] ? JSON.parse(b64urlDecode(m[12])) || {} : {};
+      } catch {
+        extras = {};
+      }
+      out.push({
+        blobId: m[6],
+        keys: m[7],
+        size: +m[8],
+        plainHash: m[9],
+        mime: b64urlDecode(m[10]),
+        name: displayFileName(b64urlDecode(m[11])) || "file",
+        extras,
+        v: 2,
+      });
+    }
   }
   return out;
 }

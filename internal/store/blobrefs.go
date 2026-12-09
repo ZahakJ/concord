@@ -67,7 +67,9 @@ var (
 	// The blob id inside an image or file token. Mirrors the token grammar in
 	// internal/app/attach.go: the id is the first path segment after the
 	// version in both.
-	blobTokenIDRe = regexp.MustCompile(`concord://(?:attach/v[12]|file/v1)/([0-9a-f]{64})/`)
+	// A large file's token (file/v2) names its file id in the same place, so
+	// a large file is indexed, kept, released and banned as a blob is.
+	blobTokenIDRe = regexp.MustCompile(`concord://(?:attach/v[12]|file/v[12])/([0-9a-f]{64})/`)
 	lpTokenRe     = regexp.MustCompile(`\[lp\]\(concord://lp/v1/([A-Za-z0-9_-]+)\)`)
 	hexBlobIDRe   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -364,6 +366,12 @@ func (s *Store) releaseBlobs(q querier, messageID string, complete bool) ([]stri
 			continue
 		}
 		if _, err := q.Exec(`DELETE FROM attachments WHERE blob_id = ?`, id); err != nil {
+			return nil, err
+		}
+		// A large file's row goes too; the caller removes its chunks from
+		// disk (app.releaseBlobs), and a sweep at start catches any it did
+		// not.
+		if _, err := q.Exec(`DELETE FROM large_files WHERE file_id = ?`, id); err != nil {
 			return nil, err
 		}
 		if account == nil {

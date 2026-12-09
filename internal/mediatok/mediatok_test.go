@@ -23,6 +23,11 @@ type fixture struct {
 			Desc    string `json:"desc"`
 			Size    int64  `json:"size"`
 			Mime    string `json:"mime"`
+			// Keys, when set, is the item's own key (a v2 file token
+			// carries a 43-character key); otherwise the fixture's.
+			Keys      string `json:"keys"`
+			V         int    `json:"v"`
+			PlainHash string `json:"plainHash"`
 		} `json:"items"`
 	} `json:"cases"`
 }
@@ -54,8 +59,15 @@ func TestParseMatchesSharedFixture(t *testing.T) {
 				g.Flags != w.Flags || g.Name != w.Name || g.Desc != w.Desc || g.Size != w.Size || g.Mime != w.Mime {
 				t.Errorf("%s: item %d = %+v, want %+v", c.Name, i, g, w)
 			}
-			if g.Keys != fx.Keys {
-				t.Errorf("%s: item %d keys %q", c.Name, i, g.Keys)
+			wantKeys, wantV := fx.Keys, 1
+			if w.Keys != "" {
+				wantKeys = w.Keys
+			}
+			if w.V != 0 {
+				wantV = w.V
+			}
+			if g.Keys != wantKeys || g.V != wantV || g.PlainHash != w.PlainHash {
+				t.Errorf("%s: item %d keys %q v %d plain hash %q", c.Name, i, g.Keys, g.V, g.PlainHash)
 			}
 		}
 	}

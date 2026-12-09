@@ -52,7 +52,7 @@ const FENCE_RE = /```[\s\S]*?(?:```|$)/g;
 // token cut in half by an excerpt, or written by a build that added a field,
 // fails the strict parse and must still never reach a reader as a URI.
 const LOOSE_IMG_RE = /!\[image\]\(concord:\/\/attach\/v[12]\/[^)\s]*\)/g;
-const LOOSE_FILE_RE = /\[file\]\(concord:\/\/file\/v1\/[^)\s]*\)/g;
+const LOOSE_FILE_RE = /\[file\]\(concord:\/\/file\/v[12]\/[^)\s]*\)/g;
 
 // Decorations that ride in FRONT of ordinary words — a send effect, a
 // disappearing timer, a sealed timestamp. Written out here rather than

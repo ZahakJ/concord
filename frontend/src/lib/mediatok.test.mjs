@@ -51,10 +51,10 @@ for (const c of fx.cases) {
       g.ord === w.ord &&
       g.kind === w.kind &&
       g.blobId === w.blobId &&
-      g.keys === fx.keys &&
+      g.keys === (w.keys || fx.keys) &&
       (w.kind === 1
         ? g.subtype === w.subtype && g.w === w.w && g.h === w.h && g.spoiler === ((w.flags & 1) !== 0) && g.name === w.name && g.desc === w.desc
-        : g.size === w.size && g.mime === w.mime && g.name === w.name);
+        : g.size === w.size && g.mime === w.mime && g.name === w.name && g.v === (w.v || 1) && (g.plainHash || "") === (w.plainHash || ""));
     assert(same, `${c.name}: item ${i} feed ${JSON.stringify(g)} vs fixture ${JSON.stringify(w)}`);
   }
 }

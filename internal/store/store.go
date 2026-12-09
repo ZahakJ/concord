@@ -555,6 +555,9 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 	if err := s.migrateBlobRefs(); err != nil {
 		return err
 	}
+	if err := s.migrateLargeFiles(); err != nil {
+		return err
+	}
 	if err := s.migrateChroniclePins(); err != nil {
 		return err
 	}

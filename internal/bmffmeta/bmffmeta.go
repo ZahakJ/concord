@@ -622,13 +622,33 @@ func Strip(r io.ReaderAt, size int64, w io.Writer) (Kind, error) {
 
 // StripWith is Strip with options.
 func StripWith(r io.ReaderAt, size int64, w io.Writer, o Options) (Kind, error) {
+	p, kind, err := PlanWith(r, size, o)
+	if err != nil {
+		return kind, err
+	}
+	_, err = p.WriteTo(w)
+	return kind, err
+}
+
+// Planned is a cleaned file whose every check has passed: what is left is
+// writing it, which only the reader or the writer can fail. Its size is known
+// before the first byte, which a large file needs (internal/filecrypt binds
+// the size into every chunk).
+type Planned struct {
+	p *plan
+	r io.ReaderAt
+}
+
+// PlanWith plans cleaning the file in r (size bytes), as StripWith would,
+// and writes nothing.
+func PlanWith(r io.ReaderAt, size int64, o Options) (*Planned, Kind, error) {
 	top, err := scanTop(r, size)
 	if err != nil {
-		return headKind(r, size), err
+		return nil, headKind(r, size), err
 	}
 	kind, err := classify(r, top)
 	if err != nil {
-		return kind, err
+		return nil, kind, err
 	}
 	var p *plan
 	if kind == KindVideo {
@@ -637,9 +657,36 @@ func StripWith(r io.ReaderAt, size int64, w io.Writer, o Options) (Kind, error) 
 		p, err = planPhoto(r, top)
 	}
 	if err != nil {
-		return kind, err
+		return nil, kind, err
 	}
-	return kind, p.write(r, w)
+	return &Planned{p: p, r: r}, kind, nil
+}
+
+// Size is the cleaned file's length.
+func (pl *Planned) Size() int64 {
+	var n int64
+	for _, pt := range pl.p.parts {
+		n += pt.size()
+	}
+	return n
+}
+
+// WriteTo writes the cleaned file.
+func (pl *Planned) WriteTo(w io.Writer) (int64, error) {
+	cw := &countWriter{w: w}
+	err := pl.p.write(pl.r, cw)
+	return cw.n, err
+}
+
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	c.n += int64(n)
+	return n, err
 }
 
 // StripBytes is Strip for a file held in memory.
