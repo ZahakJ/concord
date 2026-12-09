@@ -18,6 +18,7 @@ import (
 
 	"github.com/ZahakJ/concord/internal/chunkstore"
 	"github.com/ZahakJ/concord/internal/filecrypt"
+	cnet "github.com/ZahakJ/concord/internal/net"
 )
 
 // connectAll connects every service to every other directly.
@@ -356,7 +357,7 @@ func TestLargeFileNonMemberGetsTheEmptyAnswer(t *testing.T) {
 	ask := func(from *Service, req fileRequest) [][]byte {
 		raw, _ := json.Marshal(req)
 		var frames [][]byte
-		if err := from.host.RequestFile(ctx, aID, raw, func(f []byte) error {
+		if err := from.host.RequestFile(ctx, aID, raw, cnet.FileLimits{}, func(f []byte) error {
 			frames = append(frames, bytes.Clone(f))
 			return nil
 		}); err != nil {
@@ -405,13 +406,13 @@ func lens(fs [][]byte) []int {
 	return out
 }
 
-// Upload fairness: no peer holds more than its share of serving slots, and
-// the total is bounded.
+// Upload fairness: no account (all its devices together) holds more than
+// its share of serving slots, and the total is bounded.
 func TestServeLimiterFairness(t *testing.T) {
 	l := newServeLimiter()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	p1, p2 := peer.ID("one"), peer.ID("two")
+	p1, p2 := "account-one", "account-two"
 	for i := 0; i < fileServePerPeer; i++ {
 		if !l.acquire(ctx, p1) {
 			t.Fatal("slot refused under the per-peer bound")
@@ -436,13 +437,13 @@ func TestServeLimiterFairness(t *testing.T) {
 	// The total bound.
 	l2 := newServeLimiter()
 	for i := 0; i < fileServeTotal; i++ {
-		if !l2.acquire(ctx2, peer.ID(fmt.Sprint(i))) {
+		if !l2.acquire(ctx2, fmt.Sprint(i)) {
 			t.Fatal("refused under the total")
 		}
 	}
 	ctx3, cancel3 := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel3()
-	if l2.acquire(ctx3, peer.ID("late")) {
+	if l2.acquire(ctx3, "late") {
 		t.Fatal("over the total")
 	}
 }

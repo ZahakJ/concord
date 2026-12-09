@@ -31,7 +31,7 @@ func TestFileRequestFrames(t *testing.T) {
 		}
 	})
 	var got [][]byte
-	err := b.RequestFile(context.Background(), a.PeerID(), []byte(`{"q":1}`), func(f []byte) error {
+	err := b.RequestFile(context.Background(), a.PeerID(), []byte(`{"q":1}`), FileLimits{}, func(f []byte) error {
 		got = append(got, bytes.Clone(f))
 		return nil
 	})
@@ -44,7 +44,7 @@ func TestFileRequestFrames(t *testing.T) {
 	// The requester stops when its callback says so.
 	stop := errors.New("enough")
 	n := 0
-	err = b.RequestFile(context.Background(), a.PeerID(), []byte("x"), func([]byte) error {
+	err = b.RequestFile(context.Background(), a.PeerID(), []byte("x"), FileLimits{}, func([]byte) error {
 		n++
 		return stop
 	})
@@ -52,7 +52,7 @@ func TestFileRequestFrames(t *testing.T) {
 		t.Fatalf("stop: %v after %d", err, n)
 	}
 	// An oversized request is not answered.
-	err = b.RequestFile(context.Background(), a.PeerID(), make([]byte, maxFileRequest+1), func([]byte) error { return nil })
+	err = b.RequestFile(context.Background(), a.PeerID(), make([]byte, maxFileRequest+1), FileLimits{}, func([]byte) error { return nil })
 	if err == nil {
 		t.Fatal("an oversized request went through")
 	}
@@ -69,7 +69,7 @@ func TestFileRequestCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	frames := 0
 	start := time.Now()
-	err := b.RequestFile(ctx, a.PeerID(), []byte("x"), func([]byte) error {
+	err := b.RequestFile(ctx, a.PeerID(), []byte("x"), FileLimits{}, func([]byte) error {
 		if frames++; frames == 3 {
 			cancel()
 		}
@@ -129,7 +129,7 @@ func TestFileThroughputAgainstRawStream(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				for r := 0; r < 25/4+1; r++ {
-					_ = b.RequestFile(context.Background(), a.PeerID(), []byte("x"), func(f []byte) error {
+					_ = b.RequestFile(context.Background(), a.PeerID(), []byte("x"), FileLimits{}, func(f []byte) error {
 						mu.Lock()
 						moved += len(f)
 						mu.Unlock()
@@ -143,5 +143,101 @@ func TestFileThroughputAgainstRawStream(t *testing.T) {
 		mbps := func(n int, d time.Duration) string { return fmt.Sprintf("%.0f MB/s", float64(n)/d.Seconds()/1e6) }
 		t.Logf("%s: raw stream %v (%s); file framing, 4 streams %v (%s)", addr, raw.Round(time.Millisecond), mbps(total, raw),
 			framed.Round(time.Millisecond), mbps(moved, framed))
+	}
+}
+
+// G1 S6: a requester's frame cap refuses a larger frame.
+func TestFileFrameCap(t *testing.T) {
+	a, b := pairOn(t, "/ip4/127.0.0.1/tcp/0")
+	a.HandleFiles(func(_ context.Context, _ peer.ID, _ []byte, send func([]byte) error) {
+		_ = send(make([]byte, 200))
+	})
+	err := b.RequestFile(context.Background(), a.PeerID(), []byte("x"), FileLimits{MaxFrame: 100}, func([]byte) error { return nil })
+	if err == nil {
+		t.Fatal("a 200-byte frame passed a 100-byte cap")
+	}
+}
+
+func shortFrameGrace(t *testing.T) {
+	old := FileFrameGrace
+	FileFrameGrace = 300 * time.Millisecond
+	t.Cleanup(func() { FileFrameGrace = old })
+}
+
+// G1 M1: a source that starts a frame and then trickles it is cut off at
+// the requester's minimum rate, well before the idle timeout.
+func TestFileRequesterMinRate(t *testing.T) {
+	shortFrameGrace(t)
+	a, b := pairOn(t, "/ip4/127.0.0.1/tcp/0")
+	stop := make(chan struct{})
+	defer close(stop)
+	a.h.SetStreamHandler(fileProtocol, func(s network.Stream) {
+		defer s.Close()
+		if _, err := readFrame(s, maxFileRequest); err != nil {
+			return
+		}
+		_, _ = s.Write([]byte{0, 1, 0, 0}) // a 64 KiB frame
+		for {
+			if _, err := s.Write(make([]byte, 512)); err != nil {
+				return
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	})
+	start := time.Now()
+	err := b.RequestFile(context.Background(), a.PeerID(), []byte("x"), FileLimits{MinRate: 1 << 20}, func([]byte) error { return nil })
+	if !errors.Is(err, ErrFileTooSlow) || time.Since(start) > 5*time.Second {
+		t.Fatalf("trickling frame: %v after %v", err, time.Since(start))
+	}
+}
+
+// G1 S2: a requester that reads slower than the serving minimum loses its
+// stream, freeing the serving slot.
+func TestFileServerMinRate(t *testing.T) {
+	shortFrameGrace(t)
+	old := FileServeMinRate
+	FileServeMinRate = 4 << 20
+	t.Cleanup(func() { FileServeMinRate = old })
+	a, b := pairOn(t, "/ip4/127.0.0.1/tcp/0")
+	failed := make(chan time.Duration, 1)
+	a.HandleFiles(func(_ context.Context, _ peer.ID, _ []byte, send func([]byte) error) {
+		start := time.Now()
+		frame := make([]byte, 1<<20)
+		for i := 0; i < 200; i++ {
+			if send(frame) != nil {
+				failed <- time.Since(start)
+				return
+			}
+		}
+		failed <- -1
+	})
+	s, err := b.newStream(context.Background(), a.PeerID(), fileProtocol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Reset()
+	if err := sendRequest(s, []byte("x"), maxFileRequest); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		buf := make([]byte, 4<<10)
+		for {
+			if _, err := s.Read(buf); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	select {
+	case d := <-failed:
+		if d < 0 {
+			t.Fatal("a slow reader took 200 MiB")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("a slow reader held the serving slot")
 	}
 }

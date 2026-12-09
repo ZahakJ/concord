@@ -89,6 +89,9 @@ func (s *Service) sweepRetention(now time.Time) {
 	// Something vanished underneath whatever is on screen, so tell the UI to
 	// re-read rather than leave it showing messages that are no longer there.
 	if pruned > 0 {
+		// Pruning drops blob references without releasing (a small blob
+		// is a cache entry); a large file is not, and goes with them.
+		s.reapOrphanFiles()
 		s.emitGuildUpdate()
 	}
 }

@@ -665,6 +665,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	s.dmInviteMu.Unlock()
 	s.persistDMState()
 	_ = s.store.DeleteGuild(guildID)
+	s.reapOrphanFiles()
 	// The arrival floor goes with the history it was floored under. It is
 	// written once per guild, so a stamp that outlived the leave would floor a
 	// later rejoin at the FIRST arrival, and everything said between the two
@@ -2506,6 +2507,9 @@ func (s *Service) applyDelete(targetID string, bySender []byte, channelID string
 		if s.store.EraseContent(targetID) == nil {
 			s.releaseBlobs(targetID)
 		}
+	} else {
+		// The body stays for reveal; a large file it named does not.
+		s.reapOrphanFiles()
 	}
 	s.emitMessage(deleted)
 }
@@ -3417,6 +3421,7 @@ func (s *Service) applyChannelRemoved(guildID, channelID string) {
 	}
 	s.mu.Unlock()
 	_ = s.store.DeleteChannel(channelID)
+	s.reapOrphanFiles()
 	_ = s.store.DeleteReadState([]string{channelID})
 	s.dropChatPrefs([]string{channelID})
 	s.emitGuildUpdate()

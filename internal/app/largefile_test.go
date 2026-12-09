@@ -21,6 +21,7 @@ import (
 	"github.com/ZahakJ/concord/internal/bmffmeta"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/filecrypt"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // smallLargeFiles lets the large-file path take files of any size, so the
@@ -413,10 +414,18 @@ func TestLargeFileCeiling(t *testing.T) {
 	defer cancel()
 	s := startService(t, ctx)
 	ch := ownChannel(t, s)
-	if err := s.SetLargeFileCeiling(3 << 20); err != nil {
+	if err := s.SetLargeFileCeiling(3 * filecrypt.SealedChunkSize); err != nil {
 		t.Fatal(err)
 	}
 	_, a := sendLarge(t, s, ch, randomBytes(9, 2<<20), "text/plain", "a", "clean")
+	// As if a were a file this device received: only those are evicted
+	// (a sent one may be the only copy; TestSentFileNotEvicted).
+	r, _, _ := s.store.LargeFile(fmt.Sprintf("%x", a.FileID))
+	_ = s.store.DeleteLargeFile(r.ID)
+	r.Role = store.LargeFileReceived
+	if err := s.store.AddLargeFile(r); err != nil {
+		t.Fatal(err)
+	}
 	_, b := sendLarge(t, s, ch, randomBytes(10, 2<<20), "text/plain", "b", "clean")
 	if _, ok, _ := s.store.LargeFile(fmt.Sprintf("%x", a.FileID)); ok {
 		t.Fatal("the older file was not evicted")

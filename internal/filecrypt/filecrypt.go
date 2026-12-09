@@ -39,9 +39,12 @@
 // empty or the base64url of a JSON object with optional fields d (duration in
 // ms), w and h (dimensions), p (a poster image: {"b": blob id, "k": keys,
 // "t": subtype}, as an image token carries them) and pq (reserved for the
-// post-quantum key share of design section 3.3; a build that does not know
-// it must not use K alone, which it cannot do by accident since the real key
-// would differ and every tag would fail). Unknown fields are ignored.
+// post-quantum key share of design section 3.3). The parser takes exactly
+// the spelling String writes, so an unknown field makes the whole token
+// unparsable: a later field is a later token version, not an extension old
+// builds skip. pq is the one field reserved ahead: it parses, and a build
+// that cannot use it refuses the file up front (it must not use K alone;
+// every tag would fail anyway, since the real key differs).
 package filecrypt
 
 import (

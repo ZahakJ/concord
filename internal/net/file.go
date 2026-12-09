@@ -30,6 +30,38 @@ const maxFileRequest = 4 << 10
 // MaxFileFrame bounds one answer frame: a manifest at the most.
 const MaxFileFrame = filecrypt.MaxManifestSize
 
+// FileFrameGrace is the time a frame may take beyond its size at the
+// minimum rate (FileLimits.MinRate when reading, FileServeMinRate when
+// serving): room for a slow start, a retransmit, a busy disk. A variable so
+// tests can shorten it.
+var FileFrameGrace = 30 * time.Second
+
+// FileServeMinRate is the slowest, in bytes a second, a requester may take
+// a frame from this device: one that reads slower holds a serving slot for
+// nothing, and loses its stream. A variable so tests can change it.
+var FileServeMinRate = 32 << 10
+
+// ErrFileTooSlow: a source sent a frame slower than the requester's minimum.
+var ErrFileTooSlow = errors.New("net: file source too slow")
+
+// FileLimits bounds one file request's answer.
+type FileLimits struct {
+	// MaxFrame bounds each frame (MaxFileFrame when 0).
+	MaxFrame int
+	// MinRate, in bytes a second, is the slowest a frame may arrive once
+	// its first byte has (past FileFrameGrace); 0 checks only that the
+	// stream keeps moving.
+	MinRate int
+}
+
+// frameBy is when a frame of n bytes begun now must be through at rate.
+func frameBy(n, rate int) time.Time {
+	if rate <= 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(FileFrameGrace + time.Duration(n)*time.Second/time.Duration(rate))
+}
+
 // FileResponder answers a file request by calling send once per frame. It
 // stops when send fails (the requester went away or stopped reading).
 type FileResponder func(ctx context.Context, from peer.ID, request []byte, send func(frame []byte) error)
@@ -49,7 +81,7 @@ func (n *Host) HandleFiles(responder FileResponder) {
 			if failed {
 				return errFileStream
 			}
-			if err := writeFrameProgress(s, frame, MaxFileFrame); err != nil {
+			if err := writeFrameBy(s, frame, MaxFileFrame, frameBy(len(frame), FileServeMinRate)); err != nil {
 				failed = true
 				return err
 			}
@@ -69,7 +101,10 @@ var errFileStream = errors.New("net: file stream failed")
 // answer frame to each, in order, until the peer ends its answer. The frame
 // is only valid during the call. A failing each, or ctx ending, stops the
 // transfer at once.
-func (n *Host) RequestFile(ctx context.Context, to peer.ID, request []byte, each func(frame []byte) error) error {
+func (n *Host) RequestFile(ctx context.Context, to peer.ID, request []byte, lim FileLimits, each func(frame []byte) error) error {
+	if lim.MaxFrame <= 0 {
+		lim.MaxFrame = MaxFileFrame
+	}
 	s, err := n.newStream(ctx, to, fileProtocol)
 	if err != nil {
 		return fmt.Errorf("net: open file stream: %w", err)
@@ -86,7 +121,7 @@ func (n *Host) RequestFile(ctx context.Context, to peer.ID, request []byte, each
 	// that the answer may take as long as it keeps moving.
 	deadline := streamDeadline(ctx, streamIdle)
 	for {
-		frame, err := readFrameInto(s, buf, MaxFileFrame, deadline)
+		frame, err := readFrameInto(s, buf, lim.MaxFrame, deadline, lim.MinRate)
 		if err == io.EOF {
 			return nil
 		}
@@ -109,8 +144,9 @@ func (n *Host) RequestFile(ctx context.Context, to peer.ID, request []byte, each
 }
 
 // readFrameInto reads one frame into buf (grown if needed). It returns
-// io.EOF only when the stream ends cleanly between frames.
-func readFrameInto(s network.Stream, buf []byte, max int, firstByte time.Time) ([]byte, error) {
+// io.EOF only when the stream ends cleanly between frames, and
+// ErrFileTooSlow when the frame comes in slower than minRate.
+func readFrameInto(s network.Stream, buf []byte, max int, firstByte time.Time, minRate int) ([]byte, error) {
 	_ = s.SetReadDeadline(firstByte)
 	var hdr [4]byte
 	if _, err := io.ReadFull(s, hdr[:]); err != nil {
@@ -127,12 +163,20 @@ func readFrameInto(s network.Stream, buf []byte, max int, firstByte time.Time) (
 		buf = make([]byte, n)
 	}
 	buf = buf[:n]
+	by := frameBy(n, minRate)
 	for off := 0; off < n; {
 		end := min(off+chunk, n)
-		_ = s.SetReadDeadline(time.Now().Add(streamIdle))
+		d := time.Now().Add(streamIdle)
+		if !by.IsZero() && by.Before(d) {
+			d = by
+		}
+		_ = s.SetReadDeadline(d)
 		if _, err := io.ReadFull(s, buf[off:end]); err != nil {
 			if err == io.EOF {
 				err = io.ErrUnexpectedEOF
+			}
+			if !by.IsZero() && !time.Now().Before(by) {
+				err = ErrFileTooSlow
 			}
 			return nil, err
 		}

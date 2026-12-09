@@ -608,3 +608,23 @@ func (s *Store) MessagesNamingBlob(blobID string, limit int) ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// MessagesNamingBlobIn lists up to limit ids of held, undeleted messages in
+// channelID whose bodies name blobID.
+func (s *Store) MessagesNamingBlobIn(blobID, channelID string, limit int) ([]string, error) {
+	rows, err := s.rd().Query(`SELECT r.message_id FROM blob_refs r JOIN messages m ON m.id = r.message_id
+		WHERE r.blob_id = ? AND m.channel_id = ? AND m.deleted = 0 LIMIT ?`, blobID, channelID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

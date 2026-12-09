@@ -88,11 +88,14 @@ type fileTicket struct {
 	// read
 	channelID string
 	tok       filecrypt.Token
+	token     string // as the message carries it, re-checked per request
 }
 
 // stagedFile is a file sealed and not yet sent. Its key exists only here:
 // a staged file does not survive the process (sweepLargeFiles).
 type stagedFile struct {
+	mu        sync.Mutex // held through a send: one staged file, one message
+	sent      bool
 	fileID    string
 	key       filecrypt.Key
 	size      int64
@@ -130,6 +133,12 @@ type largeFiles struct {
 	downloads map[string]*download
 	limiter   *serveLimiter
 	hooks     fileTestHooks
+
+	// roomMu orders every check for room with the row or reservation that
+	// takes it; reserved is the sealed size of the files being written
+	// that have no row yet (ingests, cleaned copies, a download's start).
+	roomMu   sync.Mutex
+	reserved int64
 }
 
 func newLargeFiles(dir string) (*largeFiles, error) {
@@ -214,6 +223,42 @@ func (lf *largeFiles) removeFile(id string) {
 	_ = lf.cs.Remove(id)
 }
 
+// evictIfIdle takes file id off disk unless it is in use, in one step: a
+// read cannot open it between the check and the removal.
+func (lf *largeFiles) evictIfIdle(id string) bool {
+	lf.mu.Lock()
+	defer lf.mu.Unlock()
+	if _, open := lf.open[id]; open {
+		return false
+	}
+	if _, dl := lf.downloads[id]; dl {
+		return false
+	}
+	_ = lf.cs.Remove(id)
+	return true
+}
+
+// dropTickets forgets every ticket (App Lock engaged).
+func (lf *largeFiles) dropTickets() {
+	lf.mu.Lock()
+	clear(lf.tickets)
+	lf.mu.Unlock()
+}
+
+// readTicketFor returns the live read ticket for token in channelID, if
+// there is one.
+func (lf *largeFiles) readTicketFor(channelID, token string) string {
+	lf.mu.Lock()
+	defer lf.mu.Unlock()
+	now := lf.now()
+	for h, t := range lf.tickets {
+		if t.kind == ticketRead && t.channelID == channelID && t.token == token && now.Add(readTicketTTL/2).Before(t.expires) {
+			return h
+		}
+	}
+	return ""
+}
+
 func (lf *largeFiles) addTicket(t *fileTicket) string {
 	lf.mu.Lock()
 	defer lf.mu.Unlock()
@@ -266,7 +311,7 @@ func (s *Service) largeCeiling() int64 {
 		}
 	}
 	c := defaultLargeCeiling
-	if free, ok := freeSpace(s.files.cs.Dir()); ok {
+	if free, ok := freeSpaceOf(s.files.cs.Dir()); ok {
 		c = min(c, free/10)
 	}
 	return c
@@ -300,50 +345,93 @@ func noRoom(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrNoRoom, fmt.Sprintf(format, a...))
 }
 
-// checkRoom says whether a file of size bytes could be made room for:
-// under the ceiling, and on the device.
+// freeSpaceOf is freeSpace; a variable so tests can set what the disk has.
+var freeSpaceOf = freeSpace
+
+// sealedSize is what a file of size bytes takes on disk: its chunks sealed,
+// a whole chunk however little of it the file fills.
+func sealedSize(size int64) int64 { return filecrypt.NumChunks(size) * filecrypt.SealedChunkSize }
+
+// checkRoom says whether a file of size bytes could be made room for now:
+// under the ceiling, and on the device beside what is already promised.
+// Nothing is reserved (see reserveRoom).
 func (s *Service) checkRoom(size int64) error {
-	if c := s.largeCeiling(); size > c {
-		return noRoom("%s is over the %s kept for large files", fmtSize(size), fmtSize(c))
+	s.files.roomMu.Lock()
+	defer s.files.roomMu.Unlock()
+	return s.roomOnDisk(sealedSize(size))
+}
+
+// roomOnDisk says whether need more bytes fit within the ceiling and on the
+// device, counting the unfetched rest of partial files and the files being
+// written as taken. For a caller holding roomMu.
+func (s *Service) roomOnDisk(need int64) error {
+	if c := s.largeCeiling(); need > c {
+		return noRoom("%s is over the %s kept for large files", fmtSize(need), fmtSize(c))
 	}
-	if free, ok := freeSpace(s.files.cs.Dir()); ok && free < size+diskMargin {
-		return noRoom("%s needed, %s free on this device", fmtSize(size), fmtSize(free))
+	free, ok := freeSpaceOf(s.files.cs.Dir())
+	if !ok {
+		return nil
+	}
+	pending, err := s.store.LargeFilePending()
+	if err != nil {
+		return err
+	}
+	if avail := free - pending - s.files.reserved; avail < need+diskMargin {
+		return noRoom("%s needed, %s free on this device", fmtSize(need), fmtSize(max(0, avail-diskMargin)))
 	}
 	return nil
 }
 
-// makeRoom evicts the least recently used complete files not in use until
-// size more bytes fit under the ceiling.
-func (s *Service) makeRoom(size int64) error {
-	if err := s.checkRoom(size); err != nil {
-		return err
+// reserveRoom makes room for a file of size bytes and holds it until the
+// returned release, by which time the file's row (which counts it from
+// then on) is in or the file is abandoned. It evicts the least recently
+// used files this device received and nothing is using, as needed to stay
+// under the ceiling. Check, eviction and reservation are one step, so two
+// files cannot both be let into the same room.
+func (s *Service) reserveRoom(size int64) (func(), error) {
+	lf := s.files
+	lf.roomMu.Lock()
+	defer lf.roomMu.Unlock()
+	need := sealedSize(size)
+	if err := s.roomOnDisk(need); err != nil {
+		return nil, err
 	}
 	c := s.largeCeiling()
 	used, err := s.store.LargeFileBytes()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if used+size <= c {
-		return nil
-	}
-	cands, err := s.store.LargeFileEvictable(s.files.busy)
-	if err != nil {
-		return err
-	}
-	for _, r := range cands {
-		if used+size <= c {
-			break
+	used += lf.reserved
+	if used+need > c {
+		cands, err := s.store.LargeFileEvictable(lf.busy)
+		if err != nil {
+			return nil, err
 		}
-		if err := s.store.DeleteLargeFile(r.ID); err != nil {
-			return err
+		for _, r := range cands {
+			if used+need <= c {
+				break
+			}
+			if !lf.evictIfIdle(r.ID) {
+				continue
+			}
+			if err := s.store.DeleteLargeFile(r.ID); err != nil {
+				return nil, err
+			}
+			used -= r.Chunks * filecrypt.SealedChunkSize
 		}
-		s.files.removeFile(r.ID)
-		used -= r.Size
+		if used+need > c {
+			return nil, noRoom("files in use or sent from here fill the %s kept for large files", fmtSize(c))
+		}
 	}
-	if used+size > c {
-		return noRoom("files in use fill the %s kept for large files", fmtSize(c))
-	}
-	return nil
+	lf.reserved += need
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			lf.roomMu.Lock()
+			lf.reserved -= need
+			lf.roomMu.Unlock()
+		})
+	}, nil
 }
 
 func fmtSize(n int64) string {
@@ -445,10 +533,12 @@ func (s *Service) IngestFile(ticket string, body io.Reader) (StagedFile, error) 
 	if err != nil {
 		return StagedFile{}, err
 	}
-	if err := s.makeRoom(t.size); err != nil {
+	release, err := s.reserveRoom(t.size)
+	if err != nil {
 		return StagedFile{}, err
 	}
 	st, err := s.sealInto(body, t.size)
+	release()
 	if err != nil {
 		return StagedFile{}, err
 	}
@@ -512,6 +602,11 @@ func (s *Service) SendStagedFile(channelID, stagedID, mode, text, replyTo, dir, 
 		if st == nil {
 			return domain.Message{}, errStaged
 		}
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if st.sent {
+			return domain.Message{}, errStaged
+		}
 		if err := s.finishStaged(st, md); err != nil {
 			return domain.Message{}, err
 		}
@@ -523,7 +618,12 @@ func (s *Service) SendStagedFile(channelID, stagedID, mode, text, replyTo, dir, 
 		if err != nil {
 			return msg, err
 		}
-		_ = s.store.MarkLargeFileSent(st.fileID)
+		st.sent = true
+		if err := s.store.MarkLargeFileSent(st.fileID); err != nil {
+			// The message is out; the next start finds it names this file
+			// and keeps it as sent (store.PromoteNamedStaged).
+			log.Printf("concord/app: large file sent, its state not saved: %v", err)
+		}
 		s.files.mu.Lock()
 		delete(s.files.staged, stagedID)
 		s.files.mu.Unlock()
@@ -568,10 +668,12 @@ func (s *Service) finishStaged(st *stagedFile, md sendMode) error {
 			release()
 			return fmt.Errorf("app: the %s%s, so it would be sent as it is", MediaAsIsMarker, mediaNoun(kind))
 		}
-		if err := s.makeRoom(pl.Size()); err != nil {
+		unreserve, err := s.reserveRoom(pl.Size())
+		if err != nil {
 			release()
 			return err
 		}
+		defer unreserve()
 		pr2, pw := io.Pipe()
 		wrote := make(chan struct{})
 		go func() {
@@ -603,7 +705,7 @@ func (s *Service) FileReadTicket(channelID, token string) (string, error) {
 	if err := s.noFiles(); err != nil {
 		return "", err
 	}
-	tok, err := filecrypt.ParseToken(token)
+	tok, err := parseUsableToken(token)
 	if err != nil {
 		return "", err
 	}
@@ -614,13 +716,33 @@ func (s *Service) FileReadTicket(channelID, token string) (string, error) {
 	if !s.holdsToken(channelID, id, token) {
 		return "", fmt.Errorf("app: no message here carries that file")
 	}
-	return s.files.addTicket(&fileTicket{kind: ticketRead, expires: s.files.now().Add(readTicketTTL), channelID: channelID, tok: tok}), nil
+	if h := s.files.readTicketFor(channelID, token); h != "" {
+		return h, nil
+	}
+	return s.files.addTicket(&fileTicket{kind: ticketRead, expires: s.files.now().Add(readTicketTTL), channelID: channelID,
+		tok: tok, token: token}), nil
+}
+
+// errNewerConcord: a token this build parses but cannot use.
+var errNewerConcord = errors.New("app: this file needs a newer Concord")
+
+// parseUsableToken parses a v2 token and refuses one this build cannot
+// open: one with the reserved post-quantum share, whose key is not K alone.
+func parseUsableToken(token string) (filecrypt.Token, error) {
+	tok, err := filecrypt.ParseToken(token)
+	if err != nil {
+		return tok, err
+	}
+	if len(tok.Extras.PQ) > 0 {
+		return tok, errNewerConcord
+	}
+	return tok, nil
 }
 
 // holdsToken reports whether a message held in channelID, not deleted,
 // carries token.
 func (s *Service) holdsToken(channelID, id, token string) bool {
-	ids, err := s.store.MessagesNamingBlob(id, 32)
+	ids, err := s.store.MessagesNamingBlobIn(id, channelID, 32)
 	if err != nil {
 		return false
 	}
@@ -633,20 +755,18 @@ func (s *Service) holdsToken(channelID, id, token string) bool {
 	return false
 }
 
-// inlineTypes are the types the read endpoint lets a page render: media the
-// renderer plays or draws and that cannot carry script.
-func inlineType(t string) bool {
-	t = strings.ToLower(t)
-	switch {
-	case strings.HasPrefix(t, "video/"), strings.HasPrefix(t, "audio/"):
-		return true
-	}
-	switch t {
-	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
-		return true
-	}
-	return false
+// inlineTypes are the types the read endpoint lets a page render: media
+// the renderer plays or draws, as a list. A prefix match would take a
+// playlist (audio/mpegurl), which a player with native HLS resolves by
+// fetching the addresses inside it.
+var inlineTypes = map[string]bool{
+	"video/mp4": true, "video/webm": true, "video/quicktime": true,
+	"audio/mpeg": true, "audio/mp4": true, "audio/ogg": true, "audio/webm": true, "audio/wav": true,
+	"audio/flac": true, "audio/aac": true,
+	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true, "image/avif": true,
 }
+
+func inlineType(t string) bool { return inlineTypes[strings.ToLower(t)] }
 
 // ServeFileRead answers GET /files/read?t=<ticket>: the plaintext of the
 // ticket's file, with byte ranges. A chunk not yet on this device is fetched
@@ -667,6 +787,12 @@ func (s *Service) ServeFileRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chunkstore.IDString(t.tok.FileID)
+	// The ticket stands only while its message does: a delete on a device
+	// that keeps the body, or a ban, ends it.
+	if s.store.BlobBanned(id) || !s.holdsToken(t.channelID, id, t.token) {
+		http.NotFound(w, r)
+		return
+	}
 	f, release, err := s.files.acquire(id)
 	if err != nil {
 		// Not here yet: pull it, then serve as it arrives.
@@ -740,6 +866,10 @@ func (s *Service) sweepLargeFiles() {
 	if s.files == nil {
 		return
 	}
+	// A staged file a held message names was sent; only its state update
+	// failed. (The message was indexed when saved, so this needs no
+	// backfill.)
+	_, _ = s.store.PromoteNamedStaged()
 	rows, err := s.store.LargeFiles()
 	if err != nil {
 		return
@@ -787,6 +917,36 @@ func (s *Service) closeLargeFiles() {
 		delete(s.files.open, id)
 	}
 	s.files.mu.Unlock()
+}
+
+// DropFileTickets forgets every read and ingest ticket: App Lock engaged,
+// and a page that unlocks again asks anew.
+func (s *Service) DropFileTickets() {
+	if s.files != nil {
+		s.files.dropTickets()
+	}
+}
+
+// reapOrphanFiles removes the large files no held, undeleted message names
+// and no scheduled send names (store.OrphanLargeFiles): what a channel or
+// guild removed, retention, a delete on a device that keeps the body, or a
+// delete in the launch window before the blob index was complete left. It
+// does nothing until the index is complete; the launch runs it once it is.
+func (s *Service) reapOrphanFiles() {
+	if s.files == nil {
+		return
+	}
+	ids, err := s.store.OrphanLargeFiles()
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		_ = s.store.DeleteLargeFile(id)
+		s.files.removeFile(id)
+	}
+	if len(ids) > 0 {
+		log.Printf("concord/app: removed %d large files no message names", len(ids))
+	}
 }
 
 // removeReleasedFiles takes the chunks of released large files off disk.

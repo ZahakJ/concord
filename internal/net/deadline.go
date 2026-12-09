@@ -100,3 +100,33 @@ func writeFrameProgress(s network.Stream, data []byte, max int) error {
 	}
 	return nil
 }
+
+// writeFrameBy is writeFrameProgress that also has the whole frame through
+// by deadline (none when zero): a reader slower than that loses the stream.
+func writeFrameBy(s network.Stream, data []byte, max int, deadline time.Time) error {
+	if len(data) > max {
+		return fmt.Errorf("net: frame too large: %d bytes (max %d)", len(data), max)
+	}
+	next := func() time.Time {
+		d := time.Now().Add(streamIdle)
+		if !deadline.IsZero() && deadline.Before(d) {
+			return deadline
+		}
+		return d
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(data)))
+	_ = s.SetWriteDeadline(next())
+	if _, err := s.Write(hdr[:]); err != nil {
+		return err
+	}
+	for off := 0; off < len(data); {
+		end := min(off+chunk, len(data))
+		_ = s.SetWriteDeadline(next())
+		if _, err := s.Write(data[off:end]); err != nil {
+			return err
+		}
+		off = end
+	}
+	return nil
+}

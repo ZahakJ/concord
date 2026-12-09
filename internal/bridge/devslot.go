@@ -75,6 +75,11 @@ func (b *Bridge) setGate(on bool) {
 	if on {
 		// The passphrase-unlock window does not outlive the gate closing.
 		b.enrolUntil = time.Time{}
+		// Nor do large-file tickets: a page reopened behind the lock asks
+		// anew, through the gate.
+		if b.svc != nil {
+			b.svc.DropFileTickets()
+		}
 	}
 	if b.gated.Swap(on) != on && b.OnAppLock != nil {
 		b.OnAppLock(on)

@@ -11,6 +11,9 @@ func (s *Service) releaseBlobs(messageID string) {
 	// A large file's row went with the release; its chunks leave the disk
 	// here (and any this misses, at the next start's sweep).
 	s.removeReleasedFiles(banned)
+	// And any large file only this message named that the release kept
+	// (it is not banned while the index backfill runs).
+	s.reapOrphanFiles()
 }
 
 // runBlobRefsBackfill indexes the blobs of rows stored before the index

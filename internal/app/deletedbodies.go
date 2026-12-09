@@ -31,7 +31,9 @@ const deletedBodiesClearedV1Key = "app.deleted_bodies_cleared"
 // On a device that already ran the first build's clear, the run keeps the
 // bodies in the guilds where this device may reveal deleted messages: those
 // deletes were made after that clear, and a moderator keeps them for reveal.
-func (s *Service) clearDeletedBodiesOnce() { clearDeletedBodiesOnceIn(s.store, s.revealChannels) }
+func (s *Service) clearDeletedBodiesOnce() {
+	s.removeReleasedFiles(clearDeletedBodiesOnceIn(s.store, s.revealChannels))
+}
 
 // bodyClearer is the part of the store the one-time clear uses.
 type bodyClearer interface {
@@ -42,24 +44,27 @@ type bodyClearer interface {
 }
 
 // clearDeletedBodiesOnceIn runs the clear on st; revealChannels lists the
-// channels whose bodies a re-run keeps.
-func clearDeletedBodiesOnceIn(st bodyClearer, revealChannels func() []string) {
+// channels whose bodies a re-run keeps. It returns the blobs it banned, so
+// the caller can take large files among them off disk.
+func clearDeletedBodiesOnceIn(st bodyClearer, revealChannels func() []string) []string {
 	if v, err := st.GetSetting(deletedBodiesClearedKey); err != nil || v != "" {
-		return
+		return nil
 	}
 	var keep []string
 	if v, err := st.GetSetting(deletedBodiesClearedV1Key); err != nil {
-		return
+		return nil
 	} else if v != "" {
 		keep = revealChannels()
 	}
 	if _, err := st.ClearDeletedBodies(keep); err != nil {
-		return
+		return nil
 	}
-	if _, err := st.ReleaseErasedBlobs(); err != nil {
-		return
+	banned, err := st.ReleaseErasedBlobs()
+	if err != nil {
+		return banned
 	}
 	_ = st.SetSetting(deletedBodiesClearedKey, "1")
+	return banned
 }
 
 // revealChannels lists the channels of the guilds where this device keeps

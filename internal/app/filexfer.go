@@ -13,6 +13,7 @@ import (
 
 	"github.com/ZahakJ/concord/internal/chunkstore"
 	"github.com/ZahakJ/concord/internal/filecrypt"
+	cnet "github.com/ZahakJ/concord/internal/net"
 	"github.com/ZahakJ/concord/internal/store"
 )
 
@@ -27,7 +28,9 @@ import (
 //	"m"            one frame: the manifest
 //	"h"            one frame: the bitmap of chunks the peer holds
 //	"c", "i", "n"  n frames (1 to 16): chunks i to i+n-1, each the sealed
-//	               chunk or an empty frame for one the peer does not hold
+//	               chunk or an empty frame for one the peer does not hold;
+//	               or, to a peer in scope when every serving slot is
+//	               taken, the one frame {1} ("busy", ask again later)
 //
 // A file the peer does not hold, and a file the asking peer may not have,
 // get the same answer: an empty frame for "m" and "h", n empty frames for
@@ -50,17 +53,38 @@ const (
 	// every upload slot from the others.
 	fileServePerPeer = fileStreamsPerSource
 	fileServeTotal   = 16
-	// fileSourceWait is how long a download waits with no source before it
-	// gives up for now (it resumes from its bitmap when asked again).
-	fileSourceWait = 30 * time.Second
-	fileRescan     = 2 * time.Second
-	// fileWorkerFailures is how many failed requests in a row drop a source.
+	fileRescan       = 2 * time.Second
+	// fileWorkerFailures is how many failed requests in a row stop a
+	// worker, and how many answers that withheld a chunk the source said it
+	// held back the source off.
 	fileWorkerFailures = 3
+	// fileMinRate is the slowest, in bytes a second, a source may send a
+	// chunk while another source is serving the same download; one slower
+	// is backed off. A lone source is not held to it: anything beats
+	// nothing.
+	fileMinRate = 32 << 10
 )
 
-// fileReqTimeout bounds waiting for a source to start answering (and for a
-// serving slot). A variable so tests can shorten it.
-var fileReqTimeout = 30 * time.Second
+// fileBusy is the one-frame "every serving slot is taken" answer. A sealed
+// chunk is never one byte, so it cannot be mistaken for one.
+var fileBusy = []byte{1}
+
+// Variables so tests can shorten them.
+var (
+	// fileReqTimeout bounds waiting for a source to start answering (and
+	// for a serving slot).
+	fileReqTimeout = 30 * time.Second
+	// fileSourceWait is how long a download waits with no usable source
+	// before it gives up for now (it resumes from its bitmap when asked
+	// again).
+	fileSourceWait = 30 * time.Second
+	// fileReissueAfter is how long a chunk is in flight from one source
+	// before an idle source may ask for it too.
+	fileReissueAfter = 5 * time.Second
+	// fileBackoff is how long a source that withheld or trickled chunks is
+	// left out of a download.
+	fileBackoff = 30 * time.Second
+)
 
 // fileTestHooks let tests watch and disturb transfers. Nothing in the
 // product sets them.
@@ -76,6 +100,9 @@ type fileTestHooks struct {
 	written func(i int64)
 	// requestFailed is told of every chunk request that failed.
 	requestFailed func(err error)
+	// withhold makes this device answer p's chunk requests with empty
+	// frames, as a source that claims chunks and never sends them would.
+	withhold func(to peer.ID) bool
 }
 
 type fileRequest struct {
@@ -87,20 +114,21 @@ type fileRequest struct {
 
 // ---- serving ----
 
-// serveLimiter bounds concurrent chunk serving, per peer and in total.
+// serveLimiter bounds concurrent chunk serving, per asking account (all
+// its devices together) and in total.
 type serveLimiter struct {
 	mu     sync.Mutex
 	total  int
-	byPeer map[peer.ID]int
+	byPeer map[string]int
 	wake   chan struct{}
 }
 
 func newServeLimiter() *serveLimiter {
-	return &serveLimiter{byPeer: map[peer.ID]int{}, wake: make(chan struct{})}
+	return &serveLimiter{byPeer: map[string]int{}, wake: make(chan struct{})}
 }
 
-// acquire waits for a slot for p, or until ctx ends.
-func (l *serveLimiter) acquire(ctx context.Context, p peer.ID) bool {
+// acquire waits for a slot for account p, or until ctx ends.
+func (l *serveLimiter) acquire(ctx context.Context, p string) bool {
 	for {
 		l.mu.Lock()
 		if l.byPeer[p] < fileServePerPeer && l.total < fileServeTotal {
@@ -119,7 +147,7 @@ func (l *serveLimiter) acquire(ctx context.Context, p peer.ID) bool {
 	}
 }
 
-func (l *serveLimiter) release(p peer.ID) {
+func (l *serveLimiter) release(p string) {
 	l.mu.Lock()
 	if l.byPeer[p]--; l.byPeer[p] <= 0 {
 		delete(l.byPeer, p)
@@ -131,21 +159,21 @@ func (l *serveLimiter) release(p peer.ID) {
 }
 
 // fileFor opens file id for the asking peer, or returns nil: not held, or
-// not this peer's to have.
-func (s *Service) fileFor(p peer.ID, id string) (*chunkstore.File, func()) {
-	fp := s.presence(p).Fingerprint
+// not this peer's to have. fp is the asking account.
+func (s *Service) fileFor(p peer.ID, id string) (f *chunkstore.File, release func(), fp string) {
+	fp = s.presence(p).Fingerprint
 	if fp == "" || !hexBlobID(id) {
-		return nil, nil
+		return nil, nil, ""
 	}
 	scope, ok := s.store.BlobServeScope(id)
 	if !ok || !s.inBlobScope(fp, scope) {
-		return nil, nil
+		return nil, nil, ""
 	}
 	f, release, err := s.files.acquire(id)
 	if err != nil {
-		return nil, nil
+		return nil, nil, ""
 	}
-	return f, release
+	return f, release, fp
 }
 
 func hexBlobID(id string) bool { return blobIDRe.MatchString(id) }
@@ -165,7 +193,7 @@ func (s *Service) handleFileRequest(ctx context.Context, from peer.ID, raw []byt
 	default:
 		return
 	}
-	f, release := s.fileFor(from, req.F)
+	f, release, fp := s.fileFor(from, req.F)
 	if release != nil {
 		defer release()
 	}
@@ -185,12 +213,17 @@ func (s *Service) handleFileRequest(ctx context.Context, from peer.ID, raw []byt
 	case "c":
 		if f != nil {
 			ctx, cancel := context.WithTimeout(ctx, fileReqTimeout)
-			ok := s.files.limiter.acquire(ctx, from)
+			ok := s.files.limiter.acquire(ctx, fp)
 			cancel()
 			if !ok {
+				// Only a peer in scope gets here, so "busy" tells nobody
+				// else that this device holds the file.
+				_ = send(fileBusy)
+				return
+			}
+			defer s.files.limiter.release(fp)
+			if h := s.files.hooks.withhold; h != nil && h(from) {
 				f = nil
-			} else {
-				defer s.files.limiter.release(from)
 			}
 		}
 		var buf []byte
@@ -232,10 +265,17 @@ type download struct {
 	done  chan struct{} // closed when the download ends
 	err   error         // why it ended, after done
 
-	mu       sync.Mutex
-	f        *chunkstore.File
-	release  func()
-	inflight map[int64]bool
+	mu      sync.Mutex
+	f       *chunkstore.File
+	release func()
+	// inflight counts the requests out for each chunk (two when an idle
+	// source was given a slow one's chunk); since and owner are when and
+	// from whom it was first asked for.
+	inflight map[int64]int
+	since    map[int64]time.Time
+	owner    map[int64]peer.ID
+	backoff  map[peer.ID]time.Time // sources left out until then
+	strikes  map[peer.ID]int       // claimed chunks withheld, in a row
 	prio     []int64
 	waiters  map[int64][]chan struct{}
 	bad      map[peer.ID]bool
@@ -275,7 +315,8 @@ func (s *Service) startDownload(channelID string, tok filecrypt.Token) (*downloa
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	d := &download{s: s, id: id, channelID: channelID, guildID: guildID, tok: tok, ctx: ctx, cancel: cancel,
-		ready: make(chan struct{}), done: make(chan struct{}), inflight: map[int64]bool{},
+		ready: make(chan struct{}), done: make(chan struct{}), inflight: map[int64]int{}, since: map[int64]time.Time{},
+		owner: map[int64]peer.ID{}, backoff: map[peer.ID]time.Time{}, strikes: map[peer.ID]int{},
 		waiters: map[int64][]chan struct{}{}, bad: map[peer.ID]bool{}, working: map[peer.ID]int{},
 		progress: make(chan struct{}, 1)}
 	s.files.downloads[id] = d
@@ -304,7 +345,7 @@ func (s *Service) DownloadLargeFile(channelID, token string) error {
 	if err := s.noFiles(); err != nil {
 		return err
 	}
-	tok, err := filecrypt.ParseToken(token)
+	tok, err := parseUsableToken(token)
 	if err != nil {
 		return err
 	}
@@ -422,15 +463,48 @@ func (d *download) sources() []peer.ID {
 func (d *download) request(p peer.ID, req fileRequest, each func([]byte) error) error {
 	raw, _ := json.Marshal(req)
 	ctx := d.ctx
+	var lim cnet.FileLimits
 	if req.Op != "c" {
 		// A manifest or a bitmap is one small answer. A run of chunks is
-		// not bounded by a clock: on a slow link it may take minutes, and
-		// the stream gives up only when it stops moving (net.RequestFile).
+		// not bounded by a clock: on a slow link it may take minutes. The
+		// stream gives up when it stops moving, and when another source
+		// is serving too, when a chunk comes slower than fileMinRate.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(d.ctx, fileReqTimeout)
 		defer cancel()
+	} else {
+		lim.MaxFrame = filecrypt.SealedChunkSize
+		if d.othersServing(p) {
+			lim.MinRate = fileMinRate
+		}
 	}
-	return d.s.host.RequestFile(ctx, p, raw, each)
+	return d.s.host.RequestFile(ctx, p, raw, lim, each)
+}
+
+// othersServing reports whether a source other than p is serving.
+func (d *download) othersServing(p peer.ID) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for q := range d.working {
+		if q != p {
+			return true
+		}
+	}
+	return false
+}
+
+// usable reports whether p may serve this download now: not caught sending
+// a wrong chunk, not backed off. For a caller holding d.mu.
+func (d *download) usable(p peer.ID) bool {
+	return !d.bad[p] && !time.Now().Before(d.backoff[p])
+}
+
+// backOff leaves p out for fileBackoff.
+func (d *download) backOff(p peer.ID) {
+	d.mu.Lock()
+	d.backoff[p] = time.Now().Add(fileBackoff)
+	d.strikes[p] = 0
+	d.mu.Unlock()
 }
 
 // openOrFetchManifest opens the file if a previous run left it, or asks the
@@ -478,9 +552,12 @@ func (d *download) openOrFetchManifest() error {
 		case <-time.After(fileRescan):
 		}
 	}
-	if err := s.makeRoom(m.Size); err != nil {
+	unreserve, err := s.reserveRoom(m.Size)
+	if err != nil {
 		return err
 	}
+	// The reservation holds the room until the row counts it.
+	defer unreserve()
 	f, err := s.files.cs.Create(m)
 	if err != nil {
 		return err
@@ -536,7 +613,7 @@ func (d *download) run() {
 		var fresh []newSource
 		for _, p := range d.sources() {
 			d.mu.Lock()
-			skip := d.bad[p] || d.working[p] > 0 || len(d.working)+len(fresh) >= fileMaxSources
+			skip := !d.usable(p) || d.working[p] > 0 || len(d.working)+len(fresh) >= fileMaxSources
 			d.mu.Unlock()
 			if skip {
 				continue
@@ -615,13 +692,20 @@ func (h *sourceHave) drop(i int64) {
 
 // next picks the next run of chunks to ask p for: the first wanted chunk
 // (an asked-for one first) that p holds, nobody is fetching and is not held,
-// and the ones after it while that stays true.
-func (d *download) next(have *sourceHave) []int64 {
+// and the ones after it while that stays true. When there is none, it gives
+// p chunks another source has had in flight for fileReissueAfter (p is
+// idle, that source may be stalling); wait says there are chunks p could
+// take that way later.
+func (d *download) next(p peer.ID, have *sourceHave) (run []int64, wait bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	n := d.f.Manifest().Chunks()
-	ok := func(i int64) bool { return i < n && !d.inflight[i] && !d.f.Have(i) && have.has(i) }
-	start := int64(-1)
+	free := func(i int64) bool { return i < n && d.inflight[i] == 0 && !d.f.Have(i) && have.has(i) }
+	now := time.Now()
+	stale := func(i int64) bool {
+		return i < n && d.inflight[i] == 1 && d.owner[i] != p && !d.f.Have(i) && have.has(i) &&
+			now.Sub(d.since[i]) >= fileReissueAfter
+	}
 	keep := d.prio[:0]
 	for _, i := range d.prio {
 		if !d.f.Have(i) {
@@ -629,45 +713,63 @@ func (d *download) next(have *sourceHave) []int64 {
 		}
 	}
 	d.prio = keep
-	for _, i := range d.prio {
-		if ok(i) {
-			start = i
-			break
-		}
-	}
-	if start < 0 {
-		for i := int64(0); i < n; i++ {
+	first := func(ok func(int64) bool) int64 {
+		for _, i := range d.prio {
 			if ok(i) {
-				start = i
-				break
+				return i
 			}
 		}
-	}
-	if start < 0 {
-		return nil
-	}
-	// Runs are sized so every worker of every source has work: all of a
-	// small file in one source's first requests would leave the others idle.
-	workers := 0
-	for _, w := range d.working {
-		workers += w
-	}
-	free := int64(0)
-	for i := int64(0); i < n; i++ {
-		if !d.inflight[i] && !d.f.Have(i) {
-			free++
+		for i := int64(0); i < n; i++ {
+			if ok(i) {
+				return i
+			}
 		}
+		return -1
 	}
-	runLen := int(min(int64(fileChunksPerRequest), max(1, free/int64(max(1, workers)))))
-	var run []int64
+	ok := free
+	start := first(free)
+	runLen := 0
+	if start >= 0 {
+		// Runs are sized so every worker of every source has work: all of
+		// a small file in one source's first requests would leave the
+		// others idle.
+		workers := 0
+		for _, w := range d.working {
+			workers += w
+		}
+		nfree := int64(0)
+		for i := int64(0); i < n; i++ {
+			if d.inflight[i] == 0 && !d.f.Have(i) {
+				nfree++
+			}
+		}
+		runLen = int(min(int64(fileChunksPerRequest), max(1, nfree/int64(max(1, workers)))))
+	} else {
+		ok, start = stale, first(stale)
+		if start < 0 {
+			for i, c := range d.inflight {
+				if c == 1 && d.owner[i] != p && have.has(i) && !d.f.Have(i) {
+					return nil, true
+				}
+			}
+			return nil, false
+		}
+		runLen = fileStreamsPerSource
+	}
 	for i := start; i < n && len(run) < runLen && ok(i); i++ {
-		d.inflight[i] = true
+		if d.inflight[i] == 0 {
+			d.since[i], d.owner[i] = now, p
+		}
+		d.inflight[i]++
 		run = append(run, i)
 	}
-	return run
+	return run, false
 }
 
-var errBadSource = errors.New("app: a source sent a chunk that is not the file's")
+var (
+	errBadSource  = errors.New("app: a source sent a chunk that is not the file's")
+	errSourceBusy = errors.New("app: the source has no free serving slot")
+)
 
 func (d *download) worker(p peer.ID, have *sourceHave) {
 	defer func() {
@@ -681,14 +783,22 @@ func (d *download) worker(p peer.ID, have *sourceHave) {
 	failures := 0
 	for d.ctx.Err() == nil {
 		d.mu.Lock()
-		bad := d.bad[p]
+		usable := d.usable(p)
 		d.mu.Unlock()
-		if bad {
+		if !usable {
 			return
 		}
-		run := d.next(have)
+		run, wait := d.next(p, have)
 		if run == nil {
-			return
+			if !wait {
+				return
+			}
+			select {
+			case <-d.ctx.Done():
+				return
+			case <-time.After(fileReissueAfter / 4):
+			}
+			continue
 		}
 		if h := d.s.files.hooks.requested; h != nil {
 			held := make([]bool, len(run))
@@ -697,14 +807,19 @@ func (d *download) worker(p peer.ID, have *sourceHave) {
 			}
 			h(p, run, held)
 		}
-		k := 0
+		k, withheld, got := 0, 0, 0
 		err := d.request(p, fileRequest{F: d.id, Op: "c", I: run[0], N: len(run)}, func(frame []byte) error {
+			if k == 0 && len(frame) == 1 && frame[0] == fileBusy[0] {
+				return errSourceBusy
+			}
 			if k >= len(run) {
 				return errBadSource
 			}
 			i := run[k]
 			k++
 			if len(frame) == 0 {
+				// The bitmap said p holds it: a withheld chunk.
+				withheld++
 				have.drop(i)
 				d.done1(i, false)
 				return nil
@@ -717,6 +832,7 @@ func (d *download) worker(p peer.ID, have *sourceHave) {
 				}
 				return err
 			}
+			got++
 			if !wasHeld {
 				if h := d.s.files.hooks.written; h != nil {
 					h(i)
@@ -733,13 +849,33 @@ func (d *download) worker(p peer.ID, have *sourceHave) {
 				h(err)
 			}
 		}
+		// A source that keeps withholding the chunks it claims is backed
+		// off, or it would be asked again at every rescan.
+		d.mu.Lock()
+		if got > 0 {
+			d.strikes[p] = 0
+		}
+		if withheld > 0 {
+			d.strikes[p]++
+		}
+		struck := d.strikes[p] >= fileWorkerFailures
+		d.mu.Unlock()
+		if struck {
+			d.backOff(p)
+			return
+		}
 		switch {
 		case errors.Is(err, errBadSource):
 			d.mu.Lock()
 			d.bad[p] = true
 			d.mu.Unlock()
 			return
-		case err != nil:
+		case errors.Is(err, cnet.ErrFileTooSlow):
+			d.backOff(p)
+			return
+		case errors.Is(err, errSourceBusy):
+			return // asked again at a rescan
+		case err != nil || withheld > 0:
 			if failures++; failures >= fileWorkerFailures {
 				return
 			}
@@ -757,7 +893,11 @@ func (d *download) worker(p peer.ID, have *sourceHave) {
 // done1 ends chunk i's flight; got says it is now held.
 func (d *download) done1(i int64, got bool) {
 	d.mu.Lock()
-	delete(d.inflight, i)
+	if d.inflight[i]--; d.inflight[i] <= 0 {
+		delete(d.inflight, i)
+		delete(d.since, i)
+		delete(d.owner, i)
+	}
 	ws := d.waiters[i]
 	if got {
 		delete(d.waiters, i)

@@ -166,19 +166,77 @@ func (s *Store) DeleteLargeFile(id string) error {
 	return err
 }
 
-// LargeFileBytes is the plaintext size of every file held, staged ones
-// included: what the large-file ceiling is measured against.
+// sealedChunk is what one chunk takes on disk (filecrypt.SealedChunkSize;
+// the store does not import the format package).
+const sealedChunk = 1<<20 + 16
+
+// LargeFileBytes is the disk every file held takes, staged ones included:
+// its chunks sealed, whatever its plaintext size (a one-byte file takes a
+// whole chunk). What the large-file ceiling is measured against.
 func (s *Store) LargeFileBytes() (int64, error) {
 	var n int64
-	err := s.rd().QueryRow(`SELECT coalesce(sum(size), 0) FROM large_files`).Scan(&n)
+	err := s.rd().QueryRow(`SELECT coalesce(sum(chunks), 0) * ? FROM large_files`, sealedChunk).Scan(&n)
 	return n, err
 }
 
-// LargeFileEvictable lists the complete files, least recently used first,
-// leaving out those busy reports (a transfer in progress). Partial and
-// staged files are never evicted.
+// LargeFilePending is the disk partial files will still take as their
+// remaining chunks arrive (they are sparse until then): what free space
+// must keep in reserve.
+func (s *Store) LargeFilePending() (int64, error) {
+	var n int64
+	err := s.rd().QueryRow(`SELECT coalesce(sum(chunks - have), 0) * ? FROM large_files WHERE state = ? AND have < chunks`,
+		sealedChunk, int(LargeFilePartial)).Scan(&n)
+	return n, err
+}
+
+// OrphanLargeFiles lists the files, staged ones aside, that no held,
+// undeleted message names and no scheduled send names: what a delete the
+// blob release did not reach (the launch window before the index is
+// complete, a channel or guild removed, retention) left behind. It refuses
+// until the blob index is complete, when a file could look unnamed only
+// because its message is not indexed yet.
+func (s *Store) OrphanLargeFiles() ([]string, error) {
+	if !s.BlobRefsComplete() {
+		return nil, ErrBlobRefsIncomplete
+	}
+	rows, err := s.largeFilesWhere(`WHERE state != ? AND NOT EXISTS (
+		SELECT 1 FROM blob_refs r JOIN messages m ON m.id = r.message_id
+		WHERE r.blob_id = large_files.file_id AND m.deleted = 0)`, int(LargeFileStaged))
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	queued, err := s.queuedBlobIDs(s.rd())
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range rows {
+		if !queued[r.ID] {
+			out = append(out, r.ID)
+		}
+	}
+	return out, nil
+}
+
+// PromoteNamedStaged turns staged files that a held message already names
+// into sent files: the send went out and only its state update failed.
+func (s *Store) PromoteNamedStaged() (int64, error) {
+	res, err := s.db.Exec(`UPDATE large_files SET state = ?, role = ? WHERE state = ? AND EXISTS (
+		SELECT 1 FROM blob_refs r JOIN messages m ON m.id = r.message_id
+		WHERE r.blob_id = large_files.file_id AND m.deleted = 0)`,
+		int(LargeFileComplete), int(LargeFileSent), int(LargeFileStaged))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// LargeFileEvictable lists the complete files this device received, least
+// recently used first, leaving out those busy reports (a transfer in
+// progress). Partial and staged files are never evicted, and neither is a
+// file this device sent: it may be the only copy anyone can fetch.
 func (s *Store) LargeFileEvictable(busy func(id string) bool) ([]LargeFileRow, error) {
-	rows, err := s.largeFilesWhere(`WHERE state = ? ORDER BY used`, int(LargeFileComplete))
+	rows, err := s.largeFilesWhere(`WHERE state = ? AND role = ? ORDER BY used`, int(LargeFileComplete), int(LargeFileReceived))
 	if err != nil {
 		return nil, err
 	}

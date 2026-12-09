@@ -1816,6 +1816,11 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 			s.clearDeletedBodiesOnce()
 		}
 		if s.ctx.Err() == nil {
+			// Large files whose messages went while the index was
+			// incomplete (nothing was released then).
+			s.reapOrphanFiles()
+		}
+		if s.ctx.Err() == nil {
 			s.scopeImportPinsOnce()
 		}
 	}()
