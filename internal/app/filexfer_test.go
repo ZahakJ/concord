@@ -477,3 +477,36 @@ func TestLargeFile100MiBBetweenLocalNodes(t *testing.T) {
 	t.Logf("100 MiB: prepare (seal at sender) %v; transfer %v (%.0f MB/s) over %v", prep.Round(time.Millisecond),
 		xfer.Round(time.Millisecond), float64(100<<20)/xfer.Seconds()/1e6, conns)
 }
+
+// A slow link: a run of chunks may take longer than the time a source has
+// to start answering, and is not cut off while it keeps moving.
+func TestLargeFileSlowSourceIsNotCutOff(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	smallLargeFiles(t)
+	old := fileReqTimeout
+	fileReqTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { fileReqTimeout = old })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, b := startService(t, ctx), startService(t, ctx)
+	g := guildWith(t, a, b)
+	ch := g.Channels[0].ID
+	connectAll(t, ctx, a, b)
+	body := randomBytes(18, 64*filecrypt.ChunkSize)
+	m, tok := sendLarge(t, a, ch, body, "application/zip", "x.zip", "clean")
+	waitHeld(t, b, m.ID)
+	a.files.hooks.served = func(peer.ID, int64) { time.Sleep(60 * time.Millisecond) }
+	var failed atomic.Int64
+	b.files.hooks.requestFailed = func(error) { failed.Add(1) }
+	if err := b.fetchLargeFile(ctx, ch, tok); err != nil {
+		t.Fatal(err)
+	}
+	if n := failed.Load(); n != 0 {
+		t.Fatalf("%d chunk requests cut off on a slow but moving link", n)
+	}
+	if got := plainOf(t, b, ch, tok); !bytes.Equal(got, body) {
+		t.Fatal("slow file differs")
+	}
+}

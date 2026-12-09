@@ -54,10 +54,13 @@ const (
 	// gives up for now (it resumes from its bitmap when asked again).
 	fileSourceWait = 30 * time.Second
 	fileRescan     = 2 * time.Second
-	fileReqTimeout = 30 * time.Second
 	// fileWorkerFailures is how many failed requests in a row drop a source.
 	fileWorkerFailures = 3
 )
+
+// fileReqTimeout bounds waiting for a source to start answering (and for a
+// serving slot). A variable so tests can shorten it.
+var fileReqTimeout = 30 * time.Second
 
 // fileTestHooks let tests watch and disturb transfers. Nothing in the
 // product sets them.
@@ -71,6 +74,8 @@ type fileTestHooks struct {
 	requested func(from peer.ID, idx []int64, held []bool)
 	// written is told of every chunk written by a download.
 	written func(i int64)
+	// requestFailed is told of every chunk request that failed.
+	requestFailed func(err error)
 }
 
 type fileRequest struct {
@@ -416,8 +421,15 @@ func (d *download) sources() []peer.ID {
 
 func (d *download) request(p peer.ID, req fileRequest, each func([]byte) error) error {
 	raw, _ := json.Marshal(req)
-	ctx, cancel := context.WithTimeout(d.ctx, fileReqTimeout)
-	defer cancel()
+	ctx := d.ctx
+	if req.Op != "c" {
+		// A manifest or a bitmap is one small answer. A run of chunks is
+		// not bounded by a clock: on a slow link it may take minutes, and
+		// the stream gives up only when it stops moving (net.RequestFile).
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(d.ctx, fileReqTimeout)
+		defer cancel()
+	}
 	return d.s.host.RequestFile(ctx, p, raw, each)
 }
 
@@ -715,6 +727,11 @@ func (d *download) worker(p peer.ID, have *sourceHave) {
 		})
 		for _, i := range run[min(k, len(run)):] {
 			d.done1(i, false)
+		}
+		if err != nil {
+			if h := d.s.files.hooks.requestFailed; h != nil {
+				h(err)
+			}
 		}
 		switch {
 		case errors.Is(err, errBadSource):
