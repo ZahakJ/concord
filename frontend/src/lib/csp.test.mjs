@@ -14,4 +14,13 @@ for (const [, attrs, body] of html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>
   assert.ok(/\ssrc=/.test(attrs) && !body.trim(), `an inline script: <script${attrs}>${body.slice(0, 40)}`);
 }
 assert.ok(!/\son[a-z]+=/i.test(html.replace(/<!--[\s\S]*?-->/g, "")), "no inline event handlers");
+// Media may come from the core's read endpoint (internal/app/largefile.go):
+// the page's own origin on the desktop, the mobile core's loopback port on a
+// phone. Loopback on any port, and nothing wider: no scheme-only source, no
+// wildcard host, no other address.
+assert.deepEqual(
+  [...csp["media-src"]].sort(),
+  ["'self'", "blob:", "data:", "http://127.0.0.1:*"].sort(),
+  "media from this origin, data/blob URLs and the core's loopback port only",
+);
 console.log("csp: ok");

@@ -67,6 +67,7 @@
   import MessageList from "./MessageList.svelte";
   import PostHeader from "./PostHeader.svelte";
   import Composer from "./Composer.svelte";
+  import TransfersStrip from "./TransfersStrip.svelte";
   import Inspector from "./Inspector.svelte";
   import Welcome from "./Welcome.svelte";
   import Avatar from "./Avatar.svelte";
@@ -936,7 +937,8 @@
                   <PostHeader channel={postObj} />
                 {/if}
                 <MessageList {onJoinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
-                <Composer bind:this={composer} />
+                <TransfersStrip />
+              <Composer bind:this={composer} />
               </div>
             {/if}
             </div>

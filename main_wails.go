@@ -130,6 +130,12 @@ func main() {
 			b.PickDirectory = func(title string) (string, error) {
 				return wruntime.OpenDirectoryDialog(ctx, wruntime.OpenDialogOptions{Title: title})
 			}
+			// Large files are saved by the core, streamed from its store to
+			// the path chosen here (bridge.SaveLargeFile), rather than through
+			// the webview, which would have to hold the file.
+			b.PickSaveFile = func(title, name string) (string, error) {
+				return wruntime.SaveFileDialog(ctx, wruntime.SaveDialogOptions{Title: title, DefaultFilename: name})
+			}
 			// Events flow over the native Wails runtime (window.runtime.EventsOn),
 			// which is injected even with -skipbindings — unlike the Go method
 			// bindings (window.go.*), which aren't, hence RPC over HTTP.

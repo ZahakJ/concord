@@ -34,6 +34,13 @@ export const actionId = () =>
     ? crypto.randomUUID()
     : `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
 
+// The large-file endpoints, on the same origin as /rpc (or the mobile core's
+// loopback port). The ingest needs the bearer token; the read endpoint is
+// opened by its ticket alone, so a media element can load it.
+export const fileIngestURL = (ticket) => `${apiBase}/files/ingest?t=${encodeURIComponent(ticket)}`;
+export const fileReadURL = (ticket) => `${apiBase}/files/read?t=${encodeURIComponent(ticket)}`;
+export const fileAuthHeaders = () => (apiToken ? { Authorization: `Bearer ${apiToken}` } : {});
+
 // configureTransport points the HTTP/SSE transport at the mobile core's
 // loopback server. Must be called before the first api.* call.
 export function configureTransport({ baseURL, authToken }) {
@@ -630,6 +637,32 @@ export const api = {
   fileGoesAsIs: (headB64) => call("FileGoesAsIs", headB64),
   fetchFile: (channelID, blobID, keys, mime) =>
     call("FetchFile", channelID, blobID, keys, mime),
+  // ---- large files (internal/app/largefile.go, filexfer.go) ----
+  // Sending: a ticket for the ingest endpoint (fileIngestURL), the body
+  // streamed there, then the staged file sent (mode "clean", "asis" or
+  // "droptext") or discarded.
+  beginFileIngest: (size, mime, name) => call("BeginFileIngest", size, mime, name),
+  sendStagedFile: (channelID, stagedID, mode = "clean", text = "", replyTo = "", dir = "", sendId = "") => {
+    sending(channelID);
+    return call("SendStagedFile", channelID, stagedID, mode, stampFor(channelID, text), replyTo, dir, sendId);
+  },
+  discardStagedFile: (stagedID) => call("DiscardStagedFile", stagedID),
+  // Receiving: a read ticket (fileReadURL) for save and playback, and the
+  // download's controls. status is {held, complete, downloading, have, chunks, size}.
+  fileReadTicket: (channelID, token) => call("FileReadTicket", channelID, token),
+  downloadLargeFile: (channelID, token) => call("DownloadLargeFile", channelID, token),
+  largeFileStatus: (token) => call("LargeFileStatus", token),
+  pauseLargeFile: (token) => call("PauseLargeFile", token),
+  removeLargeFile: (token) => call("RemoveLargeFile", token),
+  // Everything moving: [{fileId, dir: "down"|"up", name, size, have, chunks, to: [fingerprints]}].
+  largeTransfers: () => call("LargeTransfers"),
+  // Desktop: the native "save as" dialog, then the core writes the file.
+  // Resolves to the path written, or "" if the person backed out.
+  saveLargeFile: (channelID, token, name) => call("SaveLargeFile", channelID, token, name),
+  // Whether saveLargeFile has a native dialog to open (the desktop window).
+  canSaveLargeFile: () => call("CanSaveLargeFile"),
+  // Whether this device's connection is billed (the shell's SetMetered).
+  connectionMetered: () => call("ConnectionMetered"),
   // Sender side only, at send time: the card for one link of a message this
   // device is sending (internal/app/linkcard.go). Readers never fetch anything
   // for a card; it travels inside the message.

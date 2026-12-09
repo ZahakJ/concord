@@ -1,7 +1,10 @@
 package bridge
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"time"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
 )
@@ -98,4 +101,71 @@ func (b *Bridge) SetLargeFileCeiling(n int64) error {
 		return err
 	}
 	return svc.SetLargeFileCeiling(n)
+}
+
+// PauseLargeFile stops a download; what came stays.
+func (b *Bridge) PauseLargeFile(token string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.PauseLargeFile(token)
+}
+
+// RemoveLargeFile takes a received large file off this device.
+func (b *Bridge) RemoveLargeFile(token string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.RemoveLargeFile(token)
+}
+
+// LargeTransfers lists the large files moving to and from this device.
+func (b *Bridge) LargeTransfers() ([]appsvc.LargeTransfer, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	out := svc.LargeTransfers()
+	if out == nil {
+		out = []appsvc.LargeTransfer{}
+	}
+	return out, nil
+}
+
+// CanSaveLargeFile reports whether SaveLargeFile has a dialog to open (the
+// desktop window); elsewhere the page saves from the read endpoint.
+func (b *Bridge) CanSaveLargeFile() bool { return b.PickSaveFile != nil }
+
+// SaveLargeFile asks where to save a large file (the native dialog, named
+// name made safe) and writes it there. It answers the path written, or ""
+// when the person backed out.
+func (b *Bridge) SaveLargeFile(channelID, token, name string) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	if b.PickSaveFile == nil {
+		return "", fmt.Errorf("bridge: no save dialog on this device")
+	}
+	path, err := b.PickSaveFile("Save file", appsvc.SafeFileName(name))
+	if err != nil || path == "" {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(b.ctx, 6*time.Hour)
+	defer cancel()
+	if err := svc.SaveLargeFileTo(ctx, channelID, token, path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// ConnectionMetered reports whether this device's connection is billed.
+func (b *Bridge) ConnectionMetered() (bool, error) {
+	svc, err := b.service()
+	if err != nil {
+		return false, err
+	}
+	return svc.ConnectionMetered(), nil
 }

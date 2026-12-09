@@ -142,6 +142,10 @@ type Bridge struct {
 	// dialog belongs to the windowing toolkit, and this package must keep
 	// building for the browser-served and mobile shells that have none.
 	PickDirectory func(title string) (string, error)
+	// PickSaveFile opens the platform's "save as" dialog with a suggested
+	// name and reports the path chosen, or "" when the person cancelled. A
+	// hook for the same reason as PickDirectory; SaveLargeFile uses it.
+	PickSaveFile func(title, name string) (string, error)
 }
 
 // StoryUpdate names the guild whose stories changed ("" = several may have).
@@ -4661,6 +4665,18 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.LargeFileCeiling()
 	case "SetLargeFileCeiling":
 		return nil, b.SetLargeFileCeiling(argInt64(args, 0))
+	case "PauseLargeFile":
+		return nil, b.PauseLargeFile(argStr(args, 0))
+	case "RemoveLargeFile":
+		return nil, b.RemoveLargeFile(argStr(args, 0))
+	case "LargeTransfers":
+		return b.LargeTransfers()
+	case "CanSaveLargeFile":
+		return b.CanSaveLargeFile(), nil
+	case "SaveLargeFile":
+		return b.SaveLargeFile(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "ConnectionMetered":
+		return b.ConnectionMetered()
 	case "SendFileWithoutText":
 		return nil, b.SendFileWithoutText(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
 	case "SendVoiceClip":

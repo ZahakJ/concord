@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,11 +11,14 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ZahakJ/concord/internal/bmffmeta"
 	"github.com/ZahakJ/concord/internal/chunkstore"
@@ -139,6 +143,23 @@ type largeFiles struct {
 	// that have no row yet (ingests, cleaned copies, a download's start).
 	roomMu   sync.Mutex
 	reserved int64
+
+	// paused are the downloads stopped by the person; lastErr why the last
+	// download of a file ended, if not by a pause or completion.
+	paused  map[string]bool
+	lastErr map[string]string
+	uploads map[string]*upload
+}
+
+// upload is what this device has served of one file this session.
+type upload struct {
+	name    string
+	size    int64
+	chunks  int64
+	sent    int64     // bytes served
+	last    time.Time // the last chunk served
+	byAcct  map[string]map[int64]bool
+	started time.Time
 }
 
 func newLargeFiles(dir string) (*largeFiles, error) {
@@ -147,7 +168,8 @@ func newLargeFiles(dir string) (*largeFiles, error) {
 		return nil, err
 	}
 	return &largeFiles{cs: cs, now: time.Now, tickets: map[string]*fileTicket{}, staged: map[string]*stagedFile{},
-		open: map[string]*openFile{}, downloads: map[string]*download{}, limiter: newServeLimiter()}, nil
+		open: map[string]*openFile{}, downloads: map[string]*download{}, limiter: newServeLimiter(),
+		paused: map[string]bool{}, lastErr: map[string]string{}, uploads: map[string]*upload{}}, nil
 }
 
 var errNoLargeFiles = errors.New("app: large files are not available on this device")
@@ -614,7 +636,10 @@ func (s *Service) SendStagedFile(channelID, stagedID, mode, text, replyTo, dir, 
 		if _, err := hex.Decode(tok.FileID[:], []byte(st.fileID)); err != nil {
 			return domain.Message{}, err
 		}
-		msg, err := s.sendCore(channelID, withText(tok.String(), text), "", replyTo, "", dir, nil, true, id)
+		// The token, then the line a build that does not know it shows
+		// (new builds drop it), then the caption.
+		body := withText(tok.String()+"\n"+LargeFileFallbackLine, text)
+		msg, err := s.sendCore(channelID, body, "", replyTo, "", dir, nil, true, id)
 		if err != nil {
 			return msg, err
 		}
@@ -696,6 +721,10 @@ func (s *Service) finishStaged(st *stagedFile, md sendMode) error {
 	st.cleaned = true
 	return nil
 }
+
+// LargeFileFallbackLine follows a v2 token in its message: what a build
+// that predates the token shows under it (design section 5, old peers).
+const LargeFileFallbackLine = "Large file. Update Concord to open it."
 
 // ---- read ----
 
@@ -958,3 +987,279 @@ func (s *Service) removeReleasedFiles(ids []string) {
 		s.files.removeFile(id)
 	}
 }
+
+// ---- the card's controls ----
+
+// SafeFileName is the name a large file is saved under by default: the
+// token's name is the sender's choice, so only its last path element,
+// without control or direction characters or leading dots, at most 200
+// bytes with a short extension kept. (lib/largefile.js saveName is the
+// page's copy.)
+func SafeFileName(name string) string {
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case r < 0x20, r >= 0x7f && r <= 0x9f, r == 0x200e, r == 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(name), "."))
+	if name == "" {
+		return "file"
+	}
+	if len(name) > 200 {
+		ext := filepath.Ext(name)
+		if len(ext) > 16 {
+			ext = ""
+		}
+		cut := 200 - len(ext)
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = name[:cut] + ext
+	}
+	return name
+}
+
+// SaveLargeFileTo writes the plaintext of the large file token names (a
+// token in a message held in channelID) to path, a place the person chose.
+// What is not on this device yet is fetched first. The file appears whole
+// or not at all: it is written beside path and renamed into place.
+func (s *Service) SaveLargeFileTo(ctx context.Context, channelID, token, path string) error {
+	if err := s.noFiles(); err != nil {
+		return err
+	}
+	tok, err := parseUsableToken(token)
+	if err != nil {
+		return err
+	}
+	id := chunkstore.IDString(tok.FileID)
+	if s.store.BlobBanned(id) || !s.holdsToken(channelID, id, token) {
+		return fmt.Errorf("app: no message here carries that file")
+	}
+	if err := s.fetchLargeFile(ctx, channelID, tok); err != nil {
+		return err
+	}
+	f, release, err := s.files.acquire(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".concord-save-*")
+	if err != nil {
+		return err
+	}
+	done := false
+	defer func() {
+		if !done {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	pr := f.PlainReader(tok.Key.Derive(), tok.Size, nil)
+	if _, err := io.CopyBuffer(tmp, io.NewSectionReader(pr, 0, tok.Size), make([]byte, 1<<20)); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	done = true
+	s.store.TouchLargeFile(id)
+	return nil
+}
+
+// PauseLargeFile stops the download of the file token names; what came
+// stays, and DownloadLargeFile continues from it.
+func (s *Service) PauseLargeFile(token string) error {
+	if err := s.noFiles(); err != nil {
+		return err
+	}
+	tok, err := filecrypt.ParseToken(token)
+	if err != nil {
+		return err
+	}
+	id := chunkstore.IDString(tok.FileID)
+	s.files.mu.Lock()
+	d := s.files.downloads[id]
+	s.files.paused[id] = true
+	s.files.mu.Unlock()
+	if d != nil {
+		d.cancel()
+		<-d.done
+	}
+	return nil
+}
+
+// RemoveLargeFile takes a file this device received off it, partial or
+// whole, stopping its download. A file this device sent is refused: it may
+// be the only copy, and goes when its message does.
+func (s *Service) RemoveLargeFile(token string) error {
+	if err := s.noFiles(); err != nil {
+		return err
+	}
+	tok, err := filecrypt.ParseToken(token)
+	if err != nil {
+		return err
+	}
+	id := chunkstore.IDString(tok.FileID)
+	if r, ok, _ := s.store.LargeFile(id); ok && r.Role == store.LargeFileSent {
+		return fmt.Errorf("app: this device sent that file; it goes when its message is deleted")
+	}
+	s.files.mu.Lock()
+	d := s.files.downloads[id]
+	delete(s.files.paused, id)
+	delete(s.files.lastErr, id)
+	s.files.mu.Unlock()
+	if d != nil {
+		d.cancel()
+		<-d.done
+	}
+	_ = s.store.DeleteLargeFile(id)
+	s.files.removeFile(id)
+	return nil
+}
+
+// LargeTransfer is one file moving, for the transfers strip.
+type LargeTransfer struct {
+	FileID string   `json:"fileId"`
+	Dir    string   `json:"dir"` // "down" or "up"
+	Name   string   `json:"name"`
+	Size   int64    `json:"size"`
+	Have   int64    `json:"have"`   // down: chunks held
+	Chunks int64    `json:"chunks"` // chunks in the file
+	Token  string   `json:"token,omitempty"`
+	Sent   int64    `json:"sent,omitempty"` // up: bytes served this session
+	Pct    int      `json:"pct,omitempty"`  // up: of the file, to the account that has most of it
+	To     []string `json:"to,omitempty"`   // up: that account
+}
+
+// uploadIdle is how long after its last chunk an upload is still listed.
+const uploadIdle = 10 * time.Second
+
+// LargeTransfers lists the downloads running and the files this device
+// served in the last few seconds.
+func (s *Service) LargeTransfers() []LargeTransfer {
+	if s.files == nil {
+		return nil
+	}
+	lf := s.files
+	var out []LargeTransfer
+	lf.mu.Lock()
+	ds := make([]*download, 0, len(lf.downloads))
+	for _, d := range lf.downloads {
+		ds = append(ds, d)
+	}
+	now := lf.now()
+	for id, u := range lf.uploads {
+		if now.Sub(u.last) > uploadIdle {
+			continue
+		}
+		best, acct := u.best()
+		pct := 0
+		if u.chunks > 0 {
+			pct = int(100 * best / u.chunks)
+		}
+		out = append(out, LargeTransfer{FileID: id, Dir: "up", Name: u.name, Size: u.size, Chunks: u.chunks, Sent: u.sent, Pct: pct, To: []string{acct}})
+	}
+	lf.mu.Unlock()
+	for _, d := range ds {
+		t := LargeTransfer{FileID: d.id, Dir: "down", Name: d.tok.Name, Size: d.tok.Size,
+			Chunks: filecrypt.NumChunks(d.tok.Size), Token: d.tok.String()}
+		d.mu.Lock()
+		if d.f != nil {
+			t.Have = d.f.HaveCount()
+		}
+		d.mu.Unlock()
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Dir+out[i].FileID < out[j].Dir+out[j].FileID })
+	return out
+}
+
+// best is the account that has fetched the most distinct chunks, and how
+// many. For a caller holding lf.mu.
+func (u *upload) best() (int64, string) {
+	var n int64
+	acct := ""
+	for a, got := range u.byAcct {
+		if c := int64(len(got)); c > n || c == n && a < acct {
+			n, acct = c, a
+		}
+	}
+	return n, acct
+}
+
+// noteServed records chunk i of file id served to account acct.
+func (s *Service) noteServed(id, acct string, i int64, n int) {
+	lf := s.files
+	lf.mu.Lock()
+	u := lf.uploads[id]
+	lf.mu.Unlock()
+	if u == nil {
+		// The name is the token's, from a message that names the file.
+		u = &upload{started: lf.now(), byAcct: map[string]map[int64]bool{}}
+		if f, release, err := lf.acquire(id); err == nil {
+			u.chunks, u.size = f.Manifest().Chunks(), f.Manifest().Size
+			release()
+		}
+		if ids, err := s.store.MessagesNamingBlob(id, 4); err == nil {
+			for _, mid := range ids {
+				if m, ok, _ := s.store.MessageByID(mid); ok {
+					if tok, err := filecrypt.ParseToken(filecrypt.TokenRe.FindString(m.Content)); err == nil {
+						u.name = tok.Name
+						break
+					}
+				}
+			}
+		}
+		lf.mu.Lock()
+		if prev := lf.uploads[id]; prev != nil {
+			u = prev
+		} else {
+			lf.uploads[id] = u
+		}
+		lf.mu.Unlock()
+	}
+	lf.mu.Lock()
+	defer lf.mu.Unlock()
+	u.sent += int64(n)
+	u.last = lf.now()
+	got := u.byAcct[acct]
+	if got == nil {
+		got = map[int64]bool{}
+		u.byAcct[acct] = got
+	}
+	got[i] = true
+}
+
+// deliveredTo lists the accounts that have fetched every chunk of file id
+// from this device this session.
+func (lf *largeFiles) deliveredTo(id string) []string {
+	lf.mu.Lock()
+	defer lf.mu.Unlock()
+	u := lf.uploads[id]
+	if u == nil || u.chunks == 0 {
+		return nil
+	}
+	var out []string
+	for a, got := range u.byAcct {
+		if int64(len(got)) == u.chunks {
+			out = append(out, a)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ConnectionMetered reports whether the shell said this device's connection
+// is billed (SetMetered): the card asks before a large download on it.
+func (s *Service) ConnectionMetered() bool { return s.host != nil && s.host.Metered() }

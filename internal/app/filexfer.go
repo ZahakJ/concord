@@ -103,6 +103,8 @@ type fileTestHooks struct {
 	// withhold makes this device answer p's chunk requests with empty
 	// frames, as a source that claims chunks and never sends them would.
 	withhold func(to peer.ID) bool
+	// manifestless makes this device answer every manifest request empty.
+	manifestless bool
 }
 
 type fileRequest struct {
@@ -199,7 +201,7 @@ func (s *Service) handleFileRequest(ctx context.Context, from peer.ID, raw []byt
 	}
 	switch req.Op {
 	case "m":
-		if f == nil {
+		if f == nil || s.files.hooks.manifestless {
 			_ = send(nil)
 			return
 		}
@@ -244,6 +246,9 @@ func (s *Service) handleFileRequest(ctx context.Context, from peer.ID, raw []byt
 			}
 			if send(frame) != nil {
 				return
+			}
+			if len(frame) > 0 {
+				s.noteServed(req.F, fp, i, len(frame))
 			}
 		}
 	}
@@ -313,6 +318,8 @@ func (s *Service) startDownload(channelID string, tok filecrypt.Token) (*downloa
 		s.files.mu.Unlock()
 		return d, nil
 	}
+	delete(s.files.paused, id)
+	delete(s.files.lastErr, id)
 	ctx, cancel := context.WithCancel(s.ctx)
 	d := &download{s: s, id: id, channelID: channelID, guildID: guildID, tok: tok, ctx: ctx, cancel: cancel,
 		ready: make(chan struct{}), done: make(chan struct{}), inflight: map[int64]int{}, since: map[int64]time.Time{},
@@ -364,6 +371,13 @@ type LargeFileState struct {
 	Have        int64 `json:"have"`
 	Chunks      int64 `json:"chunks"`
 	Size        int64 `json:"size"`
+	// Paused: the person stopped the download. Error: why the last
+	// download ended otherwise, if it did not complete.
+	Paused bool   `json:"paused"`
+	Error  string `json:"error,omitempty"`
+	// DeliveredTo: the accounts that fetched all of it from this device
+	// this session (a file this device sent).
+	DeliveredTo []string `json:"deliveredTo,omitempty"`
 }
 
 // LargeFileStatus reports the file a token names.
@@ -379,7 +393,10 @@ func (s *Service) LargeFileStatus(token string) (LargeFileState, error) {
 	st := LargeFileState{Size: tok.Size, Chunks: filecrypt.NumChunks(tok.Size)}
 	s.files.mu.Lock()
 	_, st.Downloading = s.files.downloads[id]
+	st.Paused = s.files.paused[id]
+	st.Error = s.files.lastErr[id]
 	s.files.mu.Unlock()
+	st.DeliveredTo = s.files.deliveredTo(id)
 	if f, release, err := s.files.acquire(id); err == nil {
 		st.Held, st.Have, st.Complete = true, f.HaveCount(), f.Complete()
 		release()
@@ -590,6 +607,9 @@ func (d *download) run() {
 		d.s.files.mu.Lock()
 		if d.s.files.downloads[d.id] == d {
 			delete(d.s.files.downloads, d.id)
+		}
+		if d.err != nil && !errors.Is(d.err, context.Canceled) && d.s.ctx.Err() == nil {
+			d.s.files.lastErr[d.id] = d.err.Error()
 		}
 		d.s.files.mu.Unlock()
 		close(d.done)

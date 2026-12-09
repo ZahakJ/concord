@@ -55,6 +55,8 @@
   import { displayFileName } from "./lib/attachments.js";
   import { fmtBytes } from "./lib/chronicle.js";
   import { midTrunc, fileLabel } from "./lib/attachments.js";
+  import { isLargeFile, LARGE_MAX } from "./lib/largefile.js";
+  import { stageLarge } from "./lib/transfers.svelte.js";
   import { nativePicker, pickAndStage, stageShare, PICK_MAX } from "./lib/pickmedia.js";
   import { cachedAttachment } from "./lib/attachments.js";
   import { voiceMembersFor } from "./lib/state.svelte.js";
@@ -1113,6 +1115,12 @@
     const text = isBlankText(typed) ? "" : typed;
     const atts = pending;
     if ((!text && atts.length === 0) || !S.activeChannelId) return;
+    // A large file Concord cannot clean goes only on the person's word, given
+    // on its chip; nothing of the message goes until then.
+    if (atts.some((a) => a.large && a.ls.route === "held" && !a.asIs)) {
+      flash("Choose “Send as it is” on the file first, or remove it", "info");
+      return;
+    }
     const above = linkAbove && !!draftLink;
     // The Send button has been disabled all along; Enter went straight past it
     // into a refusal the core then had to explain. Nothing is thrown away —
@@ -1179,7 +1187,8 @@
     }
     atts.forEach((a, i) => {
       const last = i === atts.length - 1;
-      if (last && text) outSendAttachment(chId, a, nextReply(), body, dirMode, text);
+      if (a.large) sendLarge(chId, a, nextReply(), last && text ? body : "", dirMode);
+      else if (last && text) outSendAttachment(chId, a, nextReply(), body, dirMode, text);
       else outSendAttachment(chId, a, nextReply());
     });
     if (text) {
@@ -1277,8 +1286,22 @@
     pending = pending.map((p) => (p.id === id ? { ...p, spoiler: !p.spoiler } : p));
   }
 
+  // A large file (lib/largefile.js): streamed to the core while it sits in
+  // the composer ("Preparing 34%"), and sent when it is ready. The message
+  // appears when the core has sent it; a refusal is said in a toast.
+  async function sendLarge(chId, a, replyTo, text, dir) {
+    try {
+      const st = await a.ls.done;
+      const mode = a.asIs ? "asis" : "clean";
+      await api.sendStagedFile(chId, st.id, mode, text, replyTo, dir);
+    } catch (err) {
+      if (!String(err?.message || err).includes("cancelled")) flash(err);
+    }
+  }
+
   function removePending(id) {
     haptic("light"); // destructive and undoable by nothing — confirm it by feel
+    pending.find((p) => p.id === id)?.ls?.abort();
     // Removed from the chips: unticked in the picker too.
     const key = pickMeta[id]?.key;
     if (key) {
@@ -1369,7 +1392,24 @@
       // read. Carry on into the file branch.
     }
     if (file.size > MAX_FILE_BYTES) {
-      flash("File too large (max 25 MB)", "error");
+      if (!isLargeFile(file.size)) {
+        flash(`That file is over the ${LARGE_MAX / 1024 ** 3} GB a file can be`, "error");
+        return;
+      }
+      // Streamed to the core from here; nothing of it is read into the page.
+      const name = displayFileName(file.name) || "file";
+      const id = uid();
+      const ls = stageLarge(file, name);
+      ls.done.then(
+        () => {},
+        (err) => {
+          const msg = String(err?.message || err);
+          if (msg.includes("cancelled")) return;
+          flash(msg.replace(/^app:\s*/, ""), "error");
+          pending = pending.filter((p) => p.id !== id);
+        },
+      );
+      stageInto(S.activeChannelId, { id, large: true, ls, name, isImage: false, isVideo: file.type.startsWith("video/"), asIs: false, bytes: file.size });
       return;
     }
     const into = S.activeChannelId;
@@ -2538,7 +2578,30 @@
                in place of p.dataUrl. -->
           <div class="att-wrap" class:img={p.isImage}>
           <div class="att-chip" class:file={!p.isImage} class:spoilered={p.spoiler}>
-            {#if p.isImage}
+            {#if p.large}
+              <!-- A large file: the posted card's ring, filling while the core
+                   seals it ("Preparing"). Sending waits for it to finish. -->
+              <span class="att-file att-large" title={p.name} style={`--p:${Math.floor(p.ls.pct)}`}>
+                <span class="af-tile af-ring" class:ready={p.ls.stagedId}>
+                  <svg viewBox="0 0 36 36" aria-hidden="true"><circle class="trk" cx="18" cy="18" r="16" /><circle class="arc" cx="18" cy="18" r="16" pathLength="100" /></svg>
+                  <Icon name={p.ls.stagedId ? "check" : p.isVideo ? "play" : "attach"} size={14} />
+                </span>
+                <span class="af-meta">
+                  <span class="att-name"><bdi>{midTrunc(p.name, 30)}</bdi></span>
+                  <span class="af-sub">{p.ls.stagedId ? (p.ls.route === "held" && !p.asIs ? "Concord can't remove its details" : `${fmtBytes(p.bytes)} · Ready to send`) : `Preparing ${Math.floor(p.ls.pct)}% · ${fmtBytes(p.bytes)}`}</span>
+                </span>
+              </span>
+              <span class="att-tools" role="toolbar" aria-label="Attachment actions">
+                {#if p.ls.route === "held"}
+                  <button type="button" class="att-tool asis" class:on={p.asIs} aria-pressed={!!p.asIs} onclick={() => setAtt(p.id, "asIs", !p.asIs)}>
+                    Send as it is
+                  </button>
+                {/if}
+                <button type="button" class="att-tool danger" aria-label="Remove attachment" use:tooltip={"Remove"} onclick={() => removePending(p.id)}>
+                  <Icon name="trash" size={14} />
+                </button>
+              </span>
+            {:else if p.isImage}
               <span class="att-pic" class:fill={!p.spoiler} style:--pic={`url("${p.dataUrl}")`}>
                 <img src={p.dataUrl} alt="" class:blur={p.spoiler} />
                 {#if p.spoiler}<span class="att-tag"><Icon name="spoiler" size={12} /> Spoiler</span>{/if}
@@ -3963,6 +4026,47 @@
     border-radius: var(--radius-sm);
     background: var(--bg-3);
     color: var(--text-muted);
+  }
+  .af-ring {
+    position: relative;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--aurora-2) 14%, var(--bg-3));
+    color: color-mix(in srgb, var(--aurora-2) 75%, var(--text));
+  }
+  .af-ring.ready {
+    background: color-mix(in srgb, var(--accent) 16%, var(--bg-3));
+    color: var(--accent);
+  }
+  .af-ring svg {
+    position: absolute;
+    inset: 0;
+    transform: rotate(-90deg);
+  }
+  .af-ring circle {
+    fill: none;
+    stroke-width: 2.5;
+  }
+  .af-ring .trk {
+    stroke: color-mix(in srgb, var(--aurora-2) 20%, transparent);
+  }
+  .af-ring .arc {
+    stroke: var(--aurora-2);
+    stroke-linecap: round;
+    stroke-dasharray: calc(var(--p) * 1px) 100px;
+    opacity: min(1, var(--p));
+    transition: stroke-dasharray 0.4s ease;
+  }
+  .af-ring.ready .arc {
+    stroke: var(--accent);
+  }
+  .att-tool.asis {
+    width: auto;
+    padding: 0 var(--sp-2);
+    font-size: var(--fs-small);
+    font-weight: 600;
+  }
+  .att-large .af-sub {
+    font-variant-numeric: tabular-nums;
   }
   .af-meta {
     display: flex;

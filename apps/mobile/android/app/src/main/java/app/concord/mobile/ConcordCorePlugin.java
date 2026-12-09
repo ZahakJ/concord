@@ -1048,6 +1048,133 @@ public class ConcordCorePlugin extends Plugin {
     }
 
     /**
+     * Saves a large file by streaming it from the core's read endpoint
+     * (internal/app/largefile.go) to its destination: Movies, Music or
+     * Pictures under a Concord folder for media (Android 10 and later), the
+     * system "save as" sheet for anything else. The bytes never pass through
+     * the WebView, which could not hold a file this size. Only the core's own
+     * loopback read endpoint is fetched. Resolves { saved, where } as saveFile.
+     */
+    @PluginMethod
+    public void saveStream(PluginCall call) {
+        String url = call.getString("url", "");
+        String name = call.getString("filename", "file");
+        String mime = call.getString("mime", "application/octet-stream");
+        Uri u = Uri.parse(url);
+        if (!"http".equals(u.getScheme()) || !"127.0.0.1".equals(u.getHost()) || !"/files/read".equals(u.getPath())) {
+            call.reject("not the core's read endpoint");
+            return;
+        }
+        Uri collection = null;
+        String dir = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (mime.startsWith("video/")) {
+                collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                dir = Environment.DIRECTORY_MOVIES;
+            } else if (mime.startsWith("audio/")) {
+                collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+                dir = Environment.DIRECTORY_MUSIC;
+            } else if (mime.startsWith("image/")) {
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                dir = Environment.DIRECTORY_PICTURES;
+            }
+        }
+        if (collection == null) {
+            try {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType(mime);
+                i.putExtra(Intent.EXTRA_TITLE, name);
+                startActivityForResult(call, i, "saveStreamResult");
+            } catch (Exception e) {
+                call.reject("no app on this device can save a file", e);
+            }
+            return;
+        }
+        final Uri coll = collection;
+        final String rel = dir + "/Concord";
+        new Thread(() -> {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
+            v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri target = null;
+            try {
+                target = getContext().getContentResolver().insert(coll, v);
+                if (target == null) throw new java.io.IOException("MediaStore refused the insert");
+                copyFromCore(url, target);
+                v.clear();
+                v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                getContext().getContentResolver().update(target, v, null, null);
+            } catch (Exception e) {
+                if (target != null) {
+                    try {
+                        getContext().getContentResolver().delete(target, null, null);
+                    } catch (Exception ignored) {
+                    }
+                }
+                call.reject("couldn't save the file", e);
+                return;
+            }
+            JSObject r = new JSObject();
+            r.put("saved", true);
+            r.put("where", "gallery");
+            call.resolve(r);
+        }, "concord-save").start();
+    }
+
+    @ActivityCallback
+    private void saveStreamResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Uri target = result != null && result.getData() != null ? result.getData().getData() : null;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || target == null) {
+            JSObject r = new JSObject();
+            r.put("saved", false);
+            call.resolve(r);
+            return;
+        }
+        String url = call.getString("url", "");
+        new Thread(() -> {
+            try {
+                copyFromCore(url, target);
+            } catch (Exception e) {
+                try {
+                    android.provider.DocumentsContract.deleteDocument(getContext().getContentResolver(), target);
+                } catch (Exception ignored) {
+                }
+                call.reject("couldn't write the file", e);
+                return;
+            }
+            JSObject r = new JSObject();
+            r.put("saved", true);
+            r.put("where", "file");
+            call.resolve(r);
+        }, "concord-save").start();
+    }
+
+    /** Streams the core's answer for url into target, 256 KiB at a time. */
+    private void copyFromCore(String url, Uri target) throws java.io.IOException {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(10_000);
+        // A chunk not on this device yet is fetched first: allow for it.
+        c.setReadTimeout(120_000);
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new java.io.IOException("the core answered " + code);
+            try (java.io.InputStream in = c.getInputStream();
+                 OutputStream os = getContext().getContentResolver().openOutputStream(target)) {
+                if (os == null) throw new java.io.IOException("no stream for " + target);
+                byte[] buf = new byte[256 * 1024];
+                for (int n; (n = in.read(buf)) > 0; ) os.write(buf, 0, n);
+                os.flush();
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /**
      * Writes an image into the shared Pictures collection, under a Concord
      * folder, and makes it visible to the gallery. No picker and no
      * permission: this is the one destination a saved picture is ever wanted

@@ -131,3 +131,27 @@ export async function saveImage(src, filename = "concord-image.png") {
     return "";
   }
 }
+
+// saveFromURL hands over a large file the core serves at url (its read
+// endpoint, lib/api.js fileReadURL) without the page ever holding it: on
+// Android the native side streams it from the core into the "save as" sheet,
+// or into Movies, Music or Pictures for media (ConcordCorePlugin.saveStream);
+// elsewhere a download of the URL, which the read endpoint answers as an
+// attachment. filename is already a safe base name (lib/largefile.js
+// saveName). Same answers as saveBlob.
+export async function saveFromURL(url, filename, mime) {
+  const core = nativeCore();
+  if (core) {
+    try {
+      const r = await core.saveStream({ url, filename, mime });
+      return r?.saved ? r.where || "file" : "";
+    } catch {
+      return "";
+    }
+  }
+  try {
+    return await viaAnchor(url, filename, false);
+  } catch {
+    return "";
+  }
+}

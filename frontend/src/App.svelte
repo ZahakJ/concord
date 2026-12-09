@@ -85,6 +85,7 @@
   import ChatHeader from "./ChatHeader.svelte";
   import MessageList from "./MessageList.svelte";
   import Composer from "./Composer.svelte";
+  import TransfersStrip from "./TransfersStrip.svelte";
   import Inspector from "./Inspector.svelte";
   import { dmMedia } from "./lib/inspector.svelte.js";
   import Welcome from "./Welcome.svelte";
@@ -2087,6 +2088,7 @@
                 <PostHeader channel={postObj} />
               {/if}
               <MessageList onJoinVoice={joinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
+              <TransfersStrip />
               <Composer bind:this={composer} />
             </div>
           {/if}

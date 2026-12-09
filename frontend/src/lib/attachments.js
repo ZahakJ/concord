@@ -9,6 +9,7 @@
 import { api } from "./api.js";
 import { saveImage } from "./savefile.js";
 import { parsePoll } from "./polls.js";
+import { stripFallback } from "./largefile.js";
 
 // v1 and v2 in one pattern. v2 appends the composer's per-image options —
 // a flag bitmask (1 = spoiler), a filename and a description — and is only
@@ -93,12 +94,10 @@ export function parseFileTokens(content) {
         v: 1,
       });
     } else {
-      let extras = {};
-      try {
-        extras = m[12] ? JSON.parse(b64urlDecode(m[12])) || {} : {};
-      } catch {
-        extras = {};
-      }
+      // The extras (poster, duration, size) are not read here: the page
+      // shows only what the core has checked (filecrypt.ParseToken; G1 S6),
+      // which it hands over when they are used. raw is the token as the
+      // message carries it, what the core's large-file calls take.
       out.push({
         blobId: m[6],
         keys: m[7],
@@ -106,7 +105,8 @@ export function parseFileTokens(content) {
         plainHash: m[9],
         mime: b64urlDecode(m[10]),
         name: displayFileName(b64urlDecode(m[11])) || "file",
-        extras,
+        hasExtras: !!m[12],
+        raw: m[0],
         v: 2,
       });
     }
@@ -127,6 +127,7 @@ export function hasAttachment(content) {
 
 // previewText: body with tokens replaced by a readable placeholder.
 export function previewText(content) {
+  content = stripFallback(content);
   const poll = parsePoll(content);
   if (poll) return `📊 ${poll.q || "Poll"}`;
   const stripped = stripAttachTokens(content);

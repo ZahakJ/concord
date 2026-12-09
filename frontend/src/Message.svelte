@@ -66,6 +66,8 @@
     copyImageToClipboard,
     saveImageSrc,
   } from "./lib/attachments.js";
+  import { stripFallback } from "./lib/largefile.js";
+  import LargeFileCard from "./LargeFileCard.svelte";
   import { knownRecipe } from "./lib/memerecipe.js";
   import { extractLinks, youtubeID } from "./lib/embeds.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
@@ -407,7 +409,8 @@
   // inside the line.
   const gameAside = $derived(gameRow?.kind === "note" || gameRow?.kind === "orphan");
   const bodyText = $derived.by(() => {
-    let c = atts.length || files.length ? stripAttachTokens(content) : content;
+    // A large file's old-peer line (lib/largefile.js) goes with its token.
+    let c = atts.length || files.length ? stripAttachTokens(stripFallback(content)) : content;
     if (richEmbed) c = stripEmbedToken(c);
     // Stripped unconditionally, NOT gated on `doodle` being non-null. A doodle
     // this client refused must leave nothing behind: gating the strip on a
@@ -1702,7 +1705,9 @@
         {/each}
       {/if}
       {#each files as tok (tok.blobId)}
-        {#if tok.mime?.startsWith("audio/")}
+        {#if tok.v === 2}
+          <LargeFileCard channelId={m.channelId} {tok} sender={m.sender} own={isOwn} />
+        {:else if tok.mime?.startsWith("audio/")}
           <VoiceMessage channelId={m.channelId} {tok} />
         {:else if tok.mime?.startsWith("video/")}
           <VideoAttachment channelId={m.channelId} {tok} sender={m.sender} />
