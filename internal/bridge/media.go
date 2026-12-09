@@ -116,11 +116,16 @@ func (b *Bridge) RecentMedia(limit int) ([]MediaItemView, error) {
 }
 
 // mediaViews turns a page into what the UI draws, leaving out blocked
-// senders' items as the feed leaves out their messages.
+// senders' items as the feed leaves out their messages, and large files.
 func mediaViews(blk senderBlocker, items []store.MediaItem) []MediaItemView {
 	out := make([]MediaItemView, 0, len(items))
 	for _, m := range items {
 		if blk.SenderBlocked(m.Sender) {
+			continue
+		}
+		// A large file (v2) has only its card in 0.69: the gallery's Save,
+		// Forward and re-attach are the small-file path's and cannot open it.
+		if m.Item.V == 2 {
 			continue
 		}
 		it := m.Item
