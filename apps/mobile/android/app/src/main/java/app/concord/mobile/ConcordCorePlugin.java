@@ -1081,31 +1081,33 @@ public class ConcordCorePlugin extends Plugin {
     /**
      * Saves a large file by streaming it from the core's read endpoint
      * (internal/app/largefile.go) to its destination: Movies, Music or
-     * Pictures under a Concord folder for media (Android 10 and later), the
-     * system "save as" sheet for anything else. The bytes never pass through
-     * the WebView, which could not hold a file this size. Only the core's own
-     * loopback read endpoint is fetched. Resolves { saved, where } as saveFile.
+     * Pictures under a Concord folder for the media types the core renders
+     * (Android 10 and later), the system "save as" sheet for anything else.
+     * The bytes never pass through the WebView, which could not hold a file
+     * this size. Only the core's own loopback read endpoint, on the core's
+     * own port, is fetched (SaveTarget). Resolves { saved, where } as saveFile.
      */
     @PluginMethod
     public void saveStream(PluginCall call) {
         String url = call.getString("url", "");
         String name = call.getString("filename", "file");
         String mime = call.getString("mime", "application/octet-stream");
-        Uri u = Uri.parse(url);
-        if (!"http".equals(u.getScheme()) || !"127.0.0.1".equals(u.getHost()) || !"/files/read".equals(u.getPath())) {
+        Node core = NodeHolder.get();
+        if (!SaveTarget.isCoreRead(url, core == null ? 0 : core.port())) {
             call.reject("not the core's read endpoint");
             return;
         }
         Uri collection = null;
         String dir = null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (mime.startsWith("video/")) {
+        String kind = SaveTarget.collection(mime);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && kind != null) {
+            if (kind.equals("video")) {
                 collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
                 dir = Environment.DIRECTORY_MOVIES;
-            } else if (mime.startsWith("audio/")) {
+            } else if (kind.equals("audio")) {
                 collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
                 dir = Environment.DIRECTORY_MUSIC;
-            } else if (mime.startsWith("image/")) {
+            } else {
                 collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
                 dir = Environment.DIRECTORY_PICTURES;
             }

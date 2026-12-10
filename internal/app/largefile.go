@@ -768,10 +768,17 @@ func parseUsableToken(token string) (filecrypt.Token, error) {
 	return tok, nil
 }
 
+// holdsTokenWindow is how many messages naming one file holdsToken reads.
+// Message bodies are encrypted at rest, so the token cannot be matched in
+// the query; the bound keeps a member's spam of the same file id (each a
+// message the channel sees) from hiding the real one in all but a flood
+// of a thousand, at worst a thousand small decryptions a check.
+const holdsTokenWindow = 1024
+
 // holdsToken reports whether a message held in channelID, not deleted,
 // carries token.
 func (s *Service) holdsToken(channelID, id, token string) bool {
-	ids, err := s.store.MessagesNamingBlobIn(id, channelID, 32)
+	ids, err := s.store.MessagesNamingBlobIn(id, channelID, holdsTokenWindow)
 	if err != nil {
 		return false
 	}
