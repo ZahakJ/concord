@@ -1,29 +1,23 @@
-# Kit check (Jayb redesign slice 14)
+# Kit check
 
-Concord's Android app checked against the family's shared language (jayb `docs/REDESIGN-2026-11-28.md` §5). This was
-a language pass on colours, shapes, sizes and type. It changed no behaviour. No auth, lock, crypto, network or key code
-was touched; BiometricPrompt, `DmTapActivity` and `DmGateActivity` are as they were, apart from the theme colours
-below. The changes are in `frontend/src/app.css` (the tokens and the action buttons), four components
-(`ChannelList`, `BottomSheet`, `MobileShell`, `modals/Modal`), the shell's `res/values/colors.xml` and `styles.xml`,
-and the WebView's background in `capacitor.config.json`.
+Concord's Android app, checked against Kit, the design language Concord shares with a family of apps by the same
+author. This was a pass on colours, shapes, sizes and type. It changed no behaviour: no auth, lock, crypto, network
+or key code was touched. The changes are in `frontend/src/app.css` (the tokens and the action buttons), four
+components (`ChannelList`, `BottomSheet`, `MobileShell`, `modals/Modal`), the shell's `res/values/colors.xml` and
+`styles.xml`, and the WebView's background in `capacitor.config.json`.
 
-Screenshots: `~/data/tmp/concordkit/shots/` (`before/`, `after/` and `sheet.png` side by side): the conversation list,
-a conversation with the composer, Settings › Privacy & safety, and the New message sheet, all on the concord37
-emulator in dark.
+## Kit's values are copied, not compiled in
 
-## Departure 1: Kit.kt is not compiled into Concord
+Kit is written as Compose code. Concord's shell is Java and Capacitor around a Svelte page, with no Kotlin and no
+Compose, and its screens are HTML, so Kit's code would have nothing to draw. Concord keeps Kit's values by hand in
+two places instead:
 
-The family shares the language as Compose code (`space/avicenna/kit/Kit.kt`). Concord's shell is Java and Capacitor
-around a Svelte page. It has no Kotlin and no Compose, and its screens are HTML, so Kit.kt would have nothing to
-draw. Concord keeps Kit's values by hand in two places instead:
+- `frontend/src/app.css`: every token that takes a Kit value is tagged `kit: Dark.role`, `kit: Light.role`,
+  `kit: KitShape.x`, `kit: KitSpace.x` or `kit: KitType.x`.
+- `apps/mobile/android/app/src/main/res/values/colors.xml`: every colour is one of Kit's except the one marked
+  "own accent".
 
-- `frontend/src/app.css`, marked "kit-copies: CSS copy of Kit.kt": every token that takes a Kit value is tagged
-  `kit: Dark.role`, `kit: Light.role`, `kit: KitShape.x`, `kit: KitSpace.x` or `kit: KitType.x`.
-- `apps/mobile/android/app/src/main/res/values/colors.xml`, marked "kit-copies: hand copy of Kit.kt": every colour is
-  one of Kit's except the one marked "own accent".
-
-`jayb scripts/kit-copies.sh` (branch `kit-copies-concord`) checks both. It prints "css ok" and "hand ok" while each
-tagged value equals Kit's, and "DRIFTS" with each difference when Kit changes and Concord has not followed.
+The tags let a script compare each value with Kit's and report any that drifted when Kit changes.
 
 ## Where Concord departed, and the fix
 
@@ -66,7 +60,6 @@ Kit's cell (a number over a label) has no counterpart in Concord: no screen show
 
 ## Not changed
 
-- **BiometricPrompt** is the system's sheet, and Concord draws none of it. It was shot over the lock screen in both
-  themes, on the emulator's test account, and only the screen behind it changed.
-- **§5.4's rule that no app asks for a finger to open or to look** is Concord's appendix A (stream B), a security
-  change, not part of this pass. The fingerprint glyph on Concord's own fingerprint actions waits for it too.
+- **BiometricPrompt** is the system's sheet, and Concord draws none of it. Only the screen behind it changed.
+- **Kit's rule that no app asks for a finger to open or to look** is a security change, not part of this pass. The
+  fingerprint glyph on Concord's own fingerprint actions waits for it too.
