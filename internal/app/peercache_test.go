@@ -392,11 +392,18 @@ func TestInviteJoinPopulatesPeerCacheSameSession(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}
+	// The cache keeps no loopback address (Host.DialableAddrs), so both ends
+	// need one the other can be remembered at: this machine's LAN address,
+	// and nothing wider.
+	lan := lanIP(t)
+	if lan == "" {
+		t.Skip("no private non-loopback interface; the cache would have no address to keep")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	owner := startService(t, ctx)
-	joiner := startService(t, ctx)
+	owner := startServiceListening(t, ctx, lanListen(lan))
+	joiner := startServiceListening(t, ctx, lanListen(lan))
 
 	g, err := owner.CreateGuild("cache-guild")
 	if err != nil {
@@ -446,7 +453,9 @@ func TestStrangersCannotEvictRememberedFriends(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	svc := startService(t, ctx)
+	// On the LAN address on purpose, and on nothing wider: strangers must
+	// reach it from an address worth remembering.
+	svc := startServiceListening(t, ctx, []string{"/ip4/" + lan + "/tcp/0"})
 
 	// Five friends from previous sessions, last reached yesterday — which is
 	// what makes them evictable by a crowd seen just now.

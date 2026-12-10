@@ -124,12 +124,30 @@ func TestUntrustedRosterCannotRouteSomeoneElsesMail(t *testing.T) {
 	}
 
 	// C's own copy, served by C, replaces it — key included.
+	//
+	// C keeps announcing while this runs, and its announces carry no edit
+	// stamp (it never edited its profile), so one landing just after the
+	// served copy replaces it again: newest arrival wins for a stampless
+	// copy. That copy is C's own too, real key and all, so such an attempt
+	// is run again; B's relayed copy surviving is a failure every time.
 	real := bytes.Repeat([]byte{0x11}, 32)
-	serveProfiles(t, a, c, guildID, map[string]Profile{
-		c.Fingerprint(): {Name: "C", MailboxPub: real, UpdatedAt: time.Now().UnixMilli()},
-	})
-	got = a.ProfileOf(c.Fingerprint())
-	if got.Name != "C" || !bytes.Equal(got.MailboxPub, real) {
-		t.Fatalf("the member's own profile did not replace the relayed one: %+v", got)
+	for attempt := 0; ; attempt++ {
+		serveProfiles(t, a, c, guildID, map[string]Profile{
+			c.Fingerprint(): {Name: "C", MailboxPub: real, UpdatedAt: time.Now().UnixMilli()},
+		})
+		got = a.ProfileOf(c.Fingerprint())
+		if got.Name == "C" && bytes.Equal(got.MailboxPub, real) {
+			break
+		}
+		// C's announce keeps the key it finds when it carries none, so the
+		// key is either one C served or C's real one, never B's or none.
+		ownKey := bytes.Equal(got.MailboxPub, real) || (len(genuine) > 0 && bytes.Equal(got.MailboxPub, genuine))
+		if got.Name == "C, says B" || !ownKey {
+			t.Fatalf("the member's own profile did not replace the relayed one: %+v", got)
+		}
+		if attempt >= maxRosterAttempts-1 {
+			t.Fatalf("C's own announce replaced its served copy in all %d attempts; the replace went untested", maxRosterAttempts)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

@@ -1244,6 +1244,20 @@ type Config struct {
 	wrapMLS func(mls.Engine) mls.Engine
 }
 
+// testListenAddrs is where a Service listens when its Config names no listen
+// addresses. Only a _test.go file sets it (to loopback), so this package's
+// tests never bind every interface; production leaves it nil and keeps the
+// network package's defaults.
+var testListenAddrs []string
+
+// listenAddrsFor is cfg's own listen addresses, else testListenAddrs.
+func listenAddrsFor(cfg Config) []string {
+	if len(cfg.listenAddrs) > 0 {
+		return cfg.listenAddrs
+	}
+	return testListenAddrs
+}
+
 // Start loads (or creates) the identity, then brings up storage, networking
 // (with LAN discovery), gossipsub, and the MLS engine, and restores any
 // previously-joined guilds. The returned Service must be Closed by the caller.
@@ -1314,7 +1328,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		BootstrapPeers:  bootstrap,
 		PublicBootstrap: netCfg.PublicDHT,
 		RememberedPeers: remembered,
-		ListenAddrs:     cfg.listenAddrs,
+		ListenAddrs:     listenAddrsFor(cfg),
 		BlockedIPs:      cfg.blockedIPs,
 	})
 	if err != nil {
