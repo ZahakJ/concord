@@ -26,9 +26,12 @@
 //   active --hangup--> ended:ended            (we pressed End call)
 //   active --depart(goodbye, nobody left)--> ended:ended   (1:1: they hung up, so
 //                                              the call is over for both of us)
-//   active --depart(goodbye from a page going away)--> reconnecting
+//   active --depart(goodbye from a page going away)--> reconnecting (GRACE_MS)
+//   active --depart(no goodbye, nobody left)--> reconnecting (LOST_MS)  (1:1: their
+//                                              network dropped or their app died)
 //   reconnecting --arrive--> active            (they came back: same call, same clock)
-//   reconnecting --tick ≥ GRACE_MS--> ended:ended
+//   reconnecting --tick ≥ its grace--> ended:ended
+//   reconnecting --depart(goodbye, not unload)--> ended:ended
 //   reconnecting --hangup--> ended:ended
 //
 //   A goodbye is not always a hang-up. Reloading or closing the page sends one
@@ -38,6 +41,14 @@
 //   older sender never sets) holds the end for GRACE_MS behind "Reconnecting…";
 //   if they rejoin inside it the call simply carries on. End call is still an
 //   end at once, for both sides.
+//
+//   No goodbye at all (their heartbeat stopped: the network dropped, the app
+//   was killed) holds a 1:1 behind "Reconnecting…" for LOST_MS, long enough
+//   for a phone to change networks, and then ends it. Before this a lone call
+//   stayed open with nobody in it until we hung up, and in the background that
+//   kept the microphone, the call service and its locks for as long as the
+//   other side was gone, and let them walk back into a live microphone with no
+//   ring on this side.
 //
 //   Ringing is entered ONCE per call. Once anybody has answered, being alone in
 //   the room again is "everyone else left" (a group) or the end of the call (a
@@ -78,6 +89,9 @@ export const RING_MS = 30000;
 // How long a 1:1 waits for somebody whose page went away (a reload, a closed
 // tab) before the call is over.
 export const GRACE_MS = 8000;
+// How long a 1:1 waits for somebody who went without a goodbye (their
+// heartbeat stopped) before the call is over and our microphone is released.
+export const LOST_MS = 60000;
 
 // Content of the shared "call-missed" line for a decline. Anything else is the
 // historical "Missed call".
@@ -134,7 +148,7 @@ export function step(st, ev) {
       };
     case "arrive":
       if (st.phase === "reconnecting") {
-        const { lostAt: _lost, ...back } = st;
+        const { lostAt: _lost, grace: _grace, ...back } = st;
         return { st: { ...back, phase: "active" }, fx: [] };
       }
       if (!isRinging(st)) return same;
@@ -157,7 +171,7 @@ export function step(st, ev) {
           fx: [{ leave: true }, { wire: "Missed call" }, { say: st.phase === "unreachable" ? "unreachable" : "missed" }],
         };
       }
-      if (st.phase === "reconnecting" && ev.now - st.lostAt >= GRACE_MS) {
+      if (st.phase === "reconnecting" && ev.now - st.lostAt >= (st.grace || GRACE_MS)) {
         return {
           st: { ...st, phase: "ended", outcome: "ended" },
           fx: [{ leave: true }, { local: ended(st.lostAt - st.answeredAt) }, { say: "ended" }],
@@ -179,11 +193,20 @@ export function step(st, ev) {
       }
       return same;
     case "depart":
-      // Only a GOODBYE ends a 1:1. A heartbeat that went quiet is a network
-      // problem the mesh is already reconnecting, and hanging up on it would
-      // turn every Wi-Fi hiccup into a dropped call.
-      if (st.phase !== "active" || st.group || !ev.goodbye || ev.remaining > 0) return same;
-      if (ev.unload) return { st: { ...st, phase: "reconnecting", lostAt: ev.now }, fx: [] };
+      // Only a GOODBYE ends a 1:1 at once. A heartbeat that went quiet may be
+      // a network problem the mesh is already reconnecting, and hanging up on
+      // it would turn every Wi-Fi hiccup into a dropped call; so it waits
+      // LOST_MS behind "Reconnecting…" and only then ends.
+      if (st.group || ev.remaining > 0) return same;
+      if (st.phase === "reconnecting" && ev.goodbye && !ev.unload) {
+        return {
+          st: { ...st, phase: "ended", outcome: "ended" },
+          fx: [{ leave: true }, { local: ended(st.lostAt - st.answeredAt) }, { say: "ended" }],
+        };
+      }
+      if (st.phase !== "active") return same;
+      if (!ev.goodbye) return { st: { ...st, phase: "reconnecting", lostAt: ev.now, grace: LOST_MS }, fx: [] };
+      if (ev.unload) return { st: { ...st, phase: "reconnecting", lostAt: ev.now, grace: GRACE_MS }, fx: [] };
       return {
         st: { ...st, phase: "ended", outcome: "ended" },
         fx: [{ leave: true }, { local: ended(ev.now - st.answeredAt) }, { say: "ended" }],

@@ -4757,6 +4757,13 @@ function initEvents() {
       S.voiceRosters = next;
       for (const ch of Object.keys(S.calls)) if (!next[ch]) dmRosterChanged(ch);
     }
+    // In a DM call, the other side's heartbeat stopping with nobody of theirs
+    // left is a departure without a goodbye: the call holds behind
+    // "Reconnecting…" and ends after LOST_MS (lib/callflow.js), so a lone call
+    // does not keep the microphone open in the background.
+    if (gone.length && S.voice && own(S.calls, S.voice.channelId) && !otherAccounts(S.voice.channelId).size) {
+      callEvent(S.voice.channelId, { type: "depart", goodbye: false, remaining: 0, now });
+    }
     // A peer whose heartbeat stopped has left the call, whatever their
     // RTCPeerConnection still believes. This is the third of three layers that
     // clear a departed participant — the beacon on their side, the node

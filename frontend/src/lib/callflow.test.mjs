@@ -4,6 +4,7 @@ import {
   isRinging,
   RING_MS,
   GRACE_MS,
+  LOST_MS,
   DECLINED,
   recordText,
   callLength,
@@ -80,14 +81,41 @@ check(
 );
 
 // ---- the other side leaving ----
+const gActive0 = () => run(idle(), { type: "dial", now: 0, group: true }, { type: "arrive", now: 1000 }).st;
 const active = run(idle(), { type: "dial", now: 0 }, { type: "arrive", now: 1000 }).st;
 r = step(active, { type: "depart", goodbye: true, remaining: 0, now: 61000 });
 check(
   "1:1: they hang up, so the call ends for us too",
   r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60") && has(r.fx, (f) => f.say === "ended"),
 );
-r = step(active, { type: "depart", goodbye: false, remaining: 0, now: 61000 });
-check("1:1: a heartbeat that went quiet is not a hang-up", r.st.phase === "active" && r.fx.length === 0);
+// ---- the other side gone without a goodbye (network dropped, app killed) ----
+const lost = { type: "depart", goodbye: false, remaining: 0, now: 61000 };
+r = step(active, lost);
+check("1:1: a heartbeat that went quiet is not a hang-up: Reconnecting", r.st.phase === "reconnecting" && r.fx.length === 0);
+r = run(active, lost, { type: "tick", now: 61000 + GRACE_MS });
+check("a lost peer gets the long grace, not the reload one", r.st.phase === "reconnecting" && r.fx.length === 0);
+r = run(active, lost, { type: "tick", now: 61000 + LOST_MS - 1 });
+check("still reconnecting just inside the long grace", r.st.phase === "reconnecting");
+r = run(active, lost, { type: "arrive", now: 100000 });
+check(
+  "they come back inside the long grace: the same call carries on",
+  r.st.phase === "active" && r.st.answeredAt === 1000 && r.st.grace === undefined && r.st.lostAt === undefined && r.fx.length === 0,
+);
+r = run(active, lost, { type: "arrive", now: 100000 }, { type: "tick", now: 61000 + LOST_MS + 5000 });
+check("a call that came back is not ended by the old grace", r.st.phase === "active");
+r = run(active, lost, { type: "tick", now: 61000 + LOST_MS });
+check(
+  "nobody back in a minute: the call ends, the microphone is released, timed to when they went",
+  r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60") && has(r.fx, (f) => f.say === "ended"),
+);
+r = run(active, lost, { type: "depart", goodbye: true, remaining: 0, now: 70000 });
+check("their End call while we wait for them ends it at once", r.st.phase === "ended" && has(r.fx, (f) => f.leave));
+r = step(active, { type: "depart", goodbye: false, remaining: 1, now: 61000 });
+check("1:1: one of their devices going quiet while another is in is nothing", r.st.phase === "active");
+r = step(gActive0(), { type: "depart", goodbye: false, remaining: 0, now: 5000 });
+check("group: a quiet heartbeat does not end our side", r.st.phase === "active");
+r = run(active, lost, { type: "hangup", now: 62000 });
+check("End call while they are lost ends it at once", r.st.phase === "ended" && has(r.fx, (f) => f.local === "ended:61"));
 r = step(active, { type: "depart", goodbye: true, remaining: 1, now: 61000 });
 check("1:1: one of their two devices leaving is not a hang-up", r.st.phase === "active");
 const gActive = run(idle(), { type: "dial", now: 0, group: true }, { type: "arrive", now: 1000 }).st;
