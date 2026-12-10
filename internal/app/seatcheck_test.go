@@ -799,6 +799,11 @@ func TestASeatedFlagEndsWithThePair(t *testing.T) {
 		ls := leavesWith(member, gid, owner.myCredential)
 		return len(ls) == 1 && bytes.Equal(ls[0].Key, genuine)
 	}, "the member did not apply the removal")
+	// The flags are recomputed just after the tree changes (about 100 ms
+	// later under -race); until then the leaf has less authority, not more.
+	for end := time.Now().Add(5 * time.Second); member.keyFlagged(g.ID, genuine) && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
 	if member.keyFlagged(g.ID, genuine) {
 		t.Fatalf("the owner's only leaf still carries no authority: %+v", member.SeatFlags(g.ID))
 	}
