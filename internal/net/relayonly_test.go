@@ -105,6 +105,7 @@ func circuitAddrOf(h *Host) multiaddr.Multiaddr {
 // open an application stream, and exchange a pubsub message. Each rung is
 // asserted separately so the first missing one names itself.
 func TestRelayOnlyPeersConnectAndGossip(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

@@ -57,6 +57,7 @@ func TestRememberedPeerReconnectsWithoutBootstrap(t *testing.T) {
 // reporting per attempt would exhaust that budget inside a minute and erase a
 // friend who is merely offline tonight.
 func TestRedialFailureIsReportedOncePerOutage(t *testing.T) {
+	t.Parallel()
 	gone, _ := identity.Generate()
 	dead, err := New(context.Background(), Config{Identity: gone, ListenAddrs: []string{"/ip4/127.0.0.1/tcp/0"}})
 	if err != nil {

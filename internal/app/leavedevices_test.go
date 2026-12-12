@@ -14,7 +14,8 @@ import (
 // rejoin on one device brings the other back instead of being vetoed by the
 // leave it followed.
 func TestLeavingAGuildLeavesItOnEveryDevice(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it rejoins the moment after leaving, and with other tests
+	// loading the machine the inviter was still catching up and refused.
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
