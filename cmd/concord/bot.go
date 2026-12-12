@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/mediatok"
 )
 
 // Bot mode: a peer driven by a script over newline-delimited JSON.
@@ -48,6 +51,8 @@ type botService interface {
 	SenderBlocked(sender []byte) bool
 	OnMessage(fn func(domain.Message))
 	OnGuildUpdate(fn func())
+	FetchAttachment(channelID, blobID, keys, subtype string) (string, error)
+	FetchFile(channelID, blobID, keys, mime string) (string, error)
 }
 
 // maxBotLine bounds one command line. A longer line is discarded with an
@@ -121,6 +126,10 @@ func parseBotCommand(line []byte) (botCommand, error) {
 		err = need("guild", c.Guild)
 	case "name":
 		err = need("text", c.Text)
+	case "fetch":
+		if err = need("channel", c.Channel); err == nil {
+			err = need("text", c.Text)
+		}
 	case "list", "quit":
 	default:
 		err = fmt.Errorf("unknown cmd %q", c.Cmd)
@@ -260,6 +269,10 @@ type bot struct {
 	members map[string]map[string]bool
 	names   map[string]string // guild id -> name, for guild leave events
 	update  chan struct{}
+
+	// fetchDir is where "fetch" writes decrypted attachments (0700, files
+	// 0600). Empty means fetch is unavailable.
+	fetchDir string
 }
 
 // seenCap bounds the message-id memory. It has to outlive the re-emits a
@@ -489,6 +502,18 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "react"})
+	case "fetch":
+		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		path, mime, n, err := b.fetch(ch.ID, c.Text)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "fetched", "channelId": ch.ID, "path": path, "mime": mime, "bytes": n})
 	case "join":
 		g, err := b.svc.JoinViaInvite(strings.TrimSpace(c.Invite))
 		if err != nil {
@@ -763,5 +788,63 @@ func runBot() error {
 	}
 	defer svc.Close()
 	fmt.Fprintf(os.Stderr, "concord bot %s running in %s\n", svc.Fingerprint(), dataDir)
-	return newBot(svc).run(ctx, os.Stdin, proto)
+	b := newBot(svc)
+	b.fetchDir = filepath.Join(dataDir, "files", "fetched")
+	return b.run(ctx, os.Stdin, proto)
+}
+
+// fetch decrypts the first attachment named by token (an image or file token,
+// bare "concord://..." or in its markdown form, as it appears in a message
+// body) and writes it under fetchDir, named by its blob id. Images pass the
+// same size and pixel bounds the app applies before showing one; large (v2)
+// files are not supported.
+func (b *bot) fetch(channelID, token string) (path, mime string, n int, err error) {
+	if b.fetchDir == "" {
+		return "", "", 0, errors.New("fetch: no directory to write to")
+	}
+	token = strings.TrimSpace(token)
+	switch {
+	case strings.HasPrefix(token, "concord://attach/"):
+		token = "![image](" + token + ")"
+	case strings.HasPrefix(token, "concord://file/"):
+		token = "[file](" + token + ")"
+	}
+	items := mediatok.Parse(token)
+	if len(items) == 0 {
+		return "", "", 0, errors.New("fetch: no attachment token in text")
+	}
+	it := items[0]
+	var dataURL string
+	switch {
+	case it.Kind == mediatok.Photo:
+		dataURL, err = b.svc.FetchAttachment(channelID, it.BlobID, it.Keys, it.Subtype)
+	case it.V == 1:
+		dataURL, err = b.svc.FetchFile(channelID, it.BlobID, it.Keys, it.Mime)
+	default:
+		return "", "", 0, errors.New("fetch: large files are not supported")
+	}
+	if err != nil {
+		return "", "", 0, err
+	}
+	head, body, ok := strings.Cut(dataURL, ";base64,")
+	if !ok || !strings.HasPrefix(head, "data:") {
+		return "", "", 0, errors.New("fetch: unexpected data")
+	}
+	plain, err := base64.StdEncoding.DecodeString(body)
+	if err != nil {
+		return "", "", 0, err
+	}
+	mime = strings.TrimPrefix(head, "data:")
+	ext := ".bin"
+	if it.Kind == mediatok.Photo {
+		ext = "." + it.Subtype
+	}
+	if err := os.MkdirAll(b.fetchDir, 0o700); err != nil {
+		return "", "", 0, err
+	}
+	path = filepath.Join(b.fetchDir, it.BlobID+ext)
+	if err := os.WriteFile(path, plain, 0o600); err != nil {
+		return "", "", 0, err
+	}
+	return path, mime, len(plain), nil
 }

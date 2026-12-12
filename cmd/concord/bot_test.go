@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -199,6 +201,12 @@ func (f *fakeService) AccountFingerprintOf(cred []byte) string { return string(c
 func (f *fakeService) ProfileName(fpr string) string           { return strings.ToLower(fpr) }
 func (f *fakeService) NickOf(gid, fpr string) string           { return "" }
 func (f *fakeService) SenderBlocked(s []byte) bool             { return string(s) == "BLOCKED" }
+func (f *fakeService) FetchAttachment(channelID, blobID, keys, subtype string) (string, error) {
+	return "data:image/" + subtype + ";base64,aGVsbG8=", nil
+}
+func (f *fakeService) FetchFile(channelID, blobID, keys, mime string) (string, error) {
+	return "data:" + mime + ";base64,aGVsbG8=", nil
+}
 func (f *fakeService) OnMessage(fn func(domain.Message)) {
 	f.mu.Lock()
 	f.onMsg = append(f.onMsg, fn)
@@ -450,5 +458,31 @@ func TestBotStopsOnEOFAndCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("bot did not stop on cancel")
+	}
+}
+
+func TestBotFetchWritesAttachment(t *testing.T) {
+	b := newBot(&fakeService{})
+	b.fetchDir = filepath.Join(t.TempDir(), "fetched")
+	blob := strings.Repeat("ab", 32)
+	keys := strings.Repeat("A", 75)
+	path, mime, n, err := b.fetch("ch", "concord://attach/v1/"+blob+"/"+keys+"/jpeg/10x10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mime != "image/jpeg" || n != 5 || filepath.Base(path) != blob+".jpeg" {
+		t.Fatalf("got %q %q %d", path, mime, n)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "hello" {
+		t.Fatalf("content %q", got)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+	if _, _, _, err := b.fetch("ch", "no token here"); err == nil {
+		t.Fatal("want error for text without a token")
+	}
+	if _, err := parseBotCommand([]byte(`{"cmd":"fetch","channel":"x"}`)); err == nil {
+		t.Fatal("fetch without text should be rejected")
 	}
 }
