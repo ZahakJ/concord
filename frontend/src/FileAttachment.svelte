@@ -98,7 +98,12 @@
     align-items: center;
     gap: 10px;
     margin-top: var(--sp-1);
-    max-width: 340px;
+    /* 340 on a wide screen, and never wider than the message it sits in: a
+       bare 340 cap ran a long name's card off the right edge of a phone,
+       where the column beside the avatar is under 300. */
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: min(340px, 100%);
     padding: 10px 12px 10px 10px;
     background: var(--bg-2);
     border: 1px solid var(--border);
@@ -142,6 +147,8 @@
     flex: 1;
   }
   .name {
+    display: block;
+    min-width: 0;
     font-size: var(--fs-ui);
     font-weight: 500;
     overflow: hidden;
