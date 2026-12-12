@@ -249,6 +249,12 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		if s.govHashes[guildID][hash] { // O(1) dedup instead of re-hashing the whole log
 			continue
 		}
+		// A seal is refused from anyone who never held seal authority, and
+		// past a per-signer and per-guild cap (review C3). Not remembered as
+		// seen: if it outran the grant that makes it valid, sync brings it back.
+		if o.Type == "seal" && !s.sealIngestOKLocked(guildID, o) {
+			continue
+		}
 		s.govHashes[guildID][hash] = true
 		s.recordGovOpLocked(guildID, o)
 		added = append(added, fresh{o, hash})
@@ -260,6 +266,7 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 	if len(added) == 0 {
 		return 0
 	}
+	s.refreshStrict(guildID)
 
 	removesUs := false
 	for _, a := range added {

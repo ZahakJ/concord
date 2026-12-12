@@ -305,6 +305,12 @@ type Service struct {
 	// hello said it reads sealed channels (chanaccess_svc.go, D7).
 	sealCapMu sync.Mutex
 	sealCaps  map[string]map[string]bool
+	// Strict folds queued by rebuildStrictLocked and run by refreshStrict,
+	// outside s.mu (chanaccess_svc.go). strictWant is the newest job per guild.
+	strictMu   sync.Mutex
+	strictJobs map[string]strictJob
+	strictWant map[string]uint64
+	strictSeq  uint64
 	// botMarking dedups autoMarkBot's publishes (chanaccess_svc.go).
 	botMarkMu  sync.Mutex
 	botMarking map[string]bool
@@ -1483,6 +1489,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		bootstrap:        bootstrap,
 		erase:            newEraseGate(),
 		declaredBot:      cfg.Bot,
+		strictWant:       map[string]uint64{},
 	}
 	if err := s.initMailboxKeys(cfg.mailboxClassicalOnly); err != nil {
 		_ = host.Close()

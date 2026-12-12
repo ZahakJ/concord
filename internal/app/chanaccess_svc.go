@@ -19,6 +19,22 @@ var errChanAccessOff = errors.New("app: per-channel access is not enabled in thi
 // accessStateLocked is the folded state channel access is judged from. Caller
 // holds s.mu (read).
 func (s *Service) accessStateLocked(guildID string) (GuildState, bool) {
+	if _, dirty := s.strictJobs[guildID]; dirty && s.govStrict[guildID] == nil {
+		// The first strict fold has not landed yet (refreshStrict runs it
+		// right after the lock is let go). The normal fold is the one that
+		// backdating fools, so it does not answer meanwhile: every channel
+		// with a record is owner-only for that moment.
+		st, ok := s.govState[guildID]
+		if !ok {
+			return st, false
+		}
+		closed := make(map[string]ChanACL, len(st.ChanAccess))
+		for ch := range st.ChanAccess {
+			closed[ch] = ownerOnly
+		}
+		st.ChanAccess = closed
+		return st, true
+	}
 	if r := s.govStrict[guildID]; r != nil {
 		st := r.st
 		if s.ownerUnverified[guildID] {
@@ -42,17 +58,63 @@ func usesChannelAccess(ops []govOp) bool {
 }
 
 // rebuildStrictLocked refolds the strict view. Caller holds s.mu.
+//
+// It does not fold: the strict fold can cost up to its work budget, which is
+// too long to hold s.mu for (review C3). It snapshots the log and leaves a job;
+// whoever let go of the lock runs refreshStrict, which folds unlocked and swaps
+// the result in if nothing newer was queued meanwhile.
 func (s *Service) rebuildStrictLocked(guildID string, g *domain.Guild) {
 	ops := s.govOps[guildID]
 	if !usesChannelAccess(ops) {
 		delete(s.govStrict, guildID)
+		delete(s.strictJobs, guildID)
 		return
 	}
-	if s.govStrict == nil {
-		s.govStrict = map[string]*strictResult{}
+	if s.strictJobs == nil {
+		s.strictJobs = map[string]strictJob{}
 	}
-	r := replayStrict(guildID, s.foldAnchorLocked(g), ops, s.govSigs.verify)
-	s.govStrict[guildID] = &r
+	s.strictSeq++
+	s.strictJobs[guildID] = strictJob{
+		ops:    append([]govOp(nil), ops...),
+		anchor: s.foldAnchorLocked(g),
+		seq:    s.strictSeq,
+	}
+	s.strictWant[guildID] = s.strictSeq
+}
+
+// strictJob is a strict fold waiting to run: the log as it stood.
+type strictJob struct {
+	ops    []govOp
+	anchor []byte
+	seq    uint64
+}
+
+// refreshStrict runs the queued strict fold for a guild without holding s.mu.
+// Every path that rebuilds governance calls it after unlocking, so the caller
+// sees its own change folded when it returns.
+func (s *Service) refreshStrict(guildID string) {
+	s.strictMu.Lock() // one strict fold at a time; the queue keeps only the newest
+	defer s.strictMu.Unlock()
+	s.mu.Lock()
+	job, ok := s.strictJobs[guildID]
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	r := replayStrict(guildID, job.anchor, job.ops, s.govSigs.verify)
+	s.mu.Lock()
+	if s.strictWant[guildID] == job.seq {
+		if s.govStrict == nil {
+			s.govStrict = map[string]*strictResult{}
+		}
+		s.govStrict[guildID] = &r
+		delete(s.strictJobs, guildID)
+		if s.govGen == nil {
+			s.govGen = map[string]uint64{}
+		}
+		s.govGen[guildID]++
+	}
+	s.mu.Unlock()
 }
 
 // canSeeChannel reports whether the account may read the channel of guildID.
