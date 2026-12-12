@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ZahakJ/concord/internal/chanseal"
 	"log"
 	"sort"
 	"strconv"
@@ -2790,27 +2791,33 @@ type guildMeta struct {
 	// Opener is a new post's opening message, carried in its channel_added
 	// (CreateThread). An older peer ignores it and gets the message from the
 	// channel's own topic, or failing that from sync, as before.
-	Opener      *domain.Message `json:"opener,omitempty"`
-	Category    domain.Category `json:"category,omitempty"`
-	Fingerprint string          `json:"fingerprint,omitempty"`
-	Name        string          `json:"name,omitempty"`
-	Status      string          `json:"status,omitempty"`
-	Emoji       string          `json:"emoji,omitempty"`
-	Color       string          `json:"color,omitempty"`
-	Avatar      string          `json:"avatar,omitempty"`
-	Banner      string          `json:"banner,omitempty"` // user profile banner (not the guild banner below)
-	Presence    string          `json:"presence,omitempty"`
-	TypingOn    *bool           `json:"typingOn,omitempty"` // typing_pref (Notes only): the account's choice, stamped by UpdatedAt
-	Bio         string          `json:"bio,omitempty"`
-	MailboxPub  []byte          `json:"mbx,omitempty"`
-	MailboxPQ   [][]byte        `json:"mbxpq,omitempty"`     // profile: signed hybrid mailbox adverts (mailboxpq.go)
-	Activity    *Activity       `json:"activity,omitempty"`  // profile + activity: structured now-playing
-	Games       []Game          `json:"games,omitempty"`     // profile: curated game collection
-	Color2      string          `json:"color2,omitempty"`    // profile: gradient partner color
-	Frame       string          `json:"frame,omitempty"`     // profile: avatar frame enum id
-	Effect      string          `json:"effect,omitempty"`    // profile: card effect enum id
-	Style       *Style          `json:"style,omitempty"`     // profile: fine-grained style dials
-	UpdatedAt   int64           `json:"updatedAt,omitempty"` // profile: owner's edit stamp (Profile.UpdatedAt)
+	Opener *domain.Message `json:"opener,omitempty"`
+	// OpenerSealed replaces Opener for a thread of a restricted channel: the
+	// opening message sealed under the thread's channel key, with the grant
+	// for that key in Grant (receivers take grants only for channels they
+	// know, and this frame is how they learn this one). The announcement
+	// itself goes to the whole guild; the opener must not (stage 7).
+	OpenerSealed []byte          `json:"openerSealed,omitempty"`
+	Category     domain.Category `json:"category,omitempty"`
+	Fingerprint  string          `json:"fingerprint,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Status       string          `json:"status,omitempty"`
+	Emoji        string          `json:"emoji,omitempty"`
+	Color        string          `json:"color,omitempty"`
+	Avatar       string          `json:"avatar,omitempty"`
+	Banner       string          `json:"banner,omitempty"` // user profile banner (not the guild banner below)
+	Presence     string          `json:"presence,omitempty"`
+	TypingOn     *bool           `json:"typingOn,omitempty"` // typing_pref (Notes only): the account's choice, stamped by UpdatedAt
+	Bio          string          `json:"bio,omitempty"`
+	MailboxPub   []byte          `json:"mbx,omitempty"`
+	MailboxPQ    [][]byte        `json:"mbxpq,omitempty"`     // profile: signed hybrid mailbox adverts (mailboxpq.go)
+	Activity     *Activity       `json:"activity,omitempty"`  // profile + activity: structured now-playing
+	Games        []Game          `json:"games,omitempty"`     // profile: curated game collection
+	Color2       string          `json:"color2,omitempty"`    // profile: gradient partner color
+	Frame        string          `json:"frame,omitempty"`     // profile: avatar frame enum id
+	Effect       string          `json:"effect,omitempty"`    // profile: card effect enum id
+	Style        *Style          `json:"style,omitempty"`     // profile: fine-grained style dials
+	UpdatedAt    int64           `json:"updatedAt,omitempty"` // profile: owner's edit stamp (Profile.UpdatedAt)
 	// ProfileSeal is the account-key signature over this profile, sealed so
 	// only the account can open it (profilerecord.go). Members keep it to hand
 	// the account its profile back after a phrase restore. Older builds neither
@@ -3805,9 +3812,25 @@ func (s *Service) CreateThread(guildID, forumID, title, firstMessage string, tag
 		ID: domain.NewID(), GuildID: guildID, Name: title, Type: "thread", Parent: forumID,
 		Tags: sanitizePostTags(tagIDs),
 	}
+	// A thread of a restricted channel is read only by who may read that
+	// channel. Its record's parent is unsigned, so the tie is also signed
+	// (thread_bind), before anyone hears of the thread.
+	restricted := s.channelRestricted(guildID, forumID)
+	if restricted {
+		if !s.canSeeChannel(guildID, forumID, s.id.Fingerprint()) {
+			return domain.Channel{}, errCannotSeeHere
+		}
+		if err := s.bindThread(guildID, ch.ID, forumID); err != nil {
+			return domain.Channel{}, err
+		}
+	}
 	s.addChannel(guildID, ch)
 	announce := func(opener *domain.Message) error {
-		payload, _ := json.Marshal(guildMeta{Type: "channel_added", Channel: ch, Opener: opener})
+		meta, err := s.threadAnnouncement(guildID, ch, opener, restricted)
+		if err != nil {
+			return err
+		}
+		payload, _ := json.Marshal(meta)
 		ct, err := s.mls.Encrypt(s.ctx, groupID, payload)
 		if err != nil {
 			return fmt.Errorf("app: encrypt guild meta: %w", err)
@@ -4200,6 +4223,14 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// sender; only an ordinary message for this very channel is taken.
 		if o := m.Opener; o != nil && o.ChannelID == m.Channel.ID && o.Kind == "" {
 			s.deliverMessage(guildID, *o, msg.SenderID, msg.SenderKey, flagged)
+		}
+		if len(m.OpenerSealed) > 0 && chanseal.IsSealed(m.OpenerSealed) {
+			if ch, _, ok := chanseal.Peek(m.OpenerSealed); ok && ch == m.Channel.ID {
+				if len(m.Grant) > 0 {
+					s.acceptGrant(guildID, m.Grant, actor)
+				}
+				s.deliverInner(guildID, m.OpenerSealed, msg.SenderID, msg.SenderKey, flagged)
+			}
 		}
 	case "channel_updated":
 		if m.Channel.ID == "" || !sanitizeChannelRefs(&m.Channel) {
@@ -5071,4 +5102,32 @@ func validPresetID(id string) bool {
 		}
 	}
 	return true
+}
+
+// threadAnnouncement is the channel_added a new thread is announced with to
+// the whole guild. A thread of a restricted channel carries its opener sealed
+// under the thread's key, with that key's grant (see OpenerSealed); any other
+// carries it in the clear, as before.
+func (s *Service) threadAnnouncement(guildID string, ch domain.Channel, opener *domain.Message, restricted bool) (guildMeta, error) {
+	meta := guildMeta{Type: "channel_added", Channel: ch, Opener: opener}
+	if !restricted || opener == nil {
+		return meta, nil
+	}
+	raw, _ := json.Marshal(*opener)
+	frame, err := s.sealForSend(guildID, ch.ID, raw, false)
+	if err != nil {
+		return guildMeta{}, err
+	}
+	if !chanseal.IsSealed(frame) {
+		return guildMeta{}, errCannotSeeHere // never the opener in the clear
+	}
+	meta.Opener, meta.OpenerSealed = nil, frame
+	if _, id, ok := chanseal.Peek(frame); ok {
+		s.chanKeys.mu.Lock()
+		if gr := s.chanKeysLocked().grants[ch.ID][id]; gr != nil {
+			meta.Grant = gr.raw
+		}
+		s.chanKeys.mu.Unlock()
+	}
+	return meta, nil
 }

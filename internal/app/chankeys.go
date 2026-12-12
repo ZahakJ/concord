@@ -324,11 +324,20 @@ func (s *Service) allowedNow(guildID, channelID string) (allowed []string, keys 
 		st.owner = s.effectiveOwnerLocked(guildID)
 	}
 	gen := s.govGen[guildID]
+	rec := s.recordParentLocked(guildID, channelID)
 	// A member that says it is a bot and that the owner has not decided on yet
 	// gets no wrap where bots are kept out (review Q4): the owner's mark may
 	// still be on its way, and leaving one account out only narrows the set.
 	var declared map[string]bool
-	if a, has := st.ChanAccess[channelID]; ok && has && a.View.Bots {
+	botsOut := false
+	if ok {
+		for _, c := range append([]string{channelID}, st.parentsOf(channelID, rec)...) {
+			if a, has := st.ChanAccess[c]; has && a.View.Bots {
+				botsOut = true
+			}
+		}
+	}
+	if botsOut {
 		for _, f := range ms.list {
 			if s.profiles[f].Bot && !st.BotDecided[f] {
 				if declared == nil {
@@ -342,14 +351,14 @@ func (s *Service) allowedNow(guildID, channelID string) (allowed []string, keys 
 	if !ok {
 		return nil, nil, errNoRoster
 	}
-	ck := guildID + "\x00" + channelID
+	ck := guildID + "\x00" + channelID + "\x00" + rec
 	s.allowedMu.Lock()
 	if c, hit := s.allowedCache[ck]; hit && c.gen == gen && c.ms == ms && c.declared == len(declared) {
 		s.allowedMu.Unlock()
 		return c.set, ms.keys, nil
 	}
 	s.allowedMu.Unlock()
-	set := ms.usable(st.AllowedSet(channelID, ms.list))
+	set := ms.usable(st.AllowedSetIn(channelID, rec, ms.list))
 	if len(declared) > 0 {
 		kept := set[:0:0]
 		for _, f := range set {

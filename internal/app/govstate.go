@@ -176,6 +176,10 @@ type GuildState struct {
 	// BotDecided holds every account a bot_mark op has named, either way: a
 	// moderator's decision, which a bot's own declaration never overrides.
 	BotDecided map[string]bool
+	// ThreadBinds: thread channel id -> the parents signed thread_bind ops
+	// tie it to (chanaccess.go). A thread may be read only by who may read
+	// every parent it has, by record or by binding.
+	ThreadBinds map[string][]threadBind
 	// guildID is the guild this log belongs to, set by the replay entry point.
 	// The channel-access ops carry it and are refused when it does not match,
 	// or when the fold was not told (replayGuildOps without a guild).
@@ -213,6 +217,7 @@ func newGuildState() GuildState {
 		ChanAccess:  map[string]ChanACL{},
 		Bots:        map[string]bool{},
 		BotDecided:  map[string]bool{},
+		ThreadBinds: map[string][]threadBind{},
 	}
 }
 
@@ -622,7 +627,7 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if o.Name == "" {
 			return false
 		}
-	case "channel_access", "bot_mark":
+	case "channel_access", "bot_mark", "thread_bind":
 		return st.applyChanAccessOp(cur, signer, o)
 	default:
 		// An op type this build does not know folds to nothing, and says so.

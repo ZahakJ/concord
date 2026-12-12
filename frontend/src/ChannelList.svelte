@@ -945,7 +945,7 @@
       // Who can see this (app/chanaccess.go): the editors, on a build that
       // can change it; and anyone looking at a channel that is already
       // restricted, who may read its record.
-      c.type !== "forum" && !c.parent && ((g?.channelAccess && canEditAccess) || c.restricted) && {
+      !c.parent && ((g?.channelAccess && canEditAccess) || c.restricted) && {
         label: "Who can see this…",
         icon: "lock",
         onClick: () => (S.modal = { kind: "channelAccess", channel: c }),

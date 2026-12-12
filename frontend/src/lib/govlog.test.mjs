@@ -231,7 +231,7 @@ const KNOWN = [
   "slow_mode", "retention", "transfer_owner", "set_heir", "claim_heir",
   "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic",
   "guild_rename", "emoji_add", "emoji_remove",
-  "channel_access", "bot_mark",
+  "channel_access", "bot_mark", "thread_bind",
 ];
 for (const t of KNOWN) {
   const groups = GOV_FILTERS.filter((f) => f.types && f.types.includes(t));
