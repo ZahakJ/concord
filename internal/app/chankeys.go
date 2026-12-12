@@ -17,7 +17,7 @@ import (
 // security of the whole feature, in channelSeal:
 //
 //	A node seals a message for channel c under key K only if, by its own
-//	strict fold and its own MLS roster at that moment, recipients(K) equals
+//	governance fold and its own MLS roster at that moment, recipients(K) equals
 //	the allowed account set of c and the minter is in that set. If it holds
 //	no such key it mints one, publishes the grant, then sends.
 //
@@ -41,10 +41,30 @@ const maxGrantBytes = 512 << 10
 const maxGrantsPerChannel = 64
 
 // Per-guild totals across all its restricted channels (review C6): grants held
-// and keys unwrapped. Past them a new grant is refused, not stored.
+// and keys unwrapped. At the cap the oldest one goes, never the key this node
+// sends with or one a waiting frame needs (review N3): a flood evicts, it does
+// not lock anyone out.
 const (
 	maxGrantsPerGuild = 1024
 	maxKeysPerGuild   = 1024
+)
+
+// A minter's new grants are rate-limited, per guild: a burst of grantBurst
+// (a membership change re-keys every restricted channel at once), then one
+// per grantEvery. Past it a grant is not stored; the minter's next send
+// carries the key again, or sync does.
+var (
+	grantBurst = 64
+	grantEvery = 2 * time.Second
+)
+
+// Complaints (chan_key_bad): this node repeats one about a key at most every
+// complainEvery, and heeds at most complaintBurst from one account, then one
+// per complaintEvery (review N7).
+const (
+	complainEvery  = time.Minute
+	complaintBurst = 16
+	complaintEvery = 10 * time.Second
 )
 
 // grantSkew bounds a grant's Created against this clock (review P3): a grant
@@ -53,8 +73,9 @@ const (
 const grantSkew = 10 * time.Minute
 
 // headWait is how long a grant's unknown governance head holds back sealing
-// and serving (review P1). The op normally arrives with or before the grant;
-// the bound stops a forged head from blocking a channel for good.
+// and serving its channel (review P1, N4). The op normally arrives with or
+// before the grant. One head waits per minter; a minter whose head expired
+// unfolded is not waited for again, so a forged head blocks once, briefly.
 var (
 	headWait     = 60 * time.Second
 	headWaitSend = 3 * time.Second
@@ -83,10 +104,43 @@ type chanKeyState struct {
 	// before it can be marked superseded when it changes.
 	sending map[string]chanseal.ID
 	// tainted keys are ones an allowed recipient said it cannot unwrap
-	// (chan_key_bad, review C5): never chosen to send with again.
+	// (chan_key_bad, review C5): never chosen to send with again. Stored.
 	tainted map[string]map[chanseal.ID]bool
-	// complained: keys this node has already complained about.
-	complained map[chanseal.ID]bool
+	// complained: when this node last complained about a key.
+	complained map[chanseal.ID]time.Time
+	// grantRate and complaintRate are token buckets, by guild and account.
+	grantRate     map[string]*bucket
+	complaintRate map[string]*bucket
+}
+
+// bucket is a token bucket: up to burst at once, one more every `every`.
+type bucket struct {
+	tokens float64
+	at     time.Time
+}
+
+func takeToken(m map[string]*bucket, key string, burst int, every time.Duration, now time.Time) bool {
+	b := m[key]
+	if b == nil {
+		if len(m) > 4096 {
+			for k := range m { // bounded: forget someone else's bucket
+				delete(m, k)
+				break
+			}
+		}
+		b = &bucket{tokens: float64(burst), at: now}
+		m[key] = b
+	}
+	b.tokens += now.Sub(b.at).Seconds() / every.Seconds()
+	if b.tokens > float64(burst) {
+		b.tokens = float64(burst)
+	}
+	b.at = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 func (s *Service) chanKeysLocked() *chanKeyState {
@@ -99,9 +153,25 @@ func (s *Service) chanKeysLocked() *chanKeyState {
 	c.grants = map[string]map[chanseal.ID]*chanGrant{}
 	c.sending = map[string]chanseal.ID{}
 	c.tainted = map[string]map[chanseal.ID]bool{}
-	c.complained = map[chanseal.ID]bool{}
+	c.complained = map[chanseal.ID]time.Time{}
+	c.grantRate = map[string]*bucket{}
+	c.complaintRate = map[string]*bucket{}
 	if s.store == nil {
 		return c
+	}
+	if ts, err := s.store.ChannelTaints(); err == nil {
+		for ch, ids := range ts {
+			for _, raw := range ids {
+				if len(raw) == chanseal.IDSize {
+					var id chanseal.ID
+					copy(id[:], raw)
+					if c.tainted[ch] == nil {
+						c.tainted[ch] = map[chanseal.ID]bool{}
+					}
+					c.tainted[ch][id] = true
+				}
+			}
+		}
 	}
 	if rows, err := s.store.ChannelKeys(); err == nil {
 		for _, r := range rows {
@@ -132,24 +202,71 @@ func (c *chanKeyState) put(channelID string, k *chanKey) {
 	c.keys[channelID][chanseal.IDOf(k.key)] = k
 }
 
-// dropOldestGrantLocked forgets the oldest grant of a channel whose key is not
-// the one this node sends with, and returns its id for the store to delete.
-func (c *chanKeyState) dropOldestGrantLocked(channelID string) (chanseal.ID, bool) {
-	var oldest chanseal.ID
+// evicted is a grant (and its key, if held) dropped to make room.
+type evicted struct {
+	channel string
+	id      chanseal.ID
+}
+
+// evictOldestLocked drops the oldest grant, in one channel (channelID set) or
+// across a guild, with its key, sparing the key each channel sends with and
+// any key a waiting frame names (keep). Reports what it dropped.
+func (c *chanKeyState) evictOldestLocked(guildID, channelID string, keep func(ch string, id chanseal.ID) bool) (evicted, bool) {
+	var best evicted
 	var at int64 = -1
-	for id, gr := range c.grants[channelID] {
-		if id == c.sending[channelID] {
+	for ch, m := range c.grants {
+		if channelID != "" && ch != channelID {
 			continue
 		}
-		if at < 0 || gr.seenAt < at {
-			oldest, at = id, gr.seenAt
+		for id, gr := range m {
+			if gr.g.Guild != guildID || id == c.sending[ch] || keep(ch, id) {
+				continue
+			}
+			if at < 0 || gr.seenAt < at {
+				best, at = evicted{ch, id}, gr.seenAt
+			}
 		}
 	}
-	if at >= 0 {
-		delete(c.grants[channelID], oldest)
-		return oldest, true
+	if at < 0 {
+		return evicted{}, false
 	}
-	return chanseal.ID{}, false
+	delete(c.grants[best.channel], best.id)
+	delete(c.keys[best.channel], best.id)
+	return best, true
+}
+
+// evictOldestKeyLocked drops the oldest key of a guild that has no grant
+// left (or the oldest at all), sparing sending and waited-on keys.
+func (c *chanKeyState) evictOldestKeyLocked(guildID string, keep func(ch string, id chanseal.ID) bool) (evicted, bool) {
+	var best evicted
+	var at int64 = -1
+	for ch, m := range c.keys {
+		for id, k := range m {
+			if k.guildID != guildID || id == c.sending[ch] || keep(ch, id) {
+				continue
+			}
+			if at < 0 || k.seenAt < at {
+				best, at = evicted{ch, id}, k.seenAt
+			}
+		}
+	}
+	if at < 0 {
+		return evicted{}, false
+	}
+	delete(c.keys[best.channel], best.id)
+	delete(c.grants[best.channel], best.id)
+	return best, true
+}
+
+// dropEvicted removes evicted grants and keys from the store.
+func (s *Service) dropEvicted(ev []evicted) {
+	if s.store == nil {
+		return
+	}
+	for _, e := range ev {
+		_ = s.store.DeleteChannelGrant(e.channel, e.id[:])
+		_ = s.store.DeleteChannelKey(e.channel, e.id[:])
+	}
 }
 
 // guildTotalsLocked counts the grants and keys held for a guild's channels.
@@ -207,32 +324,56 @@ func (s *Service) allowedNow(guildID, channelID string) (allowed []string, keys 
 		st.owner = s.effectiveOwnerLocked(guildID)
 	}
 	gen := s.govGen[guildID]
+	// A member that says it is a bot and that the owner has not decided on yet
+	// gets no wrap where bots are kept out (review Q4): the owner's mark may
+	// still be on its way, and leaving one account out only narrows the set.
+	var declared map[string]bool
+	if a, has := st.ChanAccess[channelID]; ok && has && a.View.Bots {
+		for _, f := range ms.list {
+			if s.profiles[f].Bot && !st.BotDecided[f] {
+				if declared == nil {
+					declared = map[string]bool{}
+				}
+				declared[f] = true
+			}
+		}
+	}
 	s.mu.RUnlock()
 	if !ok {
 		return nil, nil, errNoRoster
 	}
 	ck := guildID + "\x00" + channelID
 	s.allowedMu.Lock()
-	if c, hit := s.allowedCache[ck]; hit && c.gen == gen && c.ms == ms {
+	if c, hit := s.allowedCache[ck]; hit && c.gen == gen && c.ms == ms && c.declared == len(declared) {
 		s.allowedMu.Unlock()
 		return c.set, ms.keys, nil
 	}
 	s.allowedMu.Unlock()
 	set := ms.usable(st.AllowedSet(channelID, ms.list))
+	if len(declared) > 0 {
+		kept := set[:0:0]
+		for _, f := range set {
+			if !declared[f] {
+				kept = append(kept, f)
+			}
+		}
+		set = kept
+	}
 	s.allowedMu.Lock()
 	if s.allowedCache == nil {
 		s.allowedCache = map[string]allowedEntry{}
 	}
-	s.allowedCache[ck] = allowedEntry{gen: gen, ms: ms, set: set}
+	s.allowedCache[ck] = allowedEntry{gen: gen, ms: ms, set: set, declared: len(declared)}
 	s.allowedMu.Unlock()
 	return set, ms.keys, nil
 }
 
 // allowedEntry is one cached allowed set and what it was computed from.
 type allowedEntry struct {
-	gen uint64
-	ms  *memberSet
-	set []string
+	gen      uint64
+	ms       *memberSet
+	set      []string
+	declared int
 }
 
 // channelSeal is the chokepoint every lane asks: open, the key to seal with,
@@ -252,17 +393,26 @@ func (s *Service) channelSealAs(guildID, channelID string, ownOnly bool) (sealMo
 	if !s.canSeeChannel(guildID, channelID, self) {
 		return sealDenied, chanseal.Key{}, nil
 	}
-	// Someone allowed minted against a governance op this node has not folded:
-	// its allowed set may be stale. Give the op a moment, then refuse.
-	if !s.waitHeads(guildID, headWaitSend) {
-		return sealDenied, chanseal.Key{}, errCatchingUp
-	}
 	allowed, keys, err := s.allowedNow(guildID, channelID)
 	if err != nil {
 		return sealDenied, chanseal.Key{}, err
 	}
-	if k, ok := s.pickChannelKey(guildID, channelID, allowed, ownOnly); ok {
-		return sealWith, k, nil
+	// The sender rule picks the lowest acceptable key id, so nodes converge.
+	// Under a key this node minted itself it never waits; otherwise an access
+	// change this node has not folded, named by a grant for this channel, may
+	// make its set stale: it gives the op a moment, then falls back to a key
+	// of its own, or refuses (review P1, N4).
+	if id, own, ok := s.chooseChannelKey(guildID, channelID, allowed, ownOnly); ok {
+		if own || s.waitHeads(guildID, channelID, headWaitSend) {
+			return s.useChannelKey(channelID, id)
+		}
+		if id, _, ok := s.chooseChannelKey(guildID, channelID, allowed, true); ok {
+			return s.useChannelKey(channelID, id)
+		}
+		return sealDenied, chanseal.Key{}, errCatchingUp
+	}
+	if !s.waitHeads(guildID, channelID, headWaitSend) {
+		return sealDenied, chanseal.Key{}, errCatchingUp
 	}
 	k, err := s.mintChannelKey(guildID, channelID, allowed, keys)
 	if err != nil {
@@ -271,10 +421,35 @@ func (s *Service) channelSealAs(guildID, channelID string, ownOnly bool) (sealMo
 	return sealWith, k, nil
 }
 
-// pickChannelKey applies the sender rule to the grants held: recipients equal
-// to allowed, minter in allowed, key held and not due for rotation. Among
-// several, the lowest key id, so nodes that hold the same grants agree.
+// pickChannelKey chooses a key by the sender rule and records it as the one
+// this node sends with.
 func (s *Service) pickChannelKey(guildID, channelID string, allowed []string, ownOnly bool) (chanseal.Key, bool) {
+	id, _, ok := s.chooseChannelKey(guildID, channelID, allowed, ownOnly)
+	if !ok {
+		return chanseal.Key{}, false
+	}
+	_, k, err := s.useChannelKey(channelID, id)
+	return k, err == nil
+}
+
+// useChannelKey records id as the key this node sends with in the channel.
+func (s *Service) useChannelKey(channelID string, id chanseal.ID) (sealMode, chanseal.Key, error) {
+	s.chanKeys.mu.Lock()
+	defer s.chanKeys.mu.Unlock()
+	c := s.chanKeysLocked()
+	k := c.keys[channelID][id]
+	if k == nil {
+		return sealDenied, chanseal.Key{}, errCatchingUp
+	}
+	s.noteSendingLocked(c, channelID, id, time.Now().Unix())
+	return sealWith, k.key, nil
+}
+
+// chooseChannelKey applies the sender rule to the grants held: recipients
+// equal to allowed, minter in allowed, key held, not tainted and not due for
+// rotation. Among several, the lowest key id, so nodes that hold the same
+// grants agree. own reports whether this node minted it.
+func (s *Service) chooseChannelKey(guildID, channelID string, allowed []string, ownOnly bool) (id chanseal.ID, own, ok bool) {
 	now := time.Now().Unix()
 	self := s.id.Fingerprint()
 	s.chanKeys.mu.Lock()
@@ -282,6 +457,7 @@ func (s *Service) pickChannelKey(guildID, channelID string, allowed []string, ow
 	c := s.chanKeysLocked()
 	var best *chanKey
 	var bestID chanseal.ID
+	bestOwn := false
 	for id, gr := range c.grants[channelID] {
 		k := c.keys[channelID][id]
 		if k == nil || k.guildID != guildID || gr.g.Guild != guildID {
@@ -297,14 +473,10 @@ func (s *Service) pickChannelKey(guildID, channelID string, allowed []string, ow
 			continue
 		}
 		if best == nil || bytes.Compare(id[:], bestID[:]) < 0 {
-			best, bestID = k, id
+			best, bestID, bestOwn = k, id, fingerprintOfKey(gr.g.Minter) == self
 		}
 	}
-	if best == nil {
-		return chanseal.Key{}, false
-	}
-	s.noteSendingLocked(c, channelID, bestID, now)
-	return best.key, true
+	return bestID, bestOwn, best != nil
 }
 
 // noteSendingLocked records the key now used to send and supersedes the one
@@ -414,30 +586,34 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 	c := s.chanKeysLocked()
 	_, haveGrant := c.grants[g.Channel][id]
 	_, haveKey := c.keys[g.Channel][id]
-	var evicted chanseal.ID
-	var didEvict, refused bool
+	var ev []evicted
 	if !haveGrant {
-		if total, _ := c.guildTotalsLocked(guildID); total >= maxGrantsPerGuild {
-			refused = true
-		} else {
-			if len(c.grants[g.Channel]) >= maxGrantsPerChannel {
-				evicted, didEvict = c.dropOldestGrantLocked(g.Channel)
-			}
-			c.putGrant(&g, raw, now)
+		if !takeToken(c.grantRate, guildID+"\x00"+minter, grantBurst, grantEvery, time.Now()) {
+			s.chanKeys.mu.Unlock()
+			return chanseal.ID{}, false
 		}
+		keep := s.sealedWaiting.waitingOn
+		if len(c.grants[g.Channel]) >= maxGrantsPerChannel {
+			if e, ok := c.evictOldestLocked(guildID, g.Channel, keep); ok {
+				ev = append(ev, e)
+			}
+		}
+		for total, _ := c.guildTotalsLocked(guildID); total >= maxGrantsPerGuild; total-- {
+			e, ok := c.evictOldestLocked(guildID, "", keep)
+			if !ok {
+				break
+			}
+			ev = append(ev, e)
+		}
+		c.putGrant(&g, raw, now)
 	}
 	s.chanKeys.mu.Unlock()
-	if refused {
-		return chanseal.ID{}, false
-	}
-	if didEvict && s.store != nil {
-		_ = s.store.DeleteChannelGrant(g.Channel, evicted[:])
-	}
+	s.dropEvicted(ev)
 	if !haveGrant && s.store != nil {
 		_ = s.store.SaveChannelGrant(guildID, g.Channel, id[:], raw, now)
 	}
 	if g.Head != "" {
-		s.noteHead(guildID, g.Head)
+		s.noteHead(guildID, g.Channel, minter, g.Head)
 	}
 	if haveKey {
 		return id, false
@@ -460,12 +636,17 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 	}
 	s.chanKeys.mu.Lock()
 	c = s.chanKeysLocked()
-	if _, keys := c.guildTotalsLocked(guildID); keys >= maxKeysPerGuild {
-		s.chanKeys.mu.Unlock()
-		return id, false
+	ev = ev[:0]
+	for _, keys := c.guildTotalsLocked(guildID); keys >= maxKeysPerGuild; keys-- {
+		e, ok := c.evictOldestKeyLocked(guildID, s.sealedWaiting.waitingOn)
+		if !ok {
+			break
+		}
+		ev = append(ev, e)
 	}
 	c.put(g.Channel, &chanKey{key: k, guildID: guildID, seenAt: now})
 	s.chanKeys.mu.Unlock()
+	s.dropEvicted(ev)
 	if s.store != nil {
 		_ = s.store.SaveChannelKey(guildID, g.Channel, id[:], k[:], now)
 	}
@@ -609,59 +790,93 @@ func (ms *memberSet) usable(set []string) []string {
 
 var errCatchingUp = errors.New("app: catching up with this guild's changes; try again in a moment")
 
-// ---- governance heads (review P1) ----
+// ---- governance heads (review P1, N4) ----
 
-// govHead is this node's governance head for a guild: the hash of the newest
-// op of its log in fold order. "" with no log.
+// accessKinds are the op types that change who may read a channel: what a
+// grant's head names, and the only thing worth holding a send back for.
+var accessKinds = map[string]bool{
+	"channel_access": true, "bot_mark": true, "ban": true, "unban": true,
+	"remove_member": true, "readmit": true, "role_assign": true,
+	"role_upsert": true, "role_delete": true, "transfer_owner": true, "claim_heir": true,
+}
+
+// govHead is this node's access head for a guild: the hash of the newest op
+// in fold order that changes access. "" with none.
 func (s *Service) govHead(guildID string) string {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if r := s.govStrict[guildID]; r != nil && len(r.ordered) > 0 {
-		return r.ordered[len(r.ordered)-1].hash()
+	ops := s.govOps[guildID]
+	s.mu.RUnlock()
+	ordered := canonicalOps(ops)
+	for i := len(ordered) - 1; i >= 0; i-- {
+		if accessKinds[ordered[i].Type] {
+			return ordered[i].hash()
+		}
 	}
 	return ""
 }
 
-// noteHead records a grant's head if this node has not folded that op.
-func (s *Service) noteHead(guildID, head string) {
+// pendingHead is a grant's head this node has not folded.
+type pendingHead struct {
+	channel, head string
+	until         time.Time
+}
+
+// noteHead records a grant's head if this node has not folded that op: one
+// per minter. A minter whose last head expired unfolded is not waited for
+// again (headsDistrust), so renewing fake heads blocks nothing.
+func (s *Service) noteHead(guildID, channelID, minter, head string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.govHashes[guildID][head] {
+	if s.govHashes[guildID][head] || s.headsDistrust[guildID][minter] {
 		return
 	}
 	if s.headsPending == nil {
-		s.headsPending = map[string]map[string]time.Time{}
+		s.headsPending = map[string]map[string]pendingHead{}
 	}
 	m := s.headsPending[guildID]
 	if m == nil {
-		m = map[string]time.Time{}
+		m = map[string]pendingHead{}
 		s.headsPending[guildID] = m
 	}
-	if _, had := m[head]; !had && len(m) < 64 {
-		m[head] = time.Now().Add(headWait)
+	if _, waiting := m[minter]; waiting || len(m) >= 64 {
+		return
 	}
+	m[minter] = pendingHead{channel: channelID, head: head, until: time.Now().Add(headWait)}
 }
 
-// headsClear reports whether no unfolded head holds the guild back, dropping
-// heads that have since been folded or have expired.
-func (s *Service) headsClear(guildID string) bool {
+// headsClear reports whether no unfolded head holds the channel back. Heads
+// since folded are dropped; one that expired marks its minter distrusted.
+func (s *Service) headsClear(guildID, channelID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.headsPending[guildID]
 	now := time.Now()
-	for h, until := range m {
-		if s.govHashes[guildID][h] || now.After(until) {
-			delete(m, h)
+	clear := true
+	for minter, p := range m {
+		switch {
+		case s.govHashes[guildID][p.head]:
+			delete(m, minter)
+		case now.After(p.until):
+			delete(m, minter)
+			if s.headsDistrust == nil {
+				s.headsDistrust = map[string]map[string]bool{}
+			}
+			if s.headsDistrust[guildID] == nil {
+				s.headsDistrust[guildID] = map[string]bool{}
+			}
+			s.headsDistrust[guildID][minter] = true
+		case p.channel == channelID:
+			clear = false
 		}
 	}
-	return len(m) == 0
+	return clear
 }
 
-// waitHeads waits up to d for the guild's pending heads to be folded.
-func (s *Service) waitHeads(guildID string, d time.Duration) bool {
+// waitHeads waits up to d for the channel's pending heads to be folded.
+func (s *Service) waitHeads(guildID, channelID string, d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for {
-		if s.headsClear(guildID) {
+		if s.headsClear(guildID, channelID) {
 			return true
 		}
 		if time.Now().After(deadline) || s.ctx.Err() != nil {
@@ -671,19 +886,25 @@ func (s *Service) waitHeads(guildID string, d time.Duration) bool {
 	}
 }
 
-// ---- complaints (review C5) ----
+// ---- complaints (review C5, N7) ----
 
-// complainKey tells the guild this account cannot open its wrap in a grant,
-// once per key. The frame is MLS-authenticated: its sender is the complainer.
+// complainKey tells the guild this account cannot open its wrap in a grant.
+// Repeated, at most every complainEvery, while frames keep arriving under the
+// key (keyForFrame retries the grant). The frame is MLS-authenticated: its
+// sender is the complainer.
 func (s *Service) complainKey(guildID, channelID string, id chanseal.ID) {
+	now := time.Now()
 	s.chanKeys.mu.Lock()
 	c := s.chanKeysLocked()
-	if c.complained[id] {
+	if last, ok := c.complained[id]; ok && now.Sub(last) < complainEvery {
 		s.chanKeys.mu.Unlock()
 		return
 	}
-	c.complained[id] = true
-	s.taintLocked(c, channelID, id)
+	if len(c.complained) > 4096 {
+		c.complained = map[chanseal.ID]time.Time{}
+	}
+	c.complained[id] = now
+	s.taintLocked(c, guildID, channelID, id)
 	s.chanKeys.mu.Unlock()
 	s.mu.RLock()
 	var groupID []byte
@@ -697,8 +918,9 @@ func (s *Service) complainKey(guildID, channelID string, id chanseal.ID) {
 }
 
 // receiveKeyComplaint taints a key when an allowed recipient of it says it
-// cannot open its wrap. Anyone else's complaint is ignored. A complainer can
-// only make senders mint a fresh key, which is what it would get anyway.
+// cannot open its wrap. Anyone else's complaint is ignored, and one account's
+// are rate-limited. A complainer can only make senders mint a fresh key,
+// which is what it would get anyway.
 func (s *Service) receiveKeyComplaint(guildID, actor, channelID string, keyID []byte) {
 	if len(keyID) != chanseal.IDSize || !s.canSeeChannel(guildID, channelID, actor) {
 		return
@@ -709,15 +931,22 @@ func (s *Service) receiveKeyComplaint(guildID, actor, channelID string, keyID []
 	defer s.chanKeys.mu.Unlock()
 	c := s.chanKeysLocked()
 	gr := c.grants[channelID][id]
-	if gr == nil || gr.g.Guild != guildID || !containsSorted(gr.g.Recipients, actor) {
+	if gr == nil || gr.g.Guild != guildID || !containsSorted(gr.g.Recipients, actor) || c.tainted[channelID][id] {
 		return
 	}
-	s.taintLocked(c, channelID, id)
+	if !takeToken(c.complaintRate, guildID+"\x00"+actor, complaintBurst, complaintEvery, time.Now()) {
+		return
+	}
+	s.taintLocked(c, guildID, channelID, id)
 }
 
-func (s *Service) taintLocked(c *chanKeyState, channelID string, id chanseal.ID) {
+// taintLocked marks a key never to send under again, here and in the store.
+func (s *Service) taintLocked(c *chanKeyState, guildID, channelID string, id chanseal.ID) {
 	if c.tainted[channelID] == nil {
 		c.tainted[channelID] = map[chanseal.ID]bool{}
+	}
+	if !c.tainted[channelID][id] && s.store != nil {
+		_ = s.store.TaintChannelKey(guildID, channelID, id[:])
 	}
 	c.tainted[channelID][id] = true
 	if c.sending[channelID] == id {

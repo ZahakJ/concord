@@ -444,7 +444,9 @@
   // guild switch in which the feed paints first is still the one being left.
   const g = $derived(chromeGuild());
   const canManageChannels = $derived(has(g?.myPerms || 0, PERM.MANAGE_CHANNELS));
-  const canEditAccess = $derived(!!g?.isOwner || has(g?.myPerms || 0, PERM.MANAGE_GUILD));
+  // Only the owner edits access (app/chanaccess.go: an access op counts only
+  // when the owner signed it). Others may open the record read-only.
+  const canEditAccess = $derived(!!g?.isOwner);
 
   // Channels hosting a live channel-located event right now (the event radar's
   // passive indicator). Derives from RADAR.now's tick, so the badge appears at

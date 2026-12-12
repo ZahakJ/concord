@@ -33,7 +33,6 @@ func (s *Service) rebuildGovStateLocked(guildID string) {
 		st.owner = ""
 	}
 	s.govState[guildID] = st
-	s.rebuildStrictLocked(guildID, g)
 	if s.govGen == nil {
 		s.govGen = map[string]uint64{}
 	}
@@ -75,7 +74,6 @@ func (st GuildState) copy() GuildState {
 	out.owner = st.owner
 	out.heir = st.heir
 	out.guildID = st.guildID
-	out.bindFloor = st.bindFloor // never mutated after the fold
 	for k, v := range st.ChanAccess {
 		out.ChanAccess[k] = v // ChanACL's slices are never mutated after parse
 	}
@@ -250,21 +248,8 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		if s.govHashes[guildID][hash] { // O(1) dedup instead of re-hashing the whole log
 			continue
 		}
-		// A seal is refused from anyone who never held seal authority, and
-		// past a per-signer and per-guild cap (review C3). Not remembered as
-		// seen: if it outran the grant that makes it valid, sync brings it back.
-		if o.Type == "seal" && !s.sealIngestOKLocked(guildID, o) {
-			continue
-		}
 		s.govHashes[guildID][hash] = true
 		s.recordGovOpLocked(guildID, o)
-		// When this node first saw it, in arrival order (strictfold.go, P2).
-		// Ops loaded from disk at start have no entry: seen before anything.
-		if s.govSeen == nil {
-			s.govSeen = map[string]uint64{}
-		}
-		s.govSeenN++
-		s.govSeen[hash] = s.govSeenN
 		added = append(added, fresh{o, hash})
 	}
 	if len(added) > 0 {
@@ -274,7 +259,6 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 	if len(added) == 0 {
 		return 0
 	}
-	s.refreshStrict(guildID)
 
 	removesUs := false
 	for _, a := range added {
@@ -310,9 +294,6 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 	s.emitGuildUpdate()
 	// An exclusion of this account from a restricted channel (chanlane.go).
 	s.enforceExclusions(guildID)
-	// A reduction someone else made, or one an older build made and nobody
-	// sealed: checked after a delay (strictfold.go).
-	s.scheduleSealCheck(guildID)
 	// Actions from a member let back in, held until their readmit arrived.
 	for _, a := range added {
 		if a.o.Type == "readmit" && !s.isRemoved(guildID, a.o.Target) {
@@ -398,12 +379,6 @@ func (s *Service) issueGovOp(guildID string, o govOp) error {
 	if ok {
 		raw, _ := json.Marshal(o)
 		s.publishMeta(groupID, guildMeta{Type: "gov_op", GovOp: raw})
-	}
-	// A reduction we just made is ours to seal, now that it is published (a
-	// seal sent first would carry the higher Seq, and peers would refuse the
-	// reduction arriving after it as backdated).
-	if o.Type != "seal" {
-		s.issueSeals(guildID)
 	}
 	return nil
 }

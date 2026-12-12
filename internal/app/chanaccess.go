@@ -282,10 +282,11 @@ func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 	}
 	switch o.Type {
 	case "channel_access":
-		// Owner and Manage Guild: the weightiest existing bit. A new bit is not
-		// safe, because older builds mask role permissions with their own permAll
-		// and would fold a role that depends on it differently.
-		if !isOwner && !st.Can(cur, signer, PermManageGuild) {
+		// The current owner only (cur follows transfer_owner and claim_heir).
+		// Nothing but the owner's key makes the owner's signature, so no one
+		// can backdate one: that is what lets channel access be judged from
+		// the ordinary fold, with no seals and no second fold (review N1-N5).
+		if !isOwner {
 			return false
 		}
 		if o.ChannelID == "" || len(o.ChannelID) > maxAccessIDLen {
@@ -301,9 +302,10 @@ func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 			st.ChanAccess[o.ChannelID] = a
 		}
 	case "bot_mark":
-		// The people who admit and kick decide what is a bot. A flag the bot
-		// set on itself would be worthless: a hostile bot would not set it.
-		if !isOwner && !st.Can(cur, signer, PermManageMembers) {
+		// The owner decides what is a bot, for the same reason as above: a
+		// mark is what "keep bots out" acts on. A flag the bot set on itself
+		// would be worthless: a hostile bot would not set it.
+		if !isOwner {
 			return false
 		}
 		if o.Target == "" || len(o.Target) > maxAccessIDLen {

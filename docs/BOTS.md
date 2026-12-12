@@ -47,10 +47,11 @@ person's client, it needs a moment to settle into the guild.
 
 A bot says it is a bot: every profile `concord --bot` sends carries that
 declaration. The declaration decides nothing by itself. What counts is the
-guild's own bot mark, which moderators set ("Mark as bot" on a member) and
-which the admitting moderator's app sets automatically when a declared bot
-joins. A moderator can unmark it, and the bot's declaration never overrides
-that.
+guild's own bot mark, which only the guild's owner sets ("Mark as bot" on a
+member). The owner's app sets it automatically when it admits a declared bot,
+before the bot is in the group; until the owner has decided, a declared bot
+gets no key in a channel that keeps bots out. The owner can unmark it, and
+the bot's declaration never overrides that.
 
 A channel can deny bots, roles or people (channel settings, "Who can see
 this"). Messages, files, typing, receipts and calls in such a channel are

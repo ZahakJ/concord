@@ -290,11 +290,6 @@ type Service struct {
 	// gate and invite gate consult. Both are guarded by mu.
 	govOps   map[string][]govOp
 	govState map[string]GuildState
-	// govStrict is the strict fold (strictfold.go) of a guild whose log uses
-	// channel access; absent otherwise, and access is then judged from govState.
-	govStrict map[string]*strictResult
-	// sealTimers marks guilds with a seal check pending (strictfold.go).
-	sealTimers map[string]bool
 	// chanKeys caches channel keys and grants (chankeys.go); it has its own lock.
 	chanKeys chanKeyState
 	// sealedWaiting holds sealed frames that arrived before their key (chanlane.go).
@@ -305,19 +300,10 @@ type Service struct {
 	// hello said it reads sealed channels (chanaccess_svc.go, D7).
 	sealCapMu sync.Mutex
 	sealCaps  map[string]map[string]bool
-	// Strict folds queued by rebuildStrictLocked and run by refreshStrict,
-	// outside s.mu (chanaccess_svc.go). strictWant is the newest job per guild.
-	strictMu   sync.Mutex
-	strictJobs map[string]strictJob
-	strictWant map[string]uint64
-	strictSeq  uint64
-	// govSeen orders governance ops by when this node first saw them, by
-	// hash; govSeenN is the counter (strictfold.go, review P2).
-	govSeen  map[string]uint64
-	govSeenN uint64
 	// headsPending: governance heads named by grants that this node has not
 	// folded yet, with when to stop waiting for each (chankeys.go, P1).
-	headsPending map[string]map[string]time.Time
+	headsPending  map[string]map[string]pendingHead
+	headsDistrust map[string]map[string]bool
 	// botMarking dedups autoMarkBot's publishes (chanaccess_svc.go).
 	botMarkMu  sync.Mutex
 	botMarking map[string]bool
@@ -1496,7 +1482,6 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		bootstrap:        bootstrap,
 		erase:            newEraseGate(),
 		declaredBot:      cfg.Bot,
-		strictWant:       map[string]uint64{},
 	}
 	if err := s.initMailboxKeys(cfg.mailboxClassicalOnly); err != nil {
 		_ = host.Close()

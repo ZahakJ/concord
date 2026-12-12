@@ -113,7 +113,7 @@
   // Bots: what the switch acts on, and who says it is a bot without the mark.
   const marked = $derived(preview?.bots || current?.bots || []);
   const unmarked = $derived((S.members || []).filter((m) => m.declaresBot && !m.bot && !m.isSelf));
-  const canMark = $derived(!!activeGuild()?.canManage);
+  const canMark = $derived(!!activeGuild()?.isOwner);
 
   async function mark(fpr) {
     try {
@@ -353,7 +353,7 @@
     {#if !current.enabled}
       <p class="note">This build shows channel access but cannot change it yet.</p>
     {:else if !canEdit}
-      <p class="note">Only the owner and members who can manage the guild can change this.</p>
+      <p class="note">Only the owner can change this.</p>
     {/if}
 
     <section>
@@ -398,7 +398,7 @@
         {#if draft.v.m !== "open"}
           <li>Messages, files, typing, read receipts and calls here are encrypted with a key only these members hold. Nobody else's app ever receives it.</li>
           {#if draft.v.b}
-            <li>Members marked as bots are kept out unless named above. Moderators mark bots; a bot cannot unmark itself.</li>
+            <li>Members marked as bots are kept out unless named above. Only the owner marks bots; a bot cannot unmark itself.</li>
           {/if}
           <li>Someone who loses access keeps what they already received; an up-to-date app deletes it. Everything after uses a new key.</li>
           <li>The channel's name and this list are visible to the whole guild. What is said in it is not.</li>
@@ -408,7 +408,10 @@
         {#if draft.s.m !== "open"}
           <li>Posting limits are kept by members' apps, like mutes: posts from someone not allowed are refused and hidden. A modified app can still send one.</li>
         {/if}
-        <li>The owner always has access. The owner and members who can manage the guild can change this.</li>
+        <li>The owner always has access. Only the owner can change this, and nobody can forge or backdate the owner's change.</li>
+        {#if (draft.v.dr?.length || draft.v.ar?.length || draft.s.dr?.length || draft.s.ar?.length) && draft.v.m !== "open"}
+          <li>Roles come from the guild's moderators. Someone who once could hand out roles could still backdate a role grant to themselves; name people instead of roles where that matters.</li>
+        {/if}
         {#if preview?.oldBuilds > 0 && draft.v.m !== "open"}
           <li class="bad">{plural(preview.oldBuilds, "member")} with access {preview.oldBuilds === 1 ? "was" : "were"} last seen on an app version that can't read this channel until updated.</li>
         {/if}

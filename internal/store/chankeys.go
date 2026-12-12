@@ -36,7 +36,13 @@ CREATE TABLE IF NOT EXISTS channel_grants (
   seen_at     INTEGER NOT NULL,
   PRIMARY KEY (channel_id, key_id)
 );
-CREATE INDEX IF NOT EXISTS idx_channel_grants_guild ON channel_grants(guild_id)`); err != nil {
+CREATE INDEX IF NOT EXISTS idx_channel_grants_guild ON channel_grants(guild_id);
+CREATE TABLE IF NOT EXISTS channel_taint (
+  channel_id  TEXT NOT NULL,
+  key_id      BLOB NOT NULL,
+  guild_id    TEXT NOT NULL,
+  PRIMARY KEY (channel_id, key_id)
+)`); err != nil {
 		return fmt.Errorf("store: migrate channel keys: %w", err)
 	}
 	return nil
@@ -143,9 +149,44 @@ func (s *Store) DeleteChannelGrant(channelID string, keyID []byte) error {
 	return err
 }
 
+// DeleteChannelKey drops one key (its grant was evicted).
+func (s *Store) DeleteChannelKey(channelID string, keyID []byte) error {
+	_, err := s.db.Exec(`DELETE FROM channel_keys WHERE channel_id = ? AND key_id = ?`, channelID, keyID)
+	return err
+}
+
+// TaintChannelKey records that an allowed recipient could not open its wrap
+// of this key: never sent under again, across restarts.
+func (s *Store) TaintChannelKey(guildID, channelID string, keyID []byte) error {
+	_, err := s.db.Exec(`INSERT INTO channel_taint (channel_id, key_id, guild_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, channelID, keyID, guildID)
+	return err
+}
+
+// ChannelTaints lists the tainted keys, channel -> key ids.
+func (s *Store) ChannelTaints() (map[string][][]byte, error) {
+	rows, err := s.rd().Query(`SELECT channel_id, key_id FROM channel_taint`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][][]byte{}
+	for rows.Next() {
+		var ch string
+		var id []byte
+		if err := rows.Scan(&ch, &id); err != nil {
+			return nil, err
+		}
+		out[ch] = append(out[ch], id)
+	}
+	return out, rows.Err()
+}
+
 // DeleteChannelSecrets drops every key and grant of a channel.
 func (s *Store) DeleteChannelSecrets(channelID string) error {
 	if _, err := s.db.Exec(`DELETE FROM channel_keys WHERE channel_id = ?`, channelID); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM channel_taint WHERE channel_id = ?`, channelID); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM channel_grants WHERE channel_id = ?`, channelID)
@@ -155,6 +196,9 @@ func (s *Store) DeleteChannelSecrets(channelID string) error {
 // DeleteGuildChannelSecrets drops every key and grant of a guild.
 func (s *Store) DeleteGuildChannelSecrets(guildID string) error {
 	if _, err := s.db.Exec(`DELETE FROM channel_keys WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM channel_taint WHERE guild_id = ?`, guildID); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM channel_grants WHERE guild_id = ?`, guildID)
