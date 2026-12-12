@@ -100,6 +100,7 @@ func memberCount(s *Service, guildID string) int {
 // refuse, so his desktop must not make that commit: it must stay in the
 // guild with them, both ways, and report the guild as not done.
 func TestUnlinkInAGuildBobCannotCommitInKeepsHimInIt(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -138,6 +139,7 @@ func TestUnlinkInAGuildBobCannotCommitInKeepsHimInIt(t *testing.T) {
 // When Bob owns the guild, the unlink removes the phone's leaf for everyone
 // and Bob stays in it.
 func TestUnlinkInAGuildBobOwnsRemovesThePhone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -163,6 +165,7 @@ func TestUnlinkInAGuildBobOwnsRemovesThePhone(t *testing.T) {
 // The same in a 1:1 DM Carol started: Bob's devices are members, Carol is
 // its owner. Bob's unlink must not cut his desktop out of it.
 func TestUnlinkInADMCarolStartedKeepsBobInIt(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

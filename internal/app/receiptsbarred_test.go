@@ -87,6 +87,7 @@ func tickOf(t *testing.T, s *Service, ch, id string) ReceiptView {
 // receipt: both are encrypted to the tree the copy was restored to, like any
 // other meta frame. Once the copy is healthy both go out again.
 func TestBarredDMCopySendsNoAcksOrReadReceipts(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -146,6 +147,7 @@ func TestBarredDMCopySendsNoAcksOrReadReceipts(t *testing.T) {
 // reads the cache, onlyPossibleCommitter the tree), so the test sets the
 // cache before each change.
 func TestBarredNotesCopySendsNoOwnDeviceLanes(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

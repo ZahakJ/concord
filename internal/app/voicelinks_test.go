@@ -16,6 +16,7 @@ import (
 // how many media connections the page reports, once a page has reported, so
 // the other side can tell the two apart.
 func TestVoicePresenceCarriesTheLinkCount(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked voice test in -short mode")
 	}

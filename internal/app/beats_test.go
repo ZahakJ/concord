@@ -95,6 +95,7 @@ func (sp *holdingSpy) Encrypt(ctx context.Context, gid mls.GroupID, plaintext []
 // A flush already running when Close is called finishes before Close returns:
 // the engine, host and store it uses are still open while it runs.
 func TestCloseWaitsForARunningBeat(t *testing.T) {
+	t.Parallel()
 	var closed atomic.Bool
 	spy := &holdingSpy{entered: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{}), closed: &closed}
 	s, err := Start(context.Background(), Config{DataDir: t.TempDir(), Passphrase: "test-pass", DisableMDNS: true,

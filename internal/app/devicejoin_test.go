@@ -64,6 +64,7 @@ func TestGuildJoinedOnOneDeviceReachesTheOther(t *testing.T) {
 // guild's owner is offline when the linked device gets the offer; once the
 // owner is back, the device must get in without either device restarting.
 func TestOfferedGuildIsRetriedOnceTheOwnerIsBack(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

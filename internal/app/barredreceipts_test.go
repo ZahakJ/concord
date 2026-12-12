@@ -19,6 +19,7 @@ import (
 // with another device of the account in it is never barred
 // (onlyPossibleCommitter), and one without is alone (aloneInGuild).
 func TestBarredCopySendsNoReceiptsOrTyping(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

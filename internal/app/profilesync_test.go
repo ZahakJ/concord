@@ -187,6 +187,7 @@ func TestFreshlyLinkedDeviceInheritsAccountProfile(t *testing.T) {
 // covers a connected friend; a friend who was OFFLINE for the edit must pick
 // it up when they return (re-announce on connect + sync roster).
 func TestProfileEditReachesFriendWhoWasOffline(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

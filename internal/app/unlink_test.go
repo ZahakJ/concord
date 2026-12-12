@@ -342,6 +342,7 @@ func TestAStuckRevokeWipeSaysWhatIsStillHere(t *testing.T) {
 // and link?" leaves the unlink standing; the phone erases itself when it
 // comes back; a fresh link afterwards works; and a fresh unlink erases it.
 func TestUnlinkWhileOfflineThenLinkAgainThenUnlink(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -407,6 +408,7 @@ func TestUnlinkWhileOfflineThenLinkAgainThenUnlink(t *testing.T) {
 // fresh device key. Fixing this needs a fresh device key at every link, or
 // a revocation that names the certificate it withdraws; see the prep note.
 func TestARelinkWithTheSameKeyAfterAMissedUnlinkIsErasedOnce(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

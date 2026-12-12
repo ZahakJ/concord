@@ -201,6 +201,7 @@ func TestMessageRacingItsCommitNeedsNoReAdd(t *testing.T) {
 // gossip; whoever dropped one frame was stranded. Here: force the hello
 // exchange repeatedly and require the epoch to sit still.
 func TestHelloDoesNotRejoinHeldGuilds(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

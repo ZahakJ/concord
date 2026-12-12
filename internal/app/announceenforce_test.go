@@ -47,6 +47,7 @@ func publishPastTheComposer(t *testing.T, s *Service, channelID, content string)
 // server — the composer runs on the machine of the person being restrained — so
 // the assertion is about what the OTHER peer renders.
 func TestAnnouncementChannelIsEnforcedOnReceive(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

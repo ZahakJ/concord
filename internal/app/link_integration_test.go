@@ -14,6 +14,7 @@ import (
 // fingerprint, and the linked device joins the existing guild and receives the
 // issuer's messages.
 func TestDeviceLinkingEndToEnd(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

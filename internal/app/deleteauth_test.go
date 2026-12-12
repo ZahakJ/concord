@@ -15,6 +15,7 @@ import (
 // The removal here is by a member who may remove members but not edit roles, so
 // the removed member's role is still on the books.
 func TestDeleteIsJudgedAgainstTheCurrentRoster(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

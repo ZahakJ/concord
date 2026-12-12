@@ -239,6 +239,7 @@ func TestClaimHeirDrivesAuthorizedCommitter(t *testing.T) {
 // re-issued designation lets B take the crown with the MLS epoch untouched
 // and comms flowing, and a restarted peer replays to the same owner.
 func TestHeirClaimLive(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

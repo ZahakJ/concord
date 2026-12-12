@@ -169,6 +169,7 @@ func sameNotesEverywhere(t *testing.T, within time.Duration, svcs ...*Service) s
 // Messages tab lands on Notes when there is no other DM). It must not mint a
 // Notes of its own while the account's is on its way.
 func TestNotesOpenedBeforeTheHandoverIsAdopted(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -221,6 +222,7 @@ func TestNotesOpenedBeforeTheHandoverIsAdopted(t *testing.T) {
 // restarted (Android kills background apps freely), must not mint a Notes at
 // startup: the account has one, and the next hello brings it.
 func TestLinkedDeviceRestartedBeforeNotesArrivedAdoptsIt(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -283,6 +285,7 @@ func TestLinkedDeviceRestartedBeforeNotesArrivedAdoptsIt(t *testing.T) {
 // at startup, because nothing on it says the account has one. Both devices
 // must still agree on one, and no note may be lost.
 func TestDesktopRestoredFromBackupWithoutNotesConvergesOnOne(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -364,6 +367,7 @@ func TestDesktopRestoredFromBackupWithoutNotesConvergesOnOne(t *testing.T) {
 // The desktop already had Notes at S1; the phone linked at S2 joined it; the
 // desktop is put back to S1, whose group state predates the phone's leaf.
 func TestDesktopRestoredFromBackupWithNotesKeepsOne(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

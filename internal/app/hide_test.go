@@ -27,6 +27,7 @@ func hasMsg(s *Service, ch, id string) bool {
 // device hides it on the account's other device, over the Notes self-group; a
 // second account in the same channel keeps the message and is told nothing.
 func TestDeleteForMeSyncsToMyOtherDeviceAndNoOneElse(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

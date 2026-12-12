@@ -14,6 +14,7 @@ import (
 // already in: it used to remove and re-add your leaf and post a second "has
 // joined the guild" to every member.
 func TestRejoiningAGuildYouAreInIsANoOp(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -64,6 +65,7 @@ func rejoinLines(r *recorder, content string) int {
 // member's paste now sends: the committer is asked, answers "already a
 // member", and nothing moves — no epoch on either side, no join line anywhere.
 func TestRepastingACodeAsAHealthyMemberCommitsNothing(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

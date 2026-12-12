@@ -82,6 +82,7 @@ func linkDevice(t *testing.T, ctx context.Context, s *Service, boot string) (*Se
 // guild. That device cannot repair the guild (it holds no copy of it), so its
 // presence must not lift the guard.
 func TestBarredCopyStaysBarredWhenAnUnseatedSiblingConnects(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -116,6 +117,7 @@ func TestBarredCopyStaysBarredWhenAnUnseatedSiblingConnects(t *testing.T) {
 // backup still resolves to the account (its revocation went with the backup)
 // and may still hold a stale copy; it must not be the healer.
 func TestHealSkipsSiblingNotSeenAhead(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

@@ -443,6 +443,7 @@ func assertRemembered(t *testing.T, who string, svc *Service, want string) {
 // by recency. Remembering all of them means an evening of churn quietly deletes
 // the friends the cache exists to keep.
 func TestStrangersCannotEvictRememberedFriends(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

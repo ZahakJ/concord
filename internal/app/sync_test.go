@@ -178,6 +178,7 @@ func TestIdleSyncOverTheWireIsSmall(t *testing.T) {
 // previously fatal), edits/deletes/pins/reactions, a new channel, and a guild
 // rename — recovers everything after restarting and syncing from one peer.
 func TestOfflineCatchUp(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

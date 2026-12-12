@@ -171,6 +171,7 @@ func TestEffectiveOwnerDrivesAuthorizedCommitter(t *testing.T) {
 // (the transfer is ONE signed gov op, not a membership change), and messages
 // keep flowing across the handover.
 func TestTransferOwnershipLive(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

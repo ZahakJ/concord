@@ -17,6 +17,7 @@ import (
 // here whose leaf is still seated speaks for the account no more, exactly as
 // on the hello lanes.
 func TestAnUnlinkedDeviceStillSeatedChangesNothing(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

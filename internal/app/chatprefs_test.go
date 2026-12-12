@@ -12,6 +12,7 @@ import (
 // on the account's other device, and a second account sharing a chat with the
 // account receives nothing about them.
 func TestChatPrefsSyncOnlyToOwnDevices(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

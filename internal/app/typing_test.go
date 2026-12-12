@@ -12,6 +12,7 @@ import (
 // surfaced (ours does too). Reciprocity is the setting's whole claim, so the
 // test asserts both directions rather than just the send side.
 func TestTypingIndicatorsReciprocal(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

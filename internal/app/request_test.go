@@ -47,6 +47,7 @@ func waitRequests(t *testing.T, s *Service, want int) []MessageRequest {
 // them our profile and mailbox key) — until we accept, at which point the
 // conversation opens for real on both sides.
 func TestStrangerDMWaitsInRequests(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}
@@ -236,6 +237,7 @@ func TestKnownContactCoversOurOwnOutreach(t *testing.T) {
 // TestBlockedStrangerLeavesNoTrace: a blocked account can't even leave a row in
 // the tray, so blocking is not a per-message chore.
 func TestBlockedStrangerLeavesNoTrace(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

@@ -48,6 +48,7 @@ func countBody(t *testing.T, s *Service, channelID, body string) int {
 // after the receiver went away and came back; sender and receiver each hold
 // exactly one.
 func TestSendOnceIsOneMessageAcrossRetriesAndReconnect(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -135,6 +136,7 @@ func TestSendOnceIsOneMessageAcrossRetriesAndReconnect(t *testing.T) {
 // no error reaches the composer, the row is written when the disk recovers,
 // and a retry of the same send finds it and publishes nothing.
 func TestASaveThatFailsAfterPublishIsStillOneMessage(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

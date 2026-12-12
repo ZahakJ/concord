@@ -13,6 +13,7 @@ import (
 // message can arrive over ordinary catch-up and the mailbox is never asked for
 // anything. Closing A first is what makes the deposit the only path there is.
 func TestMailboxDeliversWithTheSenderGone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

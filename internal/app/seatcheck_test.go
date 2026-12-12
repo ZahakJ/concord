@@ -447,6 +447,7 @@ func TestNoRemovalBeforeCatchUp(t *testing.T) {
 // beyond an author's delete of their own message, and dropped once their
 // account has been seen signing.
 func TestUnsignedLiveMessages(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if testing.Short() {

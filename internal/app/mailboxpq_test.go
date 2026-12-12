@@ -213,6 +213,7 @@ func TestMailboxPQ(t *testing.T) {
 // An old peer (never advertised) gets version 1 from us, and its version 1
 // envelopes are accepted, until require_pq is on.
 func TestMailboxClassicalPeer(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

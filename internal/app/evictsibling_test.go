@@ -21,6 +21,7 @@ import (
 // And the other direction still holds: when the account is kicked, each of
 // its devices learns it is out.
 func TestRemovingOneDeviceLeafDoesNotEvictItsSiblings(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -301,6 +302,7 @@ func TestADeviceOfflineForItsSiblingsRemovalCatchesUpAsAMember(t *testing.T) {
 // A device that was offline while its account was kicked learns it is out
 // when it catches up.
 func TestADeviceOfflineForItsAccountsKickLearnsItOnCatchUp(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
