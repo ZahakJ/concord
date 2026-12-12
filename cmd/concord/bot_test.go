@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -484,5 +485,34 @@ func TestBotFetchWritesAttachment(t *testing.T) {
 	}
 	if _, err := parseBotCommand([]byte(`{"cmd":"fetch","channel":"x"}`)); err == nil {
 		t.Fatal("fetch without text should be rejected")
+	}
+}
+
+func TestPruneFetched(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	old := filepath.Join(dir, "old.jpeg")
+	if err := os.WriteFile(old, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(old, now.Add(-2*fetchTTL), now.Add(-2*fetchTTL))
+	for i := 0; i < fetchMaxFiles+3; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("f%02d.jpeg", i))
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(time.Duration(i) * time.Second)
+		_ = os.Chtimes(p, at, at)
+	}
+	pruneFetched(dir, now.Add(time.Minute))
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != fetchMaxFiles-1 {
+		t.Fatalf("kept %d files, want %d", len(ents), fetchMaxFiles-1)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("expired file kept")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "f00.jpeg")); !os.IsNotExist(err) {
+		t.Fatal("oldest file kept past the cap")
 	}
 }

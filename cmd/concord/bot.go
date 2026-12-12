@@ -790,6 +790,9 @@ func runBot() error {
 	fmt.Fprintf(os.Stderr, "concord bot %s running in %s\n", svc.Fingerprint(), dataDir)
 	b := newBot(svc)
 	b.fetchDir = filepath.Join(dataDir, "files", "fetched")
+	// Nothing fetched outlives the process that fetched it.
+	_ = os.RemoveAll(b.fetchDir)
+	defer os.RemoveAll(b.fetchDir)
 	return b.run(ctx, os.Stdin, proto)
 }
 
@@ -842,9 +845,55 @@ func (b *bot) fetch(channelID, token string) (path, mime string, n int, err erro
 	if err := os.MkdirAll(b.fetchDir, 0o700); err != nil {
 		return "", "", 0, err
 	}
+	pruneFetched(b.fetchDir, time.Now())
 	path = filepath.Join(b.fetchDir, it.BlobID+ext)
 	if err := os.WriteFile(path, plain, 0o600); err != nil {
 		return "", "", 0, err
 	}
 	return path, mime, len(plain), nil
+}
+
+// Fetched files are for reading once: the caller deletes one when done, and
+// whatever it leaves is pruned here, so a busy guild cannot fill the disk. A
+// file older than fetchTTL goes; past fetchMaxFiles or fetchMaxBytes the
+// oldest go first. With the 25 MiB file cap the directory stays under about
+// 90 MiB.
+const (
+	fetchTTL      = 10 * time.Minute
+	fetchMaxFiles = 16
+	fetchMaxBytes = 64 << 20
+)
+
+func pruneFetched(dir string, now time.Time) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type f struct {
+		path string
+		mod  time.Time
+		size int64
+	}
+	var total int64
+	var keep []f
+	for _, e := range ents {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if now.Sub(info.ModTime()) > fetchTTL {
+			_ = os.Remove(p)
+			continue
+		}
+		keep = append(keep, f{p, info.ModTime(), info.Size()})
+		total += info.Size()
+	}
+	sort.Slice(keep, func(i, j int) bool { return keep[i].mod.Before(keep[j].mod) })
+	// Leave room for the file about to be written.
+	for len(keep) > 0 && (len(keep) >= fetchMaxFiles || total > fetchMaxBytes) {
+		_ = os.Remove(keep[0].path)
+		total -= keep[0].size
+		keep = keep[1:]
+	}
 }
