@@ -53,6 +53,8 @@ type botService interface {
 	OnGuildUpdate(fn func())
 	FetchAttachment(channelID, blobID, keys, subtype string) (string, error)
 	FetchFile(channelID, blobID, keys, mime string) (string, error)
+	StartDM(fingerprint string) (domain.Guild, error)
+	SetChatTimer(chatID string, secs int64) error
 	SelfProfile() app.Profile
 	SetProfile(p app.Profile) error
 }
@@ -75,6 +77,10 @@ type botCommand struct {
 	Emoji   string          `json:"emoji,omitempty"`
 	Invite  string          `json:"invite,omitempty"`
 	Guild   string          `json:"guild,omitempty"`
+	// Fingerprint names a member, for "dm".
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Secs is a disappearing timer in seconds, for "timer" (0 turns it off).
+	Secs *int64 `json:"secs,omitempty"`
 }
 
 // parseBotCommand decodes and validates one line. The returned command carries
@@ -128,6 +134,12 @@ func parseBotCommand(line []byte) (botCommand, error) {
 		err = need("guild", c.Guild)
 	case "name":
 		err = need("text", c.Text)
+	case "dm":
+		err = need("fingerprint", c.Fingerprint)
+	case "timer":
+		if err = need("channel", c.Channel); err == nil && c.Secs == nil {
+			err = fmt.Errorf("timer: missing %q", "secs")
+		}
 	case "bio", "status":
 		// Empty text clears the field.
 	case "fetch":
@@ -572,6 +584,36 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "name"})
+	case "dm":
+		// Fingerprints are shown in groups of four ("XKK7 7JDA ..."); accept
+		// any spacing or case and hand the core that form.
+		raw := strings.ToUpper(strings.Join(strings.Fields(c.Fingerprint), ""))
+		var groups []string
+		for len(raw) > 4 {
+			groups, raw = append(groups, raw[:4]), raw[4:]
+		}
+		fpr := strings.Join(append(groups, raw), " ")
+		g, err := b.svc.StartDM(fpr)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		if len(g.Channels) == 0 {
+			b.fail(c.ID, errors.New("dm: the conversation has no channel"))
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "dm", "guildId": g.ID, "channelId": g.Channels[0].ID})
+	case "timer":
+		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		if err := b.svc.SetChatTimer(ch.ID, *c.Secs); err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "timer", "channelId": ch.ID, "secs": *c.Secs})
 	case "bio", "status":
 		p := b.svc.SelfProfile()
 		if c.Cmd == "bio" {
