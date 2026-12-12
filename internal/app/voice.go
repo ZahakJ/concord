@@ -65,6 +65,13 @@ type voiceAnnounce struct {
 	// whether anybody is behind it. A device of the same account reads it to
 	// decide whether the call is already answered there or should ring here.
 	Links *int `json:"links,omitempty"`
+	// "join": what this node's page is sharing and lets people outside the
+	// call peek at ("s" screen, "c" camera, "sc" both; absent for nothing),
+	// and the fingerprints it is serving a peek to right now
+	// (SetVoicePeekState, voicepeek.go). Optional and new: an older node
+	// ignores both, and an older page never sets them, so it is never peeked.
+	Live string   `json:"live,omitempty"`
+	Eyes []string `json:"eyes,omitempty"`
 }
 
 // maxVoiceLinks bounds the count a peer may claim; a room is a small mesh.
@@ -91,6 +98,8 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 	s.voiceMu.Unlock()
 
 	topic := domain.VoiceTopicID(groupID, channelID)
+	// The guild's peek topic rides along with its voice rooms (voicepeek.go).
+	s.watchPeeks(groupID, channelID)
 	_ = s.ps.Subscribe(s.ctx, topic, func(from peer.ID, data []byte) {
 		var a voiceAnnounce
 		if json.Unmarshal(data, &a) == nil && a.ChannelID == channelID {
@@ -145,6 +154,9 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 				if a.Links != nil {
 					dest = linksDest + strconv.Itoa(min(max(*a.Links, 0), maxVoiceLinks))
 				}
+				// What it is sharing for peeks, and whom it is serving,
+				// sanitised and kept for the bridge to read (VoicePeekInfo).
+				s.noteVoiceLive(from, channelID, a.Live, a.Eyes)
 			}
 			// Somebody is in a room this node is in: the two are about to
 			// exchange offers, node to node. Hearing them does not mean being
@@ -192,6 +204,10 @@ func (s *Service) JoinVoice(channelID string) error {
 	}
 	// Make sure we're listening (normally already are via trackGuild/addChannel).
 	s.watchVoice(groupID, channelID)
+
+	// Joining a room this node was only peeking at ends the peek first: the
+	// two are never held at once (voicepeek.go).
+	s.endPeek(channelID)
 
 	s.voiceMu.Lock()
 	if _, in := s.voiceRooms[channelID]; in {
@@ -255,6 +271,7 @@ func (s *Service) LeaveVoiceBecause(channelID, reason string) error {
 	if in {
 		delete(s.voiceRooms, channelID)
 		delete(s.voiceLinks, channelID)
+		delete(s.voicePeekState, channelID)
 	}
 	s.voiceMu.Unlock()
 	if !in {
@@ -307,9 +324,33 @@ func (s *Service) callMember(channelID, fingerprint string) bool {
 	return s.guildHasMember(guildID, fingerprint)
 }
 
-// signalChannel reads which channel a signalling blob is about: a mesh blob
-// names it as channelId, a decline as decline (frontend lib/callflow.js). It
-// answers "" for anything it would not stake a membership check on.
+// Kinds of signalling blob (signalShape).
+const (
+	sigMesh    = "mesh"
+	sigDecline = "decline"
+	sigPeek    = "peek"
+)
+
+// peekTypes are the "t" values a peek blob may carry (voicepeek.go).
+var peekTypes = map[string]bool{
+	"want": true, "offer": true, "answer": true, "ice": true, "tier": true, "deny": true, "bye": true,
+}
+
+// signalChannel reads which channel a mesh blob or a decline is about, or ""
+// for anything else (signalShape).
+func signalChannel(data []byte) string {
+	ch, kind, _ := signalShape(data)
+	if kind == sigPeek {
+		return ""
+	}
+	return ch
+}
+
+// signalShape reads which channel a signalling blob is about and what kind of
+// blob it is: a mesh blob names it as channelId, a decline as decline
+// (frontend lib/callflow.js), a peek as peek (lib/peek.js). For a peek it also
+// reads the blob's type, t. It answers "" for anything it would not stake a
+// membership check on.
 //
 // It reads the blob the way the page does, not the way encoding/json does.
 // Unmarshal into a struct matches keys without regard to case and lets the
@@ -317,57 +358,79 @@ func (s *Service) callMember(channelID, fingerprint string) bool {
 // "channelId" for one room and "CHANNELID" for another was checked here
 // against the second and acted on there under the first, which let somebody
 // removed from a guild signal its call through any other room they shared
-// with the victim. Here: an object, no key twice, no other spelling of either
-// key, exactly one of the two, and its value a non-empty string.
-func signalChannel(data []byte) string {
+// with the victim. Here: an object, no key twice, no other spelling of any of
+// the three keys, exactly one of them, and its value a non-empty string. A
+// peek blob's t is read the same way and must be one of peekTypes.
+func signalShape(data []byte) (channel, kind, typ string) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return ""
+		return "", "", ""
 	}
 	seen := map[string]bool{}
-	var channel, decline string
-	var hasChannel, hasDecline bool
+	var found []string // kinds named, in order
+	var t string
+	var hasT, upperT bool
 	for dec.More() {
-		t, err := dec.Token()
-		key, ok := t.(string)
+		tok, err := dec.Token()
+		key, ok := tok.(string)
 		if err != nil || !ok || seen[key] {
-			return ""
+			return "", "", ""
 		}
 		seen[key] = true
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return ""
+			return "", "", ""
 		}
-		isChannel, isDecline := key == "channelId", key == "decline"
-		if !isChannel && !isDecline {
-			if strings.EqualFold(key, "channelId") || strings.EqualFold(key, "decline") {
-				return ""
+		var k string
+		switch key {
+		case "channelId":
+			k = sigMesh
+		case "decline":
+			k = sigDecline
+		case "peek":
+			k = sigPeek
+		case "t":
+			// Read for every blob, so a repeated or odd t is refused whatever
+			// kind it turns out to be; only a peek's is used.
+			if json.Unmarshal(raw, &t) != nil {
+				t = "\x00" // not a string: refused below if this is a peek
+			}
+			hasT = true
+			continue
+		default:
+			if strings.EqualFold(key, "channelId") || strings.EqualFold(key, "decline") ||
+				strings.EqualFold(key, "peek") {
+				return "", "", ""
+			}
+			if key == "T" {
+				upperT = true // refused for a peek, below
 			}
 			continue
 		}
 		var v string
 		if json.Unmarshal(raw, &v) != nil || v == "" {
-			return ""
+			return "", "", ""
 		}
-		if isChannel {
-			channel, hasChannel = v, true
-		} else {
-			decline, hasDecline = v, true
-		}
+		found = append(found, k)
+		channel = v
 	}
-	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
-		return ""
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return "", "", ""
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return "" // something after the object
+		return "", "", "" // something after the object
 	}
-	switch {
-	case hasChannel && !hasDecline:
-		return channel
-	case hasDecline && !hasChannel:
-		return decline
+	if len(found) != 1 {
+		return "", "", ""
 	}
-	return ""
+	kind = found[0]
+	if kind == sigPeek {
+		if !hasT || upperT || !peekTypes[t] {
+			return "", "", ""
+		}
+		return channel, kind, t
+	}
+	return channel, kind, ""
 }
 
 // signalAllowed reports which channel a signalling blob from a peer may be
@@ -377,16 +440,16 @@ func signalChannel(data []byte) string {
 // so this is the door to a media path. The channel checked here is handed to
 // the page with the blob, and the page goes by that, never by reading the
 // blob again.
-func (s *Service) signalAllowed(from peer.ID, data []byte) string {
+func (s *Service) signalAllowed(from peer.ID, data []byte) (ch, kind, typ string) {
 	fpr := s.presence(from).Fingerprint
 	if s.IsBlocked(fpr) {
-		return ""
+		return "", "", ""
 	}
-	ch := signalChannel(data)
+	ch, kind, typ = signalShape(data)
 	if ch == "" || !s.callMember(ch, fpr) {
-		return ""
+		return "", "", ""
 	}
-	return ch
+	return ch, kind, typ
 }
 
 // What a presence heard on a topic may cost this node in lookups and dials.
@@ -549,6 +612,9 @@ func (s *Service) announceVoice(topic, channelID, action string) {
 		if n, ok := s.voiceLinks[channelID]; ok {
 			a.Links = &n
 		}
+		if ps, ok := s.voicePeekState[channelID]; ok {
+			a.Live, a.Eyes = ps.live, ps.eyes
+		}
 		s.voiceMu.Unlock()
 	}
 	payload, _ := json.Marshal(a)
@@ -685,6 +751,25 @@ func (s *Service) emitVoicePresence(from, fingerprint, channelID, action, target
 func (s *Service) emitVoiceSignal(from, channelID string, data []byte) {
 	s.mu.RLock()
 	cbs := append([]func(string, string, []byte){}, s.onVoiceSignal...)
+	s.mu.RUnlock()
+	for _, cb := range cbs {
+		cb(from, channelID, data)
+	}
+}
+
+// OnPeekSignal fires when a peek blob (voicepeek.go) passes the gate. It is a
+// callback of its own so that nothing registered for the mesh's signals can
+// be handed one: the bridge marks what arrives here as kind "peek", and the
+// page routes on that before its mesh door.
+func (s *Service) OnPeekSignal(fn func(from, channelID string, data []byte)) {
+	s.mu.Lock()
+	s.onPeekSignal = append(s.onPeekSignal, fn)
+	s.mu.Unlock()
+}
+
+func (s *Service) emitPeekSignal(from, channelID string, data []byte) {
+	s.mu.RLock()
+	cbs := append([]func(string, string, []byte){}, s.onPeekSignal...)
 	s.mu.RUnlock()
 	for _, cb := range cbs {
 		cb(from, channelID, data)

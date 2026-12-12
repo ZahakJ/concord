@@ -102,6 +102,9 @@ type voiceOwners struct {
 	seen map[string]map[string]*seenPeer
 	// channelID -> one of this account's devices has been in that call.
 	ours map[string]bool
+	// channelID -> the client peeking at that room (PeekVoice): where the
+	// peek's signals from the room go. "" for a shell with one page.
+	peeks map[string]string
 }
 
 // VoiceSeats is the "voice-seat" event: which client holds each room this
@@ -342,6 +345,7 @@ func (b *Bridge) voice() *voiceOwners {
 			beat:    map[string]time.Time{},
 			seen:    map[string]map[string]*seenPeer{},
 			ours:    map[string]bool{},
+			peeks:   map[string]string{},
 		}
 	})
 	return b.voiceOwn
@@ -532,10 +536,21 @@ func (b *Bridge) silenceAfter(clientID string, d, then, quiet time.Duration) {
 // (VoiceSignal.ChannelID). It used to be the holders of every room the node
 // is in, so a signal for one call also reached the page holding another.
 func (b *Bridge) VoiceSignalClients(channelID string) []string {
+	return b.VoiceSignalClientsFor(VoiceSignal{ChannelID: channelID})
+}
+
+// VoiceSignalClientsFor is VoiceSignalClients for one signal. A peek's signal
+// for a room this node is in goes to the page holding the call (it serves the
+// peek); one for a room it is only peeking at goes to the page peeking.
+func (b *Bridge) VoiceSignalClientsFor(sig VoiceSignal) []string {
+	channelID := sig.ChannelID
 	v := b.voice()
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	holder := v.rooms[channelID]
+	if sig.Kind == "peek" && holder == "" {
+		holder = v.peeks[channelID]
+	}
 	if holder == "" {
 		return nil
 	}

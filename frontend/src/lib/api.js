@@ -811,6 +811,14 @@ export const api = {
   // Names this run of the core; it changes when the core restarts in place.
   bootId: () => call("BootID"),
   relaySignal: (toPeerID, data) => call("RelaySignal", toPeerID, data),
+  // Peeks (lib/peekroom.svelte.js, app/voicepeek.go). peekVoice starts or
+  // renews this node's peek at a room and must be called again within five
+  // seconds; the room's peek signals go to this page.
+  peekVoice: (channelID) => call("PeekVoice", channelID, seatID()),
+  unpeekVoice: (channelID) => call("UnpeekVoice", channelID, seatID()),
+  // What this page shares for peeks in its call ("s", "c", "sc", "") and the
+  // fingerprints it is serving, for the room's heartbeat.
+  setVoicePeekState: (channelID, live, eyes) => call("SetVoicePeekState", channelID, live, eyes),
   callIceServers: () => call("CallIceServers"),
   messageVersions: (channelID, messageID) => call("MessageVersions", channelID, messageID),
   revealDeleted: (channelID, messageID) => call("RevealDeleted", channelID, messageID),

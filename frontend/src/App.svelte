@@ -15,6 +15,14 @@
   import { windowTitle } from "./lib/readstate.js";
   import { flushOutbox } from "./lib/outbox.svelte.js";
   import { VoiceMesh } from "./lib/voice.js";
+  import {
+    peekBeforeJoin,
+    peekCallEnded,
+    peekLimited,
+    peekSourceChanged,
+    peekSpeaking,
+    syncPeekState,
+  } from "./lib/peekroom.js";
   import { requestPermission, asksLazily } from "./lib/notify.js";
   import { installShortcuts } from "./lib/shortcuts.js";
   import { playVoiceJoin, playVoiceLeave, playRing } from "./lib/sounds.js";
@@ -1602,6 +1610,9 @@
       return;
     }
     joining = true;
+    // A peek at this room ends before the join: nothing of it is reused, and
+    // the microphone travels only on the mesh (lib/peekroom.js).
+    peekBeforeJoin(channelId);
     // Kill the incoming-call ring the instant we commit to joining — otherwise
     // it keeps brringing through the mic prompt + mesh setup (seconds) until
     // S.voice is finally set, which is the "we're both on the call but it's
@@ -1674,7 +1685,14 @@
       },
       relay: api.relaySignal,
       onRoster: (ids) => (S.voiceParticipants = ids),
-      onSpeaking: (keys) => (S.voiceSpeaking = keys),
+      onSpeaking: (keys) => {
+        S.voiceSpeaking = keys;
+        // Whoever peeks at our share sees who is talking: booleans, never
+        // sound (lib/peekroom.js).
+        peekSpeaking(keys);
+      },
+      // Our upload or encoder struggling: peeks give way to the call.
+      onLimited: (limited) => peekLimited(limited),
       // How each connection is really doing, per peer. The stage renders it;
       // without it a deadlocked call and a working one look identical.
       onPeerStatus: (peerId, st) => {
@@ -1710,6 +1728,8 @@
           S.cameraOn = on;
           if (!on) setVideoStream("self:camera", null);
         }
+        // What we share for peeks, and an end to peeks of a source that stopped.
+        peekSourceChanged(kind, on);
       },
     });
     // A microphone is not a condition of entry. mesh.start() no longer throws
@@ -1750,6 +1770,7 @@
     }
     S.voice = { mesh, channelId };
     S.joiningVoice = "";
+    syncPeekState();
     // We are inside. Everyone already in the room goes on the admitted set, and
     // the door is not ours to hold for a few seconds yet — see noteCallJoined.
     noteCallJoined(channelId);
@@ -1800,6 +1821,7 @@
   // piece of call state. What it means for the room is the caller's business.
   function dropMesh(ch) {
     clearCallState(ch);
+    peekCallEnded();
     S.voice.mesh.stop();
     S.voice = null;
     stopCallClock();

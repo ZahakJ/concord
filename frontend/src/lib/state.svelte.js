@@ -87,6 +87,14 @@ import {
 import { reducedMotion, motionMode, onOsMotionChange } from "./motion.js";
 import { customEmojiTable } from "./customemoji.js";
 import { own, put } from "./lookup.js";
+import {
+  onPeekSignal,
+  notePeekPresence,
+  notePeekJoin,
+  notePeekLeave,
+  peekOnLock,
+  syncPeekState,
+} from "./peekroom.js";
 import { ANIMATED_PACKS, groundOf, migratePrefs, packIdOrDefault } from "./packs.js";
 
 // The saved prefs, brought up to this build before anything reads them: a
@@ -436,6 +444,12 @@ export const S = $state({
   voiceSpeaking: [],
   talking: false, // push-to-talk key is down right now (drives the mic button)
   voicePeerFpr: {},
+  // Peeks (lib/peekroom.js). peek: this page's one watch of a room it is not
+  // in, { channelId, kind, target, fingerprint, nonce, tier, mode, state,
+  // stream, speaking }; null when it watches nothing. voicePeekers: per room,
+  // the nodes heard peeking at it, peerId -> { fingerprint, ts, since, gone }.
+  peek: null,
+  voicePeekers: {},
   // How each connection in the call we're in is actually doing, keyed by peer
   // id: { state: "connecting"|"connected"|"reconnecting"|"failed", media }.
   // Fed by VoiceMesh's watchdog (lib/voice.js). Before this existed the stage
@@ -4595,6 +4609,13 @@ function initEvents() {
     // Which page of this node holds a call is the seat table's news
     // ("voice-seat"), never a presence: one that claims it came from elsewhere.
     if (v.action === "held" || v.action === "unheld") return;
+    // Somebody outside the room watching what is shared in it (the guild's
+    // peek topic, app/voicepeek.go). Never a participant: it returns before
+    // the roster and the mesh.
+    if (v.action === "peek" || v.action === "unpeek") {
+      notePeekPresence(v);
+      return;
+    }
     // Soundboard: a ~30-byte trigger; every client synthesizes locally
     // (lib/sounds.js). `target` is either one of the six built-in ids or a
     // whole recipe (lib/sfxrecipe.js) — playSfxTrigger looks up both and plays
@@ -4648,6 +4669,7 @@ function initEvents() {
       S.callLocks = locks;
       if (v.fingerprint) S.callLockBy = { ...S.callLockBy, [v.channelId]: v.fingerprint };
       persistLocks();
+      peekOnLock(v.channelId);
       if (S.voice?.channelId === v.channelId) S.turnedAway = v.channelId;
       else if (!S.knocking) {
         S.knocking = v.channelId;
@@ -4732,7 +4754,9 @@ function initEvents() {
       S.voiceStates = next;
     }
     if (v.action === "leave") delete shunned[v.from];
-    updateVoiceRoster(v.channelId, v.from, v.fingerprint, v.action, v.links);
+    if (v.action === "join") notePeekJoin(v);
+    else if (v.action === "leave") notePeekLeave(v);
+    updateVoiceRoster(v.channelId, v.from, v.fingerprint, v.action, v.links, v.live, v.eyes);
     dmRosterChanged(v.channelId, v);
 
     // A browser guest joined the call from their invite link. If we're not in
@@ -4814,6 +4838,9 @@ function initEvents() {
   });
   on("voice-seat", (v) => applySeats(v));
   on("voice-signal", (v) => {
+    // A peek, as the core decided, goes to its own doors and never reaches the
+    // mesh's (lib/peekroom.js). Everything below is unchanged.
+    if (v.kind === "peek") return onPeekSignal(v);
     const declined = parseDecline(v.data);
     // v.channelId: the call the node checked this sender's membership for.
     // A decline is for that call or it is nothing.
@@ -5087,6 +5114,7 @@ export async function loadVoiceRosters() {
       ts: now - (e.ageMs || 0),
       since: now - (e.sinceMs || 0),
       links: e.links ?? undefined,
+      live: typeof e.live === "string" ? e.live : "",
     };
     rosters[e.channelId] = room;
     touched.add(e.channelId);
@@ -5097,7 +5125,7 @@ export async function loadVoiceRosters() {
 }
 
 // updateVoiceRoster folds one presence heartbeat into the guild-wide roster.
-function updateVoiceRoster(channelId, peerId, fingerprint, action, links) {
+function updateVoiceRoster(channelId, peerId, fingerprint, action, links, live, eyes) {
   if (!channelId || !peerId) return;
   const rosters = { ...S.voiceRosters };
   const room = { ...(own(rosters, channelId) || {}) };
@@ -5113,6 +5141,10 @@ function updateVoiceRoster(channelId, peerId, fingerprint, action, links) {
       ts: Date.now(),
       since: room[peerId]?.since || Date.now(),
       links: links ?? room[peerId]?.links,
+      // What it shares for peeks and whom it serves: every join says it in
+      // full, so absent means nothing (lib/peekroom.js).
+      live: typeof live === "string" ? live : "",
+      eyes: Array.isArray(eyes) ? eyes.filter((f) => typeof f === "string").slice(0, 8) : [],
     };
   }
   if (Object.keys(room).length) rosters[channelId] = room;
@@ -5573,6 +5605,9 @@ export function toggleCallLock() {
     S.callAdmitted = a;
   }
   persistLocks();
+  // A locked room has no peeks: every one in progress ends now.
+  if (locking) peekOnLock(ch);
+  else syncPeekState();
   // The transition, said out loud once. The stage carries the standing state
   // in a pill (VoicePanel's header); this is the moment it changed, which the
   // pill alone can't distinguish from "it was already like that".
@@ -5633,6 +5668,8 @@ async function applyLockSignal(v) {
   // admitted since must not be dropped by the next beat.
   if (v.action === "lock" && S.voice?.channelId === v.channelId) seedAdmitted(v.channelId);
   persistLocks();
+  if (v.action === "lock") peekOnLock(v.channelId);
+  else if (S.voice?.channelId === v.channelId) syncPeekState();
 }
 async function applyAdmitSignal(v) {
   if (!(await lockAuthority(v.channelId, v.fingerprint))) return;
@@ -6003,9 +6040,14 @@ export function voiceMembersFor(channelId) {
       otherDevice: info.fingerprint === S.identity.fingerprint,
       muted: !!S.voiceStates[info.fingerprint]?.muted,
       deafened: !!S.voiceStates[info.fingerprint]?.deafened,
-      // Speaking is only known for the room we're in (from the local mesh).
-      speaking: S.voiceSpeaking.includes(pid),
+      // Speaking is known for the room we're in (from the local mesh), and
+      // for one we are peeking at, from the sharer's voice-activity booleans.
+      speaking:
+        S.voiceSpeaking.includes(pid) ||
+        (S.peek?.channelId === channelId && !!S.peek.nonce && (S.peek.speaking || []).includes(info.fingerprint)),
       sharing: !!own(S.voiceSharing, pid),
+      // What it shares for people outside the call to peek at (lib/peekroom.js).
+      live: info.live || "",
     });
   }
   return out;

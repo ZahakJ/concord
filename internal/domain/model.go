@@ -492,6 +492,17 @@ func VoiceTopicID(groupID []byte, channelID string) string {
 	return topicPrefix + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
+// VoicePeekTopicID is a guild's one "peek" presence topic: who, not in a voice
+// room, is watching what is shared in it (app/voicepeek.go). It is a topic of
+// its own, not an action on VoiceTopicID, because a client that predates peeks
+// reads an unknown action there as a join and would grow a phantom member.
+func VoicePeekTopicID(groupID []byte) string {
+	h := sha256.New()
+	h.Write(groupID)
+	h.Write([]byte("/voice-peek"))
+	return topicPrefix + hex.EncodeToString(h.Sum(nil)[:16])
+}
+
 // Clone returns a deep copy of a channel: the slice fields get their own
 // backing arrays rather than aliasing the original's.
 func (c Channel) Clone() Channel {

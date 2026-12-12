@@ -40,9 +40,9 @@ var (
 // None of these reads anything the gate protects.
 func (b *Bridge) gateAllows(method string) bool {
 	switch method {
-	case "SessionState", "Logout", "LeaveVoice", "MarkRead", "BootID":
+	case "SessionState", "Logout", "LeaveVoice", "UnpeekVoice", "MarkRead", "BootID":
 		return true
-	case "SignalCall", "RelaySignal", "CallIceServers", "VoiceBeat", "VoiceSeats":
+	case "SignalCall", "RelaySignal", "CallIceServers", "VoiceBeat", "VoiceSeats", "SetVoicePeekState":
 		return b.inCall()
 	}
 	return false
