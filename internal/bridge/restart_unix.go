@@ -25,19 +25,31 @@ func (b *Bridge) RestartApp() error {
 	// /proc/self/exe faithfully reports that. The fresh binary lives at the
 	// original path — exec that, not our own parked corpse.
 	exe = strings.TrimSuffix(exe, ".old")
-	time.AfterFunc(400*time.Millisecond, func() {
-		env, fd := b.carryToken(os.Environ())
-		b.Close() // flush/close the store cleanly before the image swap
-		// No fork from here on, so the pipe crosses into the new image and
-		// into nothing else (see carryToken).
-		syscall.ForkLock.Lock()
-		if fd >= 0 {
-			_ = inheritFD(fd)
-		}
-		_ = syscall.Exec(exe, os.Args, env)
-		os.Exit(0) // exec failed; exit so a supervisor/user can restart
-	})
+	time.AfterFunc(400*time.Millisecond, func() { b.restartInPlace(exe) })
 	return nil
+}
+
+// The store's close and the exec, as vars so a test can stand in for both.
+var (
+	closeForRestart = (*Bridge).Close
+	execImage       = syscall.Exec
+)
+
+// restartInPlace flushes the store and execs exe with the token carried over.
+// The token is read after the flush, right before the exec: closing the store
+// can take a while, and a rotation that lands meanwhile (a launch code
+// redeemed twice) must be what the new image takes, not the token it revoked.
+func (b *Bridge) restartInPlace(exe string) {
+	closeForRestart(b) // flush/close the store cleanly before the image swap
+	env, fd := b.carryToken(os.Environ())
+	// No fork from here on, so the pipe crosses into the new image and
+	// into nothing else (see carryToken).
+	syscall.ForkLock.Lock()
+	if fd >= 0 {
+		_ = inheritFD(fd)
+	}
+	_ = execImage(exe, os.Args, env)
+	os.Exit(0) // exec failed; exit so a supervisor/user can restart
 }
 
 // carryToken hands the browser build's access token to the new image.

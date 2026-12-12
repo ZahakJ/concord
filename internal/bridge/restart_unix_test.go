@@ -4,8 +4,10 @@ package bridge
 
 import (
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -61,5 +63,43 @@ func TestARestartCarriesTheTokenOnAPipe(t *testing.T) {
 		if strings.HasPrefix(kv, TokenFDEnv) {
 			t.Fatalf("a restart with no token still names a descriptor: %s", kv)
 		}
+	}
+}
+
+// The token crosses the exec as it stands at the exec, not as it stood before
+// the store was closed: a launch code redeemed twice while the store closes
+// rotates the token, and the new image must not bring back the revoked one.
+func TestARestartCarriesATokenRotatedWhileTheStoreCloses(t *testing.T) {
+	const before = "00000000000000000000000000000000000000000000000000000000000000aa"
+	const after = "00000000000000000000000000000000000000000000000000000000000000bb"
+	tok := before
+	b := &Bridge{CarryToken: func() string { return tok }}
+	oldClose, oldExec := closeForRestart, execImage
+	defer func() { closeForRestart, execImage = oldClose, oldExec }()
+	closeForRestart = func(*Bridge) { tok = after }
+	got := make(chan string, 1)
+	execImage = func(_ string, _ []string, env []string) error {
+		// Stands in for the exec: read what the new image would, give the
+		// fork lock back for the rest of the tests, and end this goroutine
+		// before the restart's os.Exit.
+		defer runtime.Goexit()
+		defer syscall.ForkLock.Unlock()
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, TokenFDEnv+"="); ok {
+				n, _ := strconv.Atoi(v)
+				f := os.NewFile(uintptr(n), "carried")
+				buf := make([]byte, 128)
+				k, _ := f.Read(buf)
+				f.Close()
+				got <- string(buf[:k])
+				return nil
+			}
+		}
+		got <- ""
+		return nil
+	}
+	go b.restartInPlace("/nonexistent")
+	if carried := <-got; carried != after {
+		t.Fatalf("the new image would take %q, not the token in force at the exec (%q)", carried, after)
 	}
 }
