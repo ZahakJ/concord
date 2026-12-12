@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	goimage "image"
 	"image/color"
@@ -133,6 +134,13 @@ func (s *Service) LinkCard(rawURL string, withThumb bool) (LinkCard, error) {
 	u.Fragment = ""
 	if err := validatePreviewURL(u); err != nil {
 		return LinkCard{}, fmt.Errorf("app: %w", err)
+	}
+	// An Instagram link is shown as a click-to-play placeholder and never
+	// gets a card: nothing is fetched from Meta on its account, not even by
+	// the sender. The frontend asks for none (lib/linkcard.js cardLink); this
+	// holds whatever asks.
+	if instagramHost(u) {
+		return LinkCard{}, errors.New("app: no card for an Instagram link")
 	}
 	key := u.String()
 	if withThumb {
@@ -339,6 +347,13 @@ func youtubeVideoID(u *url.URL) string {
 		return ""
 	}
 	return id
+}
+
+// instagramHost reports whether u is on Instagram: instagram.com, any of its
+// subdomains, or its short host instagr.am.
+func instagramHost(u *url.URL) bool {
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return host == "instagram.com" || strings.HasSuffix(host, ".instagram.com") || host == "instagr.am"
 }
 
 func vimeoVideo(u *url.URL) bool {

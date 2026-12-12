@@ -42,8 +42,8 @@
   import { scheduleMessage } from "./lib/scheduled.svelte.js";
   import { stampEphemeral, channelTTL, ttlLabel } from "./lib/ephemeral.svelte.js";
   import { stampTimestamp } from "./lib/timestamp.js";
-  import { askAboutCards, cardLink, CARD_QUESTION, CARD_PREF, cardChoice, sendingCards, LINK_CARDS } from "./lib/linkcard.js";
-  import { youtubeID } from "./lib/embeds.js";
+  import { askAboutCards, cardLink, bodyLink, CARD_QUESTION, CARD_PREF, cardChoice, sendingCards, LINK_CARDS } from "./lib/linkcard.js";
+  import { youtubeID, instagramID } from "./lib/embeds.js";
   import { linkDomain } from "./lib/regdomain.js";
   import { playSend } from "./lib/sounds.js";
   import { resampleEnvelope, voiceFileName } from "./lib/voicemsg.js";
@@ -88,9 +88,9 @@
   // nothing to sit above or below).
   const draftLink = $derived.by(() => {
     if (!LINK_CARDS) return "";
-    const url = cardLink(draft);
+    const url = bodyLink(draft);
     if (!url || draft.trim() === url) return "";
-    return sendingCards(cardChoice(S.prefs)) || youtubeID(url) ? url : "";
+    return sendingCards(cardChoice(S.prefs)) || youtubeID(url) || instagramID(url) ? url : "";
   });
   $effect(() => {
     if (!draftLink) linkAbove = false;
@@ -2505,7 +2505,7 @@
            real toggle button; the order of the message's lines carries it. -->
       <div class="link-chip" role="group" aria-label="Link preview placement">
         <span class="lc-what">
-          <Icon name={youtubeID(draftLink) ? "play" : "link"} size={12} />
+          <Icon name={youtubeID(draftLink) || instagramID(draftLink) ? "play" : "link"} size={12} />
           <span class="lc-dom" dir="ltr">{linkDomain(draftLink)}</span>
           <span class="lc-sub">preview</span>
         </span>

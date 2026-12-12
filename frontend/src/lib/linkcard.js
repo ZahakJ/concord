@@ -20,7 +20,7 @@
 // (lib/regdomain.js) — and drops the copy only when it says exactly that.
 import { parseAttachTokens } from "./attachments.js";
 import { stripLinkEmbed } from "./linkembed.js";
-import { extractLinks } from "./embeds.js";
+import { extractLinks, instagramID } from "./embeds.js";
 import { deceptiveText, sameAsURL, linkDomain, hostOf, stripForeignDomains } from "./regdomain.js";
 
 // THE switch for link cards. false turns them off entirely: no message is
@@ -263,6 +263,16 @@ export function restForDisplay(text, url) {
 // spoiler (a card would print what the author covered), not when the body
 // already holds a masked link or a Concord token (polls, embeds, events…).
 export function cardLink(body) {
+  const url = bodyLink(body);
+  // An Instagram post gets its click-to-play placeholder and never a card:
+  // nothing is fetched from Meta on its account, not even by the sender.
+  return url && !instagramID(url) ? url : "";
+}
+
+// bodyLink(body): the link cardLink considers, Instagram included. The
+// composer's placement chip and the outbox use it for a player that has no
+// card.
+export function bodyLink(body) {
   const words = String(body || "").replace(STAMPS_RE, "");
   if (!words.trim() || words.includes("concord://") || /\]\(https?:\/\//.test(words)) return "";
   const open = words.replace(/\|\|[\s\S]*?\|\|/g, " ");
@@ -336,7 +346,7 @@ export function leadEmbed(content) {
   if (nl < 0) return null;
   const first = body.slice(0, nl).trim();
   const after = body.slice(nl + 1);
-  if (!/^https?:\/\/\S+$/.test(first) || cardVideo(first).kind !== "yt" || !after.trim()) return null;
+  if (!/^https?:\/\/\S+$/.test(first) || (cardVideo(first).kind !== "yt" && !instagramID(first)) || !after.trim()) return null;
   return { url: first, rest: prefix + after };
 }
 

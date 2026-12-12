@@ -33,7 +33,7 @@
   <div class="scrim" data-scrim hidden></div>
   <main class="main" id="content">
     <div class="crumb">Making it yours</div>
-    <details class="toc-inline"><summary>On this page</summary><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a></details>
+    <details class="toc-inline"><summary>On this page</summary><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#bots-and-restricted-channels">Bots and restricted channels</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a></details>
     <article class="doc">
 <h1 id="bots">Bots</h1>
 <p>How to write a bot for Concord: run the headless <code>concord --bot</code> and drive it with newline-delimited JSON from any language.</p>
@@ -64,6 +64,22 @@ membership is stored in <code>CONCORD_HOME</code>, so later runs need no invite.
 examples below take the code as an optional first argument and send this for
 you. Keep the bot running for a little while after it first joins: like a
 person's client, it needs a moment to settle into the guild.</p>
+<h2 id="bots-and-restricted-channels"><a class="anchor" href="#bots-and-restricted-channels" aria-hidden="true">#</a>Bots and restricted channels</h2>
+<p>A bot says it is a bot: every profile <code>concord --bot</code> sends carries that
+declaration. The declaration decides nothing by itself. What counts is the
+guild's own bot mark, which only the guild's owner sets (&quot;Mark as bot&quot; on a
+member). The owner's app sets it automatically when it admits a declared bot,
+before the bot is in the group; until the owner has decided, a declared bot
+gets no key in a channel that keeps bots out. The owner can unmark it, and
+the bot's declaration never overrides that.</p>
+<p>A channel can deny bots, roles or people (channel settings, &quot;Who can see
+this&quot;). Messages, files, typing, receipts and calls in such a channel are
+encrypted under a key only the allowed members hold. A bot left out of it sees
+nothing there: no <code>message</code> events, the channel is absent from <code>list</code>, and
+<code>send</code> to it fails. A channel can also let a bot read but not post; then
+<code>send</code> fails with &quot;you can read but not post here&quot;. A bot on a build older than
+the release that added this can read no restricted channel at all, allowed or
+not.</p>
 <h2 id="events-stdout"><a class="anchor" href="#events-stdout" aria-hidden="true">#</a>Events (stdout)</h2>
 <p>Every line is one JSON object with a <code>type</code>.</p>
 <div class="table"><table><thead><tr><th><code>type</code></th><th>When</th><th>Fields</th></tr></thead><tbody><tr><td><code>ready</code></td><td>Once, at start</td><td><code>fingerprint</code>, <code>peerId</code>, <code>name</code>, <code>guilds</code> (see <code>list</code>)</td></tr><tr><td><code>message</code></td><td>Someone else posted</td><td><code>guildId</code>, <code>guild</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (fingerprint), <code>senderName</code>, <code>content</code>, <code>sent</code> (RFC 3339, UTC), <code>replyTo</code>?, <code>kind</code>?, <code>dm</code>?</td></tr><tr><td><code>edit</code></td><td>A message the bot saw was edited</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code>, <code>content</code></td></tr><tr><td><code>reaction</code></td><td>Someone added (<code>action: &quot;add&quot;</code>) or removed (<code>&quot;remove&quot;</code>) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported</td><td><code>action</code>, <code>emoji</code>, <code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (who reacted), <code>senderName</code>, <code>messageSender</code>, <code>onOwnMessage</code>, <code>dm</code></td></tr><tr><td><code>delete</code></td><td>A message the bot saw was deleted</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code></td></tr><tr><td><code>member</code></td><td>Someone joined or left a guild the bot is in</td><td><code>action</code> (<code>join</code>/<code>leave</code>), <code>guildId</code>, <code>guild</code>, <code>fingerprint</code>, <code>name</code></td></tr><tr><td><code>guild</code></td><td>The bot joined or left a guild</td><td><code>action</code>, <code>guildId</code>, <code>guild</code></td></tr><tr><td>replies</td><td>Answer to a command</td><td>see below; carries the command's <code>id</code></td></tr><tr><td><code>error</code></td><td>A command failed or a line was malformed</td><td><code>error</code>, <code>id</code> (if the line had one)</td></tr></tbody></table></div>
@@ -149,7 +165,7 @@ mailboxes instead of arriving.</p>
     <nav class="pager" aria-label="Previous and next"><a class="pager__link pager__link--prev" href="../shortcuts/"><span class="pager__kicker">Previous</span><span class="pager__title">Keyboard shortcuts</span></a><a class="pager__link pager__link--next" href="../rendezvous/"><span class="pager__kicker">Next</span><span class="pager__title">Running a rendezvous</span></a></nav>
     <footer class="foot">Concord is free software under the GNU Affero General Public License, version 3 or later. These pages are built from the Markdown in the repository.</footer>
   </main>
-  <aside class="toc" aria-label="On this page"><div class="toc__title">On this page</div><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a></aside>
+  <aside class="toc" aria-label="On this page"><div class="toc__title">On this page</div><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#bots-and-restricted-channels">Bots and restricted channels</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a></aside>
 </div>
 <script>window.__docs={base:"../"}</script>
 <script src="../docs.js" defer></script>

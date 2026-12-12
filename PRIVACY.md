@@ -216,12 +216,17 @@ is not made, not merely not displayed.
 
 ### Pictures from other sites, and link cards
 
-Game box art (`cdn.*.steamstatic.com`) and YouTube videos have the same shape:
-rendering someone else's message would otherwise make your device fetch
-something from a third party, telling them your IP and the moment you were
-online with no click at all. Box art is **off by default** (*Privacy & safety →
-Game box art*). A YouTube video loads, from `youtube-nocookie.com`, only when
-you tap play. See
+Game box art (`cdn.*.steamstatic.com`), YouTube videos and Instagram posts
+have the same shape: rendering someone else's message would otherwise make your
+device fetch something from a third party, telling them your IP and the moment
+you were online with no click at all. Box art is **off by default** (*Privacy &
+safety → Game box art*). A YouTube video loads, from `youtube-nocookie.com`,
+only when you tap play. An Instagram post or reel (`instagram.com/p/…`,
+`/reel/…`, `/tv/…`) is shown as a placeholder drawn by the app, and nothing is
+contacted until you tap it; the tap loads Instagram's player from
+`www.instagram.com`, so Meta sees your IP and, through its own cookies, an
+Instagram login if the app's browser has one. An Instagram link never gets a
+link card, so the sender's device does not contact Meta either. See
 [§12 of DESIGN.md](docs/DESIGN.md#12-assets-why-nothing-is-fetched-at-runtime).
 
 Link cards are made by the **sender**, never by the people who read them.
@@ -238,7 +243,8 @@ most 480 by 270 pixels, go inside your encrypted, signed message; a
 disappearing message gets a card without a picture. Readers contact nobody:
 the picture reaches them from other members like any attachment, and a reader
 on Concord 0.60 sees the card as a titled link, its domain and a captioned
-picture. Nothing is fetched while you type. The old receive-side *Link
+picture. Nothing is fetched while you type. An Instagram link never gets a
+card, with the switch on or off. The old receive-side *Link
 previews* setting, which fetched every link that scrolled into view, is gone.
 See [`internal/app/linkcard.go`](internal/app/linkcard.go) and
 [`frontend/src/lib/linkcard.js`](frontend/src/lib/linkcard.js).

@@ -89,6 +89,7 @@ Search runs on your device only. It decrypts and scans your own history, and the
 | Steam image CDN | When a profile lists games | **Game box art**, off by default |
 | The linked site and its picture's host, or YouTube's or Vimeo's oEmbed service and picture server | Once, when **you send** a message with a link. Readers contact nobody | **Preview cards for links you send**, off until you choose there or answer the question asked at your first link |
 | YouTube | When you tap play on a YouTube card or placeholder | Per tap |
+| Instagram (`www.instagram.com`) | Nothing until you tap an Instagram post or reel placeholder; the tap loads its player. Instagram links never get a card, so the sender contacts nothing either | Per tap |
 
 All the switches are in **Settings → Privacy & safety**.
 

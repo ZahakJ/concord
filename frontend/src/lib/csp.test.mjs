@@ -23,4 +23,12 @@ assert.deepEqual(
   ["'self'", "blob:", "data:", "http://127.0.0.1:*"].sort(),
   "media from this origin, data/blob URLs and the core's loopback port only",
 );
+// Frames: the two click-to-play players and nothing else. Instagram's frame
+// is only ever www.instagram.com/{p,reel}/<id>/embed/ (lib/embeds.js igEmbed).
+assert.deepEqual(
+  [...csp["frame-src"]].sort(),
+  ["https://www.instagram.com", "https://www.youtube-nocookie.com"],
+  "frames from YouTube's privacy-enhanced player and Instagram's embed only",
+);
+assert.ok(!(csp["img-src"] || []).some((s) => /instagram|cdninstagram|fbcdn/.test(s)), "no picture is loaded from Meta by the app itself");
 console.log("csp: ok");

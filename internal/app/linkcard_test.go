@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	goimage "image"
@@ -724,5 +725,39 @@ func TestLinkCardArrivesWithMessage(t *testing.T) {
 	}
 	if ct.n.Load() != 0 || hits.Load() != 0 {
 		t.Fatalf("reading made HTTP requests: client=%d server=%d", ct.n.Load(), hits.Load())
+	}
+}
+
+// An Instagram link never gets a card: the sender's device does not even look
+// up Meta's address, whichever form the link takes.
+func TestLinkCardNeverFetchesInstagram(t *testing.T) {
+	oldLookup, oldDial := previewLookup, previewDial
+	t.Cleanup(func() { previewLookup, previewDial = oldLookup, oldDial })
+	previewLookup = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		t.Errorf("looked up %s", host)
+		return nil, errors.New("no")
+	}
+	previewDial = func(_ context.Context, _, a string) (net.Conn, error) {
+		t.Errorf("dialled %s", a)
+		return nil, errors.New("no")
+	}
+	s := cardService()
+	for _, raw := range []string{
+		"https://www.instagram.com/reel/C0xFHGOrBN7/",
+		"https://instagram.com/p/C0xFHGOrBN7/?igsh=x",
+		"https://INSTAGRAM.COM./tv/C0xFHGOrBN7",
+		"https://www.instagram.com/someuser/",
+		"https://l.instagram.com/?u=https%3A%2F%2Fexample.com",
+		"https://instagr.am/p/C0xFHGOrBN7/",
+	} {
+		if c, err := s.LinkCard(raw, true); err == nil || c.Block != "" {
+			t.Errorf("%s: card %+v, err %v", raw, c, err)
+		}
+	}
+	for _, raw := range []string{"https://www.instagram.com/p/x/", "https://notinstagram.com/p/x/", "https://instagram.com.evil.example/p/x/"} {
+		u, _ := url.Parse(raw)
+		if got, want := instagramHost(u), raw == "https://www.instagram.com/p/x/"; got != want {
+			t.Errorf("instagramHost(%s) = %v", raw, got)
+		}
 	}
 }
