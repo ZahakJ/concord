@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/domain"
 )
 
@@ -135,6 +136,7 @@ func TestReadLineBoundsAndFinalLine(t *testing.T) {
 // back through the message feed, as the real Service does.
 type fakeService struct {
 	mu       sync.Mutex
+	profile  app.Profile
 	guilds   []domain.Guild
 	members  map[string][]string
 	onMsg    []func(domain.Message)
@@ -204,6 +206,11 @@ func (f *fakeService) NickOf(gid, fpr string) string           { return "" }
 func (f *fakeService) SenderBlocked(s []byte) bool             { return string(s) == "BLOCKED" }
 func (f *fakeService) FetchAttachment(channelID, blobID, keys, subtype string) (string, error) {
 	return "data:image/" + subtype + ";base64,aGVsbG8=", nil
+}
+func (f *fakeService) SelfProfile() app.Profile { return f.profile }
+func (f *fakeService) SetProfile(p app.Profile) error {
+	f.profile = p
+	return nil
 }
 func (f *fakeService) FetchFile(channelID, blobID, keys, mime string) (string, error) {
 	return "data:" + mime + ";base64,aGVsbG8=", nil
@@ -514,5 +521,25 @@ func TestPruneFetched(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "f00.jpeg")); !os.IsNotExist(err) {
 		t.Fatal("oldest file kept past the cap")
+	}
+}
+
+func TestBotBioAndStatus(t *testing.T) {
+	f := &fakeService{}
+	f.profile.Name = "Jabir"
+	b := newBot(f)
+	go func() {
+		for range b.out {
+		}
+	}()
+	for _, line := range []string{`{"cmd":"bio","text":"less is more"}`, `{"cmd":"status","text":"reading"}`} {
+		c, err := parseBotCommand([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.handle(c)
+	}
+	if f.profile.Bio != "less is more" || f.profile.Status != "reading" || f.profile.Name != "Jabir" {
+		t.Fatalf("profile %+v", f.profile)
 	}
 }

@@ -53,6 +53,8 @@ type botService interface {
 	OnGuildUpdate(fn func())
 	FetchAttachment(channelID, blobID, keys, subtype string) (string, error)
 	FetchFile(channelID, blobID, keys, mime string) (string, error)
+	SelfProfile() app.Profile
+	SetProfile(p app.Profile) error
 }
 
 // maxBotLine bounds one command line. A longer line is discarded with an
@@ -126,6 +128,8 @@ func parseBotCommand(line []byte) (botCommand, error) {
 		err = need("guild", c.Guild)
 	case "name":
 		err = need("text", c.Text)
+	case "bio", "status":
+		// Empty text clears the field.
 	case "fetch":
 		if err = need("channel", c.Channel); err == nil {
 			err = need("text", c.Text)
@@ -562,6 +566,18 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "name"})
+	case "bio", "status":
+		p := b.svc.SelfProfile()
+		if c.Cmd == "bio" {
+			p.Bio = c.Text
+		} else {
+			p.Status = c.Text
+		}
+		if err := b.svc.SetProfile(p); err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "ok", "cmd": c.Cmd})
 	case "quit":
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "quit"})
 		return true
