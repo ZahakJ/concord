@@ -54,6 +54,9 @@ type botService interface {
 	FetchAttachment(channelID, blobID, keys, subtype string) (string, error)
 	FetchFile(channelID, blobID, keys, mime string) (string, error)
 	StartDM(fingerprint string) (domain.Guild, error)
+	VerifyFingerprint(fingerprint string) error
+	CreateGroupDM(fingerprints []string) (domain.Guild, error)
+	RenameGuild(guildID, name string) error
 	SetChatTimer(chatID string, secs int64) error
 	SelfProfile() app.Profile
 	SetProfile(p app.Profile) error
@@ -77,8 +80,10 @@ type botCommand struct {
 	Emoji   string          `json:"emoji,omitempty"`
 	Invite  string          `json:"invite,omitempty"`
 	Guild   string          `json:"guild,omitempty"`
-	// Fingerprint names a member, for "dm".
+	// Fingerprint names a member, for "dm" and "verify".
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// Fingerprints names the members of a new group, for "group".
+	Fingerprints []string `json:"fingerprints,omitempty"`
 	// Secs is a disappearing timer in seconds, for "timer" (0 turns it off).
 	Secs *int64 `json:"secs,omitempty"`
 }
@@ -134,8 +139,12 @@ func parseBotCommand(line []byte) (botCommand, error) {
 		err = need("guild", c.Guild)
 	case "name":
 		err = need("text", c.Text)
-	case "dm":
+	case "dm", "verify":
 		err = need("fingerprint", c.Fingerprint)
+	case "group":
+		if len(c.Fingerprints) == 0 {
+			err = fmt.Errorf("group: missing %q", "fingerprints")
+		}
 	case "timer":
 		if err = need("channel", c.Channel); err == nil && c.Secs == nil {
 			err = fmt.Errorf("timer: missing %q", "secs")
@@ -585,15 +594,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "name"})
 	case "dm":
-		// Fingerprints are shown in groups of four ("XKK7 7JDA ..."); accept
-		// any spacing or case and hand the core that form.
-		raw := strings.ToUpper(strings.Join(strings.Fields(c.Fingerprint), ""))
-		var groups []string
-		for len(raw) > 4 {
-			groups, raw = append(groups, raw[:4]), raw[4:]
-		}
-		fpr := strings.Join(append(groups, raw), " ")
-		g, err := b.svc.StartDM(fpr)
+		g, err := b.svc.StartDM(canonFpr(c.Fingerprint))
 		if err != nil {
 			b.fail(c.ID, err)
 			return
@@ -603,6 +604,36 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "dm", "guildId": g.ID, "channelId": g.Channels[0].ID})
+	case "verify":
+		// Marks a member as verified on this bot's word, which is the
+		// operator's: a bot compares no safety numbers, so whoever drives it
+		// must only pass fingerprints they have checked themselves.
+		if err := b.svc.VerifyFingerprint(canonFpr(c.Fingerprint)); err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "verify"})
+	case "group":
+		fprs := make([]string, len(c.Fingerprints))
+		for i, f := range c.Fingerprints {
+			fprs[i] = canonFpr(f)
+		}
+		g, err := b.svc.CreateGroupDM(fprs)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		if name := strings.TrimSpace(c.Text); name != "" {
+			if err := b.svc.RenameGuild(g.ID, name); err != nil {
+				b.fail(c.ID, err)
+				return
+			}
+		}
+		if len(g.Channels) == 0 {
+			b.fail(c.ID, errors.New("group: the conversation has no channel"))
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "group", "guildId": g.ID, "channelId": g.Channels[0].ID})
 	case "timer":
 		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
 		if err != nil {
@@ -1016,4 +1047,15 @@ func (b *bot) diffReactions(m domain.Message, sender string, fresh bool) {
 			"messageSender": sender, "onOwnMessage": sender == b.self, "dm": g.Kind == "dm",
 		})
 	}
+}
+
+// canonFpr puts a fingerprint in the grouped form the core keys on
+// ("XKK7 7JDA ..."), whatever spacing or case it was typed in.
+func canonFpr(f string) string {
+	raw := strings.ToUpper(strings.Join(strings.Fields(f), ""))
+	var groups []string
+	for len(raw) > 4 {
+		groups, raw = append(groups, raw[:4]), raw[4:]
+	}
+	return strings.Join(append(groups, raw), " ")
 }

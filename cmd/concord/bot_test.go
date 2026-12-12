@@ -138,6 +138,8 @@ type fakeService struct {
 	mu       sync.Mutex
 	profile  app.Profile
 	timers   map[string]int64
+	verified []string
+	renamed  string
 	guilds   []domain.Guild
 	members  map[string][]string
 	onMsg    []func(domain.Message)
@@ -211,6 +213,21 @@ func (f *fakeService) FetchAttachment(channelID, blobID, keys, subtype string) (
 func (f *fakeService) SelfProfile() app.Profile { return f.profile }
 func (f *fakeService) StartDM(fpr string) (domain.Guild, error) {
 	return domain.Guild{ID: "dm-" + fpr, Kind: "dm", Channels: []domain.Channel{{ID: "dmc-" + fpr, Name: "dm"}}}, nil
+}
+func (f *fakeService) VerifyFingerprint(fpr string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.verified = append(f.verified, fpr)
+	return nil
+}
+func (f *fakeService) CreateGroupDM(fprs []string) (domain.Guild, error) {
+	return domain.Guild{ID: "grp", Kind: "dm", Channels: []domain.Channel{{ID: "grpc", Name: "dm"}}}, nil
+}
+func (f *fakeService) RenameGuild(id, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renamed = id + "=" + name
+	return nil
 }
 func (f *fakeService) SetChatTimer(chatID string, secs int64) error {
 	f.mu.Lock()
@@ -617,6 +634,14 @@ func TestBotDMAndTimer(t *testing.T) {
 	}
 	if _, err := parseBotCommand([]byte(`{"cmd":"timer","channel":"c1"}`)); err == nil {
 		t.Fatal("timer without secs accepted")
+	}
+	r = run(`{"cmd":"verify","fingerprint":"pY7y3gys"}`)
+	if r["type"] != "ok" || len(f.verified) != 1 || f.verified[0] != "PY7Y 3GYS" {
+		t.Fatalf("verify %v %v", r, f.verified)
+	}
+	r = run(`{"cmd":"group","fingerprints":["a","b"],"text":"House of Wisdom"}`)
+	if r["type"] != "group" || r["channelId"] != "grpc" || f.renamed != "grp=House of Wisdom" {
+		t.Fatalf("group %v %q", r, f.renamed)
 	}
 	if _, err := parseBotCommand([]byte(`{"cmd":"dm"}`)); err == nil {
 		t.Fatal("dm without fingerprint accepted")
