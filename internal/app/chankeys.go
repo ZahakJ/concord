@@ -170,7 +170,7 @@ func (s *Service) allowedNow(guildID, channelID string) (allowed []string, keys 
 		return c.set, ms.keys, nil
 	}
 	s.allowedMu.Unlock()
-	set := st.AllowedSet(channelID, ms.list)
+	set := ms.usable(st.AllowedSet(channelID, ms.list))
 	s.allowedMu.Lock()
 	if s.allowedCache == nil {
 		s.allowedCache = map[string]allowedEntry{}
@@ -460,4 +460,19 @@ func equalSorted(a, b []string) bool {
 func containsSorted(s []string, v string) bool {
 	i := sort.SearchStrings(s, v)
 	return v != "" && i < len(s) && s[i] == v
+}
+
+// usable drops the accounts whose key cannot take a wrap (review C4): one such
+// member must not stop a channel key being minted for everyone else.
+func (ms *memberSet) usable(set []string) []string {
+	if len(ms.unusable) == 0 {
+		return set
+	}
+	kept := set[:0:0]
+	for _, f := range set {
+		if !ms.unusable[f] {
+			kept = append(kept, f)
+		}
+	}
+	return kept
 }

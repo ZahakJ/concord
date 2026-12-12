@@ -127,3 +127,20 @@ func TestBotDeclarationNotDigested(t *testing.T) {
 		t.Fatal("the bot declaration entered the signed profile record")
 	}
 }
+
+// C4: one member whose account key cannot take a wrap is left out of the
+// allowed set, and minting for everyone else goes on.
+func TestUnusableKeyLeftOutOfAllowed(t *testing.T) {
+	small := make([]byte, 32) // an order-4 point
+	if usableAccountKey(small) {
+		t.Fatal("setup: the zero encoding should be unusable")
+	}
+	ms := &memberSet{list: []string{"A", "B"}, keys: map[string][]byte{"A": small}, unusable: map[string]bool{"A": true}}
+	st := newGuildState()
+	st.guildID = "g"
+	st.ChanAccess["c"] = ChanACL{View: AccessRule{Mode: accessDeny, Bots: true}, Send: AccessRule{Mode: accessOpen}}
+	kept := ms.usable(st.AllowedSet("c", ms.list))
+	if len(kept) != 1 || kept[0] != "B" {
+		t.Fatalf("allowed = %v", kept)
+	}
+}
