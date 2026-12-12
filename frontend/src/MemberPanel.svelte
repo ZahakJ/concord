@@ -34,6 +34,7 @@
   import { gameHue } from "./GameShelf.svelte";
   import { moderationItems, confirmKick } from "./lib/moderation.svelte.js";
   import { listNav } from "./lib/listnav.js";
+  import { agentTag } from "./lib/agentbadge.js";
   import {
     confirmTransferOwnership,
     confirmNameHeir,
@@ -347,7 +348,10 @@
             {#if mem.isOwner}
               <OwnerMark size={11} label={g?.kind === "dm" ? "Started this group" : "Guild owner"} />
             {/if}
-            {#if mem.bot}
+            {#if agentTag(mem)}
+              {@const tag = agentTag(mem)}
+              <span class="bot-tag agent" title={tag.title}>{tag.label}</span>
+            {:else if mem.bot}
               <BotBadge />
             {:else if mem.declaresBot && g?.canManage}
               <BotBadge claimed />
@@ -834,5 +838,26 @@
   .small {
     font-size: var(--fs-compact);
     padding: 6px 8px;
+  }
+  .bot-tag {
+    display: inline-block;
+    margin-left: var(--sp-1);
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: var(--fs-micro);
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    line-height: 15px;
+    vertical-align: 1px;
+    background: var(--accent);
+    color: var(--on-accent, #fff);
+  }
+  /* The owner's name makes the tag long; it gives way before the row does. */
+  .bot-tag.agent {
+    max-width: 14em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
   }
 </style>

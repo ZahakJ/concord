@@ -487,18 +487,25 @@ type dmInvite struct {
 // guild required). The first person to redeem it becomes the other party; more
 // redeemers make it a group DM.
 func (s *Service) NewDMInvite() (string, error) {
+	code, _, err := s.newDMInvite()
+	return code, err
+}
+
+// newDMInvite is NewDMInvite that also says which DM it made.
+func (s *Service) newDMInvite() (code, guildID string, err error) {
 	id, gid, err := s.foundGroup()
 	if err != nil {
-		return "", fmt.Errorf("app: create dm group: %w", err)
+		return "", "", fmt.Errorf("app: create dm group: %w", err)
 	}
 	g := domain.NewGuildWithID(id, "Direct message", gid, s.PublicKey())
 	g.Kind = "dm"
 	g.Channels[0].Name = "dm"
 	if err := s.store.SaveGuild(g); err != nil {
-		return "", err
+		return "", "", err
 	}
 	s.trackGuild(&g)
-	return s.InviteCode(g.ID)
+	code, err = s.InviteCode(g.ID)
+	return code, g.ID, err
 }
 
 // groupDMMax bounds a group DM so it stays a small conversation, not a guild.
