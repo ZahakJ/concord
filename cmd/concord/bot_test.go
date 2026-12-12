@@ -572,14 +572,14 @@ func TestBotBioAndStatus(t *testing.T) {
 		for range b.out {
 		}
 	}()
-	for _, line := range []string{`{"cmd":"bio","text":"less is more"}`, `{"cmd":"status","text":"reading"}`} {
+	for _, line := range []string{`{"cmd":"bio","text":"less is more"}`, `{"cmd":"status","text":"reading"}`, `{"cmd":"avatar","text":"data:image/png;base64,iVBORw0KGgo="}`} {
 		c, err := parseBotCommand([]byte(line))
 		if err != nil {
 			t.Fatal(err)
 		}
 		b.handle(c)
 	}
-	if f.profile.Bio != "less is more" || f.profile.Status != "reading" || f.profile.Name != "Jabir" {
+	if f.profile.Bio != "less is more" || f.profile.Status != "reading" || f.profile.Name != "Jabir" || f.profile.Avatar != "data:image/png;base64,iVBORw0KGgo=" {
 		t.Fatalf("profile %+v", f.profile)
 	}
 }

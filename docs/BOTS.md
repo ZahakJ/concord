@@ -107,6 +107,7 @@ bot carries on. Lines over 1 MiB are discarded.
 | `name` | `text` | `{"type":"ok","cmd":"name"}`. Sets the bot's display name. |
 | `bio` | `text` (empty clears it) | `{"type":"ok","cmd":"bio"}`. Sets the bot's "about me" (at most 600 bytes). |
 | `status` | `text` (empty clears it) | `{"type":"ok","cmd":"status"}`. Sets the bot's short status line. |
+| `avatar` | `text`: a base64 png, jpeg, gif or webp data URI, at most 64 KB (empty clears it) | `{"type":"ok","cmd":"avatar"}`. Sets the bot's profile picture, the same field a person sets in Settings. |
 | `dm` | `fingerprint` (a member's, any spacing) | `{"type":"dm","guildId","channelId"}`. Opens (or reuses) the direct conversation with that member; send into `channelId`. |
 | `verify` | `fingerprint` | `{"type":"ok","cmd":"verify"}`. Marks a member verified on the bot's word. A bot compares no safety numbers: pass only fingerprints the operator has checked. Group DMs need verified members. |
 | `group` | `fingerprints` (array), optional `text` (the group's name) | `{"type":"group","guildId","channelId"}`. Opens a group DM with verified members (at most 10 people). |

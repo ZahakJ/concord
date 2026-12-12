@@ -153,8 +153,8 @@ func parseBotCommand(line []byte) (botCommand, error) {
 	case "icon":
 		// Empty text clears the group photo.
 		err = need("channel", c.Channel)
-	case "bio", "status":
-		// Empty text clears the field.
+	case "bio", "status", "avatar":
+		// Empty text clears the field (avatar: a png/jpeg/gif/webp data URI).
 	case "fetch":
 		if err = need("channel", c.Channel); err == nil {
 			err = need("text", c.Text)
@@ -660,11 +660,14 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "timer", "channelId": ch.ID, "secs": *c.Secs})
-	case "bio", "status":
+	case "bio", "status", "avatar":
 		p := b.svc.SelfProfile()
-		if c.Cmd == "bio" {
+		switch c.Cmd {
+		case "bio":
 			p.Bio = c.Text
-		} else {
+		case "avatar":
+			p.Avatar = c.Text
+		default:
 			p.Status = c.Text
 		}
 		if err := b.svc.SetProfile(p); err != nil {
