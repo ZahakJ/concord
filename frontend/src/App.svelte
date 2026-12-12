@@ -8,7 +8,7 @@
   import { onMount, untrack } from "svelte";
   import { watchMoments, refreshMoments } from "./lib/momentsunseen.svelte.js";
   import { precacheEmoji } from "./lib/emojifull.svelte.js";
-  import { api, leaveVoiceOnUnload, on as onCoreEvent } from "./lib/api.js";
+  import { api, leaveVoiceOnUnload, on as onCoreEvent, seatID } from "./lib/api.js";
   import { callIce } from "./lib/callice.js";
   import { createVisibilityReporter } from "./lib/visibility.js";
   import { windowTitle } from "./lib/readstate.js";
@@ -58,6 +58,10 @@
     nameFor,
     forgetLock,
     clearCallState,
+    callEvent,
+    heldOnOtherPage,
+    callOnOtherPage,
+    noteBoot,
     publishVoiceState,
     toggleMicMute,
     toggleDeafen,
@@ -614,6 +618,48 @@
     return () => clearInterval(id);
   });
 
+  // This page is still here: a beat every three seconds while it holds a call,
+  // and the answer says whether it still does (internal/bridge/voicelife.go).
+  // A page that stops — frozen in a phone's background, discarded — loses the
+  // call after about fifteen seconds instead of holding it for nobody. Not on
+  // the native shell, which joins as no page in particular.
+  $effect(() => {
+    const ch = S.voice?.channelId;
+    if (!ch || !seatID()) return;
+    const beat = () =>
+      api
+        .voiceBeat()
+        .then((held) => {
+          if (Array.isArray(held) && !held.includes(ch)) standDown(ch);
+        })
+        .catch(() => {});
+    beat();
+    const id = setInterval(beat, 3000);
+    return () => clearInterval(id);
+  });
+  // Another page took the call: this one stands down at once. Asked of the
+  // core first, because the event stream and the join's answer race: a seat
+  // event sent just before this page's own join can land just after it.
+  $effect(() => {
+    const ch = S.voice?.channelId;
+    if (!ch || !heldOnOtherPage(ch)) return;
+    api
+      .voiceBeat()
+      .then((held) => {
+        if (Array.isArray(held) && !held.includes(ch)) standDown(ch);
+      })
+      .catch(() => {});
+  });
+  // The call another page of this node holds, if this one holds none.
+  const otherPageCall = $derived(S.voice ? "" : callOnOtherPage());
+  const otherPageWhere = $derived.by(() => {
+    for (const gg of S.guilds) {
+      const c = gg.channels?.find((x) => x.id === otherPageCall);
+      if (c) return gg.kind === "dm" ? gg.name : `${c.name} · ${gg.name}`;
+    }
+    return "";
+  });
+
   // Admitted into a locked call → join for real (admitted=true skips the knock).
   $effect(() => {
     const ch = S.admittedJoin;
@@ -742,6 +788,7 @@
   registerMeetingJoiner((channelId) => joinVoice(channelId));
 
   onMount(async () => {
+    noteBoot(); // which run of the core this page started on (lib/state.svelte.js)
     // Skip the self-update check on mobile — the app stores own updates there.
     if (!window.Capacitor) checkForUpdate(); // fire-and-forget; works on the login screen too
     initDeepLinks(); // concord:// links (QR scanned with the OS camera)
@@ -1480,7 +1527,9 @@
   // TURN. Say so once per session if they asked for it and we cannot — not on
   // every join, and never as if the mesh itself were down.
   let hidIpNotice = false;
-  async function joinVoice(channelId = S.activeChannelId, admitted = false) {
+  // take: move a call another page of this node holds to this one ("Take it
+  // here" on the card that says it is in a call on another device).
+  async function joinVoice(channelId = S.activeChannelId, admitted = false, take = false) {
     if (!channelId || joining) return; // re-entrancy guard: no orphan meshes
     // Before anything else — before leaving the call we are in, before knocking
     // on a locked one: is there a peer connection to be had at all? On the
@@ -1512,7 +1561,7 @@
     // too made the two windows take the node's one connection from each other
     // every few seconds, and closing either pulled the node out under the
     // other. One window holds the call; this one says where it is.
-    const heldElsewhere = await api.voiceHeldElsewhere().catch(() => "");
+    const heldElsewhere = take ? "" : await api.voiceHeldElsewhere().catch(() => "");
     if (heldElsewhere) {
       flash(
         heldElsewhere === channelId
@@ -1663,13 +1712,14 @@
       flash(micReason(S.micError), "error");
     }
     try {
-      await api.joinVoice(channelId);
+      await api.joinVoice(channelId, take);
     } catch (err) {
       // Presence never broadcast — don't leave a phantom "in call" with a live
       // mesh (open mic, peer connections) that leaveVoice can't fully undo.
       mesh.stop();
       hapticNotify("ERROR");
-      flash(err);
+      // Another page of this node answered first (two pages, one ring).
+      flash(err?.code === "held-elsewhere" ? "You're already in this call in another window" : err);
       joining = false;
       S.joiningVoice = "";
       return;
@@ -1716,6 +1766,15 @@
     window.Capacitor?.Plugins?.CallAudio?.reset?.().catch(() => {});
     // If we locked the call, unlock it as we leave, and clear knock bookkeeping.
     if (isCallLocked(ch)) api.signalCall(ch, "unlock").catch(() => {});
+    dropMesh(ch);
+    playVoiceLeave();
+    haptic("medium");
+    await api.leaveVoice(ch);
+  }
+
+  // dropMesh takes the call off this page: the mesh, the microphone and every
+  // piece of call state. What it means for the room is the caller's business.
+  function dropMesh(ch) {
     clearCallState(ch);
     S.voice.mesh.stop();
     S.voice = null;
@@ -1734,9 +1793,25 @@
     S.sharing = false;
     S.cameraOn = false;
     clearVideoStreams();
-    playVoiceLeave();
-    haptic("medium");
-    await api.leaveVoice(ch);
+  }
+
+  // standDown: this page no longer holds its call. Another page of this node
+  // took it ("Take it here"), or this page was frozen long enough that the
+  // core gave the call up. Not leaveVoice: there is no goodbye to send — the
+  // node is in the call for the other page, or has already left — and the
+  // call's record belongs to whichever page ends it.
+  function standDown(ch) {
+    if (S.voice?.channelId !== ch) return;
+    closeCallStage();
+    dropMesh(ch);
+    callEvent(ch, { type: "reset" });
+    flash(heldOnOtherPage(ch) ? "Your call moved to another window" : "This window was asleep and lost the call", "info");
+  }
+
+  // Take the call another page of this node holds.
+  async function takeCallHere(ch) {
+    await jumpToChannel(ch);
+    await joinVoice(ch, false, true);
   }
 
   async function toggleScreenShare() {
@@ -2280,8 +2355,22 @@
     </div>
   {/if}
 
+  <!-- Another page of this node has the call (a second tab or window on
+       the same core): its media is there, not here. One tap brings it here. -->
+  {#if otherPageCall && !call}
+    <div class="ring-card invite" role="status">
+      <div class="ring-info">
+        <strong>In a call on another device</strong>
+        {#if otherPageWhere}<span class="muted">{otherPageWhere}</span>{/if}
+      </div>
+      <div class="ring-actions">
+        <button class="ring-btn accept" onclick={() => takeCallHere(otherPageCall)}>Take it here</button>
+      </div>
+    </div>
+  {/if}
+
   <!-- We reloaded out of a call: say so, once, and offer the way back. -->
-  {#if rejoin && rejoinWhere && !S.voice && !call && !S.callInvite}
+  {#if rejoin && rejoinWhere && !S.voice && !call && !S.callInvite && !otherPageCall}
     <div class="ring-card invite" role="status">
       <span class="ring-pulse"></span>
       <div class="ring-info">

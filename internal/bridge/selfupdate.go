@@ -26,6 +26,11 @@ import (
 // (Linux/Windows web + desktop); the macOS .app zip and mobile stores are
 // out of scope and fall back to the download page.
 
+// TokenFDEnv names the descriptor a restarted browser build reads its access
+// token from (main_web.go). Set only by the Unix restart, which re-executes in
+// place; see carryToken in restart_unix.go.
+const TokenFDEnv = "CONCORD_API_TOKEN_FD"
+
 // UpdateProgress is the UI-pollable state of an in-flight self-update.
 type UpdateProgress struct {
 	Phase   string `json:"phase"` // idle | downloading | verifying | ready | error

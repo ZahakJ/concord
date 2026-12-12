@@ -31,7 +31,7 @@ func TestTheGateHoldsTheEventStream(t *testing.T) {
 	}
 	ch := make(chan sseEvent, 8)
 	s.mu.Lock()
-	s.clients[ch] = struct{}{}
+	s.clients[ch] = ""
 	s.mu.Unlock()
 
 	b.EngageAppLock()

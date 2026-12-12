@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,10 @@ type Bridge struct {
 	starts uint64
 	// OnAppLock is told when the App Lock gate closes or opens.
 	OnAppLock func(gated bool)
+	// CarryToken, set by the browser build, is its access token now, which a
+	// self-update restart hands to the new image so open pages keep working
+	// (restart_unix.go).
+	CarryToken func() string
 	// OnSessionEnd is told whenever the running session ends (Logout,
 	// Close, an unlinked device, a wipe or reset). It is called with mu
 	// held and must not call back into the bridge.
@@ -113,10 +118,13 @@ type Bridge struct {
 	OnPresence      func()
 	OnVoicePresence func(VoicePresence)
 	OnVoiceSignal   func(VoiceSignal)
-	OnTyping        func(TypingInfo)
-	OnGuildUpdate   func()
-	OnGuildInvite   func(appsvc.GuildInvite)
-	OnReadState     func(ReadStateView)
+	// OnVoiceSeat fires as the "voice-seat" event when a call moves between
+	// the pages attached to this node (voicelife.go).
+	OnVoiceSeat   func(VoiceSeats)
+	OnTyping      func(TypingInfo)
+	OnGuildUpdate func()
+	OnGuildInvite func(appsvc.GuildInvite)
+	OnReadState   func(ReadStateView)
 	// OnReceipts fires as the "receipts" event when delivery/read ticks for a
 	// DM channel changed (ChannelID "" = the read-receipts setting changed).
 	OnReceipts func(ReceiptsView)
@@ -758,6 +766,14 @@ func (b *Bridge) noteUnlinked(svc weak.Pointer[appsvc.Service], erased error) {
 // AppVersion returns the release tag stamped into this binary ("dev" for
 // unstamped local builds). Needs no session — the login screen can show it too.
 func (b *Bridge) AppVersion() string { return version.Version }
+
+// bootID names this process image. A self-update restart re-executes in place
+// — same PID, often the same version string — so an open page asks for this
+// when its event stream comes back, and reloads when it changed.
+var bootID = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+// BootID names this run of the core (see bootID). Needs no session.
+func (b *Bridge) BootID() string { return bootID }
 
 // Session reports whether the identity is already unlocked (a Service is
 // running) — lets the UI skip the login screen after a page refresh.
@@ -1832,17 +1848,29 @@ func (b *Bridge) SendTyping(channelID string) error {
 
 // JoinVoice enters a channel's voice room.
 func (b *Bridge) JoinVoice(channelID string) error {
-	return b.JoinVoiceFor(channelID, "")
+	return b.JoinVoiceFor(channelID, "", false)
 }
 
 // JoinVoiceFor is JoinVoice, told which attached UI is asking. That client's
 // /events stream then bounds the call: when it ends for good the node stops
 // announcing a participant who is no longer there. An empty clientID keeps the
 // old behaviour exactly — the call is nobody's to end. See voicelife.go.
-func (b *Bridge) JoinVoiceFor(channelID, clientID string) error {
+//
+// A room another live page of this node holds is refused with
+// CodeHeldElsewhere unless take is set; with it, the call moves to this page
+// and the other is told on "voice-seat".
+func (b *Bridge) JoinVoiceFor(channelID, clientID string, take bool) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
+	}
+	if clientID != "" {
+		v := b.voice()
+		v.claim.Lock()
+		defer v.claim.Unlock()
+		if err := b.claimSeat(channelID, clientID, take); err != nil {
+			return err
+		}
 	}
 	if err := svc.JoinVoice(channelID); err != nil {
 		return err
@@ -4458,6 +4486,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.Session(), nil
 	case "AppVersion":
 		return b.AppVersion(), nil
+	case "BootID":
+		return b.BootID(), nil
 	case "SetGames":
 		var games []appsvc.Game
 		if len(args) > 0 {
@@ -4822,11 +4852,18 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "JoinVoice":
 		// The client id rides at the end. A caller built before it existed
 		// passes one argument and owns nothing, which is the old behaviour.
-		return nil, b.JoinVoiceFor(argStr(args, 0), argStr(args, 1))
+		// take, after it, moves a call another page of this node holds.
+		return nil, b.JoinVoiceFor(argStr(args, 0), argStr(args, 1), argBool(args, 2))
 	case "VoiceHeldElsewhere":
 		return b.VoiceHeldElsewhere(argStr(args, 0)), nil
+	case "VoiceSeats":
+		return b.VoiceSeatsNow(), nil
+	case "VoiceBeat":
+		return b.VoiceBeat(argStr(args, 0)), nil
 	case "LeaveVoice":
-		return nil, b.LeaveVoiceBecause(argStr(args, 0), argStr(args, 1))
+		// The page's client id, third, keeps a page that no longer holds the
+		// call from taking the node out of it.
+		return nil, b.LeaveVoiceFrom(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "SignalCall":
 		return nil, b.SignalCall(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
 	case "RelaySignal":

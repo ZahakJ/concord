@@ -170,6 +170,12 @@ r = step(inc, { type: "accept" });
 check("accept stops the ring", r.st.phase === "idle" && has(r.fx, (f) => f.ring === false));
 r = step(inc, { type: "gone" });
 check("caller gave up: ring stops, no local record in a 1:1", r.st.phase === "idle" && has(r.fx, (f) => f.ring === false) && !has(r.fx, (f) => f.local));
+r = step(inc, { type: "elsewhere" });
+check("answered on another page of this node: the ring stops, nothing is recorded", r.st.phase === "ended" && r.st.outcome === "elsewhere" && has(r.fx, (f) => f.ring === false) && !has(r.fx, (f) => f.local || f.wire || f.sendDecline));
+r = run(inc, { type: "elsewhere" }, { type: "ring", now: 5000, caller: "ada" });
+check("that page hanging up while the caller is still leaving does not ring here", r.st.phase === "ended" && r.fx.length === 0);
+r = run(inc, { type: "elsewhere" }, { type: "gone" });
+check("the room emptying after it was answered elsewhere resets for the next call", r.st.phase === "idle" && r.fx.length === 0);
 r = run(inc, { type: "decline" }, { type: "gone" });
 check("the room emptying after a decline resets for the next call", r.st.phase === "idle" && r.fx.length === 0);
 

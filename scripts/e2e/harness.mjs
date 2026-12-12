@@ -404,6 +404,20 @@ function watchPeerConnections() {
       window.__pcs.push(this);
     }
   };
+  // Every element handed a stream, in the DOM or not (a call's voices play
+  // through detached Audio elements), so a spec can ask whether the audio
+  // that arrives is also being played.
+  window.__mediaEls = [];
+  const d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "srcObject");
+  Object.defineProperty(HTMLMediaElement.prototype, "srcObject", {
+    get() {
+      return d.get.call(this);
+    },
+    set(v) {
+      if (v && !window.__mediaEls.includes(this)) window.__mediaEls.push(this);
+      d.set.call(this, v);
+    },
+  });
 }
 
 export const VIEWPORTS = {
@@ -738,6 +752,29 @@ export class App {
         });
       }
       return t;
+    });
+  }
+
+  // Whether the call's incoming audio is being PLAYED, not just received: the
+  // elements holding a live remote audio track, each {paused, muted, volume},
+  // and the received audio's energy so far (inbound-rtp totalAudioEnergy, the
+  // largest audioLevel seen). Bytes can arrive at a page that plays none.
+  async audioPlayback() {
+    return this.page.evaluate(async () => {
+      const els = (window.__mediaEls || [])
+        .filter((el) => el.srcObject?.getAudioTracks?.().some((t) => t.readyState === "live"))
+        .map((el) => ({ paused: el.paused, muted: el.muted, volume: el.volume, inDOM: el.isConnected }));
+      let energy = 0;
+      let level = 0;
+      for (const pc of window.__pcs || []) {
+        if (pc.connectionState === "closed") continue;
+        (await pc.getStats()).forEach((r) => {
+          if (r.type !== "inbound-rtp" || r.kind !== "audio") return;
+          energy += r.totalAudioEnergy || 0;
+          level = Math.max(level, r.audioLevel || 0);
+        });
+      }
+      return { els, energy, level, playing: els.some((e) => !e.paused && !e.muted && e.volume > 0) };
     });
   }
 

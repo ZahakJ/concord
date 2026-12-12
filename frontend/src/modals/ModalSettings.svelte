@@ -217,6 +217,10 @@
   async function restartNow() {
     restarting = true;
     const before = appVersion;
+    // The core's run, too: a restart in place can come back as the same
+    // version (a reinstall, a test build), and waiting for a new version
+    // string then held the curtain up until the deadline.
+    const bootBefore = await api.bootId().catch(() => "");
     S.restarting = true; // raise the curtain
     S.modal = null;
     try {
@@ -227,8 +231,9 @@
     const t0 = Date.now();
     const timer = setInterval(async () => {
       try {
+        const boot = bootBefore ? await api.bootId().catch(() => "") : "";
         const v = await api.appVersion();
-        if (v && v !== before) {
+        if ((v && v !== before) || (boot && boot !== bootBefore)) {
           clearInterval(timer);
           location.reload();
           return;

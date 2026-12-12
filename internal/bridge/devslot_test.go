@@ -377,7 +377,7 @@ func TestTheGateLetsACallThroughOnlyWhileInOne(t *testing.T) {
 		t.Fatalf("guild: %v %+v", err, g)
 	}
 	ch := g.Channels[0].ID
-	if err := b.JoinVoiceFor(ch, "client-1"); err != nil {
+	if err := b.JoinVoiceFor(ch, "client-1", false); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers"} {
@@ -441,7 +441,7 @@ func TestTheGateKeepsAPhonesAnonymousCall(t *testing.T) {
 		t.Fatalf("guild: %v %+v", err, g)
 	}
 	ch := g.Channels[0].ID
-	if err := b.JoinVoiceFor(ch, ""); err != nil {
+	if err := b.JoinVoiceFor(ch, "", false); err != nil {
 		t.Fatal(err)
 	}
 	b.EngageAppLock()
@@ -479,7 +479,7 @@ func TestLeavingAllVoiceClosesTheGateBehindTheCall(t *testing.T) {
 	if err != nil || len(g.Channels) == 0 {
 		t.Fatalf("guild: %v %+v", err, g)
 	}
-	if err := b.JoinVoiceFor(g.Channels[0].ID, ""); err != nil {
+	if err := b.JoinVoiceFor(g.Channels[0].ID, "", false); err != nil {
 		t.Fatal(err)
 	}
 	b.EngageAppLock()

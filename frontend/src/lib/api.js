@@ -28,6 +28,10 @@ export const clientID =
     ? crypto.randomUUID()
     : `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 
+// The id this page holds a call seat under (internal/bridge/voicelife.go), ""
+// on the native shell, which joins as nobody in particular (see joinVoice).
+export const seatID = () => (isNativeShell() ? "" : clientID);
+
 // actionId is a fresh id for one user action on a message (see editMessage).
 export const actionId = () =>
   typeof crypto !== "undefined" && crypto.randomUUID
@@ -274,7 +278,10 @@ export function leaveVoiceOnUnload(channelID) {
       headers,
       // "unload": this goodbye is a page going away, not End call. A 1:1 on
       // the other side holds the call briefly for a reload to rejoin.
-      body: JSON.stringify({ method: "LeaveVoice", args: [channelID, "unload"] }),
+      // The client id: a page whose call was moved to another window has no
+      // call left to leave, and the node ignores it rather than leaving the
+      // call under the window that has it.
+      body: JSON.stringify({ method: "LeaveVoice", args: [channelID, "unload", clientID] }),
       keepalive: true,
     }).catch(() => {});
     return true;
@@ -777,10 +784,21 @@ export const api = {
   // core outlives the webview on purpose. Android destroys the Activity while
   // the microphone foreground service keeps the call running, so that stream
   // ending means the screen went off, not that anybody hung up.
-  joinVoice: (channelID) => call("JoinVoice", channelID, isNativeShell() ? "" : clientID),
-  leaveVoice: (channelID) => call("LeaveVoice", channelID),
+  //
+  // take moves a call another page of this node holds to this one; without
+  // it the core refuses that with the code "held-elsewhere".
+  joinVoice: (channelID, take = false) => call("JoinVoice", channelID, seatID(), take),
+  leaveVoice: (channelID) => call("LeaveVoice", channelID, "", seatID()),
   // The call this node holds for another open window, or "" (voicelife.go).
-  voiceHeldElsewhere: () => call("VoiceHeldElsewhere", isNativeShell() ? "" : clientID),
+  voiceHeldElsewhere: () => call("VoiceHeldElsewhere", seatID()),
+  // Which page holds each call this node is in: {seats: {channelId: clientId}}.
+  voiceSeats: () => call("VoiceSeats"),
+  // This page is still here, every few seconds while it holds a call. The
+  // answer is the rooms it still holds; a page that stops beating for about
+  // fifteen seconds (frozen, discarded) loses its call. See voicelife.go.
+  voiceBeat: () => call("VoiceBeat", seatID()),
+  // Names this run of the core; it changes when the core restarts in place.
+  bootId: () => call("BootID"),
   relaySignal: (toPeerID, data) => call("RelaySignal", toPeerID, data),
   callIceServers: () => call("CallIceServers"),
   messageVersions: (channelID, messageID) => call("MessageVersions", channelID, messageID),

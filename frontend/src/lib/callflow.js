@@ -22,7 +22,8 @@
 //   ringing|unreachable --arrive--> active         incoming --gone--> ended:missed
 //   ringing|unreachable --declined--> ended:declined   (caller hung up / timed out)
 //   ringing|unreachable --tick ≥ RING_MS--> ended:missed
-//   ringing|unreachable --hangup--> ended:cancelled
+//   ringing|unreachable --hangup--> ended:cancelled  incoming --elsewhere--> ended:elsewhere
+//                                                    (another page of this node answered)
 //   active --hangup--> ended:ended            (we pressed End call)
 //   active --depart(goodbye, nobody left)--> ended:ended   (1:1: they hung up, so
 //                                              the call is over for both of us)
@@ -226,6 +227,10 @@ export function step(st, ev) {
         },
         fx: [{ ring: true }],
       };
+    case "elsewhere":
+      // Another page of this same node answered it: that page has the call.
+      if (st.phase !== "incoming") return same;
+      return { st: { ...st, phase: "ended", outcome: "elsewhere" }, fx: [{ ring: false }] };
     case "seen-answer":
       if (st.phase !== "incoming" || st.answeredElsewhere) return same;
       return { st: { ...st, answeredElsewhere: true }, fx: [] };
