@@ -520,6 +520,11 @@ export const api = {
   restartApp: () => call("RestartApp"),
   setGames: (games) => call("SetGames", games),
   searchGames: (query) => call("SearchGames", query),
+  // The user's own meme templates, kept in the data directory (memepack).
+  userMemes: () => call("UserMemes"),
+  userMemeImage: (file) => call("UserMemeImage", file),
+  importMemes: (files) => call("ImportMemes", files),
+  removeUserMemes: () => call("RemoveUserMemes"),
   deleteMessage: (channelID, messageID) => call("DeleteMessage", channelID, messageID),
   // `dir` is what the edit says about the TARGET's base direction: "rtl",
   // "ltr", "auto" to go back to per-line, or "" to leave it alone.
