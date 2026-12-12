@@ -804,10 +804,10 @@
   }
   .bot-tag {
     display: inline-block;
-    margin-left: 4px;
+    margin-left: var(--sp-1);
     padding: 0 4px;
     border-radius: 4px;
-    font-size: 9.5px;
+    font-size: var(--fs-micro);
     font-weight: 700;
     letter-spacing: 0.05em;
     line-height: 15px;

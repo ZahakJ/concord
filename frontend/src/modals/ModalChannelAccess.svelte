@@ -451,7 +451,7 @@
     padding-left: 1.1em;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--sp-1);
   }
   .note {
     padding: 8px 10px;
@@ -490,7 +490,7 @@
   .declared-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     font-size: var(--fs-compact);
     padding: 6px 8px;
     border-radius: var(--radius-s, 6px);
@@ -558,9 +558,9 @@
   .pick {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     max-width: 280px;
-    padding: 4px 8px;
+    padding: var(--sp-1) var(--sp-2);
     border: 0;
     background: transparent;
     text-align: left;
@@ -571,7 +571,7 @@
     background: var(--bg-hover, rgba(127, 127, 127, 0.12));
   }
   .bot-tag {
-    font-size: 10px;
+    font-size: var(--fs-micro);
     font-weight: 700;
     letter-spacing: 0.04em;
     padding: 1px 5px;
@@ -582,7 +582,7 @@
   .faces {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: var(--sp-1);
   }
   .more {
     align-self: center;
@@ -611,6 +611,7 @@
     margin-top: var(--sp-3);
   }
   button.danger {
+    color: var(--danger-fg);
     background: var(--danger);
   }
   .small {
