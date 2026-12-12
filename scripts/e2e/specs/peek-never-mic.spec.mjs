@@ -43,7 +43,12 @@ test("a peek carries the picture and never a sound", async ({ world, assert, ste
 
   step("Carol peeks, then opens the viewer, for fifteen seconds");
   assert.ok(await c.page.evaluate((ch) => window.__concordPeek.startPeek(ch), lounge), "the peek started");
-  await waitFor(async () => (await peekState(c))?.state === "live", { timeout: 30000, message: "Carol's peek to go live" });
+  try {
+    await waitFor(async () => (await peekState(c))?.state === "live", { timeout: 30000, message: "Carol's peek to go live" });
+  } catch (e) {
+    log(`Carol: ${JSON.stringify(await peekState(c))}; Alice serves: ${JSON.stringify(await a.page.evaluate(() => window.__concordPeek.serving()))}`);
+    throw e;
+  }
   await c.waitForMedia("video");
   await c.page.evaluate(() => window.__concordPeek.setPeekTier("view"));
   const during = [];

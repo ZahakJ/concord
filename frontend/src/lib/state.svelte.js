@@ -328,6 +328,9 @@ export const S = $state({
     // on (the default) = a call never asks a public STUN server for this
     // device's address, only the rendezvous's own servers (lib/callice.js)
     noThirdPartyIce: true,
+    peekScreen: true, // members outside a call may peek at our screen share
+    peekCamera: false, // ...and at our camera (off by default)
+    peekHover: true, // resting on a live voice channel opens its preview card
     theme: "dark",
     accent: "",
     // A soft blip when a message lands in the channel already on screen. OFF:
@@ -450,6 +453,9 @@ export const S = $state({
   // the nodes heard peeking at it, peerId -> { fingerprint, ts, since, gone }.
   peek: null,
   voicePeekers: {},
+  // Where the card's picture was when Watch was pressed, for the viewer to
+  // grow out of ({ x, y, w, h }), or null.
+  peekFrom: null,
   // How each connection in the call we're in is actually doing, keyed by peer
   // id: { state: "connecting"|"connected"|"reconnecting"|"failed", media }.
   // Fed by VoiceMesh's watchdog (lib/voice.js). Before this existed the stage

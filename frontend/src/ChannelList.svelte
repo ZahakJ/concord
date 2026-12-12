@@ -103,6 +103,18 @@
   import { focusOnMount } from "./lib/focus.js";
   import { listNav } from "./lib/listnav.js";
   import { callClock } from "./lib/calltimer.svelte.js";
+  import PeekCard from "./PeekCard.svelte";
+  import BottomSheet from "./BottomSheet.svelte";
+  import { HoverIntent } from "./lib/peekintent.js";
+  import {
+    canPeek,
+    peekEnabled,
+    roomSources,
+    roomEyes,
+    startPeek,
+    endPeek,
+    setPeekTier,
+  } from "./lib/peekroom.js";
 
   const clock = $derived(callClock());
   // One state machine for the call, shared with the stage — see callHealth.
@@ -662,8 +674,182 @@
     }
   }
 
+  // ---- peeks: the hover card, the keyboard's P, the menu item and the
+  // phone's sheet (lib/peekroom.js) ----
+  let peekRow = $state(""); // the channel whose card is open
+  let peekPos = $state({ top: 0, left: 0 });
+  let peekByKey = $state(false); // opened from the keyboard: focus goes to it, and back
+  let peekSheet = $state(null); // { id, menu } on a phone
+  let peekSaid = $state(""); // the polite live region
+  const peekHover = $derived(!coarse && peekEnabled() && S.prefs.peekHover !== false);
+  const intent = new HoverIntent({
+    onOpen: (id) => openPeekCard(id),
+    onConnect: (id) => {
+      if (canPeek(id) && roomSources(id).length) startPeek(id, { mode: "hover" });
+    },
+    onClose: () => closePeekCard(),
+  });
+  let intentTimer = null;
+  function intentTick() {
+    intent.tick(performance.now());
+    if (intent.row == null && intent.open == null) {
+      clearInterval(intentTimer);
+      intentTimer = null;
+    }
+  }
+  function intentRun() {
+    if (!intentTimer) intentTimer = setInterval(intentTick, 40);
+  }
+  // A room may be previewed when somebody is in it and it is not ours; never
+  // while something is being dragged or a menu is open.
+  function peekable(c) {
+    return (
+      c.type === "voice" &&
+      voiceMembersFor(c.id).length > 0 &&
+      S.voice?.channelId !== c.id &&
+      S.joiningVoice !== c.id &&
+      peekEnabled()
+    );
+  }
+  function rowPointer(e, c) {
+    if (!peekHover || e.pointerType === "touch") return;
+    if (drag || vdrag || S.contextMenu) {
+      intent.cancel();
+      return;
+    }
+    intent.move(peekable(c) ? c.id : null, e.clientX, e.clientY, performance.now());
+    intentRun();
+  }
+  function rowLeave() {
+    if (!peekHover) return;
+    intent.move(null, 0, 0, performance.now());
+    intentRun();
+  }
+  function cardPointer(e) {
+    intent.move("card", e.clientX, e.clientY, performance.now());
+    intentRun();
+  }
+  function cardLeave() {
+    intent.leave(performance.now());
+    intentRun();
+  }
+  function openPeekCard(id) {
+    const row = document.querySelector(`.channel-row[data-ch-id="${CSS.escape(id)}"]`);
+    const list = row?.closest("aside, nav, .sidebar, .channels") || row?.parentElement;
+    const r = row?.getBoundingClientRect();
+    const lr = list?.getBoundingClientRect();
+    const h = roomSources(id).length || S.peek?.channelId === id ? 372 : 196;
+    peekPos = {
+      left: Math.round((lr?.right ?? r?.right ?? 280) + 8),
+      top: Math.round(Math.max(8, Math.min(window.innerHeight - h - 8, (r?.top ?? 80) - 10))),
+    };
+    peekRow = id;
+  }
+  function closePeekCard(why = "") {
+    const id = peekRow;
+    if (!id) return;
+    peekRow = "";
+    if (intent.open) intent.cancel();
+    // Watch turned the card into the viewer: the peek goes on there.
+    if (S.peek?.channelId === id && S.peek.mode !== "view") {
+      const was = !!S.peek.nonce;
+      endPeek();
+      if (was) peekSaid = "Stopped watching.";
+    }
+    if (peekByKey || why === "escape") {
+      peekByKey = false;
+      document.querySelector(`.channel-row[data-ch-id="${CSS.escape(id)}"] .channel`)?.focus();
+    }
+  }
+  function peekNow(c) {
+    if (!peekable(c)) return;
+    if (coarse) {
+      openPeekSheet(c, false);
+      return;
+    }
+    peekByKey = true;
+    intent.openNow(c.id, performance.now());
+    intentRun();
+  }
+  function rowKey(e, c) {
+    if ((e.key === "p" || e.key === "P") && !e.ctrlKey && !e.metaKey && !e.altKey && peekable(c)) {
+      e.preventDefault();
+      peekNow(c);
+    }
+  }
+  function watchPeek(id, from) {
+    // A phone: the sheet grows to full height and the picture to the view tier.
+    if (peekSheet && coarse) {
+      peekSheet = { ...peekSheet, full: true };
+      if (S.peek?.channelId === id && S.peek.nonce) setPeekTier("view");
+      else startPeek(id, { tier: "view", mode: "sheet" });
+      return;
+    }
+    S.peekFrom = from ? { x: from.left, y: from.top, w: from.width, h: from.height } : null;
+    if (S.peek?.channelId === id && S.peek.nonce) setPeekTier("view");
+    else startPeek(id, { tier: "view", mode: "view" });
+    if (S.peek) S.peek = { ...S.peek, mode: "view" };
+    peekSheet = null;
+    closePeekCard();
+  }
+  function joinFromPeek(id) {
+    peekSheet = null;
+    closePeekCard();
+    onJoinVoice?.(id);
+  }
+  function openPeekSheet(c, menu) {
+    peekSheet = { id: c.id, menu };
+    haptic("medium");
+  }
+  function closePeekSheet() {
+    const id = peekSheet?.id;
+    peekSheet = null;
+    if (id && S.peek?.channelId === id && S.peek.mode !== "view") endPeek();
+  }
+  function voiceLongpress(e, c) {
+    if (coarse && peekable(c) && roomSources(c.id).length) openPeekSheet(c, true);
+    else channelMenu(e, c);
+  }
+  // The room's eye line: who is watching, said once per person per peek.
+  const eyeSaid = new Set();
+  function eyeLine(ids) {
+    const me = S.identity?.fingerprint;
+    const names = [...ids].sort((x) => (x === me ? -1 : 0)).map((f) => (f === me ? "You" : nameFor(f)));
+    if (names.length === 1) return names[0] === "You" ? "You're watching" : `${names[0]} is watching`;
+    if (names.length === 2) return `${names[0]} and ${names[1]} are watching`;
+    return `${names.length} people are watching`;
+  }
+  $effect(() => {
+    const now = new Set();
+    for (const g2 of [g].filter(Boolean)) {
+      for (const c of g2.channels || []) {
+        if (c.type !== "voice") continue;
+        for (const f of roomEyes(c.id)) {
+          const k = `${c.id}|${f}`;
+          now.add(k);
+          if (!eyeSaid.has(k)) {
+            eyeSaid.add(k);
+            peekSaid = `${nameFor(f)} is watching ${c.name}`;
+          }
+        }
+      }
+    }
+    for (const k of [...eyeSaid]) if (!now.has(k)) eyeSaid.delete(k);
+  });
+
   function channelMenu(e, c) {
-    openContextMenu(e, [
+    openContextMenu(e, channelMenuItems(c));
+  }
+
+  function channelMenuItems(c) {
+    return [
+      c.type === "voice" &&
+        peekable(c) &&
+        canPeek(c.id) && {
+          label: "Peek",
+          icon: "eye",
+          onClick: () => peekNow(c),
+        },
       c.type === "voice" && {
         label: "Open chat",
         icon: "hash",
@@ -759,7 +945,7 @@
         danger: true,
         onClick: () => deleteChannel(c),
       },
-    ]);
+    ];
   }
 
   // --- Drag-to-reorder (Manage Channels only) -------------------------------
@@ -1568,6 +1754,7 @@
           {@const inVoice = S.voice && S.voice.channelId === c.id}
           {@const joiningHere = S.joiningVoice === c.id}
           {@const occupied = c.type === "voice" && voiceMembersFor(c.id).length > 0}
+          {@const peekLive = c.type === "voice" && !inVoice && peekEnabled() && roomSources(c.id).length > 0 && !isCallLocked(c.id)}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="channel-row"
@@ -1587,16 +1774,28 @@
             ondragend={dragEnd}
             ondragover={(e) => rowDragOver(e, grp, c)}
             ondrop={(e) => rowDrop(e, grp, c)}
+            onpointermove={c.type === "voice" ? (e) => rowPointer(e, c) : undefined}
+            onpointerleave={c.type === "voice" ? rowLeave : undefined}
           >
             <button
               class="channel"
               class:muted-ch={isMuted(c.id, g?.id)}
+              class:peeking={peekRow === c.id}
               onclick={() => clickChannel(c)}
+              onkeydown={c.type === "voice" ? (e) => rowKey(e, c) : undefined}
               oncontextmenu={coarse ? (e) => e.preventDefault() : (e) => channelMenu(e, c)}
-              use:longpress={{ handler: (e) => channelMenu(e, c) }}
+              use:longpress={{ handler: (e) => (c.type === "voice" ? voiceLongpress(e, c) : channelMenu(e, c)) }}
+              aria-keyshortcuts={c.type === "voice" && peekable(c) ? "P" : undefined}
             >
               <Icon name={typeIcon(c.type)} size={13} />
               <span class="ch-name">{c.name}</span>
+              {#if peekLive && !coarse}
+                <!-- Something in here can be peeked at: rest the pointer on
+                     the row, or press P. -->
+                <span class="ch-peek-live" use:tooltip={"Live — hover to peek, P from the keyboard"}>
+                  <i class="ch-peek-dot"></i>Live
+                </span>
+              {/if}
               {#if Number(c.slowMode) > 0}
                 <!-- A paced room says so where you choose which room to enter,
                      not only once you are in it and the composer refuses. -->
@@ -1753,6 +1952,15 @@
                    every other row's — a ragged edge in an otherwise even
                    column. In a voice room it holds the way in instead. -->
               <span class="mute-slot" aria-hidden="true"></span>
+            {:else if peekLive && coarse}
+              <!-- On a phone the LIVE mark is its own target: a tap peeks, a
+                   tap on the row still joins. -->
+              <button class="peek-live-btn" aria-label="Peek at {c.name}" onclick={(e) => {
+                e.stopPropagation();
+                openPeekSheet(c, false);
+              }}>
+                <i class="ch-peek-dot"></i>Live
+              </button>
             {:else}
               <!-- The row has always joined on click, and still does. This says
                    so before you commit a microphone to it, and is the only
@@ -1771,6 +1979,7 @@
             {/if}
           </div>
           {#if c.type === "voice"}
+            {@const eyes = roomEyes(c.id)}
             {#each voiceMembersFor(c.id) as vm (vm.peerId)}
               {@const vmem = memberByFpr(vm.fingerprint)}
               {@const vst = splitStatus(vm.self ? S.identity.status : vmem?.status)}
@@ -1817,7 +2026,7 @@
                     ><Icon name="micOff" size={11} /></span
                   >
                 {/if}
-                {#if vm.sharing}
+                {#if vm.sharing || (!inVoice && peekEnabled() && vm.live?.includes("s"))}
                   <span
                     class="vc-live"
                     role="img"
@@ -1829,6 +2038,20 @@
                 {/if}
               </button>
             {/each}
+            {#if eyes.length}
+              <!-- Who is watching from outside the room: never mixed into the
+                   members, and never hidden. -->
+              <div class="vc-eyes" role="note">
+                <Icon name="eye" size={12} />
+                <span class="vc-eye-faces" aria-hidden="true">
+                  {#each eyes.slice(0, 4) as f (f)}
+                    {@const em = memberByFpr(f)}
+                    <Avatar name={nameFor(f)} image={em?.avatar || ""} emoji={em?.emoji || ""} color={em?.color || ""} size={16} />
+                  {/each}
+                </span>
+                <span class="vc-eye-text">{eyeLine(eyes)}</span>
+              </div>
+            {/if}
           {/if}
         {/each}
       {/each}
@@ -2125,6 +2348,65 @@
 {#if statusPop}
   <StatusPopover anchor={statusPop} onClose={() => (statusPop = null)} />
 {/if}
+
+{#if peekRow && peekHover}
+  <PeekCard
+    channelId={peekRow}
+    top={peekPos.top}
+    left={peekPos.left}
+    focusOnOpen={peekByKey}
+    onPointer={cardPointer}
+    onWatch={(from) => watchPeek(peekRow, from)}
+    onJoin={(id) => joinFromPeek(id)}
+    onClose={(why) => closePeekCard(why)}
+  />
+{/if}
+<!-- The card's own leave: the pointer is on neither the card nor a row. -->
+<svelte:document
+  onpointermove={(e) => {
+    if (!peekRow || !peekHover) return;
+    const card = document.querySelector(".peek-card:not(.sheet)");
+    if (card && !card.contains(e.target) && !e.target.closest?.(".channel-row")) cardLeave();
+  }}
+/>
+{#if peekSheet}
+  {@const sc = (g?.channels || []).find((x) => x.id === peekSheet.id)}
+  <BottomSheet title={sc?.name || ""} onClose={closePeekSheet} maxHeight={peekSheet.full ? "calc(100 * var(--dvh))" : undefined}>
+    <PeekCard
+      channelId={peekSheet.id}
+      mode="sheet"
+      full={!!peekSheet.full}
+      onWatch={(from) => watchPeek(peekSheet.id, from)}
+      onJoin={(id) => joinFromPeek(id)}
+      onClose={closePeekSheet}
+    />
+    {#if peekSheet.menu && sc}
+      <div class="peek-sheet-menu" role="menu">
+        {#each channelMenuItems(sc).filter((it) => it && !it.sep && it.label !== "Peek") as it (it.label)}
+          {#if it.header}
+            <div class="psm-head">{it.label}</div>
+          {:else}
+            <button
+              class="psm-item"
+              class:danger={it.danger}
+              role="menuitem"
+              onclick={() => {
+                peekSheet = null;
+                closePeekSheet();
+                it.onClick?.();
+              }}
+            >
+              {#if it.icon}<Icon name={it.icon} size={15} />{/if}
+              <span>{it.label}</span>
+              {#if it.active}<Icon name="check" size={13} />{/if}
+            </button>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+  </BottomSheet>
+{/if}
+<span class="peek-said" aria-live="polite">{peekSaid}</span>
 
 <style>
   .no-ch {
@@ -3677,5 +3959,133 @@
       width: 44px;
       height: 44px;
     }
+  }
+
+  /* ---- peeks ---- */
+  .ch-peek-live {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin-left: var(--sp-1);
+    font-size: var(--fs-micro, 10px);
+    font-weight: 700;
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.06em;
+    color: var(--accent-hover, var(--accent));
+    flex-shrink: 0;
+  }
+  .ch-peek-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    /* One slow pulse when the stream starts, then still. */
+    animation: peek-dot-in 1.6s var(--ease-calm, ease) 1;
+  }
+  @keyframes peek-dot-in {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    100% {
+      box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent);
+    }
+  }
+  :global(:root[data-motion="reduced"]) .ch-peek-dot {
+    animation: none;
+  }
+  .channel.peeking {
+    background: var(--bg-2);
+  }
+  .peek-live-btn {
+    /* Above the row's own tap overlay (.channel::after on touch). */
+    position: relative;
+    z-index: 1;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: var(--tap-min, 44px);
+    min-width: 44px;
+    padding: 0 var(--sp-2);
+    background: transparent;
+    border: none;
+    color: var(--accent-hover, var(--accent));
+    font-size: var(--fs-micro, 10px);
+    font-weight: 700;
+    font-variant-caps: all-small-caps;
+    letter-spacing: 0.06em;
+  }
+  .vc-eyes {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 2px 30px;
+    padding: 2px 6px;
+    color: var(--text-muted);
+    font-size: var(--fs-tiny);
+    animation: eyes-in 200ms ease both;
+  }
+  @keyframes eyes-in {
+    from {
+      opacity: 0;
+    }
+  }
+  :global(:root[data-motion="reduced"]) .vc-eyes {
+    animation: none;
+  }
+  .vc-eye-faces {
+    display: inline-flex;
+  }
+  .vc-eye-faces :global(> *) {
+    margin-left: -4px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--bg-1);
+  }
+  .vc-eye-faces :global(> :first-child) {
+    margin-left: 0;
+  }
+  .vc-eye-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .peek-sheet-menu {
+    display: flex;
+    flex-direction: column;
+    margin-top: var(--sp-3);
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+  }
+  .psm-head {
+    padding: 10px 4px 4px;
+    font-size: var(--fs-tiny);
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+  .psm-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--tap-min, 44px);
+    padding: 0 var(--sp-1);
+    background: transparent;
+    border: none;
+    color: var(--text);
+    text-align: left;
+    font-size: var(--fs-body, 15px);
+  }
+  .psm-item span {
+    flex: 1;
+  }
+  .psm-item.danger {
+    color: var(--danger-text);
+  }
+  .peek-said {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 </style>

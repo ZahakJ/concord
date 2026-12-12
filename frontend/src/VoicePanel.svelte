@@ -14,6 +14,7 @@
     S,
     memberByFpr,
     nameFor,
+    setPref,
     activeGuild,
     isCallLocked,
     toggleCallLock,
@@ -39,6 +40,7 @@
   import { setSelfViewCovered } from "./lib/selfview.svelte.js";
   import { api } from "./lib/api.js";
   import { tooltip } from "./lib/tooltip.js";
+  import { roomEyes, peekAllowChanged, peekEnabled, ordinaryVoiceRoom } from "./lib/peekroom.js";
   import { bindLabel } from "./lib/keybind.js";
   import { syncLayer } from "./lib/navstack.svelte.js";
   import { bestFit, columnsFor } from "./lib/tilefit.js";
@@ -340,6 +342,10 @@
   const roster = $derived(callRoster());
   // Screen shares get their own wide tiles — a share isn't a person.
   const screens = $derived(S.videoTiles.filter((t) => t.kind === "screen"));
+  // Peeks (lib/peekroom.js): who outside the call is watching, and whether
+  // this room is one that can be peeked at all.
+  const peekEyes = $derived(S.voice?.channelId ? roomEyes(S.voice.channelId) : []);
+  const peekable = $derived(!!S.voice?.channelId && peekEnabled() && ordinaryVoiceRoom(S.voice.channelId));
 
   // ---- the call takes the stage ----
   //
@@ -900,6 +906,17 @@
         active: S.sharing,
         onClick: onToggleShare,
       },
+      shareable &&
+        S.sharing &&
+        peekable && {
+          label: "People outside the call can peek",
+          icon: "eye",
+          active: S.prefs.peekScreen !== false,
+          onClick: () => {
+            setPref("peekScreen", S.prefs.peekScreen === false);
+            peekAllowChanged("screen", S.prefs.peekScreen !== false);
+          },
+        },
       canLock && {
         label: locked ? "Unlock call" : "Lock call (people must knock)",
         icon: "lock",
@@ -977,6 +994,17 @@
       <span class="sh-lock">
         <Icon name="lock" size={11} />
         {lockedBy ? `Locked by ${lockedBy} — people must knock` : "Locked — people must knock"}
+      </span>
+    {/if}
+    {#if peekEyes.length}
+      <!-- People outside the call watching what is shared: always shown. -->
+      <span class="sh-eyes" role="note">
+        <Icon name="eye" size={12} />
+        {peekEyes.length === 1
+          ? `${nameFor(peekEyes[0])} is watching`
+          : peekEyes.length === 2
+            ? `${nameFor(peekEyes[0])} and ${nameFor(peekEyes[1])} are watching`
+            : `${peekEyes.length} people are watching`}
       </span>
     {/if}
     <span class="sh-spacer"></span>
@@ -3020,5 +3048,16 @@
       width: 44px;
       height: 44px;
     }
+  }
+  .sh-eyes {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-tiny);
+    color: var(--accent-hover, var(--accent));
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 </style>
