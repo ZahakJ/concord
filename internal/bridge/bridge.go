@@ -202,6 +202,11 @@ type VoicePresence struct {
 	// join: how many media connections that node's page reports, nil when it
 	// has not said (an older node, or a page that has not reported yet).
 	Links *int `json:"links,omitempty"`
+	// join: what that node's page shares for people outside the call to peek
+	// at ("s", "c", "sc"; empty for nothing), and the fingerprints it is
+	// serving a peek to now. Sanitised by the core (app/voicepeek.go).
+	Live string   `json:"live,omitempty"`
+	Eyes []string `json:"eyes,omitempty"`
 }
 
 // VoiceSignal carries an opaque WebRTC signaling blob from a peer.
@@ -212,6 +217,10 @@ type VoiceSignal struct {
 	// what Data says about its own channel is not consulted.
 	ChannelID string `json:"channelId"`
 	Data      string `json:"data"`
+	// Kind is what the node decided the blob is: "mesh", "decline" or
+	// "peek". A peek is routed by the page before its mesh door and never
+	// reaches the mesh; the blob has to agree (lib/peek.js).
+	Kind string `json:"kind"`
 }
 
 func New(ctx context.Context) *Bridge { return &Bridge{ctx: ctx} }
@@ -1061,6 +1070,8 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 						p.Links = &v
 					}
 				}
+				// What it shares for peeks and whom it serves (voicepeek.go).
+				p.Live, p.Eyes = svc.VoicePeekInfo(from, channelID)
 			}
 			b.noteVoiceSeen(p, svc.Fingerprint())
 			if b.OnVoicePresence != nil {
@@ -1070,7 +1081,16 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 	})
 	svc.OnVoiceSignal(func(from, channelID string, data []byte) {
 		if b.OnVoiceSignal != nil {
-			b.OnVoiceSignal(VoiceSignal{From: from, ChannelID: channelID, Data: string(data)})
+			kind := "mesh"
+			if appsvc.IsDeclineBlob(data) {
+				kind = "decline"
+			}
+			b.OnVoiceSignal(VoiceSignal{From: from, ChannelID: channelID, Data: string(data), Kind: kind})
+		}
+	})
+	svc.OnPeekSignal(func(from, channelID string, data []byte) {
+		if b.OnVoiceSignal != nil {
+			b.OnVoiceSignal(VoiceSignal{From: from, ChannelID: channelID, Data: string(data), Kind: "peek"})
 		}
 	})
 	svc.OnTyping(func(from, channelID string, stop bool) {
@@ -1951,6 +1971,55 @@ func (b *Bridge) SignalCall(channelID, action, target, dest string) error {
 		return err
 	}
 	return svc.PublishCallControl(channelID, action, target, dest)
+}
+
+// PeekVoice starts or renews this node's peek at a voice room
+// (app/voicepeek.go). clientID names the page asking: the room's peek
+// signals go to it. The page must call it again within five seconds.
+func (b *Bridge) PeekVoice(channelID, clientID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	if err := svc.PeekVoice(channelID); err != nil {
+		return err
+	}
+	v := b.voice()
+	v.mu.Lock()
+	clear(v.peeks) // one peek at a time, as the core keeps it
+	v.peeks[channelID] = clientID
+	v.mu.Unlock()
+	return nil
+}
+
+// UnpeekVoice ends this node's peek at a room. A page that no longer holds
+// the peek (another page of this node took it over) ends nothing.
+func (b *Bridge) UnpeekVoice(channelID, clientID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	v := b.voice()
+	v.mu.Lock()
+	holder, ok := v.peeks[channelID]
+	if ok && holder != clientID {
+		v.mu.Unlock()
+		return nil
+	}
+	delete(v.peeks, channelID)
+	v.mu.Unlock()
+	return svc.UnpeekVoice(channelID)
+}
+
+// SetVoicePeekState says what this node's page shares in a room for peeks
+// ("s", "c", "sc" or "") and whom it serves, for the heartbeat to carry.
+func (b *Bridge) SetVoicePeekState(channelID, live string, eyes []string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	svc.SetVoicePeekState(channelID, live, eyes)
+	return nil
 }
 
 // RelaySignal forwards a WebRTC signaling blob to a peer.
@@ -4915,6 +4984,12 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.LeaveVoiceFrom(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "SignalCall":
 		return nil, b.SignalCall(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+	case "PeekVoice":
+		return nil, b.PeekVoice(argStr(args, 0), argStr(args, 1))
+	case "UnpeekVoice":
+		return nil, b.UnpeekVoice(argStr(args, 0), argStr(args, 1))
+	case "SetVoicePeekState":
+		return nil, b.SetVoicePeekState(argStr(args, 0), argStr(args, 1), argStrs(args, 2))
 	case "RelaySignal":
 		return nil, b.RelaySignal(argStr(args, 0), argStr(args, 1))
 	case "SendTyping":

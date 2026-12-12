@@ -594,6 +594,10 @@ func (s *Service) guestLeaveCall(sess *guestSession) {
 // relayToGuest delivers a WebRTC signaling blob to a guest session. Called by
 // RelaySignal when the destination "peer" is a guest.
 func (s *Service) relayToGuest(peerID string, data []byte) error {
+	// A guest is never peeked at, or served a peek: it is in a meeting.
+	if mentionsPeek(data) {
+		return errNoGuestPeek
+	}
 	id := strings.TrimPrefix(peerID, "guest:")
 	s.guestMu.Lock()
 	sess := s.guestByID[id]
@@ -1277,7 +1281,9 @@ func (s *Service) serveGuest(conn io.ReadWriteCloser) {
 				continue // flooding: drop, don't disconnect (ICE is retry-tolerant)
 			}
 			sigBudget--
-			if len(f.Data) > 0 && sess.callActive() {
+			// A guest is in a meeting, which has no peeks: a peek-shaped
+			// blob from one is refused outright (voicepeek.go).
+			if len(f.Data) > 0 && sess.callActive() && !mentionsPeek(f.Data) {
 				s.emitVoiceSignal(guestPeerID(sess.id), sess.channelID, f.Data)
 			}
 			continue

@@ -65,6 +65,7 @@ export class VoiceMesh {
     onVideoState,
     onWatcher,
     onPeerStatus,
+    onLimited,
     iceServers,
     forceRelay = false,
     devices = {},
@@ -94,6 +95,10 @@ export class VoiceMesh {
     // whether audio is arriving. Fires only when the answer changes. Nothing in
     // the call UI knew any of this before; see the watchdog constants above.
     this.onPeerStatus = onPeerStatus || (() => {});
+    // onLimited(bool): whether any connection's sending is held back by our
+    // bandwidth or CPU, from the stats poll. Peeks shed load on it
+    // (lib/peekdoor.js): people in the call come first.
+    this.onLimited = onLimited || (() => {});
     this.peers = new Map(); // peerId -> { pc, makingOffer, ignoreOffer, audioEl, videoKeys }
     this.localStream = null;
     // Why there is no microphone, when there isn't one: a getUserMedia error
@@ -841,15 +846,21 @@ export class VoiceMesh {
   async _pollMedia(peerId, peer) {
     if (peer.pc.connectionState !== "connected") return;
     let packets = 0;
+    let limited = false;
     try {
       const stats = await peer.pc.getStats();
       stats.forEach((r) => {
         if (r.type === "inbound-rtp" && r.kind === "audio") packets += r.packetsReceived || 0;
+        if (r.type === "outbound-rtp" && (r.qualityLimitationReason === "bandwidth" || r.qualityLimitationReason === "cpu")) {
+          limited = true;
+        }
       });
     } catch {
       return; // a webview without getStats simply keeps the benefit of the doubt
     }
     const now = Date.now();
+    peer.limited = limited;
+    this.onLimited([...this.peers.values()].some((p) => p.limited));
     if (packets > peer.lastPackets) {
       peer.lastPackets = packets;
       peer.lastPacketAt = now;
@@ -1004,6 +1015,15 @@ export class VoiceMesh {
     return senders;
   }
 
+  // peekTrack hands a peek (lib/peek.js) a copy of the picture of a source
+  // this page is sharing, and nothing else: no stream, no sound, no mesh. The
+  // copy is the peek's to stop.
+  peekTrack(kind) {
+    const t = this.videoSources[kind]?.stream.getVideoTracks()[0];
+    if (!t || t.readyState !== "live") return null;
+    return t.clone();
+  }
+
   stopVideo(kind) {
     const src = this.videoSources[kind];
     if (!src) return;
@@ -1042,6 +1062,10 @@ export class VoiceMesh {
     } catch {
       return;
     }
+    // A peek blob is never the mesh's: the page routes those before its door
+    // (lib/peekroom.svelte.js), and one that came this way anyway is dropped
+    // here rather than resting on signalIsFor finding no channelId in it.
+    if (msg?.peek !== undefined) return;
     if (!msg || !signalIsFor(verified, msg.channelId, this.channelId)) return;
 
     // Somebody started watching a screen we're sharing.

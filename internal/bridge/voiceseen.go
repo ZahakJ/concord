@@ -27,6 +27,7 @@ const maxSeenPerRoom = 64
 type seenPeer struct {
 	fingerprint string
 	links       *int
+	live        string
 	since, at   time.Time
 }
 
@@ -36,6 +37,8 @@ type VoiceSeenView struct {
 	From        string `json:"from"`
 	Fingerprint string `json:"fingerprint"`
 	Links       *int   `json:"links,omitempty"`
+	// Live: what it shares for peeks, as its last join said.
+	Live string `json:"live,omitempty"`
 	// AgeMs is how long ago it was last heard; SinceMs how long ago it was
 	// first heard in this stay. Durations, not times: the page's clock is not
 	// the node's.
@@ -90,7 +93,7 @@ func (b *Bridge) noteVoiceSeen(p VoicePresence, ownFpr string) {
 		e = &seenPeer{since: now}
 		room[p.From] = e
 	}
-	e.fingerprint, e.at = p.Fingerprint, now
+	e.fingerprint, e.at, e.live = p.Fingerprint, now, p.Live
 	if p.Links != nil {
 		e.links = p.Links
 	}
@@ -157,7 +160,7 @@ func (b *Bridge) VoiceRosters() []VoiceSeenView {
 	for ch, room := range v.seen {
 		for from, e := range room {
 			out = append(out, VoiceSeenView{
-				ChannelID: ch, From: from, Fingerprint: e.fingerprint, Links: e.links,
+				ChannelID: ch, From: from, Fingerprint: e.fingerprint, Links: e.links, Live: e.live,
 				AgeMs: now.Sub(e.at).Milliseconds(), SinceMs: now.Sub(e.since).Milliseconds(),
 				Ours: v.ours[ch],
 			})

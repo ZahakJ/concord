@@ -192,6 +192,20 @@ type Service struct {
 	// Both guarded by voiceMu.
 	voicePeers map[string]map[peer.ID]time.Time
 	voiceHolds map[peer.ID][]voiceHeld
+	// Peeks (voicepeek.go), all guarded by voiceMu:
+	// voicePeekers: channel -> node -> when its last "peek" was heard there;
+	// voicePeeks: the room this node is peeking at, while it is;
+	// voicePeekState: per room this node is in, what its page shares for
+	// peeks and whom it serves (SetVoicePeekState);
+	// voiceLive: per room, what each node in it last said it shares;
+	// peekRoomsHeard: per sender, the rooms it announced peeks at lately.
+	voicePeekers   map[string]map[peer.ID]time.Time
+	voicePeeks     map[string]*voicePeek
+	voicePeekState map[string]voicePeekState
+	voiceLive      map[string]map[peer.ID]voicePeekState
+	peekRoomsHeard map[peer.ID]map[string]time.Time
+	peekWatched    map[string]bool
+	onPeekSignal   []func(from, channelID string, data []byte)
 	// voiceWatched marks voice channels whose presence topic we passively listen
 	// to (for every voice channel in every guild), so the sidebar can show who's
 	// in a call without us having to join it — guild-wide voice presence.
@@ -1561,13 +1575,19 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		// the roster.
 		// …and neither is being unblocked: the sender has to be a current
 		// member of the guild whose call the blob is about (signalAllowed).
-		ch := s.signalAllowed(from, data)
+		ch, kind, typ := s.signalAllowed(from, data)
 		if ch == "" {
 			return
 		}
 		// …and a member has to be IN the room, not just in the guild
 		// (voiceroom.go); one who is about to be is held for their join.
-		if !s.signalInRoom(from, ch, data) {
+		// A peek blob goes by its own gate, and to its own callback, so
+		// that it can never reach the mesh (voicepeek.go).
+		if !s.signalGate(from, ch, kind, typ, data) {
+			return
+		}
+		if kind == sigPeek {
+			s.emitPeekSignal(from.String(), ch, data)
 			return
 		}
 		s.emitVoiceSignal(from.String(), ch, data)
