@@ -175,6 +175,7 @@ func TestLinkedDeviceWithNoSiblingGetsNotesAfterAWhile(t *testing.T) {
 // A Notes offered by a sibling whose join fails (its device went away) does
 // not keep the device from having Notes.
 func TestAFailedNotesOfferDoesNotBlockNotes(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	gone := startServiceInDir(t, ctx, t.TempDir())

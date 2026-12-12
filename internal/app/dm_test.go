@@ -12,6 +12,7 @@ import (
 // itself (here, a full guild it owns) must NOT be able to silently force the
 // victim into that group.
 func TestDMInviteRejectsForcedGuildJoin(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

@@ -11,6 +11,7 @@ import (
 // and a failure was left for the next connection, which never came while the
 // first one stayed up. The failed hello must be made again.
 func TestAGuildReachesTheOtherDeviceWhenTheHelloCarryingItIsLost(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("two linked devices over a live rendezvous")
 	}

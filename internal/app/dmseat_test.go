@@ -14,6 +14,7 @@ import (
 // of the starter's it would hand on, left the DM out of the offer, and the
 // second device was never seated.
 func TestDMStartedWithATwoDeviceAccountSeatsBothDevices(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -39,6 +40,7 @@ func TestDMStartedWithATwoDeviceAccountSeatsBothDevices(t *testing.T) {
 // seats the desktop and is done with, so the phone, coming online later, gets
 // the DM only from the desktop's offer, and must still be seated.
 func TestDMReachesASecondDeviceThatComesOnlineLater(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

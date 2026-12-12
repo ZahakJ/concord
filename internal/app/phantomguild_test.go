@@ -20,6 +20,7 @@ import (
 // served, using an older client's behaviour (serving the phantom anyway) as the
 // way in.
 func TestRemovedAdminCannotSeatAnyone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

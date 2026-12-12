@@ -82,6 +82,7 @@ func TestPayloadlessAnswerNeverLowersTheFlag(t *testing.T) {
 // devices hold the revocation and must refuse it at the door, as they already
 // did for the chain.
 func TestTheDoorRefusesADeviceItsAccountUnlinked(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network")
 	}

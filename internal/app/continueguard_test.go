@@ -18,13 +18,14 @@ import (
 // device then admitted and kicked people on a private copy that reached the
 // same epoch numbers and never flagged itself again.
 func TestOnlyCommitterBehindCannotContinue(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
-	t.Run("sole committer is refused", func(t *testing.T) { runContinueGuard(t, guardSole) })
-	t.Run("another committer exists", func(t *testing.T) { runContinueGuard(t, guardOtherCommitter) })
-	t.Run("a committer who left does not count", func(t *testing.T) { runContinueGuard(t, guardCommitterLeft) })
-	t.Run("the owner's other device can repair", func(t *testing.T) { runContinueGuard(t, guardLinkedDevice) })
+	t.Run("sole committer is refused", func(t *testing.T) { t.Parallel(); runContinueGuard(t, guardSole) })
+	t.Run("another committer exists", func(t *testing.T) { t.Parallel(); runContinueGuard(t, guardOtherCommitter) })
+	t.Run("a committer who left does not count", func(t *testing.T) { t.Parallel(); runContinueGuard(t, guardCommitterLeft) })
+	t.Run("the owner's other device can repair", func(t *testing.T) { t.Parallel(); runContinueGuard(t, guardLinkedDevice) })
 }
 
 type guardCase int

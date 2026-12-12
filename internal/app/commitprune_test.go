@@ -74,6 +74,7 @@ func epochOf(t *testing.T, s *Service, guildID string) uint64 {
 // by the two commits a re-add costs (a Remove and an Add), which nothing but
 // the heal path produces.
 func TestPrunedCommitLogStillHeals(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

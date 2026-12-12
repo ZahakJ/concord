@@ -10,6 +10,7 @@ import (
 // An explicit stop ends a typing line at once, and an invisible user sends no
 // typing at all — "is typing…" beside a grey dot says they are not offline.
 func TestTypingStopArrivesAndInvisibleSendsNothing(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

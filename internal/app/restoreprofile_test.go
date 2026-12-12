@@ -38,6 +38,7 @@ func pictureProfile(status string) Profile {
 // banner the phone's hello outgrew its frame and was refused whole — profile,
 // guild invites and all.
 func TestRestoredDeviceGetsProfileFromLinkedDevice(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -75,6 +76,7 @@ func TestRestoredDeviceGetsProfileFromLinkedDevice(t *testing.T) {
 // gone; a guild member is online. The member holds the record the account
 // announced, sealed so only the account can check it, and hands it back.
 func TestRestoredDeviceGetsProfileFromGuildMate(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

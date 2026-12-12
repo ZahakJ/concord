@@ -23,6 +23,7 @@ import (
 // guild still refuses them a minute later, with the heal loop running the whole
 // time, and that nothing they say arrives.
 func TestKickSticksAgainstTheReAddHeal(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -139,6 +140,7 @@ func TestKickSticksAgainstTheReAddHeal(t *testing.T) {
 // the ban never had: the person on the receiving end used to see a fully live
 // guild and type into nothing.
 func TestBannedMemberIsToldAndStaysOut(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

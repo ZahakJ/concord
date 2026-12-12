@@ -10,6 +10,7 @@ import (
 // read receipt: each says it is online now. They are held, not dropped, and go
 // out when the user is visible again.
 func TestInvisibleHoldsAcksAndReadReceiptsUntilVisible(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

@@ -332,6 +332,7 @@ func serves(t *testing.T, s *Service, id string) bool {
 // message, and a message deleted by a tombstone history sync brings, take
 // their blobs too.
 func TestADeletedMessagesBlobGoesWhereItsBodyGoes(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

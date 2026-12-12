@@ -220,6 +220,7 @@ func TestMessagesCrossWhenOnlyTheRelayConnects(t *testing.T) {
 // recipient's periodic sweep must pick it up. Budgeted generously since the
 // sweep runs about once a minute.
 func TestMessagesSurviveALimitMeteredRelay(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

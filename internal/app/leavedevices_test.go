@@ -14,6 +14,7 @@ import (
 // rejoin on one device brings the other back instead of being vetoed by the
 // leave it followed.
 func TestLeavingAGuildLeavesItOnEveryDevice(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

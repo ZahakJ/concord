@@ -15,6 +15,7 @@ import (
 // authorized committer, and drop it — so the targeted member stays in the guild
 // and the attacker only desyncs itself.
 func TestUnauthorizedCommitRejected(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}

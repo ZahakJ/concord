@@ -98,6 +98,7 @@ func natTrio(t *testing.T, ctx context.Context) (desk, phone, friend *Service, g
 // and the recovery's sync streams must survive being opened over LIMITED
 // connections.
 func TestEpochDriftDeliveryRelayOnly(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -144,6 +145,7 @@ func TestEpochDriftDeliveryRelayOnly(t *testing.T) {
 // phone — because the stale half is the half that has to move, and it is the
 // only one that can prove which half it is in.
 func TestForkedGuildConverges(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -255,6 +257,7 @@ func TestForkedGuildConverges(t *testing.T) {
 // refuse the other's heal: the only cure for a fork, administered by the only
 // people allowed to administer it, is refused by both forever.
 func TestConcurrentHealsOnTwoOwnerDevices(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

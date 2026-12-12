@@ -14,6 +14,7 @@ import (
 // read on the desktop before the phone was linked stayed unread on the phone
 // until somebody read it again. The own-device hello now carries the marks.
 func TestAReadMarkSetBeforeLinkingReachesTheNewDevice(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

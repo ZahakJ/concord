@@ -46,6 +46,8 @@ func TestBuiltInRendezvousIsAStartNotAnOverride(t *testing.T) {
 // gone, a guild-mate is online, and the restored install is given no address
 // at all — only the one built in to it. It must still come back as itself.
 func TestRestoreWithBuiltInRendezvousNeedsNoAddress(t *testing.T) {
+	// Not parallel: it sets version.Rendezvous, which every node in the
+	// process reads for its invite and link codes.
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

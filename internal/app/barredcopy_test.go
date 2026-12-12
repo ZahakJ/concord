@@ -91,6 +91,7 @@ func TestBarredCopyIssuesNoGovernanceOp(t *testing.T) {
 // reactions ride the same path and are refused with it. The error is the one
 // the frontend reads as the banner's sentence (lib/errors.js).
 func TestBarredCopySendsNothing(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -149,6 +150,7 @@ func firstMessageID(t *testing.T, s *Service, ch string) string {
 // The member's own syncs are held off while the copy is barred, so that what
 // it sees can only have come over the meta lane.
 func TestBarredCopyPublishesNoMeta(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

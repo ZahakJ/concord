@@ -41,6 +41,7 @@ func TestConcurrentAdoptionsKeepTheNewest(t *testing.T) {
 // first push to it is lost. Two edits in a row, the second too big for a hello,
 // must both arrive within seconds and without a reconnect.
 func TestProfileEditReachesOwnDeviceWithoutGossipOrFirstHello(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

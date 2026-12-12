@@ -78,6 +78,8 @@ func TestARevokeWipeLooksAgainOnceItHoldsTheKeystoreLock(t *testing.T) {
 // erase is still this device. The device stays closed, says it was not
 // erased, and the next start, with the lock free, finishes the erase.
 func TestARevokeWipeThatCannotTakeTheKeystoreLockErasesNothingUntilTheNextStart(t *testing.T) {
+	// Not parallel: while the wipe waits on the held lock file it holds the
+	// process-wide keystore mutex, and every other node in the process waits.
 	if testing.Short() {
 		t.Skip("waits out the keystore lock (10 s)")
 	}
@@ -115,6 +117,8 @@ func TestARevokeWipeThatCannotTakeTheKeystoreLockErasesNothingUntilTheNextStart(
 // lock screen (a lost one, the case unlinking is for) is erased once the
 // lock is free, without anyone unlocking it, and the shell is told.
 func TestABusyRevokeWipeFinishesWithoutARestart(t *testing.T) {
+	// Not parallel: while the wipe waits on the held lock file it holds the
+	// process-wide keystore mutex, and every other node in the process waits.
 	if testing.Short() {
 		t.Skip("waits out the keystore lock (10 s)")
 	}

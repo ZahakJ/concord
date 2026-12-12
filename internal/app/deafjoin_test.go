@@ -13,6 +13,7 @@ import (
 // DHT's loop, and it came back connected to nobody
 // (TestRememberedPeerRedialledWithoutDHT in internal/net pins the mechanism).
 func TestJoinQuitRestartStillHears(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

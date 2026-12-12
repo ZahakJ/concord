@@ -61,6 +61,7 @@ func (e *voiceEars) signalsFrom(from string) int {
 // in it, must not be offered media, and must not make this node look them up
 // and dial them. The same holds for a signalling blob sent straight at us.
 func TestAStrangerCannotAnnounceIntoACallOrSignalIt(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("skipping networked voice test in -short mode")
 	}
