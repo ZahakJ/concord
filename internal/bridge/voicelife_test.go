@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -390,5 +391,25 @@ func TestABeatThatLandedWhileTheCoreWasHeldUpKeepsTheCall(t *testing.T) {
 	}
 	if !owns(b, "dm") {
 		t.Error("the seat is gone")
+	}
+}
+
+// A beat is recorded only for a page that holds a call, and never for an id
+// longer than any real one: the table of beats cannot be grown from outside.
+func TestABeatFromAPageHoldingNothingIsNotRecorded(t *testing.T) {
+	b, ch := roomBridge(t, "tab-1")
+	b.VoiceBeat("stranger", -1)
+	b.VoiceBeat(strings.Repeat("x", maxClientIDLen+1), -1)
+	if held := b.VoiceBeat("tab-1", -1); len(held) != 1 || held[0] != ch {
+		t.Fatalf("the holder's beat answered %v", held)
+	}
+	v := b.voice()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.beat) != 1 {
+		t.Fatalf("%d beats recorded, want the holder's alone", len(v.beat))
+	}
+	if _, ok := v.beat["tab-1"]; !ok {
+		t.Fatal("the holder's beat is missing")
 	}
 }

@@ -425,11 +425,18 @@ func (b *Bridge) VoiceBeat(clientID string, links int) []string {
 		}
 		return held
 	}
+	if len(clientID) > maxClientIDLen {
+		return held
+	}
 	v := b.voice()
 	// Noted first, before anything that can wait on the core: an eviction
 	// that was itself waiting on it checks this (endVoiceFor).
+	// Only for a page that holds a call: any page can call this with any id,
+	// and each id recorded is an entry that stays.
 	v.mu.Lock()
-	v.beat[clientID] = time.Now()
+	if v.ownsAnyLocked(clientID) {
+		v.beat[clientID] = time.Now()
+	}
 	v.mu.Unlock()
 	v.claim.Lock()
 	defer v.claim.Unlock()
