@@ -268,8 +268,8 @@ func TestChannelAccessRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.SetChannelAccess(guildID, forum.ID, deny); err == nil {
-		t.Fatal("a forum was restricted before stage 7")
+	if err := owner.SetChannelAccess(guildID, forum.ID, deny); err != nil {
+		t.Fatalf("a forum could not be restricted: %v", err)
 	}
 	ann, err := owner.CreateChannel(guildID, "news", "announcement", "")
 	if err != nil {

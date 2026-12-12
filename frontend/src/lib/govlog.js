@@ -42,6 +42,7 @@ export const GOV_FILTERS = [
       "category_rename",
       "category_delete",
       "channel_access",
+      "thread_bind",
     ],
   },
   { id: "guild", label: "Guild", types: ["guild_rename", "emoji_add", "emoji_remove"] },
@@ -207,6 +208,10 @@ function baseSentence(e) {
       return e.name && e.name !== "everyone"
         ? [who, text(" set who can see "), channel(e), text(`: ${e.name}`)]
         : [who, text(" opened "), channel(e), text(" to everyone")];
+    // Written by apps when a thread starts in a restricted channel: the
+    // signed tie that keeps the thread as closed as its channel.
+    case "thread_bind":
+      return [who, text(" kept the thread "), channel(e), text(" as private as its channel")];
     case "bot_mark":
       return e.add
         ? [who, text(" marked "), whom(), text(" as a bot")]

@@ -256,6 +256,99 @@ func (st GuildState) AllowedSet(channelID string, roster []string) []string {
 	return out
 }
 
+// maxThreadBinds bounds the parents bindings can give one thread.
+const maxThreadBinds = 4
+
+// threadBind is one thread_bind: the parent it ties the thread to, and who
+// signed it.
+type threadBind struct {
+	Parent, Signer string
+}
+
+// boundTo reports whether a thread has a binding to parent.
+func (st GuildState) boundTo(thread, parent string) bool {
+	for _, b := range st.ThreadBinds[thread] {
+		if b.Parent == parent {
+			return true
+		}
+	}
+	return false
+}
+
+// parentsOf is every parent a thread has: rec, the parent its channel record
+// names, and those signed thread_bind ops name. A channel whose record names
+// no parent is not a thread and has none: bindings are for threads only, or a
+// member who reads two channels could bind an open one under a restricted one
+// and close it to everyone else.
+func (st GuildState) parentsOf(channelID, rec string) []string {
+	if rec == "" || rec == channelID {
+		return nil
+	}
+	ps := []string{rec}
+	for _, b := range st.ThreadBinds[channelID] {
+		// A binding counts only from someone who reads the parent the record
+		// names: a stranger to the thread cannot narrow it either. When the
+		// record is forged (an open parent), everyone reads that, so the
+		// honest binding still counts and keeps the thread closed.
+		if b.Parent != rec && !containsStr(ps, b.Parent) && (b.Signer == st.owner || st.CanSee(rec, b.Signer)) {
+			ps = append(ps, b.Parent)
+		}
+	}
+	return ps
+}
+
+// CanSeeIn is CanSee for a channel that may be a thread: the account must be
+// able to read the channel and every parent it has.
+func (st GuildState) CanSeeIn(channelID, rec, fpr string) bool {
+	if !st.CanSee(channelID, fpr) {
+		return false
+	}
+	for _, p := range st.parentsOf(channelID, rec) {
+		if !st.CanSee(p, fpr) {
+			return false
+		}
+	}
+	return true
+}
+
+// CanSendIn is CanSend over the channel and every parent it has.
+func (st GuildState) CanSendIn(channelID, rec, fpr string) bool {
+	if !st.CanSend(channelID, fpr) {
+		return false
+	}
+	for _, p := range st.parentsOf(channelID, rec) {
+		if !st.CanSend(p, fpr) {
+			return false
+		}
+	}
+	return true
+}
+
+// RestrictedIn: sealed if the channel or any parent it has is restricted.
+func (st GuildState) RestrictedIn(channelID, rec string) bool {
+	if st.ChannelRestricted(channelID) {
+		return true
+	}
+	for _, p := range st.parentsOf(channelID, rec) {
+		if st.ChannelRestricted(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowedSetIn is AllowedSet by CanSeeIn.
+func (st GuildState) AllowedSetIn(channelID, rec string, roster []string) []string {
+	out := make([]string, 0, len(roster))
+	for _, f := range roster {
+		if st.CanSeeIn(channelID, rec, f) {
+			out = append(out, f)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ChannelRestricted reports whether the channel's messages must be sealed.
 func (st GuildState) ChannelRestricted(channelID string) bool {
 	a, ok := st.ChanAccess[channelID]
@@ -301,6 +394,26 @@ func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 		} else {
 			st.ChanAccess[o.ChannelID] = a
 		}
+	case "thread_bind":
+		// Ties a thread to a parent channel (stage 7). It can only narrow who
+		// reads the thread: a thread is read by who may read EVERY parent it
+		// has, so a binding nobody wanted cuts its audience, never widens it.
+		// That is why the first binding need not win, and a backdated one
+		// gains nothing. The signer must read the parent and the thread as it
+		// stands, so a stranger to the thread cannot touch it.
+		th, parent := o.ChannelID, o.Target
+		if th == "" || parent == "" || th == parent || len(th) > maxAccessIDLen || len(parent) > maxAccessIDLen {
+			return false
+		}
+		if len(st.ThreadBinds[parent]) > 0 || st.boundTo(th, parent) || len(st.ThreadBinds[th]) >= maxThreadBinds {
+			return false // no chains, no repeats, bounded
+		}
+		if !st.CanSee(parent, signer) { // the owner passes
+			return false
+		}
+		bs := append(append([]threadBind(nil), st.ThreadBinds[th]...), threadBind{Parent: parent, Signer: signer})
+		sort.Slice(bs, func(i, j int) bool { return bs[i].Parent < bs[j].Parent })
+		st.ThreadBinds[th] = bs
 	case "bot_mark":
 		// The owner decides what is a bot, for the same reason as above: a
 		// mark is what "keep bots out" acts on. A flag the bot set on itself

@@ -1395,8 +1395,26 @@ keeps everything. The
 channel's name, its existence and its access record are visible to the whole
 guild: what is said in it is not. Builds from before this feature cannot read
 a restricted channel at all; the editor counts the allowed members last seen
-on such a build. A forum cannot be restricted yet, and threads of a restricted
-channel are the next step.
+on such a build.
+
+**Threads and forums.** A thread (a forum post, or one started from a
+message) has no access record of its own: it may be read by who may read
+every parent it has. One parent is the forum or channel its record names; but
+that record is unsigned, so a forged one could move a thread from under a
+restricted channel to an open one. The app that starts a thread in a
+restricted channel therefore also signs a `thread_bind` op tying it to that
+channel, and restricting a channel binds the threads already under it. A
+binding counts only from someone who reads the parent the record names, and
+since a thread's readers are those allowed in all its parents, a binding can
+narrow a thread but never widen it, whoever signs it and whenever. Bindings
+apply to threads only, so one cannot close an open channel. A thread has its
+own key, wrapped to exactly that set, and its opening message, which rides the
+guild-wide announcement of the new thread, travels sealed under it with the
+key's grant alongside. The thread's title is part of that announcement and is
+seen by the whole guild, like a channel's name. One case stays open: a node
+that first learns of a thread from a forged record naming no parent takes it
+for an ordinary channel; its own posts there are then unsealed, and honest
+nodes drop them.
 
 ---
 

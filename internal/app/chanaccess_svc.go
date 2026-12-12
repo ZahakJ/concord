@@ -38,7 +38,24 @@ func (s *Service) canSeeChannel(guildID, channelID, fpr string) bool {
 	if st.owner == "" {
 		st.owner = s.effectiveOwnerLocked(guildID)
 	}
-	return st.CanSee(channelID, fpr)
+	return st.CanSeeIn(channelID, s.recordParentLocked(guildID, channelID), fpr)
+}
+
+// recordParentLocked is the parent a channel's record names: the forum or
+// text channel a thread lives under, "" for anything else. Read whatever the
+// record's Type says (a moderator can retype a channel, never re-parent it).
+// Caller holds s.mu.
+func (s *Service) recordParentLocked(guildID, channelID string) string {
+	g := s.guilds[guildID]
+	if g == nil {
+		return ""
+	}
+	for i := range g.Channels {
+		if g.Channels[i].ID == channelID {
+			return g.Channels[i].Parent
+		}
+	}
+	return ""
 }
 
 // canSendChannel is canSeeChannel for the advisory send right.
@@ -52,7 +69,7 @@ func (s *Service) canSendChannel(guildID, channelID, fpr string) bool {
 	if st.owner == "" {
 		st.owner = s.effectiveOwnerLocked(guildID)
 	}
-	return st.CanSend(channelID, fpr)
+	return st.CanSendIn(channelID, s.recordParentLocked(guildID, channelID), fpr)
 }
 
 // channelRestricted reports whether messages in the channel must be sealed.
@@ -60,7 +77,7 @@ func (s *Service) channelRestricted(guildID, channelID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	st, ok := s.accessStateLocked(guildID)
-	return ok && st.ChannelRestricted(channelID)
+	return ok && st.RestrictedIn(channelID, s.recordParentLocked(guildID, channelID))
 }
 
 // ChannelAccessView is what the settings screen and the bridge read: the
@@ -101,6 +118,7 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 	if st.owner == "" {
 		st.owner = s.effectiveOwnerLocked(guildID)
 	}
+	rec := s.recordParentLocked(guildID, channelID)
 	s.mu.RUnlock()
 	if preview != nil {
 		// A private copy of the one map the preview touches.
@@ -117,13 +135,13 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 	}
 	v := ChannelAccessView{
 		ACL:        st.ChannelACL(channelID),
-		Restricted: st.ChannelRestricted(channelID),
+		Restricted: st.RestrictedIn(channelID, rec),
 		Allowed:    []string{},
 		Excluded:   []string{},
 		Muted:      []string{},
 		Bots:       []string{},
-		CanView:    st.CanSee(channelID, self),
-		CanSend:    st.CanSend(channelID, self),
+		CanView:    st.CanSeeIn(channelID, rec, self),
+		CanSend:    st.CanSendIn(channelID, rec, self),
 		CanEdit:    chanAccessEnabled && self == st.owner,
 		Enabled:    chanAccessEnabled,
 	}
@@ -132,9 +150,9 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 			v.Bots = append(v.Bots, f)
 		}
 		switch {
-		case !st.CanSee(channelID, f), v.Restricted && unusable[f]:
+		case !st.CanSeeIn(channelID, rec, f), v.Restricted && unusable[f]:
 			v.Excluded = append(v.Excluded, f)
-		case !st.CanSend(channelID, f):
+		case !st.CanSendIn(channelID, rec, f):
 			v.Allowed = append(v.Allowed, f)
 			v.Muted = append(v.Muted, f)
 		default:
@@ -176,11 +194,10 @@ func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error
 			return fmt.Errorf("app: channel access is for guild channels")
 		}
 		ch := s.channelByID(guildID, channelID)
-		// A thread's parent is an unsigned field, so a forged record could move
-		// a thread out from under a restricted forum: forums and their posts
-		// wait for signed thread bindings (design stage 7).
-		if ch.Type == "forum" || ch.Type == "thread" || ch.Parent != "" {
-			return fmt.Errorf("app: forums and their posts can't be restricted yet")
+		// A thread (a forum post, or one started from a message) takes its
+		// parent's access and has none of its own (stage 7).
+		if ch.Type == "thread" || ch.Parent != "" {
+			return fmt.Errorf("app: a thread follows its channel's access; change the channel's instead")
 		}
 		if acl.Restricted() && len(ch.Links) > 0 {
 			return fmt.Errorf("app: this channel publishes to other channels; remove those first")
@@ -198,10 +215,16 @@ func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error
 		}
 	}
 	s.mu.RUnlock()
-	return s.issueGovOp(guildID, govOp{
+	if err := s.issueGovOp(guildID, govOp{
 		Type: "channel_access", ChannelID: channelID, Name: text,
 		Color: guildBinding(guildID), Seconds: ver,
-	})
+	}); err != nil {
+		return err
+	}
+	if acl.Restricted() {
+		s.bindThreadsOf(guildID, channelID)
+	}
+	return nil
 }
 
 // MarkBot marks or unmarks an account as a bot. Owner and Manage Members, the
@@ -253,13 +276,21 @@ func (s *Service) ChannelAccessFlags(guildID, channelID string) (restricted, can
 	if !ok {
 		return false, true, true
 	}
-	if _, has := st.ChanAccess[channelID]; !has {
+	rec := s.recordParentLocked(guildID, channelID)
+	has := false
+	for _, c := range append([]string{channelID}, st.parentsOf(channelID, rec)...) {
+		if _, ok := st.ChanAccess[c]; ok {
+			has = true
+			break
+		}
+	}
+	if !has {
 		return false, true, true
 	}
 	if st.owner == "" {
 		st.owner = s.effectiveOwnerLocked(guildID)
 	}
-	return st.ChannelRestricted(channelID), st.CanSee(channelID, self), st.CanSend(channelID, self)
+	return st.RestrictedIn(channelID, rec), st.CanSeeIn(channelID, rec, self), st.CanSendIn(channelID, rec, self)
 }
 
 // autoMarkBot turns an account's own bot declaration (Profile.Bot, set by
@@ -431,4 +462,38 @@ func (s *Service) explicitExclusion(guildID, channelID, fpr string) bool {
 		return false
 	}
 	return containsStr(a.View.DenyPeople, fpr) || (a.View.Bots && st.Bots[fpr])
+}
+
+// bindThread signs a thread's tie to its parent channel (thread_bind, stage 7).
+func (s *Service) bindThread(guildID, threadID, parentID string) error {
+	return s.issueGovOp(guildID, govOp{Type: "thread_bind", ChannelID: threadID, Target: parentID, Color: guildBinding(guildID)})
+}
+
+// maxBindOnRestrict bounds the thread_bind ops restricting one channel issues.
+const maxBindOnRestrict = 256
+
+// bindThreadsOf ties the threads already under a channel to it, newest first,
+// when the channel is restricted: their records' parents are unsigned, and a
+// node that first hears of one from a forged record would otherwise take it
+// for an open thread. Threads already tied are skipped.
+func (s *Service) bindThreadsOf(guildID, parentID string) {
+	s.mu.RLock()
+	var ths []string
+	if g := s.guilds[guildID]; g != nil {
+		for i := len(g.Channels) - 1; i >= 0 && len(ths) < maxBindOnRestrict; i-- {
+			if c := g.Channels[i]; c.Parent == parentID {
+				ths = append(ths, c.ID)
+			}
+		}
+	}
+	st, _ := s.accessStateLocked(guildID)
+	s.mu.RUnlock()
+	for _, th := range ths {
+		if st.boundTo(th, parentID) {
+			continue
+		}
+		if err := s.bindThread(guildID, th, parentID); err != nil {
+			return
+		}
+	}
 }
