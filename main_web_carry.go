@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/hex"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -28,6 +29,12 @@ func carriedToken() string {
 	// Before anything else, the descriptor is close-on-exec again: it crossed
 	// one exec to get here and must not cross another, whatever happens below.
 	syscall.CloseOnExec(n)
+	// Only a pipe is ever read or closed. The number came from the
+	// environment, and it could name anything this process has open.
+	var st syscall.Stat_t
+	if syscall.Fstat(n, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
+		return ""
+	}
 	// One read, never a wait: the token was written whole before the exec, so
 	// it is there to read, and reading to the end would hang for as long as
 	// anything else held the pipe's other end open.
@@ -47,5 +54,6 @@ func carriedToken() string {
 	if _, err := hex.DecodeString(tok); err != nil {
 		return ""
 	}
+	log.Print("concord: access token adopted from the restart")
 	return tok
 }
