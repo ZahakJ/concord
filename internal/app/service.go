@@ -295,6 +295,19 @@ type Service struct {
 	govStrict map[string]*strictResult
 	// sealTimers marks guilds with a seal check pending (strictfold.go).
 	sealTimers map[string]bool
+	// chanKeys caches channel keys and grants (chankeys.go); it has its own lock.
+	chanKeys chanKeyState
+	// sealedWaiting holds sealed frames that arrived before their key (chanlane.go).
+	sealedWaiting sealedStash
+	// chanExcluded marks restricted channels this account was excluded from and
+	// has purged (chanlane.go, enforceExclusions).
+	exclMu       sync.Mutex
+	chanExcluded map[string]bool
+	// govGen counts each guild's governance rebuilds, so derived answers can
+	// be cached against it (allowedNow). allowedCache has its own lock.
+	govGen       map[string]uint64
+	allowedMu    sync.Mutex
+	allowedCache map[string]allowedEntry
 	// ownerUnverified marks founder-scheme guilds whose founder this device
 	// could not confirm from the group (founderpin.go). While set, the log is
 	// folded with no owner. Guarded by mu.

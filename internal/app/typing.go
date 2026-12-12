@@ -58,6 +58,11 @@ func (s *Service) receiveTyping(guildID string, groupID []byte, channelID string
 	if !s.TypingEnabled() {
 		return
 	}
+	// A restricted channel's signal is sealed under its key (chanlane.go).
+	data, ok := s.openSide(channelID, data)
+	if !ok {
+		return
+	}
 	fpr := s.presence(from).Fingerprint
 	if !s.guildHasMember(guildID, fpr) {
 		// Unlearned linked device, or an outsider. The roster is the authority
@@ -71,6 +76,9 @@ func (s *Service) receiveTyping(guildID string, groupID []byte, channelID string
 			go s.solicitHello(from)
 			return
 		}
+	}
+	if !s.canSeeChannel(guildID, channelID, fpr) {
+		return
 	}
 	s.emitTyping(fpr, channelID, len(data) == 1 && data[0] == typingStop)
 }
@@ -100,7 +108,7 @@ func (s *Service) receiveTyping(guildID string, groupID []byte, channelID string
 // join it when the user comes back. Idempotent: PubSub.Subscribe returns
 // immediately if we are already subscribed.
 func (s *Service) subscribeTyping(guildID string, groupID []byte, channelID string) {
-	if s.backgrounded() {
+	if s.backgrounded() || !s.sideTopicWanted(guildID, channelID) {
 		return
 	}
 	_ = s.ps.Subscribe(s.ctx, domain.TypingTopicID(groupID, channelID), func(from peer.ID, data []byte) {
@@ -142,7 +150,7 @@ func (s *Service) syncTypingTopics() {
 	s.mu.RUnlock()
 
 	for _, c := range rooms {
-		if want {
+		if want && s.sideTopicWanted(c.guildID, c.channelID) {
 			_ = s.ps.Subscribe(s.ctx, domain.TypingTopicID(c.groupID, c.channelID), func(from peer.ID, data []byte) {
 				s.receiveTyping(c.guildID, c.groupID, c.channelID, from, data)
 			})

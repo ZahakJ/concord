@@ -394,3 +394,30 @@ func TestChanAccessFoldPermutation(t *testing.T) {
 		}
 	}
 }
+
+// The per-send cost that is not crypto: the allowed set of a 2,000-member
+// guild, and comparing it with a grant's recipients.
+func BenchmarkAllowedSet2000(b *testing.B) {
+	st := newGuildState()
+	st.owner = "owner"
+	st.Roles["r"] = Role{ID: "r"}
+	roster := make([]string, 2000)
+	for i := range roster {
+		roster[i] = fmt.Sprintf("FPR%05d", i)
+		if i%10 == 0 {
+			st.Bots[roster[i]] = true
+		}
+		if i%3 == 0 {
+			st.MemberRoles[roster[i]] = []string{"r"}
+		}
+	}
+	st.ChanAccess["c"] = ChanACL{View: AccessRule{Mode: accessDeny, Bots: true, DenyRoles: []string{"r"}}, Send: AccessRule{Mode: accessOpen}}
+	grant := st.AllowedSet("c", roster)
+	b.ReportAllocs()
+	for b.Loop() {
+		a := st.AllowedSet("c", roster)
+		if !equalSorted(a, grant) {
+			b.Fatal("changed")
+		}
+	}
+}

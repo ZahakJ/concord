@@ -39,6 +39,21 @@ func (s *Service) MailboxPub() []byte {
 // currently connected and deposits it in their mailbox on each rendezvous node.
 // Best-effort and asynchronous — live delivery still goes over gossipsub.
 func (s *Service) depositForOffline(groupID []byte, ct []byte) {
+	s.depositForOfflineIn(groupID, ct, "", "")
+}
+
+// mayDepositFor reports whether the device behind cred may get a mailbox copy
+// of a message in channelID: always, unless the channel is restricted and the
+// device's account may not see it.
+func (s *Service) mayDepositFor(restricted bool, guildID, channelID string, cred []byte) bool {
+	return !restricted || s.canSeeChannel(guildID, channelID, accountFingerprintOf(cred))
+}
+
+// depositForOfflineIn is depositForOffline for a message in channelID of
+// guildID: for a restricted channel only devices of accounts allowed in it get
+// a deposit (chanaccess.go). Empty ids mean no channel filter.
+func (s *Service) depositForOfflineIn(groupID []byte, ct []byte, guildID, channelID string) {
+	restricted := guildID != "" && channelID != "" && s.channelRestricted(guildID, channelID)
 	nodes := s.mailboxNodes()
 	if len(nodes) == 0 {
 		return
@@ -79,6 +94,9 @@ func (s *Service) depositForOffline(groupID []byte, ct []byte) {
 	bare, _ := json.Marshal(mbxPayload{GroupID: groupID, CT: ct})
 	for _, cred := range creds {
 		if online[string(mailboxKeyOf(cred))] {
+			continue
+		}
+		if !s.mayDepositFor(restricted, guildID, channelID, cred) {
 			continue
 		}
 		env, v, ok := s.mbxSealFor(cred, payload)

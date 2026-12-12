@@ -292,6 +292,13 @@ type ChannelView struct {
 	Links    []string `json:"links,omitempty"`  // announcement: consumer channel IDs
 	// LastActivity is the newest message time (UnixNano) — forum post ordering.
 	LastActivity int64 `json:"lastActivity,omitempty"`
+	// Channel access (app/chanaccess.go), for this account: Restricted is a
+	// channel sealed under a channel key (the lock), Hidden one this account
+	// may not see (D2: the list leaves it out), ReadOnly one it may read but
+	// not post in.
+	Restricted bool `json:"restricted,omitempty"`
+	Hidden     bool `json:"hidden,omitempty"`
+	ReadOnly   bool `json:"readOnly,omitempty"`
 	// SlowMode is the governed posting interval in seconds (0 = off); the
 	// composer paces itself with it and managers see it in channel settings.
 	SlowMode int64 `json:"slowMode,omitempty"`
@@ -3876,6 +3883,12 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		}
 		cv.SlowMode = svc.SlowModeSeconds(g.ID, c.ID)
 		cv.Retention = svc.RetentionSeconds(g.ID, c.ID)
+		if restricted, canView, canSend := svc.ChannelAccessFlags(g.ID, c.ID); restricted || !canSend {
+			cv.Restricted, cv.Hidden, cv.ReadOnly = restricted, !canView, canView && !canSend
+			if restricted {
+				cv.Links = nil // a restricted channel publishes nowhere
+			}
+		}
 		if cv.LockedBy != "" {
 			cv.LockedName = svc.GovActorName(g.ID, cv.LockedBy)
 		}

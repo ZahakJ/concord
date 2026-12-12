@@ -668,7 +668,15 @@ func (s *Service) inBlobScope(fingerprint string, scope store.BlobScope) bool {
 	s.mu.RLock()
 	for _, ch := range scope.Channels {
 		if g, ok := s.channelToGuild[ch]; ok {
-			guilds = append(guilds, g)
+			// A restricted channel names a blob only for those allowed in it
+			// (chanaccess.go): the key is in a sealed message, but the
+			// ciphertext is not ours to hand to everyone in the guild either.
+			s.mu.RUnlock()
+			allowed := s.canSeeChannel(g, ch, fingerprint)
+			s.mu.RLock()
+			if allowed {
+				guilds = append(guilds, g)
+			}
 		}
 	}
 	s.mu.RUnlock()
