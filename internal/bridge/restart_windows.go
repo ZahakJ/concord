@@ -12,6 +12,12 @@ import (
 // RestartApp relaunches the (freshly updated) executable. Windows has no
 // exec(2), so: spawn the new binary detached, then exit — the child retries
 // binding until this process has released the port.
+//
+// The browser build's access token is NOT carried across this restart: the
+// pipe that hands it over on Unix (carryToken, restart_unix.go) relies on a
+// descriptor surviving exec, and here the new process is a fresh one. It
+// mints a new token, so pages open across a restart on Windows need a new
+// launch code.
 func (b *Bridge) RestartApp() error {
 	exe, err := os.Executable()
 	if err != nil {
