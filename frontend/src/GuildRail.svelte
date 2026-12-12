@@ -1507,6 +1507,22 @@
       inset 0 0 0 1px var(--bg-1),
       inset 0 0 0 3px var(--text);
   }
+  /* A one-to-one DM's ring goes on the avatar's face, not over the pill: the
+     face has the presence dot's hole cut in it, so the ring stops at the cut
+     like everything else. Drawn over the pill it ran straight across the dot. */
+  .pill.dm.active:has(> :global(.avatar))::after {
+    content: none;
+  }
+  .pill.dm.active > :global(.avatar > .face::after) {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow:
+      inset 0 0 0 1px var(--bg-1),
+      inset 0 0 0 3px var(--text);
+  }
   .pill.home,
   .pill.quiet-pill {
     background: var(--bg-3);

@@ -702,7 +702,7 @@
 
 /* Avatar silhouette: the theme pack's shape, a circle unless it says otherwise. */
 :root[data-theme] .avatar,
-:root[data-theme] .avatar > img {
+:root[data-theme] .avatar > .face {
   border-radius: var(--avatar-radius);
 }
 

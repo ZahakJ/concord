@@ -5,11 +5,15 @@
   // applies via api.setProfile while preserving the rest of the profile.
   import { popoverFocus } from "./lib/popoverfocus.js";
   import Icon from "./Icon.svelte";
+  import PresenceGlyph from "./PresenceGlyph.svelte";
   import { S, flash, refreshRightPanel, patchProfile } from "./lib/state.svelte.js";
   import { PRESENCE_OPTIONS, splitStatus, joinStatus } from "./lib/presence.js";
   import { pushLayer } from "./lib/navstack.svelte.js";
   import { place as placeCard, rectOf, sizeOf } from "./lib/place.js";
   import { sheetdrag } from "./lib/sheet.js";
+
+  // The marks the avatar draws for each choice: invisible looks offline.
+  const GLYPH = { online: "on", idle: "idle", dnd: "dnd", invisible: "off" };
   // Escape with the caret in "What\'s happening?" steps out of the field rather
   // than throwing the sentence away. See lib/fieldescape.js.
   import { fieldEscape } from "./lib/fieldescape.js";
@@ -158,7 +162,7 @@
   <div class="sec-label muted">Presence</div>
   {#each PRESENCE_OPTIONS as p (p.id)}
     <button class="presence" class:sel={myPresence === p.id} onclick={() => pickPresence(p.id)} disabled={busy}>
-      <span class="dot p-{p.id}" style="--pc:{p.color}" aria-hidden="true"></span>
+      <PresenceGlyph state={GLYPH[p.id]} size={12} />
       <span class="p-text">
         <strong>{p.label}</strong>
         <span class="muted p-desc">{p.desc}</span>
@@ -270,36 +274,6 @@
   }
   .presence.sel {
     background: var(--accent-soft);
-  }
-  /* The presence marks, shaped as Avatar.svelte draws them: a disc, a
-     crescent, a disc with a bar, a hollow ring. Colour alone told them apart. */
-  .dot {
-    position: relative;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    flex-shrink: 0;
-    background: var(--pc);
-  }
-  /* Masked, not painted over: the row under it changes ground on hover and
-     when selected, and a painted bite would show as a patch. */
-  .dot.p-idle {
-    mask: radial-gradient(circle at 28% 28%, transparent 0 36%, #000 38%);
-  }
-  .dot.p-dnd::after {
-    content: "";
-    position: absolute;
-    left: 20%;
-    right: 20%;
-    top: 50%;
-    height: 2px;
-    margin-top: -1px;
-    border-radius: 1px;
-    background: var(--danger-fg);
-  }
-  .dot.p-invisible {
-    background: transparent;
-    box-shadow: inset 0 0 0 2px var(--pc);
   }
   .p-text {
     flex: 1;

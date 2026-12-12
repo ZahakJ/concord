@@ -1,4 +1,7 @@
 <script>
+  import PresenceGlyph from "./PresenceGlyph.svelte";
+  import { presenceGlyph, dotGeometry } from "./lib/presence.js";
+
   // The one avatar. Renders, in priority order: uploaded image, profile emoji,
   // name/fingerprint initials — tinted by the member's accent color, with an
   // optional presence dot or custom-status emoji. Replaces five copy-pasted
@@ -31,75 +34,86 @@
   let failedSrc = $state("");
   const imageFailed = $derived(!!image && failedSrc === image);
 
-  // Presence, by SHAPE as well as colour, so it reads without colour vision:
-  // online is a filled disc, idle a crescent, do-not-disturb a disc with a bar,
-  // offline (and invisible, which looks the same to everyone else) a hollow
-  // ring. Hidden when `online` is null.
-  const state = $derived(
-    online === null
-      ? null
-      : !online || presence === "invisible"
-        ? "off"
-        : presence === "idle"
-          ? "idle"
-          : presence === "dnd"
-            ? "dnd"
-            : "on",
-  );
-  // The dot scales with the avatar: a coloured disc a quarter of its width
-  // (6 to 14px) inside a cut-out ring, 2px (1.5 on a small avatar). A flat
-  // 14px was half of a 28px member row and read as a second avatar.
-  const dotRing = $derived(size <= 24 ? 1.5 : 2);
-  const dotSize = $derived(Math.min(14, Math.max(6, Math.round(size / 4))) + 2 * dotRing);
+  // The dot and the hole cut around it: see dotGeometry. The mood badge takes
+  // the same corner with its own, larger hole. The hole, not a border painted
+  // in a guess at the surface colour, is what rings the dot: that guess was
+  // --bg-1 everywhere, so the ring showed as a dark band on every other ground
+  // (the DM list, a hovered or selected row, a dialog, a light pack), and in
+  // the rail the active pill's ring was drawn straight across the dot.
+  const state = $derived(mood ? null : presenceGlyph(online, presence));
+  const geo = $derived(dotGeometry(size, moodSize));
+  const cut = $derived(mood || state ? geo.cut : null);
 </script>
 
 <span
   class="avatar"
   class:pictured={!!image && !imageFailed}
-  style="width:{size}px;height:{size}px;font-size:{Math.max(10, Math.round(size * 0.38))}px;{color
-    ? `background:${color};`
-    : ''}"
+  style="width:{size}px;height:{size}px;font-size:{Math.max(10, Math.round(size * 0.38))}px"
 >
-  {#if image && !imageFailed}
-    <!-- A picture that will not decode falls back to the initials underneath
-         it rather than to the browser's broken-image glyph. Ordinary profile
-         pictures are validated on the way in, but an ARCHIVE carries author
-         portraits copied straight out of somebody else's export: the importer
-         checks the size and the declared type, never the pixels, so a truncated
-         or mislabelled file reaches this img and there is nothing to be done
-         about it after the fact — the manifest is signed. -->
-    <img src={image} alt="" onerror={() => (failedSrc = image)} />
-  {:else}
-    {glyph}
-  {/if}
+  <span
+    class="face"
+    class:cut={!!cut}
+    style="{color ? `background:${color};` : ''}{cut ? `--cut-c:${cut.c}px;--cut-r:${cut.r}px` : ''}"
+  >
+    {#if image && !imageFailed}
+      <!-- A picture that will not decode falls back to the initials underneath
+           it rather than to the browser's broken-image glyph. Ordinary profile
+           pictures are validated on the way in, but an ARCHIVE carries author
+           portraits copied straight out of somebody else's export: the importer
+           checks the size and the declared type, never the pixels, so a truncated
+           or mislabelled file reaches this img and there is nothing to be done
+           about it after the fact — the manifest is signed. -->
+      <img src={image} alt="" onerror={() => (failedSrc = image)} />
+    {:else}
+      {glyph}
+    {/if}
+  </span>
   {#if mood}
     <span class="mood" style="--mood:{moodSize}px" title={moodTitle || undefined} aria-hidden="true"
       >{mood}</span
     >
   {:else if state}
-    <span class="dot {state}" style="--dot:{dotSize}px;--dot-ring:{dotRing}px"></span>
+    <span class="dot"><PresenceGlyph {state} size={geo.dot} /></span>
   {/if}
 </span>
 
 <style>
+  /* The box: size, shape, and the corner the dot sits in. It draws nothing
+     itself, so a caller's border or opacity on .avatar still lands on it. */
   .avatar {
     position: relative;
     isolation: isolate; /* the mood badge stacks within the avatar, not the page */
     overflow: visible;
     border-radius: 50%;
-    /* The tint is the backdrop for INITIALS and an emoji — see .pictured below,
-       which takes it away again once there is a picture to show. A picture that
-       FAILED to load is not one: the initials come back, so the colour has to
-       come back with them (an archived author whose manifest avatar 404s was
-       drawn on the default accent while everyone beside them wore their own). */
+    display: grid;
+    flex-shrink: 0;
+    user-select: none;
+  }
+  /* The face. The tint is the backdrop for INITIALS and an emoji — see
+     .pictured below, which takes it away again once there is a picture to
+     show. A picture that FAILED to load is not one: the initials come back, so
+     the colour has to come back with them (an archived author whose manifest
+     avatar 404s was drawn on the default accent while everyone beside them
+     wore their own). */
+  .face {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
     background: var(--accent);
     color: var(--accent-fg);
     display: grid;
     place-items: center;
     font-weight: 600;
     text-transform: uppercase;
-    flex-shrink: 0;
-    user-select: none;
+  }
+  /* The hole the dot (or mood badge) sits in. Half a pixel of feather each
+     side of the radius, so the cut edge is anti-aliased like the glyph's. */
+  .face.cut {
+    mask: radial-gradient(
+      circle at calc(100% - var(--cut-c)) calc(100% - var(--cut-c)),
+      transparent calc(var(--cut-r) - 0.5px),
+      #000 calc(var(--cut-r) + 0.5px)
+    );
   }
   /* A picture gets no backplate. object-fit:cover fills the circle, so for an
      opaque image the tint was merely invisible — but a logo or avatar saved as a
@@ -111,14 +125,14 @@
      theme surface was behind it, so the same avatar was a moon in dark and an
      empty ring in light. On their own colour it is the same picture in both
      themes, and it is their colour, not the app's. */
-  .avatar.pictured {
+  .pictured .face {
     background: transparent;
   }
   img {
     width: 100%;
     height: 100%;
     object-fit: cover;
-    border-radius: 50%;
+    border-radius: inherit;
     /* Avatars fade in instead of popping — lists feel settled while loading. */
     animation: img-in var(--dur-move) ease;
   }
@@ -130,39 +144,14 @@
   :global(:root[data-motion="reduced"]) img {
     animation: none;
   }
-  /* Sized in the script (--dot, --dot-ring), with the cut-out in the colour
-     of the surface the avatar sits on. --avatar-cut lets a caller on another
-     ground (the feed, a dialog) name it; the sidebar's is the default. */
+  /* In the corner, inside the box: its centre is on a round avatar's rim. Above
+     the face and anything a caller lays over the avatar's own box. */
   .dot {
     position: absolute;
-    bottom: calc(-1 * var(--dot-ring));
-    right: calc(-1 * var(--dot-ring));
-    width: var(--dot);
-    height: var(--dot);
-    border-radius: 50%;
-    border: var(--dot-ring) solid var(--avatar-cut, var(--bg-1));
-    background: var(--ok);
-  }
-  .dot.idle {
-    background: radial-gradient(circle at 28% 28%, var(--avatar-cut, var(--bg-1)) 0 36%, var(--warn) 38%);
-  }
-  .dot.dnd {
-    background: var(--danger);
-  }
-  .dot.dnd::after {
-    content: "";
-    position: absolute;
-    left: 20%;
-    right: 20%;
-    top: 50%;
-    height: 2px;
-    margin-top: -1px;
-    border-radius: 1px;
-    background: var(--avatar-cut, var(--bg-1));
-  }
-  .dot.off {
-    background: var(--avatar-cut, var(--bg-1));
-    box-shadow: inset 0 0 0 1.5px var(--text-faint);
+    right: 0;
+    bottom: 0;
+    z-index: 1;
+    line-height: 0;
   }
   .mood {
     position: absolute;
@@ -177,8 +166,6 @@
     font-weight: 400;
     line-height: 1;
     text-transform: none;
-    background: var(--bg-1);
-    box-shadow: 0 0 0 2px var(--bg-1);
     z-index: 2;
   }
 </style>
