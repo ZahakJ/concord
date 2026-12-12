@@ -5,11 +5,27 @@ package main
 import (
 	"os"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/bridge"
 )
+
+// handOver gives carriedToken a descriptor of its own for the pipe's read end
+// and closes the test's. carriedToken closes the number it is given, and an
+// *os.File left holding that same number closed it a second time when the
+// collector got to it, by when it could be some other test's file: one run in
+// six failed in another test with "bad file descriptor".
+func handOver(t *testing.T, r *os.File) int {
+	t.Helper()
+	fd, err := syscall.Dup(int(r.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	return fd
+}
 
 // The other half of bridge.carryToken: the new image takes the token from the
 // descriptor, closes it, and keeps the variable from reaching anything it
@@ -22,7 +38,7 @@ func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
 	}
 	_, _ = w.WriteString(tok)
 	w.Close()
-	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(r.Fd())))
+	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(handOver(t, r)))
 	if got := carriedToken(); got != tok {
 		t.Fatalf("carried token %q", got)
 	}
@@ -33,7 +49,7 @@ func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
 	r, w, _ = os.Pipe()
 	_, _ = w.WriteString("not a token")
 	w.Close()
-	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(r.Fd())))
+	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(handOver(t, r)))
 	if got := carriedToken(); got != "" {
 		t.Errorf("took %q from a descriptor that carried no token", got)
 	}
@@ -44,7 +60,7 @@ func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
 	r, w, _ = os.Pipe()
 	defer w.Close()
 	_, _ = w.WriteString(tok)
-	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(r.Fd())))
+	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(handOver(t, r)))
 	got := make(chan string, 1)
 	go func() { got <- carriedToken() }()
 	select {
