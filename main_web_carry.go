@@ -25,6 +25,9 @@ func carriedToken() string {
 	if err != nil || n < 3 {
 		return ""
 	}
+	// Before anything else, the descriptor is close-on-exec again: it crossed
+	// one exec to get here and must not cross another, whatever happens below.
+	syscall.CloseOnExec(n)
 	// One read, never a wait: the token was written whole before the exec, so
 	// it is there to read, and reading to the end would hang for as long as
 	// anything else held the pipe's other end open.
