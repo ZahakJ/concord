@@ -371,6 +371,10 @@ type Service struct {
 	// declaredBots are the accounts that have said they are bots, kept
 	// across restarts (review L3). Loaded on first use; guarded by mu.
 	declaredBots map[string]bool
+	// agents: owners' grants and stamps, and what this account paired or
+	// presents (agentlink.go). Loaded on first use; guarded by agentMu.
+	agentMu sync.Mutex
+	agents  agentState
 	// govCaughtUp: a governance sync round has completed for the guild since
 	// this device joined or started; only then are handovers pinned (review
 	// F1). refusedOps: rewrites already refused, so each is reported once
