@@ -131,7 +131,8 @@ func requestAsBefore061(t *testing.T, a *Host, to peer.ID, proto protocol.ID, an
 // never half-closes still gets its answer at once, and the responder lets
 // go of the stream after answerDrain.
 func TestEndAnswerDoesNotHoldTheAnswer(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it counts the package's draining slots, which every
+	// host in the process shares.
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
