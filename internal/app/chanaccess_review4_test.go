@@ -72,6 +72,7 @@ func TestSecReview4ResignOnlyWhatWasHeld(t *testing.T) {
 	seq := owner.highestSeqBySignerLocked(guildID, owner.id.Fingerprint())
 	owner.mu.RUnlock()
 	grabACL := ChanACL{View: AccessRule{Mode: accessOnly, AllowPeople: []string{owner.id.Fingerprint()}}, Send: AccessRule{Mode: accessOpen}}
+	member.markGovCaughtUp(guildID) // it knows what it holds (snapshot)
 	grab := accessOp(owner.id, seq+1, guildID, "x-channel", grabACL)
 	grab2 := accessOp(owner.id, seq+1, guildID, "y-channel", grabACL)
 	transfer := signOp(owner.id, govOp{Seq: seq + 2, Type: "transfer_owner", Target: mF})

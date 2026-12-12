@@ -91,19 +91,21 @@ func (s *Service) pinHandoversLocked(guildID string, st GuildState) {
 	}
 }
 
-// rewritesPinLocked reports whether o is an ownership or access op by a
-// signer with a pinned handover that o would sort before. Caller holds s.mu
+// rewritesPinLocked reports whether o is an ownership op by a signer with a
+// pinned handover that o would sort before, and whether every pin it
+// rewrites is settled (refused quietly, review H2). Caller holds s.mu
 // (write).
-func (s *Service) rewritesPinLocked(guildID string, o govOp) bool {
+func (s *Service) rewritesPinLocked(guildID string, o govOp) (refused, quiet bool) {
 	if !pinRefused[o.Type] {
-		return false
+		return false, false
 	}
 	s.loadOwnerPinsLocked()
 	pins := s.ownerPins[guildID]
 	if len(pins) == 0 {
-		return false
+		return false, false
 	}
 	signer, h := o.signerFpr(), o.hash()
+	quiet = true
 	for _, p := range pins {
 		if p.Signer != signer || p.Hash == h {
 			continue
@@ -111,10 +113,11 @@ func (s *Service) rewritesPinLocked(guildID string, o govOp) bool {
 		before := o.Seq < p.Seq ||
 			o.Seq == p.Seq && (o.Time < p.Time || o.Time == p.Time && h < p.Hash)
 		if before {
-			return true
+			refused = true
+			quiet = quiet && p.Settled
 		}
 	}
-	return false
+	return refused, refused && quiet
 }
 
 // noteGovResponder records an account that served this device the guild's
@@ -217,11 +220,14 @@ func (s *Service) OwnerConflict(guildID string) int64 {
 }
 
 // ResolveOwnerConflict ends a refused rewrite of the ownership chain (review
-// G1). keep: the user trusts the owner this device already knew; the pins
-// stay and access is followed again. Otherwise this device drops its pins and
-// what it refused, and asks the members again: the fold re-judges both
-// handovers, and pins once the log is caught up.
-func (s *Service) ResolveOwnerConflict(guildID string, keep bool) error {
+// G1): the user keeps the owner this device knew. The pins become settled
+// (review H2): a later rewrite against them by the same signer is refused
+// without a new dispute, so a former owner cannot close the guild's channels
+// again and again. There is deliberately no "ask the members again": it
+// would drop the pins and let the backdated handover win the fold, one click
+// away on a prompt the attacker can raise (review H1). A device that pinned
+// the wrong owner leaves the guild and joins again.
+func (s *Service) ResolveOwnerConflict(guildID string) error {
 	s.mu.Lock()
 	s.loadOwnerPinsLocked()
 	if s.ownerConflicts[guildID] == 0 {
@@ -229,29 +235,19 @@ func (s *Service) ResolveOwnerConflict(guildID string, keep bool) error {
 		return nil
 	}
 	delete(s.ownerConflicts, guildID)
-	if !keep {
-		delete(s.ownerPins, guildID)
-		delete(s.refusedOps, guildID)
-		delete(s.govCaughtUp, guildID)
-		delete(s.govResponders, guildID)
+	pins := s.ownerPins[guildID]
+	for i := range pins {
+		pins[i].Settled = true
 	}
 	s.rebuildGovStateLocked(guildID)
 	s.mu.Unlock()
 	if s.store != nil {
-		if keep {
-			if err := s.store.ClearOwnerConflict(guildID); err != nil {
-				return err
-			}
-		} else if err := s.store.DeleteGuildOwnerPins(guildID); err != nil {
+		if err := s.store.SettleOwnerConflict(guildID); err != nil {
 			return err
 		}
 	}
 	s.emitGuildUpdate()
-	if !keep {
-		go s.syncGuildFromAnyPeer(guildID)
-	} else {
-		s.maybeResign(guildID)
-	}
+	s.maybeResign(guildID)
 	return nil
 }
 
@@ -313,7 +309,10 @@ func (s *Service) noteHandoverLocked(guildID string, prev GuildState, hadPrev bo
 		delete(s.preHandover, guildID)
 		return
 	}
-	if hadPrev && prev.owner != self && prev.owner != "" {
+	// Only a device already caught up before the handover knows what it held
+	// (review: a fresh second device of the new owner would otherwise take
+	// a record planted alongside the handover for one it had).
+	if hadPrev && prev.owner != self && prev.owner != "" && s.govCaughtUp[guildID] {
 		if s.preHandover == nil {
 			s.preHandover = map[string]heldSnapshot{}
 		}

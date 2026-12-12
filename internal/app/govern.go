@@ -272,8 +272,8 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		// The same guard for every path, for the ops that move or use
 		// ownership: dated before a handover its signer made (ownerpin.go).
 		// After the dedup: an op already held is no rewrite.
-		if s.rewritesPinLocked(guildID, o) {
-			if s.firstRefusalLocked(guildID, hash) {
+		if refused, quiet := s.rewritesPinLocked(guildID, o); refused {
+			if !quiet && s.firstRefusalLocked(guildID, hash) {
 				rewrote = true
 			}
 			continue

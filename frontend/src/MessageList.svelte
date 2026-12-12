@@ -261,12 +261,13 @@
     await nudge();
   }
   // A refused change of owner (app/ownerpin.go): keep the owner this device
-  // knew, or drop its pins and ask the members again.
-  async function resolveOwnerConflict(keep) {
+  // knew. There is no other way out here on purpose: one that dropped the
+  // pins would hand the guild to the rewrite.
+  async function resolveOwnerConflict() {
     try {
-      await api.resolveOwnerConflict(S.activeGuildId, keep);
+      await api.resolveOwnerConflict(S.activeGuildId);
       await refreshGuilds();
-      flash(keep ? "Kept the owner this device knew" : "Asking the members again", "success");
+      flash("Kept the owner this device knew", "success");
     } catch (err) {
       flash(err);
     }
@@ -1539,10 +1540,10 @@
     <span class="oos-dot"></span>
     <span class="oos-text">
       This device turned down a change of owner dated before an earlier handover, signed by the member who handed the guild on.
-      Until you decide, channels with access settings are closed to everyone here. Check with the other members who owns the guild.
+      Until you decide, channels with access settings are closed to everyone here. Check with the other members who owns the guild;
+      if this device has the wrong owner, leave the guild and join it again.
     </span>
-    <button class="oos-act" onclick={() => resolveOwnerConflict(true)}>Keep the owner I know</button>
-    <button class="oos-act" onclick={() => resolveOwnerConflict(false)}>Ask the members again</button>
+    <button class="oos-act" onclick={resolveOwnerConflict}>Keep the owner I know</button>
   </div>
 {:else if activeGuild()?.heldLate}
   <!-- For the owner: access records signed by a former owner reached this
