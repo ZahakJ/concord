@@ -7,6 +7,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "../harness.mjs";
 
+// A staged attachment on a phone: a chip in the strip above the field
+// (ChipStrip.svelte), not the desktop's .attach-tray card.
+const STAGED = '[aria-label="Attached to this message"] [role="listitem"]';
+
 // A 2x2 PNG, small enough to write inline.
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8DwnwEIGBmQAQMAKf4C/k9rnZgAAAAASUVORK5CYII=",
@@ -56,7 +60,7 @@ test("phone: the composer keeps focus after a tap on Send", async ({ world, asse
 
   step("picture with a caption");
   await a.attach(pic);
-  await waitFor(async () => (await p.locator(".attach-tray .att-chip").count()) === 1, { message: "the picture to be staged" });
+  await waitFor(async () => (await p.locator(STAGED).count()) === 1, { message: "the picture to be staged" });
   await box.fill("a picture and its caption");
   await sendBtn().tap();
   await waitFor(async () => (await sentImages()) === 1, { message: "the captioned picture to be sent" });
@@ -64,7 +68,7 @@ test("phone: the composer keeps focus after a tap on Send", async ({ world, asse
 
   step("picture alone");
   await a.attach(pic);
-  await waitFor(async () => (await p.locator(".attach-tray .att-chip").count()) === 1, { message: "the picture to be staged" });
+  await waitFor(async () => (await p.locator(STAGED).count()) === 1, { message: "the picture to be staged" });
   await sendBtn().tap();
   await waitFor(async () => (await sentImages()) === 2, { message: "the picture to be sent" });
   await assertFocus("a picture send without a caption");

@@ -11,6 +11,10 @@
 // driven through a ClipboardEvent, which is what the toolbar's Paste fires.
 import { test } from "../harness.mjs";
 
+// A staged attachment on a phone: a chip in the strip above the field
+// (ChipStrip.svelte), not the desktop's .attach-tray card.
+const STAGED = '[aria-label="Attached to this message"] [role="listitem"]';
+
 const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8DwnwEIGBmQAQMAKf4C/k9rnZgAAAAASUVORK5CYII=";
 
 test("phone: the composer, the edit box and Select text leave long-press to the system", async ({
@@ -114,7 +118,7 @@ test("phone: pasting an image into the composer stages it as an attachment", asy
     return ev.defaultPrevented;
   }, PNG_B64);
   assert.ok(prevented, "the composer took the image paste itself");
-  await waitFor(async () => (await a.page.locator(".attach-tray .att-chip").count()) === 1, {
+  await waitFor(async () => (await a.page.locator(STAGED).count()) === 1, {
     timeout: 10000,
     message: "the pasted image to be staged",
   });
@@ -132,7 +136,7 @@ test("phone: pasting an image into the composer stages it as an attachment", asy
   await paste("empty.png", "");
   await a.page.getByText("empty.png is empty", { exact: false }).first().waitFor({ timeout: 10000 });
   await paste("broken.png", btoa("this is not a picture at all"));
-  await waitFor(async () => (await a.page.locator(".attach-tray .att-chip").count()) === 2, {
+  await waitFor(async () => (await a.page.locator(STAGED).count()) === 2, {
     timeout: 10000,
     message: "the undecodable image to be staged as a file",
   });
