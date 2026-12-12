@@ -8,6 +8,7 @@
   // IS HERE, and WHO CAN DO WHAT. Everything it does is a call the app already
   // made from somewhere else — the row overflow is the same shared moderation
   // menu the card's ⋯ and the member list's right-click render.
+  import { mutedTitle } from "../lib/muteend.js";
   import RailShell from "./RailShell.svelte";
   import { humanError } from "../lib/errors.js";
   import Icon from "../Icon.svelte";
@@ -253,7 +254,7 @@
                 {#if m.isOwner}<span class="badge owner">Owner</span>{/if}
                 {#if m.isHeir}<span class="badge heir">Heir</span>{/if}
                 {#if m.pending}<span class="badge">Invited</span>{/if}
-                {#if m.mutedUntil > Date.now() / 1000}<span class="badge muted-b">Muted</span>{/if}
+                {#if m.mutedUntil > Date.now() / 1000}<span class="badge muted-b" title={mutedTitle(m.mutedUntil)}>Muted</span>{/if}
               </td>
               <td class="fpr">
                 <button

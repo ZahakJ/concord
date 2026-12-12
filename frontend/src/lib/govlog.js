@@ -13,6 +13,7 @@
 // the app gets.
 
 import { PERM_LIST, has } from "./perms.js";
+import { muteHasNoEnd } from "./muteend.js";
 
 // The filter groups. Order is the order the chips appear in.
 export const GOV_FILTERS = [
@@ -136,6 +137,7 @@ function baseSentence(e) {
     case "readmit":
       return [who, text(" allowed "), whom(), text(" back in")];
     case "mute":
+      if (muteHasNoEnd(e.until)) return [who, text(" muted "), whom(), text(" until unmuted")];
       return e.until > 0
         ? [who, text(" muted "), whom(), text(" until "), { k: "time", v: e.until * 1000 }]
         : [who, text(" muted "), whom()];

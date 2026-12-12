@@ -25,11 +25,14 @@ import {
 } from "./state.svelte.js";
 import { api } from "./api.js";
 import { PERM, PERM_ALL, has, adminRoleOf, permLabels } from "./perms.js";
+import { MUTE_NO_END, mutedTitle } from "./muteend.js";
 
 // The durations the picker offers. A mute is a cool-off, and the shape of a
 // cool-off is minutes-to-days: sixty seconds for "stop typing", a week for
-// "come back when the thread is over". Anything longer is a kick, and saying
-// so is better than a timeout nobody remembers setting.
+// "come back when the thread is over". A longer TIMEOUT is really a kick, and
+// saying so is better than one nobody remembers setting. The exception is the
+// mute that is not a timeout at all — a bot made listen-only, say — which is
+// "No end", last, and lasts until someone unmutes.
 export const MUTE_DURATIONS = [
   { minutes: 1, label: "60 seconds" },
   { minutes: 5, label: "5 minutes" },
@@ -37,9 +40,11 @@ export const MUTE_DURATIONS = [
   { minutes: 60, label: "1 hour" },
   { minutes: 1440, label: "1 day" },
   { minutes: 10080, label: "1 week" },
+  { minutes: MUTE_NO_END, label: "No end" },
 ];
 
 export function muteDurationLabel(minutes) {
+  if (minutes < 0) return "no end";
   const hit = MUTE_DURATIONS.find((d) => d.minutes === minutes);
   if (hit) return hit.label;
   if (minutes >= 1440) return `${Math.round(minutes / 1440)} days`;
@@ -57,7 +62,7 @@ export async function muteMember(mem, minutes, reason) {
   try {
     await api.muteMember(S.activeGuildId, mem.fingerprint, minutes, reason || "");
     await refreshRightPanel();
-    flash(`Muted for ${muteDurationLabel(minutes)}`, "success");
+    flash(minutes < 0 ? "Muted until unmuted" : `Muted for ${muteDurationLabel(minutes)}`, "success");
   } catch (err) {
     flash(err);
   }
@@ -209,6 +214,9 @@ export function moderationItems(mem, { close } = {}) {
     },
     canMute && {
       label: muted ? "Unmute" : "Mute…",
+      // When it would lift by itself, if ever: "Muted until unmuted" is the
+      // one a moderator most needs to see before deciding.
+      sub: muted ? mutedTitle(mem.mutedUntil) : undefined,
       icon: muted ? "micOff" : "mic",
       onClick: go(() => (muted ? unmuteMember(mem) : openMuteDialog(mem))),
     },

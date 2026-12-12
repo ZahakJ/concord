@@ -74,7 +74,9 @@ A removed member can still connect through members' devices as a relay until tho
 
 ## Muting a member
 
-Members with **Mute members** can choose **Mute…** on a member and pick how long: 60 seconds, 5 minutes, 10 minutes, 1 hour, 1 day, 1 week, or a custom time up to one week. A muted member cannot send messages in the guild until the mute ends or someone chooses **Unmute**. A mute does not affect calls.
+Members with **Mute members** can choose **Mute…** on a member and pick how long: 60 seconds, 5 minutes, 10 minutes, 1 hour, 1 day, 1 week, a custom time up to one week, or **No end**. A muted member cannot send messages in the guild until the mute ends or someone chooses **Unmute**. A mute does not affect calls.
+
+A mute with **No end** lasts until someone with **Mute members** unmutes them. Use it for a bot that should only listen, or for a member you want to talk to before they post again. The member list, the member's menu and the moderation log show it as muted *until unmuted*, and the member sees the same in their message box. Apps older than this feature keep them muted too, but may show the end as a date in the year 9999.
 
 ## In calls
 

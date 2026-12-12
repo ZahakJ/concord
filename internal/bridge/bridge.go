@@ -2980,7 +2980,8 @@ func (b *Bridge) UnbanMember(guildID, fingerprint string) error {
 	return svc.UnbanMember(guildID, fingerprint)
 }
 
-// MuteMember times a member out for `minutes` (mute-members).
+// MuteMember times a member out for `minutes` (mute-members); a negative
+// value mutes with no end (app.MuteNoEnd).
 func (b *Bridge) MuteMember(guildID, fingerprint string, minutes int, reason string) error {
 	svc, err := b.service()
 	if err != nil {

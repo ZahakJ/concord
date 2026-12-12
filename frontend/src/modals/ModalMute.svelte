@@ -6,6 +6,7 @@
   import Select from "../Select.svelte";
   import { S } from "../lib/state.svelte.js";
   import { MUTE_DURATIONS, muteMember } from "../lib/moderation.svelte.js";
+  import { MUTE_NO_END } from "../lib/muteend.js";
 
   let { onClose } = $props();
 
@@ -23,6 +24,7 @@
   // A week is the ceiling the service clamps to as well, so the dialog cannot
   // promise something the op would quietly shorten.
   const tooLong = $derived(chosen > 10080);
+  const noEnd = $derived(!custom && minutes === MUTE_NO_END);
 
   async function apply() {
     if (!mem || tooLong) return;
@@ -50,6 +52,13 @@
     />
   </div>
 
+  {#if noEnd}
+    <p role="status">
+      No timer: they stay muted until someone with Mute members unmutes them. For a bot that should
+      only listen, or a member you mean to talk to first.
+    </p>
+  {/if}
+
   {#if custom}
     <div class="fld custom">
       <label class="c-num">
@@ -71,7 +80,7 @@
       </div>
     </div>
     {#if tooLong}
-      <p class="warn-line" role="status">A mute tops out at one week — past that, kick instead.</p>
+      <p class="warn-line" role="status">A timed mute tops out at one week. Pick “No end” to mute until unmuted, or kick instead.</p>
     {/if}
   {/if}
 

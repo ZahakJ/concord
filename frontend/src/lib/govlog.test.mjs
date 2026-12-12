@@ -108,6 +108,7 @@ eq(
   "Ada muted Ben until " + new Date(1000000000).toISOString(),
   "mute until",
 );
+eq(govSentenceText(e({ type: "mute", until: 253402300799 })), "Ada muted Ben until unmuted", "mute with no end");
 eq(
   govSentenceText(e({ type: "role_upsert", roleName: "Moderator", created: true })),
   "Ada created the role Moderator",
