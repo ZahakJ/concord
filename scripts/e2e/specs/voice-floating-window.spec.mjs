@@ -57,7 +57,7 @@ test("the floating call window follows you out of the call's room and back", asy
     async () => (await dock(a).locator("video").first().evaluate((v) => v.videoWidth).catch(() => 0)) > 0,
     { timeout: 45000, message: "a live picture in the window" },
   );
-  assert.match(await dock(a).locator(".share-tag").innerText(), /Bashir's screen/);
+  assert.match(await dock(a).locator(".share-name").innerText(), /Bashir's screen/);
   await shot(a, "window with share");
 
   step("Return opens the call: no window over the stage, nor over the room's own chat");
