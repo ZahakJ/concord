@@ -168,6 +168,15 @@ type GuildState struct {
 	// slow mode: each honest client prunes its own copy, and no client can
 	// reach into anyone else's. The UI has to say so.
 	Retention map[string]int64
+	// ChanAccess is each restricted channel's access record (chanaccess.go);
+	// a channel with no entry is open. Bots is the moderator-set bot mark.
+	// Both are folded only from ops bound to this guild (guildID).
+	ChanAccess map[string]ChanACL
+	Bots       map[string]bool
+	// guildID is the guild this log belongs to, set by the replay entry point.
+	// The channel-access ops carry it and are refused when it does not match,
+	// or when the fold was not told (replayGuildOps without a guild).
+	guildID string
 	// owner is the CURRENT owner's account fingerprint as computed by replay:
 	// the founding owner unless a valid transfer_owner chain moved it.
 	// Unexported because it is derived — Owner() is the read, and every
@@ -198,6 +207,8 @@ func newGuildState() GuildState {
 		Muted:       map[string]int64{},
 		SlowMode:    map[string]int64{},
 		Retention:   map[string]int64{},
+		ChanAccess:  map[string]ChanACL{},
+		Bots:        map[string]bool{},
 	}
 }
 
@@ -314,8 +325,16 @@ func replayGuildOpsRecording(owner []byte, ops []govOp, record bool) (GuildState
 }
 
 func replayGuildOpsVerifying(owner []byte, ops []govOp, record bool, verify func(govOp) bool) (GuildState, map[string]opVerdict) {
+	return replayGuildOpsIn("", owner, ops, record, verify)
+}
+
+// replayGuildOpsIn is the replay with the guild named, which the ops bound to
+// a guild (channel_access, bot_mark) need. Every service-level fold goes
+// through here; the guild-less forms above remain for tests of the older ops.
+func replayGuildOpsIn(guildID string, owner []byte, ops []govOp, record bool, verify func(govOp) bool) (GuildState, map[string]opVerdict) {
 	cur := identity.FingerprintOf(owner)
 	st := newGuildState()
+	st.guildID = guildID
 	var verdicts map[string]opVerdict
 	if record {
 		verdicts = make(map[string]opVerdict, len(ops))
@@ -596,6 +615,8 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if o.Name == "" {
 			return false
 		}
+	case "channel_access", "bot_mark":
+		return st.applyChanAccessOp(cur, signer, o)
 	default:
 		// An op type this build does not know folds to nothing, and says so.
 		return false

@@ -3201,6 +3201,48 @@ func (b *Bridge) GuildRetention(guildID string) (int64, error) {
 	return svc.RetentionSeconds(guildID, ""), nil
 }
 
+// ChannelAccess reads a channel's access record and who it adds up to among
+// the guild's members. previewJSON, when not empty, is an unsaved record: the
+// answer is what saving it would do (the settings screen's roster preview),
+// computed by the node's own CanSee rather than re-implemented in JavaScript.
+func (b *Bridge) ChannelAccess(guildID, channelID, previewJSON string) (appsvc.ChannelAccessView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.ChannelAccessView{}, err
+	}
+	var preview *appsvc.ChanACL
+	if previewJSON != "" {
+		var a appsvc.ChanACL
+		if err := json.Unmarshal([]byte(previewJSON), &a); err != nil {
+			return appsvc.ChannelAccessView{}, fmt.Errorf("bridge: bad access record: %w", err)
+		}
+		preview = &a
+	}
+	return svc.ChannelAccess(guildID, channelID, preview), nil
+}
+
+// SetChannelAccess replaces a channel's access record (owner, manage-guild).
+func (b *Bridge) SetChannelAccess(guildID, channelID, aclJSON string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	var a appsvc.ChanACL
+	if err := json.Unmarshal([]byte(aclJSON), &a); err != nil {
+		return fmt.Errorf("bridge: bad access record: %w", err)
+	}
+	return svc.SetChannelAccess(guildID, channelID, a)
+}
+
+// MarkBot sets or clears the governance bot mark (owner, manage-members).
+func (b *Bridge) MarkBot(guildID, fingerprint string, bot bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.MarkBot(guildID, fingerprint, bot)
+}
+
 // SetSlowMode sets a channel's governed posting interval (manage-channels;
 // 0 turns it off).
 func (b *Bridge) SetSlowMode(guildID, channelID string, seconds int) error {
@@ -4957,6 +4999,12 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.GuildRetention(argStr(args, 0))
 	case "SetSlowMode":
 		return nil, b.SetSlowMode(argStr(args, 0), argStr(args, 1), argInt(args, 2))
+	case "ChannelAccess":
+		return b.ChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "SetChannelAccess":
+		return nil, b.SetChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "MarkBot":
+		return nil, b.MarkBot(argStr(args, 0), argStr(args, 1), argBool(args, 2))
 	case "MuteMember":
 		return nil, b.MuteMember(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
 	case "UnmuteMember":
