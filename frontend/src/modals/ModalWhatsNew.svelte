@@ -555,22 +555,43 @@
     height: 32px;
     padding: 0;
   }
+  /* The current slide is a pill that grows in width, not a dot scaled
+     sideways: a scaled circle blurs and smears into its neighbours. */
   .dot span {
-    width: 8px;
-    height: 8px;
+    display: block;
+    width: 7px;
+    height: 7px;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--stage-ink-muted) 55%, transparent);
+    background: color-mix(in srgb, var(--stage-ink-muted) 38%, transparent);
     transition:
-      transform var(--dur-stage) var(--ease-spring),
-      opacity var(--dur-stage) ease;
+      width var(--dur-stage) var(--ease-spring),
+      background-color var(--dur-stage) ease,
+      box-shadow var(--dur-stage) ease;
+  }
+  .dot:hover span {
+    background: color-mix(in srgb, var(--stage-ink-muted) 70%, transparent);
   }
   .dot.done span {
-    background: var(--aurora-1);
-    opacity: 0.6;
+    background: color-mix(in srgb, var(--aurora-1) 55%, transparent);
   }
   .dot.on span {
+    width: 22px;
     background: var(--aurora-ink);
-    transform: scaleX(2.6);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--aurora-2) 22%, transparent),
+      0 2px 10px color-mix(in srgb, var(--aurora-1) 45%, transparent);
+  }
+  .dot:focus-visible {
+    outline: none;
+  }
+  .dot:focus-visible span {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-ring-offset);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot span {
+      transition: none;
+    }
   }
   .go {
     display: inline-flex;
