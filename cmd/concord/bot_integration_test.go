@@ -250,15 +250,16 @@ func TestBotAttachEndToEnd(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := func() *app.Service {
-		svc, err := app.Start(ctx, app.Config{DataDir: t.TempDir(), Passphrase: "test-pass", DisableMDNS: true})
+	start := func(dir string) *app.Service {
+		svc, err := app.Start(ctx, app.Config{DataDir: dir, Passphrase: "test-pass", DisableMDNS: true})
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		t.Cleanup(func() { _ = svc.Close() })
 		return svc
 	}
-	alice, botSvc := start(), start()
+	botHome := t.TempDir()
+	alice, botSvc := start(t.TempDir()), start(botHome)
 	var mu sync.Mutex
 	var pics []domain.Message
 	alice.OnMessage(func(m domain.Message) {
@@ -279,12 +280,13 @@ func TestBotAttachEndToEnd(t *testing.T) {
 	}
 
 	const secret = "GPS 51.4779N 0.0015W"
-	pic := filepath.Join(t.TempDir(), "shot.png")
+	outbox := t.TempDir()
+	pic := filepath.Join(outbox, "shot.png")
 	if err := os.WriteFile(pic, pngWithText(t, 4, 3, "Location", secret), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	h := startBot(t, ctx, botSvc)
+	h := startBot(t, ctx, botSvc, func(b *bot) { b.home, b.filesRoot = botHome, outbox })
 	var seen []map[string]any
 	h.await("ready", 10*time.Second, &seen, nil)
 	h.send(fmt.Sprintf(`{"cmd":"join","invite":%q}`, code))

@@ -357,8 +357,8 @@ type bot struct {
 	// 0600). Empty means fetch is unavailable.
 	fetchDir string
 	// home is the bot's data directory, whose identity files "attach" never
-	// sends; filesRoot, when set (CONCORD_BOT_FILES), is the one directory
-	// "attach" may read from.
+	// sends; filesRoot (CONCORD_BOT_FILES) is the one directory "attach" may
+	// read from, and without it "attach" is off. Both are absolute.
 	home, filesRoot string
 }
 
@@ -976,8 +976,16 @@ func runBot() error {
 	fmt.Fprintf(os.Stderr, "concord bot %s running in %s\n", svc.Fingerprint(), dataDir)
 	b := newBot(svc)
 	b.fetchDir = filepath.Join(dataDir, "files", "fetched")
-	b.home = dataDir
-	b.filesRoot = os.Getenv("CONCORD_BOT_FILES")
+	// Absolute once, here: the checks in openBotFile compare against them,
+	// and a relative path would relate to nothing.
+	if b.home, err = filepath.Abs(dataDir); err != nil {
+		return err
+	}
+	if root := os.Getenv("CONCORD_BOT_FILES"); root != "" {
+		if b.filesRoot, err = filepath.Abs(root); err != nil {
+			return err
+		}
+	}
 	// Nothing fetched outlives the process that fetched it.
 	_ = os.RemoveAll(b.fetchDir)
 	defer os.RemoveAll(b.fetchDir)
