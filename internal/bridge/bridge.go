@@ -1881,6 +1881,9 @@ func (b *Bridge) JoinVoice(channelID string) error {
 // CodeHeldElsewhere unless take is set; with it, the call moves to this page
 // and the other is told on "voice-seat".
 func (b *Bridge) JoinVoiceFor(channelID, clientID string, take bool) error {
+	if len(clientID) > maxClientIDLen {
+		return errClientIDTooLong
+	}
 	svc, err := b.service()
 	if err != nil {
 		return err
