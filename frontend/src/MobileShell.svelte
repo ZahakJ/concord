@@ -769,19 +769,21 @@
           onclick={goHome}
           use:longpress={{ handler: () => openGuildSwitcher(null) }}
         >
+          <span class="tab-pill">
           <span class="tab-ic">
             <Icon name="hash" size={22} />
             {#if homeUnread.mentions > 0}<span class="tab-badge"><Badge count={homeUnread.mentions} ring="var(--bg-1)" /></span>
             {:else if homeUnread.count > 0}<span class="tab-dot"><Badge dot ring="var(--bg-1)" /></span>{/if}
           </span>
-          <span class="tab-lbl">Guilds</span>
+          <span class="tab-lbl">Guilds</span></span>
         </button>
         <button class="tab" class:on={tab === "messages"} aria-current={tab === "messages" ? "page" : undefined} onclick={goMessages}>
+          <span class="tab-pill">
           <span class="tab-ic">
             <Icon name="bubble" size={22} />
             {#if dmUnread > 0}<span class="tab-badge"><Badge count={dmUnread} ring="var(--bg-1)" /></span>{/if}
           </span>
-          <span class="tab-lbl">Messages</span>
+          <span class="tab-lbl">Messages</span></span>
         </button>
         <button
           class="tab"
@@ -790,11 +792,12 @@
           aria-label={S.inbox.unread > 0 ? `Inbox — ${S.inbox.unread} unread` : "Inbox"}
           onclick={() => openTab("inbox")}
         >
+          <span class="tab-pill">
           <span class="tab-ic">
             <Icon name="bell" size={22} />
             {#if S.inbox.unread > 0}<span class="tab-badge"><Badge count={S.inbox.unread} ring="var(--bg-1)" /></span>{/if}
           </span>
-          <span class="tab-lbl" aria-hidden="true">Inbox</span>
+          <span class="tab-lbl" aria-hidden="true">Inbox</span></span>
         </button>
         <button
           class="tab"
@@ -803,6 +806,7 @@
           aria-label="You — profile and settings"
           onclick={() => openTab("you")}
         >
+          <span class="tab-pill">
           <span class="tab-ic tab-me">
             <Avatar
               name={S.displayName}
@@ -812,7 +816,7 @@
               size={24}
             />
           </span>
-          <span class="tab-lbl" aria-hidden="true">You</span>
+          <span class="tab-lbl" aria-hidden="true">You</span></span>
         </button>
       </nav>
       <div class="home-dim" style:opacity={(1 - home) * 0.45}></div>
@@ -1263,28 +1267,34 @@
      own ground is opaque so the list scrolls under it cleanly, and it runs
      on under the gesture-bar inset to the screen's edge: the bar owns the
      strip beneath it rather than leaving it to whatever is behind. Content
-     box, so the inset adds to the 58px rather than coming out of the tabs. */
+     box, so the inset adds to the 62px rather than coming out of the tabs. */
   .tabbar {
     flex: none;
     display: flex;
     align-items: stretch;
     box-sizing: content-box;
-    height: 58px;
+    /* 62: room for the pill (icon over label, 50 high) with air above and
+       below it, inside the bar. */
+    height: 62px;
     background: var(--bg-1);
     border-top: 1px solid var(--border);
     padding: 0 var(--sp-1) var(--inset-b);
   }
+  /* Each tab is the full quarter of the bar (the touch target); what is drawn
+     is the pill inside it: icon over label, centred on even padding. The
+     current section's pill fills with the accent's light and its ink turns
+     accent, so the whole of "where you are" — symbol and word — sits inside
+     one shape instead of a bubble behind the icon with the word hanging
+     under it. The radius is the theme's card radius, so a squared theme pack
+     gets a squared pill. */
   .tab {
     flex: 1;
     min-width: 0;
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
     padding: 0;
     border: none;
-    border-radius: var(--radius-md);
     background: transparent;
     color: var(--text-muted);
     font-size: var(--fs-micro);
@@ -1292,52 +1302,77 @@
     -webkit-user-select: none;
     user-select: none;
     -webkit-tap-highlight-color: transparent;
-    transition: color var(--dur-quick) ease;
   }
-  .tab:active {
-    color: var(--text);
+  .tab:focus-visible {
+    outline: none;
   }
-  .tab.on {
+  .tab-pill {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    box-sizing: border-box;
+    /* One width for every pill, so moving between sections does not change
+       the shape; it narrows only on a screen whose tabs are narrower. */
+    width: 84px;
+    max-width: calc(100% - 6px);
+    padding: 6px 8px;
+    border-radius: var(--radius-lg);
+    transition:
+      color var(--dur-quick) ease,
+      transform var(--dur-quick) ease;
+  }
+  .tab-pill::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+    opacity: 0;
+    transform: scale(0.82);
+    transition:
+      opacity var(--dur-standard) var(--ease-out),
+      transform var(--dur-move) var(--ease-spring);
+  }
+  .tab:active .tab-pill {
     color: var(--text);
-    font-weight: 600;
+    transform: scale(var(--press-scale));
+  }
+  .tab.on .tab-pill {
+    color: var(--accent-hover);
+    font-weight: 650;
+  }
+  .tab.on .tab-pill::before {
+    opacity: 1;
+    transform: none;
+  }
+  .tab:focus-visible .tab-pill {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  :global(:root[data-motion="reduced"]) .tab-pill,
+  :global(:root[data-motion="reduced"]) .tab-pill::before {
+    transform: none;
+    transition: opacity var(--dur-quick) linear;
   }
   .tab-ic {
     position: relative;
     display: grid;
     place-items: center;
     width: 28px;
-    height: 26px;
-    isolation: isolate;
-  }
-  /* 0.63: the current section sits on a pill of the accent's light. It grows
-     in from the icon's centre (transform and opacity only) and is identity
-     under reduced motion, where it simply appears. */
-  .tab-ic::before {
-    content: "";
-    position: absolute;
-    inset: -3px -16px;
-    z-index: -1;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    opacity: 0;
-    transform: scaleX(0.55);
-    transition:
-      opacity var(--dur-standard) var(--ease-out),
-      transform var(--dur-move) var(--ease-spring);
-  }
-  .tab.on .tab-ic::before {
-    opacity: 1;
-    transform: none;
-  }
-  .tab.on .tab-ic {
-    color: var(--accent-hover);
+    height: 24px;
   }
   .tab-lbl {
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    line-height: 1;
+    line-height: 1.1;
+    letter-spacing: 0.01em;
   }
   /* Where the unread mark sits on a tab's icon; the mark itself is <Badge>,
      an accent count (never red) or the quiet dot, cut out of the bar's own
