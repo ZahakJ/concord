@@ -153,7 +153,13 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 			if a.Action == "join" && from != s.host.PeerID() && s.InVoiceRoom(channelID) {
 				s.reachCallPeer(channelID, from)
 			}
+			ready := s.noteVoiceRoom(from, channelID, a.Action)
 			s.emitVoicePresence(from.String(), fpr, channelID, a.Action, a.Target, dest)
+			// What they signalled ahead of this join goes up after it, so the
+			// page has them on its roster by then (voiceroom.go).
+			for _, d := range ready {
+				s.emitVoiceSignal(from.String(), channelID, d)
+			}
 		}
 	})
 }

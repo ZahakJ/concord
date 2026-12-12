@@ -4798,6 +4798,7 @@ function initEvents() {
         if (shunned[v.from] && Date.now() < shunned[v.from].until) return;
         if (!S.voicePeerFpr[v.from] && callSettled()) playVoiceJoin();
         S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: v.fingerprint };
+        replayHeldSignals(v.from);
         S.voice.mesh.handlePresence(v.from, v.action);
       } else {
         dropVoicePeer(v.from);
@@ -4825,6 +4826,14 @@ function initEvents() {
         const fpr = own(own(S.voiceRosters, S.voice.channelId) || {}, v.from)?.fingerprint;
         if (fpr) S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: fpr };
       }
+      // THE DOOR, signal side. A peer connection carries our microphone, so
+      // one is made only for a peer the presence handler let in: on our
+      // roster for this room and past the lock (voicePeerFpr is set only
+      // there). Anything else is held for a moment, since an offer can land
+      // just before the presence that goes with it, and replayed when that
+      // presence is let in; otherwise it lapses. Before this, any member could
+      // skip the room and the door and offer straight in.
+      if (!signalLetIn(v.from, v.channelId)) return holdSignal(v);
       S.voice.mesh.handleSignal(v.from, v.data, v.channelId);
     }
   });
@@ -4984,6 +4993,40 @@ const announcedKnocks = new Set();
 // media connection, forgets their name and their connection state, and says so
 // out loud. The single exit for a departing peer, whether they said goodbye or
 // simply stopped answering.
+// The signal-side door (see the voice-signal handler): a signal makes or feeds
+// a peer connection only from a peer the presence handler has let in.
+const HELD_SIGNAL_MS = 10000;
+const HELD_SIGNAL_MAX = 64;
+const heldSignals = {}; // peerId -> [{ v, at }]
+function signalLetIn(peerId, channelId) {
+  if (!S.voice || channelId !== S.voice.channelId) return false;
+  return !!own(S.voicePeerFpr, peerId) || S.voice.mesh.peers.has(peerId);
+}
+function holdSignal(v) {
+  const now = Date.now();
+  const list = (own(heldSignals, v.from) || []).filter((h) => now - h.at < HELD_SIGNAL_MS);
+  if (list.length >= HELD_SIGNAL_MAX) return;
+  if (!list.length && Object.keys(heldSignals).length >= HELD_SIGNAL_MAX) {
+    for (const [p, hs] of Object.entries(heldSignals)) {
+      if (now - hs[hs.length - 1].at >= HELD_SIGNAL_MS) delete heldSignals[p];
+    }
+    if (Object.keys(heldSignals).length >= HELD_SIGNAL_MAX) return;
+  }
+  list.push({ v, at: now });
+  heldSignals[v.from] = list;
+}
+function replayHeldSignals(peerId) {
+  const list = own(heldSignals, peerId);
+  if (!list) return;
+  delete heldSignals[peerId];
+  const now = Date.now();
+  for (const { v, at } of list) {
+    if (now - at < HELD_SIGNAL_MS && signalLetIn(v.from, v.channelId)) {
+      S.voice.mesh.handleSignal(v.from, v.data, v.channelId);
+    }
+  }
+}
+
 function dropVoicePeer(peerId, { quiet = false } = {}) {
   if (!S.voice) return;
   // "Did we know them" decides whether anything audible happens: the roster

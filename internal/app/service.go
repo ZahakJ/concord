@@ -187,6 +187,11 @@ type Service struct {
 	callReach callReach
 	// signalLog replaces log.Printf for a lost call signal; tests only.
 	signalLog func(string, ...any)
+	// voicePeers: channel -> node -> when its last "join" was heard there;
+	// voiceHolds: signals that came ahead of their sender's join (voiceroom.go).
+	// Both guarded by voiceMu.
+	voicePeers map[string]map[peer.ID]time.Time
+	voiceHolds map[peer.ID][]voiceHeld
 	// voiceWatched marks voice channels whose presence topic we passively listen
 	// to (for every voice channel in every guild), so the sidebar can show who's
 	// in a call without us having to join it — guild-wide voice presence.
@@ -1558,6 +1563,11 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		// member of the guild whose call the blob is about (signalAllowed).
 		ch := s.signalAllowed(from, data)
 		if ch == "" {
+			return
+		}
+		// …and a member has to be IN the room, not just in the guild
+		// (voiceroom.go); one who is about to be is held for their join.
+		if !s.signalInRoom(from, ch, data) {
 			return
 		}
 		s.emitVoiceSignal(from.String(), ch, data)
