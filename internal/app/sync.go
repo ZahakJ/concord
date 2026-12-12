@@ -1565,7 +1565,7 @@ func (s *Service) loggedGuildName(guildID string) string {
 	if !renamed {
 		return ""
 	}
-	_, verdicts := replayGuildOpsVerifying(owner, ops, true, s.govSigs.verify)
+	_, verdicts := replayGuildOpsIn(guildID, owner, ops, true, s.govSigs.verify)
 	name := ""
 	for _, o := range canonicalOps(ops) {
 		if o.Type == "guild_rename" && o.Name != "" && verdicts[o.hash()].Applied {

@@ -27,7 +27,7 @@ func (s *Service) rebuildGovStateLocked(guildID string) {
 	if !ok {
 		return
 	}
-	st := replayGuildOpsWith(s.foldAnchorLocked(g), s.govOps[guildID], s.govSigs.verify)
+	st, _ := replayGuildOpsIn(guildID, s.foldAnchorLocked(g), s.govOps[guildID], false, s.govSigs.verify)
 	if s.ownerUnverified[guildID] {
 		// No anchor: nobody is owner, and no fingerprint stands in for one.
 		st.owner = ""
@@ -69,6 +69,13 @@ func (st GuildState) copy() GuildState {
 	out := newGuildState()
 	out.owner = st.owner
 	out.heir = st.heir
+	out.guildID = st.guildID
+	for k, v := range st.ChanAccess {
+		out.ChanAccess[k] = v // ChanACL's slices are never mutated after parse
+	}
+	for k, v := range st.Bots {
+		out.Bots[k] = v
+	}
 	for k, v := range st.Roles {
 		out.Roles[k] = v
 	}

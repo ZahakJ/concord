@@ -51,7 +51,7 @@ func (s *Service) loggedChannels(guildID string) map[string]loggedChannel {
 	if !relevant {
 		return nil
 	}
-	_, verdicts := replayGuildOpsVerifying(owner, ops, true, s.govSigs.verify)
+	_, verdicts := replayGuildOpsIn(guildID, owner, ops, true, s.govSigs.verify)
 	out := map[string]loggedChannel{}
 	for _, o := range canonicalOps(ops) {
 		if !verdicts[o.hash()].Applied || o.ChannelID == "" {

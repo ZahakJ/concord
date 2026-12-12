@@ -120,7 +120,7 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 	// The verdicts come from a real replay of the whole log, not from a
 	// per-op guess: whether a ban was authorized depends on what the ops before
 	// it did to the banner's roles, so there is no shortcut that is also true.
-	_, verdicts := replayGuildOpsRecording(owner, ops, true)
+	_, verdicts := replayGuildOpsIn(guildID, owner, ops, true, govOp.verifySig)
 
 	// Names for roles that no longer exist have to come from the log itself —
 	// a role_delete leaves nothing in the folded state to look up, and "removed
