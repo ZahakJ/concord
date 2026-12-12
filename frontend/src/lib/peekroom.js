@@ -13,7 +13,7 @@
 //     session it started.
 //   - Locking the room, the source stopping, the setting going off, the
 //     watcher joining or going quiet: each ends the peek.
-import { S, nameFor, isCallLocked, callSettled, isBlocked } from "./state.svelte.js";
+import { S, nameFor, isCallLocked, callSettled, isBlocked, flashSlot } from "./state.svelte.js";
 import { api } from "./api.js";
 import { own } from "./lookup.js";
 import { callIce } from "./callice.js";
@@ -33,11 +33,11 @@ const FRAME_WAIT_MS = 12000;
 // A hover peek in a hidden tab ends after this long.
 const HIDDEN_MS = 5000;
 
-// peekEnabled: the feature flag. Until the card ships it is off unless this
-// device turns it on (localStorage "concord.peek" = "1").
+// peekEnabled: the feature flag, on unless this device turns it off
+// (localStorage "concord.peek" = "0").
 export function peekEnabled() {
   try {
-    return localStorage.getItem("concord.peek") === "1";
+    return localStorage.getItem("concord.peek") !== "0";
   } catch {
     return false;
   }
@@ -140,6 +140,10 @@ function clearWatcherTimers() {
   renewTimer = offerTimer = frameTimer = null;
 }
 
+const WANT_GAP_MS = 2100; // just over the sharer's 2 s per-watcher rate (peekdoor.js)
+const lastWant = new Map(); // sharer peer id -> when we last asked it
+const retriedBusy = new Set(); // rooms whose "busy" was already tried again
+
 // startPeek: begin watching a room's shared source. Without a source there is
 // no connection and no announcement: the card shows the roster only.
 export async function startPeek(ch, { kind = "", target = "", tier = "thumb", mode = "hover" } = {}) {
@@ -150,7 +154,10 @@ export async function startPeek(ch, { kind = "", target = "", tier = "thumb", mo
     sources.find((s) => s.kind === "screen") ||
     sources[0];
   if (S.peek && (S.peek.channelId !== ch || S.peek.target !== src?.peerId || S.peek.kind !== src?.kind)) endPeek();
-  if (S.peek?.channelId === ch && S.peek.state !== "failed" && S.peek.state !== "ended") return true;
+  // Already watching this (or on the way): nothing to do. A peek that ended,
+  // or was refused, starts again.
+  if (S.peek?.channelId === ch && (S.peek.state === "connecting" || S.peek.state === "live")) return true;
+  if (S.peek) S.peek = null;
   if (!src) {
     S.peek = { channelId: ch, kind: "", target: "", fingerprint: "", nonce: "", tier, mode, state: "none", stream: null, speaking: [], since: Date.now() };
     return false;
@@ -188,6 +195,7 @@ export async function startPeek(ch, { kind = "", target = "", tier = "thumb", mo
     onTrack: (stream) => {
       if (S.peek?.nonce !== nonce) return;
       clearTimeout(frameTimer);
+      retriedBusy.delete(ch);
       setPeek({ stream, state: "live" });
     },
     onSpeaking: (fprs) => {
@@ -198,6 +206,15 @@ export async function startPeek(ch, { kind = "", target = "", tier = "thumb", mo
       stopWatching(reason === "failed" || reason === "tripwire" || reason === "error" ? "failed" : "ended");
     },
   });
+  // The sharer takes one new peek from a watcher every 2 s and says "busy" to
+  // a faster one. Closing a card and opening it again, or switching streams,
+  // can be quicker than that: wait out the rest here rather than be refused.
+  const gap = WANT_GAP_MS - (Date.now() - (lastWant.get(src.peerId) || 0));
+  if (gap > 0) {
+    await new Promise((r) => setTimeout(r, gap));
+    if (S.peek?.nonce !== nonce) return false;
+  }
+  lastWant.set(src.peerId, Date.now());
   relayPeek(src.peerId, ch, nonce, { t: "want", kind: src.kind, tier });
   offerTimer = setTimeout(() => {
     if (S.peek?.nonce === nonce && S.peek.state === "connecting" && !recv?.accepted) stopWatching("failed");
@@ -226,6 +243,7 @@ export function stopWatching(state = "ended") {
 // endPeek: the peek is over and nothing of it is shown any more.
 export function endPeek() {
   if (!S.peek) return;
+  retriedBusy.delete(S.peek.channelId);
   stopWatching("ended");
   S.peek = null;
 }
@@ -266,9 +284,25 @@ function watcherSignal(v, msg) {
     case "ice":
       recv?.addIce(msg.c);
       return;
-    case "deny":
-      stopWatching(PEEK_DENIALS.includes(msg.why) ? msg.why : "off");
+    case "deny": {
+      const why = PEEK_DENIALS.includes(msg.why) ? msg.why : "off";
+      // "busy" is the sharer's call still settling, or asking too fast: one
+      // quiet second try after the rate's gap, then the card says so.
+      if (why === "busy" && !retriedBusy.has(S.peek?.channelId)) {
+        const { channelId, kind, target, tier, mode } = S.peek;
+        retriedBusy.add(channelId);
+        stopWatching("connecting");
+        setTimeout(() => {
+          if (S.peek?.channelId === channelId && S.peek.state === "connecting" && !S.peek.nonce) {
+            S.peek = null;
+            startPeek(channelId, { kind, target, tier, mode });
+          }
+        }, WANT_GAP_MS);
+        return;
+      }
+      stopWatching(why);
       return;
+    }
     case "bye":
       stopWatching("ended");
       return;
@@ -336,6 +370,7 @@ function deny(v, msg, why) {
   relayPeek(v.from, v.channelId, msg.n, { t: "deny", why });
 }
 
+const toldPeek = new Set(); // fingerprints already announced this call
 function serveWant(v, msg, held = false) {
   const ch = v.channelId;
   const peeker = freshPeeker(ch, v.from);
@@ -378,6 +413,12 @@ function serveWant(v, msg, held = false) {
   const cap = srv.capacity(v.from, kind);
   if (cap) return deny(v, msg, cap);
   srv.open({ peerId: v.from, fpr, kind, tier: msg.tier === "view" ? "view" : "thumb", nonce: msg.n });
+  // The first time somebody peeks during this call, the sharer is told in so
+  // many words; after that the eye on the stage says it.
+  if (fpr && !toldPeek.has(fpr)) {
+    toldPeek.add(fpr);
+    flashSlot("peek", `${nameFor(fpr)} is peeking at your ${kind === "camera" ? "camera" : "screen"}`);
+  }
   // The eye goes out with the heartbeat before the first frame does.
   syncPeekState();
 }
@@ -558,6 +599,7 @@ export function peekCallEnded() {
   server = null;
   lastState = "";
   pendingWants.clear();
+  toldPeek.clear();
 }
 
 // peekBeforeJoin: we are joining a room. A peek at it ends first; nothing of

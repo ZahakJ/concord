@@ -6,6 +6,7 @@
   // their paragraphs attached, which is what made that list a wall.
   import { onMount } from "svelte";
   import Select from "../Select.svelte";
+  import { peekAllowChanged } from "../lib/peekroom.js";
   import { NOTIFY_MODES, normalizeNotifyMode } from "../lib/notifprivacy.js";
   import { LINK_CARDS, sendingCards, cardChoiceNote, CARD_PREF, cardChoice } from "../lib/linkcard.js";
   import RailShell from "./RailShell.svelte";
@@ -303,6 +304,34 @@
       info="To connect two people who are both behind home routers, each side has to learn its own public address when a call starts. If your rendezvous runs its own STUN responder, it answers that and nobody else is asked. If it does not, then with this switch on (the default) nobody is asked: calls connect directly only when one of you can be reached as you are, go through your rendezvous's relay when it has one, and otherwise do not connect. Switch it off and the app asks a public STUN server (stun.l.google.com) instead, which learns your IP and that you are starting a call — nothing else. Both people on a call need an answer, so both would have to switch it off."
       checked={S.prefs.noThirdPartyIce !== false}
       onclick={() => setPref("noThirdPartyIce", S.prefs.noThirdPartyIce === false)}
+    />
+    <SettingRow
+      icon="eye"
+      title="Let others peek at my screen share"
+      sub="Members outside the call can watch it, without sound. You see who is watching"
+      info="A peek shows what you share to a member of the room's server who has not joined: video only, never your microphone or the call's audio, and never silently, since an eye shows on the call for everyone. Locked calls, DMs, group DMs and meetings are never peekable."
+      checked={S.prefs.peekScreen !== false}
+      onclick={() => {
+        setPref("peekScreen", S.prefs.peekScreen === false);
+        peekAllowChanged("screen", S.prefs.peekScreen !== false);
+      }}
+    />
+    <SettingRow
+      icon="eye"
+      title="Let others peek at my camera"
+      sub={S.prefs.peekCamera === true ? "On: members outside the call can watch it, without sound" : "Off: your camera is for the call only"}
+      checked={S.prefs.peekCamera === true}
+      onclick={() => {
+        setPref("peekCamera", S.prefs.peekCamera !== true);
+        peekAllowChanged("camera", S.prefs.peekCamera === true);
+      }}
+    />
+    <SettingRow
+      icon="speaker"
+      title="Preview voice channels on hover"
+      sub="Rest the pointer on a live voice channel to see who's there and what's shared"
+      checked={S.prefs.peekHover !== false}
+      onclick={() => setPref("peekHover", S.prefs.peekHover === false)}
     />
     {#if mediaRelay === false}
       <Caution

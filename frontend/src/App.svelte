@@ -100,6 +100,7 @@
   import MobileShell from "./MobileShell.svelte";
   import GuildRail from "./GuildRail.svelte";
   import ChannelList from "./ChannelList.svelte";
+  import PeekViewer from "./PeekViewer.svelte";
   import ChatHeader from "./ChatHeader.svelte";
   import MessageList from "./MessageList.svelte";
   import Composer from "./Composer.svelte";
@@ -2410,6 +2411,11 @@
       onToggleCamera={toggleCamera}
       onReturn={() => openCallStage()}
     />
+  {/if}
+
+  <!-- A peek at a voice room, grown into a window (Watch). Not a call. -->
+  {#if S.peek?.mode === "view" && !S.isMobile}
+    <PeekViewer onJoin={(id) => joinVoice(id)} />
   {/if}
 
   <!-- Someone is ringing you in a DM. -->

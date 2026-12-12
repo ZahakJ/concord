@@ -47,6 +47,7 @@ test("DMs, group DMs and meetings refuse peeks", async ({ world, assert, step, w
     }
     await sleep(3000);
     assert.deepEqual(heard.list(), [], `a peek blob for a ${kind} reached Alice's page`);
+    assert.equal(await c.page.locator(".ch-peek-live, .peek-live-btn, .peek-card").count(), 0, `a ${kind} showed a peek mark or card`);
     heard.close();
     await alice.rpc("LeaveVoice", ch, "", "");
   }
