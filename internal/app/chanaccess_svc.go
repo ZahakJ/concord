@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-
-	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // chanaccess_svc.go wires the pure access rules (chanaccess.go) into the
@@ -16,105 +14,16 @@ import (
 
 var errChanAccessOff = errors.New("app: per-channel access is not enabled in this build")
 
-// accessStateLocked is the folded state channel access is judged from. Caller
-// holds s.mu (read).
+// accessStateLocked is the folded state channel access is judged from: the
+// normal fold. Access ops count only when the current owner signed them
+// (chanaccess.go), and nothing can backdate the owner's signature, so no
+// second fold is needed. Caller holds s.mu (read).
 func (s *Service) accessStateLocked(guildID string) (GuildState, bool) {
-	if _, dirty := s.strictJobs[guildID]; dirty && s.govStrict[guildID] == nil {
-		// The first strict fold has not landed yet (refreshStrict runs it
-		// right after the lock is let go). The normal fold is the one that
-		// backdating fools, so it does not answer meanwhile: every channel
-		// with a record is owner-only for that moment.
-		st, ok := s.govState[guildID]
-		if !ok {
-			return st, false
-		}
-		closed := make(map[string]ChanACL, len(st.ChanAccess))
-		for ch := range st.ChanAccess {
-			closed[ch] = ownerOnly
-		}
-		st.ChanAccess = closed
-		return st, true
-	}
-	if r := s.govStrict[guildID]; r != nil {
-		st := r.st
-		if s.ownerUnverified[guildID] {
-			st.owner = ""
-		}
-		return st, true
-	}
 	st, ok := s.govState[guildID]
+	if ok && s.ownerUnverified[guildID] {
+		st.owner = ""
+	}
 	return st, ok
-}
-
-// usesChannelAccess reports whether a log holds anything the strict fold is
-// for. A guild that never restricted a channel pays for one fold, not two.
-func usesChannelAccess(ops []govOp) bool {
-	for _, o := range ops {
-		if o.Type == "channel_access" || o.Type == "seal" {
-			return true
-		}
-	}
-	return false
-}
-
-// rebuildStrictLocked refolds the strict view. Caller holds s.mu.
-//
-// It does not fold: the strict fold can cost up to its work budget, which is
-// too long to hold s.mu for (review C3). It snapshots the log and leaves a job;
-// whoever let go of the lock runs refreshStrict, which folds unlocked and swaps
-// the result in if nothing newer was queued meanwhile.
-func (s *Service) rebuildStrictLocked(guildID string, g *domain.Guild) {
-	ops := s.govOps[guildID]
-	if !usesChannelAccess(ops) {
-		delete(s.govStrict, guildID)
-		delete(s.strictJobs, guildID)
-		return
-	}
-	if s.strictJobs == nil {
-		s.strictJobs = map[string]strictJob{}
-	}
-	s.strictSeq++
-	s.strictJobs[guildID] = strictJob{
-		ops:    append([]govOp(nil), ops...),
-		anchor: s.foldAnchorLocked(g),
-		seq:    s.strictSeq,
-	}
-	s.strictWant[guildID] = s.strictSeq
-}
-
-// strictJob is a strict fold waiting to run: the log as it stood.
-type strictJob struct {
-	ops    []govOp
-	anchor []byte
-	seq    uint64
-}
-
-// refreshStrict runs the queued strict fold for a guild without holding s.mu.
-// Every path that rebuilds governance calls it after unlocking, so the caller
-// sees its own change folded when it returns.
-func (s *Service) refreshStrict(guildID string) {
-	s.strictMu.Lock() // one strict fold at a time; the queue keeps only the newest
-	defer s.strictMu.Unlock()
-	s.mu.Lock()
-	job, ok := s.strictJobs[guildID]
-	s.mu.Unlock()
-	if !ok {
-		return
-	}
-	r := replayStrict(guildID, job.anchor, job.ops, s.govSigs.verify)
-	s.mu.Lock()
-	if s.strictWant[guildID] == job.seq {
-		if s.govStrict == nil {
-			s.govStrict = map[string]*strictResult{}
-		}
-		s.govStrict[guildID] = &r
-		delete(s.strictJobs, guildID)
-		if s.govGen == nil {
-			s.govGen = map[string]uint64{}
-		}
-		s.govGen[guildID]++
-	}
-	s.mu.Unlock()
 }
 
 // canSeeChannel reports whether the account may read the channel of guildID.
@@ -215,7 +124,7 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 		Bots:       []string{},
 		CanView:    st.CanSee(channelID, self),
 		CanSend:    st.CanSend(channelID, self),
-		CanEdit:    chanAccessEnabled && (self == st.owner || st.Can(st.owner, self, PermManageGuild)),
+		CanEdit:    chanAccessEnabled && self == st.owner,
 		Enabled:    chanAccessEnabled,
 	}
 	for _, f := range roster {
@@ -247,8 +156,8 @@ func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error
 	if !chanAccessEnabled {
 		return errChanAccessOff
 	}
-	if !s.hasPerm(guildID, PermManageGuild) {
-		return fmt.Errorf("app: you don't have permission to manage the guild")
+	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		return fmt.Errorf("app: only the guild's owner can change who sees a channel")
 	}
 	s.mu.RLock()
 	owner, known := s.channelToGuild[channelID]
@@ -304,8 +213,8 @@ func (s *Service) MarkBot(guildID, fpr string, bot bool) error {
 	if fpr == "" {
 		return fmt.Errorf("app: no member named")
 	}
-	if !s.hasPerm(guildID, PermManageMembers) {
-		return fmt.Errorf("app: you don't have permission to manage members")
+	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		return fmt.Errorf("app: only the guild's owner can mark bots")
 	}
 	return s.issueGovOp(guildID, govOp{Type: "bot_mark", Target: fpr, Add: bot, Color: guildBinding(guildID)})
 }
@@ -354,25 +263,27 @@ func (s *Service) ChannelAccessFlags(guildID, channelID string) (restricted, can
 }
 
 // autoMarkBot turns an account's own bot declaration (Profile.Bot, set by
-// concord --bot) into a governance bot mark (D6). It acts only with the flag
-// on, only where this account may mark bots, and never against a moderator's
-// decision: an account any bot_mark op has named, marked or unmarked, is left
-// as decided. At admission the admitting moderator marks; on a later
-// announce (a bot that joined before this existed) only the owner does, so a
-// guild of moderators does not race to publish the same op.
-func (s *Service) autoMarkBot(guildID, fpr string, admitting bool) {
+// concord --bot) into a governance bot mark (D6). Only the owner's client acts
+// (a mark is owner-signed), only with the flag on, and never against the
+// owner's decision: an account any bot_mark op has named, marked or unmarked,
+// is left as decided. now marks synchronously: at admission, before the
+// commit that adds the bot (review Q4).
+func (s *Service) autoMarkBot(guildID, fpr string, now bool) {
 	if !chanAccessEnabled || fpr == "" || fpr == s.id.Fingerprint() {
 		return
 	}
-	self := s.id.Fingerprint()
-	if !admitting && s.effectiveOwner(guildID) != self {
+	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return
 	}
 	s.mu.RLock()
 	st, ok := s.accessStateLocked(guildID)
 	decided := ok && st.BotDecided[fpr]
 	s.mu.RUnlock()
-	if !ok || decided || !s.hasPerm(guildID, PermManageMembers) {
+	if !ok || decided {
+		return
+	}
+	if now {
+		_ = s.MarkBot(guildID, fpr, true)
 		return
 	}
 	key := guildID + "/" + fpr
@@ -499,4 +410,25 @@ func (s *Service) describeChanACL(guildID, raw string, roleNames map[string]stri
 		out += "; posting: " + rule(acl.Send, "everyone who can read")
 	}
 	return out
+}
+
+// explicitExclusion reports whether the owner signed this account out of the
+// channel by name: listed in "keep out", or marked a bot (owner-signed too) in
+// a channel that keeps bots out without naming it as let in. Never while the
+// guild's owner is unverified. The only ground for deleting history.
+func (s *Service) explicitExclusion(guildID, channelID, fpr string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ownerUnverified[guildID] {
+		return false
+	}
+	st, ok := s.govState[guildID]
+	if !ok || fpr == st.owner {
+		return false
+	}
+	a, has := st.ChanAccess[channelID]
+	if !has || a.View.isOpen() || containsStr(a.View.AllowPeople, fpr) {
+		return false
+	}
+	return containsStr(a.View.DenyPeople, fpr) || (a.View.Bots && st.Bots[fpr])
 }

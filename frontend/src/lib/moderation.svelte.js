@@ -212,7 +212,7 @@ export function moderationItems(mem, { close } = {}) {
   const isAdmin = !!adminRole && !!mem.roleIds?.includes(adminRole.id);
   const muted = isMemberMuted(mem);
   const blocked = isBlocked(mem.fingerprint);
-  const canMarkBot = !mem.isSelf && !mem.isOwner && !!g.channelAccess && (g.isOwner || g.canManage);
+  const canMarkBot = !mem.isSelf && !mem.isOwner && !!g.channelAccess && !!g.isOwner;
   const go = (fn) => () => {
     close?.();
     fn();

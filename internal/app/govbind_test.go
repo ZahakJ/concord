@@ -12,9 +12,8 @@ func boundBan(id *identity.Identity, seq uint64, typ, target, guild string) govO
 	return signOp(id, govOp{Seq: seq, Type: typ, Target: target, Color: guildBinding(guild)})
 }
 
-// P6: a membership op signed for another guild does nothing here; one bound to
-// this guild applies; an unbound one applies (an older build's), unless its
-// signer already bound one here at a lower Seq.
+// P6, N6: a membership op signed for another guild does nothing here; one
+// bound to this guild applies; an unbound one applies, whenever it was signed.
 func TestMembershipOpsGuildBound(t *testing.T) {
 	w := newWorld(t, 4)
 	owner, mod := w.ids[0], w.ids[1]
@@ -30,25 +29,16 @@ func TestMembershipOpsGuildBound(t *testing.T) {
 		if st := replayIn(owner, append(setup, banOp(mod, 5, typ, w.fps[2]))); !st.Removed[w.fps[2]] {
 			t.Errorf("an older build's unbound %s did not apply", typ)
 		}
-		// mod has bound one here at Seq 5; an unbound one at Seq 6 was not
-		// signed by an older build, so it is a lift.
+		// N6: an unbound one after a bound one is still accepted (an older
+		// device of the same account signs unbound).
 		ops := append(setup, boundBan(mod, 5, typ, w.fps[3], testGuild), banOp(mod, 6, typ, w.fps[2]))
-		if st := replayIn(owner, ops); st.Removed[w.fps[2]] || !st.Removed[w.fps[3]] {
+		if st := replayIn(owner, ops); !st.Removed[w.fps[2]] || !st.Removed[w.fps[3]] {
 			t.Errorf("unbound %s after a bound one: removed %v", typ, st.Removed)
-		}
-		// ...but one from before (Seq 4) is its real history.
-		ops = append(setup, banOp(mod, 4, typ, w.fps[2]), boundBan(mod, 5, typ, w.fps[3], testGuild))
-		if st := replayIn(owner, ops); !st.Removed[w.fps[2]] {
-			t.Errorf("unbound %s from before the upgrade was refused", typ)
 		}
 	}
 	lifted := signOp(mod, govOp{Seq: 5, Type: "role_assign", Target: w.fps[2], RoleID: "r_staff", Add: true, Color: guildBinding("another-guild")})
 	if st := replayIn(owner, append(setup, lifted)); len(st.MemberRoles[w.fps[2]]) != 0 {
 		t.Error("role_assign bound to another guild applied")
-	}
-	// The strict fold refuses the same lift.
-	if r := strictIn(owner, append(setup, boundBan(mod, 5, "ban", w.fps[2], "another-guild"))); r.st.Banned[w.fps[2]] {
-		t.Error("the strict fold applied a ban bound to another guild")
 	}
 }
 

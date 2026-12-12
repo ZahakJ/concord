@@ -21,7 +21,7 @@ export const GOV_FILTERS = [
   {
     id: "members",
     label: "Members",
-    types: ["ban", "unban", "mute", "unmute", "remove_member", "readmit", "bot_mark", "seal"],
+    types: ["ban", "unban", "mute", "unmute", "remove_member", "readmit", "bot_mark"],
   },
   { id: "roles", label: "Roles", types: ["role_upsert", "role_delete", "role_assign"] },
   {
@@ -211,11 +211,6 @@ function baseSentence(e) {
       return e.add
         ? [who, text(" marked "), whom(), text(" as a bot")]
         : [who, text(" unmarked "), whom(), text(" as a bot")];
-    // Written by apps, not people: after someone's authority is reduced, a
-    // moderator's app pins down which of their changes came before it, so
-    // nothing they sign later can be passed off as earlier.
-    case "seal":
-      return [who, text("'s app sealed the earlier changes of "), whom()];
     default:
       // Not an error and not a blank row: a member on a newer build did
       // something this one has no words for, and saying so is more honest than

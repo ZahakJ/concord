@@ -149,7 +149,6 @@ func (s *Service) auditFounder(guildID string, extra ...[]byte) bool {
 	delete(s.ownerUnverified, guildID)
 	s.rebuildGovStateLocked(guildID)
 	s.mu.Unlock()
-	s.refreshStrict(guildID)
 	_ = s.store.SaveGuild(ng)
 	log.Printf("concord/app: guild %s: owner corrected from the group's founder key", guildID)
 	s.emitGuildUpdate()
@@ -169,7 +168,6 @@ func (s *Service) setOwnerUnverified(guildID string, on, was bool) bool {
 	}
 	s.rebuildGovStateLocked(guildID)
 	s.mu.Unlock()
-	s.refreshStrict(guildID)
 	s.emitGuildUpdate()
 	return true
 }

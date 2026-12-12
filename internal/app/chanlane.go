@@ -175,6 +175,18 @@ func (st *sealedStash) takeFor(carrier string) []sealedWait {
 	return out
 }
 
+// waitingOn reports whether a waiting frame names this key.
+func (st *sealedStash) waitingOn(channelID string, id chanseal.ID) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, w := range st.q {
+		if ch, k, ok := chanseal.Peek(w.frame); ok && ch == channelID && k == id {
+			return true
+		}
+	}
+	return false
+}
+
 // dropChannel forgets every waiting frame sealed for a channel.
 func (st *sealedStash) dropChannel(channelID string) {
 	st.mu.Lock()
@@ -463,14 +475,18 @@ func (s *Service) openSealedMeta(guildID string, frame []byte) (guildMeta, bool)
 // ---- exclusion (D4) ----
 
 // enforceExclusions runs after this guild's governance changed: for every
-// restricted channel this account may no longer see, an honest client keeps
-// nothing. Its rows, receipts, sync marks, keys and grants are deleted, its
-// typing topic left and any call in it ended. Only the transition acts, so a
-// channel is purged once per exclusion; one that becomes visible again is
-// listened to again, and syncs from the start (its marks went with its rows).
+// restricted channel this account may no longer see, its keys and grants are
+// dropped, its typing topic left and any call in it ended. Only the
+// transition acts; a channel that becomes visible again is listened to again.
 //
-// This is the honest client's half of D4. A modified client keeps what it
-// already decrypted, and the settings screen says so.
+// History is deleted (rows, receipts, sync marks, media) only when the owner
+// signed an exclusion of this very account: named in "keep out", or a bot the
+// owner marked in a channel that keeps bots out (explicitExclusion). Anything
+// less certain (a role change, a pending or unverified state) hides the
+// channel and keeps what was received, because a deletion cannot be undone
+// and governance a moderator can influence must not be able to cause one
+// (review N5, Q1). This is the honest client's half of D4; a modified client
+// keeps what it already decrypted, and the settings screen says so.
 func (s *Service) enforceExclusions(guildID string) {
 	if s.id == nil || s.store == nil {
 		return
@@ -488,7 +504,7 @@ func (s *Service) enforceExclusions(guildID string) {
 		ids = append(ids, c.ID)
 	}
 	s.mu.RUnlock()
-	var purge, back []string
+	var leave, purge, back []string
 	s.exclMu.Lock()
 	for _, ch := range ids {
 		excluded := s.channelRestricted(guildID, ch) && !s.canSeeChannel(guildID, ch, self)
@@ -498,20 +514,25 @@ func (s *Service) enforceExclusions(guildID string) {
 				s.chanExcluded = map[string]bool{}
 			}
 			s.chanExcluded[ch] = true
-			purge = append(purge, ch)
+			leave = append(leave, ch)
+			if s.explicitExclusion(guildID, ch, self) {
+				purge = append(purge, ch)
+			}
 		case !excluded && s.chanExcluded[ch]:
 			delete(s.chanExcluded, ch)
 			back = append(back, ch)
 		}
 	}
 	s.exclMu.Unlock()
-	for _, ch := range purge {
+	for _, ch := range leave {
 		_ = s.LeaveVoiceBecause(ch, "")
 		s.ps.Unsubscribe(domain.TypingTopicID(groupID, ch))
-		_ = s.store.PurgeChannel(ch)
-		_ = s.store.DeleteReadState([]string{ch})
 		s.forgetChannelSecrets(ch)
 		s.sealedWaiting.dropChannel(ch)
+	}
+	for _, ch := range purge {
+		_ = s.store.PurgeChannel(ch)
+		_ = s.store.DeleteReadState([]string{ch})
 	}
 	if len(purge) > 0 {
 		s.reapOrphanFiles() // large files only the purged messages named
@@ -519,7 +540,7 @@ func (s *Service) enforceExclusions(guildID string) {
 	for _, ch := range back {
 		s.subscribeTyping(guildID, groupID, ch)
 	}
-	if len(purge)+len(back) > 0 {
+	if len(leave)+len(back) > 0 {
 		s.emitGuildUpdate()
 	}
 }

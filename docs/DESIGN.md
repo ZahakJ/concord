@@ -1335,11 +1335,15 @@ log (section 7.4) as a `channel_access` op: a read rule and a post rule, each
 a "keep bots out" switch. A rule is evaluated in a fixed order: the owner
 always may; a banned or kicked account never may; a person denied by name is
 out, one allowed by name is in; a marked bot is out when bots are kept out; a
-denied role is out; under "only…" an allowed role is needed. The owner and
-holders of Manage Guild may write the op. Bots are marked by a `bot_mark` op
-written by a moderator; a bot's own declaration (`concord --bot` says so in
-its live profile) is shown as a hint and auto-marked once, but a moderator's
-decision always wins and a bot cannot unmark itself.
+denied role is out; under "only…" an allowed role is needed. Only the guild's
+current owner may write the op, following the ownership chain of section 7.4
+(`transfer_owner`, `claim_heir`); one signed by anyone else folds to nothing.
+Bots are marked by a `bot_mark` op, also the owner's alone. A bot's own
+declaration (`concord --bot` says so in its live profile) is a hint: the
+owner's client marks a declared bot when it admits it, before the commit that
+adds it, and until the owner has decided, a declared bot gets no wrap in a
+channel that keeps bots out. The owner's decision always wins, and a bot
+cannot unmark itself.
 
 **Distributing the key.** The sender who needs a key and holds none mints one
 and publishes a *grant*: the key wrapped once for each allowed account
@@ -1355,18 +1359,29 @@ using that key. Newly allowed members are served earlier history by members
 who already hold it, each sealing under a key it minted itself, whose wraps it
 knows to be honest.
 
-**Why the log needs a second fold.** The governance log is gossiped and has
-no total order beyond what signers claim, so a demoted admin can sign an op
-dated before its demotion. For most ops that is a nuisance; for access it
-would be a leak (the backdated op could add the attacker back). A `seal` op,
-written by the owner or a Manage Guild holder who outranks the demoted
-account, lists the ops of that account it vouches for; the *strict fold*
-voids the rest, but only where the account's authority was in fact reduced.
-Seals are accepted monotonically, capped per signer and per guild, and the
-fold runs off the service lock with a work budget. When an access op is
-voided the channel fails closed: it keeps its last surviving restrictive
-record, or becomes owner-only. A demoted, sealed ex-admin can therefore lock
-a channel until the owner resets it, but cannot open one.
+**Why only the owner.** The governance log is gossiped and has no order
+beyond what signers claim, so an admin who is later demoted can still sign an
+op dated before the demotion, and every node will fold it as valid. For most
+ops that is a nuisance; for access it would be a leak, since the backdated op
+could let the attacker back in. An earlier design kept moderators as editors
+and added `seal` ops plus a second, stricter fold to void such ops. Two
+reviews found ways around it, and its fail-closed rule let a former
+moderator's junk op make honest clients delete a channel's history. It was
+removed. The owner's signature cannot be made by anyone else, so it cannot be
+backdated by anyone else, and access is judged from the ordinary fold.
+
+One residual is documented rather than closed. Role rules ("deny role X",
+"only these roles") read role membership from the ordinary fold, and role
+grants are moderators' ops. Someone who once could hand out roles can still
+backdate a grant of an allowed role to themselves. Naming people instead of
+roles avoids it, and the editor says so when a rule uses roles.
+
+**What deletes history.** An honest client that loses access drops the
+channel's keys, leaves its typing topic and any call, and hides it. It deletes
+the history it already holds only when the owner excluded that account by
+name, or marked it a bot in a channel that keeps bots out. An exclusion that
+comes from a role change, or from a state the node is still settling, hides
+the channel and keeps what was received, because a deletion cannot be undone.
 
 **Posting** is not cryptographic. Anyone holding the key can seal a frame;
 what stops a muted member is that every honest client drops and refuses its
@@ -1375,7 +1390,8 @@ post here". A modified client can still send one, and honest clients will
 not show it.
 
 **What it does not do.** Someone who loses access keeps what they already
-received; an up-to-date client deletes it, a modified one need not. The
+received, unless the owner excluded them by name (above); a modified client
+keeps everything. The
 channel's name, its existence and its access record are visible to the whole
 guild: what is said in it is not. Builds from before this feature cannot read
 a restricted channel at all; the editor counts the allowed members last seen

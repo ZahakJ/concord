@@ -2663,7 +2663,6 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 	// or from a prior sync) now that we know its owner.
 	s.rebuildGovStateLocked(g.ID)
 	s.mu.Unlock()
-	s.refreshStrict(g.ID)
 	// A founder-scheme guild's owner must match its group id (founderpin.go).
 	s.auditFounder(g.ID)
 	// A restricted channel this account was excluded from while it was away

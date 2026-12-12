@@ -292,12 +292,13 @@ func TestChanAccessFoldAuthority(t *testing.T) {
 		check func(GuildState) bool
 	}{
 		{"owner restricts", accessOp(owner, 10, testGuild, "c", deny), func(st GuildState) bool { return st.ChannelRestricted("c") }},
-		{"manage guild restricts", accessOp(admin, 10, testGuild, "c", deny), func(st GuildState) bool { return st.ChannelRestricted("c") }},
+		{"manage guild cannot", accessOp(admin, 10, testGuild, "c", deny), func(st GuildState) bool { return !st.ChannelRestricted("c") }},
 		{"manage channels cannot", accessOp(chmod, 10, testGuild, "c", deny), func(st GuildState) bool { return !st.ChannelRestricted("c") }},
 		{"plain member cannot", accessOp(member, 10, testGuild, "c", deny), func(st GuildState) bool { return !st.ChannelRestricted("c") }},
 		{"other guild's op refused", accessOp(owner, 10, "guild-other", "c", deny), func(st GuildState) bool { return !st.ChannelRestricted("c") }},
 		{"unbound op refused", signOp(owner, govOp{Seq: 10, Type: "channel_access", ChannelID: "c", Name: deny.encode()}), func(st GuildState) bool { return !st.ChannelRestricted("c") }},
-		{"moderator marks a bot", botOp(mod, 10, testGuild, fp(member), true), func(st GuildState) bool { return st.IsBot(fp(member)) }},
+		{"owner marks a bot", botOp(owner, 10, testGuild, fp(member), true), func(st GuildState) bool { return st.IsBot(fp(member)) }},
+		{"moderator cannot mark", botOp(mod, 10, testGuild, fp(member), true), func(st GuildState) bool { return !st.IsBot(fp(member)) }},
 		{"manage guild alone cannot mark", botOp(admin, 10, testGuild, fp(member), true), func(st GuildState) bool { return !st.IsBot(fp(member)) }},
 		{"member cannot mark", botOp(member, 10, testGuild, fp(mod), true), func(st GuildState) bool { return !st.IsBot(fp(mod)) }},
 		{"cross-guild mark refused", botOp(owner, 10, "guild-other", fp(member), true), func(st GuildState) bool { return !st.IsBot(fp(member)) }},
