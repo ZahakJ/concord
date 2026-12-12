@@ -396,6 +396,9 @@ type GuildView struct {
 	// handover its signer had already made (app/ownerpin.go), unix seconds of
 	// the last one; 0 for never.
 	OwnerConflict int64 `json:"ownerConflict,omitempty"`
+	// HeldLate: for the owner, held access records that arrived after this
+	// device folded the handover, to review (app/ownerpin.go).
+	HeldLate int `json:"heldLate,omitempty"`
 	// Evicted is "removed" or "banned" when this device is no longer a member of
 	// the guild — a TERMINAL state, entered only on proof (a commit that blanked
 	// our leaf, or an authorized committer's refusal), never on a failure to
@@ -3266,6 +3269,25 @@ func (b *Bridge) ConfirmHeld(guildID, channelID string) (int, error) {
 	return svc.ConfirmHeld(guildID, channelID)
 }
 
+// DiscardHeld signs a held channel record open (owner).
+func (b *Bridge) DiscardHeld(guildID, channelID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DiscardHeld(guildID, channelID)
+}
+
+// ResolveOwnerConflict ends a refused ownership rewrite: keep the owner this
+// device knew, or ask the members again.
+func (b *Bridge) ResolveOwnerConflict(guildID string, keep bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ResolveOwnerConflict(guildID, keep)
+}
+
 // MarkBot sets or clears the governance bot mark (owner, manage-members).
 func (b *Bridge) MarkBot(guildID, fingerprint string, bot bool) error {
 	svc, err := b.service()
@@ -4060,6 +4082,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		CannotRepair:    svc.CannotRepairHere(g.ID),
 		OwnerUnverified: svc.OwnerUnverified(g.ID),
 		OwnerConflict:   svc.OwnerConflict(g.ID),
+		HeldLate:        svc.HeldLate(g.ID),
 		LastActivity:    lastActivity,
 		MyMutedUntil:    svc.MutedUntil(g.ID, svc.Fingerprint()),
 	}
@@ -5055,6 +5078,10 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.MarkBot(argStr(args, 0), argStr(args, 1), argBool(args, 2))
 	case "ConfirmHeld":
 		return b.ConfirmHeld(argStr(args, 0), argStr(args, 1))
+	case "DiscardHeld":
+		return nil, b.DiscardHeld(argStr(args, 0), argStr(args, 1))
+	case "ResolveOwnerConflict":
+		return nil, b.ResolveOwnerConflict(argStr(args, 0), argBool(args, 1))
 	case "MuteMember":
 		return nil, b.MuteMember(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
 	case "UnmuteMember":

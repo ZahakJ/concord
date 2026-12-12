@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -116,9 +117,42 @@ func (s *Service) rewritesPinLocked(guildID string, o govOp) bool {
 	return false
 }
 
-// markGovCaughtUp records that a governance sync round for the guild has
-// completed on this device since it joined or started, and pins the
-// handovers its fold now holds.
+// noteGovResponder records an account that served this device the guild's
+// governance log since it joined or started.
+func (s *Service) noteGovResponder(guildID, fpr string) {
+	if fpr == "" || s.id == nil || fpr == s.id.Fingerprint() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.govResponders == nil {
+		s.govResponders = map[string]map[string]bool{}
+	}
+	if s.govResponders[guildID] == nil {
+		s.govResponders[guildID] = map[string]bool{}
+	}
+	s.govResponders[guildID][fpr] = true
+}
+
+// maybeGovCaughtUp declares the guild's log caught up once enough distinct
+// accounts have served it (review G1): two when the guild has more than two
+// members, so that a former owner who is the only member a fresh device
+// reaches cannot serve a bogus handover and have it pinned; one otherwise.
+func (s *Service) maybeGovCaughtUp(guildID string) {
+	need := 1
+	if len(s.guildMemberFingerprints(guildID)) > 2 {
+		need = 2
+	}
+	s.mu.RLock()
+	n := len(s.govResponders[guildID])
+	s.mu.RUnlock()
+	if n >= need {
+		s.markGovCaughtUp(guildID)
+	}
+}
+
+// markGovCaughtUp records that the guild's log is caught up on this device
+// since it joined or started, and pins the handovers its fold now holds.
 func (s *Service) markGovCaughtUp(guildID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,6 +197,8 @@ func (s *Service) noteOwnerConflict(guildID string) {
 	s.loadOwnerPinsLocked()
 	s.ownerConflicts[guildID] = now
 	s.ownerConflictN++
+	// Until the user resolves it, access here is held closed (review G1).
+	s.rebuildGovStateLocked(guildID)
 	s.mu.Unlock()
 	if s.store != nil {
 		_ = s.store.NoteOwnerConflict(guildID, now)
@@ -178,6 +214,45 @@ func (s *Service) OwnerConflict(guildID string) int64 {
 	defer s.mu.Unlock()
 	s.loadOwnerPinsLocked()
 	return s.ownerConflicts[guildID]
+}
+
+// ResolveOwnerConflict ends a refused rewrite of the ownership chain (review
+// G1). keep: the user trusts the owner this device already knew; the pins
+// stay and access is followed again. Otherwise this device drops its pins and
+// what it refused, and asks the members again: the fold re-judges both
+// handovers, and pins once the log is caught up.
+func (s *Service) ResolveOwnerConflict(guildID string, keep bool) error {
+	s.mu.Lock()
+	s.loadOwnerPinsLocked()
+	if s.ownerConflicts[guildID] == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	delete(s.ownerConflicts, guildID)
+	if !keep {
+		delete(s.ownerPins, guildID)
+		delete(s.refusedOps, guildID)
+		delete(s.govCaughtUp, guildID)
+		delete(s.govResponders, guildID)
+	}
+	s.rebuildGovStateLocked(guildID)
+	s.mu.Unlock()
+	if s.store != nil {
+		if keep {
+			if err := s.store.ClearOwnerConflict(guildID); err != nil {
+				return err
+			}
+		} else if err := s.store.DeleteGuildOwnerPins(guildID); err != nil {
+			return err
+		}
+	}
+	s.emitGuildUpdate()
+	if !keep {
+		go s.syncGuildFromAnyPeer(guildID)
+	} else {
+		s.maybeResign(guildID)
+	}
+	return nil
 }
 
 // forgetOwnerPins drops a guild's pins when the guild is left.
@@ -254,24 +329,28 @@ type resignItem struct {
 	marked       bool
 }
 
-// heldItemsLocked lists what is held now; auto, only what the snapshot taken
-// at the handover also holds with the same value. Caller holds s.mu.
-func (s *Service) heldItemsLocked(guildID string, auto bool) []resignItem {
+// heldItemsLocked lists what is held now that this device held, with the
+// same value, just before it folded the handover: what it signs on its own,
+// and what "Keep all" covers. A held item that is not in that snapshot
+// arrived after the handover (lateLocked) and is only ever kept one at a
+// time, by the owner, or discarded (review G2): a former owner can still sign
+// ops dated inside their old reign. Caller holds s.mu.
+func (s *Service) heldItemsLocked(guildID string) []resignItem {
 	st := s.govState[guildID]
 	sn, have := s.preHandover[guildID]
-	if auto && !have {
+	if !have {
 		return nil
 	}
 	var out []resignItem
 	for c, a := range st.Held {
 		enc := a.encode()
-		if auto && sn.chans[c] != enc {
+		if sn.chans[c] != enc {
 			continue
 		}
 		out = append(out, resignItem{channel: c, acl: enc})
 	}
 	for f, b := range st.HeldBots {
-		if v, ok := sn.bots[f]; auto && (!ok || v != b) {
+		if v, ok := sn.bots[f]; !ok || v != b {
 			continue
 		}
 		out = append(out, resignItem{bot: f, marked: b})
@@ -296,8 +375,8 @@ func (s *Service) maybeResign(guildID string) {
 	s.mu.RLock()
 	st, ok := s.govState[guildID]
 	var items []resignItem
-	if ok && !s.ownerUnverified[guildID] && st.owner == self && len(st.Held)+len(st.HeldBots) > 0 {
-		items = s.heldItemsLocked(guildID, true)
+	if ok && !s.ownerUnverified[guildID] && !st.accessDisputed && st.owner == self && len(st.Held)+len(st.HeldBots) > 0 {
+		items = s.heldItemsLocked(guildID)
 	}
 	s.mu.RUnlock()
 	if len(items) == 0 {
@@ -335,7 +414,7 @@ func (s *Service) resignHeld(guildID string, items []resignItem) (int, error) {
 	for _, it := range items {
 		s.mu.RLock()
 		st := s.govState[guildID]
-		still := st.owner == self && !s.ownerUnverified[guildID]
+		still := st.owner == self && !s.ownerUnverified[guildID] && !st.accessDisputed
 		if it.bot == "" {
 			a, held := st.Held[it.channel]
 			still = still && held && a.encode() == it.acl
@@ -367,6 +446,10 @@ type HeldChannel struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Rule string `json:"rule"` // the record, in words
+	// Late: this device did not hold the record, with this value, before it
+	// folded the handover. It may be a former owner's op dated inside their
+	// old reign (review G2).
+	Late bool `json:"late,omitempty"`
 }
 
 // HeldAccess is what the owner is asked to confirm: every held channel this
@@ -375,6 +458,42 @@ type HeldChannel struct {
 type HeldAccess struct {
 	Channels []HeldChannel `json:"channels"`
 	Bots     int           `json:"bots"`
+	LateBots int           `json:"lateBots,omitempty"`
+}
+
+// lateLocked reports, for the guild's owner, which held records and bot
+// decisions arrived after this device folded the handover. Caller holds s.mu.
+func (s *Service) lateLocked(guildID string) (chans map[string]bool, bots int) {
+	st := s.govState[guildID]
+	sn, have := s.preHandover[guildID]
+	chans = map[string]bool{}
+	for c, a := range st.Held {
+		if !have || sn.chans[c] != a.encode() {
+			chans[c] = true
+		}
+	}
+	for f, b := range st.HeldBots {
+		if v, ok := sn.bots[f]; !have || !ok || v != b {
+			bots++
+		}
+	}
+	return chans, bots
+}
+
+// HeldLate counts, for this device's own guilds only, held records that
+// arrived after the handover: what the owner is told to review (review G2).
+func (s *Service) HeldLate(guildID string) int {
+	if s.id == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.govState[guildID]
+	if !ok || st.owner != s.id.Fingerprint() || st.accessDisputed || len(st.Held) == 0 {
+		return 0
+	}
+	late, _ := s.lateLocked(guildID)
+	return len(late)
 }
 
 // HeldAccessOf lists what is held in a guild, for its owner.
@@ -391,32 +510,67 @@ func (s *Service) HeldAccessOf(guildID string) HeldAccess {
 		held[c] = a
 	}
 	out.Bots = len(st.HeldBots)
+	late, lateBots := s.lateLocked(guildID)
+	out.LateBots = lateBots
 	s.mu.RUnlock()
 	for c, a := range held {
 		name := s.channelByID(guildID, c).Name
-		out.Channels = append(out.Channels, HeldChannel{ID: c, Name: name, Rule: s.describeChanACL(guildID, a.encode(), roleNames)})
+		out.Channels = append(out.Channels, HeldChannel{ID: c, Name: name, Rule: s.describeChanACL(guildID, a.encode(), roleNames), Late: late[c]})
 	}
 	sort.Slice(out.Channels, func(i, j int) bool { return out.Channels[i].ID < out.Channels[j].ID })
 	return out
 }
 
 // ConfirmHeld is the owner signing held records again after looking at them:
-// one channel's, or with channelID "" every held record and bot decision.
+// one channel's, whatever its origin, or with channelID "" every held record
+// and bot decision this device held before the handover. "Keep all" never
+// covers what arrived after it (review G2).
 func (s *Service) ConfirmHeld(guildID, channelID string) (int, error) {
-	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
-		return 0, fmt.Errorf("app: only the guild's owner can confirm these")
+	if err := s.heldOwnerCheck(guildID); err != nil {
+		return 0, err
 	}
+	var items []resignItem
 	s.mu.RLock()
-	items := s.heldItemsLocked(guildID, false)
-	s.mu.RUnlock()
-	if channelID != "" {
-		var one []resignItem
-		for _, it := range items {
-			if it.channel == channelID {
-				one = append(one, it)
-			}
-		}
-		items = one
+	if channelID == "" {
+		items = s.heldItemsLocked(guildID)
+	} else if a, ok := s.govState[guildID].Held[channelID]; ok {
+		items = []resignItem{{channel: channelID, acl: a.encode()}}
 	}
+	s.mu.RUnlock()
 	return s.resignHeld(guildID, items)
 }
+
+// DiscardHeld is the owner turning down a held record: the channel is signed
+// open (review G2), which is what it was before a former owner's late op, or
+// what the owner may restrict again from the editor.
+func (s *Service) DiscardHeld(guildID, channelID string) error {
+	if err := s.heldOwnerCheck(guildID); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	_, held := s.govState[guildID].Held[channelID]
+	s.mu.RUnlock()
+	if !held {
+		return fmt.Errorf("app: that channel has nothing waiting")
+	}
+	open := ChanACL{View: AccessRule{Mode: accessOpen}, Send: AccessRule{Mode: accessOpen}}
+	return s.issueChannelAccess(guildID, channelID, open.encode())
+}
+
+// heldOwnerCheck: only the owner, and not while the ownership is disputed.
+func (s *Service) heldOwnerCheck(guildID string) error {
+	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		return fmt.Errorf("app: only the guild's owner can confirm these")
+	}
+	s.mu.RLock()
+	disputed := s.govState[guildID].accessDisputed
+	s.mu.RUnlock()
+	if disputed {
+		return errOwnerDisputed
+	}
+	return nil
+}
+
+// errOwnerDisputed refuses access changes while this device has an
+// unresolved ownership conflict for the guild (review G1).
+var errOwnerDisputed = errors.New("app: this device saw a conflicting change of owner; resolve it in the banner first")

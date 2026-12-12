@@ -195,6 +195,10 @@ type GuildState struct {
 	// accessOff refuses every access op: a guild whose owner is not pinned
 	// by its group id (review L1).
 	accessOff bool
+	// accessDisputed: this device refused a rewrite of the ownership chain
+	// and the user has not resolved it (review G1). Access is held as while
+	// the owner is unverified: every named channel closed, to everyone.
+	accessDisputed bool
 	// guildID is the guild this log belongs to, set by the replay entry point.
 	// The channel-access ops carry it and are refused when it does not match,
 	// or when the fold was not told (replayGuildOps without a guild).

@@ -422,9 +422,9 @@ func (s *Service) syncGuildFromAnyPeerOnce(guildID string) {
 	// asking again, and either way it is worth one line rather than a silent
 	// retry loop that outlives the problem.
 	if reached > 0 {
-		// The governance log is level with at least one member: handovers
-		// may now be pinned (ownerpin.go, review F1).
-		s.markGovCaughtUp(guildID)
+		// Level with the members that answered: once enough distinct ones
+		// have, handovers may be pinned (ownerpin.go, reviews F1, G1).
+		s.maybeGovCaughtUp(guildID)
 	}
 	if reached == 0 && declined > 0 && declined == len(peers) {
 		log.Printf("concord/app: guild %s: every peer declined to sync with us (%d asked)", guildID, declined)
@@ -1230,6 +1230,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		s.applySyncedEvent(guildID, ev)
 	}
 	s.ingestGovOpsRaw(guildID, payload.GovOps)
+	s.noteGovResponder(guildID, srcFpr)
 	// A device that could not confirm this guild's founder takes it from any
 	// record that verifies against the group id, whoever served it, and from
 	// the log that just arrived (founderpin.go).

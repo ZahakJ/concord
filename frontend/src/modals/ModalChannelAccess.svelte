@@ -128,6 +128,18 @@
 
   // Access an earlier owner set, waiting for this owner to sign it again.
   let confirming = $state(false);
+  async function discardHeld(channelID) {
+    confirming = true;
+    try {
+      await api.discardHeld(gid, channelID);
+      current = await api.channelAccess(gid, channel.id);
+      flash("Discarded; the channel is open", "success");
+    } catch (err) {
+      flash(err);
+    } finally {
+      confirming = false;
+    }
+  }
   async function confirmHeld(channelID) {
     confirming = true;
     try {
@@ -367,24 +379,41 @@
   {:else}
     {#if current.legacy}
       <p class="note">This guild was created before owners were tied to the guild's key, so channel access can't be enforced in it. A guild created now can.</p>
+    {:else if current.disputed}
+      <p class="note">
+        This device saw a conflicting change of owner, so channels with access settings are closed to everyone here.
+        Resolve it from the banner above the messages.
+      </p>
     {:else if current.heldAll}
       <div class="note held">
         <p>
           An earlier owner set who can read these channels. Until you confirm them, only you can read them.
-          Check each before you keep it: anything your app did not already have when you became owner is waiting for you.
         </p>
         <ul>
           {#each current.heldAll.channels as h (h.id)}
             <li>
-              <strong>#{h.name || h.id.slice(0, 8)}</strong>: {h.rule}
-              <button class="ghost" onclick={() => confirmHeld(h.id)} disabled={confirming}>Keep</button>
+              <span>
+                <strong>#{h.name || h.id.slice(0, 8)}</strong>: {h.rule}
+                {#if h.late}
+                  <em class="late">Arrived after you became owner. A former owner can still sign changes dated before the handover; keep it only if you expected it.</em>
+                {/if}
+              </span>
+              <span class="held-acts">
+                <button class="ghost" onclick={() => confirmHeld(h.id)} disabled={confirming}>Keep</button>
+                <button class="ghost" onclick={() => discardHeld(h.id)} disabled={confirming}>Discard</button>
+              </span>
             </li>
           {/each}
           {#if current.heldAll.bots > 0}
-            <li>{current.heldAll.bots === 1 ? "1 bot decision" : `${current.heldAll.bots} bot decisions`}</li>
+            <li>
+              {current.heldAll.bots === 1 ? "1 bot decision" : `${current.heldAll.bots} bot decisions`}{#if current.heldAll.lateBots > 0}
+                ({current.heldAll.lateBots} arrived after you became owner; mark bots yourself from the member list){/if}
+            </li>
           {/if}
         </ul>
-        <button class="primary" onclick={() => confirmHeld("")} disabled={confirming}>Keep all as they were</button>
+        {#if current.heldAll.channels.some((h) => !h.late) || current.heldAll.bots > current.heldAll.lateBots}
+          <button class="primary" onclick={() => confirmHeld("")} disabled={confirming}>Keep all you already had</button>
+        {/if}
       </div>
     {:else if !current.enabled}
       <p class="note">This build shows channel access but cannot change it yet.</p>
@@ -505,6 +534,14 @@
   .note.held ul {
     margin: var(--sp-2) 0;
     padding-left: 18px;
+  }
+  .note.held .late {
+    display: block;
+    color: var(--text-muted);
+  }
+  .note.held .held-acts {
+    display: flex;
+    gap: var(--sp-1);
   }
   .note.held li {
     display: flex;

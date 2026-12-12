@@ -33,6 +33,10 @@ func (s *Service) rebuildGovStateLocked(guildID string) {
 		st.owner = ""
 	} else {
 		s.pinHandoversLocked(guildID, st)
+		s.loadOwnerPinsLocked()
+		if s.ownerConflicts[guildID] != 0 {
+			st.disputeAccess(s.govOps[guildID], s.govSigs.verify)
+		}
 	}
 	prev, hadPrev := s.govState[guildID]
 	s.noteHandoverLocked(guildID, prev, hadPrev, st)
@@ -98,6 +102,7 @@ func (st GuildState) copy() GuildState {
 	}
 	out.handovers = append([]govOp(nil), st.handovers...)
 	out.accessOff = st.accessOff
+	out.accessDisputed = st.accessDisputed
 	for k, v := range st.Roles {
 		out.Roles[k] = v
 	}

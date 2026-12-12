@@ -1,4 +1,4 @@
-// Channel access (dark, CONCORD_CHANNEL_ACCESS=1). The owner's first use:
+// Channel access (on by default; the spec sets CONCORD_CHANNEL_ACCESS=1 explicitly). The owner's first use:
 // mark a bot from the member list, then keep bots out of #general from the
 // channel's "Who can see this…" editor. The bot loses the channel; a member
 // who may read but not post sees why instead of a composer.

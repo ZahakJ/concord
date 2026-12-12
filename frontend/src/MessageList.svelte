@@ -260,6 +260,17 @@
     retries += 1;
     await nudge();
   }
+  // A refused change of owner (app/ownerpin.go): keep the owner this device
+  // knew, or drop its pins and ask the members again.
+  async function resolveOwnerConflict(keep) {
+    try {
+      await api.resolveOwnerConflict(S.activeGuildId, keep);
+      await refreshGuilds();
+      flash(keep ? "Kept the owner this device knew" : "Asking the members again", "success");
+    } catch (err) {
+      flash(err);
+    }
+  }
   // Leaves that carry somebody's identity under a key that is not theirs
   // (lib/seatbanner.js for the wording, app/seatcheck.go for the check).
   const seatLines = $derived(
@@ -1527,8 +1538,21 @@
   <div class="oos-banner" role="status">
     <span class="oos-dot"></span>
     <span class="oos-text">
-      This device turned down changes dated before an earlier handover of this guild, signed by the member who handed it on.
-      It kept the owner it already knew. Members who joined since may see a different owner; check with them.
+      This device turned down a change of owner dated before an earlier handover, signed by the member who handed the guild on.
+      Until you decide, channels with access settings are closed to everyone here. Check with the other members who owns the guild.
+    </span>
+    <button class="oos-act" onclick={() => resolveOwnerConflict(true)}>Keep the owner I know</button>
+    <button class="oos-act" onclick={() => resolveOwnerConflict(false)}>Ask the members again</button>
+  </div>
+{:else if activeGuild()?.heldLate}
+  <!-- For the owner: access records signed by a former owner reached this
+       device after the handover (app/ownerpin.go). They hold channels closed
+       until the owner keeps or discards them in the channel access editor. -->
+  <div class="oos-banner" role="status">
+    <span class="oos-dot"></span>
+    <span class="oos-text">
+      {activeGuild().heldLate === 1 ? "A channel access setting" : `${activeGuild().heldLate} channel access settings`} from a former owner
+      arrived after you became owner. Those channels are closed until you keep or discard them in the channel's access settings.
     </span>
   </div>
 {/if}
