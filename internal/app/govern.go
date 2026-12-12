@@ -33,6 +33,7 @@ func (s *Service) rebuildGovStateLocked(guildID string) {
 		st.owner = ""
 	}
 	s.govState[guildID] = st
+	s.rebuildStrictLocked(guildID, g)
 }
 
 // effectiveOwnerLocked is the guild's CURRENT owner fingerprint: the head of
@@ -285,6 +286,9 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		}
 	}
 	s.emitGuildUpdate()
+	// A reduction someone else made, or one an older build made and nobody
+	// sealed: checked after a delay (strictfold.go).
+	s.scheduleSealCheck(guildID)
 	// Actions from a member let back in, held until their readmit arrived.
 	for _, a := range added {
 		if a.o.Type == "readmit" && !s.isRemoved(guildID, a.o.Target) {
@@ -367,6 +371,12 @@ func (s *Service) issueGovOp(guildID string, o govOp) error {
 	if ok {
 		raw, _ := json.Marshal(o)
 		s.publishMeta(groupID, guildMeta{Type: "gov_op", GovOp: raw})
+	}
+	// A reduction we just made is ours to seal, now that it is published (a
+	// seal sent first would carry the higher Seq, and peers would refuse the
+	// reduction arriving after it as backdated).
+	if o.Type != "seal" {
+		s.issueSeals(guildID)
 	}
 	return nil
 }

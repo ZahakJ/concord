@@ -617,6 +617,10 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		}
 	case "channel_access", "bot_mark":
 		return st.applyChanAccessOp(cur, signer, o)
+	case "seal":
+		// Audit only in this fold; the strict fold (strictfold.go) is where
+		// a seal voids the sealed account's unlisted earlier ops.
+		return st.applySealOp(cur, signer, o)
 	default:
 		// An op type this build does not know folds to nothing, and says so.
 		return false
