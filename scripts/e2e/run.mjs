@@ -108,6 +108,7 @@ function go(args, out) {
 
 let bin = process.env.E2E_BIN;
 let rdvBin = process.env.E2E_RENDEZVOUS_BIN;
+let cliBin = process.env.E2E_CLI_BIN;
 try {
   if (!bin) {
     // The binary embeds frontend/dist as it is on disk; `make e2e` rebuilds it
@@ -120,12 +121,14 @@ try {
     bin = go(["."], path.join(runDir, "concord-web"));
   }
   if (!rdvBin) rdvBin = go(["./cmd/rendezvous"], path.join(runDir, "rendezvous"));
+  if (!cliBin) cliBin = go(["./cmd/concord"], path.join(runDir, "concord"));
 } catch {
   console.error("build failed");
   process.exit(2);
 }
 bin = path.resolve(bin);
 rdvBin = path.resolve(rdvBin);
+cliBin = path.resolve(cliBin);
 
 const token = `e2e${process.pid}`.padEnd(32, "0");
 
@@ -199,6 +202,7 @@ for (const t of tests) {
   const world = new H.World({
     dir: path.join(runDir, name),
     bin,
+    cliBin,
     bootstrap: rdv.bootstrap,
     token,
     // Peers take base+10…base+14; the rendezvous holds base and base+1.
