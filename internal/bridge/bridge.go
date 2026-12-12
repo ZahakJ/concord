@@ -3278,14 +3278,14 @@ func (b *Bridge) DiscardHeld(guildID, channelID string) error {
 	return svc.DiscardHeld(guildID, channelID)
 }
 
-// ResolveOwnerConflict ends a refused ownership rewrite: keep the owner this
-// device knew, or ask the members again.
-func (b *Bridge) ResolveOwnerConflict(guildID string, keep bool) error {
+// ResolveOwnerConflict ends a refused ownership rewrite by keeping the owner
+// this device knew.
+func (b *Bridge) ResolveOwnerConflict(guildID string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.ResolveOwnerConflict(guildID, keep)
+	return svc.ResolveOwnerConflict(guildID)
 }
 
 // MarkBot sets or clears the governance bot mark (owner, manage-members).
@@ -5081,7 +5081,7 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "DiscardHeld":
 		return nil, b.DiscardHeld(argStr(args, 0), argStr(args, 1))
 	case "ResolveOwnerConflict":
-		return nil, b.ResolveOwnerConflict(argStr(args, 0), argBool(args, 1))
+		return nil, b.ResolveOwnerConflict(argStr(args, 0))
 	case "MuteMember":
 		return nil, b.MuteMember(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
 	case "UnmuteMember":

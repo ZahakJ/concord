@@ -94,6 +94,10 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 	defer cancel()
 	owner, member, bot, guildID, ch := restrictedTrio(t, ctx)
 	mF, bF := member.id.Fingerprint(), bot.id.Fingerprint()
+	// Caught up before the handover: it is pinned when folded (review F1),
+	// and the new owner knows what it held (review H, lower item 1).
+	member.markGovCaughtUp(guildID)
+	bot.markGovCaughtUp(guildID)
 	if err := owner.TransferOwnership(guildID, mF); err != nil {
 		t.Fatal(err)
 	}
@@ -109,9 +113,6 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 		return owner.channelRestricted(guildID, ch) && owner.canSeeChannel(guildID, ch, owner.id.Fingerprint())
 	}, "the former owner never saw the re-signed record")
 
-	// Caught up: the handover each holds is pinned now (review F1).
-	member.markGovCaughtUp(guildID)
-	bot.markGovCaughtUp(guildID)
 	var pin govOp
 	owner.mu.RLock()
 	for _, o := range owner.govOps[guildID] {
@@ -157,15 +158,6 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 	if err := member.SetChannelAccess(guildID, ch, ChanACL{View: AccessRule{Mode: accessOpen}, Send: AccessRule{Mode: accessOpen}}); err == nil {
 		t.Fatal("access changed while disputed")
 	}
-	if err := bot.ResolveOwnerConflict(guildID, false); err != nil {
-		t.Fatal(err)
-	}
-	bot.mu.RLock()
-	dropped := len(bot.ownerPins[guildID]) == 0 && !bot.govCaughtUp[guildID]
-	bot.mu.RUnlock()
-	if !dropped || bot.OwnerConflict(guildID) != 0 {
-		t.Fatal("asking again did not drop the pins")
-	}
 	pins, err := member.store.OwnerPins()
 	if err != nil || len(pins) == 0 {
 		t.Fatalf("no pin stored (%v)", err)
@@ -173,12 +165,12 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 	// From the store, as after a restart.
 	member.mu.Lock()
 	member.ownerPins = nil
-	refused := member.rewritesPinLocked(guildID, back)
+	refused, _ := member.rewritesPinLocked(guildID, back)
 	member.mu.Unlock()
 	if !refused {
 		t.Fatal("the stored pin did not refuse the backdated handover")
 	}
-	if err := member.ResolveOwnerConflict(guildID, true); err != nil {
+	if err := member.ResolveOwnerConflict(guildID); err != nil {
 		t.Fatal(err)
 	}
 	if member.accessDisputed(guildID) || !member.canSeeChannel(guildID, ch, mF) || member.OwnerConflict(guildID) != 0 {

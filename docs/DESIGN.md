@@ -1387,7 +1387,9 @@ everything from before it is *held*: a held channel is closed to everyone but
 the current owner, and a held bot mark still counts as a mark but not as the
 owner's decision. The new owner's client signs again, on its own, every held
 record and mark it already had, with the same value, when it folded the
-handover; this happens whether or not the build issues access ops, so an
+handover, and only if its copy of the log was caught up before then (a new
+device of the new owner cannot tell a record it had from one planted
+alongside the handover); this happens whether or not the build issues access ops, so an
 owner without the feature is not left with closed channels. Anything that
 arrived with the handover or after it is listed in the owner's channel access
 editor, worded, marked as having arrived after the handover, and is signed
@@ -1419,9 +1421,15 @@ device reaches cannot have a bogus handover pinned. When a pin does refuse
 something, the device cannot tell which owner is real, so it treats access as
 it does with an unverified owner: every channel any access op names is
 closed, to everyone, the owner included, and nothing restricted is sent open.
-The banner offers two ways out: keep the owner this device knew, or drop the
-pins and ask the members again, after which the fold re-judges both
-handovers. Before it is caught up a device pins nothing: a
+The banner offers one way out: keep the owner this device knew. That settles
+the pins, and from then on a rewrite against them by the same signer is
+refused without a new dispute, so a former owner cannot close the channels
+again and again. There is deliberately no "ask the members again": it would
+drop the pins and let the backdated handover win, one click away on a
+prompt the attacker can raise. A device that pinned the wrong owner leaves
+the guild and joins again. The count is of accounts, so one person with two
+accounts in the guild counts twice; and in a guild of three, a member who is
+offline holds back pinning on a fresh device until they are back. Before it is caught up a device pins nothing: a
 former owner could otherwise send a fresh joiner a bogus later handover
 before the real one reached it, and the joiner would refuse the real one for
 good; unpinned, the fold simply re-judges when the real one arrives. Pins

@@ -1,6 +1,9 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Owner pins (review O2) and declared bots (review L3).
 //
@@ -33,6 +36,10 @@ CREATE TABLE IF NOT EXISTS declared_bots (
 )`); err != nil {
 		return fmt.Errorf("store: migrate owner pins: %w", err)
 	}
+	// Settled: the user kept the owner this pin names, after a conflict.
+	if _, err := s.db.Exec(`ALTER TABLE owner_pins ADD COLUMN settled INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return fmt.Errorf("store: migrate owner pins: %w", err)
+	}
 	return nil
 }
 
@@ -41,6 +48,9 @@ type OwnerPin struct {
 	GuildID, Hash, Signer string
 	Seq                   uint64
 	Time                  int64
+	// Settled: the user kept this owner after a conflict; a later rewrite
+	// against the pin is refused without asking again.
+	Settled bool
 }
 
 // PinOwnerOp records a handover the first time it is folded.
@@ -52,7 +62,7 @@ func (s *Store) PinOwnerOp(p OwnerPin) error {
 
 // OwnerPins lists every pin.
 func (s *Store) OwnerPins() ([]OwnerPin, error) {
-	rows, err := s.rd().Query(`SELECT guild_id, op_hash, signer, seq, t FROM owner_pins`)
+	rows, err := s.rd().Query(`SELECT guild_id, op_hash, signer, seq, t, settled FROM owner_pins`)
 	if err != nil {
 		return nil, err
 	}
@@ -61,10 +71,12 @@ func (s *Store) OwnerPins() ([]OwnerPin, error) {
 	for rows.Next() {
 		var p OwnerPin
 		var seq int64
-		if err := rows.Scan(&p.GuildID, &p.Hash, &p.Signer, &seq, &p.Time); err != nil {
+		var settled int
+		if err := rows.Scan(&p.GuildID, &p.Hash, &p.Signer, &seq, &p.Time, &settled); err != nil {
 			return nil, err
 		}
 		p.Seq = uint64(seq)
+		p.Settled = settled != 0
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -95,8 +107,12 @@ func (s *Store) OwnerConflicts() (map[string]int64, error) {
 	return out, rows.Err()
 }
 
-// ClearOwnerConflict forgets a guild's conflict, keeping its pins.
-func (s *Store) ClearOwnerConflict(guildID string) error {
+// SettleOwnerConflict forgets a guild's conflict and marks every pin it has
+// settled: the user kept the owner this device knew.
+func (s *Store) SettleOwnerConflict(guildID string) error {
+	if _, err := s.db.Exec(`UPDATE owner_pins SET settled = 1 WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`DELETE FROM owner_conflicts WHERE guild_id = ?`, guildID)
 	return err
 }

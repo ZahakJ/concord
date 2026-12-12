@@ -18,9 +18,20 @@ func TestOwnerPinsAndDeclaredBots(t *testing.T) {
 	if cs, _ := s.OwnerConflicts(); cs["g"] != 42 {
 		t.Fatalf("conflicts %v", cs)
 	}
-	_ = s.DeleteGuildOwnerPins("g")
+	_ = s.SettleOwnerConflict("g")
 	ps, _ = s.OwnerPins()
 	cs, _ := s.OwnerConflicts()
+	settled := map[string]bool{}
+	for _, p := range ps {
+		settled[p.GuildID] = p.Settled
+	}
+	if len(cs) != 0 || !settled["g"] || settled["g2"] {
+		t.Fatalf("settle: %+v %v", ps, cs)
+	}
+	_ = s.NoteOwnerConflict("g", 43)
+	_ = s.DeleteGuildOwnerPins("g")
+	ps, _ = s.OwnerPins()
+	cs, _ = s.OwnerConflicts()
 	if len(ps) != 1 || ps[0].GuildID != "g2" || len(cs) != 0 {
 		t.Fatalf("after delete: %+v %v", ps, cs)
 	}

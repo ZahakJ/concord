@@ -727,7 +727,7 @@ export const api = {
   markBot: (guildID, fingerprint, bot) => call("MarkBot", guildID, fingerprint, bot),
   confirmHeld: (guildID, channelID) => call("ConfirmHeld", guildID, channelID),
   discardHeld: (guildID, channelID) => call("DiscardHeld", guildID, channelID),
-  resolveOwnerConflict: (guildID, keep) => call("ResolveOwnerConflict", guildID, keep),
+  resolveOwnerConflict: (guildID) => call("ResolveOwnerConflict", guildID),
   // Retention: "" as channelID sets the guild-wide policy; 0 seconds = keep
   // everything. Enforced locally by each client (see ModalRetention).
   // Empty channelID exports the whole guild. Reads the store, so it is the
