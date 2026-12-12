@@ -5,6 +5,7 @@
   // typing signals, reply banner, and ArrowUp-in-empty-composer to edit your
   // last message.
   import Icon from "./Icon.svelte";
+  import QuoteLine from "./QuoteLine.svelte";
   import FormatBar from "./FormatBar.svelte";
   import { applyFormat as formatField, chordFor, isFormatBarChord, replaceRange } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
@@ -29,7 +30,7 @@
   import { haptic } from "./lib/touch.js";
   import { emoteText } from "./lib/emote.js";
   import { plainSnippet } from "./lib/snippet.js";
-  import { S, activeChannel, activeGuild, react, flash, flashSlot, nameColorFor, mentionRefs, customEmojiMap, setPref } from "./lib/state.svelte.js";
+  import { S, activeChannel, activeGuild, react, flash, flashSlot, nameColorFor, memberByFpr, mentionRefs, customEmojiMap, setPref } from "./lib/state.svelte.js";
   import { media, mediaReady, MEDIA_OUTSIDE_NOTE } from "./lib/mediasupport.svelte.js";
   import { humanError } from "./lib/errors.js";
 
@@ -271,9 +272,6 @@
   // interval is its own.
   // Same cap the sent reply strip uses: enough to tell two of somebody's
   // messages apart, not enough to become a second draft box.
-  const replySnippet = $derived(
-    S.replyingTo && !S.replyingTo.deleted ? plainSnippet(S.replyingTo.content, 80) : "",
-  );
 
   const slowSecs = $derived(Number(ch?.slowMode) || 0);
   let slowLeft = $state(0);
@@ -2524,7 +2522,10 @@
       </div>
     {/if}
     {#if S.replyingTo}
-      <div class="reply-banner">
+      <div
+        class="reply-banner"
+        style={memberByFpr(S.replyingTo.sender)?.color ? `--spine:${memberByFpr(S.replyingTo.sender).color}` : ""}
+      >
         <!-- The name alone cannot tell you WHICH message you picked, and in a
              channel where somebody has just said three things in a row that is the
              only question the banner is asked. The reply is committed before you
@@ -2532,8 +2533,13 @@
              function, so the banner and the result cannot disagree. -->
         <span class="rb-label">
           <span class="rb-icon"><Icon name="reply" size={14} /></span>
-          Replying to <strong>{S.replyingTo.senderName || S.replyingTo.sender.slice(0, 9)}</strong>
-          {#if replySnippet}<span class="rb-snip">{replySnippet}</span>{/if}
+          <span class="rb-to">Replying to</span>
+          <QuoteLine
+            ref={S.replyingTo}
+            kind={S.replyingTo.deleted ? "deleted" : "ok"}
+            note="Original message was deleted"
+            face={18}
+          />
         </span>
         <button type="button" class="mini" aria-label="Cancel reply" onclick={() => (S.replyingTo = null)}>
           <Icon name="close" size={11} />
@@ -3377,21 +3383,38 @@
       display: none;
     }
   }
+  /* The message you are answering, as a card inside the well above the
+     text: the same quote line the sent reply will carry, on a spine in the
+     quoted person's colour, with room around it so it is a thing you are
+     replying TO rather than a header stuck to the field. */
   .reply-banner {
-    position: relative; /* anchors the phone-wide cancel overlay */
+    position: relative; /* anchors the phone-wide cancel overlay and the spine */
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: var(--sp-2);
-    min-height: 32px;
-    padding: 0 6px 0 10px;
+    min-height: 36px;
+    margin: 6px 6px 0;
+    padding: 5px 4px 5px 14px;
     font-size: var(--fs-compact);
     color: var(--text-muted);
-    border-bottom: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--text) 4.5%, transparent);
+    border-radius: var(--radius-sm);
+    border-start-start-radius: 3px;
+    border-end-start-radius: 3px;
+    animation: rb-in 160ms var(--ease-out, ease-out);
   }
-  .reply-banner strong {
-    color: var(--text);
-    font-weight: 600;
+  .reply-banner::before {
+    content: "";
+    position: absolute;
+    inset-block: 5px;
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--spine, var(--accent)) 80%, transparent);
+  }
+  :global(:root[data-motion="reduced"]) .reply-banner {
+    animation: none;
   }
   @keyframes rb-in {
     from {
@@ -3399,28 +3422,27 @@
       transform: translateY(4px);
     }
   }
-  /* Quiet, one line, and the first thing to give up room — the name is what
-     has to survive a narrow composer. */
-  .rb-snip {
-    color: var(--text-muted);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .rb-label {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
-    color: var(--text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex: 1;
+  }
+  /* The verb gives way first on a narrow composer: the face and the name are
+     what say which message this is. */
+  .rb-to {
+    flex-shrink: 0;
+    color: var(--text-faint);
     white-space: nowrap;
   }
-  .rb-label strong {
-    color: var(--text);
-    font-weight: 600;
+  .rb-label > :global(.ql) {
+    flex: 0 1 auto;
+  }
+  @media (max-width: 420px) {
+    .rb-to {
+      display: none;
+    }
   }
   .rb-icon {
     display: inline-flex;

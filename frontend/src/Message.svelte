@@ -25,6 +25,7 @@
   import { uneditableReason } from "./lib/tokenbody.js";
   import EmojiPicker from "./EmojiPicker.svelte";
   import Avatar from "./Avatar.svelte";
+  import QuoteLine from "./QuoteLine.svelte";
   import Attachment from "./Attachment.svelte";
   import FileAttachment from "./FileAttachment.svelte";
   import VoiceMessage from "./VoiceMessage.svelte";
@@ -937,15 +938,9 @@
     if (m.replyTo) jumpToMessage(m.channelId, m.replyTo);
   }
 
-  // Reply preview: the original message reduced to one line of prose. It used
-  // to be previewText alone, which knows about attachments and nothing else, so
-  // a reply to a code message quoted the fence and the first two tokens of the
-  // code — "here it is in eleven lines: ```js export function". The shared rule
-  // lives in lib/snippet.js and the search panel uses the same one.
+  // Reply preview: the original message reduced to one line of prose, by
+  // QuoteLine through lib/snippet.js (the search panel uses the same rule).
   const replyHidden = $derived(replyState(m.replyTo, replyRef, S.hiddenIds) === "hidden");
-  const replySnippet = $derived(
-    replyRef && !replyHidden && !replyRef.deleted ? plainSnippet(replyRef.content, 80) || "(empty message)" : "",
-  );
 
   function copy(text, ok) {
     navigator.clipboard?.writeText(text);
@@ -1463,23 +1458,20 @@
         use:tooltip={"Jump to original message"}
         aria-label="Jump to original message"
         onclick={jumpToReply}
+        style={replyRef && memberByFpr(replyRef.sender)?.color
+          ? `--spine:${memberByFpr(replyRef.sender).color}`
+          : ""}
       >
-        {#if replyRef}
-          <span class="reply-author" style={inkFor(replyRef.sender) ? `color:${inkFor(replyRef.sender)}` : ""}
-            >{nameFor(replyRef.sender, replyRef.senderName)}</span
-          >
-          {#if replyHidden}
-            <em class="reply-snippet faded">{HIDDEN_QUOTE}</em>
-          {:else if replyRef.deleted}
-            <em class="reply-snippet faded">Original message was deleted</em>
-          {:else}
-            <span class="reply-snippet">{replySnippet}</span>
-          {/if}
-        {:else if replyHidden}
-          <em class="reply-snippet faded">{HIDDEN_QUOTE}</em>
-        {:else}
-          <em class="reply-snippet faded">Original message not loaded</em>
-        {/if}
+        <QuoteLine
+          ref={replyRef}
+          kind={replyHidden ? "hidden" : !replyRef ? "missing" : replyRef.deleted ? "deleted" : "ok"}
+          note={replyHidden
+            ? HIDDEN_QUOTE
+            : !replyRef
+              ? "Original message not loaded"
+              : "Original message was deleted"}
+        />
+        <span class="reply-go" aria-hidden="true"><Icon name="arrowup" size={12} /></span>
       </button>
     {/if}
 
@@ -2074,60 +2066,90 @@
   .msg-head {
     max-width: calc(100% - var(--act-gutter, 0px));
   }
+  /* The quote: a quiet card under the byline, tied to the message by a spine
+     on its leading edge, with room on both sides so it reads as a thing the
+     message points at rather than the tail of the line above or the head of
+     the body below. It hugs its content, up to the action gutter. Logical
+     edges throughout, so an RTL layout mirrors it. */
   .reply-ref {
+    position: relative;
     display: flex;
-    align-items: baseline;
-    gap: 6px;
+    align-items: center;
+    gap: var(--sp-2);
+    width: fit-content;
+    max-width: min(100%, calc(100% - var(--act-gutter, 0px)), 640px);
+    min-width: 0;
+    margin: 4px 0 6px;
+    padding: 4px 10px 4px 12px;
     font-size: var(--fs-compact);
     color: var(--text-muted);
-    border-left: 2px solid var(--border);
-    padding: 0 8px 0 10px;
-    margin: 2px 0;
-    background: transparent;
-    border-radius: 0;
     text-align: start;
-    max-width: calc(100% - var(--act-gutter, 0px));
-    min-width: 0;
+    background: color-mix(in srgb, var(--text) 4.5%, transparent);
+    border: none;
+    border-radius: var(--radius-sm);
+    border-start-start-radius: 3px;
+    border-end-start-radius: 3px;
+    cursor: pointer;
     transition:
       background var(--dur-quick) ease,
-      border-color var(--dur-quick) ease,
       color var(--dur-quick) ease;
+  }
+  /* The spine: a rounded 3px bar inset from the card's own edge. */
+  .reply-ref::before {
+    content: "";
+    position: absolute;
+    inset-block: 4px;
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: 3px;
+    /* In the quoted person's own colour, faded: whose words these are, at a
+       glance down a busy channel, without a second name-coloured shout. */
+    background: color-mix(in srgb, var(--spine, var(--text-faint)) 70%, transparent);
+    transition: background var(--dur-quick) ease;
+  }
+  .reply-ref > :global(.ql) {
+    flex: 0 1 auto;
+  }
+  /* Where the click goes, said on hover: an arrow up to the original. */
+  .reply-go {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--accent-hover);
+    opacity: 0;
+    translate: 0 2px;
+    transition:
+      opacity var(--dur-quick) ease,
+      translate var(--dur-quick) ease;
   }
   @media (pointer: fine) {
     .reply-ref:hover {
-      border-left-color: var(--text-faint);
+      background: color-mix(in srgb, var(--text) 8%, transparent);
+    }
+    .reply-ref:hover::before {
+      background: var(--accent);
+    }
+    .reply-ref:hover :global(.ql-snip:not(.ql-note)) {
       color: var(--text);
     }
+    .reply-ref:hover .reply-go {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
+  .reply-ref:focus-visible .reply-go {
+    opacity: 1;
+    translate: 0 0;
   }
   /* Touch's only feedback that the jump registered. */
   .reply-ref:active {
     background: color-mix(in srgb, var(--accent) 16%, transparent);
-    border-left-color: var(--accent);
     color: var(--text);
   }
-  .reply-author {
-    font-weight: 600;
-    color: var(--text);
-    flex-shrink: 0;
+  .reply-ref:active::before {
+    background: var(--accent);
   }
-  .reply-snippet {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* The snippet clips at its box (overflow: hidden), and an italic last letter
-     leans past the box's end: "Deleted for you" lost the right edge of its
-     "u". The padding gives the lean room. */
-  .reply-snippet.faded {
-    color: var(--text-faint);
-    font-style: italic;
-    padding-inline-end: 0.2em;
-  }
-  @media (pointer: fine) {
-    .reply-ref:hover .reply-snippet:not(.faded) {
-      color: var(--text);
-    }
+  :global(:root[data-motion="reduced"]) .reply-go {
+    transition: none;
   }
   .msg-head {
     display: flex;
@@ -2957,7 +2979,7 @@
        directly above the sender name — a miss opened a profile card. */
     .reply-ref {
       min-height: 34px;
-      padding: 5px 10px;
+      padding-block: 6px;
     }
     .reveal-btn {
       min-height: 34px;
