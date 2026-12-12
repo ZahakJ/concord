@@ -102,6 +102,10 @@ type ChannelAccessView struct {
 	// the channel is closed to all but the owner until the owner signs it
 	// again (review O1, L2).
 	Held bool `json:"held,omitempty"`
+	// HeldAll is, for the owner only, every held record in the guild and the
+	// number of held bot decisions: what the owner is asked to confirm when
+	// their device did not hold it before the handover (review F2, F3).
+	HeldAll *HeldAccess `json:"heldAll,omitempty"`
 	// OldBuilds counts allowed members with a device last seen (since this
 	// app started) on a build that cannot read sealed channels (D7).
 	OldBuilds int `json:"oldBuilds"`
@@ -177,6 +181,10 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 		default:
 			v.Allowed = append(v.Allowed, f)
 		}
+	}
+	if self == st.owner && (len(st.Held) > 0 || len(st.HeldBots) > 0) {
+		h := s.HeldAccessOf(guildID)
+		v.HeldAll = &h
 	}
 	sort.Strings(v.Allowed)
 	sort.Strings(v.Excluded)

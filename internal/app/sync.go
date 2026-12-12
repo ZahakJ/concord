@@ -409,7 +409,7 @@ func (s *Service) syncGuildFromAnyPeerOnce(guildID string) {
 		err := s.syncGuildFromPeer(guildID, p)
 		if err == nil {
 			if reached++; reached >= syncPeersPerPass {
-				return
+				break
 			}
 			continue
 		}
@@ -421,6 +421,11 @@ func (s *Service) syncGuildFromAnyPeerOnce(guildID string) {
 	// we were removed — or their rosters are stale in a way we cannot fix by
 	// asking again, and either way it is worth one line rather than a silent
 	// retry loop that outlives the problem.
+	if reached > 0 {
+		// The governance log is level with at least one member: handovers
+		// may now be pinned (ownerpin.go, review F1).
+		s.markGovCaughtUp(guildID)
+	}
 	if reached == 0 && declined > 0 && declined == len(peers) {
 		log.Printf("concord/app: guild %s: every peer declined to sync with us (%d asked)", guildID, declined)
 	}

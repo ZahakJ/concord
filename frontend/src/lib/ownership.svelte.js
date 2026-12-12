@@ -17,7 +17,7 @@ export function confirmTransferOwnership(mem) {
   S.modal = {
     kind: "confirm",
     title: `Transfer ownership to ${name}?`,
-    body: `This makes ${name} the owner of ${gname}. You'll become a regular member, and only ${name} can hand ownership back.`,
+    body: `This makes ${name} the owner of ${gname}. You'll become a regular member, and only ${name} can hand ownership back. Private channels close to everyone but ${name} until ${name}'s app confirms who may read them, which it does on its own when ${name} is online.`,
     confirmLabel: "Transfer ownership",
     onConfirm: async () => {
       S.modal = null;

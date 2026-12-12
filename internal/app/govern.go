@@ -34,6 +34,8 @@ func (s *Service) rebuildGovStateLocked(guildID string) {
 	} else {
 		s.pinHandoversLocked(guildID, st)
 	}
+	prev, hadPrev := s.govState[guildID]
+	s.noteHandoverLocked(guildID, prev, hadPrev, st)
 	s.govState[guildID] = st
 	if s.govGen == nil {
 		s.govGen = map[string]uint64{}
@@ -266,7 +268,9 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		// ownership: dated before a handover its signer made (ownerpin.go).
 		// After the dedup: an op already held is no rewrite.
 		if s.rewritesPinLocked(guildID, o) {
-			rewrote = true
+			if s.firstRefusalLocked(guildID, hash) {
+				rewrote = true
+			}
 			continue
 		}
 		s.govHashes[guildID][hash] = true

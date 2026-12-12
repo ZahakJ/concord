@@ -316,6 +316,15 @@ type Service struct {
 	// declaredBots are the accounts that have said they are bots, kept
 	// across restarts (review L3). Loaded on first use; guarded by mu.
 	declaredBots map[string]bool
+	// govCaughtUp: a governance sync round has completed for the guild since
+	// this device joined or started; only then are handovers pinned (review
+	// F1). refusedOps: rewrites already refused, so each is reported once
+	// (F2); ownerConflictN counts reports. preHandover: what this device held
+	// when its fold made it owner (F3). All guarded by mu.
+	govCaughtUp    map[string]bool
+	refusedOps     map[string]map[string]bool
+	ownerConflictN int
+	preHandover    map[string]heldSnapshot
 	// chanExcluded marks restricted channels this account was excluded from and
 	// has purged (chanlane.go, enforceExclusions).
 	exclMu       sync.Mutex
