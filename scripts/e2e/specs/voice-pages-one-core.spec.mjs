@@ -113,8 +113,8 @@ test("two live pages: the call's media goes to the one that answered", async ({ 
   log(`after Take it here: second page inbound ${JSON.stringify(in2)}; first page open connections ${await pcs(b1)}`);
 });
 
-// The callee hears the caller. Reported: Avicenna calls zman, zman answers,
-// zman hears nothing while Avicenna hears zman — and the other way round both
+// The callee hears the caller. Reported: A calls B, B answers,
+// B hears nothing while A hears B — and the other way round both
 // hear each other. So the callee's side is checked for audio that is PLAYED,
 // not only received, on both ways in: the ring's Answer, and "Live · Join" in
 // the conversation.

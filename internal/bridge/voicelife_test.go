@@ -176,8 +176,8 @@ func TestAFrozenPageWithItsStreamOpenLosesTheCall(t *testing.T) {
 			lostc <- v.Lost
 		}
 	}
-	b.AttachClient("pocket")
-	b.noteVoiceOwner("dm", "pocket")
+	b.AttachClient("frozen")
+	b.noteVoiceOwner("dm", "frozen")
 	time.Sleep(200 * time.Millisecond)
 	if owns(b, "dm") {
 		t.Fatal("a page that has not beaten for five deadlines still holds the call")
