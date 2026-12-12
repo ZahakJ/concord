@@ -588,10 +588,8 @@
     outline: var(--focus-ring);
     outline-offset: var(--focus-ring-offset);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .dot span {
-      transition: none;
-    }
+  :global(:root[data-motion="reduced"]) .dot span {
+    transition: none;
   }
   .go {
     display: inline-flex;
