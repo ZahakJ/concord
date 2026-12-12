@@ -58,6 +58,10 @@ type authority struct {
 }
 
 func (st *GuildState) authorityOf(cur, fpr string) authority {
+	// A banned or removed account has none, whatever roles it still holds.
+	if fpr != cur && (st.Banned[fpr] || st.Removed[fpr]) {
+		return authority{}
+	}
 	return authority{owner: fpr == cur, perms: st.permsOf(cur, fpr) & sealAuthority, top: st.topPosition(cur, fpr)}
 }
 
@@ -96,9 +100,10 @@ func (st *GuildState) affectedBy(cur string, o govOp) []string {
 	return nil
 }
 
-// validSealer reports whether signer may seal target at this point: the owner
-// may seal anyone else; anyone else needs an authority bit and must outrank the
-// target.
+// validSealer reports whether signer may seal target at this point: the
+// owner may seal anyone else; otherwise only a Manage Guild holder who
+// outranks the target. (A Mute-only junior who could seal a retired admin
+// with an empty list voided everything the admin had done, review C2.)
 func (st *GuildState) validSealer(cur, signer, target string) bool {
 	if target == "" || target == signer || target == cur {
 		return false
@@ -106,7 +111,14 @@ func (st *GuildState) validSealer(cur, signer, target string) bool {
 	if signer == cur {
 		return true
 	}
-	return st.permsOf(cur, signer)&sealAuthority != 0 && st.topPosition(cur, signer) > st.topPosition(cur, target)
+	return st.permsOf(cur, signer)&PermManageGuild != 0 && st.topPosition(cur, signer) > st.topPosition(cur, target)
+}
+
+// maySeal reports whether an account could ever seal: the owner, or a holder
+// of Manage Guild. The normal fold records it (GuildState.Sealers); a seal from
+// anyone else is refused at ingest and never considered by the strict fold.
+func (st *GuildState) maySeal(cur, fpr string) bool {
+	return fpr == cur || st.permsOf(cur, fpr)&PermManageGuild != 0
 }
 
 func parseSealList(name string) map[string]bool {
@@ -150,21 +162,36 @@ type strictResult struct {
 	lastSeal map[string]int
 	ordered  []govOp
 	skipped  map[int]bool
+	// sealers: accounts that ever held seal authority in the normal fold.
+	sealers map[string]bool
 }
 
+// Bounds on the strict fold (review C3). A seal costs a fold to check, so the
+// number considered is capped per signer and per guild, and the total work is
+// budgeted. Past the budget the remaining seals are presumed valid: that can
+// only skip more, and skipping fails closed for channel access.
+const (
+	maxSealsPerSigner = 16
+	maxSealsPerGuild  = 256
+	strictWorkBudget  = 400_000 // op applications across all passes, about a second
+	maxUnskipRounds   = 6
+)
+
 // replayStrict folds ops as replayGuildOpsIn does, except that an op by S
-// positioned before an effective seal of S, and not listed in the nearest such
-// seal, is skipped.
+// positioned before an accepted seal of S, listed by no accepted seal of S
+// after it, and made while S held more authority than S holds at that seal,
+// is skipped.
 //
-// "Effective" needs care, because whether a seal is valid depends on the state
-// at its position, and that depends on which earlier ops were skipped — which
-// depends on the seal. A demoted moderator who held manage-members could
-// backdate a ban on his own sealer (bans carry no rank check), strip the
-// sealer's roles, and so make the seal that should void the ban invalid. So
-// seals are presumed valid: skips are decided from every seal not yet proven
-// invalid, and a seal that turns out invalid in the fold that assumed it is
-// disabled and the fold runs again. Each rerun disables one more seal, so it
-// ends after at most one pass per seal, and in practice after one.
+// Which seals are accepted is decided monotonically, in log order. A seal joins
+// only if every seal of the resulting set is valid in the fold that presumes
+// exactly that set, a seal may presume itself, and a seal once accepted is
+// never dropped. So a bogus seal added later can never disable a good one
+// (review C1): it is either consistent with every seal already in, or it is
+// left out. A seal skipped by a later seal of its own signer is simply not
+// effective.
+//
+// A channel_access op that ends up skipped never opens anything: the channel
+// keeps the record that survives, or becomes owner-only (failClosed).
 func replayStrict(guildID string, owner []byte, ops []govOp, verify func(govOp) bool) strictResult {
 	var ordered []govOp
 	for _, o := range canonicalOps(ops) {
@@ -172,36 +199,148 @@ func replayStrict(guildID string, owner []byte, ops []govOp, verify func(govOp) 
 			ordered = append(ordered, o)
 		}
 	}
-	disabled := map[int]bool{}
-	for {
-		res, bad := strictPass(guildID, owner, ordered, disabled)
-		if bad < 0 {
-			return res
+	// The normal fold, once: it names who could ever seal.
+	plain := strictPass(guildID, owner, ordered, nil, nil)
+	lists := map[int]map[string]bool{}
+	var cands []int
+	perSigner := map[string]int{}
+	for i, o := range ordered {
+		if !isSeal(o, guildID) || o.Target == "" {
+			continue
 		}
-		disabled[bad] = true
+		signer := o.signerFpr()
+		if !plain.sealers[signer] || perSigner[signer] >= maxSealsPerSigner || len(cands) >= maxSealsPerGuild {
+			continue
+		}
+		l := parseSealList(o.Name)
+		if l == nil {
+			continue
+		}
+		perSigner[signer]++
+		lists[i] = l
+		cands = append(cands, i)
 	}
+	if len(cands) == 0 {
+		plain.result.sealers = plain.sealers
+		return plain.result
+	}
+	accepted := map[int]bool{}
+	work := len(ordered)
+	var best *passOut
+	for k, c := range cands {
+		if work+len(ordered)*(maxUnskipRounds+1) > strictWorkBudget {
+			// Out of budget: presume the rest valid. More skipping, fail closed.
+			for _, r := range cands[k:] {
+				accepted[r] = true
+			}
+			best = nil
+			break
+		}
+		accepted[c] = true
+		out, ok, cost := settle(guildID, owner, ordered, accepted, lists)
+		work += cost
+		if !ok {
+			delete(accepted, c)
+			continue
+		}
+		best = &out
+	}
+	if best == nil {
+		out, _, _ := settle(guildID, owner, ordered, accepted, lists)
+		best = &out
+	}
+	best.result.sealers = plain.sealers
+	return best.result
+}
+
+// settle folds with a given seal set, then un-skips ops the effect rule spares
+// (the target's authority at the seal is not lower than at the op), and folds
+// again, until nothing changes or the rounds run out (then the skips stand).
+// ok reports whether every effective seal of the set was valid.
+func settle(guildID string, owner []byte, ordered []govOp, accepted map[int]bool, lists map[int]map[string]bool) (passOut, bool, int) {
+	spared := map[int]bool{}
+	cost := 0
+	var out passOut
+	for round := 0; round <= maxUnskipRounds; round++ {
+		out = strictPass(guildID, owner, ordered, &sealSet{accepted: accepted, lists: lists}, spared)
+		cost += len(ordered)
+		if !out.valid {
+			return out, false, cost
+		}
+		grew := false
+		for i, js := range out.skippedBy {
+			if spared[i] {
+				continue
+			}
+			reduced := false
+			for _, j := range js {
+				if out.authAt[i].reducedTo(out.authAt[j]) {
+					reduced = true
+					break
+				}
+			}
+			if !reduced {
+				spared[i] = true
+				grew = true
+			}
+		}
+		if !grew {
+			break
+		}
+	}
+	return out, true, cost
 }
 
 func isSeal(o govOp, guildID string) bool {
 	return o.Type == "seal" && o.Color == guildBinding(guildID)
 }
 
-func strictPass(guildID string, owner []byte, ordered []govOp, disabled map[int]bool) (strictResult, int) {
-	// Backwards: which ops are skipped. The nearest effective seal after an op
-	// decides it; a seal that is itself skipped is not effective.
+// sealSet is the seals a pass presumes, with their parsed lists.
+type sealSet struct {
+	accepted map[int]bool
+	lists    map[int]map[string]bool
+}
+
+type passOut struct {
+	result strictResult
+	// valid: every effective seal's sealer was valid at its position.
+	valid bool
+	// sealers: who could ever seal, by this pass (the normal fold's answer
+	// when the set is nil).
+	sealers map[string]bool
+	// skippedBy: op index -> the effective seals of its signer after it.
+	skippedBy map[int][]int
+	// authAt: the authority of an op's signer just before it, and of a seal's
+	// target at the seal.
+	authAt map[int]authority
+}
+
+func strictPass(guildID string, owner []byte, ordered []govOp, set *sealSet, spared map[int]bool) passOut {
+	// Backwards: which ops are skipped. An op is saved if any effective seal
+	// of its signer after it lists it; a seal that is itself skipped is not
+	// effective.
 	skip := map[int]bool{}
-	lists := map[int]map[string]bool{}
-	next := map[string]int{} // signer fingerprint -> index of nearest effective seal after i
-	for i := len(ordered) - 1; i >= 0; i-- {
-		o := ordered[i]
-		signer := o.signerFpr()
-		if j, ok := next[signer]; ok && !lists[j][sealHash(o)] {
-			skip[i] = true
-		}
-		if !skip[i] && !disabled[i] && isSeal(o, guildID) {
-			if l := parseSealList(o.Name); l != nil && o.Target != "" {
-				lists[i] = l
-				next[o.Target] = i
+	skippedBy := map[int][]int{}
+	after := map[string][]int{} // target -> effective seals after i, nearest first
+	if set != nil {
+		for i := len(ordered) - 1; i >= 0; i-- {
+			o := ordered[i]
+			signer := o.signerFpr()
+			if js := after[signer]; len(js) > 0 && !spared[i] {
+				listed := false
+				for _, j := range js {
+					if set.lists[j][sealHash(o)] {
+						listed = true
+						break
+					}
+				}
+				if !listed {
+					skip[i] = true
+					skippedBy[i] = js
+				}
+			}
+			if !skip[i] && set.accepted[i] {
+				after[o.Target] = append([]int{i}, after[o.Target]...)
 			}
 		}
 	}
@@ -211,17 +350,44 @@ func strictPass(guildID string, owner []byte, ordered []govOp, disabled map[int]
 	st.guildID = guildID
 	needs := map[string]bool{}
 	last := map[string]int{}
+	sealers := map[string]bool{cur: true}
+	authAt := map[int]authority{}
+	valid := true
+	accessSkipped := map[string]int{} // channel -> last voided access op
+	accessApplied := map[string]int{} // channel -> last applied access op
 	for i, o := range ordered {
+		signer := o.signerFpr()
+		if set != nil {
+			if len(skippedBy[i]) > 0 || (skip[i] == false && set.accepted[i]) {
+				authAt[i] = st.authorityOf(cur, signer)
+			}
+		}
 		if skip[i] {
+			if o.Type == "channel_access" {
+				accessSkipped[o.ChannelID] = i
+			}
 			continue
 		}
-		signer := o.signerFpr()
-		if _, effective := lists[i]; effective {
+		if set != nil && set.accepted[i] {
+			authAt[i] = st.authorityOf(cur, o.Target)
 			if !st.validSealer(cur, signer, o.Target) {
-				return strictResult{}, i
+				valid = false
 			}
 			delete(needs, o.Target)
 			last[o.Target] = i
+			continue
+		}
+		// Inside the strict fold an account without standing (banned or
+		// removed) acts on nothing, whatever roles it still holds: that is
+		// what authorityOf says, and the effect rule must agree with it.
+		if set != nil && signer != cur && (st.Banned[signer] || st.Removed[signer]) {
+			continue
+		}
+		// Inside the strict fold a ban or kick needs rank, like everything
+		// else that touches a member: a demoted moderator's backdated ban
+		// on his own sealer must not be what unseats the seal (review C1).
+		if set != nil && (o.Type == "ban" || o.Type == "remove_member") && signer != cur &&
+			st.topPosition(cur, signer) <= st.topPosition(cur, o.Target) {
 			continue
 		}
 		affected := st.affectedBy(cur, o)
@@ -232,20 +398,59 @@ func strictPass(guildID string, owner []byte, ordered []govOp, disabled map[int]
 		if !st.applyGovOp(&cur, o) {
 			continue
 		}
+		if o.Type == "channel_access" {
+			accessApplied[o.ChannelID] = i
+		}
 		for k, f := range affected {
-			if f != "" && before[k].reducedTo(st.authorityOf(cur, f)) {
+			if f == "" {
+				continue
+			}
+			now := st.authorityOf(cur, f)
+			if before[k].reducedTo(now) {
 				needs[f] = true
 			}
+			if st.maySeal(cur, f) {
+				sealers[f] = true
+			}
 		}
-		// A ban or kick takes away the account's standing whatever its roles
-		// (a kick strips none), so it counts as a reduction for anyone who
-		// held authority.
+		sealers[cur] = true
 		if (o.Type == "ban" || o.Type == "remove_member") && before != nil && (before[0].perms != 0 || before[0].owner) {
 			needs[o.Target] = true
 		}
 	}
 	st.owner = cur
-	return strictResult{st: st, needsSeal: needs, lastSeal: last, ordered: ordered, skipped: skip}, -1
+	voided := map[string]bool{}
+	for ch, i := range accessSkipped {
+		if j, ok := accessApplied[ch]; !ok || j < i {
+			voided[ch] = true
+		}
+	}
+	failClosed(&st, voided)
+	return passOut{
+		result:    strictResult{st: st, needsSeal: needs, lastSeal: last, ordered: ordered, skipped: skip},
+		valid:     valid,
+		sealers:   sealers,
+		skippedBy: skippedBy,
+		authAt:    authAt,
+	}
+}
+
+// ownerOnly is the record a channel falls back to when a change to it was
+// voided and nothing restrictive survives: only the owner may read.
+var ownerOnly = ChanACL{View: AccessRule{Mode: accessOnly}, Send: AccessRule{Mode: accessOpen}}
+
+// failClosed makes sure a voided channel_access op never leaves its channel
+// more open than a record someone validly set. It acts only where the voided
+// op is the channel's latest access change: the surviving record stands if it
+// restricts, and otherwise the channel is owner-only until someone with the
+// authority sets it again (a later valid op is the latest, and stands).
+func failClosed(st *GuildState, voided map[string]bool) {
+	for ch := range voided {
+		if a, ok := st.ChanAccess[ch]; ok && !a.View.isOpen() {
+			continue
+		}
+		st.ChanAccess[ch] = ownerOnly
+	}
 }
 
 // sealListFor is what a seal of target issued now should list: the hashes of
@@ -344,4 +549,28 @@ func (s *Service) scheduleSealCheck(guildID string) {
 		}
 		s.issueSeals(guildID)
 	})
+}
+
+// sealIngestOKLocked decides whether a seal op may enter the log: its signer
+// ever held seal authority (the strict fold's normal pass records who), and
+// the signer and the guild are under their caps. Caller holds s.mu.
+func (s *Service) sealIngestOKLocked(guildID string, o govOp) bool {
+	signer := o.signerFpr()
+	if r := s.govStrict[guildID]; r != nil && r.sealers != nil {
+		if !r.sealers[signer] {
+			return false
+		}
+	} else if st, ok := s.govState[guildID]; !ok || !st.maySeal(s.effectiveOwnerLocked(guildID), signer) {
+		return false
+	}
+	mine, all := 0, 0
+	for _, x := range s.govOps[guildID] {
+		if x.Type == "seal" {
+			all++
+			if x.signerFpr() == signer {
+				mine++
+			}
+		}
+	}
+	return mine < 4*maxSealsPerSigner && all < 2*maxSealsPerGuild
 }
