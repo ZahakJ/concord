@@ -543,3 +543,42 @@ func TestBotBioAndStatus(t *testing.T) {
 		t.Fatalf("profile %+v", f.profile)
 	}
 }
+
+func TestBotReportsReactionsOnItsOwnMessages(t *testing.T) {
+	f := &fakeService{guilds: testGuilds()[:1], members: map[string][]string{}}
+	b := newBot(f)
+	now := time.Now()
+	q := domain.Message{ID: "m1", ChannelID: "c1", Sender: []byte("SELF"), Content: "merge it?", Sent: now}
+	b.onMessage(q) // the bot's own question: recorded, not reported
+	q.Reactions = map[string][]string{"👍": {"ALICE"}}
+	b.onMessage(q)
+	q.Reactions = map[string][]string{"👍": {"ALICE", "SELF"}}
+	b.onMessage(q) // its own reaction is not news
+	q.Reactions = nil
+	b.onMessage(q) // both removed: only Alice's removal is reported
+	var got []map[string]any
+	for len(b.out) > 0 {
+		if ev, ok := (<-b.out).(map[string]any); ok && ev["type"] == "reaction" {
+			got = append(got, ev)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d reaction events, want 2: %v", len(got), got)
+	}
+	if got[0]["action"] != "add" || got[0]["emoji"] != "👍" || got[0]["sender"] != "ALICE" || got[0]["onOwnMessage"] != true {
+		t.Fatalf("add event %v", got[0])
+	}
+	if got[1]["action"] != "remove" || got[1]["sender"] != "ALICE" {
+		t.Fatalf("remove event %v", got[1])
+	}
+
+	// A message first seen with reactions already on it is history.
+	old := domain.Message{ID: "m2", ChannelID: "c1", Sender: []byte("ALICE"), Content: "hi", Sent: now,
+		Reactions: map[string][]string{"🎉": {"BOB"}}}
+	b.onMessage(old)
+	for len(b.out) > 0 {
+		if ev, ok := (<-b.out).(map[string]any); ok && ev["type"] == "reaction" {
+			t.Fatalf("reported a reaction that predates the bot: %v", ev)
+		}
+	}
+}

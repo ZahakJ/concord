@@ -52,6 +52,7 @@ Every line is one JSON object with a `type`.
 | `ready` | Once, at start | `fingerprint`, `peerId`, `name`, `guilds` (see `list`) |
 | `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`? |
 | `edit` | A message the bot saw was edited | `guildId`, `channelId`, `channel`, `messageId`, `sender`, `content` |
+| `reaction` | Someone added (`action: "add"`) or removed (`"remove"`) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported | `action`, `emoji`, `guildId`, `channelId`, `channel`, `messageId`, `sender` (who reacted), `senderName`, `messageSender`, `onOwnMessage`, `dm` |
 | `delete` | A message the bot saw was deleted | `guildId`, `channelId`, `channel`, `messageId` |
 | `member` | Someone joined or left a guild the bot is in | `action` (`join`/`leave`), `guildId`, `guild`, `fingerprint`, `name` |
 | `guild` | The bot joined or left a guild | `action`, `guildId`, `guild` |

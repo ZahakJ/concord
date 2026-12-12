@@ -268,6 +268,9 @@ type bot struct {
 	mu   sync.Mutex
 	seen map[string]string // message id -> content last reported
 	ring []string          // insertion order of seen, for eviction
+	// reacts: message id -> the reactions last seen on it, as "emoji\x00fpr";
+	// evicted with seen.
+	reacts map[string]map[string]bool
 
 	// Membership as last reported, guild id -> member fingerprints.
 	members map[string]map[string]bool
@@ -303,6 +306,7 @@ func newBot(svc botService) *bot {
 		out:     make(chan any, 256),
 		done:    make(chan struct{}),
 		seen:    map[string]string{},
+		reacts:  map[string]map[string]bool{},
 		members: map[string]map[string]bool{},
 		names:   map[string]string{},
 		update:  make(chan struct{}, 1),
@@ -340,6 +344,7 @@ func (b *bot) remember(id, content string) (fresh bool, prev string) {
 		b.ring = append(b.ring, id)
 		if len(b.ring) > seenCap {
 			delete(b.seen, b.ring[0])
+			delete(b.reacts, b.ring[0])
 			b.ring = b.ring[1:]
 		}
 	}
@@ -353,6 +358,7 @@ func (b *bot) remember(id, content string) (fresh bool, prev string) {
 func (b *bot) onMessage(m domain.Message) {
 	fresh, prev := b.remember(m.ID, m.Content)
 	sender := b.svc.AccountFingerprintOf(m.Sender)
+	b.diffReactions(m, sender, fresh)
 	// Its own words never come back as input: a bot that answers itself
 	// loops. Its other devices count as itself too.
 	if sender == b.self || b.svc.SenderBlocked(m.Sender) {
@@ -911,5 +917,61 @@ func pruneFetched(dir string, now time.Time) {
 		_ = os.Remove(keep[0].path)
 		total -= keep[0].size
 		keep = keep[1:]
+	}
+}
+
+// diffReactions reports reactions added to or removed from a message since it
+// was last seen, its own messages included: a thumbs-up on the bot's question
+// is an answer. What a message already carried when the bot first saw it is
+// history and is only recorded. The bot's own reactions are not reported.
+func (b *bot) diffReactions(m domain.Message, sender string, fresh bool) {
+	now := map[string]bool{}
+	for emoji, fprs := range m.Reactions {
+		for _, f := range fprs {
+			now[emoji+"\x00"+f] = true
+		}
+	}
+	b.mu.Lock()
+	before, known := b.reacts[m.ID]
+	if len(now) == 0 {
+		delete(b.reacts, m.ID)
+	} else {
+		b.reacts[m.ID] = now
+	}
+	b.mu.Unlock()
+	if fresh || !known && len(now) == 0 || m.Deleted || m.Sent.Before(b.since) && !known {
+		return
+	}
+	var keys []string
+	for k := range now {
+		if !before[k] {
+			keys = append(keys, "add\x00"+k)
+		}
+	}
+	for k := range before {
+		if !now[k] {
+			keys = append(keys, "remove\x00"+k)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	g, c, err := resolveChannel(b.svc.Guilds(), m.ChannelID)
+	if err != nil {
+		return
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		parts := strings.SplitN(k, "\x00", 3)
+		action, emoji, who := parts[0], parts[1], parts[2]
+		if who == b.self {
+			continue
+		}
+		b.emit(map[string]any{
+			"type": "reaction", "action": action, "emoji": emoji,
+			"guildId": g.ID, "channelId": c.ID, "channel": c.Name, "messageId": m.ID,
+			"sender": who, "senderName": b.memberName(g.ID, who),
+			"messageSender": sender, "onOwnMessage": sender == b.self, "dm": g.Kind == "dm",
+		})
 	}
 }
