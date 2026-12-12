@@ -564,6 +564,9 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 	if err := s.migrateMailboxPQ(); err != nil {
 		return err
 	}
+	if err := s.migrateChannelKeys(); err != nil {
+		return err
+	}
 	if err := s.migrateImportPins(); err != nil {
 		return err
 	}
@@ -968,6 +971,32 @@ func (s *Store) DeleteChannel(channelID string) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if err := purgeChannelTx(tx, channelID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM channels WHERE id=?`, channelID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// PurgeChannel deletes everything a channel holds (messages, reactions,
+// receipts, versions, refused envelopes, sync marks) and keeps the channel
+// itself: what an honest client does when it is excluded from a restricted
+// channel. With the marks gone, being let back in syncs it from the start.
+func (s *Store) PurgeChannel(channelID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := purgeChannelTx(tx, channelID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func purgeChannelTx(tx *sql.Tx, channelID string) error {
 	if _, err := tx.Exec(`DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)`, channelID); err != nil {
 		return err
 	}
@@ -986,13 +1015,7 @@ func (s *Store) DeleteChannel(channelID string) error {
 	if err := forgetRefusedTx(tx, `channel_id = ?`, channelID); err != nil {
 		return err
 	}
-	if err := forgetSyncMarksTx(tx, channelID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM channels WHERE id=?`, channelID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return forgetSyncMarksTx(tx, channelID)
 }
 
 // DeleteCategory removes a category and un-categorizes its channels (they stay).
