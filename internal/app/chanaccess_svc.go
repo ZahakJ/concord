@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+
+	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // chanaccess_svc.go wires the pure access rules (chanaccess.go) into the
@@ -16,8 +18,40 @@ var errChanAccessOff = errors.New("app: per-channel access is not enabled in thi
 // accessStateLocked is the folded state channel access is judged from. Caller
 // holds s.mu (read).
 func (s *Service) accessStateLocked(guildID string) (GuildState, bool) {
+	if r := s.govStrict[guildID]; r != nil {
+		st := r.st
+		if s.ownerUnverified[guildID] {
+			st.owner = ""
+		}
+		return st, true
+	}
 	st, ok := s.govState[guildID]
 	return st, ok
+}
+
+// usesChannelAccess reports whether a log holds anything the strict fold is
+// for. A guild that never restricted a channel pays for one fold, not two.
+func usesChannelAccess(ops []govOp) bool {
+	for _, o := range ops {
+		if o.Type == "channel_access" || o.Type == "seal" {
+			return true
+		}
+	}
+	return false
+}
+
+// rebuildStrictLocked refolds the strict view. Caller holds s.mu.
+func (s *Service) rebuildStrictLocked(guildID string, g *domain.Guild) {
+	ops := s.govOps[guildID]
+	if !usesChannelAccess(ops) {
+		delete(s.govStrict, guildID)
+		return
+	}
+	if s.govStrict == nil {
+		s.govStrict = map[string]*strictResult{}
+	}
+	r := replayStrict(guildID, s.foldAnchorLocked(g), ops, s.govSigs.verify)
+	s.govStrict[guildID] = &r
 }
 
 // canSeeChannel reports whether the account may read the channel of guildID.

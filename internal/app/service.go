@@ -290,6 +290,11 @@ type Service struct {
 	// gate and invite gate consult. Both are guarded by mu.
 	govOps   map[string][]govOp
 	govState map[string]GuildState
+	// govStrict is the strict fold (strictfold.go) of a guild whose log uses
+	// channel access; absent otherwise, and access is then judged from govState.
+	govStrict map[string]*strictResult
+	// sealTimers marks guilds with a seal check pending (strictfold.go).
+	sealTimers map[string]bool
 	// ownerUnverified marks founder-scheme guilds whose founder this device
 	// could not confirm from the group (founderpin.go). While set, the log is
 	// folded with no owner. Guarded by mu.
