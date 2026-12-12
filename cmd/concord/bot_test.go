@@ -223,7 +223,7 @@ func (f *fakeService) VerifyFingerprint(fpr string) error {
 func (f *fakeService) CreateGroupDM(fprs []string) (domain.Guild, error) {
 	return domain.Guild{ID: "grp", Kind: "dm", Channels: []domain.Channel{{ID: "grpc", Name: "dm"}}}, nil
 }
-func (f *fakeService) RenameGuild(id, name string) error {
+func (f *fakeService) RenameDM(id, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.renamed = id + "=" + name
