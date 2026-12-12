@@ -5000,7 +5000,22 @@ const HELD_SIGNAL_MAX = 64;
 const heldSignals = {}; // peerId -> [{ v, at }]
 function signalLetIn(peerId, channelId) {
   if (!S.voice || channelId !== S.voice.channelId) return false;
-  return !!own(S.voicePeerFpr, peerId) || S.voice.mesh.peers.has(peerId);
+  if (own(S.voicePeerFpr, peerId) || S.voice.mesh.peers.has(peerId)) return true;
+  // Already on this room's roster (the node heard them join) and the door
+  // would let them in: in now, not at their next heartbeat. Waiting for that
+  // beat added seconds to every answered call, since the caller offers the
+  // moment we join and its last "join" was heard before we were in the room.
+  const fpr = own(own(S.voiceRosters, channelId) || {}, peerId)?.fingerprint;
+  if (!fpr) return false;
+  // The presence handler's door, same terms (our own other device passes).
+  if (
+    isCallLocked(channelId) &&
+    fpr !== S.identity?.fingerprint &&
+    !isAdmitted(channelId, fpr) &&
+    isDoorkeeper()
+  ) return false;
+  S.voicePeerFpr = { ...S.voicePeerFpr, [peerId]: fpr };
+  return true;
 }
 function holdSignal(v) {
   const now = Date.now();
