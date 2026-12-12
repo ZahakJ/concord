@@ -872,23 +872,51 @@ export class VoiceMesh {
     if (!this.relayFor || peerId.startsWith("guest:")) return;
     let r = null;
     let timer;
+    let late = false;
+    const asked = Promise.resolve(this.relayFor(peerId)).catch(() => null);
     try {
       r = await Promise.race([
-        Promise.resolve(this.relayFor(peerId)).catch(() => null),
-        new Promise((res) => (timer = setTimeout(() => res(null), RELAY_WAIT_MS))),
+        asked,
+        new Promise((res) => {
+          timer = setTimeout(() => {
+            late = true;
+            res(null);
+          }, RELAY_WAIT_MS);
+        }),
       ]);
     } finally {
       clearTimeout(timer);
     }
-    if (!r?.iceServer || this.peers.get(peerId) !== peer || peer.pc.signalingState === "closed") return;
+    if (late) {
+      // The relay's own page let us in after we stopped waiting (its core
+      // holds a grant for that a few seconds, and ours asks twice). If the
+      // connection has not found a path by the time the answer lands, gather
+      // again with it now rather than when the stats loop calls it failed.
+      asked.then((lr) => {
+        if (!this._setRelay(peerId, peer, lr)) return;
+        const st = peer.pc.iceConnectionState;
+        if (st !== "connected" && st !== "completed") this._renegotiate(peerId, peer, true);
+      });
+      return;
+    }
+    this._setRelay(peerId, peer, r);
+  }
+
+  // _setRelay adds relay r to peer's ICE servers, and says whether it did.
+  _setRelay(peerId, peer, r) {
+    if (!r?.iceServer || peer.relay || this.peers.get(peerId) !== peer || peer.pc.signalingState === "closed") {
+      return false;
+    }
     try {
       peer.pc.setConfiguration({
         iceServers: [...this.iceServers, r.iceServer],
         iceTransportPolicy: this.iceTransportPolicy,
       });
       peer.relay = r;
+      return true;
     } catch (err) {
       console.warn("member relay", err);
+      return false;
     }
   }
 

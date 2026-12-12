@@ -1,12 +1,16 @@
 package mediarelay
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"errors"
+)
 
 // TURN over TCP is a sequence of frames: STUN messages (first two bits 00,
 // 20-byte header) and ChannelData messages (first byte 0x40-0x7f, 4-byte
 // header, padded to four bytes over TCP). A connection that rides a relay
-// circuit is held to circuitRate by dropping whole media frames, which needs
-// the frame boundaries; nothing else here parses TURN.
+// circuit is held to circuitRate by dropping whole media frames, and every
+// connection is held to a few Allocate requests over its life; both need the
+// frame boundaries. Nothing else here parses TURN.
 
 // frameLen is the length of the frame at the head of b, 0 if b does not hold
 // its header yet, or -1 if b does not start with a TURN frame.
@@ -37,12 +41,25 @@ func isData(frame []byte) bool {
 	return t == 0x0016 || t == 0x0117
 }
 
+// isAllocate reports whether frame is an Allocate request.
+func isAllocate(frame []byte) bool {
+	return len(frame) >= 2 && binary.BigEndian.Uint16(frame[:2]) == 0x0003
+}
+
+// errAllocChurn ends a connection that has asked for more allocations than a
+// TURN client ever needs on one: pion allows one live allocation per
+// connection, but nothing stops a client from deleting and asking again, and
+// each turn takes a fresh relayed address.
+var errAllocChurn = errors.New("mediarelay: too many Allocate requests on one connection")
+
 // frames reads whole frames from a connection, dropping media frames over
 // its rate. Used only by the reading goroutine of that connection.
 type frames struct {
 	buf []byte // read, not yet split into frames
 	out []byte // the frame being handed up
 	tmp [4096]byte
+
+	allocs int // Allocate requests seen
 }
 
 func (f *frames) read(c *conn, b []byte) (int, error) {
@@ -61,8 +78,13 @@ func (f *frames) read(c *conn, b []byte) (int, error) {
 		if n > 0 && len(f.buf) >= n {
 			frame := f.buf[:n:n]
 			f.buf = f.buf[n:]
-			if isData(frame) && !c.limit.take(n) {
+			if c.limit != nil && isData(frame) && !c.limit.take(n) {
 				continue
+			}
+			if isAllocate(frame) {
+				if f.allocs++; f.allocs > maxAllocRequestsPerConn {
+					return 0, errAllocChurn
+				}
 			}
 			f.out = frame
 			continue

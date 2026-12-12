@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -66,13 +67,24 @@ func TestMediaRelayAdmissionAndSelection(t *testing.T) {
 	waitUntil(t, 15*time.Second, func() bool {
 		return a.host.ServesMediaRelay(b.host.PeerID()) && b.host.ServesMediaRelay(a.host.PeerID())
 	}, "identify never published the relay protocol")
-	ra, err := a.CallRelayFor(channel, b.PeerID())
-	if err != nil || ra == nil {
-		t.Fatalf("A: no relay: %v", err)
+	// Both pages ask at once, as they do in a call: the serving end lets the
+	// other in as it answers its own page, and the other's grant waits on that.
+	// Asked one after the other, the client asking first would wait out the
+	// server's admit window for a page that had not asked yet.
+	var (
+		ra, rb     *CallRelay
+		errA, errB error
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() { defer wg.Done(); ra, errA = a.CallRelayFor(channel, b.PeerID()) }()
+	go func() { defer wg.Done(); rb, errB = b.CallRelayFor(channel, a.PeerID()) }()
+	wg.Wait()
+	if errA != nil || ra == nil {
+		t.Fatalf("A: no relay: %v", errA)
 	}
-	rb, err := b.CallRelayFor(channel, a.PeerID())
-	if err != nil || rb == nil {
-		t.Fatalf("B: no relay: %v", err)
+	if errB != nil || rb == nil {
+		t.Fatalf("B: no relay: %v", errB)
 	}
 	low := a.PeerID()
 	if b.PeerID() < low {

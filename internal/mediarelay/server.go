@@ -56,6 +56,7 @@ type Server struct {
 	calls   map[string]*call
 	streams int // tunnelled streams, all calls
 	pending int // streams still in their first frame (or waiting on Admit)
+	pendBy  map[peer.ID]int
 	seq     uint32
 	closed  bool
 	opens   map[peer.ID]*opener // per-peer stream rate
@@ -347,20 +348,16 @@ func (s *Server) HandleStream(st network.Stream) {
 	}
 	// Streams still in their first frame are bounded too: a grant stream
 	// may wait on Admit for a few seconds.
-	s.mu.Lock()
-	if s.pending >= maxPending {
-		s.mu.Unlock()
+	// One peer may hold only a few of the slots, so a gated peer in no call
+	// cannot idle on all of them and starve the members' grants.
+	if !s.enterPending(p) {
 		_ = st.Reset()
 		return
 	}
-	s.pending++
-	s.mu.Unlock()
 	handed := false
 	defer func() {
 		if !handed {
-			s.mu.Lock()
-			s.pending--
-			s.mu.Unlock()
+			s.leavePending(p)
 		}
 	}()
 	_ = st.SetReadDeadline(time.Now().Add(headerWait))
@@ -406,9 +403,7 @@ func (s *Server) HandleStream(st network.Stream) {
 			return
 		}
 		_ = st.SetDeadline(time.Time{})
-		s.mu.Lock()
-		s.pending--
-		s.mu.Unlock()
+		s.leavePending(p)
 		handed = true
 		select {
 		case c.tunnel.ch <- cn:
@@ -417,6 +412,31 @@ func (s *Server) HandleStream(st network.Stream) {
 		}
 	default:
 		_ = st.Reset()
+	}
+}
+
+// enterPending takes a first-frame slot for p, if both the node's and p's
+// own share have one free.
+func (s *Server) enterPending(p peer.ID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending >= maxPending || s.pendBy[p] >= maxPendingPerPeer {
+		return false
+	}
+	if s.pendBy == nil {
+		s.pendBy = map[peer.ID]int{}
+	}
+	s.pending++
+	s.pendBy[p]++
+	return true
+}
+
+func (s *Server) leavePending(p peer.ID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending--
+	if s.pendBy[p]--; s.pendBy[p] <= 0 {
+		delete(s.pendBy, p)
 	}
 }
 
@@ -667,14 +687,7 @@ func (c *conn) touch()                { c.last.Store(time.Now().UnixNano()) }
 func (c *conn) lastActive() time.Time { return time.Unix(0, c.last.Load()) }
 
 func (c *conn) Read(b []byte) (int, error) {
-	if c.limit != nil {
-		return c.fr.read(c, b)
-	}
-	n, err := c.Conn.Read(b)
-	if n > 0 {
-		c.touch()
-	}
-	return n, err
+	return c.fr.read(c, b)
 }
 
 func (c *conn) Write(b []byte) (int, error) {

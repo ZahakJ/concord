@@ -1739,7 +1739,7 @@ desktop webview --TURN/TCP, loopback--------------------------------------+
 The desktop runs pion's TURN server in-process. Its clients arrive as libp2p
 streams on `/concord/mediarelay/1.0.0` rather than as TCP connections, and its
 relayed addresses are in-memory queues rather than UDP sockets. Each allocation
-gets an address of its own in 192.0.2.0/24 (then 100.64.0.0/10), ranges no
+gets an address of its own in 192.0.2.0/24 (then 198.18.0.0/15), ranges no
 webview can reach any other way; one address per allocation matters because a
 TURN permission is granted per IP, and the relay admits a permission only
 towards a live allocation of the same call. Both webviews allocate on that one server,

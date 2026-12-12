@@ -54,6 +54,10 @@ const (
 	maxLoopConns = 8
 	// maxAllocsPerCall bounds allocations in one call's switch.
 	maxAllocsPerCall = maxStreams + maxLoopConns
+	// maxAllocRequestsPerConn bounds Allocate requests on one connection over
+	// its life. One allocation takes two (the first is answered with a
+	// nonce), so this is four allocations.
+	maxAllocRequestsPerConn = 8
 	// maxCalls bounds calls relayed at once.
 	maxCalls = 4
 
@@ -81,15 +85,18 @@ const (
 	// ICE consent checks run every few seconds on it.
 	idleAfter = 30 * time.Second
 	// headerWait bounds the first frame of a stream.
-	headerWait = 10 * time.Second
+	headerWait = 3 * time.Second
 	// authWait cuts a connection that has not authenticated by then.
 	authWait = 5 * time.Second
 	// admitWait is how long a grant request waits for Admit to say yes: the
 	// far page can ask a moment before this node's page lets its peer in.
 	admitWait = 3 * time.Second
 	admitPoll = 200 * time.Millisecond
-	// maxPending bounds streams still in their first frame, all peers.
-	maxPending = 16
+	// maxPending bounds streams still in their first frame, all peers, and
+	// maxPendingPerPeer one peer's share of them. A grant stream waiting on
+	// Admit holds its slot for the whole wait.
+	maxPending        = 16
+	maxPendingPerPeer = 3
 	// opensPerSecond and opensBurst bound how fast one peer opens streams.
 	opensPerSecond = 2.0
 	opensBurst     = 16.0

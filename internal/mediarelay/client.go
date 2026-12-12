@@ -51,7 +51,8 @@ func (c *Client) Grant(ctx context.Context, relay peer.ID, channel string) (Gran
 		return Grant{}, err
 	}
 	defer st.Close()
-	deadline := time.Now().Add(headerWait)
+	// The relay may hold a grant request for admitWait before answering.
+	deadline := time.Now().Add(admitWait + headerWait)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
@@ -66,6 +67,9 @@ func (c *Client) Grant(ctx context.Context, relay peer.ID, channel string) (Gran
 		return Grant{}, err
 	}
 	if !r.OK || r.User == "" || r.Pass == "" {
+		if r.Err == ErrRefused.Error() {
+			return Grant{}, ErrRefused
+		}
 		return Grant{}, fmt.Errorf("mediarelay: relay refused: %s", r.Err)
 	}
 	sh, err := c.shim(relay, channel)
