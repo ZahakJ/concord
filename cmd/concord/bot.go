@@ -103,6 +103,20 @@ type botCommand struct {
 	Files   []string `json:"files,omitempty"`
 	Mode    string   `json:"mode,omitempty"`
 	Spoiler bool     `json:"spoiler,omitempty"`
+
+	// For the commands in botparity.go. Options and Multi make a poll; Option
+	// (1-based) votes in one. Limit, Before and Since page "history" (times
+	// in RFC 3339 or Unix seconds). Stop ends "typing". Body is a new
+	// thread's first message. Minutes is how long "mute" lasts.
+	Options []string `json:"options,omitempty"`
+	Multi   bool     `json:"multi,omitempty"`
+	Option  *int     `json:"option,omitempty"`
+	Limit   int      `json:"limit,omitempty"`
+	Before  string   `json:"before,omitempty"`
+	Since   string   `json:"since,omitempty"`
+	Stop    bool     `json:"stop,omitempty"`
+	Body    string   `json:"body,omitempty"`
+	Minutes int      `json:"minutes,omitempty"`
 }
 
 // parseBotCommand decodes and validates one line. The returned command carries
@@ -192,7 +206,10 @@ func parseBotCommand(line []byte) (botCommand, error) {
 		}
 	case "list", "quit":
 	default:
-		err = fmt.Errorf("unknown cmd %q", c.Cmd)
+		var known bool
+		if known, err = parseMore(&c); !known {
+			err = fmt.Errorf("unknown cmd %q", c.Cmd)
+		}
 	}
 	return c, err
 }
@@ -286,6 +303,9 @@ type botMessageEvent struct {
 	Sent       string `json:"sent"`
 	Kind       string `json:"kind,omitempty"`
 	DM         bool   `json:"dm,omitempty"`
+	// Set on stored messages ("history", "replies", "search").
+	Edited bool `json:"edited,omitempty"`
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 type botMember struct {
@@ -727,6 +747,8 @@ func (b *bot) handle(c botCommand) (quit bool) {
 	case "quit":
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "quit"})
 		return true
+	default:
+		b.handleMore(c)
 	}
 	return false
 }

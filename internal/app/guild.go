@@ -2355,6 +2355,12 @@ func (s *Service) mayPin(guildID, fpr string) bool {
 	return s.memberHasPerm(guildID, fpr, PermManageMessages)
 }
 
+// MessageByID returns one stored message, for a caller that holds its id and
+// needs its state (a bot's "pin", which must not unpin what is pinned).
+func (s *Service) MessageByID(id string) (domain.Message, bool, error) {
+	return s.store.MessageByID(id)
+}
+
 // PinMessage toggles a message's pinned state for everyone in the guild.
 //
 // sendID, when given, makes a retried pin the same pin, not an unpin.
