@@ -88,6 +88,8 @@ bot carries on. Lines over 1 MiB are discarded.
 | `name` | `text` | `{"type":"ok","cmd":"name"}`. Sets the bot's display name. |
 | `bio` | `text` (empty clears it) | `{"type":"ok","cmd":"bio"}`. Sets the bot's "about me" (at most 600 bytes). |
 | `status` | `text` (empty clears it) | `{"type":"ok","cmd":"status"}`. Sets the bot's short status line. |
+| `dm` | `fingerprint` (a member's, any spacing) | `{"type":"dm","guildId","channelId"}`. Opens (or reuses) the direct conversation with that member; send into `channelId`. |
+| `timer` | `channel`, `secs` (0, 300, 3600, 28800, 86400 or 604800) | `{"type":"ok","cmd":"timer","channelId","secs"}`. Sets the chat's disappearing timer: everything this bot sends there afterwards deletes itself on both sides after `secs`. 0 turns it off. |
 | `fetch` | `channel`, `text` (an attachment token from a message body, bare `concord://…` or in its `![image](…)` / `[file](…)` form) | `{"type":"fetched","channelId","path","mime","bytes"}`. Decrypts the first attachment in `text` and writes it to `files/fetched/<blobId>.<ext>` in `CONCORD_HOME` (mode 0600). Delete it once read; the bot also drops files older than 10 minutes, keeps at most 16 (64 MiB), and empties the folder when it starts and stops. Images get the same size limits the app applies before showing one; large files are not supported. |
 | `quit` | — | `{"type":"ok","cmd":"quit"}`, then the bot exits. |
 

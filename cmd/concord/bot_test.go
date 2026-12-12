@@ -137,6 +137,7 @@ func TestReadLineBoundsAndFinalLine(t *testing.T) {
 type fakeService struct {
 	mu       sync.Mutex
 	profile  app.Profile
+	timers   map[string]int64
 	guilds   []domain.Guild
 	members  map[string][]string
 	onMsg    []func(domain.Message)
@@ -208,6 +209,18 @@ func (f *fakeService) FetchAttachment(channelID, blobID, keys, subtype string) (
 	return "data:image/" + subtype + ";base64,aGVsbG8=", nil
 }
 func (f *fakeService) SelfProfile() app.Profile { return f.profile }
+func (f *fakeService) StartDM(fpr string) (domain.Guild, error) {
+	return domain.Guild{ID: "dm-" + fpr, Kind: "dm", Channels: []domain.Channel{{ID: "dmc-" + fpr, Name: "dm"}}}, nil
+}
+func (f *fakeService) SetChatTimer(chatID string, secs int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.timers == nil {
+		f.timers = map[string]int64{}
+	}
+	f.timers[chatID] = secs
+	return nil
+}
 func (f *fakeService) SetProfile(p app.Profile) error {
 	f.profile = p
 	return nil
@@ -580,5 +593,32 @@ func TestBotReportsReactionsOnItsOwnMessages(t *testing.T) {
 		if ev, ok := (<-b.out).(map[string]any); ok && ev["type"] == "reaction" {
 			t.Fatalf("reported a reaction that predates the bot: %v", ev)
 		}
+	}
+}
+
+func TestBotDMAndTimer(t *testing.T) {
+	f := &fakeService{guilds: testGuilds()[:1], members: map[string][]string{}}
+	b := newBot(f)
+	run := func(line string) map[string]any {
+		c, err := parseBotCommand([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.handle(c)
+		return (<-b.out).(map[string]any)
+	}
+	r := run(`{"cmd":"dm","fingerprint":"abcdefgh ij"}`)
+	if r["type"] != "dm" || r["channelId"] != "dmc-ABCD EFGH IJ" {
+		t.Fatalf("dm reply %v", r)
+	}
+	r = run(`{"cmd":"timer","channel":"c1","secs":300}`)
+	if r["type"] != "ok" || f.timers["c1"] != 300 {
+		t.Fatalf("timer reply %v, timers %v", r, f.timers)
+	}
+	if _, err := parseBotCommand([]byte(`{"cmd":"timer","channel":"c1"}`)); err == nil {
+		t.Fatal("timer without secs accepted")
+	}
+	if _, err := parseBotCommand([]byte(`{"cmd":"dm"}`)); err == nil {
+		t.Fatal("dm without fingerprint accepted")
 	}
 }
