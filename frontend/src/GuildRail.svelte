@@ -824,7 +824,7 @@
           onclick={() => selectGuild(dm.id, { browse: S.isMobile })}
         >
           {#if (dm.dmMembers ?? 2) > 2}
-            <GroupAvatar faces={dm.dmFaces || []} size={40} />
+            <GroupAvatar faces={dm.dmFaces || []} image={dm.icon || ""} size={40} />
           {:else}
             <Avatar
               name={dm.name}

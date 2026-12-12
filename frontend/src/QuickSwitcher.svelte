@@ -298,7 +298,7 @@
          places and actions. A pencil on a person read as "edit". -->
     <span class="hit-icon">
       {#if item.kind === "dm" && (item.g.dmMembers ?? 2) > 2}
-        <GroupAvatar faces={item.g.dmFaces || []} size={20} />
+        <GroupAvatar faces={item.g.dmFaces || []} image={item.g.icon || ""} size={20} />
       {:else if item.kind === "dm" && !isNotesLike(item.g)}
         <Avatar name={item.label} image={item.g.dmPeerAvatar || item.g.dmFaces?.[0]?.avatar || item.g.icon} size={20} />
       {:else if item.kind === "person"}
