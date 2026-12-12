@@ -873,9 +873,11 @@ export class App {
 // Built fresh per test and torn down by the runner, so tests cannot leak state
 // into each other.
 export class World {
-  constructor({ dir, bin, bootstrap, token, portBase, getBrowser }) {
+  constructor({ dir, bin, cliBin, bootstrap, token, portBase, getBrowser }) {
     this.dir = dir;
     this.bin = bin;
+    // The headless `concord` (cmd/concord), for bots: world.bot().
+    this.cliBin = cliBin;
     this.bootstrap = bootstrap;
     this.token = token;
     this.portBase = portBase;
@@ -1015,6 +1017,17 @@ export class World {
     return guild;
   }
 
+  // A `concord --bot` process with a data directory of its own, started and
+  // ready (see Bot). Stopped with the world. Does not count against the five
+  // peers: it serves no page.
+  async bot({ name = "Bot", env = {} } = {}) {
+    if (!this.cliBin) throw new Error("no CLI binary: run through scripts/e2e/run.mjs");
+    const b = new Bot(this, name, env);
+    this.cleanups.push(() => b.stop());
+    await b.start();
+    return b;
+  }
+
   async cleanup() {
     for (const f of this.cleanups.splice(0)) {
       try {
@@ -1079,3 +1092,119 @@ export async function seedMessages(peer, channelId, n, { prefix = `seed-${peer.n
 }
 
 export { assert };
+
+// ---------------------------------------------------------------- bots
+
+// Bot drives a real `concord --bot` the way docs/BOTS.md says a script does:
+// one JSON command per line on stdin, one event per line on stdout. Every
+// event is kept, in order, for waitEvent and seen; stderr goes to the log.
+export class Bot {
+  constructor(world, name, env) {
+    this.world = world;
+    this.name = name;
+    this.home = path.join(world.dir, `bot-${name.toLowerCase()}`);
+    this.log = `${this.home}.log`;
+    this.passphrase = `e2e-bot-${name.toLowerCase()}`;
+    this.env = env;
+    this.events = [];
+    this.nextId = 1;
+    this.waiters = new Map();
+    this.child = null;
+  }
+
+  async start() {
+    fs.mkdirSync(this.home, { recursive: true });
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), "concord-e2e-bot-"));
+    this.world.tempDirs.push(runDir);
+    const err = fs.openSync(this.log, "a");
+    this.child = spawn(this.world.cliBin, ["--bot"], {
+      env: {
+        ...process.env,
+        CONCORD_HOME: this.home,
+        XDG_CONFIG_HOME: path.join(this.home, "xdg-config"),
+        XDG_RUNTIME_DIR: runDir,
+        CONCORD_PASSPHRASE: this.passphrase,
+        CONCORD_BOOTSTRAP: this.world.bootstrap,
+        CONCORD_DISABLE_MDNS: "1",
+        ...this.env,
+      },
+      cwd: this.home,
+      stdio: ["pipe", "pipe", err],
+      detached: true,
+    });
+    fs.closeSync(err);
+    if (this.child.pid) started.add(this.child.pid);
+    this.child.exited = new Promise((r) => this.child.once("exit", (code, sig) => (started.delete(this.child.pid), r({ code, sig }))));
+    this.child.on("error", (e) => fs.appendFileSync(this.log, `spawn failed: ${e.message}\n`));
+    let buf = "";
+    this.child.stdout.on("data", (d) => {
+      buf += d.toString();
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (!line.trim()) continue;
+        let ev;
+        try {
+          ev = JSON.parse(line);
+        } catch {
+          fs.appendFileSync(this.log, `stdout (not JSON): ${line}\n`);
+          continue;
+        }
+        this.events.push(ev);
+        const w = ev.id !== undefined && this.waiters.get(ev.id);
+        if (w) {
+          this.waiters.delete(ev.id);
+          w(ev);
+        }
+      }
+    });
+    const ready = await this.waitEvent((e) => e.type === "ready", { timeout: 60000, message: `${this.name} to be ready` });
+    this.fingerprint = ready.fingerprint;
+    return this;
+  }
+
+  // Sends one command and resolves with its reply (an "error" reply too:
+  // callers assert on it).
+  cmd(obj, { timeout = 60000 } = {}) {
+    const id = this.nextId++;
+    const p = new Promise((resolve, reject) => {
+      const t = setTimeout(() => (this.waiters.delete(id), reject(new Error(`${this.name}: no reply to ${obj.cmd} in ${timeout}ms`))), scaled(timeout));
+      this.waiters.set(id, (ev) => (clearTimeout(t), resolve(ev)));
+    });
+    this.child.stdin.write(JSON.stringify({ ...obj, id }) + "\n");
+    return p;
+  }
+
+  seen(pred) {
+    return this.events.some(pred);
+  }
+
+  async waitEvent(pred, { timeout = 30000, message } = {}) {
+    let hit;
+    await waitFor(
+      () => {
+        if (this.child && this.child.exitCode !== null) throw new Error(`${this.name} exited; see ${this.log}`);
+        hit = this.events.find(pred);
+        return !!hit;
+      },
+      { timeout, interval: 200, message: message || `${this.name}: an event`, fatal: (e) => / exited; see /.test(e.message) },
+    );
+    return hit;
+  }
+
+  // The bot's own store, read after it stops (plain SQLite; content columns
+  // are sealed, ids are not).
+  get dbPath() {
+    return path.join(this.home, "concord.db");
+  }
+
+  async stop() {
+    if (!this.child || this.child.exitCode !== null) return;
+    try {
+      await this.cmd({ cmd: "quit" }, { timeout: 5000 });
+    } catch {}
+    await Promise.race([this.child.exited, sleep(5000)]);
+    await stopChild(this.child);
+  }
+}
