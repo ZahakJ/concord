@@ -56,3 +56,22 @@ func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
 		t.Fatal("the new core hung reading a pipe whose write end is still open")
 	}
 }
+
+// The number in the variable is not trusted to name the token's pipe: a
+// descriptor that is anything else is neither read nor closed.
+func TestACarriedDescriptorThatIsNotAPipeIsLeftAlone(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	_, _ = f.WriteString("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	_, _ = f.Seek(0, 0)
+	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(f.Fd())))
+	if got := carriedToken(); got != "" {
+		t.Fatal("a token was taken from a regular file")
+	}
+	if _, err := f.Stat(); err != nil {
+		t.Fatalf("the file was closed under its owner: %v", err)
+	}
+}
