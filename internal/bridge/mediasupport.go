@@ -14,20 +14,43 @@ package bridge
 // it, so the shell asks GStreamer before the page loads and tells it.
 var MediaMissing func() []string
 
+// MediaWebRTCPlugins is set by the Linux desktop shell to a check that reports
+// whether GStreamer has the elements a peer connection is built from
+// (webrtcbin, with dtls and srtp beside it in gst-plugins-bad): 1 yes, 0 no,
+// -1 could not ask.
+//
+// It exists to tell two different machines apart that look the same from the
+// page, where RTCPeerConnection is simply undefined on both. On one the
+// plugins are missing and installing them fixes calls. On the other they are
+// installed and the distribution's WebKitGTK was built without WebRTC (Arch's
+// webkit2gtk-4.1 is): nothing the user installs changes that, and telling
+// them to install gst-plugins-bad sent them to do it for nothing.
+var MediaWebRTCPlugins func() int
+
 // MediaSupportView tells the page whether it may make <audio>/<video>
 // elements. Inline is false only when the shell found an element missing;
 // Missing names them so the page can say what to install.
 type MediaSupportView struct {
 	Inline  bool     `json:"inline"`
 	Missing []string `json:"missing,omitempty"`
+	// WebRTCPlugins is whether GStreamer's WebRTC elements are installed;
+	// nil when the shell did not or could not ask.
+	WebRTCPlugins *bool `json:"webrtcPlugins,omitempty"`
 }
 
 // MediaSupport answers once per call; the check is cheap after the first one
 // (the shell caches it).
 func (b *Bridge) MediaSupport() MediaSupportView {
-	if MediaMissing == nil {
-		return MediaSupportView{Inline: true}
+	v := MediaSupportView{Inline: true}
+	if MediaMissing != nil {
+		v.Missing = MediaMissing()
+		v.Inline = len(v.Missing) == 0
 	}
-	missing := MediaMissing()
-	return MediaSupportView{Inline: len(missing) == 0, Missing: missing}
+	if MediaWebRTCPlugins != nil {
+		if has := MediaWebRTCPlugins(); has >= 0 {
+			yes := has == 1
+			v.WebRTCPlugins = &yes
+		}
+	}
+	return v
 }

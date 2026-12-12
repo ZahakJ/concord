@@ -1278,7 +1278,7 @@ func (s *Service) serveGuest(conn io.ReadWriteCloser) {
 			}
 			sigBudget--
 			if len(f.Data) > 0 && sess.callActive() {
-				s.emitVoiceSignal(guestPeerID(sess.id), f.Data)
+				s.emitVoiceSignal(guestPeerID(sess.id), sess.channelID, f.Data)
 			}
 			continue
 		case "msg":

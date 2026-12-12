@@ -215,7 +215,7 @@ func TestGuestWireCarriesNoPlaintext(t *testing.T) {
 	}
 	peer := onlyGuestPeer(t, s, channelID)
 	sigs := make(chan string, 4)
-	s.OnVoiceSignal(func(from string, data []byte) {
+	s.OnVoiceSignal(func(from, _ string, data []byte) {
 		if from == peer {
 			sigs <- string(data)
 		}

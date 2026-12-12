@@ -796,7 +796,13 @@ export const api = {
   // This page is still here, every few seconds while it holds a call. The
   // answer is the rooms it still holds; a page that stops beating for about
   // fifteen seconds (frozen, discarded) loses its call. See voicelife.go.
-  voiceBeat: () => call("VoiceBeat", seatID()),
+  // It also says how many media connections the page has in that call, which
+  // the node puts in its presence: what tells a node with a page behind it
+  // from one that only sits in the room.
+  voiceBeat: (links) => call("VoiceBeat", seatID(), links),
+  // Who the node has heard in every voice room lately, for a page that has
+  // just loaded (bridge/voiceseen.go).
+  voiceRosters: () => call("VoiceRosters"),
   // Names this run of the core; it changes when the core restarts in place.
   bootId: () => call("BootID"),
   relaySignal: (toPeerID, data) => call("RelaySignal", toPeerID, data),

@@ -25,23 +25,25 @@
 //   ringing|unreachable --hangup--> ended:cancelled  incoming --elsewhere--> ended:elsewhere
 //                                                    (another page of this node answered)
 //   active --hangup--> ended:ended            (we pressed End call)
-//   active --depart(goodbye, nobody left)--> ended:ended   (1:1: they hung up, so
-//                                              the call is over for both of us)
+//   active --depart(goodbye, nobody left)--> active, alone   (1:1: they left; the
+//                                              call stays up for us, so they
+//                                              can come back, and ends when
+//                                              the last one leaves)
 //   active --depart(goodbye from a page going away)--> reconnecting (GRACE_MS)
 //   active --depart(no goodbye, nobody left)--> reconnecting (LOST_MS)  (1:1: their
 //                                              network dropped or their app died)
-//   reconnecting --arrive--> active            (they came back: same call, same clock)
-//   reconnecting --tick ≥ its grace--> ended:ended
-//   reconnecting --depart(goodbye, not unload)--> ended:ended
+//   reconnecting --present/arrive--> active    (they came back: same call, same clock)
+//   reconnecting --tick ≥ GRACE_MS, page went away--> active, alone
+//   reconnecting --tick ≥ LOST_MS, no goodbye--> ended:ended
 //   reconnecting --hangup--> ended:ended
 //
 //   A goodbye is not always a hang-up. Reloading or closing the page sends one
 //   too (lib/api.js leaveVoiceOnUnload), and a reload is somebody who means to
 //   be right back. A goodbye that says it came from a page going away (the
 //   announce's optional `reason: "unload"`, which an older peer ignores and an
-//   older sender never sets) holds the end for GRACE_MS behind "Reconnecting…";
-//   if they rejoin inside it the call simply carries on. End call is still an
-//   end at once, for both sides.
+//   older sender never sets) shows "Reconnecting…" for GRACE_MS; if they
+//   rejoin inside it the call simply carries on, and if they do not they have
+//   left, which leaves us in the call as any leave does.
 //
 //   No goodbye at all (their heartbeat stopped: the network dropped, the app
 //   was killed) holds a 1:1 behind "Reconnecting…" for LOST_MS, long enough
@@ -89,10 +91,18 @@
 export const RING_MS = 30000;
 // How long a 1:1 waits for somebody whose page went away (a reload, a closed
 // tab) before the call is over.
-export const GRACE_MS = 8000;
+export const GRACE_MS = 10000;
 // How long a 1:1 waits for somebody who went without a goodbye (their
 // heartbeat stopped) before the call is over and our microphone is released.
 export const LOST_MS = 60000;
+// How long a call that has somebody's presence in the room, but no media
+// connection to anyone yet, waits for one. Presence is a node saying it is in
+// the room; only a connection says a person's page is there to talk to. A node
+// whose page had gone (a suspended phone tab) kept saying it, and a call into
+// that room counted as answered the moment it was placed.
+// A minute: the mesh retries hard for about half of that and slowly after, and
+// a path that heals inside the minute is a call worth having waited for.
+export const CONNECT_MS = 60000;
 
 // Content of the shared "call-missed" line for a decline. Anything else is the
 // historical "Missed call".
@@ -119,7 +129,7 @@ export function idle() {
 //   { sendDecline: true }               tell the caller's devices we declined
 //   { wire: content }                   post the shared "call-missed" line
 //   { local: content }                  write a local-only call record
-//   { say: "declined"|"missed"|"ended"|"unreachable" }   tell the user
+//   { say: "declined"|"missed"|"ended"|"unreachable"|"failed"|"left" }   tell the user
 export function step(st, ev) {
   st = st || idle();
   const same = { st, fx: [] };
@@ -141,18 +151,39 @@ export function step(st, ev) {
       if (!isRinging(st)) return same;
       return { st: { ...st, phase: ev.reachable ? "ringing" : "unreachable" }, fx: [] };
     case "join-existing":
-      // We walked into a room somebody else was already in: we answered a ring,
-      // or rejoined a call in progress. Either way it is a call, not a ring.
+      // We walked into a room somebody else's node was already in: we answered
+      // a ring, or rejoined a call in progress. It is a call once a media
+      // connection to one of them comes up ("arrive"), and not before: until
+      // then it is "joining", with no clock and nothing recorded as answered.
       return {
-        st: { phase: "active", role: st.role || "callee", group: !!ev.group, since: ev.now, answeredAt: ev.now },
-        fx: [{ clock: "start" }],
+        st: { phase: "joining", role: st.role || "callee", group: !!ev.group, since: ev.now },
+        fx: [],
       };
-    case "arrive":
+    case "present":
+      // Another account's node announced itself in the room we are in. That
+      // brings back a call that was waiting for them; for a ring it only
+      // notes that somebody is there, so an answer in the ring's last second
+      // still gets CONNECT_MS to connect.
+      // …unless we are waiting because every offer to them failed. Their
+      // node saying it is there is exactly what it said all along; only a
+      // connection ("arrive") brings that call back. Otherwise the next
+      // heartbeat undid the wait, and the call never ended.
+      if (st.phase === "reconnecting" && st.unreachable) return same;
       if (st.phase === "reconnecting") {
-        const { lostAt: _lost, grace: _grace, ...back } = st;
+        const { lostAt: _lost, grace: _grace, away: _away, unreachable: _unreach, ...back } = st;
         return { st: { ...back, phase: "active" }, fx: [] };
       }
-      if (!isRinging(st)) return same;
+      if (isRinging(st) && !st.seenAt) return { st: { ...st, seenAt: ev.now }, fx: [] };
+      if (st.phase === "active" && st.aloneSince !== undefined) return { st: together(st), fx: [] };
+      return same;
+    case "arrive":
+      // A media connection to another account's device is up.
+      if (st.phase === "reconnecting") {
+        const { lostAt: _lost, grace: _grace, away: _away, unreachable: _unreach, ...back } = st;
+        return { st: { ...back, phase: "active" }, fx: [] };
+      }
+      if (st.phase === "active" && st.aloneSince !== undefined) return { st: together(st), fx: [] };
+      if (!isRinging(st) && st.phase !== "joining") return same;
       return { st: { ...st, phase: "active", answeredAt: ev.now }, fx: [{ clock: "start" }] };
     case "declined": {
       if (!isRinging(st)) return same;
@@ -166,17 +197,28 @@ export function step(st, ev) {
       };
     }
     case "tick":
-      if (isRinging(st) && ev.now - st.since >= RING_MS) {
+      if (isRinging(st) && ev.now - st.since >= RING_MS && !(st.seenAt && ev.now - st.seenAt < CONNECT_MS)) {
         return {
           st: { ...st, phase: "ended", outcome: "missed" },
-          fx: [{ leave: true }, { wire: "Missed call" }, { say: st.phase === "unreachable" ? "unreachable" : "missed" }],
+          // Their node was in the room and no connection came up: that is a
+          // call that could not connect, not a person who did not pick up.
+          fx: [{ leave: true }, { wire: "Missed call" }, { say: st.seenAt ? "failed" : st.phase === "unreachable" ? "unreachable" : "missed" }],
         };
+      }
+      if (st.phase === "reconnecting" && st.away && ev.now - st.lostAt >= GRACE_MS) {
+        // Their page went away and did not come back: they have left. The
+        // call stays up for us, as it does when they press End call.
+        const { lostAt, grace: _grace, away: _away, unreachable: _unreach, ...back } = st;
+        return { st: { ...back, phase: "active", aloneSince: lostAt }, fx: [{ say: "left" }] };
       }
       if (st.phase === "reconnecting" && ev.now - st.lostAt >= (st.grace || GRACE_MS)) {
         return {
           st: { ...st, phase: "ended", outcome: "ended" },
           fx: [{ leave: true }, { local: ended(st.lostAt - st.answeredAt) }, { say: "ended" }],
         };
+      }
+      if (st.phase === "joining" && ev.now - st.since >= CONNECT_MS) {
+        return { st: { ...st, phase: "ended", outcome: "failed" }, fx: [{ leave: true }, { say: "failed" }] };
       }
       if (st.phase === "incoming" && ev.now - st.since >= RING_MS) {
         return { st: { ...st, phase: "ended", outcome: "missed" }, fx: [{ ring: false }, ...calleeMissed(st)] };
@@ -187,31 +229,46 @@ export function step(st, ev) {
         return { st: { ...st, phase: "ended", outcome: "cancelled" }, fx: [{ wire: "Missed call" }] };
       }
       if (st.phase === "active" || st.phase === "reconnecting") {
+        // Left alone in the room and nobody came back: the call we record is
+        // the part somebody else was in.
         return {
           st: { ...st, phase: "ended", outcome: "ended" },
-          fx: [{ local: ended(ev.now - st.answeredAt) }],
+          fx: [{ local: ended((st.aloneSince ?? ev.now) - st.answeredAt) }],
         };
       }
+      if (st.phase === "joining") return { st: { ...st, phase: "ended", outcome: "cancelled" }, fx: [] };
       return same;
     case "depart":
-      // Only a GOODBYE ends a 1:1 at once. A heartbeat that went quiet may be
-      // a network problem the mesh is already reconnecting, and hanging up on
-      // it would turn every Wi-Fi hiccup into a dropped call; so it waits
-      // LOST_MS behind "Reconnecting…" and only then ends.
+      // A 1:1 is a room: when the other person leaves, the call stays up for
+      // the one still in it, so the one who left can come back, and it ends
+      // when the last person leaves. What still ends it from the far side is
+      // a peer that went WITHOUT saying so. A heartbeat that went quiet may be
+      // a network problem the mesh is already reconnecting, so it waits
+      // LOST_MS behind "Reconnecting…" and only then ends, which is what
+      // keeps a lone call from holding the microphone open behind a peer that
+      // is never coming back. A page that went away (a reload, a closed tab)
+      // gets the short GRACE_MS the same way.
       if (st.group || ev.remaining > 0) return same;
       if (st.phase === "reconnecting" && ev.goodbye && !ev.unload) {
-        return {
-          st: { ...st, phase: "ended", outcome: "ended" },
-          fx: [{ leave: true }, { local: ended(st.lostAt - st.answeredAt) }, { say: "ended" }],
-        };
+        // We were waiting for them and they said goodbye after all: alone in
+        // the room since they were lost.
+        const { lostAt, grace: _grace, away: _away, unreachable: _unreach, ...back } = st;
+        return { st: { ...back, phase: "active", aloneSince: lostAt }, fx: [{ say: "left" }] };
+      }
+      // They left before any connection came up: there is no call to hold.
+      if (st.phase === "joining" && ev.goodbye) {
+        return { st: { ...st, phase: "ended", outcome: "failed" }, fx: [{ leave: true }, { say: "ended" }] };
       }
       if (st.phase !== "active") return same;
-      if (!ev.goodbye) return { st: { ...st, phase: "reconnecting", lostAt: ev.now, grace: LOST_MS }, fx: [] };
-      if (ev.unload) return { st: { ...st, phase: "reconnecting", lostAt: ev.now, grace: GRACE_MS }, fx: [] };
-      return {
-        st: { ...st, phase: "ended", outcome: "ended" },
-        fx: [{ leave: true }, { local: ended(ev.now - st.answeredAt) }, { say: "ended" }],
-      };
+      if (!ev.goodbye) {
+        const wait = { ...st, phase: "reconnecting", lostAt: ev.now, grace: LOST_MS };
+        // ev.unreachable: they did not go quiet, we gave up on connecting to them.
+        return { st: ev.unreachable ? { ...wait, unreachable: true } : wait, fx: [] };
+      }
+      if (ev.unload) return { st: { ...st, phase: "reconnecting", lostAt: ev.now, grace: GRACE_MS, away: true }, fx: [] };
+      // aloneSince: from when nobody else was in the call. Our own record of
+      // the call stops there if nobody comes back before we leave.
+      return { st: { ...st, aloneSince: st.aloneSince ?? ev.now }, fx: [{ say: "left" }] };
 
     // ---- callee ----
     case "ring":
@@ -263,6 +320,12 @@ export function step(st, ev) {
 // A callee's own record of a ring it never answered. Only a group needs one:
 // in a 1:1, and in a group nobody answered, the caller's shared line already
 // says it.
+// The other person is back in a call we were alone in.
+function together(st) {
+  const { aloneSince: _alone, ...back } = st;
+  return back;
+}
+
 function calleeMissed(st) {
   return st.group && st.answeredElsewhere && st.caller ? [{ local: `missed:${st.caller}` }] : [];
 }
@@ -345,6 +408,35 @@ export function sharersOf(metas) {
   return out;
 }
 
+// ownDeviceHolds says whether one of OUR OTHER devices in a DM's room means
+// the call is already ours, so this device stays quiet instead of ringing.
+//   dev         that device's roster entry { since, links }
+//   otherSince  when the first other account's device was seen in the room
+// links is how many media connections the device reports (voice.go), absent
+// from a device that predates the report. A device that reports none is only
+// believed for as long as placing or answering a call takes: after that it is
+// a node sitting in the room with nobody behind it, and the call it appears to
+// hold would otherwise never ring anywhere.
+export const ANSWERING_MS = 10000;
+export function ownDeviceHolds(dev, otherSince, now) {
+  if (!dev) return false;
+  if (dev.links === undefined || dev.links === null) return true;
+  if (dev.links > 0) return true;
+  const since = dev.since ?? now;
+  const age = now - since;
+  const placedIt = since <= (otherSince ?? Infinity);
+  return placedIt ? age < RING_MS + ANSWERING_MS : age < ANSWERING_MS;
+}
+
+// A peer whose connection the watchdog gave up on ("failed") leaves the stage
+// after FAILED_DROP_MS, and presence does not bring it back for shunDelay(n):
+// a minute the first time, doubling to five. A signalling message from it
+// brings it back at once, because that is a page that is running.
+export const FAILED_DROP_MS = 30000;
+export function shunDelay(n) {
+  return Math.min(60000 * 2 ** Math.max(0, n || 0), 300000);
+}
+
 // GHOST_MS is how long a media connection may exist for a peer the room's
 // presence does not list. Presence and signalling race — an offer can land a
 // beat before that peer's first heartbeat — so a fresh one gets this long;
@@ -366,4 +458,17 @@ export function ghostsToReap(meshPeers, roster, firstSeen, now) {
     else next[pid] = at;
   }
   return { reap, firstSeen: next };
+}
+
+// signalIsFor says whether a signalling blob may be applied to the call in
+// `ownChannel`. `verified` is the channel the node checked the sender's
+// membership against and handed over beside the blob; the blob's own word
+// for its channel is not what decides, because a blob can be written to say
+// one thing to the node's parser and another to this one. The call is the
+// verified one or the blob is dropped, and a blob that names a different
+// channel than the one it was verified for is dropped too.
+export function signalIsFor(verified, blobChannel, ownChannel) {
+  if (typeof verified !== "string" || !verified || !ownChannel) return false;
+  if (verified !== ownChannel) return false;
+  return blobChannel === verified;
 }

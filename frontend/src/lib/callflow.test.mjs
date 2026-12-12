@@ -14,6 +14,12 @@ import {
   ghostsToReap,
   GHOST_MS,
   callPreview,
+  CONNECT_MS,
+  ANSWERING_MS,
+  FAILED_DROP_MS,
+  ownDeviceHolds,
+  shunDelay,
+  signalIsFor,
 } from "./callflow.js";
 
 let failures = 0;
@@ -85,9 +91,22 @@ const gActive0 = () => run(idle(), { type: "dial", now: 0, group: true }, { type
 const active = run(idle(), { type: "dial", now: 0 }, { type: "arrive", now: 1000 }).st;
 r = step(active, { type: "depart", goodbye: true, remaining: 0, now: 61000 });
 check(
-  "1:1: they hang up, so the call ends for us too",
-  r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60") && has(r.fx, (f) => f.say === "ended"),
+  "1:1: they leave, and the call stays up for us: no hang-up, nothing recorded yet, told once",
+  r.st.phase === "active" && r.st.aloneSince === 61000 && !has(r.fx, (f) => f.leave || f.local || f.wire) && has(r.fx, (f) => f.say === "left"),
 );
+const alone = r.st;
+r = run(alone, { type: "tick", now: 61000 + LOST_MS * 100 });
+check("a call the other person left is never ended by a clock", r.st.phase === "active" && r.fx.length === 0);
+r = run(alone, { type: "present", now: 90000 });
+check("their node back in the room: no longer alone, same call", r.st.phase === "active" && r.st.aloneSince === undefined && r.st.answeredAt === 1000);
+r = run(alone, { type: "arrive", now: 90000 });
+check("they rejoin and connect: same call, clock untouched", r.st.phase === "active" && r.st.aloneSince === undefined && !has(r.fx, (f) => f.clock));
+r = run(alone, { type: "hangup", now: 200000 });
+check("we leave last, alone: the record is the part they were in", r.st.phase === "ended" && has(r.fx, (f) => f.local === "ended:60"));
+r = run(alone, { type: "arrive", now: 90000 }, { type: "hangup", now: 200000 });
+check("they came back and we leave: the record is the whole call", has(r.fx, (f) => f.local === "ended:199"));
+r = run(alone, { type: "arrive", now: 90000 }, { type: "depart", goodbye: true, remaining: 0, now: 100000 }, { type: "hangup", now: 200000 });
+check("left alone a second time: the record runs to the second leave", has(r.fx, (f) => f.local === "ended:99"));
 // ---- the other side gone without a goodbye (network dropped, app killed) ----
 const lost = { type: "depart", goodbye: false, remaining: 0, now: 61000 };
 r = step(active, lost);
@@ -109,7 +128,10 @@ check(
   r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60") && has(r.fx, (f) => f.say === "ended"),
 );
 r = run(active, lost, { type: "depart", goodbye: true, remaining: 0, now: 70000 });
-check("their End call while we wait for them ends it at once", r.st.phase === "ended" && has(r.fx, (f) => f.leave));
+check(
+  "their goodbye while we wait for them: they left, we stay, alone since they were lost",
+  r.st.phase === "active" && r.st.aloneSince === 61000 && r.st.lostAt === undefined && !has(r.fx, (f) => f.leave),
+);
 r = step(active, { type: "depart", goodbye: false, remaining: 1, now: 61000 });
 check("1:1: one of their devices going quiet while another is in is nothing", r.st.phase === "active");
 r = step(gActive0(), { type: "depart", goodbye: false, remaining: 0, now: 5000 });
@@ -122,7 +144,27 @@ const gActive = run(idle(), { type: "dial", now: 0, group: true }, { type: "arri
 r = step(gActive, { type: "depart", goodbye: true, remaining: 0, now: 5000 });
 check("group: the others leaving does not end our side, and never rings again", r.st.phase === "active" && !isRinging(r.st));
 r = run(active, { type: "depart", goodbye: true, remaining: 0, now: 61000 }, { type: "hangup", now: 62000 });
-check("the hang-up that follows an ended call writes nothing twice", r.fx.length === 0);
+check("our hang-up after they left writes our record once", r.fx.length === 1 && has(r.fx, (f) => f.local === "ended:60"));
+r = run(active, { type: "depart", goodbye: true, remaining: 0, now: 61000 }, { type: "hangup", now: 62000 }, { type: "hangup", now: 63000 });
+check("…and a second hang-up writes nothing", r.fx.length === 0);
+
+// ---- every offer to them failed and they were dropped from the stage ----
+// Their node goes on announcing itself. That must not bring the call back:
+// it did, on every heartbeat, and the call never ended with the mic open.
+const gaveUp = { type: "depart", goodbye: false, unreachable: true, remaining: 0, now: 61000 };
+r = step(active, gaveUp);
+check("a peer we could not reach: Reconnecting, marked unreachable", r.st.phase === "reconnecting" && r.st.unreachable === true);
+r = run(active, gaveUp, { type: "present", now: 64000 });
+check("its heartbeat does not bring the call back", r.st.phase === "reconnecting" && r.st.lostAt === 61000);
+r = run(active, gaveUp, { type: "present", now: 64000 }, { type: "present", now: 67000 }, { type: "tick", now: 61000 + LOST_MS });
+check(
+  "active, dropped, present, present, tick: the call ends and our side leaves",
+  r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60"),
+);
+r = run(active, gaveUp, { type: "present", now: 64000 }, { type: "arrive", now: 65000 });
+check("a real connection does bring it back, unmarked", r.st.phase === "active" && r.st.unreachable === undefined && r.st.answeredAt === 1000);
+r = run(active, lost, { type: "present", now: 64000 });
+check("a heartbeat that had only gone quiet still brings the call back", r.st.phase === "active");
 
 // ---- a page that went away (reload, closed tab) ----
 const unload = { type: "depart", goodbye: true, unload: true, remaining: 0, now: 61000 };
@@ -137,18 +179,63 @@ check(
 );
 r = run(active, unload, { type: "tick", now: 61000 + GRACE_MS });
 check(
-  "nobody back by the end of the grace: the call ends, timed to when they left",
-  r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60") && has(r.fx, (f) => f.say === "ended"),
+  "nobody back by the end of the grace: they have left, and the call stays up for us",
+  r.st.phase === "active" && r.st.aloneSince === 61000 && !has(r.fx, (f) => f.leave || f.local) && has(r.fx, (f) => f.say === "left"),
 );
+r = run(active, unload, { type: "tick", now: 61000 + GRACE_MS }, { type: "present", now: 90000 });
+check("they come back after the grace: the same call, clock untouched", r.st.phase === "active" && r.st.aloneSince === undefined && r.st.answeredAt === 1000 && r.fx.length === 0);
+r = run(active, unload, { type: "tick", now: 61000 + GRACE_MS }, { type: "hangup", now: 99000 });
+check("we leave after they never came back: the record stops where they left", has(r.fx, (f) => f.local === "ended:60"));
 r = run(active, unload, { type: "hangup", now: 63000 });
 check("End call while they are reconnecting ends it at once", r.st.phase === "ended" && has(r.fx, (f) => f.local === "ended:62"));
 r = step(gActive, { ...unload });
 check("group: an unload goodbye changes nothing, as any goodbye", r.st.phase === "active");
 r = step(active, { type: "depart", goodbye: true, unload: false, remaining: 0, now: 61000 });
-check("an explicit End call from them still ends at once", r.st.phase === "ended");
+check("an explicit leave from them keeps our side in the call", r.st.phase === "active" && r.st.aloneSince === 61000);
 
 r = step(idle(), { type: "join-existing", now: 7, group: false });
-check("joining a room someone is in is a call, clock started", r.st.phase === "active" && r.st.answeredAt === 7 && has(r.fx, (f) => f.clock === "start"));
+check("joining a room a node is in is not yet a call: no clock, not answered", r.st.phase === "joining" && r.st.answeredAt === undefined && r.fx.length === 0);
+r = run(idle(), { type: "join-existing", now: 7 }, { type: "arrive", now: 900 });
+check("the first media connection makes it a call and starts the clock", r.st.phase === "active" && r.st.answeredAt === 900 && has(r.fx, (f) => f.clock === "start"));
+r = run(idle(), { type: "join-existing", now: 0 }, { type: "present", now: 10 }, { type: "tick", now: CONNECT_MS - 1 });
+check("presence alone never answers a call we joined", r.st.phase === "joining");
+r = run(idle(), { type: "join-existing", now: 0 }, { type: "tick", now: CONNECT_MS });
+check(
+  "a room whose node never connects is left, with no call recorded",
+  r.st.phase === "ended" && r.st.outcome === "failed" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.say === "failed") && !has(r.fx, (f) => f.local || f.wire),
+);
+r = run(idle(), { type: "join-existing", now: 0 }, { type: "hangup", now: 5000 });
+check("hanging up before any connection records no call", r.st.phase === "ended" && r.fx.length === 0);
+r = run(idle(), { type: "join-existing", now: 0 }, { type: "depart", goodbye: true, remaining: 0, now: 5000 });
+check("they leave before any connection: our side leaves too", r.st.phase === "ended" && has(r.fx, (f) => f.leave));
+
+// A ring is answered by a connection, not by a node's presence.
+r = run(idle(), { type: "dial", now: 0 }, { type: "present", now: 1000 });
+check("the callee's node in the room is not an answer", r.st.phase === "ringing" && r.fx.length === 0);
+r = run(idle(), { type: "dial", now: 0 }, { type: "present", now: 1000 }, { type: "tick", now: 1000 + Math.max(RING_MS, CONNECT_MS) - 1 });
+check("a present node that never connects still gets its connect window", r.st.phase === "ringing");
+r = run(idle(), { type: "dial", now: 0 }, { type: "present", now: 1000 }, { type: "tick", now: 1000 + Math.max(RING_MS, CONNECT_MS) });
+check("…and then the ring ends as a missed call", r.st.phase === "ended" && r.st.outcome === "missed" && has(r.fx, (f) => f.wire === "Missed call"));
+check("…said as a call that could not connect, not as no answer", has(r.fx, (f) => f.say === "failed") && !has(r.fx, (f) => f.say === "missed"));
+r = run(idle(), { type: "dial", now: 0 }, { type: "tick", now: RING_MS });
+check("a ring nobody's node ever joined is still no answer", has(r.fx, (f) => f.say === "missed"));
+r = run(idle(), { type: "dial", now: 0 }, { type: "present", now: RING_MS - 1000 }, { type: "tick", now: RING_MS + 5000 });
+check("an answer in the ring's last second has time to connect", r.st.phase === "ringing");
+r = run(idle(), { type: "dial", now: 0 }, { type: "present", now: RING_MS - 1000 }, { type: "arrive", now: RING_MS + 5000 });
+check("…and connecting makes it a call", r.st.phase === "active" && has(r.fx, (f) => f.clock === "start"));
+r = run(active, { type: "depart", goodbye: false, remaining: 0, now: 61000 }, { type: "present", now: 70000 });
+check("their node coming back ends Reconnecting…", r.st.phase === "active");
+
+// Our own other device in the room.
+check("an own device that predates the report holds the call", ownDeviceHolds({ since: 0 }, 5, 999999));
+check("an own device with a connection holds the call", ownDeviceHolds({ since: 0, links: 1 }, 5, 999999));
+check("an own device that placed the call holds it while it rings", ownDeviceHolds({ since: 0, links: 0 }, 5, RING_MS));
+check("an own device that sat there first and never connected does not", !ownDeviceHolds({ since: 0, links: 0 }, 5, RING_MS + ANSWERING_MS));
+check("an own device that just answered holds it while it connects", ownDeviceHolds({ since: 100, links: 0 }, 5, 100 + ANSWERING_MS - 1));
+check("…and not once it has had time and has no connection", !ownDeviceHolds({ since: 100, links: 0 }, 5, 100 + ANSWERING_MS));
+check("no device holds nothing", !ownDeviceHolds(undefined, 5, 0));
+
+check("a failed peer is kept off the stage for a minute, then longer", shunDelay(0) === 60000 && shunDelay(1) === 120000 && shunDelay(9) === 300000 && FAILED_DROP_MS > 0);
 r = step(active, { type: "dial", now: 5 });
 check("dial does not restart a call in progress", r.st.phase === "active");
 
@@ -227,6 +314,14 @@ g = ghostsToReap(["a", "b"], { a: {} }, g.firstSeen, 1000 + GHOST_MS);
 check("…and is reaped after it", g.reap.length === 1 && g.reap[0] === "b");
 g = ghostsToReap(["b"], { b: {} }, { b: 0 }, 99999);
 check("a peer that turns up in presence is forgotten, not reaped", g.reap.length === 0 && !("b" in g.firstSeen));
+
+// ---- which call a signalling blob is for ----
+check("a blob verified for our call, naming our call, is ours", signalIsFor("room", "room", "room"));
+check("a blob verified for another room is not, whatever it says", !signalIsFor("other", "room", "room"));
+check("a blob that names another room than it was verified for is not", !signalIsFor("room", "other", "room"));
+check("a blob that came with no verified channel is not", !signalIsFor(undefined, "room", "room") && !signalIsFor("", "room", "room"));
+check("a blob with no channel of its own is not", !signalIsFor("room", undefined, "room"));
+check("no call of ours, nothing applies", !signalIsFor("room", "room", ""));
 
 console.log(failures ? `callflow.test.mjs: ${failures} failure(s)` : "callflow.test.mjs: OK");
 process.exit(failures ? 1 : 0);

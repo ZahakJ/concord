@@ -2,6 +2,7 @@
   import { own } from "./lib/lookup.js";
   // Chat column header: channel name, search, pins, voice, guild actions.
   import Icon from "./Icon.svelte";
+  import Avatar from "./Avatar.svelte";
   import OwnerMark from "./OwnerMark.svelte";
   import { ownsPlace, ownerLabel } from "./lib/ownermark.js";
   import { isNotesLike } from "./lib/notes.js";
@@ -15,6 +16,8 @@
     channelName,
     flash,
     voiceMembersFor,
+    nameFor,
+    memberByFpr,
     channelTypeIcon,
     toggleMemberPanel,
     openProfilePopover,
@@ -76,6 +79,23 @@
       (g?.kind === "dm" || g?.kind === "meeting") &&
       S.voice?.channelId !== ch.id &&
       (voiceMembersFor(ch.id) || []).some((m) => !m.self),
+  );
+  const liveFaces = $derived(
+    peerInCall
+      ? (voiceMembersFor(ch.id) || [])
+          .filter((m) => !m.self)
+          .slice(0, 3)
+          .map((m) => {
+            const mem = memberByFpr(m.fingerprint);
+            return {
+              peerId: m.peerId,
+              name: nameFor(m.fingerprint),
+              avatar: mem?.avatar || "",
+              emoji: mem?.emoji || "",
+              color: mem?.color || "",
+            };
+          })
+      : [],
   );
   const peerSharing = $derived(peerInCall && (voiceMembersFor(ch.id) || []).some((m) => !m.self && m.sharing));
   // The inspector toggle wears the member count (tabular figures): the people
@@ -315,6 +335,12 @@
       <!-- The other side is already on a call — make it obvious and one-click. -->
       <button class="ghost iconbtn live-join" use:tooltip={"Join the call"} onclick={() => onJoinVoice()}>
         <span class="live-dot"></span>
+        <!-- Who is in it: a live call is a person waiting, not a status. -->
+        <span class="live-faces" aria-hidden="true">
+          {#each liveFaces as f (f.peerId)}
+            <Avatar name={f.name} image={f.avatar} emoji={f.emoji} color={f.color} size={18} />
+          {/each}
+        </span>
         <span class="n">Live{peerSharing ? " · sharing" : ""} · Join</span>
       </button>
       <!-- Notes is a conversation with yourself, so it gets no call button: the
@@ -923,6 +949,14 @@
     border-color: color-mix(in srgb, var(--danger) 50%, transparent);
     background: color-mix(in srgb, var(--danger) 12%, transparent);
     font-weight: 600;
+  }
+  .live-faces {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .live-faces:empty {
+    display: none;
   }
   .iconbtn.live-join:hover {
     background: color-mix(in srgb, var(--danger) 20%, transparent);

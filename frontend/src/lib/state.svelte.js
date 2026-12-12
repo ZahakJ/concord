@@ -67,6 +67,9 @@ import {
   callPreview,
   sharersOf,
   ghostsToReap,
+  ownDeviceHolds,
+  FAILED_DROP_MS,
+  shunDelay,
 } from "./callflow.js";
 import { startCallClock } from "./calltimer.svelte.js";
 import {
@@ -3007,13 +3010,19 @@ function applySeats(v) {
   for (const ch of Object.keys(S.voiceSeats)) {
     // Answered on another page: the ring here stops, and does not come back
     // when that page hangs up while the caller is still on their way out.
-    if (heldOnOtherPage(ch)) callEvent(ch, { type: "elsewhere" });
+    if (heldOnOtherPage(ch)) {
+      callEvent(ch, { type: "elsewhere" });
+      // Another window of this node is in it: the call is ours from now on,
+      // and is not one to ring for when that window lets go of it.
+      oursAlready[ch] = true;
+    }
   }
   for (const ch of v?.lost || []) {
     // The page holding it stopped answering and the core gave the call up —
     // it was never answered by anybody who is here. If the caller is still in
     // the room, ring the pages that are.
     if (S.voice?.channelId === ch) continue;
+    delete oursAlready[ch];
     callEvent(ch, { type: "reset" });
     dmRosterChanged(ch);
   }
@@ -4583,6 +4592,9 @@ function initEvents() {
   // Voice presence is now guild-wide: every peer hears join/leave heartbeats for
   // every voice channel, so the sidebar can show who's in each call.
   on("voice-presence", (v) => {
+    // Which page of this node holds a call is the seat table's news
+    // ("voice-seat"), never a presence: one that claims it came from elsewhere.
+    if (v.action === "held" || v.action === "unheld") return;
     // Soundboard: a ~30-byte trigger; every client synthesizes locally
     // (lib/sounds.js). `target` is either one of the six built-in ids or a
     // whole recipe (lib/sfxrecipe.js) — playSfxTrigger looks up both and plays
@@ -4719,7 +4731,8 @@ function initEvents() {
       delete next[v.fingerprint];
       S.voiceStates = next;
     }
-    updateVoiceRoster(v.channelId, v.from, v.fingerprint, v.action);
+    if (v.action === "leave") delete shunned[v.from];
+    updateVoiceRoster(v.channelId, v.from, v.fingerprint, v.action, v.links);
     dmRosterChanged(v.channelId, v);
 
     // A browser guest joined the call from their invite link. If we're not in
@@ -4780,6 +4793,9 @@ function initEvents() {
         // entrance. The first roster is a baseline. `callSettled()` is the same
         // grace the door already stands down for — everyone visible in those
         // four seconds was there before we were.
+        // A peer every offer to failed is off the stage for a while (see the
+        // roster ticker below); its heartbeat alone does not bring it back.
+        if (shunned[v.from] && Date.now() < shunned[v.from].until) return;
         if (!S.voicePeerFpr[v.from] && callSettled()) playVoiceJoin();
         S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: v.fingerprint };
         S.voice.mesh.handlePresence(v.from, v.action);
@@ -4798,9 +4814,24 @@ function initEvents() {
   on("voice-seat", (v) => applySeats(v));
   on("voice-signal", (v) => {
     const declined = parseDecline(v.data);
-    if (declined) return onDeclineSignal(declined, v.data);
-    if (S.voice) S.voice.mesh.handleSignal(v.from, v.data);
+    // v.channelId: the call the node checked this sender's membership for.
+    // A decline is for that call or it is nothing.
+    if (declined) return declined === v.channelId ? onDeclineSignal(declined, v.data) : undefined;
+    if (S.voice) {
+      // Signalling from a peer we had given up on is a page that is running:
+      // it is welcome back at once.
+      if (shunned[v.from]) {
+        delete shunned[v.from];
+        const fpr = own(own(S.voiceRosters, S.voice.channelId) || {}, v.from)?.fingerprint;
+        if (fpr) S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: fpr };
+      }
+      S.voice.mesh.handleSignal(v.from, v.data, v.channelId);
+    }
   });
+  // Who is in which call right now, as the node has been hearing it. A page
+  // that has just loaded would otherwise learn it a heartbeat at a time: a
+  // call still live after a reload showed nothing for seconds, and then rang.
+  loadVoiceRosters();
 
   // Expire voice-roster entries whose heartbeat stopped (missed ~3 beats = 9s),
   // covering peers that crashed or dropped without a clean "leave". Skipped
@@ -4858,7 +4889,12 @@ function initEvents() {
       );
       ghostSeen = r.firstSeen;
       for (const pid of r.reap) dropVoicePeer(pid);
-    } else ghostSeen = {};
+      dropFailedPeers(now);
+    } else {
+      ghostSeen = {};
+      failedSince = {};
+      shunned = {};
+    }
   }, 3000);
 }
 
@@ -4880,6 +4916,66 @@ export const guestName = (fpr = "") => {
 const announcedGuests = new Set();
 // Mesh peers presence does not list, and since when. See ghostsToReap.
 let ghostSeen = {};
+// Peers whose connection the watchdog gave up on: since when each has been
+// "failed", and the ones taken off the stage ({ until, n }, see shunDelay).
+let failedSince = {};
+let shunned = {};
+
+// dropFailedPeers takes a peer off the stage once every offer to it has gone
+// unanswered for FAILED_DROP_MS on top of the watchdog's own ~30 s. Presence
+// still lists such a peer — a node in the room with no page behind it, or one
+// no path reaches — and the tile used to sit there for the whole call. It is
+// tried again after shunDelay, or at once if it signals us.
+function dropFailedPeers(now) {
+  const ch = S.voice?.channelId;
+  if (!ch) return;
+  const next = {};
+  let dropped = false;
+  for (const [pid, st] of Object.entries(S.voicePeerStatus)) {
+    if (st?.state !== "failed") continue;
+    const at = own(failedSince, pid) ?? now;
+    if (now - at < FAILED_DROP_MS) {
+      next[pid] = at;
+      continue;
+    }
+    const n = shunned[pid]?.n || 0;
+    shunned[pid] = { until: now + shunDelay(n), n: n + 1 };
+    dropVoicePeer(pid, { quiet: true });
+    dropped = true;
+  }
+  failedSince = next;
+  // A 1:1 whose only other person is now off the stage is not a call any
+  // more: hold it behind "Reconnecting…" like a heartbeat that stopped.
+  if (dropped && own(S.calls, ch)?.phase === "active" && dmOf(ch) && !othersConnected()) {
+    callEvent(ch, { type: "depart", goodbye: false, unreachable: true, remaining: 0, now });
+  }
+}
+
+// connectedPeers counts the media connections of the call we are in.
+export function connectedPeers() {
+  return Object.values(S.voicePeerStatus).filter((st) => st?.state === "connected").length;
+}
+
+// Whether any connection is to a device of ANOTHER account.
+function othersConnected() {
+  const self = S.identity?.fingerprint;
+  const roster = own(S.voiceRosters, S.voice?.channelId) || {};
+  return Object.entries(S.voicePeerStatus).some(([pid, st]) => {
+    if (st?.state !== "connected") return false;
+    const fpr = own(S.voicePeerFpr, pid) || own(roster, pid)?.fingerprint;
+    return !!fpr && fpr !== self;
+  });
+}
+
+// notePeerStatus: the mesh reported a connection's state. A connection to
+// somebody else's device is what answers a DM call; their node's presence in
+// the room is not (lib/callflow.js).
+export function notePeerStatus(peerId, st) {
+  const ch = S.voice?.channelId;
+  if (!ch || st?.state !== "connected" || !dmOf(ch)) return;
+  if (othersConnected()) callEvent(ch, { type: "arrive", now: Date.now() });
+}
+
 // Knocking guests we have already nudged about, so a knock re-announced every
 // few seconds rings once rather than every tick.
 const announcedKnocks = new Set();
@@ -4888,7 +4984,7 @@ const announcedKnocks = new Set();
 // media connection, forgets their name and their connection state, and says so
 // out loud. The single exit for a departing peer, whether they said goodbye or
 // simply stopped answering.
-function dropVoicePeer(peerId) {
+function dropVoicePeer(peerId, { quiet = false } = {}) {
   if (!S.voice) return;
   // "Did we know them" decides whether anything audible happens: the roster
   // expiry and a stray goodbye can both name someone we never had, and a chime
@@ -4905,11 +5001,45 @@ function dropVoicePeer(peerId) {
     S.voicePeerStatus = st;
   }
   S.voice.mesh.handlePresence(peerId, "leave");
-  if (knew) playVoiceLeave();
+  if (knew && !quiet) playVoiceLeave();
+}
+
+// loadVoiceRosters asks the node who it has heard in every voice room and
+// folds that into the roster. What arrived by heartbeat meanwhile is newer and
+// wins.
+export async function loadVoiceRosters() {
+  let seen;
+  try {
+    seen = await api.voiceRosters();
+  } catch {
+    return; // an older core: the heartbeats fill the roster as before
+  }
+  if (!Array.isArray(seen) || !seen.length) return;
+  const now = Date.now();
+  const rosters = { ...S.voiceRosters };
+  const touched = new Set();
+  for (const e of seen) {
+    if (!e?.channelId || !e.from || e.from === S.identity?.peerId) continue;
+    // A call one of our devices has been in is one to go back to, not to ring for.
+    if (e.ours) oursAlready[e.channelId] = true;
+    const room = { ...(own(rosters, e.channelId) || {}) };
+    if (own(room, e.from)) continue;
+    room[e.from] = {
+      fingerprint: e.fingerprint,
+      ts: now - (e.ageMs || 0),
+      since: now - (e.sinceMs || 0),
+      links: e.links ?? undefined,
+    };
+    rosters[e.channelId] = room;
+    touched.add(e.channelId);
+  }
+  if (!touched.size) return;
+  S.voiceRosters = rosters;
+  for (const ch of touched) dmRosterChanged(ch);
 }
 
 // updateVoiceRoster folds one presence heartbeat into the guild-wide roster.
-function updateVoiceRoster(channelId, peerId, fingerprint, action) {
+function updateVoiceRoster(channelId, peerId, fingerprint, action, links) {
   if (!channelId || !peerId) return;
   const rosters = { ...S.voiceRosters };
   const room = { ...(own(rosters, channelId) || {}) };
@@ -4918,7 +5048,14 @@ function updateVoiceRoster(channelId, peerId, fingerprint, action) {
   } else {
     // `since` survives the heartbeats, so "who was in the room first" — the
     // person calling, on a ring card — is answerable.
-    room[peerId] = { fingerprint, ts: Date.now(), since: room[peerId]?.since || Date.now() };
+    // `links` is that node's count of media connections, when it reports one
+    // (voice.go): what tells a node with a page behind it from one without.
+    room[peerId] = {
+      fingerprint,
+      ts: Date.now(),
+      since: room[peerId]?.since || Date.now(),
+      links: links ?? room[peerId]?.links,
+    };
   }
   if (Object.keys(room).length) rosters[channelId] = room;
   else {
@@ -5113,6 +5250,9 @@ export function callHealth() {
   // what every surface but the stage said while the other phone was ringing.
   const dial = own(S.calls, S.voice.channelId);
   if (dial?.phase === "reconnecting") return { state: "reconnecting", ...CALL_STATE.reconnecting, live: false };
+  // In the room with their node, and no media connection to anyone yet: not a
+  // connected call, whatever the stage has or has not drawn so far.
+  if (dial?.phase === "joining") return { state: "connecting", ...CALL_STATE.connecting, live: false };
   if (isRinging(dial)) {
     return { state: "ringing", ...(dial.phase === "unreachable" ? CALL_STATE.unreachable : CALL_STATE.ringing), live: false };
   }
@@ -5532,6 +5672,10 @@ export function clearCallState(channelId) {
 
 // ---- DM calls: the state machine in lib/callflow.js, wired to the app ----
 
+// DM rooms one of our devices has been in since the room last emptied: a call
+// already answered, which does not ring again while it lasts.
+const oursAlready = {};
+
 // The DM (or group DM) that owns a channel, or null for a guild channel.
 function dmOf(channelId) {
   const g = S.guilds.find((x) => x.channels?.some((c) => c.id === channelId));
@@ -5579,6 +5723,8 @@ function sayCallOutcome(channelId, what, by) {
   else if (what === "missed") flash(`No answer from ${g?.name || "them"}`, "info");
   else if (what === "unreachable") flash(`${who} is offline — they'll see a missed call`, "info");
   else if (what === "ended") flash(`${who} ended the call`, "info");
+  else if (what === "left") flash(`${who} left the call`, "info");
+  else if (what === "failed") flash(`Couldn't connect the call with ${g?.name || "them"}`, "info");
 }
 
 // The roster of a DM's room changed: tell its call. Called after every
@@ -5590,8 +5736,15 @@ function dmRosterChanged(channelId, v = null) {
   const others = otherAccounts(channelId);
   if (S.voice?.channelId === channelId) {
     if (!v || v.fingerprint === S.identity?.fingerprint) return;
-    if (v.action === "join") callEvent(channelId, { type: "arrive", now });
-    else if (v.action === "leave") {
+    if (v.action === "join") {
+      // Their node is in the room. Only a connection answers the call
+      // (notePeerStatus); one that is already up counts now that we know
+      // whose it is.
+      // Not from a node we gave up on: its heartbeat is what it was sending
+      // while every offer to it failed.
+      if (!(shunned[v.from] && now < shunned[v.from].until)) callEvent(channelId, { type: "present", now });
+      if (othersConnected()) callEvent(channelId, { type: "arrive", now });
+    } else if (v.action === "leave") {
       const remaining = others.has(v.fingerprint) ? 1 : 0;
       // A goodbye from a page that was reloaded or closed says so; a 1:1 holds
       // the call for that one behind "Reconnecting…" (lib/callflow.js).
@@ -5602,18 +5755,40 @@ function dmRosterChanged(channelId, v = null) {
   if (S.joiningVoice === channelId) return;
   const roster = own(S.voiceRosters, channelId) || {};
   if (!Object.keys(roster).length) {
+    delete oursAlready[channelId];
     callEvent(channelId, { type: "gone", now });
     return;
   }
   // One of OUR devices is in the room: that call is ours already, and the
   // desktop ringing for the call the phone placed is a ring at yourself.
-  // Another page of this very node holding it is the same thing: that page
-  // has the call (see heldOnOtherPage). A page that stopped answering holds
-  // nothing for long — the core gives its call up — and nor does a device
-  // whose core did that: its heartbeat stops and its entry here expires.
-  const selfIn = Object.values(roster).some((i) => i.fingerprint === S.identity?.fingerprint);
-  if (selfIn || heldOnOtherPage(channelId) || !others.size) return;
+  // …if that device really holds it. A node of ours that sits in the room
+  // with no connection to anyone has nobody behind it, and deferring to it
+  // meant a call that rang on none of our devices (ownDeviceHolds).
+  // Another page of this very node holding it is the same thing as a device
+  // of ours holding it: that page has the call (see heldOnOtherPage). A page
+  // that stopped answering holds nothing for long: the core gives its call up.
+  const entries = Object.values(roster);
+  const self = S.identity?.fingerprint;
+  const otherSince = Math.min(...entries.filter((i) => i.fingerprint !== self).map((i) => i.since || i.ts));
+  const selfIn = entries.some((i) => i.fingerprint === self && ownDeviceHolds(i, otherSince, now));
   const st = own(S.calls, channelId);
+  // Answered on another of our devices, or in another window of this node:
+  // stop ringing here now, not when the ring times out.
+  if ((selfIn || heldOnOtherPage(channelId)) && st?.phase === "incoming") {
+    callEvent(channelId, { type: "reset" });
+    return;
+  }
+  // …and a call one of our devices is really in (connected to somebody, or
+  // an older build that does not say) is ours from then on. A device merely
+  // sitting in the room is not: that is the ghost again.
+  if (selfIn && others.size && entries.some((i) => i.fingerprint === self && (i.links === undefined || i.links > 0))) {
+    oursAlready[channelId] = true;
+  }
+  if (selfIn || heldOnOtherPage(channelId) || !others.size) return;
+  // A 1:1 stays up for the person still in it when the other leaves. That is
+  // a call to go back to (the header's "Live · Join"), not one to ring for:
+  // one of our devices has already been in it.
+  if (own(oursAlready, channelId)) return;
   if (!st || st.phase === "idle") {
     // The caller is whoever was in the room first, as far as we heard it.
     const first = Object.values(roster).sort((a, b) => (a.since || a.ts) - (b.since || b.ts))[0];
@@ -5663,7 +5838,9 @@ setInterval(() => {
         if ((st.phase === "unreachable") !== !g.dmPeerOnline) callEvent(ch, { type: "reach", reachable: !!g.dmPeerOnline });
       }
       callEvent(ch, { type: "tick", now });
-    } else if (st.phase === "incoming" || st.phase === "reconnecting") callEvent(ch, { type: "tick", now });
+    } else if (st.phase === "incoming" || st.phase === "reconnecting" || st.phase === "joining") {
+      callEvent(ch, { type: "tick", now });
+    }
   }
 }, 1000);
 
@@ -5673,6 +5850,7 @@ setInterval(() => {
 export function joinedDMCall(channelId) {
   const g = dmOf(channelId);
   if (!g) return false;
+  oursAlready[channelId] = true;
   const now = Date.now();
   if (otherAccounts(channelId).size) {
     callEvent(channelId, { type: "join-existing", now, group: isGroupDM(g) });
@@ -5690,6 +5868,14 @@ export function joinedDMCall(channelId) {
 export function leavingDMCall(channelId) {
   if (!dmOf(channelId)) return;
   callEvent(channelId, { type: "hangup", now: Date.now() });
+  // Nobody else is in the room, so the call is over and the next one is a new
+  // call. The roster emptied while we were still in it, which is the one
+  // moment nothing told the machine: it stayed "ended", and the next call from
+  // the same person did not ring here.
+  if (!Object.keys(own(S.voiceRosters, channelId) || {}).length) {
+    delete oursAlready[channelId];
+    callEvent(channelId, { type: "gone", now: Date.now() });
+  }
 }
 
 export function declineCall(channelId) {

@@ -50,7 +50,7 @@ func TestVoiceSignalingBackbone(t *testing.T) {
 		}
 		mu.Unlock()
 	})
-	b.OnVoiceSignal(func(from string, data []byte) {
+	b.OnVoiceSignal(func(from, _ string, data []byte) {
 		mu.Lock()
 		if from == a.PeerID() {
 			bGotSignal = append([]byte{}, data...)
@@ -72,7 +72,9 @@ func TestVoiceSignalingBackbone(t *testing.T) {
 	}, "A did not discover B in the voice room")
 
 	// A relays a signaling blob to B; B must receive exactly those bytes.
-	want := []byte(`{"type":"offer","sdp":"v=0..."}`)
+	// (A blob names its channel, as the mesh's always do: that is what the
+	// receiving node checks the sender's membership against.)
+	want := []byte(`{"channelId":"` + channel + `","type":"offer","sdp":"v=0..."}`)
 	if err := a.RelaySignal(bPeerID, want); err != nil {
 		t.Fatalf("RelaySignal: %v", err)
 	}

@@ -119,7 +119,7 @@ func (s *Server) WireSSE() {
 	s.b.OnVoicePresence = func(v bridge.VoicePresence) { s.broadcast(sseEvent{"voice-presence", v}) }
 	// A call's signalling goes only to the page holding the call: the page
 	// that answers it is the page the audio goes to (bridge/voicelife.go).
-	s.b.OnVoiceSignal = func(v bridge.VoiceSignal) { s.send(sseEvent{"voice-signal", v}, s.b.VoiceSignalClients()) }
+	s.b.OnVoiceSignal = func(v bridge.VoiceSignal) { s.send(sseEvent{"voice-signal", v}, s.b.VoiceSignalClients(v.ChannelID)) }
 	s.b.OnVoiceSeat = func(v bridge.VoiceSeats) { s.broadcast(sseEvent{"voice-seat", v}) }
 	s.b.OnTyping = func(t bridge.TypingInfo) { s.broadcast(sseEvent{"typing", t}) }
 	s.b.OnGuildUpdate = func() { s.broadcast(sseEvent{"guild-updated", nil}) }

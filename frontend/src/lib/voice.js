@@ -11,6 +11,7 @@
 
 import { micStream, cameraStream, applySink } from "./devices.js";
 import { tuneOpus } from "./sdp.js";
+import { signalIsFor } from "./callflow.js";
 import { loadDenoiser, makeDenoiseNode, nrValue } from "./denoise.js";
 import { noteAudioRouteChange } from "./sounds.js";
 
@@ -1031,14 +1032,17 @@ export class VoiceMesh {
   }
 
   // handleSignal applies an inbound description or ICE candidate.
-  async handleSignal(from, raw) {
+  // `verified` is the channel the node checked the sender against and passed
+  // beside the blob. That is what places the blob in this call; see
+  // signalIsFor in lib/callflow.js for why the blob's own word is not enough.
+  async handleSignal(from, raw, verified) {
     let msg;
     try {
       msg = JSON.parse(raw);
     } catch {
       return;
     }
-    if (msg.channelId !== this.channelId) return;
+    if (!msg || !signalIsFor(verified, msg.channelId, this.channelId)) return;
 
     // Somebody started watching a screen we're sharing.
     if (msg.watching) {

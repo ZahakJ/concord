@@ -1,7 +1,7 @@
 // A 1:1 call is one honest state machine on both sides: a decline reaches the
 // caller and ends the call, an unanswered ring stops on both sides at the same
-// timeout, "End call" ends it for both, a reload holds the call briefly instead
-// of ending it, and calling someone offline says so —
+// timeout, leaving keeps the call up for the one still in it, a reload comes
+// back into the same call, and calling someone offline says so —
 // with each side's conversation recording what happened on that side.
 import { test } from "../harness.mjs";
 
@@ -82,10 +82,11 @@ test("an unanswered ring stops on both sides", async ({ world, assert, step, wai
   assert.doesNotMatch(await row.innerText(), /You: Missed call/);
 });
 
-test("End call in a 1:1 ends it for both", async ({ world, assert, step, waitFor, shot }) => {
+test("leaving a 1:1 keeps it live for the other; it ends when the last one leaves", async ({ world, assert, step, waitFor, sleep, shot }) => {
   const { alice, bashir, dm } = await pair(world);
   const a = await alice.open({ viewport: "laptop", watchMedia: true });
   const b = await bashir.open({ viewport: "laptop", watchMedia: true });
+  const calls = async (peer) => (await peer.messages(dm.channelId)).filter((m) => m.kind === "call").length;
 
   await startCall(a, "Bashir");
   await ringCard(b).waitFor({ timeout: 45000 });
@@ -99,24 +100,71 @@ test("End call in a 1:1 ends it for both", async ({ world, assert, step, waitFor
   });
   await shot(a, "in call");
 
-  step("Bashir presses End call: Alice's call ends too, and neither is told Ringing");
+  step("Bashir leaves: Alice is told, stays in the call, and nothing rings");
   await b.page.getByRole("button", { name: "End call" }).click();
   await bar(b).waitFor({ state: "detached", timeout: 15000 });
-  await bar(a).waitFor({ state: "detached", timeout: 30000 });
-  await shot(a, "after the other side hung up");
-
-  step("both conversations record the call's length, locally");
-  await callLine(a, "Call ended ·").waitFor({ timeout: 30000 });
-  await b.openDM("Alice");
+  await a.page.getByText("Bashir left the call").and(a.page.locator(":not(.sr-only)")).waitFor({ timeout: 15000 });
   await callLine(b, "Call ended ·").waitFor({ timeout: 30000 });
-  const mine = (await alice.messages(dm.channelId)).filter((m) => m.kind === "call");
-  assert.equal(mine.length, 1, "exactly one record on Alice's side");
+  // Through several heartbeats: still in it, and Bashir is not rung for the
+  // call he has just left.
+  for (let i = 0; i < 4; i++) {
+    await sleep(3000);
+    assert.equal(await bar(a).count(), 1, "Alice is still in the call");
+    assert.equal(await ringCard(b).count(), 0, "Bashir is not rung for the call he left");
+  }
+  assert.equal(await calls(alice), 0, "Alice's call is not over, so not recorded yet");
+  await shot(a, "alone after the other side left");
+
+  step("Bashir sees the call is live and joins again: they hear each other");
+  await b.page.getByRole("button", { name: "Live · Join" }).first().click();
+  await bar(b).waitFor({ timeout: 30000 });
+  await a.waitForMedia("audio", { timeout: 60000 });
+  await b.waitForMedia("audio", { timeout: 60000 });
+  await waitFor(async () => /Voice connected/.test(await bar(b).innerText()), { timeout: 30000, message: "Bashir connected again" });
+
+  step("Bashir leaves again, then Alice, the last one: the call is over for both");
+  await b.page.getByRole("button", { name: "End call" }).click();
+  await bar(b).waitFor({ state: "detached", timeout: 15000 });
+  await sleep(2000);
+  await a.page.getByRole("button", { name: "End call" }).click();
+  await bar(a).waitFor({ state: "detached", timeout: 15000 });
+  await callLine(a, "Call ended ·").waitFor({ timeout: 30000 });
+  await waitFor(async () => (await b.page.getByRole("button", { name: "Start a call" }).count()) === 1, {
+    timeout: 30000,
+    message: "Bashir's DM to stop showing a live call",
+  });
+
+  step("the records: one call for Alice, one per stay for Bashir, no missed call");
+  assert.equal(await calls(alice), 1, "exactly one record on Alice's side");
+  assert.equal(await calls(bashir), 2, "one record for each time Bashir was in it");
   assert.equal((await alice.messages(dm.channelId)).filter((m) => m.kind === "call-missed").length, 0);
+
+  step("a fresh call after that rings as usual");
+  await startCall(a, "Bashir");
+  await ringCard(b).waitFor({ timeout: 45000 });
 });
 
+// Gone without a goodbye is different: the node stopped, nobody chose to
+// leave. The other side waits behind "Reconnecting…" and then ends, so a lone
+// call does not hold the microphone open behind a peer that is not coming back.
+test("a 1:1 whose other side vanishes without a goodbye ends after the wait", async ({ world, assert, step, waitFor }) => {
+  const { alice, bashir, dm, a } = await answeredCall(world);
+
+  step("Bashir's node dies: Alice sees Reconnecting…, and after a minute the call ends");
+  // SIGKILL, so the node gets no chance to say goodbye.
+  process.kill(bashir.child.pid, "SIGKILL");
+  await waitFor(async () => /Reconnecting…/.test(await bar(a).innerText().catch(() => "")), {
+    timeout: 30000,
+    message: "Alice's bar to say Reconnecting…",
+  });
+  await bar(a).waitFor({ state: "detached", timeout: 90000 });
+  await callLine(a, "Call ended ·").waitFor({ timeout: 30000 });
+  assert.equal((await alice.messages(dm.channelId)).filter((m) => m.kind === "call").length, 1);
+}, { timeout: 420000 });
+
 // A reload sends a goodbye too, but it is somebody who means to be right back:
-// the other side holds the call behind "Reconnecting…" for a short grace, the
-// call carries on if they rejoin inside it, and ends as before if they do not.
+// the other side shows "Reconnecting…" for a short grace, the call carries on
+// if they rejoin inside it, and if they do not they have left like anyone else.
 async function answeredCall(world) {
   const { alice, bashir, dm } = await pair(world);
   const a = await alice.open({ viewport: "laptop", watchMedia: true });
@@ -142,9 +190,9 @@ test("a reload in a 1:1 holds the call, and Rejoin carries it on", async ({ worl
   await reloading;
 
   step("Bashir rejoins inside the grace: the call carries on for both");
-  // The reloaded page offers the call back ("You left Alice · Call again").
+  // The reloaded page offers the call back ("You left Alice · Rejoin").
   const card = b.page.locator(".ring-card", { hasText: "You left Alice" });
-  await card.getByRole("button", { name: /Call again|Rejoin/ }).click({ timeout: 15000 });
+  await card.getByRole("button", { name: "Rejoin" }).click({ timeout: 15000 });
   await bar(b).waitFor({ timeout: 30000 });
   await waitFor(async () => /Voice connected/.test(await bar(a).innerText()), {
     timeout: 30000,
@@ -154,18 +202,24 @@ test("a reload in a 1:1 holds the call, and Rejoin carries it on", async ({ worl
   await callLine(a, "Call ended ·").waitFor({ state: "detached", timeout: 1000 });
 });
 
-test("a reload in a 1:1 that does not come back ends the call after the grace", async ({ world, assert, step, waitFor, shot }) => {
+test("a page that goes away and does not come back has left; the call stays up", async ({ world, assert, step, waitFor, shot }) => {
   const { alice, dm, a, b } = await answeredCall(world);
 
-  step("Bashir closes the page: Alice sees Reconnecting…, then the call ends");
+  step("Bashir closes the page: Alice sees Reconnecting…, then that he left, and is still in the call");
   await b.close();
   await waitFor(async () => /Reconnecting…/.test(await bar(a).innerText().catch(() => "")), {
     timeout: 15000,
     message: "Alice's bar to say Reconnecting…",
   });
-  await bar(a).waitFor({ state: "detached", timeout: 30000 });
+  await a.page.getByText("Bashir left the call").and(a.page.locator(":not(.sr-only)")).waitFor({ timeout: 30000 });
+  assert.equal(await bar(a).count(), 1, "Alice is still in the call");
+  assert.equal((await alice.messages(dm.channelId)).filter((m) => m.kind === "call").length, 0, "not over, so not recorded");
+  await shot(a, "alone after the page went away");
+
+  step("Alice, the last one in it, ends the call: one record");
+  await a.page.getByRole("button", { name: "End call" }).click();
+  await bar(a).waitFor({ state: "detached", timeout: 15000 });
   await callLine(a, "Call ended ·").waitFor({ timeout: 30000 });
-  await shot(a, "ended after the grace");
   assert.equal((await alice.messages(dm.channelId)).filter((m) => m.kind === "call").length, 1);
 });
 

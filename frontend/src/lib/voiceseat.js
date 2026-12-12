@@ -15,7 +15,6 @@
 // Worker is a parameter only for the tests.
 export function workerTicker(ms, fn, Worker = globalThis.Worker) {
   let w = null;
-  let url = "";
   let id = null;
   const pageTimer = () => {
     id = setInterval(fn, ms);
@@ -23,14 +22,13 @@ export function workerTicker(ms, fn, Worker = globalThis.Worker) {
   const dropWorker = () => {
     w?.terminate();
     w = null;
-    if (url) URL.revokeObjectURL(url);
-    url = "";
   };
   try {
-    const src = `setInterval(() => postMessage(0), ${Number(ms) | 0});`;
-    url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
-    w = new Worker(url);
+    // A file of this origin (beat.worker.js), not a blob: the page's content
+    // policy does not have to allow blob: workers for it. It is told its period.
+    w = new Worker(new URL("./beat.worker.js", import.meta.url));
     w.onmessage = () => fn();
+    w.postMessage?.(Number(ms) | 0);
     w.onerror = () => {
       if (!w) return; // already stopped
       dropWorker();

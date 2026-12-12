@@ -178,12 +178,21 @@ type Service struct {
 
 	voiceMu    sync.Mutex
 	voiceRooms map[string]context.CancelFunc // channel ID -> heartbeat stop (rooms we're IN)
+	// voiceLinks is, per room we are in, the media-connection count its page
+	// last reported (SetVoiceLinks); guarded by voiceMu like voiceRooms.
+	voiceLinks map[string]int
+	// peer -> when a failed call signal to it was last logged (voiceMu).
+	signalLost map[peer.ID]time.Time
+	// callReach rations the lookups and dials presence may cause (voice.go).
+	callReach callReach
+	// signalLog replaces log.Printf for a lost call signal; tests only.
+	signalLog func(string, ...any)
 	// voiceWatched marks voice channels whose presence topic we passively listen
 	// to (for every voice channel in every guild), so the sidebar can show who's
 	// in a call without us having to join it — guild-wide voice presence.
 	voiceWatched    map[string]bool
 	onVoicePresence []func(from, fingerprint, channelID, action, target, dest string)
-	onVoiceSignal   []func(from string, data []byte)
+	onVoiceSignal   []func(from, channelID string, data []byte)
 
 	onTyping      []func(from, channelID string, stop bool)
 	onGuildUpdate []func()
@@ -1545,10 +1554,13 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		// does not already hold, so a blocked account could still offer its
 		// way into a call and put audio in your ears without ever appearing in
 		// the roster.
-		if s.IsBlocked(s.presence(from).Fingerprint) {
+		// …and neither is being unblocked: the sender has to be a current
+		// member of the guild whose call the blob is about (signalAllowed).
+		ch := s.signalAllowed(from, data)
+		if ch == "" {
 			return
 		}
-		s.emitVoiceSignal(from.String(), data)
+		s.emitVoiceSignal(from.String(), ch, data)
 	})
 
 	// Trust-on-first-use: record every peer we connect to so it can later be

@@ -193,6 +193,10 @@ func armWebviewMedia() { C.concord_arm_media() }
 func armMediaCheck() {
 	var once sync.Once
 	var missing []string
+	// Whether gst-plugins-bad's webrtcbin is installed (bridge.MediaWebRTCPlugins).
+	// With it present and no RTCPeerConnection in the page, this WebKitGTK was
+	// built without WebRTC and no package brings calls to this window.
+	webrtc := -1
 	ask := func() {
 		once.Do(func() {
 			name := C.CString("autoaudiosink")
@@ -200,8 +204,12 @@ func armMediaCheck() {
 			if C.concord_gst_has(name) == 0 {
 				missing = []string{"autoaudiosink"}
 			}
+			bin := C.CString("webrtcbin")
+			defer C.free(unsafe.Pointer(bin))
+			webrtc = int(C.concord_gst_has(bin))
 		})
 	}
 	go ask()
 	bridge.MediaMissing = func() []string { ask(); return missing }
+	bridge.MediaWebRTCPlugins = func() int { ask(); return webrtc }
 }
