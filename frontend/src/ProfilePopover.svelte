@@ -12,6 +12,7 @@
   // clamped to the viewport. Rendered once at the app root so nothing clips it.
   import { popoverFocus } from "./lib/popoverfocus.js";
   import { tick } from "svelte";
+  import { agentTag } from "./lib/agentbadge.js";
   import { holdKeyboard, landKeyboard } from "./lib/kbfocus.js";
   import Icon from "./Icon.svelte";
   import { NEW_DEVICE_MARK } from "./lib/contactdevices.js";
@@ -601,6 +602,10 @@
           >{mem.name || mem.fingerprint.slice(0, 9)}</strong
         >
         {#if mem.isSelf}<span class="tag">you</span>{/if}
+        {#if agentTag(mem)}
+          {@const tag = agentTag(mem)}
+          <span class="agent-tag" title={tag.title}>{tag.label}</span>
+        {/if}
         <!-- Roles are named once, in the Roles row below; a "mod" tag here
              was a third word for authority beside the role and the member
              list's section. Ownership is not a role, so it stays. -->
@@ -1449,5 +1454,20 @@
     border-radius: 50%;
     display: grid;
     place-items: center;
+  }
+  /* Same look as the member list's bot tag; that rule is scoped to its panel. */
+  .agent-tag {
+    max-width: 14em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: var(--fs-micro);
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    line-height: 15px;
+    background: var(--accent);
+    color: var(--on-accent, #fff);
   }
 </style>

@@ -29,6 +29,7 @@
   import { startCallClock, stopCallClock, holdCallClock } from "./lib/calltimer.svelte.js";
   import {
     S,
+    backPanel,
     activeGuild,
     activeChannel,
     guildUnread,
@@ -206,6 +207,8 @@
     connection: () => import("./modals/ModalConnection.svelte"),
     reach: () => import("./modals/ModalReach.svelte"),
     linkDevice: () => import("./modals/ModalLinkDevice.svelte"),
+    agents: () => import("./modals/ModalAgents.svelte"),
+    addAgent: () => import("./modals/ModalAddAgent.svelte"),
     appearance: () => import("./modals/ModalAppearance.svelte"),
     devices: () => import("./modals/ModalDevices.svelte"),
     join: () => import("./modals/ModalJoin.svelte"),
@@ -2786,6 +2789,10 @@
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "linkDevice"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "agents"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "addAgent"}
+      <ModalView onClose={backPanel} />
     {:else if modalLoadedKind === "appearance"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "devices"}

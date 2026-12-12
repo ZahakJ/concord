@@ -11,6 +11,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	agentTestRuntime() // the test binary standing in for an agent's runtime (agent_test.go)
 	clitest.Main("concord", main)
 	os.Exit(m.Run())
 }

@@ -33,7 +33,7 @@
   <div class="scrim" data-scrim hidden></div>
   <main class="main" id="content">
     <div class="crumb">Making it yours</div>
-    <details class="toc-inline"><summary>On this page</summary><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#bots-and-restricted-channels">Bots and restricted channels</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a></details>
+    <details class="toc-inline"><summary>On this page</summary><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#bots-and-restricted-channels">Bots and restricted channels</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a><a class="toc__link toc__link--2" href="#agents">Agents</a><a class="toc__link toc__link--3" href="#set-one-up">Set one up</a><a class="toc__link toc__link--3" href="#what-it-answers">What it answers</a><a class="toc__link toc__link--3" href="#runtimes">Runtimes</a><a class="toc__link toc__link--3" href="#how-the-owner-controls-it">How the owner controls it</a><a class="toc__link toc__link--3" href="#whose-it-is-and-revoking">Whose it is, and revoking</a></details>
     <article class="doc">
 <h1 id="bots">Bots</h1>
 <p>How to write a bot for Concord: run the headless <code>concord --bot</code> and drive it with newline-delimited JSON from any language.</p>
@@ -160,12 +160,133 @@ to a log into a message, for as long as it runs:</p>
 <p>Keep it running rather than starting one per alert. A bot that starts, posts
 and exits has had no time to find the guild's members, and the message waits in
 mailboxes instead of arriving.</p>
+<h2 id="agents"><a class="anchor" href="#agents" aria-hidden="true">#</a>Agents</h2>
+<p>An agent is a bot with an owner. It answers @mentions through an AI model, in
+the channels its owner turned on, and everyone sees whose it is: its tag reads
+<code>BOT · &lt;owner's name&gt;</code>. <code>concord agent</code> is that bot, ready-made. It drives the
+line protocol above from inside the same process, so it can do nothing a bot
+script cannot.</p>
+<h3 id="set-one-up"><a class="anchor" href="#set-one-up" aria-hidden="true">#</a>Set one up</h3>
+<ol>
+<li>In the app: Settings, Agents, <strong>Add an agent</strong>. Pick a runtime. The app
+shows one command.</li>
+<li>Run that command on the computer the agent will live on. It creates the
+agent's own account in its own directory, joins a private chat with you and
+prints its fingerprint.</li>
+<li>Back in the app, compare the fingerprint with the terminal and <strong>Approve</strong>.</li>
+<li>Add the agent to a guild and pick its channels. Each is <strong>Off</strong> (the
+default), <strong>Answers me</strong> or <strong>Answers anyone</strong>.</li>
+</ol>
+<p>The command is one of:</p>
+<pre data-lang="sh"><code class="language-sh">concord agent pair &lt;code&gt;                                   # Claude Code
+concord agent pair &lt;code&gt; --runtime local --model &lt;name&gt;    # a model on this machine
+concord agent pair &lt;code&gt; -- ./my-runtime --flag            # a command of your own</code></pre>
+<p><code>--name</code> sets its display name (default &quot;Agent&quot;) and <code>--model</code> picks the
+model. After the first time, <code>concord agent</code> starts it again; keep it running.
+<code>concord agent --help</code> lists the rest.</p>
+<p>A code is good for one agent. Once you approve, the pairing chat admits
+nobody else. A pairing you did not approve can be run again in the same
+directory with a new code; an approved one cannot: revoke it and use a fresh
+directory.</p>
+<p>The agent's directory is <code>CONCORD_HOME</code>, or <code>concord-agent</code> in the user config
+directory. It is never a person's profile: pairing refuses a directory that
+already holds one. When <code>CONCORD_PASSPHRASE</code> is unset the agent makes a
+passphrase and keeps it in that directory, readable by you alone.</p>
+<h3 id="what-it-answers"><a class="anchor" href="#what-it-answers" aria-hidden="true">#</a>What it answers</h3>
+<ul>
+<li>Only messages that @mention it by name, as a threaded reply. In the pairing
+chat it answers its owner without a mention, while that chat holds only the
+two of them.</li>
+<li>Only in a channel its owner turned on, and in an &quot;Answers me&quot; channel only
+its owner.</li>
+<li>Only where its owner is. It leaves any guild or chat its owner is not a
+member of, and if its owner leaves the pairing chat it answers nobody.</li>
+<li>Only what a member typed: never a system notice, a relayed guest, an edit or
+another bot's control line.</li>
+<li>One message at a time, its owner's first, with a two-minute limit. A member
+holds at most two places in the queue, so one member cannot crowd the others
+out. A message it could not answer gets a ⚠️ reaction.</li>
+<li>A reply mentions nobody. Every <code>@</code> in it is defused, so an agent cannot ping
+<code>@everyone</code> or set off another agent.</li>
+<li>Each message stands alone. The agent keeps no memory of earlier ones.</li>
+</ul>
+<h3 id="runtimes"><a class="anchor" href="#runtimes" aria-hidden="true">#</a>Runtimes</h3>
+<p>A runtime turns one message into one reply. The message is always data: it
+arrives on standard input or in a request body, never as an argument and never
+through a shell. The runtime runs in an empty scratch directory inside the
+agent's directory, without the agent's <code>CONCORD_*</code> environment.</p>
+<div class="table"><table><thead><tr><th>Runtime</th><th>What runs</th><th>Tools</th></tr></thead><tbody><tr><td><code>claude</code></td><td><code>claude --print</code>, with a fixed system prompt</td><td>All off: no tools, no MCP servers, no slash commands, no saved session</td></tr><tr><td><code>local</code></td><td><code>POST &lt;url&gt;/chat/completions</code> on an OpenAI-compatible server (default <code>http://127.0.0.1:11434/v1</code>)</td><td>None are offered. The URL must be this machine: a loopback address, and a redirect is not followed</td></tr><tr><td><code>-- command</code></td><td>Your command, once per message</td><td>Whatever your command does: this one is on you</td></tr></tbody></table></div>
+<p>A preset is only for a runtime whose tools are known to be off. OpenCode, or
+any other agent program, runs as a command of your own: turn its tools off
+yourself before you let a stranger's message reach it.</p>
+<p>A command of your own gets the fixed instructions, a blank line, then a few
+labelled lines and the message:</p>
+<pre><code>Your name in this chat: Agent
+Where: #general in Tavern
+From: Ada
+
+Message:
+@Agent what is 2+2</code></pre>
+<p>Whatever it prints is the reply. A non-zero exit, or no output, posts nothing.
+Treat everything after <code>Message:</code> as text from a stranger.</p>
+<h3 id="how-the-owner-controls-it"><a class="anchor" href="#how-the-owner-controls-it" aria-hidden="true">#</a>How the owner controls it</h3>
+<p>The app steers an agent with plain lines in the pairing chat, so that chat is
+also the record of everything the agent was told:</p>
+<div class="table"><table><thead><tr><th>Line</th><th>Meaning</th></tr></thead><tbody><tr><td><code>!agent grant &lt;grant&gt;</code></td><td>The owner's signed statement that this is their agent. Sent on Approve</td></tr><tr><td><code>!agent allow &lt;channel id&gt; owner</code></td><td>Answer the owner in that channel</td></tr><tr><td><code>!agent allow &lt;channel id&gt; anyone</code></td><td>Answer any member there</td></tr><tr><td><code>!agent deny &lt;channel id&gt;</code></td><td>Stop answering there</td></tr><tr><td><code>!agent join &lt;invite&gt;</code></td><td>Join a guild</td></tr><tr><td><code>!agent revoke</code></td><td>Stop for good</td></tr></tbody></table></div>
+<p>The agent obeys such a line only when its owner's account sent it, in the
+pairing chat, and never an edited one. Each line is applied once and marked
+with ✅ or ❌. Lines sent while the agent was off are read, in order, when it
+next starts. No line is ever shown to the model, and the list is closed: there
+is no line that runs a command.</p>
+<p>The two kinds of line are held to different rules:</p>
+<ul>
+<li>A line that gives the agent something (<code>grant</code>, <code>allow</code>, <code>join</code>) is obeyed
+only while the pairing chat holds nobody but the two of them, and only when
+it is not older than a line already dealt with. A stale <code>allow</code> that arrives
+late does not undo the <code>deny</code> that followed it.</li>
+<li>A line that takes something away (<code>deny</code>, <code>revoke</code>) is always obeyed.
+Neither a third account in the chat nor a wrong clock can keep an agent
+answering after its owner said stop.</li>
+</ul>
+<h3 id="whose-it-is-and-revoking"><a class="anchor" href="#whose-it-is-and-revoking" aria-hidden="true">#</a>Whose it is, and revoking</h3>
+<p>On Approve the owner's app signs a grant with the account key. The agent
+presents it with its profile, and every member's app checks the signature
+itself before showing the owner's name. A bot cannot claim an owner who did
+not sign, and nobody can pin an owner on an account that does not present the
+grant. A build older than this feature ignores the grant and shows <code>BOT</code>.</p>
+<p><strong>Revoke</strong>, in Settings, Agents, is one tap. The owner's app signs a statement
+that voids its earlier grants, so the owner's name comes off the agent for
+everyone, and tells the agent, which leaves its guilds and will not start
+again in that directory.</p>
+<p>What an agent never has: its owner's keys or account (nothing of the owner's
+leaves the owner's app), any chat it is not a member of, and any channel that
+keeps bots out (see above; that is enforced with keys).</p>
+<p>Limits worth knowing:</p>
+<ul>
+<li>The agent's process can read every channel it holds a key for. The channel
+settings above limit what reaches the model. To keep a bot out of a channel
+for certain, restrict the channel.</li>
+<li>Revoke cannot remove a member. An agent whose machine is off, or one that was
+tampered with, loses its owner's name everywhere but stays in a guild until
+someone who may kick it does.</li>
+<li>A member who was offline learns of a revoke the next time the owner's app
+announces itself to them.</li>
+<li>The list of your agents is kept on the device that approved them.</li>
+<li>&quot;Older&quot; is by the clock of the owner's device. If that clock was set back,
+an <code>allow</code> or <code>join</code> can be refused as stale: the line gets a ❌, and
+setting the channel again once the clock is right fixes it.</li>
+<li>On starting, the agent reads the last 200 messages of the pairing chat. More
+talk than that while it was off can leave a line unread: a line without a ✅
+was not taken.</li>
+<li>The queue is the only rate limit. In an &quot;Answers anyone&quot; channel every
+member can have the model run, two messages at a time.</li>
+</ul>
     </article>
     <p class="edit"><a href="https://github.com/ZahakJ/concord/edit/main/docs/BOTS.md" rel="noreferrer">Edit this page on GitHub</a></p>
     <nav class="pager" aria-label="Previous and next"><a class="pager__link pager__link--prev" href="../shortcuts/"><span class="pager__kicker">Previous</span><span class="pager__title">Keyboard shortcuts</span></a><a class="pager__link pager__link--next" href="../rendezvous/"><span class="pager__kicker">Next</span><span class="pager__title">Running a rendezvous</span></a></nav>
     <footer class="foot">Concord is free software under the GNU Affero General Public License, version 3 or later. These pages are built from the Markdown in the repository.</footer>
   </main>
-  <aside class="toc" aria-label="On this page"><div class="toc__title">On this page</div><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#bots-and-restricted-channels">Bots and restricted channels</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a></aside>
+  <aside class="toc" aria-label="On this page"><div class="toc__title">On this page</div><a class="toc__link toc__link--2" href="#create-one">Create one</a><a class="toc__link toc__link--2" href="#invite-it">Invite it</a><a class="toc__link toc__link--2" href="#bots-and-restricted-channels">Bots and restricted channels</a><a class="toc__link toc__link--2" href="#events-stdout">Events (stdout)</a><a class="toc__link toc__link--2" href="#commands-stdin">Commands (stdin)</a><a class="toc__link toc__link--2" href="#example-ping-in-shell">Example: ping, in shell</a><a class="toc__link toc__link--2" href="#example-dice-in-python">Example: dice, in Python</a><a class="toc__link toc__link--2" href="#posting-alerts">Posting alerts</a><a class="toc__link toc__link--2" href="#agents">Agents</a><a class="toc__link toc__link--3" href="#set-one-up">Set one up</a><a class="toc__link toc__link--3" href="#what-it-answers">What it answers</a><a class="toc__link toc__link--3" href="#runtimes">Runtimes</a><a class="toc__link toc__link--3" href="#how-the-owner-controls-it">How the owner controls it</a><a class="toc__link toc__link--3" href="#whose-it-is-and-revoking">Whose it is, and revoking</a></aside>
 </div>
 <script>window.__docs={base:"../"}</script>
 <script src="../docs.js" defer></script>

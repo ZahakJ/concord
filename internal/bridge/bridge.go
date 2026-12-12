@@ -517,6 +517,11 @@ type MemberView struct {
 	// who could mark it until they do (app/chanaccess.go, D6).
 	Bot         bool `json:"bot,omitempty"`
 	DeclaresBot bool `json:"declaresBot,omitempty"`
+	// AgentOf: the account that vouches for this bot as its agent, by a
+	// grant this device checked (app/agentlink.go), and that account's name
+	// here. Empty for everyone else.
+	AgentOf     string `json:"agentOf,omitempty"`
+	AgentOfName string `json:"agentOfName,omitempty"`
 }
 
 type ContactView struct {
@@ -2801,6 +2806,16 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 			Bot:         svc.IsMarkedBot(guildID, fpr),
 			DeclaresBot: p.Bot,
 		})
+		if owner := svc.AgentOwner(fpr); owner != "" {
+			row := &out[len(out)-1]
+			row.AgentOf = owner
+			if row.AgentOfName = svc.NickOf(guildID, owner); row.AgentOfName == "" {
+				row.AgentOfName = svc.ProfileName(owner)
+			}
+			if owner == svc.Fingerprint() {
+				row.AgentOfName = svc.DisplayName()
+			}
+		}
 	}
 	// The MLS library yields members in map order (random per call), which made
 	// the roster reshuffle on every refresh. Sort deterministically: online
@@ -5076,6 +5091,22 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "MarkBot":
 		return nil, b.MarkBot(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "AgentInvite":
+		return b.AgentInvite()
+	case "CancelAgentInvite":
+		return nil, b.CancelAgentInvite(argStr(args, 0))
+	case "AgentPending":
+		return b.AgentPending(argStr(args, 0))
+	case "ApproveAgent":
+		return nil, b.ApproveAgent(argStr(args, 0), argStr(args, 1))
+	case "Agents":
+		return b.Agents()
+	case "AgentJoin":
+		return nil, b.AgentJoin(argStr(args, 0), argStr(args, 1))
+	case "SetAgentChannel":
+		return nil, b.SetAgentChannel(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "RevokeAgent":
+		return nil, b.RevokeAgent(argStr(args, 0))
 	case "ConfirmHeld":
 		return b.ConfirmHeld(argStr(args, 0), argStr(args, 1))
 	case "DiscardHeld":

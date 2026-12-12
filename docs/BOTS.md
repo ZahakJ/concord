@@ -191,3 +191,161 @@ tail -F alerts.log |
 Keep it running rather than starting one per alert. A bot that starts, posts
 and exits has had no time to find the guild's members, and the message waits in
 mailboxes instead of arriving.
+
+## Agents
+
+An agent is a bot with an owner. It answers @mentions through an AI model, in
+the channels its owner turned on, and everyone sees whose it is: its tag reads
+`BOT · <owner's name>`. `concord agent` is that bot, ready-made. It drives the
+line protocol above from inside the same process, so it can do nothing a bot
+script cannot.
+
+### Set one up
+
+1. In the app: Settings, Agents, **Add an agent**. Pick a runtime. The app
+   shows one command.
+2. Run that command on the computer the agent will live on. It creates the
+   agent's own account in its own directory, joins a private chat with you and
+   prints its fingerprint.
+3. Back in the app, compare the fingerprint with the terminal and **Approve**.
+4. Add the agent to a guild and pick its channels. Each is **Off** (the
+   default), **Answers me** or **Answers anyone**.
+
+The command is one of:
+
+```sh
+concord agent pair <code>                                   # Claude Code
+concord agent pair <code> --runtime local --model <name>    # a model on this machine
+concord agent pair <code> -- ./my-runtime --flag            # a command of your own
+```
+
+`--name` sets its display name (default "Agent") and `--model` picks the
+model. After the first time, `concord agent` starts it again; keep it running.
+`concord agent --help` lists the rest.
+
+A code is good for one agent. Once you approve, the pairing chat admits
+nobody else. A pairing you did not approve can be run again in the same
+directory with a new code; an approved one cannot: revoke it and use a fresh
+directory.
+
+The agent's directory is `CONCORD_HOME`, or `concord-agent` in the user config
+directory. It is never a person's profile: pairing refuses a directory that
+already holds one. When `CONCORD_PASSPHRASE` is unset the agent makes a
+passphrase and keeps it in that directory, readable by you alone.
+
+### What it answers
+
+- Only messages that @mention it by name, as a threaded reply. In the pairing
+  chat it answers its owner without a mention, while that chat holds only the
+  two of them.
+- Only in a channel its owner turned on, and in an "Answers me" channel only
+  its owner.
+- Only where its owner is. It leaves any guild or chat its owner is not a
+  member of, and if its owner leaves the pairing chat it answers nobody.
+- Only what a member typed: never a system notice, a relayed guest, an edit or
+  another bot's control line.
+- One message at a time, its owner's first, with a two-minute limit. A member
+  holds at most two places in the queue, so one member cannot crowd the others
+  out. A message it could not answer gets a ⚠️ reaction.
+- A reply mentions nobody. Every `@` in it is defused, so an agent cannot ping
+  `@everyone` or set off another agent.
+- Each message stands alone. The agent keeps no memory of earlier ones.
+
+### Runtimes
+
+A runtime turns one message into one reply. The message is always data: it
+arrives on standard input or in a request body, never as an argument and never
+through a shell. The runtime runs in an empty scratch directory inside the
+agent's directory, without the agent's `CONCORD_*` environment.
+
+| Runtime | What runs | Tools |
+|---|---|---|
+| `claude` | `claude --print`, with a fixed system prompt | All off: no tools, no MCP servers, no slash commands, no saved session |
+| `local` | `POST <url>/chat/completions` on an OpenAI-compatible server (default `http://127.0.0.1:11434/v1`) | None are offered. The URL must be this machine: a loopback address, and a redirect is not followed |
+| `-- command` | Your command, once per message | Whatever your command does: this one is on you |
+
+A preset is only for a runtime whose tools are known to be off. OpenCode, or
+any other agent program, runs as a command of your own: turn its tools off
+yourself before you let a stranger's message reach it.
+
+A command of your own gets the fixed instructions, a blank line, then a few
+labelled lines and the message:
+
+```
+Your name in this chat: Agent
+Where: #general in Tavern
+From: Ada
+
+Message:
+@Agent what is 2+2
+```
+
+Whatever it prints is the reply. A non-zero exit, or no output, posts nothing.
+Treat everything after `Message:` as text from a stranger.
+
+### How the owner controls it
+
+The app steers an agent with plain lines in the pairing chat, so that chat is
+also the record of everything the agent was told:
+
+| Line | Meaning |
+|---|---|
+| `!agent grant <grant>` | The owner's signed statement that this is their agent. Sent on Approve |
+| `!agent allow <channel id> owner` | Answer the owner in that channel |
+| `!agent allow <channel id> anyone` | Answer any member there |
+| `!agent deny <channel id>` | Stop answering there |
+| `!agent join <invite>` | Join a guild |
+| `!agent revoke` | Stop for good |
+
+The agent obeys such a line only when its owner's account sent it, in the
+pairing chat, and never an edited one. Each line is applied once and marked
+with ✅ or ❌. Lines sent while the agent was off are read, in order, when it
+next starts. No line is ever shown to the model, and the list is closed: there
+is no line that runs a command.
+
+The two kinds of line are held to different rules:
+
+- A line that gives the agent something (`grant`, `allow`, `join`) is obeyed
+  only while the pairing chat holds nobody but the two of them, and only when
+  it is not older than a line already dealt with. A stale `allow` that arrives
+  late does not undo the `deny` that followed it.
+- A line that takes something away (`deny`, `revoke`) is always obeyed.
+  Neither a third account in the chat nor a wrong clock can keep an agent
+  answering after its owner said stop.
+
+### Whose it is, and revoking
+
+On Approve the owner's app signs a grant with the account key. The agent
+presents it with its profile, and every member's app checks the signature
+itself before showing the owner's name. A bot cannot claim an owner who did
+not sign, and nobody can pin an owner on an account that does not present the
+grant. A build older than this feature ignores the grant and shows `BOT`.
+
+**Revoke**, in Settings, Agents, is one tap. The owner's app signs a statement
+that voids its earlier grants, so the owner's name comes off the agent for
+everyone, and tells the agent, which leaves its guilds and will not start
+again in that directory.
+
+What an agent never has: its owner's keys or account (nothing of the owner's
+leaves the owner's app), any chat it is not a member of, and any channel that
+keeps bots out (see above; that is enforced with keys).
+
+Limits worth knowing:
+
+- The agent's process can read every channel it holds a key for. The channel
+  settings above limit what reaches the model. To keep a bot out of a channel
+  for certain, restrict the channel.
+- Revoke cannot remove a member. An agent whose machine is off, or one that was
+  tampered with, loses its owner's name everywhere but stays in a guild until
+  someone who may kick it does.
+- A member who was offline learns of a revoke the next time the owner's app
+  announces itself to them.
+- The list of your agents is kept on the device that approved them.
+- "Older" is by the clock of the owner's device. If that clock was set back,
+  an `allow` or `join` can be refused as stale: the line gets a ❌, and
+  setting the channel again once the clock is right fixes it.
+- On starting, the agent reads the last 200 messages of the pairing chat. More
+  talk than that while it was off can leave a line unread: a line without a ✅
+  was not taken.
+- The queue is the only rate limit. In an "Answers anyone" channel every
+  member can have the model run, two messages at a time.

@@ -29,6 +29,7 @@
   import { gameHue } from "./GameShelf.svelte";
   import { moderationItems, confirmKick } from "./lib/moderation.svelte.js";
   import { listNav } from "./lib/listnav.js";
+  import { agentTag } from "./lib/agentbadge.js";
   import {
     confirmTransferOwnership,
     confirmNameHeir,
@@ -332,7 +333,10 @@
             {#if mem.isOwner}
               <OwnerMark size={11} label={g?.kind === "dm" ? "Started this group" : "Guild owner"} />
             {/if}
-            {#if mem.bot}
+            {#if agentTag(mem)}
+              {@const tag = agentTag(mem)}
+              <span class="bot-tag agent" title={tag.title}>{tag.label}</span>
+            {:else if mem.bot}
               <span class="bot-tag" title="Marked as a bot by the guild's moderators">BOT</span>
             {:else if mem.declaresBot && g?.canManage}
               <span class="bot-tag claimed" title="Says it is a bot; not marked. Mark it from its menu.">BOT?</span>
@@ -814,6 +818,14 @@
     vertical-align: 1px;
     background: var(--accent);
     color: var(--on-accent, #fff);
+  }
+  /* The owner's name makes the tag long; it gives way before the row does. */
+  .bot-tag.agent {
+    max-width: 14em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
   }
   .bot-tag.claimed {
     background: transparent;

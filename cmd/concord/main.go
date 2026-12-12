@@ -10,6 +10,7 @@
 //	concord --serve    boot identity + networking, discover LAN peers, run
 //	concord --bot      boot identity + networking, speak JSON lines on
 //	                   stdin/stdout for a script (docs/BOTS.md)
+//	concord agent      a bot with an owner and an AI runtime (agent.go)
 //
 // Passphrase handling: the passphrase is read from a hidden terminal prompt, or
 // from CONCORD_PASSPHRASE when there is no TTY (CI / local multi-peer scripts).
@@ -42,6 +43,7 @@ Commands (concord <command> --help for more):
   send       send a message          reply   reply to a message
   react      react to a message      edit    change one of your messages
   search     search every chat       watch   follow new messages live
+  agent      run an AI agent with its own account, paired to you in the app
 
 Flags:
   --status   unlock (or create) the identity, print its fingerprint and exit;
@@ -65,6 +67,9 @@ Environment:
 func main() {
 	if len(os.Args) > 1 && chatCommands[os.Args[1]] {
 		os.Exit(runChatCommand(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		os.Exit(runAgentCommand(os.Args[2:]))
 	}
 	fs := flag.NewFlagSet("concord", flag.ContinueOnError)
 	serve := fs.Bool("serve", false, "boot identity + networking and run until interrupted (headless)")
