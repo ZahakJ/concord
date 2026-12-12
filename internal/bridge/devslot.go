@@ -35,10 +35,12 @@ var (
 // answers nothing). A call's signalling passes only while this node is in a
 // call (and so do its page's beats): a call in progress keeps going behind the gate, and nothing else
 // may use those methods to reach a peer.
+// BootID, which names this run of the core and nothing in it, passes too: a
+// page behind the gate still has to learn that the core restarted.
 // None of these reads anything the gate protects.
 func (b *Bridge) gateAllows(method string) bool {
 	switch method {
-	case "SessionState", "Logout", "LeaveVoice", "MarkRead":
+	case "SessionState", "Logout", "LeaveVoice", "MarkRead", "BootID":
 		return true
 	case "SignalCall", "RelaySignal", "CallIceServers", "VoiceBeat", "VoiceSeats":
 		return b.inCall()
