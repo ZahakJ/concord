@@ -350,8 +350,12 @@
       <button class="primary" class:danger={lost.length > 0} onclick={save} disabled={busy}>Save access</button>
     </div>
   {:else}
-    {#if !current.enabled}
+    {#if current.legacy}
+      <p class="note">This guild was created before owners were tied to the guild's key, so channel access can't be enforced in it. A guild created now can.</p>
+    {:else if !current.enabled}
       <p class="note">This build shows channel access but cannot change it yet.</p>
+    {:else if current.held}
+      <p class="note">This channel's access was set by an earlier owner. Only the owner can read it until the owner's app confirms it, which happens on its own when the owner is online.</p>
     {:else if !canEdit}
       <p class="note">Only the owner can change this.</p>
     {/if}

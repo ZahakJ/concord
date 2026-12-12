@@ -43,6 +43,7 @@ export const GOV_FILTERS = [
       "category_delete",
       "channel_access",
       "thread_bind",
+      "thread_unbind",
     ],
   },
   { id: "guild", label: "Guild", types: ["guild_rename", "emoji_add", "emoji_remove"] },
@@ -212,6 +213,8 @@ function baseSentence(e) {
     // signed tie that keeps the thread as closed as its channel.
     case "thread_bind":
       return [who, text(" kept the thread "), channel(e), text(" as private as its channel")];
+    case "thread_unbind":
+      return [who, text(" untied the thread "), channel(e), text(" from a channel")];
     case "bot_mark":
       return e.add
         ? [who, text(" marked "), whom(), text(" as a bot")]

@@ -303,10 +303,19 @@ type Service struct {
 	// headsPending: governance heads named by grants that this node has not
 	// folded yet, with when to stop waiting for each (chankeys.go, P1).
 	headsPending  map[string]map[string]pendingHead
-	headsDistrust map[string]map[string]bool
+	headsDistrust map[string]map[string]time.Time // minter -> distrusted until
 	// botMarking dedups autoMarkBot's publishes (chanaccess_svc.go).
 	botMarkMu  sync.Mutex
 	botMarking map[string]bool
+	resigning  map[string]bool // maybeResign in flight, per guild (botMarkMu)
+	// ownerPins are the handovers this device has folded, per guild, and
+	// ownerConflicts when it last refused a rewrite of them (ownerpin.go).
+	// Loaded on first use; guarded by mu.
+	ownerPins      map[string][]store.OwnerPin
+	ownerConflicts map[string]int64
+	// declaredBots are the accounts that have said they are bots, kept
+	// across restarts (review L3). Loaded on first use; guarded by mu.
+	declaredBots map[string]bool
 	// chanExcluded marks restricted channels this account was excluded from and
 	// has purged (chanlane.go, enforceExclusions).
 	exclMu       sync.Mutex
@@ -1509,6 +1518,9 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// Restore learned member profiles so names survive restarts (they are also
 	// repaired by invite handshakes and history sync, but this avoids a window
 	// of fingerprint-only names right after unlock).
+	if m, err := st.DeclaredBots(); err == nil {
+		s.declaredBots = m
+	}
 	if rows, err := st.Profiles(); err == nil {
 		for _, r := range rows {
 			p := Profile{Name: r.Name, Status: r.Status, Emoji: r.Emoji, Color: r.Color, Avatar: r.Avatar, Banner: r.Banner, Presence: r.Presence, Bio: r.Bio, Birthday: r.Birthday, MailboxPub: r.MailboxPub, Games: decodeGames(r.Games), Color2: r.Color2, Frame: r.Frame, Effect: r.Effect, Style: decodeStyle(r.Style)}

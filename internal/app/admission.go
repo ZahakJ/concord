@@ -304,7 +304,9 @@ func (s *Service) admitRound(g *domain.Guild, tickets []*admissionTicket) map[*a
 	// owner, and meanwhile the declaration keeps it out of wraps (allowedNow).
 	for _, t := range tickets {
 		if t.req.Profile.Bot {
-			s.autoMarkBot(g.ID, accountFingerprintOf(t.req.Credential), true)
+			f := accountFingerprintOf(t.req.Credential)
+			s.noteDeclaredBot(f)
+			s.autoMarkBot(g.ID, f, true)
 		}
 	}
 	commit, welcome, accepted, err := s.mls.AddMembers(s.ctx, g.GroupID, kps)

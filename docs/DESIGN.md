@@ -1342,8 +1342,19 @@ Bots are marked by a `bot_mark` op, also the owner's alone. A bot's own
 declaration (`concord --bot` says so in its live profile) is a hint: the
 owner's client marks a declared bot when it admits it, before the commit that
 adds it, and until the owner has decided, a declared bot gets no wrap in a
-channel that keeps bots out. The owner's decision always wins, and a bot
-cannot unmark itself.
+channel that keeps bots out. Every device keeps the declarations it has seen
+across restarts, and serves them with the member roster, so a member who
+joins later learns them too; a declaration is believed only from the account
+itself or from the owner or a sync host, since a false one about a person
+would shut them out until the owner decided. The owner's decision always
+wins, and a bot cannot unmark itself.
+
+Access is honoured only in guilds whose owner is pinned by the guild's group
+id (section 7.4, guilds created by 0.61 or later). An older guild takes its
+owner from a record any member could have sent, so an access op there proves
+nothing: such guilds fold no access op, and the editor says so. While a
+device cannot confirm the owner of a newer guild, every channel any access op
+names reads as closed, never open.
 
 **Distributing the key.** The sender who needs a key and holds none mints one
 and publishes a *grant*: the key wrapped once for each allowed account
@@ -1369,6 +1380,33 @@ reviews found ways around it, and its fail-closed rule let a former
 moderator's junk op make honest clients delete a channel's history. It was
 removed. The owner's signature cannot be made by anyone else, so it cannot be
 backdated by anyone else, and access is judged from the ordinary fold.
+
+A former owner, though, still holds their key, and can sign an op dated
+inside their own reign after handing the guild on. So a handover is a cut.
+The fold counts only access ops and bot marks of the current owner's reign;
+everything from before it is *held*: a held channel is closed to everyone but
+the current owner, and a held bot mark still counts as a mark but not as the
+owner's decision. The new owner's client signs every held record and mark
+again as soon as it sees the handover, which replaces them. Until it does,
+the channel is closed rather than run by the last owner's word, so a former
+owner's late op changes nothing, and nothing from an earlier reign can make
+a client delete history. A former owner can still race their own handover:
+an op signed just before handing over is as good as one signed just after.
+That is the power they had a moment earlier, not a new one.
+
+The ownership chain itself is pinned. A device records each handover
+(`transfer_owner`, `claim_heir`) the first time it folds it, and from then on
+refuses, from any source and backfills included, an ownership or access op by
+the same signer that would sort before it; the guild shows that it refused
+one. Without the pin a former owner could sign a second handover dated before
+the real one and give the guild to someone else. A device that meets both
+handovers at once, such as a member joining afterwards from the former
+owner's own copy, still takes the earlier one; closing that needs ops that
+name the log head they were built on.
+
+The owner's power is the owner's account key, and every device linked to that
+account holds it. A linked device the owner has lost but not unlinked can
+still sign access ops; unlinking it is what stops it.
 
 One residual is documented rather than closed. Role rules ("deny role X",
 "only these roles") read role membership from the ordinary fold, and role
@@ -1401,20 +1439,34 @@ on such a build.
 message) has no access record of its own: it may be read by who may read
 every parent it has. One parent is the forum or channel its record names; but
 that record is unsigned, so a forged one could move a thread from under a
-restricted channel to an open one. The app that starts a thread in a
-restricted channel therefore also signs a `thread_bind` op tying it to that
-channel, and restricting a channel binds the threads already under it. A
-binding counts only from someone who reads the parent the record names, and
-since a thread's readers are those allowed in all its parents, a binding can
-narrow a thread but never widen it, whoever signs it and whenever. Bindings
-apply to threads only, so one cannot close an open channel. A thread has its
-own key, wrapped to exactly that set, and its opening message, which rides the
-guild-wide announcement of the new thread, travels sealed under it with the
-key's grant alongside. The thread's title is part of that announcement and is
-seen by the whole guild, like a channel's name. One case stays open: a node
-that first learns of a thread from a forged record naming no parent takes it
-for an ordinary channel; its own posts there are then unsealed, and honest
-nodes drop them.
+restricted channel to an open one. A thread's id therefore names its parent:
+eight random bytes followed by the first eight bytes of a hash over the parent
+and those bytes. Every node finds a thread's restricted parent from the id
+alone, whatever the record says or whether it names a parent at all. Threads
+made before this have random ids; for those, restricting a channel has the
+owner's client sign a `thread_bind` op for each thread already under it. Only
+the owner's bindings count, and only for a thread that has no access record
+of its own, to a parent that is not itself a thread; the owner can undo one
+(`thread_unbind`). A binding by anyone else would be a way to hide a thread
+of an open channel from everyone outside some restricted one. Since a
+thread's readers are those allowed in all its parents, neither the id nor a
+binding can widen a thread. A thread has its own key, wrapped to exactly that
+set, and its opening message, which rides the guild-wide announcement of the
+new thread, travels sealed under it with the key's grant alongside. The
+thread's title is part of that announcement and is seen by the whole guild,
+like a channel's name. One case stays open for old threads the owner has not
+bound: a node that first learns of one from a forged record naming no parent
+takes it for an ordinary channel; its own posts there are then unsealed, and
+honest nodes drop them.
+
+**Waiting for the log.** A grant names the governance head its minter
+computed the set against. A node that has not folded that op holds back
+sealing in the grant's channel and in its threads for up to a minute, then
+uses a key of its own or refuses. A minter whose head never arrives is not
+waited for again for an hour, so a forged head costs at most a minute per
+hour, and a minter whose op was merely slow is waited for again later. The
+distrust is one device's judgment and is not shared: other devices wait for
+the same minter on their own.
 
 ---
 

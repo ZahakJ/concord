@@ -27,10 +27,12 @@ func (s *Service) rebuildGovStateLocked(guildID string) {
 	if !ok {
 		return
 	}
-	st, _ := replayGuildOpsIn(guildID, s.foldAnchorLocked(g), s.govOps[guildID], false, s.govSigs.verify)
+	st, _ := replayGuildFold(guildID, accessFoldable(g), s.foldAnchorLocked(g), s.govOps[guildID], false, s.govSigs.verify)
 	if s.ownerUnverified[guildID] {
 		// No anchor: nobody is owner, and no fingerprint stands in for one.
 		st.owner = ""
+	} else {
+		s.pinHandoversLocked(guildID, st)
 	}
 	s.govState[guildID] = st
 	if s.govGen == nil {
@@ -86,6 +88,14 @@ func (st GuildState) copy() GuildState {
 	for k, v := range st.ThreadBinds {
 		out.ThreadBinds[k] = v // replaced, never appended to in place
 	}
+	for k, v := range st.Held {
+		out.Held[k] = v
+	}
+	for k, v := range st.HeldBots {
+		out.HeldBots[k] = v
+	}
+	out.handovers = append([]govOp(nil), st.handovers...)
+	out.accessOff = st.accessOff
 	for k, v := range st.Roles {
 		out.Roles[k] = v
 	}
@@ -216,6 +226,7 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		hash string
 	}
 	var added []fresh
+	rewrote := false
 	s.mu.Lock()
 	for _, o := range ok {
 		// BACKDATING GUARD (live path only).
@@ -251,6 +262,13 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		if s.govHashes[guildID][hash] { // O(1) dedup instead of re-hashing the whole log
 			continue
 		}
+		// The same guard for every path, for the ops that move or use
+		// ownership: dated before a handover its signer made (ownerpin.go).
+		// After the dedup: an op already held is no rewrite.
+		if s.rewritesPinLocked(guildID, o) {
+			rewrote = true
+			continue
+		}
 		s.govHashes[guildID][hash] = true
 		s.recordGovOpLocked(guildID, o)
 		added = append(added, fresh{o, hash})
@@ -259,6 +277,12 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		s.rebuildGovStateLocked(guildID)
 	}
 	s.mu.Unlock()
+	if rewrote {
+		s.noteOwnerConflict(guildID)
+	}
+	if len(added) > 0 {
+		s.maybeResign(guildID)
+	}
 	if len(added) == 0 {
 		return 0
 	}

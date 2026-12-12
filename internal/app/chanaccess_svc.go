@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // chanaccess_svc.go wires the pure access rules (chanaccess.go) into the
@@ -93,6 +95,13 @@ type ChannelAccessView struct {
 	CanSend    bool     `json:"canSend"`  // this account
 	CanEdit    bool     `json:"canEdit"`  // this account may change the record
 	Enabled    bool     `json:"enabled"`  // this build issues access ops
+	// Legacy: the guild predates owners pinned by the guild's key, and no
+	// access is enforced in it (review L1).
+	Legacy bool `json:"legacy,omitempty"`
+	// Held: the record is from an earlier owner, or the owner is unverified;
+	// the channel is closed to all but the owner until the owner signs it
+	// again (review O1, L2).
+	Held bool `json:"held,omitempty"`
 	// OldBuilds counts allowed members with a device last seen (since this
 	// app started) on a build that cannot read sealed channels (D7).
 	OldBuilds int `json:"oldBuilds"`
@@ -119,9 +128,10 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 		st.owner = s.effectiveOwnerLocked(guildID)
 	}
 	rec := s.recordParentLocked(guildID, channelID)
+	legacy := ok && !accessFoldable(s.guilds[guildID])
 	s.mu.RUnlock()
 	if preview != nil {
-		// A private copy of the one map the preview touches.
+		// A private copy of the maps the preview touches.
 		m := make(map[string]ChanACL, len(st.ChanAccess)+1)
 		for k, v := range st.ChanAccess {
 			m[k] = v
@@ -132,6 +142,13 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 			m[channelID] = p
 		}
 		st.ChanAccess = m
+		h := make(map[string]ChanACL, len(st.Held))
+		for k, v := range st.Held {
+			if k != channelID {
+				h[k] = v
+			}
+		}
+		st.Held = h
 	}
 	v := ChannelAccessView{
 		ACL:        st.ChannelACL(channelID),
@@ -142,8 +159,10 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 		Bots:       []string{},
 		CanView:    st.CanSeeIn(channelID, rec, self),
 		CanSend:    st.CanSendIn(channelID, rec, self),
-		CanEdit:    chanAccessEnabled && self == st.owner,
+		CanEdit:    chanAccessEnabled && self == st.owner && !legacy,
 		Enabled:    chanAccessEnabled,
+		Legacy:     legacy,
+		Held:       st.held(channelID),
 	}
 	for _, f := range roster {
 		if st.IsBot(f) {
@@ -173,6 +192,9 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error {
 	if !chanAccessEnabled {
 		return errChanAccessOff
+	}
+	if s.accessLegacy(guildID) {
+		return errAccessLegacy
 	}
 	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return fmt.Errorf("app: only the guild's owner can change who sees a channel")
@@ -207,6 +229,29 @@ func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error
 	if _, ok := parseChanACL(text); !ok {
 		return fmt.Errorf("app: that access list is not valid (too many roles or people?)")
 	}
+	if err := s.issueChannelAccess(guildID, channelID, text); err != nil {
+		return err
+	}
+	if acl.Restricted() {
+		s.bindThreadsOf(guildID, channelID)
+	}
+	return nil
+}
+
+// errAccessLegacy is the refusal in a guild whose owner its group id does not
+// pin (review L1).
+var errAccessLegacy = errors.New("app: this guild was created before owners were tied to the guild's key, so channel access cannot be enforced here; a new guild can")
+
+// accessLegacy reports whether channel access is off in the guild (L1).
+func (s *Service) accessLegacy(guildID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.guilds[guildID]
+	return ok && !accessFoldable(g)
+}
+
+// issueChannelAccess signs one channel_access op carrying text.
+func (s *Service) issueChannelAccess(guildID, channelID, text string) error {
 	ver := int64(1)
 	s.mu.RLock()
 	for _, o := range s.govOps[guildID] {
@@ -215,16 +260,10 @@ func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error
 		}
 	}
 	s.mu.RUnlock()
-	if err := s.issueGovOp(guildID, govOp{
+	return s.issueGovOp(guildID, govOp{
 		Type: "channel_access", ChannelID: channelID, Name: text,
 		Color: guildBinding(guildID), Seconds: ver,
-	}); err != nil {
-		return err
-	}
-	if acl.Restricted() {
-		s.bindThreadsOf(guildID, channelID)
-	}
-	return nil
+	})
 }
 
 // MarkBot marks or unmarks an account as a bot. Owner and Manage Members, the
@@ -235,6 +274,9 @@ func (s *Service) MarkBot(guildID, fpr string, bot bool) error {
 	}
 	if fpr == "" {
 		return fmt.Errorf("app: no member named")
+	}
+	if s.accessLegacy(guildID) {
+		return errAccessLegacy
 	}
 	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return fmt.Errorf("app: only the guild's owner can mark bots")
@@ -258,9 +300,14 @@ func (s *Service) MarkedBots(guildID string) []string {
 	if !ok {
 		return nil
 	}
-	out := make([]string, 0, len(st.Bots))
+	out := make([]string, 0, len(st.Bots)+len(st.HeldBots))
 	for f := range st.Bots {
 		out = append(out, f)
+	}
+	for f, b := range st.HeldBots {
+		if b {
+			out = append(out, f)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -279,7 +326,7 @@ func (s *Service) ChannelAccessFlags(guildID, channelID string) (restricted, can
 	rec := s.recordParentLocked(guildID, channelID)
 	has := false
 	for _, c := range append([]string{channelID}, st.parentsOf(channelID, rec)...) {
-		if _, ok := st.ChanAccess[c]; ok {
+		if st.HasRecord(c) {
 			has = true
 			break
 		}
@@ -308,7 +355,8 @@ func (s *Service) autoMarkBot(guildID, fpr string, now bool) {
 	}
 	s.mu.RLock()
 	st, ok := s.accessStateLocked(guildID)
-	decided := ok && st.BotDecided[fpr]
+	_, held := st.HeldBots[fpr]
+	decided := ok && (st.BotDecided[fpr] || held) // a held decision is re-signed (maybeResign)
 	s.mu.RUnlock()
 	if !ok || decided {
 		return
@@ -335,6 +383,32 @@ func (s *Service) autoMarkBot(guildID, fpr string, now bool) {
 			s.botMarkMu.Unlock()
 		}
 	}()
+}
+
+// noteDeclaredBot remembers that an account said it is a bot, across
+// restarts (review L3): until the owner decides, it gets no key where bots
+// are kept out. A declaration is never withdrawn here; the owner's unmark is
+// the decision that lets it in.
+func (s *Service) noteDeclaredBot(fpr string) {
+	if fpr == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.declaredBots[fpr] {
+		s.mu.Unlock()
+		return
+	}
+	if s.declaredBots == nil {
+		s.declaredBots = map[string]bool{}
+	}
+	s.declaredBots[fpr] = true
+	s.mu.Unlock()
+	if s.store != nil {
+		_ = s.store.SaveDeclaredBot(fpr)
+	}
+	s.allowedMu.Lock()
+	s.allowedCache = nil // a cached set may have counted it in
+	s.allowedMu.Unlock()
 }
 
 // chanSealVersion is what this build sends in hello as ChanSeal.
@@ -446,7 +520,9 @@ func (s *Service) describeChanACL(guildID, raw string, roleNames map[string]stri
 // explicitExclusion reports whether the owner signed this account out of the
 // channel by name: listed in "keep out", or marked a bot (owner-signed too) in
 // a channel that keeps bots out without naming it as let in. Never while the
-// guild's owner is unverified. The only ground for deleting history.
+// guild's owner is unverified, and never on a record or mark of an earlier
+// owner's reign (st.ChanAccess and st.Bots hold only the current reign's;
+// review O1). The only ground for deleting history.
 func (s *Service) explicitExclusion(guildID, channelID, fpr string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -469,6 +545,18 @@ func (s *Service) bindThread(guildID, threadID, parentID string) error {
 	return s.issueGovOp(guildID, govOp{Type: "thread_bind", ChannelID: threadID, Target: parentID, Color: guildBinding(guildID)})
 }
 
+// UnbindThread undoes a thread_bind: the owner's remedy for a thread tied to
+// a channel it does not belong under (review T2).
+func (s *Service) UnbindThread(guildID, threadID, parentID string) error {
+	if !chanAccessEnabled {
+		return errChanAccessOff
+	}
+	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		return fmt.Errorf("app: only the guild's owner can untie a thread")
+	}
+	return s.issueGovOp(guildID, govOp{Type: "thread_unbind", ChannelID: threadID, Target: parentID, Color: guildBinding(guildID)})
+}
+
 // maxBindOnRestrict bounds the thread_bind ops restricting one channel issues.
 const maxBindOnRestrict = 256
 
@@ -489,8 +577,8 @@ func (s *Service) bindThreadsOf(guildID, parentID string) {
 	st, _ := s.accessStateLocked(guildID)
 	s.mu.RUnlock()
 	for _, th := range ths {
-		if st.boundTo(th, parentID) {
-			continue
+		if st.boundTo(th, parentID) || domain.ThreadOf(th, parentID) {
+			continue // tied already, or by its id
 		}
 		if err := s.bindThread(guildID, th, parentID); err != nil {
 			return

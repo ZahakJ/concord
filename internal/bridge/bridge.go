@@ -392,6 +392,10 @@ type GuildView struct {
 	// from its group, so nobody holds owner powers here until it can. No
 	// owner fingerprint is sent while it holds.
 	OwnerUnverified bool `json:"ownerUnverified,omitempty"`
+	// OwnerConflict: this device refused a governance op dated before a
+	// handover its signer had already made (app/ownerpin.go), unix seconds of
+	// the last one; 0 for never.
+	OwnerConflict int64 `json:"ownerConflict,omitempty"`
 	// Evicted is "removed" or "banned" when this device is no longer a member of
 	// the guild — a TERMINAL state, entered only on proof (a commit that blanked
 	// our leaf, or an authorized committer's refusal), never on a failure to
@@ -4045,6 +4049,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		Alone:           svc.AloneInGuild(g.ID),
 		CannotRepair:    svc.CannotRepairHere(g.ID),
 		OwnerUnverified: svc.OwnerUnverified(g.ID),
+		OwnerConflict:   svc.OwnerConflict(g.ID),
 		LastActivity:    lastActivity,
 		MyMutedUntil:    svc.MutedUntil(g.ID, svc.Fingerprint()),
 	}
