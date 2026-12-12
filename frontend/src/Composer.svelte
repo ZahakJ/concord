@@ -3781,7 +3781,8 @@
     flex: none;
     display: flex;
     flex-direction: column;
-    max-width: 214px;
+    min-width: 0;
+    max-width: min(214px, 100%);
     animation: att-stage-in var(--dur-move) var(--ease-out);
   }
   /* A picked file arrives in the tray with a short rise, transform only. */
@@ -4002,7 +4003,7 @@
     flex-direction: column;
     gap: 3px;
     flex: 1;
-    min-width: 130px;
+    min-width: min(130px, 100%);
   }
   .att-edit label span {
     font-size: var(--fs-small);
@@ -4051,6 +4052,8 @@
     justify-content: flex-end;
   }
   .att-chip.file {
+    min-width: 0;
+    max-width: 100%;
     flex-direction: row;
     align-items: center;
     gap: var(--sp-2);
