@@ -215,7 +215,8 @@
   // effect that re-runs itself forever.
   $effect(() => {
     if (phone || !dockEl || shelved) return;
-    void share; // the preview widens the dock; re-clamp so it stays on screen
+    void share; // the preview changes the dock's size; re-clamp so it stays on screen
+    void shareMode;
     // What the box depends on: the inspector and the sidebar opening or
     // closing, and the conversation changing under it.
     void S.prefs.memberPanel;
@@ -256,6 +257,28 @@
     return out;
   });
   const share = $derived(watchedShare());
+  // How much of a share the floating call shows. It used to be the whole
+  // width of the window (on a phone, the whole width of the screen and a
+  // third of its height) the moment anyone shared, with no way to put it
+  // away, right over the conversation you had left the call to read. Now a
+  // share arrives as a thumbnail; a tap makes it large, and Hide folds it to
+  // a chip that brings it back; a tap on the large picture shrinks it again.
+  // The header still returns to the call. Every new share starts as a
+  // thumbnail again.
+  let shareMode = $state("thumb"); // "thumb" | "large" | "hidden"
+  let shareSeen = "";
+  $effect(() => {
+    const k = share?.key || "";
+    if (k !== shareSeen) {
+      shareSeen = k;
+      shareMode = "thumb";
+    }
+  });
+  function setShareMode(m, e) {
+    e?.stopPropagation();
+    haptic("light");
+    shareMode = m;
+  }
   const shareTitle = $derived.by(() => {
     if (!share) return "";
     if (share.self) return "Your screen";
@@ -321,6 +344,37 @@
 
 </script>
 
+{#snippet shareTile(kind)}
+  {#if shareMode === "hidden"}
+    <button class="share-chip {kind}" onclick={(e) => setShareMode("thumb", e)} aria-label="Show {shareTitle}" title="Show {shareTitle}">
+      <Icon name="screen" size={14} />
+      <span class="share-chip-lbl">{shareTitle}</span>
+    </button>
+  {:else}
+    <div class="share {kind}" class:large={shareMode === "large"} data-share-box>
+      <button
+        class="share-pic"
+        onclick={(e) => setShareMode(shareMode === "large" ? "thumb" : "large", e)}
+        aria-label={shareMode === "large" ? `Shrink ${shareTitle}` : `Expand ${shareTitle}`}
+        aria-expanded={shareMode === "large"}
+        title={shareMode === "large" ? "Shrink" : "Expand"}
+      >
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video use:bindStream={share.key} autoplay playsinline muted></video>
+        {#if shareMode === "large"}<span class="share-tag"><Icon name="screen" size={11} /> {shareTitle}</span>{/if}
+      </button>
+      {#if shareMode !== "large"}
+        <span class="share-name"><Icon name="screen" size={12} /> <span>{shareTitle}</span></span>
+      {/if}
+      <span class="share-acts">
+        <button class="share-btn" onclick={(e) => setShareMode("hidden", e)} aria-label="Hide {shareTitle}" title="Hide">
+          <Icon name="eyeOff" size={14} />
+        </button>
+      </span>
+    </div>
+  {/if}
+{/snippet}
+
 <svelte:window onresize={phone ? measureTop : onResize} />
 
 {#if phone}
@@ -361,17 +415,12 @@
       <span class="hang-glyph"><Icon name="phone" size={18} /></span>
     </button>
     </div>
-    {#if share}
-      <button class="share-bar" data-share-box onclick={onReturn} aria-label="Return to {shareTitle}">
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video use:bindStream={share.key} autoplay playsinline muted></video>
-        <span class="share-tag"><Icon name="screen" size={11} /> {shareTitle}</span>
-      </button>
-    {/if}
+    {#if share}{@render shareTile("bar")}{/if}
   </div>
 {:else}
   <div
     class="dock"
+    class:wide={share && shareMode === "large"}
     class:dragging
     class:shelved
     class:trouble={!health.live}
@@ -406,13 +455,7 @@
       </button>
     </div>
 
-    {#if share}
-      <button class="share-view" data-share-box onclick={onReturn} aria-label="Return to {shareTitle}">
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video use:bindStream={share.key} autoplay playsinline muted></video>
-        <span class="share-tag"><Icon name="screen" size={11} /> {shareTitle}</span>
-      </button>
-    {/if}
+    {#if share}{@render shareTile("view")}{/if}
 
     <div class="faces">
       {#each roster as pid (pid)}
@@ -553,6 +596,10 @@
        animating width re-laid out the window every frame. */
     animation: dock-in var(--dur-standard) var(--ease-lift);
   }
+  /* A large share: a wider window, still never wider than the screen allows. */
+  .dock.wide {
+    width: min(440px, calc(100vw - 32px));
+  }
   @keyframes dock-in {
     from {
       opacity: 0;
@@ -560,30 +607,154 @@
       scale: var(--enter-scale);
     }
   }
-  .share-view {
+  /* ---- a share: thumbnail, large, or folded to a chip ---- */
+  .share {
     position: relative;
-    display: block;
-    width: 100%;
-    padding: 0;
-    border: none;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
     border-bottom: 1px solid var(--border);
-    background: #000;
-    aspect-ratio: var(--share-ar, 16 / 9);
-    cursor: pointer;
-    overflow: hidden;
+    background: var(--bg-elevated, var(--bg-1));
   }
-  .share-bar {
+  .share-pic {
     position: relative;
+    flex: none;
     display: block;
-    width: 100%;
-    height: min(168px, 30 * var(--vh));
+    width: 96px;
+    aspect-ratio: var(--share-ar, 16 / 9);
+    max-height: 64px;
     padding: 0;
-    border: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
     background: #000;
     overflow: hidden;
+    cursor: zoom-in;
+    transition: box-shadow var(--dur-quick) ease;
   }
-  .share-view video,
-  .share-bar video {
+  .share-pic:focus-visible,
+  .share-btn:focus-visible,
+  .share-chip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  @media (pointer: fine) {
+    .share-pic:hover {
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+  }
+  .share.large {
+    display: block;
+    padding: 0;
+  }
+  .share.large .share-pic {
+    width: 100%;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+    cursor: zoom-out;
+    animation: share-grow var(--dur-move) var(--ease-out);
+  }
+  @keyframes share-grow {
+    from {
+      opacity: 0.4;
+      transform: scale(0.96);
+    }
+  }
+  /* The phone's large view: the strip's full width, but never more than a
+     quarter of the screen's height, so the conversation stays readable. */
+  .share.bar.large .share-pic {
+    aspect-ratio: auto;
+    height: min(180px, 25 * var(--vh));
+  }
+  .share-name {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .share-name > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .share-acts {
+    flex: none;
+    display: flex;
+    gap: var(--sp-1);
+  }
+  .share.large .share-acts {
+    position: absolute;
+    top: var(--sp-2);
+    right: var(--sp-2);
+  }
+  .share-btn {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-3);
+    color: var(--text);
+    transition:
+      background var(--dur-quick) ease,
+      transform var(--dur-quick) ease;
+  }
+  .share.large .share-btn {
+    border-color: transparent;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+  }
+  .share-btn:active {
+    transform: scale(var(--press-scale));
+  }
+  .share-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: calc(100% - 2 * var(--sp-2));
+    margin: var(--sp-2);
+    padding: 5px 12px 5px 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+    font-size: var(--fs-small);
+    font-weight: 600;
+  }
+  .share-chip.bar {
+    align-self: flex-start;
+    box-shadow: var(--shadow-pop);
+  }
+  .share-chip-lbl {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .share-chip:active {
+    transform: scale(var(--press-scale));
+  }
+  @media (max-width: 768px) {
+    .share-btn {
+      width: 36px;
+      height: 36px;
+    }
+  }
+  :global(:root[data-motion="reduced"]) .share.large .share-pic {
+    animation: none;
+  }
+  :global(:root[data-motion="reduced"]) .share-btn:active,
+  :global(:root[data-motion="reduced"]) .share-chip:active {
+    transform: none;
+  }
+  .share-pic video {
     width: 100%;
     height: 100%;
     object-fit: contain;
@@ -591,8 +762,7 @@
     opacity: 0;
     transition: opacity var(--dur-standard) ease;
   }
-  .share-view video:global(.ready),
-  .share-bar video:global(.ready) {
+  .share-pic video:global(.ready) {
     opacity: 1;
   }
   .share-tag {
