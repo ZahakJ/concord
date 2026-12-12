@@ -1109,7 +1109,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	s.mu.Lock()
 	if g, ok := s.guilds[guildID]; ok {
 		changed := false
-		if payload.Guild.Icon != "" && g.Icon != payload.Guild.Icon && validImg(payload.Guild.Icon) {
+		if payload.Guild.Icon != "" && g.Icon != payload.Guild.Icon && validImageDataURI(payload.Guild.Icon, maxGuildImageBytes) {
 			g.Icon = payload.Guild.Icon
 			changed = true
 		}

@@ -4392,6 +4392,15 @@ func (b *Bridge) RenameDM(guildID, name string) error {
 	return svc.RenameDM(guildID, name)
 }
 
+// SetDMIcon sets (or, with an empty data URI, clears) a group DM's photo.
+func (b *Bridge) SetDMIcon(guildID, dataURI string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetDMIcon(guildID, dataURI)
+}
+
 // NewDMInvite creates a fresh DM and returns a shareable invite code (start a DM
 // with someone you don't share a guild with).
 func (b *Bridge) NewDMInvite() (string, error) {
@@ -4738,6 +4747,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.CreateGroupDM(argStrs(args, 0))
 	case "RenameDM":
 		return nil, b.RenameDM(argStr(args, 0), argStr(args, 1))
+	case "SetDMIcon":
+		return nil, b.SetDMIcon(argStr(args, 0), argStr(args, 1))
 	case "SetRichPresence":
 		return nil, b.SetRichPresence(argBool(args, 0))
 	case "RichPresenceEnabled":

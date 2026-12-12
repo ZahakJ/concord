@@ -184,6 +184,7 @@
     storyViewer: () => import("./StoryViewer.svelte"),
     newDM: () => import("./modals/ModalNewDM.svelte"),
     renameGroup: () => import("./modals/ModalRenameGroup.svelte"),
+    groupPhoto: () => import("./modals/ModalGroupPhoto.svelte"),
     groupMembers: () => import("./modals/ModalGroupMembers.svelte"),
     renameChannel: () => import("./modals/ModalRenameChannel.svelte"),
     channelTopic: () => import("./modals/ModalChannelTopic.svelte"),
@@ -2707,6 +2708,8 @@
         current={S.modal.current}
         onClose={() => (S.modal = null)}
       />
+    {:else if modalLoadedKind === "groupPhoto"}
+      <ModalView guildId={S.modal.guildId} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "renameChannel"}
       <ModalView
         guildId={S.modal.guildId}

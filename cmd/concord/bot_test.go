@@ -140,6 +140,7 @@ type fakeService struct {
 	timers   map[string]int64
 	verified []string
 	renamed  string
+	icons    map[string]string
 	guilds   []domain.Guild
 	members  map[string][]string
 	onMsg    []func(domain.Message)
@@ -227,6 +228,15 @@ func (f *fakeService) RenameDM(id, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.renamed = id + "=" + name
+	return nil
+}
+func (f *fakeService) SetDMIcon(id, uri string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.icons == nil {
+		f.icons = map[string]string{}
+	}
+	f.icons[id] = uri
 	return nil
 }
 func (f *fakeService) SetChatTimer(chatID string, secs int64) error {
@@ -645,5 +655,37 @@ func TestBotDMAndTimer(t *testing.T) {
 	}
 	if _, err := parseBotCommand([]byte(`{"cmd":"dm"}`)); err == nil {
 		t.Fatal("dm without fingerprint accepted")
+	}
+}
+
+// "icon" sets the photo of the group DM the channel belongs to; an empty text
+// clears it, and a missing channel is refused before anything runs.
+func TestBotGroupIcon(t *testing.T) {
+	grp := domain.Guild{ID: "grp", Kind: "dm", Name: "House of Wisdom", Channels: []domain.Channel{{ID: "grpc", Name: "dm"}}}
+	f := &fakeService{guilds: append(testGuilds()[:1], grp), members: map[string][]string{}}
+	b := newBot(f)
+	run := func(line string) map[string]any {
+		c, err := parseBotCommand([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.handle(c)
+		return (<-b.out).(map[string]any)
+	}
+	const uri = "data:image/png;base64,iVBORw0KGgo="
+	r := run(`{"id":7,"cmd":"icon","channel":"grpc","text":"` + uri + `"}`)
+	if r["type"] != "ok" || r["cmd"] != "icon" || r["guildId"] != "grp" || f.icons["grp"] != uri {
+		t.Fatalf("icon reply %v, icons %v", r, f.icons)
+	}
+	r = run(`{"cmd":"icon","channel":"grpc"}`)
+	if r["type"] != "ok" || f.icons["grp"] != "" {
+		t.Fatalf("clear reply %v, icons %v", r, f.icons)
+	}
+	r = run(`{"cmd":"icon","channel":"nope","text":"` + uri + `"}`)
+	if r["type"] != "error" {
+		t.Fatalf("unknown channel accepted: %v", r)
+	}
+	if _, err := parseBotCommand([]byte(`{"cmd":"icon","text":"` + uri + `"}`)); err == nil {
+		t.Fatal("icon without channel accepted")
 	}
 }

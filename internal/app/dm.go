@@ -628,6 +628,88 @@ func (s *Service) RenameDM(guildID, name string) error {
 	return nil
 }
 
+// SetDMIcon sets a group DM's photo and syncs it to the other members. Any
+// member may set it, as any member may rename the group. An empty dataURI
+// clears it, and the client goes back to the member collage. The picture is
+// held to the avatar's rules: cleaned of metadata, a base64 png/jpeg/gif/webp
+// data URI, at most maxAvatarBytes, because it is drawn exactly where an
+// avatar is and travels the same gossip lane.
+func (s *Service) SetDMIcon(guildID, dataURI string) error {
+	if err := s.mintBarred(guildID); err != nil { // see publishMeta
+		return err
+	}
+	icon, err := cleanImageURI(strings.TrimSpace(dataURI))
+	if err != nil {
+		return err
+	}
+	if len(icon) > maxAvatarBytes {
+		return fmt.Errorf("app: group photo too large (max %d KB)", maxAvatarBytes/1024)
+	}
+	if icon != "" && !validImageDataURI(icon, maxAvatarBytes) {
+		return fmt.Errorf("app: group photo must be a png/jpeg/gif/webp data URI")
+	}
+	s.mu.Lock()
+	g, ok := s.guilds[guildID]
+	if !ok || g.Kind != "dm" {
+		s.mu.Unlock()
+		return fmt.Errorf("app: not a group DM")
+	}
+	g.Icon = icon
+	groupID := g.GroupID
+	gc := g.Clone()
+	s.mu.Unlock()
+
+	_ = s.store.SaveGuild(gc)
+	s.emitGuildUpdate()
+	payload, _ := json.Marshal(guildMeta{Type: "guild_icon", GuildIcon: icon})
+	if ct, err := s.mls.Encrypt(s.ctx, groupID, payload); err == nil {
+		_ = s.ps.Publish(s.ctx, domain.GuildMetaTopicID(groupID), ct)
+	}
+	return nil
+}
+
+// applyDMIcon takes a peer's guild_icon. Only a group DM accepts it, only from
+// someone in the group (MLS authenticates the actor; a removed or banned
+// member is refused), and the picture is checked exactly as a local set is.
+func (s *Service) applyDMIcon(guildID, actor, icon string) {
+	if icon != "" && !validImageDataURI(icon, maxAvatarBytes) {
+		return
+	}
+	if !s.dmMemberActor(guildID, actor) {
+		return
+	}
+	s.mu.Lock()
+	g, ok := s.guilds[guildID]
+	if !ok || g.Kind != "dm" || g.Icon == icon {
+		s.mu.Unlock()
+		return
+	}
+	g.Icon = icon
+	gc := g.Clone()
+	s.mu.Unlock()
+	_ = s.store.SaveGuild(gc)
+	s.emitGuildUpdate()
+}
+
+// dmMemberActor reports whether actor may change a group DM's shared look
+// (its name and photo): the guild is a DM and actor is one of its members in
+// good standing. In a DM there are no roles, so this, and not ManageGuild, is
+// the rule; asking for ManageGuild let only the creator's renames through.
+func (s *Service) dmMemberActor(guildID, actor string) bool {
+	if actor == "" {
+		return false
+	}
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	isDM := ok && g.Kind == "dm"
+	st := s.govState[guildID]
+	s.mu.RUnlock()
+	if !isDM || st.Removed[actor] || st.Banned[actor] {
+		return false
+	}
+	return s.guildHasMember(guildID, actor)
+}
+
 // PendingDMInvitees returns the fingerprints we've invited to a group DM who
 // haven't joined yet, so the UI can show the full intended group (everyone you
 // picked) even while some are still offline.

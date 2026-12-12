@@ -4287,7 +4287,9 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		if strings.TrimSpace(m.Name) == "" {
 			return
 		}
-		if !s.memberHasPerm(guildID, actor, PermManageGuild) {
+		// In a group DM any member may rename it (RenameDM); there are no
+		// roles there to hold ManageGuild, so only the creator's got through.
+		if !s.memberHasPerm(guildID, actor, PermManageGuild) && !s.dmMemberActor(guildID, actor) {
 			return
 		}
 		s.mu.Lock()
@@ -4321,6 +4323,10 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		s.mu.Unlock()
 		s.saveMeetingLife()
 		s.emitGuildUpdate()
+	case "guild_icon":
+		// A group DM's photo (SetDMIcon). Any member may set it; the gating
+		// and the image check live in dm.go beside the local path.
+		s.applyDMIcon(guildID, actor, m.GuildIcon)
 	case "guild_profile":
 		if !s.memberHasPerm(guildID, actor, PermManageGuild) {
 			return

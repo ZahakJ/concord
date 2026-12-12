@@ -1042,6 +1042,11 @@
             current: dm.dmNamed ? dm.name : "",
           }),
       },
+      isGroup && {
+        label: "Change group photo",
+        icon: "image",
+        onClick: () => (S.modal = { kind: "groupPhoto", guildId: dm.id }),
+      },
       { sep: true },
       !isGroup &&
         dm.dmPeer &&
@@ -1366,7 +1371,7 @@
           {#if isNotesLike(dm)}
             <span class="dm-notes-icon"><Icon name="bubble" size={17} /></span>
           {:else if (dm.dmMembers ?? 2) > 2}
-            <GroupAvatar faces={dm.dmFaces || []} size={36} />
+            <GroupAvatar faces={dm.dmFaces || []} image={dm.icon || ""} size={36} />
           {:else}
             <Avatar
               name={dm.name}
@@ -1870,7 +1875,7 @@
         {@const u = guildUnread(dm)}
         <button class="ub-row" onclick={() => selectGuild(dm.id)} data-menu-row oncontextmenu={coarse ? (e) => e.preventDefault() : (e) => dmMenu(e, dm)}>
           {#if (dm.dmMembers ?? 2) > 2}
-            <GroupAvatar faces={dm.dmFaces || []} size={20} />
+            <GroupAvatar faces={dm.dmFaces || []} image={dm.icon || ""} size={20} />
           {:else}
             <Avatar
               name={dm.name}

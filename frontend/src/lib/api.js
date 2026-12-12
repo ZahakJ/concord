@@ -423,6 +423,7 @@ export const api = {
   newDMInvite: () => call("NewDMInvite"),
   createGroupDM: (fingerprints) => call("CreateGroupDM", fingerprints),
   renameDM: (guildID, name) => call("RenameDM", guildID, name),
+  setDMIcon: (guildID, dataURI) => call("SetDMIcon", guildID, dataURI),
   setRichPresence: (enabled) => call("SetRichPresence", enabled),
   richPresenceEnabled: () => call("RichPresenceEnabled"),
   mailboxRecords: () => call("MailboxRecords"),

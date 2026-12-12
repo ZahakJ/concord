@@ -558,6 +558,9 @@
             >
               <Icon name="edit" size={14} /> Rename group
             </button>
+            <button class="menu-item" onclick={() => (S.modal = { kind: "groupPhoto", guildId: g.id })}>
+              <Icon name="image" size={14} /> Change group photo
+            </button>
           {/if}
         {:else}
           <!-- One door instead of a pile: emoji, roles, bans and rename all

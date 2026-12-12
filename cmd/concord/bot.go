@@ -57,6 +57,7 @@ type botService interface {
 	VerifyFingerprint(fingerprint string) error
 	CreateGroupDM(fingerprints []string) (domain.Guild, error)
 	RenameDM(guildID, name string) error
+	SetDMIcon(guildID, dataURI string) error
 	SetChatTimer(chatID string, secs int64) error
 	SelfProfile() app.Profile
 	SetProfile(p app.Profile) error
@@ -149,6 +150,9 @@ func parseBotCommand(line []byte) (botCommand, error) {
 		if err = need("channel", c.Channel); err == nil && c.Secs == nil {
 			err = fmt.Errorf("timer: missing %q", "secs")
 		}
+	case "icon":
+		// Empty text clears the group photo.
+		err = need("channel", c.Channel)
 	case "bio", "status":
 		// Empty text clears the field.
 	case "fetch":
@@ -634,6 +638,17 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "group", "guildId": g.ID, "channelId": g.Channels[0].ID})
+	case "icon":
+		g, _, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		if err := b.svc.SetDMIcon(g.ID, c.Text); err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "icon", "guildId": g.ID})
 	case "timer":
 		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
 		if err != nil {
