@@ -49,7 +49,22 @@ for (const [name, src, idExpr] of [["YouTubeEmbed", yt, "videoId"], ["LinkPrevie
   assert.match(src, new RegExp(`<a\\b[^>]*href=\\{ytWatch\\(${idExpr.replace(".", "\\.")}\\)\\}[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>[\\s\\S]{0,200}?Watch on YouTube`),
     `${name}: Watch on YouTube is a link of ours`);
 }
+// Instagram's player: the same frame rules, its address rebuilt from the
+// checked post (lib/embeds.js igEmbed), and our own way out.
+const ig = readFileSync(join(root, "InstagramEmbed.svelte"), "utf8");
+{
+  const frames = [...ig.matchAll(/<iframe\b[\s\S]*?>/g)].map((m) => m[0]);
+  assert.ok(frames.length === 1, "InstagramEmbed: one player frame");
+  assert.ok(frames[0].includes("src={igEmbed(post)}"), "InstagramEmbed: the frame's address is rebuilt from the checked id");
+  assert.match(frames[0], /\btitle=\{/, "InstagramEmbed: the frame has a title for screen readers");
+  assert.match(frames[0], /sandbox="allow-scripts allow-same-origin allow-presentation"/, "InstagramEmbed: YouTube's sandbox, exactly");
+  assert.ok(/\{#if [^}]*playing[^}]*\}[\s\S]*?<iframe/.test(ig), "InstagramEmbed: the frame exists only once played");
+  assert.ok(!/<img\b/.test(ig), "InstagramEmbed: no picture from Meta before the tap");
+  assert.match(ig, /<a\b[^>]*href=\{igView\(post\)\}[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>\s*View on Instagram/,
+    "InstagramEmbed: View on Instagram is a link of ours");
+  assert.match(ig, /e\.origin === IG_ORIGIN && frame && e\.source === frame\.contentWindow/, "InstagramEmbed: only its own frame's messages count");
+}
 const msg = readFileSync(join(root, "Message.svelte"), "utf8");
 for (const m of msg.matchAll(/<YouTubeEmbed\b[^>]*>/g)) assert.match(m[0], /autoload=\{false\}/, "a message never loads Google's thumbnail by itself");
-assert.ok(count >= 2, `expected the YouTube and link-card iframes, found ${count}`);
+assert.ok(count >= 3, `expected the YouTube, Instagram and link-card iframes, found ${count}`);
 console.log(`iframesandbox: ${count} iframes sandboxed`);

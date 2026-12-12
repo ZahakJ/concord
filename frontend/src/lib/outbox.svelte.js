@@ -60,8 +60,8 @@ import {
   landedSince,
 } from "./outbox.js";
 import { makeCardGate } from "./cardgate.js";
-import { CARD_WAIT_MS, cardLink, wantsThumb, withCard, sendingCards, cardChoice, placeLinkFirst } from "./linkcard.js";
-import { youtubeID } from "./embeds.js";
+import { CARD_WAIT_MS, cardLink, bodyLink, wantsThumb, withCard, sendingCards, cardChoice, placeLinkFirst } from "./linkcard.js";
+import { youtubeID, instagramID } from "./embeds.js";
 import { heldRow, fileSendOp } from "./mediastrip.js";
 
 let seq = 0;
@@ -247,8 +247,8 @@ export function sendText(channelId, body, replyTo, dir, above = false) {
   // No card coming: a video link is moved to the first line, where the feed
   // draws its player. Done now, so every attempt sends the same words.
   if (above && !cardUrl) {
-    const link = cardLink(body);
-    if (link && youtubeID(link)) body = placeLinkFirst(body, link);
+    const link = bodyLink(body);
+    if (link && (youtubeID(link) || instagramID(link))) body = placeLinkFirst(body, link);
   }
   const entry = add({
     id: `o${++seq}`,

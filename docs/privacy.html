@@ -319,11 +319,15 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
   </ul>
 
   <h3>Pictures from other sites, and link cards</h3>
-  <p>Game box art and YouTube videos have the same shape: rendering someone else's message would
-    otherwise make your device fetch something from a third party, telling them your IP and the
-    moment you were online with no click at all. Box art is <b>off by default</b> (<em>Privacy &amp;
-    safety → Game box art</em>). A YouTube video loads, from <code>youtube-nocookie.com</code>, only
-    when you tap play.</p>
+  <p>Game box art, YouTube videos and Instagram posts have the same shape: rendering someone else's
+    message would otherwise make your device fetch something from a third party, telling them your IP
+    and the moment you were online with no click at all. Box art is <b>off by default</b>
+    (<em>Privacy &amp; safety → Game box art</em>). A YouTube video loads, from
+    <code>youtube-nocookie.com</code>, only when you tap play. An Instagram post or reel is shown as a
+    placeholder drawn by the app, and <b>nothing is contacted until you tap it</b>; the tap loads
+    Instagram's player from <code>www.instagram.com</code>, so Meta sees your IP and, through its own
+    cookies, an Instagram login if the app's browser has one. An Instagram link never gets a link
+    card, so the sender's device does not contact Meta either.</p>
   <p>Link cards are made by the <b>sender</b>, never by the people who read them. <em>Privacy &amp;
     safety → Preview cards for links you send</em> is <b>off until you choose</b>: the first link you
     send goes out without a card, and the app asks once, unless you have already set the switch. The
@@ -334,7 +338,8 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
     new JPEG of at most 480 by 270 pixels, go inside your encrypted, signed message; a disappearing
     message gets a card without a picture. Readers contact nobody: the picture reaches them from
     other members like any attachment, and a reader on Concord 0.60 sees the card as a titled link,
-    its domain and a captioned picture. Nothing is fetched while you type. The old receive-side
+    its domain and a captioned picture. Nothing is fetched while you type. An Instagram link never
+    gets a card, with the switch on or off. The old receive-side
     <em>Link previews</em> setting, which fetched every link that scrolled into view, is gone.</p>
 
   <h2 id="media">What a picture or file you send carries</h2>

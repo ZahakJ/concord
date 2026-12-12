@@ -53,6 +53,7 @@
   import ReceiptTick from "./ReceiptTick.svelte";
   import { sealedAt, stripTimestamp, sealShort, sealFull, sealAgo, shortWhen } from "./lib/timestamp.js";
   import YouTubeEmbed from "./YouTubeEmbed.svelte";
+  import InstagramEmbed from "./InstagramEmbed.svelte";
   import LinkPreview from "./LinkPreview.svelte";
   import { untrack, tick, flushSync } from "svelte";
   import { renderMarkdown, emojiOnly, animatedEmojiSrc, twemojiCode } from "./lib/markdown.js";
@@ -70,7 +71,7 @@
   import { stripFallback } from "./lib/largefile.js";
   import LargeFileCard from "./LargeFileCard.svelte";
   import { knownRecipe } from "./lib/memerecipe.js";
-  import { extractLinks, youtubeID } from "./lib/embeds.js";
+  import { extractLinks, youtubeID, instagramPost } from "./lib/embeds.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
   import { cardFor, restForDisplay, cardEditSeed, cardEditSave, leadEmbed } from "./lib/linkcard.js";
   import { linkDomain } from "./lib/regdomain.js";
@@ -668,13 +669,24 @@
   // Link cards are built by the SENDER and ride inside the message
   // (lib/linkcard.js); this device renders them and never fetches anything on
   // their account. With no card, a YouTube link gets a placeholder that
-  // contacts Google only if you click it.
+  // contacts Google only if you click it, and an Instagram post or reel one
+  // that contacts Meta only if you click it.
+  const embedFor = (url) => {
+    const yt = youtubeID(url);
+    if (yt) return { kind: "yt", id: yt, url };
+    const post = instagramPost(url);
+    if (post) return { kind: "ig", post, url };
+    return null;
+  };
   const embed = $derived.by(() => {
     if (m.deleted || m.kind !== "" || card) return null;
-    if (lead) return { kind: "yt", id: youtubeID(lead.url), url: lead.url, above: true };
+    if (lead) {
+      const e = embedFor(lead.url);
+      if (e) return { ...e, above: true };
+    }
     for (const url of extractLinks(m.content)) {
-      const yt = youtubeID(url);
-      if (yt) return { kind: "yt", id: yt, url };
+      const e = embedFor(url);
+      if (e) return e;
     }
     return null;
   });
@@ -1634,7 +1646,11 @@
              message's lines. -->
         <LinkPreview {card} channelId={m.channelId} />
       {:else if embed?.above}
-        <YouTubeEmbed videoId={embed.id} url={embed.url} autoload={false} />
+        {#if embed.kind === "ig"}
+          <InstagramEmbed post={embed.post} url={embed.url} />
+        {:else}
+          <YouTubeEmbed videoId={embed.id} url={embed.url} autoload={false} />
+        {/if}
       {/if}
       {#if bodyText}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -1757,6 +1773,8 @@
         {#if m.edited && !shownText.trim()}<EditHistory channelId={m.channelId} messageId={m.id} plain={S.isMobile} bind:open={historyOpen} />{/if}
       {:else if embed?.kind === "yt" && !embed.above}
         <YouTubeEmbed videoId={embed.id} url={embed.url} autoload={false} />
+      {:else if embed?.kind === "ig" && !embed.above}
+        <InstagramEmbed post={embed.post} url={embed.url} />
       {/if}
       {#if ephExp}
         <span

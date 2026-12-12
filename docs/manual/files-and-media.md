@@ -111,7 +111,7 @@ Sending cards is **off until you choose**. The first time you send a link, it go
 - the message waits at most 2 seconds for its card, and goes out without one if the card is slower, if you send anything else into the conversation first, or if you leave the app;
 - nothing is fetched while you type, and a link sent again within 10 minutes reuses the card already made.
 
-A link sent without a card is shown as it was typed. A YouTube link with no card shows a placeholder, and YouTube is contacted only when you tap it. Tapping a card's play button loads the video from `youtube-nocookie.com`; tapping anything else on a card opens the link in your browser.
+A link sent without a card is shown as it was typed. A YouTube link with no card shows a placeholder, and YouTube is contacted only when you tap it. An Instagram post or reel link (`instagram.com/p/…`, `/reel/…` or `/tv/…`) never gets a card: it shows a placeholder, and nothing is contacted until you tap it, which plays it in place from `www.instagram.com`. Tapping a card's play button loads the video from `youtube-nocookie.com`; tapping anything else on a card opens the link in your browser.
 
 Older versions show a card as its title as a link, the domain, and the picture with the site's name under it.
 
