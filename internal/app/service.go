@@ -3241,6 +3241,9 @@ func (s *Service) noteStrandedGuilds() {
 // account's signature over the device key verifies; an unverified/garbage cert
 // returns the raw bytes so a forged cert can't silently masquerade as some other
 // account (it just fails to match any real member).
+// usableAccountKey: see identity.UsableAccountKey.
+func usableAccountKey(k []byte) bool { return identity.UsableAccountKey(k) }
+
 func accountKeyOf(cred []byte) []byte {
 	return identity.AccountKeyOf(cred)
 }

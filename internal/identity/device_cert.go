@@ -88,6 +88,10 @@ func (c *DeviceCert) Verify() bool {
 	if len(c.AccountPub) != ed25519.PublicKeySize || len(c.DevicePub) != ed25519.PublicKeySize {
 		return false
 	}
+	// A small-order account key verifies forgeries (keyorder.go).
+	if !UsableAccountKey(c.AccountPub) {
+		return false
+	}
 	return ed25519.Verify(c.AccountPub, c.signingBytes(), c.Sig)
 }
 

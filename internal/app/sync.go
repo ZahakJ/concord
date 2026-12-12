@@ -695,7 +695,10 @@ type memberSet struct {
 	// keys maps each account fingerprint to its Ed25519 account key, read
 	// from the MLS credentials: the keys channel grants wrap to (chankeys.go).
 	keys map[string][]byte
-	at   time.Time
+	// unusable: accounts whose key cannot receive a channel key (wrong size,
+	// small order). They are left out of every allowed set (review C4).
+	unusable map[string]bool
+	at       time.Time
 }
 
 // guildMemberSet resolves a guild's account fingerprints, from cache when it
@@ -743,6 +746,12 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 		c.fprs[fpr] = true
 		c.list = append(c.list, fpr)
 		c.keys[fpr] = accountKeyOf(cred)
+		if !usableAccountKey(c.keys[fpr]) {
+			if c.unusable == nil {
+				c.unusable = map[string]bool{}
+			}
+			c.unusable[fpr] = true
+		}
 	}
 	s.memberSetMu.Lock()
 	if s.memberSets == nil {

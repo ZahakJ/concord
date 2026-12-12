@@ -1340,6 +1340,11 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 	if refusal := bindKeyPackageCredential(&req); refusal != "" {
 		return json.Marshal(inviteResponse{Error: refusal})
 	}
+	// An account key of small order verifies forgeries and cannot receive a
+	// channel key; no honest client has one (identity/keyorder.go).
+	if !usableAccountKey(accountKeyOf(req.Credential)) {
+		return json.Marshal(inviteResponse{Error: "this account's key is not usable"})
+	}
 	// Bind the claimed credential to the AUTHENTICATED caller. The libp2p PeerID
 	// is the account key, so presenceFor(from) is who actually dialed us.
 	// Without this, req.Credential is attacker-supplied and drives both the ban

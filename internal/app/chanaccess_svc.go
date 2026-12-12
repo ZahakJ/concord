@@ -179,6 +179,10 @@ type ChannelAccessView struct {
 // shows who would lose access before anyone clicks.
 func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) ChannelAccessView {
 	roster := s.guildMemberFingerprints(guildID)
+	var unusable map[string]bool
+	if ms := s.guildMemberSet(guildID); ms != nil {
+		unusable = ms.unusable
+	}
 	self := s.id.Fingerprint()
 	s.mu.RLock()
 	st, ok := s.accessStateLocked(guildID)
@@ -219,7 +223,7 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 			v.Bots = append(v.Bots, f)
 		}
 		switch {
-		case !st.CanSee(channelID, f):
+		case !st.CanSee(channelID, f), v.Restricted && unusable[f]:
 			v.Excluded = append(v.Excluded, f)
 		case !st.CanSend(channelID, f):
 			v.Allowed = append(v.Allowed, f)
