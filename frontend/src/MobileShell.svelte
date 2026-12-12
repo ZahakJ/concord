@@ -692,6 +692,18 @@
     };
   });
 
+  // Neither the shell nor the stack scrolls (both clip; see .stack). On an
+  // engine without overflow:clip a script's scrollIntoView can still scroll
+  // them sideways mid-slide, which offsets both pages from where their
+  // transforms put them: snap it back the moment it happens.
+  function onStrayScroll(e) {
+    const el = e.currentTarget;
+    if (el.scrollLeft || el.scrollTop) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
+  }
+
   // Settled states, for the two things a transform cannot say: an element
   // that is entirely off screen or entirely covered should be invisible to
   // assistive tech and to focus, and — the containing-block trap — an element
@@ -707,13 +719,14 @@
 <div
   class="mshell"
   class:offline-shift={S.offline}
+  onscroll={onStrayScroll}
   ontouchstart={onTouchStart}
   ontouchmove={onTouchMove}
   ontouchend={onTouchEnd}
   ontouchcancel={onTouchEnd}
   onclickcapture={onClickCapture}
 >
-  <div class="stack">
+  <div class="stack" onscroll={onStrayScroll}>
     <!-- HOME: the rail and the list, under the page. It slides a little the
          other way and dims as the page covers it — the parallax every native
          stack draws, and what makes the page read as ON TOP rather than
@@ -1062,6 +1075,8 @@
     flex-direction: column;
     height: 100%;
     overflow: hidden;
+    /* clip, not just hidden: see .stack. */
+    overflow: clip;
     background: var(--bg-2);
     /* Sit above the animated theme backdrop (App.svelte .theme-bg). */
     position: relative;
@@ -1097,6 +1112,18 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
+    /* overflow:hidden still makes a scroll container — one a user cannot
+       scroll but a script can, and scrollIntoView scrolls every ancestor
+       sideways as well as down. Opening a channel with unread messages lands
+       the feed on its NEW divider while the page is still sliding in, from a
+       box translated most of a screen to the right; the stack was scrolled
+       that far to bring the divider into view. Desktop Chromium unwound it as
+       the slide shrank the overflow; the Android WebView, running the slide
+       on the compositor, left the page short of the left edge with Home
+       showing beside it and the feed unpainted. clip makes the stack no
+       scroll container at all, so there is nothing to scroll; `hidden` above
+       stays for any engine without clip, where onStrayScroll snaps it back. */
+    overflow: clip;
   }
   /* Press feedback for lib/touch.js's longpress action: until the sheet opens
      ~400ms later there is otherwise no sign the press registered, and on
