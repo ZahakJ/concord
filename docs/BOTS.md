@@ -116,6 +116,25 @@ bot carries on. Lines over 1 MiB are discarded.
 | `icon` | `channel` (any channel of a group DM), `text` (a base64 png, jpeg, gif or webp data URI, at most 64 KB; empty removes the photo) | `{"type":"ok","cmd":"icon","guildId"}`. Sets the group DM's photo for every member, as "Change group photo" does in the app. Any member may set it. Use a square picture: the app shows it cropped to a circle. |
 | `timer` | `channel`, `secs` (0, 300, 3600, 28800, 86400 or 604800) | `{"type":"ok","cmd":"timer","channelId","secs"}`. Sets the chat's disappearing timer: everything this bot sends there afterwards deletes itself on both sides after `secs`. 0 turns it off. |
 | `fetch` | `channel`, `text` (an attachment token from a message body, bare `concord://…` or in its `![image](…)` / `[file](…)` form) | `{"type":"fetched","channelId","path","mime","bytes"}`. Decrypts the first attachment in `text` and writes it to `files/fetched/<blobId>.<ext>` in `CONCORD_HOME` (mode 0600). Delete it once read; the bot also drops files older than 10 minutes, keeps at most 16 (64 MiB), and empties the folder when it starts and stops. Images get the same size limits the app applies before showing one; large files are not supported. |
+| `edit` | `channel`, `message`, `text` | `{"type":"ok","cmd":"edit","channelId","messageId"}`. Replaces the text of one of the bot's own messages, as Edit does in the app. |
+| `delete` | `channel`, `message` | `{"type":"ok","cmd":"delete","channelId","messageId"}`. Deletes one of the bot's own messages, or anyone's where its role may manage messages. |
+| `pin`, `unpin` | `channel`, `message` | `{"type":"ok","cmd":"pin"}`. Pins or unpins a message for the guild; needs the Manage messages permission. Pinning what is pinned changes nothing. |
+| `poll` | `channel`, `text` (the question), `options` (2 to 10), `multi`? (several answers allowed), `replyTo`? | `{"type":"sent","channelId","messageId"}`. Posts a poll the app shows as one. |
+| `vote` | `channel`, `message` (the poll), `option` (1 to 10) | `{"type":"ok","cmd":"vote"}`. Votes as the app does, with the option's number reaction; voting again takes it back. Votes arrive as `reaction` events with emoji 1️⃣ to 🔟. |
+| `history` | `channel`, `limit`? (default 50, at most 200), `before`?, `since`? (RFC 3339 or Unix seconds) | `{"type":"history","channelId","messages":[…],"before"?}`. Stored messages before `before` (default now), oldest first, each shaped like a `message` event with `edited`? and `pinned`?. When older ones remain, pass the reply's `before` back for the page before. `since` stops at that time. Deleted messages and blocked senders are left out. |
+| `replies` | `channel`, `message` | `{"type":"replies","channelId","messageId","messages":[…]}`. The replies to a message among the channel's last 5000, oldest first. |
+| `threads` | `channel` (a forum) | `{"type":"threads","channelId","threads":[{"channelId","title","pinned","solved","author","excerpt"}]}`. The forum's posts; each is a channel to `history` or `send` into. |
+| `thread` | `channel` (a forum), `text` (the title), `body`? (the first message) | `{"type":"thread","guildId","channelId","title"}`. Opens a forum post. |
+| `typing` | `channel`, `stop`? | `{"type":"ok","cmd":"typing"}`. Shows the bot as typing in the channel, as the app does while a person types; `stop` ends it. |
+| `read` | `channel` | `{"type":"ok","cmd":"read"}`. Marks the channel read up to its latest message, as opening it does in the app. |
+| `search` | `text`, `limit`? | `{"type":"search","messages":[…]}`. Searches the bot's stored history in every channel it can see, as the app's search does. |
+| `nick` | `guild`, `text` (empty clears it) | `{"type":"ok","cmd":"nick"}`. Sets the bot's nickname in one guild. |
+| `invite` | `guild` | `{"type":"invite","guildId","invite"}`. An invite code, where the bot may invite. |
+| `block`, `unblock` | `fingerprint` | `{"type":"ok","cmd":"block"}`. A blocked member's messages no longer reach the bot. |
+| `kick`, `ban` | `guild`, `fingerprint`, `text`? (a reason) | `{"type":"ok","cmd":"kick"}`. Removes (and for `ban`, keeps out) a member, where the bot's role allows it. |
+| `unban`, `unmute` | `guild`, `fingerprint` | `{"type":"ok","cmd":"unban"}`. |
+| `mute` | `guild`, `fingerprint`, `minutes`, `text`? (a reason) | `{"type":"ok","cmd":"mute"}`. Mutes a member for `minutes`, where the bot's role allows it. |
+| `leave` | `guild` | `{"type":"ok","cmd":"leave","guildId"}`. Leaves a guild, as Leave does in the app. A `guild` event with `action: "leave"` follows. |
 | `quit` | — | `{"type":"ok","cmd":"quit"}`, then the bot exits. |
 
 A `channel` is any of:
@@ -127,6 +146,17 @@ A `channel` is any of:
 
 Names match exactly, then ignoring case. A name that matches more than one
 channel is an error, not a guess.
+
+`docs/BOTS-PARITY.md` maps every call the app makes to one of these
+commands, or says why a bot has none.
+
+### Not yet
+
+A bot cannot yet join calls or voice channels (designed separately), receive
+large files (`fetch` takes up to 25 MB), administer guilds, channels and roles,
+moderate beyond kick, ban and mute, manage events, guest links, message
+requests, scheduled sends, custom emoji, the GIF shelf, or stories, or read
+receipts and edit history. The parity table lists each.
 
 The bot exits cleanly on `quit`, at the end of stdin, and on SIGINT or SIGTERM.
 
