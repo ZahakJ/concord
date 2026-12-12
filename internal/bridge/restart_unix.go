@@ -67,6 +67,12 @@ func (b *Bridge) restartInPlace(exe string) {
 // meanwhile inherits either one; the write end is closed at once, and the read
 // end is opened up for the exec only at the exec itself (inheritFD, under the
 // lock). fd is that read end, or -1.
+//
+// The descriptor is inherited across exactly one exec, and it is the new
+// image that closes it (carriedToken in main_web_carry.go, which first makes
+// it close-on-exec again). An image that does not read it, such as an older
+// build restarted into, keeps it open with the token in the pipe for as long
+// as that process lives, and passes it to nothing only if it never execs.
 func (b *Bridge) carryToken(env []string) (_ []string, fd int) {
 	out := env[:0:0]
 	for _, kv := range env {
