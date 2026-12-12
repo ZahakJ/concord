@@ -461,6 +461,9 @@ export class App {
     // so a spec can read getStats() and prove media moves, not just that a
     // tile was drawn. Installed before the app's first script runs.
     if (o.watchMedia) await this.ctx.addInitScript(watchPeerConnections);
+    // A spec's own page setup, run before the app's first script (a stand-in
+    // microphone, say). A function, serialised into the page.
+    if (o.init) await this.ctx.addInitScript(o.init);
     this.page = await this.ctx.newPage();
     this.page.setDefaultTimeout(scaled(20000));
     this.page.on("console", (m) => {
