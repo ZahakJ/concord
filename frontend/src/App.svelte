@@ -1015,8 +1015,8 @@
   let appLocked = $state(false);
   let gateNote = $state("");
   let gateTrying = false;
-  // null until the core has said: pushing a guess to the phone would clear
-  // FLAG_SECURE on an app whose App Lock is on.
+  // null until the core has said: pushing a guess to the phone would turn off
+  // the app-switcher privacy of an app whose App Lock is on.
   let appLockOn = $state(null);
   async function tryBioGate() {
     if (gateTrying) return;
@@ -1061,10 +1061,12 @@
       /* behind the gate or locked: keep what we had */
     }
   }
-  // FLAG_SECURE follows the App Lock pref. The gate itself is a WebView repaint,
-  // which lands AFTER the OS has already snapshotted the app for the recents
-  // carousel — so without this the last open conversation, decrypted, sat in the
-  // task switcher of an app whose whole premise is that it doesn't.
+  // The recents snapshot follows the App Lock pref (withheld while it is on;
+  // screenshots stay allowed, see MainActivity.applySecureFlag). The gate itself
+  // is a WebView repaint, which lands AFTER the OS has already snapshotted the
+  // app for the recents carousel — so without this the last open conversation,
+  // decrypted, sat in the task switcher of an app whose whole premise is that
+  // it doesn't.
   $effect(() => {
     const on = appLockOn;
     if (on === null) return;

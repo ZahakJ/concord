@@ -551,21 +551,57 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    // ---- app lock / screenshot privacy ----
+    // ---- app lock / app-switcher privacy ----
     // The app-lock gate is a WebView repaint, which happens AFTER the OS has
     // snapshotted the app for the recents carousel — so an app sold on
     // end-to-end encryption left the last open conversation sitting in the task
-    // switcher for anyone holding the phone. FLAG_SECURE blanks that snapshot
-    // (and blocks screenshots and screen recording), which is what someone
-    // turning on App Lock is asking for.
+    // switcher for anyone holding the phone. With App Lock on, that snapshot is
+    // withheld. Screenshots and screen recording stay allowed: they are the
+    // person's own, and FLAG_SECURE held for the whole session blocked them.
+    //
+    // API 33+: setRecentsScreenshotEnabled(false) — recents shows the app's
+    // icon on its ground instead of a snapshot, and nothing else changes.
+    // Below 33 there is no such switch, and the only thing the snapshot honours
+    // is FLAG_SECURE. So it is held only while Concord is not in front: set in
+    // onPause, before the snapshot is taken on the way out, and cleared in
+    // onResume. A screenshot of Concord on screen works; the switcher shows a
+    // blank card. (A native cover view drawn in onPause would leak instead: the
+    // snapshot can be taken before that frame is drawn.)
+    private volatile boolean lockPrivacy = false;
+    private boolean inFront = false; // UI thread only
+
     void applySecureFlag(final boolean secure) {
         runOnUiThread(() -> {
-            if (secure) {
-                getWindow().setFlags(
-                    WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
-            } else {
+            lockPrivacy = secure;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                setRecentsScreenshotEnabled(!secure);
+            } else {
+                holdSecure(secure && !inFront);
             }
         });
+    }
+
+    private void holdSecure(boolean on) {
+        if (on) {
+            getWindow().setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    @Override
+    public void onPause() {
+        inFront = false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) holdSecure(lockPrivacy);
+        super.onPause();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        inFront = true;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) holdSecure(false);
     }
 }
