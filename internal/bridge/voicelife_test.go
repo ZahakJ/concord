@@ -256,17 +256,139 @@ func TestASecondLivePageIsRefusedUnlessItTakesTheCall(t *testing.T) {
 	b.AttachClient("tab-1")
 	b.AttachClient("tab-2")
 	b.noteVoiceOwner("dm", "tab-1")
-	err := b.claimSeat("dm", "tab-2", false)
+	err := b.claimSeat("dm", "tab-2", false, true)
 	var coded *CodedError
 	if !errors.As(err, &coded) || coded.Code != CodeHeldElsewhere {
 		t.Fatalf("a second live page was let into a call the first holds: %v", err)
 	}
-	if err := b.claimSeat("dm", "tab-2", true); err != nil {
+	if err := b.claimSeat("dm", "tab-2", true, true); err != nil {
 		t.Fatalf("taking the call here was refused: %v", err)
 	}
 	// A holder whose page has gone holds nothing anyone can use.
 	b.DropClient("tab-1")
-	if err := b.claimSeat("dm", "tab-3", false); err != nil {
+	if err := b.claimSeat("dm", "tab-3", false, true); err != nil {
 		t.Errorf("a closed page's seat was defended: %v", err)
+	}
+}
+
+// "Take it here" on a card that was stale — the call it offered has ended —
+// must not place a new call. A take is only for a call that is up: held by a
+// page and the node in the room.
+func TestATakeOfACallThatIsNotUpIsRefused(t *testing.T) {
+	b := &Bridge{}
+	for _, c := range []struct {
+		holder string
+		joined bool
+	}{{"", true}, {"tab-1", false}, {"", false}} {
+		if c.holder != "" {
+			b.noteVoiceOwner("dm", c.holder)
+		} else {
+			b.forgetVoiceOwner("dm")
+		}
+		var coded *CodedError
+		if err := b.claimSeat("dm", "tab-2", true, c.joined); !errors.As(err, &coded) || coded.Code != CodeCallGone {
+			t.Errorf("held by %q, node in the room %v: a take was let through: %v", c.holder, c.joined, err)
+		}
+	}
+	// End to end: nobody is in the room, and the take joins nothing.
+	sb := slotBridge(t)
+	g, err := sb.CreateGuild("study")
+	if err != nil || len(g.Channels) == 0 {
+		t.Fatalf("guild: %v %+v", err, g)
+	}
+	err = sb.JoinVoiceFor(g.Channels[0].ID, "tab-2", true)
+	var coded *CodedError
+	if !errors.As(err, &coded) || coded.Code != CodeCallGone {
+		t.Fatalf("a stale take answered %v", err)
+	}
+	if rooms := sb.svc.VoiceRoomIDs(); len(rooms) != 0 {
+		t.Errorf("a stale take placed a call: the node is in %v", rooms)
+	}
+}
+
+// A take and the old page's goodbye at the same moment: the leave must wait
+// for the take to settle, then see the seat has moved and leave nothing.
+func TestALeaveRacingATakeWaitsForIt(t *testing.T) {
+	b := &Bridge{}
+	b.noteVoiceOwner("dm", "tab-1")
+	v := b.voice()
+	v.claim.Lock() // tab-2's take, half done
+	done := make(chan struct{})
+	go func() {
+		_ = b.LeaveVoiceFrom("dm", "unload", "tab-1")
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	b.noteVoiceOwner("dm", "tab-2") // the take writes its seat…
+	v.claim.Unlock()                // …and is done
+	<-done
+	if got := b.seatHolder("dm"); got != "tab-2" {
+		t.Fatalf("the old page's goodbye took the call from the page that took it: seat %q", got)
+	}
+}
+
+// A seat for a room the node is no longer in — left some way that did not
+// come through the page — is dropped, not kept alive by the page's beats.
+func TestBeatsDoNotKeepASeatForARoomTheNodeLeft(t *testing.T) {
+	b := slotBridge(t)
+	g, err := b.CreateGuild("study")
+	if err != nil || len(g.Channels) == 0 {
+		t.Fatalf("guild: %v %+v", err, g)
+	}
+	ch := g.Channels[0].ID
+	if err := b.JoinVoiceFor(ch, "tab-1", false); err != nil {
+		t.Fatal(err)
+	}
+	if held := b.VoiceBeat("tab-1"); len(held) != 1 {
+		t.Fatalf("in the call, the beat says it holds %v", held)
+	}
+	_ = b.svc.LeaveVoiceBecause(ch, "") // behind the seat's back
+	if held := b.VoiceBeat("tab-1"); len(held) != 0 {
+		t.Errorf("the node left the room and the page is told it holds %v", held)
+	}
+	if seats := b.VoiceSeatsNow().Seats; len(seats) != 0 {
+		t.Errorf("seats for rooms the node is not in: %v", seats)
+	}
+}
+
+// Signing out ends the session the seats belong to; none of them outlives it.
+func TestSigningOutClearsTheSeats(t *testing.T) {
+	b := slotBridge(t)
+	g, err := b.CreateGuild("study")
+	if err != nil || len(g.Channels) == 0 {
+		t.Fatalf("guild: %v %+v", err, g)
+	}
+	if err := b.JoinVoiceFor(g.Channels[0].ID, "tab-1", false); err != nil {
+		t.Fatal(err)
+	}
+	b.Logout()
+	v := b.voice()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.rooms)+len(v.silent)+len(v.pending) != 0 {
+		t.Errorf("after sign-out: seats %v, %d silence timers, %d hang-up timers", v.rooms, len(v.silent), len(v.pending))
+	}
+}
+
+// The core itself held up — b.mu taken by something slow for longer than the
+// whole deadline — while the page kept beating into the queue. The eviction
+// that fired meanwhile judges the page once it has the core, and a beat that
+// landed while it waited keeps the call.
+func TestABeatThatLandedWhileTheCoreWasHeldUpKeepsTheCall(t *testing.T) {
+	shortBeat(t, 60*time.Millisecond) // a 30 ms last grace
+	b := &Bridge{}
+	b.AttachClient("tab")
+	b.noteVoiceOwner("dm", "tab")
+	b.mu.Lock() // the core, busy
+	time.Sleep(150 * time.Millisecond)
+	beat := make(chan []string, 1)
+	go func() { beat <- b.VoiceBeat("tab") }()
+	time.Sleep(20 * time.Millisecond)
+	b.mu.Unlock()
+	if held := <-beat; len(held) != 1 || held[0] != "dm" {
+		t.Fatalf("the page beat while the core was held up, and lost its call: %v", held)
+	}
+	if !owns(b, "dm") {
+		t.Error("the seat is gone")
 	}
 }

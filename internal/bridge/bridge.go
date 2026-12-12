@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -224,6 +225,7 @@ func (b *Bridge) Close() {
 // sessionEnded tells OnSessionEnd; mu is held. Every place that drops svc
 // calls it, so nothing the shell shows outlives the session.
 func (b *Bridge) sessionEnded() {
+	b.clearVoiceSeats()
 	if b.OnSessionEnd != nil {
 		b.OnSessionEnd()
 	}
@@ -1868,7 +1870,8 @@ func (b *Bridge) JoinVoiceFor(channelID, clientID string, take bool) error {
 		v := b.voice()
 		v.claim.Lock()
 		defer v.claim.Unlock()
-		if err := b.claimSeat(channelID, clientID, take); err != nil {
+		joined := slices.Contains(svc.VoiceRoomIDs(), channelID)
+		if err := b.claimSeat(channelID, clientID, take, joined); err != nil {
 			return err
 		}
 	}
