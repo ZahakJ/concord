@@ -1,9 +1,12 @@
 // voice.js: a browser-side WebRTC audio mesh for one voice channel.
 //
-// Media never touches the Go backend. Each participant opens a direct
-// RTCPeerConnection to every other participant; audio flows P2P over
-// DTLS-SRTP. Go only relays the SDP/ICE signaling (api.relaySignal) and tells
-// us who is present (voice-presence events, fed in via handlePresence).
+// Each participant opens an RTCPeerConnection to every other participant;
+// audio flows P2P over DTLS-SRTP. Go relays the SDP/ICE signaling
+// (api.relaySignal) and tells us who is present (voice-presence events, fed in
+// via handlePresence). When two webviews cannot reach each other directly, a
+// desktop core in the call may forward their media as a TURN relay
+// (relayFor, internal/mediarelay): SRTP ciphertext only. Go never holds a
+// media key.
 //
 // Glare (both sides offering at once) is resolved with the standard "perfect
 // negotiation" pattern, with the politeness role decided deterministically by
@@ -52,6 +55,17 @@ const MEDIA_SILENCE_MS = 5000;
 // How often the watchdog looks at every peer.
 const WATCHDOG_MS = 1000;
 
+// ---- the member relay -----------------------------------------------------
+//
+// How long a new connection waits for its member relay (relayFor) before it
+// starts gathering without one. The answer is local, or one round trip to the
+// other party's core.
+const RELAY_WAIT_MS = 4000;
+// The video ceiling while media goes through a member relay whose own path is
+// a circuit through the rendezvous: voice comes first there, and the
+// rendezvous is somebody's small shared machine.
+const CIRCUIT_VIDEO_BPS = 300000;
+
 export class VoiceMesh {
   // selfPeerId: our libp2p peer id; channelId: the voice room; relay(to, json)
   // sends a signaling blob; onRoster(peerIds[]) reports participant changes.
@@ -68,6 +82,7 @@ export class VoiceMesh {
     onLimited,
     iceServers,
     forceRelay = false,
+    relayFor = null,
     devices = {},
     audio = {},
   }) {
@@ -81,6 +96,11 @@ export class VoiceMesh {
     // call peer (e.g. a stranger on a meeting link) can't learn our IP. Requires
     // a TURN relay to be reachable, or the call can't connect.
     this.iceTransportPolicy = forceRelay ? "relay" : "all";
+    // relayFor(peerId) → { iceServer, circuit } | null: one more ICE server for
+    // that one connection, a member's own relay (api.callRelayFor). Both ends
+    // pick the same relay; its candidate has the lowest priority, so it is
+    // used only when nothing direct connects.
+    this.relayFor = relayFor;
     this.onRoster = onRoster || (() => {});
     this.onSpeaking = onSpeaking || (() => {});
     // onVideo(key, stream|null, meta): a remote video source appeared/vanished.
@@ -820,6 +840,12 @@ export class VoiceMesh {
     peer.lastTry = Date.now();
     try {
       peer.makingOffer = true;
+      // A restart gathers afresh: the moment to pick up a relay that was not
+      // known (identify not yet in, or the far core slow) when we started.
+      if (iceRestart && !peer.relay && this.relayFor) {
+        peer.relayReady = this._attachRelay(peerId, peer);
+        await peer.relayReady;
+      }
       if (iceRestart) {
         try {
           pc.restartIce();
@@ -840,6 +866,51 @@ export class VoiceMesh {
     }
   }
 
+  // _attachRelay asks for this connection's member relay and, when there is
+  // one, adds it to the connection's ICE servers. Never throws.
+  async _attachRelay(peerId, peer) {
+    if (!this.relayFor || peerId.startsWith("guest:")) return;
+    let r = null;
+    let timer;
+    try {
+      r = await Promise.race([
+        Promise.resolve(this.relayFor(peerId)).catch(() => null),
+        new Promise((res) => (timer = setTimeout(() => res(null), RELAY_WAIT_MS))),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!r?.iceServer || this.peers.get(peerId) !== peer || peer.pc.signalingState === "closed") return;
+    try {
+      peer.pc.setConfiguration({
+        iceServers: [...this.iceServers, r.iceServer],
+        iceTransportPolicy: this.iceTransportPolicy,
+      });
+      peer.relay = r;
+    } catch (err) {
+      console.warn("member relay", err);
+    }
+  }
+
+  // _capVideo holds every video sender on pc to bps, or lifts the hold
+  // (bps 0). Only touches a sender whose ceiling differs.
+  async _capVideo(pc, bps) {
+    for (const s of pc.getSenders()) {
+      if (s.track?.kind !== "video") continue;
+      try {
+        const p = s.getParameters();
+        if (!p.encodings?.length) continue;
+        const want = bps || undefined;
+        if (p.encodings[0].maxBitrate === want) continue;
+        if (want) p.encodings[0].maxBitrate = want;
+        else delete p.encodings[0].maxBitrate;
+        await s.setParameters(p);
+      } catch {
+        /* a webview that rejects encodings edits keeps its own ceiling */
+      }
+    }
+  }
+
   // _pollMedia asks the connection whether audio is actually arriving. The
   // connection state says a path exists; only the packet counter says anything
   // is travelling down it.
@@ -847,9 +918,14 @@ export class VoiceMesh {
     if (peer.pc.connectionState !== "connected") return;
     let packets = 0;
     let limited = false;
+    let viaRelay = false;
     try {
       const stats = await peer.pc.getStats();
       stats.forEach((r) => {
+        if (r.type === "transport" && r.selectedCandidatePairId) {
+          const pair = stats.get(r.selectedCandidatePairId);
+          viaRelay = stats.get(pair?.localCandidateId)?.candidateType === "relay";
+        }
         if (r.type === "inbound-rtp" && r.kind === "audio") packets += r.packetsReceived || 0;
         if (r.type === "outbound-rtp" && (r.qualityLimitationReason === "bandwidth" || r.qualityLimitationReason === "cpu")) {
           limited = true;
@@ -859,6 +935,13 @@ export class VoiceMesh {
       return; // a webview without getStats simply keeps the benefit of the doubt
     }
     const now = Date.now();
+    // Media through a member relay that itself rides a circuit: voice and
+    // low-bitrate video only (the relay drops what is over its own cap).
+    const cap = viaRelay && peer.relay?.circuit ? CIRCUIT_VIDEO_BPS : 0;
+    if (cap || peer.capped) {
+      peer.capped = !!cap;
+      this._capVideo(peer.pc, cap);
+    }
     peer.limited = limited;
     this.onLimited([...this.peers.values()].some((p) => p.limited));
     if (packets > peer.lastPackets) {
@@ -1099,6 +1182,10 @@ export class VoiceMesh {
     }
     if (!peer) peer = this.addPeer(from);
     if (msg.s) peer.session = msg.s;
+    // An offer or a candidate must not start gathering before the member
+    // relay is in the connection's configuration. Every signal waits on the
+    // same promise, so their order is kept.
+    await peer.relayReady;
     const { pc } = peer;
 
     try {
@@ -1173,6 +1260,9 @@ export class VoiceMesh {
       lastStatusSig: "", // so onPeerStatus only fires on a real change
     };
     this.peers.set(peerId, peer);
+    // Nothing is gathered until the relay is known: negotiation and inbound
+    // signals both wait on this (bounded by RELAY_WAIT_MS).
+    peer.relayReady = this._attachRelay(peerId, peer);
 
     const mic = this._micTrack();
     if (mic) pc.addTrack(mic, this.sendStream || this.localStream);
@@ -1197,6 +1287,7 @@ export class VoiceMesh {
     pc.onnegotiationneeded = async () => {
       try {
         peer.makingOffer = true;
+        await peer.relayReady;
         // Created explicitly (rather than the implicit setLocalDescription())
         // so the Opus parameters can be raised before the peer ever sees them.
         const offer = await pc.createOffer();

@@ -69,6 +69,10 @@ type Service struct {
 	// them directly instead of depending on the rendezvous being alive.
 	peers *PeerCache
 
+	// relay is the call media relay (mediarelay.go): its server half on a
+	// desktop, its client half everywhere.
+	relay mediaRelay
+
 	// What this device can say about who holds each leaf (seatcheck.go).
 	seatOnce    sync.Once
 	seats       *seatState
@@ -1625,6 +1629,9 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// Auto-redeem direct-message invitations pushed by a peer.
 	host.HandleDMInvites(s.handleDMInvite)
 
+	// The call media relay: serve it (desktop, switch on) and use it.
+	s.startMediaRelay()
+
 	// Inbound WebRTC signaling for voice/video.
 	host.HandleSignals(func(from peer.ID, data []byte) {
 		// Dropping their presence announcement is not enough on its own: the
@@ -3020,6 +3027,7 @@ func (s *Service) closeNow() {
 	s.stopOfferGaps()
 	s.stopGreetRetries()
 	s.closeLargeFiles()
+	s.stopMediaRelay()
 	if s.peers != nil {
 		// Flush past the write throttle: everything learned in the last few
 		// seconds of a session is exactly what the next launch wants. The

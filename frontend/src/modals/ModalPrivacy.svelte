@@ -107,8 +107,25 @@
     await refreshBio();
   }
 
+  // "Carry my own calls through this computer": { available, on } from the
+  // core; available only on a desktop, which is what can serve.
+  let ownRelay = $state(null);
+  async function toggleOwnRelay() {
+    const on = !ownRelay?.on;
+    try {
+      await api.setMediaRelay(on);
+      ownRelay = { ...ownRelay, on };
+    } catch (err) {
+      flash(humanError(err), "error");
+    }
+  }
+
   onMount(async () => {
     refreshBio();
+    api
+      .getMediaRelay()
+      .then((r) => (ownRelay = r))
+      .catch(() => {});
     try {
       const cfg = await api.callIceServers();
       mediaRelay = cfg?.relayAvailable === true;
@@ -305,6 +322,18 @@
       checked={S.prefs.noThirdPartyIce !== false}
       onclick={() => setPref("noThirdPartyIce", S.prefs.noThirdPartyIce === false)}
     />
+    {#if ownRelay?.available}
+      <SettingRow
+        icon="lock"
+        title="Carry my own calls through this computer"
+        sub={ownRelay.on
+          ? "On — a caller who can't reach you directly connects through this computer"
+          : "Off — calls connect only when the two devices reach each other"}
+        info="A phone on mobile data often cannot be reached directly, and cannot reach you either. With this on, a call you are in can pass through this computer instead: the phone sends its media over the connection the app already holds to this computer, and this computer hands it to your own call window. Nothing else is opened on your router and no outside server is involved. The media stays encrypted end to end; this computer forwards it without a key to read it. If the two of you have no direct connection at all, the call rides your rendezvous, held to voice and low-quality video. It only ever carries calls you are in yourself."
+        checked={ownRelay.on}
+        onclick={toggleOwnRelay}
+      />
+    {/if}
     <SettingRow
       icon="eye"
       title="Let others peek at my screen share"

@@ -33,6 +33,12 @@ type NetConfig struct {
 	// relay and no rendezvous in the path. 0 (the default) takes a fresh
 	// ephemeral port every launch, which no forwarding rule can follow.
 	ListenPort int `json:"listenPort,omitempty"`
+
+	// MediaRelayOff turns off "Carry my own calls through this computer": the
+	// desktop's embedded call media relay (internal/mediarelay), which carries
+	// a call's media between this machine and a caller who cannot reach it
+	// directly. On by default, hence the negative: an absent field is on.
+	MediaRelayOff bool `json:"mediaRelayOff,omitempty"`
 }
 
 // validListenPort reports whether p is a port a user can pin. 0 means "off".
@@ -127,6 +133,14 @@ func SaveBootstrap(dataDir string, addrs []string) error {
 func SavePublicDHT(dataDir string, on bool) error {
 	c := LoadNetConfig(dataDir)
 	c.PublicDHT = on
+	return SaveNetConfig(dataDir, c)
+}
+
+// SaveMediaRelay turns the own-call media relay on or off, preserving the rest
+// of the file. The running service is told separately (Service.SetMediaRelay).
+func SaveMediaRelay(dataDir string, on bool) error {
+	c := LoadNetConfig(dataDir)
+	c.MediaRelayOff = !on
 	return SaveNetConfig(dataDir, c)
 }
 
