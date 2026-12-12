@@ -1,4 +1,5 @@
 <script>
+  import { mutedTitle } from "./lib/muteend.js";
   import { own } from "./lib/lookup.js";
   // Right panel: guild members (with the fingerprint-verification card) and
   // the "local peers" network log. Rows are proper buttons; the owner's kick
@@ -362,7 +363,7 @@
               <span class="pending-badge" title="Added — they'll appear once they accept &amp; sync">Pending</span>
             {/if}
             {#if mem.mutedUntil > Date.now() / 1000}
-              <span class="muted-badge" title="Muted"><Icon name="micOff" size={11} /></span>
+              <span class="muted-badge" title={mutedTitle(mem.mutedUntil)}><Icon name="micOff" size={11} /></span>
             {/if}
             {#if isBlocked(mem.fingerprint)}
               <span class="blocked-badge" title="Blocked on this device — you don't see what they post">

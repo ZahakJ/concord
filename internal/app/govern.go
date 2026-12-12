@@ -834,7 +834,8 @@ func (s *Service) UnbanMember(guildID, targetFpr string) error {
 
 // MuteMember times a member out for the given number of minutes (advisory —
 // honest clients drop a muted member's messages until it lifts). Requires
-// mute-members.
+// mute-members. minutes < 0 (MuteNoEnd) mutes with no end: until someone
+// unmutes them, which is how a bot is made listen-only.
 func (s *Service) MuteMember(guildID, targetFpr string, minutes int, reason string) error {
 	if !s.hasPerm(guildID, PermMuteMembers) {
 		return fmt.Errorf("app: you don't have permission to mute members")
@@ -842,24 +843,45 @@ func (s *Service) MuteMember(guildID, targetFpr string, minutes int, reason stri
 	if !s.outranks(guildID, s.id.Fingerprint(), targetFpr) {
 		return errOutranked
 	}
-	if minutes <= 0 {
-		minutes = 10
-	}
-	// A week is the ceiling the picker offers. Clamped HERE as well as in the
-	// UI so a hand-made call cannot write a mute that outlives the guild — the
-	// replay stores whatever deadline the op names, and unlike slow mode there
-	// is no natural bound on a timestamp.
-	if minutes > maxMuteMinutes {
-		minutes = maxMuteMinutes
-	}
-	until := time.Now().Add(time.Duration(minutes) * time.Minute).Unix()
+	until := muteDeadline(time.Now(), minutes)
 	return s.issueGovOp(guildID, govOp{Type: "mute", Target: targetFpr, Until: until, Name: sanitizeReason(reason)})
 }
 
-// maxMuteMinutes is one week — the longest the duration picker offers. Past
-// this a mute is really a kick, and saying so is better than a timeout nobody
-// remembers setting.
+// muteDeadline turns a picked duration into the unix second the mute lifts.
+//
+// 0 is the old default of ten minutes. A finite mute is clamped to a week HERE
+// as well as in the UI, so a hand-made call cannot write a timed mute that
+// outlives the guild — the replay stores whatever deadline the op names, and
+// unlike slow mode there is no natural bound on a timestamp. The one mute
+// past a week is the deliberate one, MuteNoEnd, and it is a fixed, named
+// instant rather than "a very large number of minutes".
+func muteDeadline(now time.Time, minutes int) int64 {
+	if minutes < 0 {
+		return MuteForever
+	}
+	if minutes == 0 {
+		minutes = 10
+	}
+	if minutes > maxMuteMinutes {
+		minutes = maxMuteMinutes
+	}
+	return now.Add(time.Duration(minutes) * time.Minute).Unix()
+}
+
+// maxMuteMinutes is one week — the longest timed mute the picker offers. Past
+// this a timeout is really something else: a kick, or a mute with no end that
+// says so.
 const maxMuteMinutes = 7 * 24 * 60
+
+// MuteNoEnd is the minutes value that asks for a mute with no end.
+const MuteNoEnd = -1
+
+// MuteForever is the deadline a mute with no end carries: the last second of
+// 9999-12-31 UTC. Not MaxInt64: every client already treats Until as a date
+// (it formats it, subtracts now from it, multiplies it by 1000 in JavaScript),
+// and this one survives all of that. Clients that predate it simply see a
+// mute that ends in the year 9999, which is the right behaviour.
+const MuteForever int64 = 253402300799
 
 // RetentionSeconds is the policy that applies to one channel, in seconds
 // (0 = keep everything): the channel's override if it has one, else the

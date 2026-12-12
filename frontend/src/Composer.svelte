@@ -4,6 +4,7 @@
   // autocomplete, emoji picker, image attach (button/paste/drop via parent),
   // typing signals, reply banner, and ArrowUp-in-empty-composer to edit your
   // last message.
+  import { mutedNote, muteHasNoEnd } from "./lib/muteend.js";
   import Icon from "./Icon.svelte";
   import QuoteLine from "./QuoteLine.svelte";
   import FormatBar from "./FormatBar.svelte";
@@ -215,6 +216,12 @@
     clearTimeout(muteTimer);
     const until = myMutedUntil;
     if (!until) return;
+    // A mute with no end lifts only by an unmute, which arrives as a new
+    // myMutedUntil and re-runs this; there is nothing to count down to.
+    if (muteHasNoEnd(until)) {
+      mutedNow = Math.floor(Date.now() / 1000);
+      return;
+    }
     const tick = () => {
       mutedNow = Math.floor(Date.now() / 1000);
       const left = until * 1000 - Date.now();
@@ -228,22 +235,12 @@
     return () => clearTimeout(muteTimer);
   });
   const muted = $derived(myMutedUntil > mutedNow);
-  function muteLeft(secs) {
-    if (secs <= 90) return `${Math.max(1, secs)} seconds`;
-    const m = Math.round(secs / 60);
-    if (m < 60) return `${m} minute${m === 1 ? "" : "s"}`;
-    const h = Math.round(secs / 3600);
-    if (h < 48) return `${h} hour${h === 1 ? "" : "s"}`;
-    const d = Math.round(secs / 86400);
-    return `${d} day${d === 1 ? "" : "s"}`;
-  }
-
   const lockedNote = $derived.by(() => {
     if (evicted === "banned") return "You were banned from this guild.";
     if (evicted) return "You're no longer a member of this guild.";
     if (closedPost)
       return ch.lockedName ? `This post is closed — ${ch.lockedName} closed it.` : "This post is closed.";
-    if (muted) return `You're muted here — you can post again in ${muteLeft(myMutedUntil - mutedNow)}.`;
+    if (muted) return mutedNote(myMutedUntil, mutedNow);
     if (!canPostHere) return "Only moderators can post here";
     return "";
   });
