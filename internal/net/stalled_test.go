@@ -42,6 +42,7 @@ func connectedPair(t *testing.T, ctx context.Context) (*Host, *Host) {
 // request has an effect the requester must not walk away from; they are
 // bounded, just not by a two-second context, so they are not timed here.)
 func TestStalledRespondersDoNotHoldTheRequester(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -85,6 +86,7 @@ func TestStalledRespondersDoNotHoldTheRequester(t *testing.T) {
 // fetch allows for an answer. The context bounds how long the peer may take to
 // START answering; a reply that keeps moving may then take as long as it needs.
 func TestSlowAttachmentOutlivesItsContext(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

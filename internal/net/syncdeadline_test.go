@@ -18,6 +18,7 @@ import (
 // later catch-up between the two for good. The request must give up when its
 // context does.
 func TestSyncRequestHonoursItsContext(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}

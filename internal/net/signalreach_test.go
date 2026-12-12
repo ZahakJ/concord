@@ -57,6 +57,7 @@ func TestSignalReachesAPeerWeAreNotConnectedTo(t *testing.T) {
 // A signal is bounded: a peer that cannot be found fails in seconds, not
 // whenever the caller's context ends.
 func TestSignalToAnUnreachablePeerFailsInBoundedTime(t *testing.T) {
+	t.Parallel()
 	idA, _ := identity.Generate()
 	idB, _ := identity.Generate()
 	b := newTestHost(t, idB)

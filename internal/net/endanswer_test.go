@@ -53,6 +53,7 @@ var transports = []struct{ name, addr string }{
 // reading when the half-close arrives, so the half-close succeeds and the
 // answer is read.
 func TestRequesterBefore061GetsEveryAnswer(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
@@ -130,6 +131,7 @@ func requestAsBefore061(t *testing.T, a *Host, to peer.ID, proto protocol.ID, an
 // never half-closes still gets its answer at once, and the responder lets
 // go of the stream after answerDrain.
 func TestEndAnswerDoesNotHoldTheAnswer(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("network integration test")
 	}
