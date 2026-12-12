@@ -304,14 +304,16 @@ func TestSyncedCommitVerifiedBeforeRead(t *testing.T) {
 	modLeaf, _, _ := s.member.mls.LeafAt(ctx, s.gid, modIdx)
 	epoch, _ := s.mod.mls.Epoch(ctx, s.gid)
 
-	serve := func(commits ...[]byte) {
+	// serve answers the mod's next sync with commits, naming claim as the
+	// responder's epoch.
+	serve := func(claim uint64, commits ...[]byte) {
 		served := false
 		reply := syncAskFunc(func(ctx context.Context, to peer.ID, req []byte) ([]byte, error) {
 			if served {
-				return json.Marshal(syncResponse{Epoch: epoch + 1})
+				return json.Marshal(syncResponse{Epoch: claim})
 			}
 			served = true
-			return json.Marshal(syncResponse{Commits: commits, Epoch: epoch + 1})
+			return json.Marshal(syncResponse{Commits: commits, Epoch: claim})
 		})
 		s.mod.requestSync.Store(&reply)
 		defer s.mod.requestSync.Store(nil)
@@ -322,7 +324,13 @@ func TestSyncedCommitVerifiedBeforeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serve(reframeCommit(t, raw, ownerIdx, epoch))
+	// The forged answer names the mod's own epoch. Naming one past it, with
+	// no payload, is a behind-claim (sync.go): it raises the flag and starts a
+	// real heal in the background, and since the owner below moves ahead
+	// without publishing, that heal ends in a re-add at the owner's epoch and
+	// races the genuine commit this test serves next. Claims have their own
+	// tests; this one is about the commit.
+	serve(epoch, reframeCommit(t, raw, ownerIdx, epoch))
 	if v := s.mod.EvictedFrom(s.g.ID); v != "" {
 		t.Fatalf("a synced commit that does not verify recorded a removal: %q", v)
 	}
@@ -345,7 +353,7 @@ func TestSyncedCommitVerifiedBeforeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serve(good)
+	serve(epoch+1, good)
 	if e, _ := s.mod.mls.Epoch(ctx, s.gid); e != epoch+1 {
 		t.Fatalf("the genuine commit did not apply: epoch %d, want %d", e, epoch+1)
 	}
