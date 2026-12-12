@@ -107,7 +107,10 @@ func (c *Client) serve(sh *shim, relay peer.ID, channel string) {
 			return
 		}
 		sh.mu.Lock()
-		if len(sh.conns) >= maxStreamsPerPeer {
+		// Wider than the relay's per-peer quota on purpose: a local process
+		// that opens connections it cannot authenticate is cut by the relay
+		// within authWait, and must not hold the webview's own slots here.
+		if len(sh.conns) >= maxShimConns {
 			sh.mu.Unlock()
 			_ = lc.Close()
 			continue

@@ -39,10 +39,13 @@ test("relay-only ICE: the call connects through the member relay and audio flows
     assert.deepEqual(st, { available: true, on: true }, `${p.name}'s own-call relay is on by default`);
   }
 
+  // Relay-only ICE with the member relay as the only server (internal/app/ice.go).
+  for (const p of [alice, bashir]) {
+    p.env.CONCORD_E2E_PEER_RELAY_ONLY = "1";
+    await p.restart();
+  }
   const a = await alice.open({ viewport: "laptop", watchMedia: true });
   const b = await bashir.open({ viewport: "laptop", watchMedia: true });
-  // Read when a call starts: no other server, no candidate that is not relayed.
-  for (const app of [a, b]) await app.page.evaluate(() => (window.__concordPeerRelayOnly = true));
 
   step("Alice calls, Bashir answers");
   await a.openDM("Bashir");
@@ -66,7 +69,9 @@ test("relay-only ICE: the call connects through the member relay and audio flows
     for (const p of ps) {
       assert.equal(p.local, "relay", `${app.peer.name}'s side of the pair is relayed: ${JSON.stringify(p)}`);
       assert.equal(p.remote, "relay", `the far side of ${app.peer.name}'s pair is relayed: ${JSON.stringify(p)}`);
-      assert.equal(p.localAddr, "192.0.2.1", `relayed by the member relay, not some other TURN: ${JSON.stringify(p)}`);
+      assert.match(p.localAddr, /^192\.0\.2\.\d+$/, `relayed by the member relay, not some other TURN: ${JSON.stringify(p)}`);
+      assert.match(p.remoteAddr, /^192\.0\.2\.\d+$/, `the far end allocated on the same relay: ${JSON.stringify(p)}`);
+      assert.notEqual(p.localAddr, p.remoteAddr, "each allocation has an address of its own");
       assert.equal(p.proto, "tcp", "the webview reaches the relay over TURN/TCP on loopback");
     }
   }
@@ -91,9 +96,12 @@ test("relay-only ICE with the relay switched off on both: no path, nothing prete
   for (const p of [alice, bashir]) {
     assert.deepEqual(await p.rpc("GetMediaRelay"), { available: true, on: false });
   }
+  for (const p of [alice, bashir]) {
+    p.env.CONCORD_E2E_PEER_RELAY_ONLY = "1";
+    await p.restart();
+  }
   const a = await alice.open({ viewport: "laptop", watchMedia: true });
   const b = await bashir.open({ viewport: "laptop", watchMedia: true });
-  for (const app of [a, b]) await app.page.evaluate(() => (window.__concordPeerRelayOnly = true));
   await a.openDM("Bashir");
   await a.page.getByRole("button", { name: "Start a call" }).click();
   await bar(a).waitFor({ timeout: 30000 });

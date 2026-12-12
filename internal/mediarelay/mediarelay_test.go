@@ -192,7 +192,7 @@ func TestTunnelRelaysBetweenPhoneAndDesk(t *testing.T) {
 		t.Fatalf("desk allocate on loopback: %v", err)
 	}
 	for _, rc := range []net.PacketConn{prc, drc} {
-		if ip := rc.LocalAddr().(*net.UDPAddr).IP; !ip.Equal(relayIP) {
+		if ip := rc.LocalAddr().(*net.UDPAddr).IP; !relayedIP(ip) {
 			t.Fatalf("relayed address %s is not the synthetic one", rc.LocalAddr())
 		}
 	}
@@ -480,20 +480,34 @@ func TestSwitchRateAndIsolation(t *testing.T) {
 	if d := a.delivered.Load(); d == 0 || d > 6 {
 		t.Fatalf("delivered %d of %d packets over the burst", d, sent)
 	}
-	// b2's port exists only in call b: from call a it is nobody.
-	before := a.delivered.Load()
+	// b2's address exists only in call b: from call a the same address is
+	// a's own second allocation, never b's.
 	time.Sleep(100 * time.Millisecond) // refill a little
-	if b2.LocalAddr().(*net.UDPAddr).Port == a2.LocalAddr().(*net.UDPAddr).Port {
-		// Same number, different call: a's own allocation gets it, never b's.
-		_, _ = a1.WriteTo(pkt[:10], b2.LocalAddr())
-		select {
-		case <-b2.in:
-			t.Fatal("a packet crossed between calls")
-		default:
-		}
+	if !b2.LocalAddr().(*net.UDPAddr).IP.Equal(a2.LocalAddr().(*net.UDPAddr).IP) {
+		t.Fatal("calls should number their allocations alike")
+	}
+	_, _ = a1.WriteTo(pkt[:10], b2.LocalAddr())
+	select {
+	case <-b2.in:
+		t.Fatal("a packet crossed between calls")
+	default:
+	}
+	// Every allocation has its own IP, and permissions go by IP.
+	if a1.LocalAddr().(*net.UDPAddr).IP.Equal(a2.LocalAddr().(*net.UDPAddr).IP) {
+		t.Fatal("two allocations share an IP")
+	}
+	if !a.permit(nil, a2.LocalAddr().(*net.UDPAddr).IP) || a.permit(nil, net.IPv4(192, 0, 2, 200)) {
+		t.Fatal("permit is not exactly the live allocations")
+	}
+	// Oversized datagrams are not relayed.
+	before2 := a.delivered.Load()
+	time.Sleep(300 * time.Millisecond)
+	_, _ = a1.WriteTo(make([]byte, maxDatagram+1), a2.LocalAddr())
+	if a.delivered.Load() != before2 {
+		t.Fatal("an oversized datagram was relayed")
 	}
 	_, _ = a1.WriteTo(pkt[:10], &net.UDPAddr{IP: net.IPv4(8, 8, 8, 8), Port: 53})
-	if a.delivered.Load() > before+1 {
+	if a.delivered.Load() != before2 {
 		t.Fatal("a packet to a real address was delivered")
 	}
 	// Over the per-call allocation quota.
@@ -597,5 +611,82 @@ func TestLocalGrantReused(t *testing.T) {
 		if g != first {
 			t.Fatalf("local grant %d differs from the first", i+2)
 		}
+	}
+}
+
+// On a circuit, media frames over the rate are dropped whole, and the TURN
+// conversation itself (STUN frames) always passes.
+func TestCircuitConnDropsWholeMediaFrames(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	cn := &conn{Conn: b, limit: newBucket(func() float64 { return 400 })} // 100-byte burst
+	stunMsg := append([]byte{0x00, 0x01, 0x00, 0x04}, make([]byte, 20)...)
+	chData := func(n int) []byte {
+		f := []byte{0x40, 0x00, byte(n >> 8), byte(n)}
+		return append(f, make([]byte, (n+3)&^3)...)
+	}
+	go func() {
+		var all []byte
+		for i := 0; i < 5; i++ {
+			all = append(all, chData(37)...) // 44 bytes on the wire
+		}
+		all = append(all, stunMsg...)
+		_, _ = a.Write(all)
+		_ = a.Close()
+	}()
+	var got [][]byte
+	buf := make([]byte, 1500)
+	for {
+		n, err := cn.Read(buf)
+		if err != nil {
+			break
+		}
+		got = append(got, append([]byte(nil), buf[:n]...))
+	}
+	if len(got) < 2 || len(got) > 4 {
+		t.Fatalf("%d frames handed up, want the burst's two media frames and the STUN one", len(got))
+	}
+	for _, f := range got[:len(got)-1] {
+		if len(f) != 44 || f[0] != 0x40 {
+			t.Fatalf("a media frame was cut: % x", f[:4])
+		}
+	}
+	if last := got[len(got)-1]; len(last) != len(stunMsg) || last[0] != 0 {
+		t.Fatal("the STUN frame did not pass")
+	}
+}
+
+func TestSilentTunnelCut(t *testing.T) {
+	r := newRig(t)
+	r.srv.authWait = 200 * time.Millisecond
+	ph, cl := r.phone(t, true)
+	if _, err := cl.Grant(context.Background(), r.desk.ID(), testChannel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawTURN(ph, r.desk.ID()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && r.srv.Stats().Streams > 0 {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if st := r.srv.Stats(); st.Streams != 0 {
+		t.Fatalf("an unauthenticated tunnel kept its slot: %+v", st)
+	}
+}
+
+func TestOpenRateLimited(t *testing.T) {
+	r := newRig(t)
+	r.srv.admitWait = 0
+	_, cl := r.phone(t, false) // refused anyway: only the door is measured
+	reset := 0
+	for i := 0; i < int(opensBurst)+4; i++ {
+		_, err := cl.Grant(context.Background(), r.desk.ID(), testChannel)
+		if err != nil && !strings.Contains(err.Error(), "relay refused") {
+			reset++ // reset at the door, never answered
+		}
+	}
+	if reset == 0 {
+		t.Fatal("a peer opened streams past its rate")
 	}
 }

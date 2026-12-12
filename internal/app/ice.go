@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -33,6 +34,11 @@ type IceConfig struct {
 	// RelayAvailable is true when a TURN relay is configured, i.e. when hiding
 	// your IP is actually possible. The privacy page says so without it.
 	RelayAvailable bool `json:"relayAvailable"`
+	// PeerRelayOnly is for the browser suite only: calls use relay-only ICE
+	// with the member relay as their one server, so a spec can prove media
+	// crosses it. Set only by CONCORD_E2E_PEER_RELAY_ONLY=1 in the core's
+	// environment, which the e2e harness alone sets.
+	PeerRelayOnly bool `json:"peerRelayOnly,omitempty"`
 }
 
 // defaultIce is the fallback when the rendezvous serves no ICE configuration:
@@ -50,6 +56,9 @@ var defaultIce = IceConfig{
 // it degrades to no servers of the rendezvous's (see defaultIce) — a call is
 // never blocked by the relay being absent or unreachable.
 func (s *Service) CallIceServers() IceConfig {
+	if os.Getenv("CONCORD_E2E_PEER_RELAY_ONLY") == "1" {
+		return IceConfig{IceServers: []IceServer{}, PeerRelayOnly: true}
+	}
 	base := s.guestGatewayBase()
 	if base == "" {
 		return defaultIce

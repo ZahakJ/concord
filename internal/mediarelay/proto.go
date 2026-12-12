@@ -46,6 +46,8 @@ const (
 	// TURN/TCP connection and carries one allocation; an ICE restart opens a
 	// new one before the old one goes, so one is not enough.
 	maxStreamsPerPeer = 4
+	// maxShimConns bounds connections on a phone-side pipe.
+	maxShimConns = 16
 	// maxGrantsPerPeer bounds the credentials one peer holds for one call.
 	maxGrantsPerPeer = 4
 	// maxLoopConns bounds connections on a call's own loopback listener.
@@ -59,10 +61,10 @@ const (
 	// and globalRate the ceiling for everything this node relays (20 Mbit/s).
 	allocRate  = 4e6 / 8
 	globalRate = 20e6 / 8
-	// circuitRate is the per-allocation ceiling while the call rides a relay
-	// circuit (the rendezvous) rather than a direct connection: voice and
-	// low-bitrate video, about 512 kbit/s. The page caps its video encoder to
-	// 300 kbit/s in that case; this is the backstop.
+	// circuitRate is the ceiling, each way, on a tunnelled connection that
+	// rides a relay circuit (the rendezvous) rather than a direct connection:
+	// voice and low-bitrate video, about 512 kbit/s. The page caps its video
+	// encoder to 300 kbit/s in that case; this is the backstop.
 	circuitRate = 512e3 / 8
 	// bucketSeconds is how much burst a bucket holds, in seconds of its rate.
 	bucketSeconds = 0.25
@@ -80,6 +82,17 @@ const (
 	idleAfter = 30 * time.Second
 	// headerWait bounds the first frame of a stream.
 	headerWait = 10 * time.Second
+	// authWait cuts a connection that has not authenticated by then.
+	authWait = 5 * time.Second
+	// admitWait is how long a grant request waits for Admit to say yes: the
+	// far page can ask a moment before this node's page lets its peer in.
+	admitWait = 3 * time.Second
+	admitPoll = 200 * time.Millisecond
+	// maxPending bounds streams still in their first frame, all peers.
+	maxPending = 16
+	// opensPerSecond and opensBurst bound how fast one peer opens streams.
+	opensPerSecond = 2.0
+	opensBurst     = 16.0
 	// holePunchWait is how long the client gives a relayed libp2p connection
 	// to become direct before opening a tunnel over the circuit.
 	holePunchWait = time.Second

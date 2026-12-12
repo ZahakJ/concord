@@ -47,8 +47,13 @@ func TestMediaRelayAdmissionAndSelection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := a.mediaRelayAdmit(b.host.PeerID(), channel); err != nil {
-		t.Fatalf("a member in the call refused: %v", err)
+	waitUntil(t, 20*time.Second, func() bool {
+		return a.inVoiceRoster(channel, b.host.PeerID()) && b.inVoiceRoster(channel, a.host.PeerID())
+	}, "the two never heard each other join")
+	// In the room, but this node's page has not connected to them: a lock
+	// may be keeping them out, and only the page knows.
+	if err := a.mediaRelayAdmit(b.host.PeerID(), channel); err == nil {
+		t.Fatal("admitted a peer this node's page never let in")
 	}
 	if err := a.mediaRelayAdmit(c.host.PeerID(), channel); err == nil {
 		t.Fatal("a stranger admitted")
@@ -81,6 +86,14 @@ func TestMediaRelayAdmissionAndSelection(t *testing.T) {
 		if !strings.HasPrefix(u, "turn:127.0.0.1:") || !strings.HasSuffix(u, "?transport=tcp") || r.IceServer.Username == "" || r.IceServer.Credential == "" {
 			t.Fatalf("relay entry %+v", r.IceServer)
 		}
+	}
+	// Now the relay's own page has asked for the other: it is admitted.
+	relayNode, otherNode := a, b
+	if b.PeerID() == low {
+		relayNode, otherNode = b, a
+	}
+	if err := relayNode.mediaRelayAdmit(otherNode.host.PeerID(), channel); err != nil {
+		t.Fatalf("a member in the call, let in by the page, refused: %v", err)
 	}
 	if ra.IceServer.URLs[0] == rb.IceServer.URLs[0] {
 		t.Fatal("both webviews were sent to one loopback port: one of them must be a pipe")

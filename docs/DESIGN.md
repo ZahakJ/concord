@@ -1738,8 +1738,11 @@ desktop webview --TURN/TCP, loopback--------------------------------------+
 
 The desktop runs pion's TURN server in-process. Its clients arrive as libp2p
 streams on `/concord/mediarelay/1.0.0` rather than as TCP connections, and its
-relayed addresses are in-memory queues at 192.0.2.1 (a documentation address
-nobody owns) rather than UDP sockets. Both webviews allocate on that one server,
+relayed addresses are in-memory queues rather than UDP sockets. Each allocation
+gets an address of its own in 192.0.2.0/24 (then 100.64.0.0/10), ranges no
+webview can reach any other way; one address per allocation matters because a
+TURN permission is granted per IP, and the relay admits a permission only
+towards a live allocation of the same call. Both webviews allocate on that one server,
 so the packets between their two allocations never leave the process. The relay
 binds no UDP port and has no code path that sends to an IP address, so it
 cannot be an open relay, an amplifier or a pivot; a test counts the process's
@@ -1750,16 +1753,24 @@ that copies bytes into the stream; it parses no TURN.
 peer must be a member of a guild this node shares or a known contact, and not
 blocked. The first frame names a channel, and the desktop checks by its own MLS
 roster that the requester may take part in that channel's calls (`callMember`),
-and that the desktop is itself in that call: in this first stage it relays only
-calls it is an endpoint of. The answer is a TURN credential minted for that
+that the requester is in this node's voice roster for the room, that this
+node's own page has opened a connection to it (the page is what knows who is
+past a lock), and that the desktop is itself in that call: in this first stage
+it relays only calls it is an endpoint of. The answer is a TURN credential minted for that
 peer ID and that call, refused from any other connection: the TURN
 authentication handler maps each stream's synthetic client address back to the
 peer it came from. A credential must be used within 60 seconds and then lasts
 as long as its peer keeps passing the roster check, which runs again every 30
 seconds; a removed or banned member loses the relay within one check, closing
 for this service the gap in §13. Quotas: 8 tunnelled streams per node, 4 per
-peer per call, 4 Mbit/s per allocation and 20 Mbit/s per node, enforced by
-dropping, never by queueing.
+peer per call, 16 streams still in their first frame, a per-peer rate on opening
+streams, 4 credentials per peer per call (the oldest one no live connection
+uses is retired), 4 Mbit/s per allocation and 20 Mbit/s per node, datagrams of
+at most 2 KiB, all enforced by dropping, never by queueing. A connection that
+has not authenticated within 5 seconds is cut, and so is one idle for 30.
+Identify advertises the protocol to every peer it talks to; libp2p offers no
+per-peer protocol list, so a stranger learns that a desktop serves, and is
+refused at the gate.
 
 **Which relay.** Both ends must allocate on the same server, because a relayed
 address means something only inside it. Each side decides alone: whichever end
@@ -1772,8 +1783,8 @@ carries a call only when nothing direct connects. It is not a third party, so
 **Over the rendezvous circuit.** When the two cores have no direct libp2p
 connection either, the tunnel rides their circuit through the rendezvous as one
 more stream. The rendezvous then carries call ciphertext, as it already carries
-chat. The page holds video to 300 kbit/s on such a path and the relay drops
-anything above 512 kbit/s per allocation, so voice comes first and the
+chat. The page holds video to 300 kbit/s on such a path and the relay drops whole
+media frames above 512 kbit/s each way on a connection that rides a circuit, so voice comes first and the
 rendezvous's small machine is not asked to carry video calls. The client gives
 hole punching a second before it commits a tunnel to a circuit, since a stream
 stays on the connection it was opened on. libp2p prefers QUIC where both ends

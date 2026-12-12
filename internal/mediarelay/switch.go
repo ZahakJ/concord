@@ -8,14 +8,41 @@ import (
 	"time"
 )
 
-// relayIP is the address every relayed transport address carries. It is in
-// TEST-NET-1 (RFC 5737), which no host on the internet has, so a relayed
-// candidate can never be mistaken for, or routed to, a real machine.
+// relayIP is the first relayed address of a call and the address the tunnel
+// listener reports as its own. It is in TEST-NET-1 (RFC 5737), which no host
+// on the internet has.
 var relayIP = net.IPv4(192, 0, 2, 1).To4()
 
-// relayPortBase is where relayed ports start. The ports name allocations in
-// one call's switch and nothing else; no socket is bound on them.
-const relayPortBase = 40000
+// Every allocation gets an IP of its own, because a TURN permission is per IP
+// (RFC 8656 §9): two allocations behind one IP would let a permission granted
+// to one admit the other. The first 254 of a call come from TEST-NET-1
+// (192.0.2.1-254), the rest from the shared address space 100.64.0.0/10,
+// neither of which a webview can reach any other way. The port carries no
+// meaning; no socket is bound on it.
+const (
+	relayPort     = 40000
+	sharedSpace   = 1 << 22 // addresses in 100.64.0.0/10
+	maxDatagram   = 2048    // larger than any packet WebRTC sends
+	testNet1Hosts = 254
+)
+
+// allocIP is the n-th relayed address of a call (n from 0).
+func allocIP(n uint32) net.IP {
+	if n < testNet1Hosts {
+		return net.IPv4(192, 0, 2, byte(n+1)).To4()
+	}
+	n = (n - testNet1Hosts) % sharedSpace
+	return net.IPv4(100, 64|byte(n>>16), byte(n>>8), byte(n)).To4()
+}
+
+// relayedIP reports whether ip is one this package hands out.
+func relayedIP(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	return (ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 2) || (ip4[0] == 100 && ip4[1]&0xc0 == 64)
+}
 
 // datagram is one packet on its way from one allocation to another.
 type datagram struct {
@@ -30,8 +57,8 @@ type datagram struct {
 // not by filter, but because there is no code path to the network.
 type memSwitch struct {
 	mu    sync.Mutex
-	next  int
-	conns map[int]*memPC
+	next  uint32
+	conns map[string]*memPC // by relayed IP
 
 	// rate returns the per-allocation rate in bytes per second, read on every
 	// packet so a call that turns out to ride a circuit is capped from then on.
@@ -44,7 +71,7 @@ type memSwitch struct {
 }
 
 func newSwitch(rate func() float64, global *bucket) *memSwitch {
-	return &memSwitch{conns: map[int]*memPC{}, rate: rate, global: global}
+	return &memSwitch{conns: map[string]*memPC{}, rate: rate, global: global}
 }
 
 // errAllocations is returned when a call already holds as many allocations as
@@ -57,19 +84,33 @@ func (s *memSwitch) alloc() (*memPC, error) {
 	if len(s.conns) >= maxAllocsPerCall {
 		return nil, errAllocations
 	}
-	// Ports only ever grow within a call, so an address that has been
-	// released is never handed to a different allocation while a peer may
-	// still be sending to it.
-	s.next++
+	// Addresses only move forward within a call, so a released one is not
+	// handed to another allocation while a peer may still be sending to it,
+	// until the pool wraps; a wrapped address still in use is skipped.
+	var ip net.IP
+	for {
+		ip = allocIP(s.next)
+		s.next++
+		if s.conns[ip.String()] == nil {
+			break
+		}
+	}
 	c := &memPC{
 		s:      s,
-		addr:   &net.UDPAddr{IP: relayIP, Port: relayPortBase + s.next},
+		addr:   &net.UDPAddr{IP: ip, Port: relayPort},
 		in:     make(chan datagram, 256),
 		closed: make(chan struct{}),
 		bucket: newBucket(s.rate),
 	}
-	s.conns[c.addr.Port] = c
+	s.conns[ip.String()] = c
 	return c, nil
+}
+
+// live reports whether ip is an allocation of this call right now.
+func (s *memSwitch) live(ip net.IP) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conns[ip.String()] != nil
 }
 
 func (s *memSwitch) count() int {
@@ -134,7 +175,7 @@ func (c *memPC) WriteTo(b []byte, a net.Addr) (int, error) {
 	default:
 	}
 	u, ok := a.(*net.UDPAddr)
-	if !ok || !u.IP.Equal(relayIP) {
+	if !ok || !relayedIP(u.IP) || len(b) > maxDatagram {
 		c.s.dropped.Add(1)
 		return len(b), nil
 	}
@@ -143,9 +184,9 @@ func (c *memPC) WriteTo(b []byte, a net.Addr) (int, error) {
 		return len(b), nil
 	}
 	c.s.mu.Lock()
-	dst := c.s.conns[u.Port]
+	dst := c.s.conns[u.IP.String()]
 	c.s.mu.Unlock()
-	if dst == nil {
+	if dst == nil || dst.addr.Port != u.Port {
 		c.s.dropped.Add(1)
 		return len(b), nil
 	}
@@ -162,7 +203,9 @@ func (c *memPC) Close() error {
 	c.once.Do(func() {
 		close(c.closed)
 		c.s.mu.Lock()
-		delete(c.s.conns, c.addr.Port)
+		if c.s.conns[c.addr.IP.String()] == c {
+			delete(c.s.conns, c.addr.IP.String())
+		}
 		c.s.mu.Unlock()
 	})
 	return nil
@@ -205,9 +248,9 @@ func (g generator) AllocateConn(string, int) (net.Conn, net.Addr, error) {
 	return nil, nil, errors.New("mediarelay: TCP relaying is not offered")
 }
 
-// permit is pion's PermissionHandler: a client may open a permission towards
-// a relayed address of this relay and nothing else.
-func permit(_ net.Addr, ip net.IP) bool { return ip.Equal(relayIP) }
+// permit is pion's PermissionHandler for one call: a client may open a
+// permission towards a live allocation of that call and nothing else.
+func (s *memSwitch) permit(_ net.Addr, ip net.IP) bool { return s.live(ip) }
 
 // bucket is a token bucket that refuses rather than waits.
 type bucket struct {
