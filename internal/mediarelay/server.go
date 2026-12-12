@@ -1,0 +1,679 @@
+package mediarelay
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
+	"github.com/pion/logging"
+	"github.com/pion/turn/v4"
+)
+
+// Config is what the app gives the relay.
+type Config struct {
+	// Self is this node's peer ID: the owner of its own loopback listener.
+	Self peer.ID
+	// Gate is asked about a stream's remote peer before a byte of the stream
+	// is read. The app answers with "a member of a guild we share, or a known
+	// contact"; anyone else's stream is reset.
+	Gate func(peer.ID) bool
+	// Admit decides whether p may relay through this node for channel now:
+	// the switch is on, p is a member of the channel's call by this node's
+	// own roster, and (stage 1) this node is in that call. Asked at the first
+	// frame of every stream and again every recheck for as long as it lives.
+	// Self is asked too, for the node's own webview.
+	Admit func(p peer.ID, channel string) error
+}
+
+// Server is the desktop half: pion/turn behind libp2p streams and a loopback
+// listener, one TURN server and one in-memory switch per call.
+type Server struct {
+	cfg    Config
+	global *bucket
+
+	mu      sync.Mutex
+	calls   map[string]*call
+	streams int // tunnelled streams, all calls
+	seq     uint32
+	closed  bool
+
+	// Tunables, for tests.
+	recheck  time.Duration
+	idle     time.Duration
+	grantTTL time.Duration
+}
+
+// NewServer returns a relay with no calls. It binds nothing until a grant is
+// asked for.
+func NewServer(cfg Config) *Server {
+	return &Server{
+		cfg:      cfg,
+		global:   newBucket(func() float64 { return globalRate }),
+		calls:    map[string]*call{},
+		recheck:  recheckEvery,
+		idle:     idleAfter,
+		grantTTL: grantTTL,
+	}
+}
+
+// Errors a requester may see. They name the rule, never the roster.
+var (
+	ErrRefused = errors.New("mediarelay: not admitted")
+	ErrQuota   = errors.New("mediarelay: relay is busy")
+	ErrClosed  = errors.New("mediarelay: relay is off")
+)
+
+// call is one channel's relay: its TURN server, switch and listeners.
+type call struct {
+	s       *Server
+	channel string
+	srv     *turn.Server
+	sw      *memSwitch
+	tunnel  *tunnelListener
+	loop    net.Listener
+	port    int // loopback port
+	circuit atomic.Bool
+	done    chan struct{}
+	once    sync.Once
+
+	mu      sync.Mutex
+	grants  map[string]*grant // username -> grant
+	conns   map[string]*conn  // client address -> live connection
+	perPeer map[peer.ID]int   // live tunnelled streams per peer
+	loops   int               // live loopback connections
+}
+
+type grant struct {
+	user, pass string
+	peer       peer.ID
+	minted     time.Time
+	used       bool
+}
+
+// LocalGrant mints a credential for this node's own webview, on the loopback
+// listener of channel's call.
+func (s *Server) LocalGrant(channel string) (Grant, error) {
+	c, g, err := s.grant(s.cfg.Self, channel)
+	if err != nil {
+		return Grant{}, err
+	}
+	return Grant{
+		URL:        fmt.Sprintf("turn:127.0.0.1:%d?transport=tcp", c.port),
+		Username:   g.user,
+		Credential: g.pass,
+		Circuit:    c.circuit.Load(),
+	}, nil
+}
+
+// SetCircuit records that the call with channel rides a relay circuit, as the
+// app learns it from the connection to the remote party. Streams arriving over
+// a circuit set it themselves.
+func (s *Server) SetCircuit(channel string) {
+	s.mu.Lock()
+	c := s.calls[channel]
+	s.mu.Unlock()
+	if c != nil {
+		c.circuit.Store(true)
+	}
+}
+
+// grant admits p for channel and mints a credential for it.
+func (s *Server) grant(p peer.ID, channel string) (*call, *grant, error) {
+	if err := s.admit(p, channel); err != nil {
+		return nil, nil, err
+	}
+	c, err := s.callFor(channel)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p == s.cfg.Self {
+		// This node's own webview holds one credential per call, however
+		// many peer connections it relays: it is usable only on loopback.
+		for _, o := range c.grants {
+			if o.peer == p && (o.used || time.Since(o.minted) < s.grantTTL) {
+				return c, o, nil
+			}
+		}
+	}
+	g := &grant{user: randHex(16), pass: randB64(32), peer: p, minted: time.Now()}
+	var mine []*grant
+	for _, o := range c.grants {
+		if o.peer == p {
+			mine = append(mine, o)
+		}
+	}
+	if len(mine) >= maxGrantsPerPeer {
+		// Make room by retiring the oldest credential nothing has used yet.
+		// One in use stays: its allocation refreshes with it.
+		var oldest *grant
+		for _, o := range mine {
+			if !o.used && (oldest == nil || o.minted.Before(oldest.minted)) {
+				oldest = o
+			}
+		}
+		if oldest == nil {
+			return nil, nil, ErrQuota
+		}
+		delete(c.grants, oldest.user)
+	}
+	c.grants[g.user] = g
+	return c, g, nil
+}
+
+func (s *Server) admit(p peer.ID, channel string) error {
+	if channel == "" || p == "" {
+		return ErrRefused
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	if s.cfg.Admit == nil {
+		return ErrRefused
+	}
+	if err := s.cfg.Admit(p, channel); err != nil {
+		return ErrRefused
+	}
+	return nil
+}
+
+// callFor returns channel's call relay, starting it if need be.
+func (s *Server) callFor(channel string) (*call, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	if c := s.calls[channel]; c != nil {
+		return c, nil
+	}
+	if len(s.calls) >= maxCalls {
+		return nil, ErrQuota
+	}
+	c, err := s.newCall(channel)
+	if err != nil {
+		return nil, err
+	}
+	s.calls[channel] = c
+	go c.watch()
+	return c, nil
+}
+
+func (s *Server) newCall(channel string) (*call, error) {
+	c := &call{
+		s:       s,
+		channel: channel,
+		done:    make(chan struct{}),
+		grants:  map[string]*grant{},
+		conns:   map[string]*conn{},
+		perPeer: map[peer.ID]int{},
+	}
+	c.sw = newSwitch(func() float64 {
+		if c.circuit.Load() {
+			return circuitRate
+		}
+		return allocRate
+	}, s.global)
+	c.tunnel = &tunnelListener{ch: make(chan net.Conn), done: make(chan struct{})}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	c.loop = &loopListener{Listener: ln, c: c}
+	c.port = ln.Addr().(*net.TCPAddr).Port
+	lf := logging.NewDefaultLoggerFactory()
+	lf.DefaultLogLevel = logging.LogLevelError
+	gen := generator{c.sw}
+	c.srv, err = turn.NewServer(turn.ServerConfig{
+		Realm:         realm,
+		LoggerFactory: lf,
+		AuthHandler:   c.auth,
+		ListenerConfigs: []turn.ListenerConfig{
+			{Listener: c.tunnel, RelayAddressGenerator: gen, PermissionHandler: permit},
+			{Listener: c.loop, RelayAddressGenerator: gen, PermissionHandler: permit},
+		},
+	})
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// auth is pion's AuthHandler. A credential is accepted only from a connection
+// belonging to the peer it was minted for: a tunnelled stream carries the
+// Noise-authenticated peer ID it arrived from, a loopback connection is this
+// node's own. One connection uses one credential for its whole life.
+func (c *call) auth(user, rlm string, src net.Addr) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	g := c.grants[user]
+	if g == nil || rlm != realm {
+		return nil, false
+	}
+	cn := c.conns[src.String()]
+	if cn == nil || cn.peer != g.peer {
+		return nil, false
+	}
+	if !g.used && time.Since(g.minted) > c.s.grantTTL {
+		delete(c.grants, user)
+		return nil, false
+	}
+	if cn.user != "" && cn.user != user {
+		return nil, false
+	}
+	cn.user = user
+	g.used = true
+	return turn.GenerateAuthKey(user, realm, g.pass), true
+}
+
+// HandleStream serves one inbound /concord/mediarelay stream.
+func (s *Server) HandleStream(st network.Stream) {
+	p := st.Conn().RemotePeer()
+	if s.cfg.Gate == nil || !s.cfg.Gate(p) {
+		_ = st.Reset()
+		return
+	}
+	_ = st.SetReadDeadline(time.Now().Add(headerWait))
+	var req request
+	if err := readMsg(st, &req); err != nil {
+		_ = st.Reset()
+		return
+	}
+	limited := OnCircuit(st.Conn())
+	_ = st.SetWriteDeadline(time.Now().Add(headerWait))
+	switch req.Op {
+	case opGrant:
+		c, g, err := s.grant(p, req.Channel)
+		if err != nil {
+			_ = writeMsg(st, reply{Err: err.Error()})
+			_ = st.Close()
+			return
+		}
+		if limited {
+			c.circuit.Store(true)
+		}
+		_ = writeMsg(st, reply{OK: true, User: g.user, Pass: g.pass})
+		_ = st.Close()
+	case opTURN:
+		cn, c, err := s.openTunnel(p, req.Channel, st)
+		if err != nil {
+			_ = writeMsg(st, reply{Err: err.Error()})
+			_ = st.Close()
+			return
+		}
+		if limited {
+			c.circuit.Store(true)
+		}
+		if err := writeMsg(st, reply{OK: true}); err != nil {
+			_ = cn.Close()
+			return
+		}
+		_ = st.SetDeadline(time.Time{})
+		select {
+		case c.tunnel.ch <- cn:
+		case <-c.tunnel.done:
+			_ = cn.Close()
+		}
+	default:
+		_ = st.Reset()
+	}
+}
+
+// openTunnel admits a TURN stream into channel's call and registers it under
+// a synthetic address of its own.
+//
+// pion keys an allocation by the client's five-tuple and builds it only from a
+// *net.TCPAddr or *net.UDPAddr: any other net.Addr type collapses every client
+// onto one tuple. So every stream gets a distinct address in TEST-NET-2
+// (198.51.100.0/24), and the call's table maps it back to the peer.
+func (s *Server) openTunnel(p peer.ID, channel string, st network.Stream) (*conn, *call, error) {
+	if err := s.admit(p, channel); err != nil {
+		return nil, nil, err
+	}
+	s.mu.Lock()
+	c := s.calls[channel]
+	if c == nil {
+		// A TURN stream comes after a grant, which started the call.
+		s.mu.Unlock()
+		return nil, nil, ErrRefused
+	}
+	if s.streams >= maxStreams {
+		s.mu.Unlock()
+		return nil, nil, ErrQuota
+	}
+	s.seq++
+	n := s.seq
+	s.mu.Unlock()
+
+	remote := &net.TCPAddr{IP: net.IPv4(198, 51, 100, byte(1+(n/60000)%250)), Port: int(1024 + n%60000)}
+	cn := &conn{Conn: streamConn{st}, peer: p, remote: remote, local: &net.TCPAddr{IP: relayIP, Port: 3478}, stream: st}
+	cn.touch()
+
+	c.mu.Lock()
+	if c.perPeer[p] >= maxStreamsPerPeer {
+		c.mu.Unlock()
+		return nil, nil, ErrQuota
+	}
+	s.mu.Lock()
+	if s.streams >= maxStreams || s.calls[channel] != c {
+		s.mu.Unlock()
+		c.mu.Unlock()
+		return nil, nil, ErrQuota
+	}
+	s.streams++
+	s.mu.Unlock()
+	c.perPeer[p]++
+	c.conns[remote.String()] = cn
+	c.mu.Unlock()
+	cn.release = func() {
+		c.mu.Lock()
+		delete(c.conns, remote.String())
+		c.perPeer[p]--
+		if c.perPeer[p] <= 0 {
+			delete(c.perPeer, p)
+		}
+		c.mu.Unlock()
+		s.mu.Lock()
+		s.streams--
+		s.mu.Unlock()
+	}
+	return cn, c, nil
+}
+
+// watch rechecks the call's members and cuts idle connections, until the call
+// ends.
+func (c *call) watch() {
+	t := time.NewTicker(c.s.recheck)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-t.C:
+		}
+		c.recheck()
+	}
+}
+
+func (c *call) recheck() {
+	// This node itself first: the switch went off or it left the call, and
+	// the call's relay goes with it.
+	if c.s.admit(c.s.cfg.Self, c.channel) != nil {
+		c.s.closeCall(c)
+		return
+	}
+	c.mu.Lock()
+	peers := map[peer.ID]bool{}
+	for _, g := range c.grants {
+		peers[g.peer] = true
+	}
+	for _, cn := range c.conns {
+		peers[cn.peer] = true
+	}
+	c.mu.Unlock()
+	refused := map[peer.ID]bool{}
+	for p := range peers {
+		if p != c.s.cfg.Self && c.s.admit(p, c.channel) != nil {
+			refused[p] = true
+		}
+	}
+	now := time.Now()
+	var cut []*conn
+	c.mu.Lock()
+	for u, g := range c.grants {
+		if refused[g.peer] || (!g.used && now.Sub(g.minted) > c.s.grantTTL) {
+			delete(c.grants, u)
+		}
+	}
+	for _, cn := range c.conns {
+		if refused[cn.peer] || now.Sub(cn.lastActive()) > c.s.idle {
+			cut = append(cut, cn)
+		}
+	}
+	c.mu.Unlock()
+	for _, cn := range cut {
+		_ = cn.Close()
+	}
+}
+
+// CloseCall ends channel's relay, if there is one: this node left the call.
+func (s *Server) CloseCall(channel string) {
+	s.mu.Lock()
+	c := s.calls[channel]
+	s.mu.Unlock()
+	if c != nil {
+		s.closeCall(c)
+	}
+}
+
+func (s *Server) closeCall(c *call) {
+	c.once.Do(func() {
+		s.mu.Lock()
+		if s.calls[c.channel] == c {
+			delete(s.calls, c.channel)
+		}
+		s.mu.Unlock()
+		close(c.done)
+		_ = c.srv.Close() // closes both listeners
+		c.mu.Lock()
+		conns := make([]*conn, 0, len(c.conns))
+		for _, cn := range c.conns {
+			conns = append(conns, cn)
+		}
+		c.grants = map[string]*grant{}
+		c.mu.Unlock()
+		for _, cn := range conns {
+			_ = cn.Close()
+		}
+		c.sw.closeAll()
+	})
+}
+
+// Close ends every call and refuses new ones.
+func (s *Server) Close() {
+	s.mu.Lock()
+	s.closed = true
+	calls := make([]*call, 0, len(s.calls))
+	for _, c := range s.calls {
+		calls = append(calls, c)
+	}
+	s.mu.Unlock()
+	for _, c := range calls {
+		s.closeCall(c)
+	}
+}
+
+// Reopen undoes Close, for a switch turned back on.
+func (s *Server) Reopen() {
+	s.mu.Lock()
+	s.closed = false
+	s.mu.Unlock()
+}
+
+// Stats is what the relay is doing, for tests and the reachability panel.
+type Stats struct {
+	Calls, Streams, Allocations int
+	Delivered, Dropped          int64
+}
+
+func (s *Server) Stats() Stats {
+	s.mu.Lock()
+	calls := make([]*call, 0, len(s.calls))
+	for _, c := range s.calls {
+		calls = append(calls, c)
+	}
+	st := Stats{Calls: len(s.calls), Streams: s.streams}
+	s.mu.Unlock()
+	for _, c := range calls {
+		st.Allocations += c.sw.count()
+		st.Delivered += c.sw.delivered.Load()
+		st.Dropped += c.sw.dropped.Load()
+	}
+	return st
+}
+
+// ---- connections ----------------------------------------------------------
+
+// conn is a client connection as pion sees it, with the peer it belongs to.
+type conn struct {
+	net.Conn
+	peer          peer.ID
+	user          string // the one credential this connection may use (guarded by call.mu)
+	local, remote net.Addr
+	stream        network.Stream // nil on loopback
+	last          atomic.Int64
+	once          sync.Once
+	release       func()
+}
+
+func (c *conn) touch()                { c.last.Store(time.Now().UnixNano()) }
+func (c *conn) lastActive() time.Time { return time.Unix(0, c.last.Load()) }
+
+func (c *conn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.touch()
+	}
+	return n, err
+}
+
+func (c *conn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if n > 0 {
+		c.touch()
+	}
+	return n, err
+}
+
+func (c *conn) LocalAddr() net.Addr  { return c.local }
+func (c *conn) RemoteAddr() net.Addr { return c.remote }
+
+func (c *conn) Close() error {
+	c.once.Do(func() {
+		if c.stream != nil {
+			_ = c.stream.Reset()
+		} else {
+			_ = c.Conn.Close()
+		}
+		if c.release != nil {
+			c.release()
+		}
+	})
+	return nil
+}
+
+// streamConn adapts a libp2p stream to net.Conn. pion reads only the
+// addresses, which conn supplies.
+type streamConn struct{ network.Stream }
+
+func (streamConn) LocalAddr() net.Addr  { return nil }
+func (streamConn) RemoteAddr() net.Addr { return nil }
+
+// tunnelListener hands admitted streams to pion as accepted connections.
+type tunnelListener struct {
+	ch   chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func (l *tunnelListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *tunnelListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *tunnelListener) Addr() net.Addr { return &net.TCPAddr{IP: relayIP, Port: 3478} }
+
+// loopListener is the call's loopback TCP listener for this node's own
+// webview. It speaks TURN and nothing else; without the credential the
+// webview got over the bridge, a local process gets a 401.
+type loopListener struct {
+	net.Listener
+	c *call
+}
+
+func (l *loopListener) Accept() (net.Conn, error) {
+	for {
+		raw, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if tc, ok := raw.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+		c := l.c
+		cn := &conn{Conn: raw, peer: c.s.cfg.Self, local: raw.LocalAddr(), remote: raw.RemoteAddr()}
+		cn.touch()
+		key := raw.RemoteAddr().String()
+		c.mu.Lock()
+		if c.loops >= maxLoopConns {
+			c.mu.Unlock()
+			_ = raw.Close()
+			continue
+		}
+		c.loops++
+		c.conns[key] = cn
+		c.mu.Unlock()
+		cn.release = func() {
+			c.mu.Lock()
+			if c.conns[key] == cn {
+				delete(c.conns, key)
+			}
+			c.loops--
+			c.mu.Unlock()
+		}
+		return cn, nil
+	}
+}
+
+// ---- helpers --------------------------------------------------------------
+
+// OnCircuit reports whether a libp2p connection runs through a relay circuit.
+// Concord's relays run circuits without per-circuit limits (so gossipsub
+// rides them), which leaves them unmarked as "limited"; the address says it.
+func OnCircuit(c network.Conn) bool {
+	if c.Stat().Limited {
+		return true
+	}
+	_, err := c.RemoteMultiaddr().ValueForProtocol(multiaddr.P_CIRCUIT)
+	return err == nil
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		log.Panicf("mediarelay: no randomness: %v", err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func randB64(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		log.Panicf("mediarelay: no randomness: %v", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}

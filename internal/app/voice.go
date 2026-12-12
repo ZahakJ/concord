@@ -289,6 +289,8 @@ func (s *Service) LeaveVoiceBecause(channelID, reason string) error {
 		return nil
 	}
 	cancel()
+	// The call's relay, as either end of it, goes with the call.
+	s.endCallRelay(channelID)
 
 	if groupID, err := s.groupForChannel(channelID); err == nil {
 		payload, _ := json.Marshal(voiceAnnounce{ChannelID: channelID, Action: "leave", Reason: reason})

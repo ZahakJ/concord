@@ -359,7 +359,7 @@ func TestTheGateLetsACallThroughOnlyWhileInOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.EngageAppLock()
-	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers"} {
+	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers", "CallRelayFor"} {
 		if _, err := b.Dispatch(m, nil); !errors.Is(err, ErrAppLocked) {
 			t.Errorf("%s behind the gate with no call: %v", m, err)
 		}
@@ -380,7 +380,7 @@ func TestTheGateLetsACallThroughOnlyWhileInOne(t *testing.T) {
 	if err := b.JoinVoiceFor(ch, "client-1", false); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers"} {
+	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers", "CallRelayFor"} {
 		if _, err := b.Dispatch(m, nil); errors.Is(err, ErrAppLocked) {
 			t.Errorf("%s refused behind the gate during a call", m)
 		}
@@ -445,7 +445,7 @@ func TestTheGateKeepsAPhonesAnonymousCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.EngageAppLock()
-	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers"} {
+	for _, m := range []string{"SignalCall", "RelaySignal", "CallIceServers", "CallRelayFor"} {
 		if _, err := b.Dispatch(m, nil); errors.Is(err, ErrAppLocked) {
 			t.Errorf("%s refused behind the gate during the phone's call", m)
 		}

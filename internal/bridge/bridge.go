@@ -956,6 +956,35 @@ func (b *Bridge) SetPublicDHT(on bool) error {
 	return appsvc.SavePublicDHT(dir, on)
 }
 
+// GetMediaRelay reports "Carry my own calls through this computer": whether
+// this device can serve a call media relay and whether it does.
+func (b *Bridge) GetMediaRelay() (appsvc.MediaRelayState, error) {
+	if svc, err := b.service(); err == nil {
+		return svc.MediaRelay(), nil
+	}
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return appsvc.MediaRelayState{}, err
+	}
+	avail := appsvc.MediaRelayAvailable()
+	return appsvc.MediaRelayState{Available: avail, On: avail && !appsvc.LoadNetConfig(dir).MediaRelayOff}, nil
+}
+
+// SetMediaRelay turns it on or off, now and for later launches.
+func (b *Bridge) SetMediaRelay(on bool) error {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return err
+	}
+	if err := appsvc.SaveMediaRelay(dir, on); err != nil {
+		return err
+	}
+	if svc, err := b.service(); err == nil {
+		svc.SetMediaRelay(on)
+	}
+	return nil
+}
+
 // GetListenPort returns the pinned listen port, 0 when the node takes an
 // ephemeral one.
 func (b *Bridge) GetListenPort() (int, error) {
@@ -2858,6 +2887,17 @@ func (b *Bridge) MessageVersions(channelID, messageID string) ([]appsvc.MessageV
 	return svc.MessageVersions(channelID, messageID)
 }
 
+// CallRelayFor returns one more ICE server, a member's own call media relay,
+// for the connection to peerID in channelID's call, or null. See
+// internal/app/mediarelay.go.
+func (b *Bridge) CallRelayFor(channelID, peerID string) (*appsvc.CallRelay, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.CallRelayFor(channelID, peerID)
+}
+
 // CallIceServers returns ICE config (STUN + optional TURN with fresh creds) for
 // starting a call. See internal/app/ice.go.
 func (b *Bridge) CallIceServers() (appsvc.IceConfig, error) {
@@ -4697,6 +4737,10 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.GetPublicDHT()
 	case "SetPublicDHT":
 		return nil, b.SetPublicDHT(argBool(args, 0))
+	case "GetMediaRelay":
+		return b.GetMediaRelay()
+	case "SetMediaRelay":
+		return nil, b.SetMediaRelay(argBool(args, 0))
 	case "GetListenPort":
 		return b.GetListenPort()
 	case "SetListenPort":
@@ -5006,6 +5050,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetNickname(argStr(args, 0), argStr(args, 1))
 	case "CallIceServers":
 		return b.CallIceServers()
+	case "CallRelayFor":
+		return b.CallRelayFor(argStr(args, 0), argStr(args, 1))
 	case "MessageVersions":
 		return b.MessageVersions(argStr(args, 0), argStr(args, 1))
 	case "RevealDeleted":

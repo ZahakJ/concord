@@ -776,7 +776,11 @@ Concord uses that:
   Offering any connected stranger would let anyone who simply advertises the
   Concord rendezvous key volunteer as your relay and collect the lot.
 
-Known gap: relay privileges, once granted, are never withdrawn. See §13.
+- **A desktop in a call also relays that call's media** for a member who
+  cannot reach it directly, through the libp2p connection rather than a new
+  port (§9.3). That service rechecks membership every 30 seconds.
+
+Known gap: circuit relay privileges, once granted, are never withdrawn. See §13.
 
 ---
 
@@ -1571,7 +1575,7 @@ Two things to underline:
 
 ## 9. Voice and video
 
-### 9.1 Media is peer-to-peer and never touches the backend
+### 9.1 Media is peer-to-peer, and Go never holds a media key
 
 Text is small and delay-tolerant. Audio and video are large and real-time, and
 the browser already has a well-tested stack for that. So Concord splits the job:
@@ -1582,13 +1586,18 @@ the browser does the media, Go does the matchmaking.
         ▲                                                              ▲
         │  SDP / ICE "signalling": how to connect                      │
         └──── relayed as opaque blobs over a libp2p stream ────────────┘
-              presence rides gossipsub · Go never touches a media frame
+              presence rides gossipsub · Go never holds a media key
 ```
 
-There is no media code in the Go tree at all: no WebRTC stack, no track
-handling, no mixer, no forwarding unit. The claim "media never touches the
-backend" is therefore not a policy but an absence. There is nothing there that
-could.
+There is no WebRTC stack in the Go tree: no codec, no track handling, no
+mixer, and no DTLS. The keys that encrypt a call are negotiated by the two
+browsers and never leave them. Go does forward media in one case, the member
+relay of §9.3, and there it moves SRTP ciphertext between two TURN allocations
+without any key to open it. The claim is therefore "Go never holds a media
+key", which is narrower than the old "media never touches the backend". The old
+claim was an absence; this one is a property of the design, and it rests on the
+fingerprints in the SDP, which travel over the Noise-authenticated signalling
+stream and never through the relay.
 
 **What signalling is.** Two browsers cannot start a call by wishing at each
 other. Each must tell the other what codecs it supports and what network
@@ -1702,10 +1711,102 @@ call servers** in Privacy & safety, on by default
 default is connectivity on a rendezvous that has not opened the one UDP port,
 and it is paid there rather than in telling a company who is calling.
 
+**The rendezvous STUN responder is live** on the reference deployment, so calls
+between two home routers get server-reflexive candidates. What it cannot fix is
+a phone on mobile data: the carrier's NAT gives each destination its own
+external mapping, so the address STUN reports is not the one the other peer
+must use, and no candidate pair answers. That case is what §9.3 is for.
+
 **A future optional SFU**, a *selective forwarding unit*, which forwards frames
 without decoding them, could scale rooms beyond what a mesh allows while
 forwarding still-encrypted frames, so it would not become trusted. It does not
 exist yet.
+
+### 9.3 The member relay: a desktop in the call carries it
+
+A phone behind carrier NAT and a desktop behind a home router often have no
+working ICE pair at all. The relay that connects them is not a server anyone
+rents: it is the desktop, which is one of the two people in the call, reached
+through the libp2p connection the two cores already hold for chat and
+signalling (`internal/mediarelay`).
+
+```
+phone webview --TURN/TCP, loopback--> phone core --libp2p stream--> desktop core (pion/turn)
+                                                                          | in-memory switch
+desktop webview --TURN/TCP, loopback--------------------------------------+
+```
+
+The desktop runs pion's TURN server in-process. Its clients arrive as libp2p
+streams on `/concord/mediarelay/1.0.0` rather than as TCP connections, and its
+relayed addresses are in-memory queues at 192.0.2.1 (a documentation address
+nobody owns) rather than UDP sockets. Both webviews allocate on that one server,
+so the packets between their two allocations never leave the process. The relay
+binds no UDP port and has no code path that sends to an IP address, so it
+cannot be an open relay, an amplifier or a pivot; a test counts the process's
+UDP sockets while it relays. The phone side is a loopback TCP listener per call
+that copies bytes into the stream; it parses no TURN.
+
+**Who may use it.** Before a byte of a stream is read, its Noise-authenticated
+peer must be a member of a guild this node shares or a known contact, and not
+blocked. The first frame names a channel, and the desktop checks by its own MLS
+roster that the requester may take part in that channel's calls (`callMember`),
+and that the desktop is itself in that call: in this first stage it relays only
+calls it is an endpoint of. The answer is a TURN credential minted for that
+peer ID and that call, refused from any other connection: the TURN
+authentication handler maps each stream's synthetic client address back to the
+peer it came from. A credential must be used within 60 seconds and then lasts
+as long as its peer keeps passing the roster check, which runs again every 30
+seconds; a removed or banned member loses the relay within one check, closing
+for this service the gap in §13. Quotas: 8 tunnelled streams per node, 4 per
+peer per call, 4 Mbit/s per allocation and 20 Mbit/s per node, enforced by
+dropping, never by queueing.
+
+**Which relay.** Both ends must allocate on the same server, because a relayed
+address means something only inside it. Each side decides alone: whichever end
+serves (identify publishes the protocol only while the switch is on), and if
+both do, the lower peer ID. The relay is one more ICE server for that one peer
+connection (`CallRelayFor`); its candidates have the lowest priority, so it
+carries a call only when nothing direct connects. It is not a third party, so
+"No third-party call servers" does not apply to it.
+
+**Over the rendezvous circuit.** When the two cores have no direct libp2p
+connection either, the tunnel rides their circuit through the rendezvous as one
+more stream. The rendezvous then carries call ciphertext, as it already carries
+chat. The page holds video to 300 kbit/s on such a path and the relay drops
+anything above 512 kbit/s per allocation, so voice comes first and the
+rendezvous's small machine is not asked to carry video calls. The client gives
+hole punching a second before it commits a tunnel to a circuit, since a stream
+stays on the connection it was opened on. libp2p prefers QUIC where both ends
+listen on it, and the tunnel does not force a transport.
+
+**What it costs in delay.** A libp2p stream is reliable and ordered, so a lost
+packet on the tunnel's path stalls the stream for one retransmission rather
+than costing one audio frame. Measured with Chromium, relay-only ICE, the
+tunnel over loopback under netem (delay applied in each direction, loss on
+every packet of the tunnel's port), 30 seconds of a tone:
+
+| libp2p transport | added delay each way, loss | connect | RTCP RTT | jitter buffer | concealed | lost |
+|---|---|---|---|---|---|---|
+| QUIC | none | 100 ms | 1 ms | 31 ms | 0.00 % | 0 |
+| TCP | none | 200 ms | 1 ms | 32 ms | 0.00 % | 0 |
+| QUIC | 80 ms, 1 % | 601 ms | 160 ms | 185 ms | 0.66 % | 0 |
+| TCP | 80 ms, 1 % | 701 ms | 191 ms | 197 ms | 0.60 % | 0 |
+| QUIC | 80 ms, 5 % | 601 ms | 161 ms | 462 ms | 1.74 % | 0 |
+| TCP | 80 ms, 5 % | 701 ms | 330 ms | 410 ms | 2.02 % | 0 |
+
+No packet is lost end to end, since the stream retransmits; loss turns into
+delay instead, which the jitter buffer absorbs by growing. At 1 % loss the call
+is indistinguishable from a clean 160 ms path; at 5 % the buffer passes 400 ms
+and about 2 % of samples are concealed, which is audible as a lag rather than
+as dropouts. QUIC keeps the round trip flat under loss where TCP's doubles,
+because QUIC streams do not block each other and its loss recovery is quicker.
+The circuit through the rendezvous adds its own round trip to these; it is not
+in the table because it was not simulated here.
+
+**Settings.** "Carry my own calls through this computer" (Privacy & safety) is
+on by default on desktops; a phone never serves. Relaying for friends' calls,
+with the relay named in signalling, is the next stage and will be off by
+default.
 
 ---
 
@@ -2205,13 +2306,13 @@ Security claims are meaningless without a stated adversary.
 | **A malicious member you invited** | Encryption protects the group's secrets from outsiders. It cannot stop an insider screenshotting, and it is not meant to. |
 | **A stolen device, in full** | Message bodies, attachments and the identity seed are encrypted at rest. Sender keys, timestamps, reactions, profiles, avatars, guild and channel names, the governance log, settings, and the MLS group state directory including leaf private keys, are on disk in the clear. Someone with the disk learns the shape of your social life and can decrypt captured group traffic at the current epoch; message *content* in your database still needs your passphrase. |
 | **`peers.json` is a plaintext contact list** | Remembering peers so friendships survive the rendezvous means writing peer IDs, addresses and last-seen times beside the encrypted store, readable without the passphrase. Each entry converts directly into the fingerprint the app shows for verification, so a stolen laptop or a config directory swept into a cloud backup yields the social graph, who and where and when, while every message stays sealed. Individually these addresses crossed the wire anyway; the *set* is what the encrypted store is otherwise careful never to write in the clear. It wants sealing with the same key as everything else, which means loading it after unlock rather than before, which is why it is not done yet. |
-| **Relay privileges are granted but never revoked** | Removing or banning someone drops them from the guild, but nothing withdraws the tag that grants them relay access, so until the process restarts they keep it and keep being re-dialled. |
+| **Relay privileges are granted but never revoked** | Removing or banning someone drops them from the guild, but nothing withdraws the tag that grants them circuit relay access, so until the process restarts they keep it and keep being re-dialled. The call media relay does not depend on that tag alone: it rechecks the roster every 30 seconds (§9.3). |
 | **Unsigned history cannot be told from stripped history** | A message that carries a signature is verified and refused if it fails, so forging one attributed to somebody else is closed. What remains is the absence: every message written before the field existed, and everything a peer on an older build holds, arrives unsigned, and a member serving catch-up could hand over an unsigned message with anyone's name on it. Such a row is stored and displayed as **unverified** rather than attributed, so the claim is qualified rather than believed — but it is kept, because refusing it would delete history instead of protecting anyone. Refusing unsigned messages outright is available only once the field is ubiquitous (§11.2). |
 | **A removed pack entry can come back through sync** | Injection is closed — pack and emoji records prove their author's manage-guild on both lanes (§12) — but the sync payload carries only additions, so a member holding an old copy can re-offer a record its author legitimately signed and later removed. Fixing that is a tombstone, not a signature. |
 | **A removed member watching the roster** | Commits are signed but not encrypted, and a former member still knows the group identifier, so they can keep observing membership churn. Content stays sealed (§7.6). |
 | **The `contacts` table grows and is never pruned** | One row per peer ID ever seen. Only unverified rows are ever deleted, and this is the same mechanism that lets strangers reach you at all. |
 | **Concurrent membership commits do not merge** | One branch loses and its members recover by re-admission (§7.5). |
-| **A call reveals your IP unless a relay carries it** | And on some hosts a relay cannot work at all (§9.2). Guest meetings are the case that most needs one. |
+| **A call reveals your IP unless a relay carries it** | And on some hosts a relay cannot work at all (§9.2). Guest meetings are the case that most needs one. A member relay (§9.3) carries calls that cannot connect directly, but it is one of the two parties and so learns both IPs; it hides nothing from them. |
 | **Push notifications require trusting the node** | The push bridge holds Apple/Google credentials; wakes are contentless and keyed by opaque tag, but that node stops being commodity infrastructure. Self-hosting without push is fully supported. |
 | **Your passphrase is the at-rest anchor** | Configure convenience auto-unlock and at-rest encryption no longer protects you from someone who compromises that machine. |
 | **A rendezvous that serves a browser guest a modified page** | The guest leg is sealed between the guest page and the host, but the rendezvous serves that page. An altered copy could read what that guest sees and says in the meeting. Booking's seal holds only against a node that reads without rewriting (§10.3). |
@@ -2252,9 +2353,9 @@ makes "one file, download and run" possible on every platform.
   ├──────────────┬──────────────────┬──────────────────────────────┤
   │ Domain       │ Storage          │ Media                        │  internal/domain
   │ pure model:  │ encrypted SQLite │ WebRTC in the browser;       │  internal/store
-  │ guilds,      │ history, search  │ Go relays signalling only    │
-  │ channels,    │                  │                              │
-  │ messages,    │                  │                              │
+  │ guilds,      │ history, search  │ Go relays signalling, and    │
+  │ channels,    │                  │ SRTP ciphertext as a member  │
+  │ messages,    │                  │ relay; never a media key     │
   │ topic hashes │                  │                              │
   ├──────────────┴──────────────────┴──────────────────────────────┤
   │ Network     libp2p host · mDNS + DHT discovery · relay ·       │  internal/net

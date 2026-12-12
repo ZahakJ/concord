@@ -304,6 +304,9 @@ export const api = {
   setBootstrapLive: (addrs) => call("SetBootstrapLive", addrs),
   getPublicDht: () => call("GetPublicDHT"),
   setPublicDht: (on) => call("SetPublicDHT", on),
+  // "Carry my own calls through this computer": { available, on }.
+  getMediaRelay: () => call("GetMediaRelay"),
+  setMediaRelay: (on) => call("SetMediaRelay", on),
   getListenPort: () => call("GetListenPort"),
   setListenPort: (port) => call("SetListenPort", port),
   session: () => call("Session"),
@@ -830,6 +833,9 @@ export const api = {
   // fingerprints it is serving, for the room's heartbeat.
   setVoicePeekState: (channelID, live, eyes) => call("SetVoicePeekState", channelID, live, eyes),
   callIceServers: () => call("CallIceServers"),
+  // One more ICE server for the connection to peerID: a member's own call
+  // media relay, reached through the libp2p connection. null when there is none.
+  callRelayFor: (channelID, peerID) => call("CallRelayFor", channelID, peerID),
   messageVersions: (channelID, messageID) => call("MessageVersions", channelID, messageID),
   revealDeleted: (channelID, messageID) => call("RevealDeleted", channelID, messageID),
   sendTyping: (channelID) => call("SendTyping", channelID),

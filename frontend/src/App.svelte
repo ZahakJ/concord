@@ -1662,12 +1662,23 @@
     } catch {
       // stay on the default (no relay, and no server at all unless the user allowed the public one)
     }
+    // Test-only: relay-only ICE through the member relay and nothing else, so
+    // the browser suite can prove media crosses it (voice-member-relay spec).
+    // Nothing in the app sets this.
+    if (window.__concordPeerRelayOnly === true) {
+      iceServers = [];
+      forceRelay = true;
+    }
 
     const mesh = new VoiceMesh({
       selfPeerId: S.identity.peerId,
       channelId,
       iceServers,
       forceRelay,
+      // A member's own desktop relay for each connection, when one serves:
+      // what connects a phone behind carrier NAT (internal/mediarelay). Not a
+      // third-party server: it is one of the two people in the call.
+      relayFor: (peerId) => api.callRelayFor(channelId, peerId),
       // This device's chosen hardware + audio knobs (Voice & Video settings).
       devices: {
         mic: S.prefs.micId,
