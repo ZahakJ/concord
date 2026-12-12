@@ -141,20 +141,19 @@ func isIdentityFile(fi os.FileInfo, home string) bool {
 	if err != nil {
 		return false // no data directory, no identity in it
 	}
-	same := func(e fs.DirEntry) bool {
-		if !e.Type().IsRegular() {
-			return false
-		}
-		info, err := e.Info()
+	// Stat, not Lstat: an identity file that is a symlink protects what it
+	// points at, wherever that is.
+	same := func(path string) bool {
+		info, err := os.Stat(path)
 		return err == nil && os.SameFile(fi, info)
 	}
 	for _, e := range ents {
-		if same(e) {
+		if same(filepath.Join(home, e.Name())) {
 			return true
 		}
 	}
 	n, hit := 0, false
-	_ = filepath.WalkDir(filepath.Join(home, "mls"), func(_ string, e fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(filepath.Join(home, "mls"), func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -162,7 +161,7 @@ func isIdentityFile(fi os.FileInfo, home string) bool {
 			hit = true
 			return fs.SkipAll
 		}
-		if same(e) {
+		if same(path) {
 			hit = true
 			return fs.SkipAll
 		}

@@ -87,3 +87,32 @@ func TestAttachRefusesIdentityLinksAndSystemFiles(t *testing.T) {
 	}
 	_ = f.f.Close()
 }
+
+// An identity file that is a symlink protects its target: sending the file
+// it points at is sending the identity.
+func TestAttachRefusesTargetOfSymlinkedIdentityFile(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	home := filepath.Join(base, "home")
+	root := filepath.Join(base, "out")
+	for _, d := range []string{filepath.Join(home, "mls"), root} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, link := range map[string]string{"keys.json": filepath.Join(home, "keystore.json"), "group": filepath.Join(home, "mls", "group")} {
+		target := filepath.Join(root, name)
+		if err := os.WriteFile(target, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Skip(err)
+		}
+		f, err := openBotFile(target, home, root)
+		if err == nil || !strings.Contains(err.Error(), "identity") {
+			if f != nil {
+				_ = f.f.Close()
+			}
+			t.Errorf("%s, the target of %s: %v", target, link, err)
+		}
+	}
+}
