@@ -1,4 +1,4 @@
-import { holdSeat, standDownMessage } from "./voiceseat.js";
+import { holdSeat, standDownMessage, workerTicker } from "./voiceseat.js";
 
 let failures = 0;
 const check = (name, ok) => {
@@ -83,6 +83,69 @@ function fakeTicker() {
   });
   await flush();
   check("a failed beat stands nothing down", lost.length === 0);
+}
+
+// A worker that was made but then fails to load (its script refused or
+// unreachable — only its error event says so) must not leave the page
+// without a beat: it is dropped and the page's own timer takes over.
+{
+  const made = [];
+  class FailingWorker {
+    constructor() {
+      made.push(this);
+      setTimeout(() => this.onerror?.(new Event("error")), 5);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  let ticks = 0;
+  const stop = workerTicker(10, () => ticks++, FailingWorker);
+  await new Promise((r) => setTimeout(r, 80));
+  check("the failed worker is terminated", made.length === 1 && made[0].terminated);
+  check("the page's own timer beats instead", ticks >= 3);
+  stop();
+  const after = ticks;
+  await new Promise((r) => setTimeout(r, 40));
+  check("stopping stops the fallback timer", ticks === after);
+}
+
+// A worker that loads beats through its messages, and no page timer runs.
+{
+  class GoodWorker {
+    constructor() {
+      GoodWorker.last = this;
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  let ticks = 0;
+  const stop = workerTicker(10, () => ticks++, GoodWorker);
+  GoodWorker.last.onmessage();
+  GoodWorker.last.onmessage();
+  await new Promise((r) => setTimeout(r, 40));
+  check("a working worker drives the beat alone", ticks === 2);
+  stop();
+  check("stopping terminates the worker", GoodWorker.last.terminated);
+  GoodWorker.last.onerror?.(new Event("error"));
+  await new Promise((r) => setTimeout(r, 40));
+  check("an error after the stop starts nothing", ticks === 2);
+}
+
+// A constructor that throws at once falls back too.
+{
+  let ticks = 0;
+  const stop = workerTicker(
+    10,
+    () => ticks++,
+    function () {
+      throw new Error("refused");
+    },
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  stop();
+  check("a refused worker falls back to the page's timer", ticks >= 2);
 }
 
 // What the page says, from the seat table.

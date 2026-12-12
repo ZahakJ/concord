@@ -9,23 +9,42 @@
 // on setInterval stopped for a minute at a time and the core took the call
 // away. A worker's timers are not throttled that way; a page that is truly
 // frozen freezes its workers too, which is the case the beat is there to
-// catch. Without workers (or a policy that refuses one) it falls back to the
-// page's own timer.
-export function workerTicker(ms, fn) {
+// catch. Without workers — none at all, one a policy refuses outright, or one
+// that fails to load after it was made (its script blocked or unreachable,
+// which only its error event says) — it falls back to the page's own timer.
+// Worker is a parameter only for the tests.
+export function workerTicker(ms, fn, Worker = globalThis.Worker) {
+  let w = null;
+  let url = "";
+  let id = null;
+  const pageTimer = () => {
+    id = setInterval(fn, ms);
+  };
+  const dropWorker = () => {
+    w?.terminate();
+    w = null;
+    if (url) URL.revokeObjectURL(url);
+    url = "";
+  };
   try {
     const src = `setInterval(() => postMessage(0), ${Number(ms) | 0});`;
-    const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
-    const w = new Worker(url);
+    url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+    w = new Worker(url);
     w.onmessage = () => fn();
-    w.onerror = () => {};
-    return () => {
-      w.terminate();
-      URL.revokeObjectURL(url);
+    w.onerror = () => {
+      if (!w) return; // already stopped
+      dropWorker();
+      pageTimer();
     };
   } catch {
-    const id = setInterval(fn, ms);
-    return () => clearInterval(id);
+    dropWorker();
+    pageTimer();
   }
+  return () => {
+    dropWorker();
+    if (id !== null) clearInterval(id);
+    id = null;
+  };
 }
 
 // holdSeat beats for the call on ch now and every `every` ms: beat() asks the
