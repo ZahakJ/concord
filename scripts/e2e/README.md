@@ -170,6 +170,8 @@ A test fails on the first thrown error, and after five minutes
   `{width, height}`; `phone` and `phoneSmall` turn on touch and the mobile
   user agent. `unlock: false` leaves it at the passphrase screen. `watchMedia: true`
   keeps every `RTCPeerConnection` the page makes, for the call helpers below.
+  `init: () => {…}` runs in the page before the app's first script (for
+  example, a steady tone standing in for the fake microphone's beeps).
 
 ### An open page (`App`)
 

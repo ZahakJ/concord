@@ -1,4 +1,5 @@
 <script>
+  import { onSpeakLevels, speakLevel } from "./lib/voice.js";
   import { own } from "./lib/lookup.js";
   // The call stage: one big square per participant (avatar, or their live
   // camera), animated speaking rings, plus wide tiles for any screen shares.
@@ -443,6 +444,24 @@
     if (focusedKey && (screens.some((t) => t.key === focusedKey) || roster.includes(focusedKey))) return;
     focusedKey = screens[0]?.key || null;
   });
+  // How loud a speaker is, as --lvl (0..1) on the element: the speaking glow
+  // and the avatar's halo scale by it. Written straight to the style, outside
+  // Svelte's state, so a level change costs a repaint of the glow's layer,
+  // never a component update or a layout.
+  function level(node, key) {
+    let k = key;
+    const set = () => node.style.setProperty("--lvl", speakLevel(k).toFixed(2));
+    set();
+    const off = onSpeakLevels(set);
+    return {
+      update(nk) {
+        k = nk;
+        set();
+      },
+      destroy: off,
+    };
+  }
+
   function toggleFocus(key) {
     if (focusedKey === key) {
       if (roster.includes(key) && screens.length) {
@@ -1052,7 +1071,12 @@
       bind:this={stageEl}
       onclick={leaveFocus}
     >
-      <div class="focus-frame" data-share-box>
+      <div
+        class="focus-frame"
+        class:speaking={focusedPid ? tileInfo(focusedPid).speaking : false}
+        use:level={focusedPid || ""}
+        data-share-box
+      >
       {#if focusedScreen}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video use:bindStream={focusedScreen.key} use:zoomable={focusedScreen.key} autoplay playsinline muted></video>
@@ -1060,7 +1084,8 @@
       {:else}
         {@const t = tileInfo(focusedPid)}
         {@const cam = camTile(focusedPid)}
-        <div class="focus-face" style={t.color ? `--tint:${t.color}` : ""}>
+        <div class="focus-face" style="--av:96px;{t.color ? `--tint:${t.color}` : ''}">
+          <span class="halo" aria-hidden="true"></span>
           <Avatar
             name={t.pending ? "" : t.name}
             emoji={t.emoji}
@@ -1075,6 +1100,11 @@
           <!-- svelte-ignore a11y_media_has_caption -->
           <video use:bindStream={cam.key} autoplay playsinline muted class:mirror={t.self && facing !== "environment"}></video>
         {/if}
+        <!-- Drawn ON the picture, inside its frame: as the frame's own inset
+             shadow it sat under the face and the video and showed only at the
+             edges they did not cover. -->
+        <span class="glow" aria-hidden="true"></span>
+        <span class="ring" aria-hidden="true"></span>
         <span class="screen-label"
           >{#if t.mood && cam}<span class="name-mood">{t.mood}</span>{/if}{t.self
             ? `${t.name} (you)`
@@ -1085,10 +1115,10 @@
         {/if}
         {#if t.deafened}
           <span class="mute-badge" use:tooltip={"Deafened — can't hear the call"} aria-label="Deafened">
-            <Icon name="deafened" size={11} />
+            <Icon name="deafened" size={14} />
           </span>
         {:else if t.muted}
-          <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={11} /></span>
+          <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={14} /></span>
         {/if}
       {/if}
       <div class="focus-actions">
@@ -1130,6 +1160,7 @@
           class="rail-item"
           class:on={pid === focusedKey}
           class:speaking={t.speaking}
+          use:level={pid}
           transition:scale={pop}
           aria-label={t.self ? `${t.name} (you)` : t.name}
           aria-pressed={pid === focusedKey}
@@ -1150,6 +1181,7 @@
             <!-- svelte-ignore a11y_media_has_caption -->
             <video use:bindStream={cam.key} autoplay playsinline muted class:mirror={t.self && facing !== "environment"}></video>
           {/if}
+          <span class="ring" aria-hidden="true"></span>
           <span class="rail-name"
             >{#if t.mood && cam}{t.mood} {/if}{t.self ? "You" : t.name}</span
           >
@@ -1176,6 +1208,7 @@
         <div
           class="tile"
           class:speaking={t.speaking}
+          use:level={pid}
           class:pending={t.pending}
           class:unsettled={!!t.status}
           class:st-connecting={t.status?.state === "connecting"}
@@ -1193,7 +1226,8 @@
             ? 'exit full view'
             : 'full view'}"
         >
-          <div class="face" style={t.color ? `--tint:${t.color}` : ""}>
+          <div class="face" style="--av:{compactTiles ? 40 : 64}px;{t.color ? `--tint:${t.color}` : ''}">
+            <span class="halo" aria-hidden="true"></span>
             <Avatar
               name={t.pending ? "" : t.name}
               emoji={t.emoji}
@@ -1214,16 +1248,17 @@
               class:mirror={t.self && facing !== "environment"}
             ></video>
           {/if}
+          <span class="glow" aria-hidden="true"></span>
           <span class="ring" aria-hidden="true"></span>
           {#if t.speaking}
             <span class="eq" role="img" aria-label="Speaking" use:tooltip={"Speaking"}><span></span><span></span><span></span></span>
           {/if}
           {#if t.deafened}
             <span class="mute-badge" use:tooltip={"Deafened — can't hear the call"} aria-label="Deafened">
-              <Icon name="deafened" size={11} />
+              <Icon name="deafened" size={14} />
             </span>
           {:else if t.muted}
-            <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={11} /></span>
+            <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={14} /></span>
           {/if}
           {#if t.guest}
             <!-- Removing a guest acts on the WIRE, unlike the local mute beside
@@ -1857,7 +1892,7 @@
     border-color: var(--border-strong);
   }
   .tile.speaking {
-    border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+    border-color: var(--speak);
   }
   .tile video {
     position: absolute;
@@ -1882,18 +1917,77 @@
     place-items: center;
     background: var(--bg-1);
   }
-  /* Speaking: a 2px inset ring in the ok colour. No glow, no pulse — the
-     ring appearing is the signal. */
-  .ring {
+  /* ---- who is speaking ----
+     Three layers, all drawn INSIDE the tile (or the focused picture, or the
+     filmstrip item) over its face and video, so no rounded corner or
+     overflow:hidden can clip them:
+       .ring  a 3px ring in the speaking green, with a dark hairline inside it
+              so it holds its edge on a white face, a bright video or a green
+              shirt, in either theme;
+       .glow  a soft inner glow whose strength follows how loud they are
+              (--lvl, 0..1, written by the level action);
+       .halo  on a face with no camera, a disc behind the avatar that swells
+              with the voice.
+     Each is a static picture; only opacity and transform change, so a louder
+     voice is a compositor update, not a repaint or a layout. Under reduced
+     motion the ring and a fixed glow simply appear. */
+  .tile,
+  .focus-frame,
+  .rail-item {
+    --speak: var(--presence-on);
+    --lvl: 0;
+  }
+  .ring,
+  .glow {
     position: absolute;
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
-    box-shadow: inset 0 0 0 0 transparent;
-    transition: box-shadow var(--dur-quick) ease;
+    opacity: 0;
+    /* No z-index: they come after the face and the video in the markup and
+       before every label and badge, and that order is the stacking order. */
+    will-change: opacity;
   }
-  .tile.speaking .ring {
-    box-shadow: inset 0 0 0 2px var(--ok);
+  .ring {
+    box-shadow:
+      inset 0 0 0 3px var(--speak),
+      inset 0 0 0 4.5px rgba(0, 0, 0, 0.42);
+    transition: opacity var(--dur-quick) ease;
+  }
+  .glow {
+    box-shadow: inset 0 0 32px 6px color-mix(in srgb, var(--speak) 70%, transparent);
+    /* Between level updates (150ms apart) the glow eases rather than steps. */
+    transition: opacity var(--dur-standard) linear;
+  }
+  .speaking > .ring,
+  .focus-frame.speaking .ring {
+    opacity: 1;
+  }
+  .speaking > .glow,
+  .focus-frame.speaking .glow {
+    opacity: calc(0.3 + 0.7 * var(--lvl));
+  }
+  .halo {
+    grid-area: 1 / 1;
+    width: calc(var(--av, 64px) + 20px);
+    height: calc(var(--av, 64px) + 20px);
+    border-radius: 50%;
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--speak) 55%, transparent), transparent);
+    opacity: 0;
+    transform: scale(0.9);
+    transition:
+      opacity var(--dur-quick) ease,
+      transform var(--dur-standard) linear;
+    will-change: transform, opacity;
+  }
+  .face > :global(*:not(.halo)),
+  .focus-face > :global(*:not(.halo)) {
+    grid-area: 1 / 1;
+  }
+  .speaking .halo,
+  .focus-frame.speaking .halo {
+    opacity: 1;
+    transform: scale(calc(1 + 0.35 * var(--lvl)));
   }
   /* The speaking badge: three bars bouncing while someone talks, labelled
      "Speaking" for the pointer and the screen reader. It was read as an
@@ -1948,18 +2042,22 @@
     }
   }
   /* Muted-mic badge (shown for yourself — the only mute state we truly know). */
+  /* Mic off: a solid red disc with a white edge, so it reads on a dark face,
+     a light one and any video, and at a glance from across the grid. */
   .mute-badge {
     position: absolute;
-    right: 8px;
-    bottom: 8px;
-    width: 22px;
-    height: 22px;
+    right: 10px;
+    bottom: 10px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
     display: grid;
     place-items: center;
     color: #fff;
-    background: color-mix(in srgb, var(--danger) 82%, #000);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+    background: color-mix(in srgb, var(--danger) 86%, #000);
+    box-shadow:
+      0 0 0 2px rgba(255, 255, 255, 0.92),
+      0 2px 6px rgba(0, 0, 0, 0.45);
     pointer-events: none;
   }
   /* Remove-guest sits top-LEFT, opposite the local mute, so a destructive
@@ -2201,10 +2299,6 @@
     overflow: hidden;
     background: #000;
   }
-  /* Speaking on the big focused view: the same 2px ring as a tile. */
-  .focus-main.speaking {
-    box-shadow: inset 0 0 0 2px var(--ok);
-  }
   /* The eq badge would collide with the fullscreen/close buttons top-right, so
      it sits top-left in the big view. */
   .focus-main .eq {
@@ -2315,8 +2409,10 @@
   .rail-item.on {
     border-color: var(--text-muted);
   }
-  .rail-item.speaking {
-    box-shadow: inset 0 0 0 2px var(--ok);
+  .rail-item .ring {
+    box-shadow:
+      inset 0 0 0 2px var(--speak),
+      inset 0 0 0 3px rgba(0, 0, 0, 0.42);
   }
   .rail-face {
     position: absolute;
@@ -2360,11 +2456,12 @@
     right: 4px;
     display: grid;
     place-items: center;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     border-radius: 50%;
     color: #fff;
-    background: color-mix(in srgb, var(--danger) 82%, #000);
+    background: color-mix(in srgb, var(--danger) 86%, #000);
+    box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92);
   }
   .screen-tile video {
     width: 100%;
@@ -2866,9 +2963,20 @@
   :global(:root[data-motion="reduced"]) .ringing {
     animation: none;
   }
-  /* Speaking still reads without motion: hold the ring's base frame. */
-  :global(:root[data-motion="reduced"]) .tile.speaking .ring {
-    box-shadow: inset 0 0 0 2px var(--ok);
+  /* Speaking still reads without motion: the ring and a fixed glow appear,
+     nothing follows the voice. */
+  :global(:root[data-motion="reduced"]) .ring,
+  :global(:root[data-motion="reduced"]) .glow,
+  :global(:root[data-motion="reduced"]) .halo {
+    transition: none;
+  }
+  :global(:root[data-motion="reduced"]) .speaking > .glow,
+  :global(:root[data-motion="reduced"]) .focus-frame.speaking .glow {
+    opacity: 0.6;
+  }
+  :global(:root[data-motion="reduced"]) .speaking .halo,
+  :global(:root[data-motion="reduced"]) .focus-frame.speaking .halo {
+    transform: none;
   }
   :global(:root[data-motion="reduced"]) .ctl.callbtn:hover,
   :global(:root[data-motion="reduced"]) .tile:hover {
