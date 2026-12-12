@@ -118,6 +118,7 @@ func (s *Service) noteVoiceRoom(from peer.ID, channelID, action string) (ready [
 		if len(s.voiceLive[channelID]) == 0 {
 			delete(s.voiceLive, channelID)
 		}
+		s.forgetRelayPeer(channelID, from)
 	}
 	return ready
 }

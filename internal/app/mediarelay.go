@@ -141,6 +141,7 @@ func (s *Service) mediaRelayAdmit(p peer.ID, channelID string) error {
 		return errors.New("app: not a member of that call")
 	}
 	if !s.inVoiceRoster(channelID, p) {
+		s.forgetRelayPeer(channelID, p) // gone quiet: the page must let it in again
 		return errors.New("app: not in the room")
 	}
 	s.relay.mu.Lock()
@@ -173,6 +174,18 @@ func (s *Service) letIntoRelay(channelID string, p peer.ID) {
 	}
 	if len(s.relay.letIn[channelID]) < 64 {
 		s.relay.letIn[channelID][p] = true
+	}
+}
+
+// forgetRelayPeer drops p from channelID's let-in set: it left the room, or
+// its joins stopped. relay.mu is taken last, under voiceMu if the caller holds
+// it, and nothing takes voiceMu under relay.mu.
+func (s *Service) forgetRelayPeer(channelID string, p peer.ID) {
+	s.relay.mu.Lock()
+	defer s.relay.mu.Unlock()
+	delete(s.relay.letIn[channelID], p)
+	if len(s.relay.letIn[channelID]) == 0 {
+		delete(s.relay.letIn, channelID)
 	}
 }
 
@@ -218,6 +231,11 @@ func (s *Service) CallRelayFor(channelID, peerID string) (*CallRelay, error) {
 		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
 		defer cancel()
 		g, err := s.relay.client.Grant(ctx, pid, channelID)
+		if errors.Is(err, mediarelay.ErrRefused) {
+			// The relay's page had not let this peer in yet (it waits a few
+			// seconds for that): ask once more, for a page slower than that.
+			g, err = s.relay.client.Grant(ctx, pid, channelID)
+		}
 		if err != nil {
 			return nil, nil
 		}

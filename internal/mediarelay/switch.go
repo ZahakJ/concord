@@ -16,12 +16,14 @@ var relayIP = net.IPv4(192, 0, 2, 1).To4()
 // Every allocation gets an IP of its own, because a TURN permission is per IP
 // (RFC 8656 §9): two allocations behind one IP would let a permission granted
 // to one admit the other. The first 254 of a call come from TEST-NET-1
-// (192.0.2.1-254), the rest from the shared address space 100.64.0.0/10,
-// neither of which a webview can reach any other way. The port carries no
+// (192.0.2.1-254), the rest from the benchmarking block 198.18.0.0/15 (RFC
+// 2544), neither of which a webview can reach any other way. (Not the shared
+// address space 100.64/10: carrier-grade NATs and Tailscale use that, so a
+// relayed address there could shadow a real peer.) The port carries no
 // meaning; no socket is bound on it.
 const (
 	relayPort     = 40000
-	sharedSpace   = 1 << 22 // addresses in 100.64.0.0/10
+	benchSpace    = 1 << 17 // addresses in 198.18.0.0/15
 	maxDatagram   = 2048    // larger than any packet WebRTC sends
 	testNet1Hosts = 254
 )
@@ -31,8 +33,8 @@ func allocIP(n uint32) net.IP {
 	if n < testNet1Hosts {
 		return net.IPv4(192, 0, 2, byte(n+1)).To4()
 	}
-	n = (n - testNet1Hosts) % sharedSpace
-	return net.IPv4(100, 64|byte(n>>16), byte(n>>8), byte(n)).To4()
+	n = (n - testNet1Hosts) % benchSpace
+	return net.IPv4(198, 18|byte(n>>16), byte(n>>8), byte(n)).To4()
 }
 
 // relayedIP reports whether ip is one this package hands out.
@@ -41,7 +43,7 @@ func relayedIP(ip net.IP) bool {
 	if ip4 == nil {
 		return false
 	}
-	return (ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 2) || (ip4[0] == 100 && ip4[1]&0xc0 == 64)
+	return (ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 2) || (ip4[0] == 198 && ip4[1]&0xfe == 18)
 }
 
 // datagram is one packet on its way from one allocation to another.
