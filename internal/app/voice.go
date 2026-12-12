@@ -101,6 +101,11 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 	// The guild's peek topic rides along with its voice rooms (voicepeek.go).
 	s.watchPeeks(groupID, channelID)
 	_ = s.ps.Subscribe(s.ctx, topic, func(from peer.ID, data []byte) {
+		// A restricted channel's presence is sealed under its key (chanlane.go).
+		data, ok := s.openSide(channelID, data)
+		if !ok {
+			return
+		}
 		var a voiceAnnounce
 		if json.Unmarshal(data, &a) == nil && a.ChannelID == channelID {
 			// s.presence, NOT presenceFor: the fingerprint here is what the UI
@@ -201,6 +206,12 @@ func (s *Service) JoinVoice(channelID string) error {
 	groupID, err := s.groupForChannel(channelID)
 	if err != nil {
 		return err
+	}
+	// A restricted room refuses locally: no presence, no media (chanaccess.go).
+	// This is also what makes a "move" into such a room a no-op for someone
+	// who may not see it.
+	if gid, ok := s.channelGuild(channelID); ok && !s.canSeeChannel(gid, channelID, s.id.Fingerprint()) {
+		return errCannotSeeHere
 	}
 	// Make sure we're listening (normally already are via trackGuild/addChannel).
 	s.watchVoice(groupID, channelID)
@@ -319,6 +330,11 @@ func (s *Service) callMember(channelID, fingerprint string) bool {
 	guildID, ok := s.channelToGuild[channelID]
 	s.mu.RUnlock()
 	if !ok || s.isBanned(guildID, fingerprint) || s.isRemoved(guildID, fingerprint) {
+		return false
+	}
+	// A restricted channel's calls are for those allowed in it: no allowed
+	// participant opens media to an excluded account (chanaccess.go).
+	if !s.canSeeChannel(guildID, channelID, fingerprint) {
 		return false
 	}
 	return s.guildHasMember(guildID, fingerprint)
@@ -618,6 +634,10 @@ func (s *Service) announceVoice(topic, channelID, action string) {
 		s.voiceMu.Unlock()
 	}
 	payload, _ := json.Marshal(a)
+	payload, ok := s.sealSide(channelID, payload)
+	if !ok {
+		return
+	}
 	_ = s.ps.Publish(s.ctx, topic, payload)
 }
 
@@ -707,6 +727,10 @@ func (s *Service) PublishCallControl(channelID, action, target, dest string) err
 	}
 	s.watchVoice(groupID, channelID) // ensure we're subscribed so we can publish
 	payload, _ := json.Marshal(voiceAnnounce{ChannelID: channelID, Action: action, Target: target, Dest: dest})
+	payload, ok := s.sealSide(channelID, payload)
+	if !ok {
+		return errCannotSeeHere
+	}
 	return s.ps.Publish(s.ctx, domain.VoiceTopicID(groupID, channelID), payload)
 }
 

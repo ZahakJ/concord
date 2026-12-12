@@ -34,6 +34,10 @@ func (s *Service) rebuildGovStateLocked(guildID string) {
 	}
 	s.govState[guildID] = st
 	s.rebuildStrictLocked(guildID, g)
+	if s.govGen == nil {
+		s.govGen = map[string]uint64{}
+	}
+	s.govGen[guildID]++
 }
 
 // effectiveOwnerLocked is the guild's CURRENT owner fingerprint: the head of
@@ -286,6 +290,8 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		}
 	}
 	s.emitGuildUpdate()
+	// An exclusion of this account from a restricted channel (chanlane.go).
+	s.enforceExclusions(guildID)
 	// A reduction someone else made, or one an older build made and nobody
 	// sealed: checked after a delay (strictfold.go).
 	s.scheduleSealCheck(guildID)

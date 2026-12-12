@@ -2006,6 +2006,12 @@ func (s *Service) sendCore(channelID, content, kind, replyTo, guestName, dir str
 		}
 	}
 	payload, _ := json.Marshal(msg)
+	// A restricted channel's message is sealed under its channel key first
+	// (chanlane.go); every other channel's payload passes through unchanged.
+	payload, err = s.sealForSend(guildID, channelID, payload, posted)
+	if err != nil {
+		return domain.Message{}, err
+	}
 	ct, err := s.mls.Encrypt(s.ctx, groupID, payload)
 	if err != nil {
 		return domain.Message{}, fmt.Errorf("app: encrypt: %w", err)
@@ -2014,8 +2020,10 @@ func (s *Service) sendCore(channelID, content, kind, replyTo, guestName, dir str
 		return domain.Message{}, err
 	}
 	// Also stash a sealed copy in the mailbox of any member who is offline, so
-	// they receive it on reconnect even if no peer is online to sync from.
-	go s.depositForOffline(groupID, ct)
+	// they receive it on reconnect even if no peer is online to sync from. For a
+	// restricted channel, only members allowed in it: an excluded device gets
+	// neither the envelope nor the push wake.
+	go s.depositForOfflineIn(groupID, ct, guildID, channelID)
 	if !isMessageAction(msg.Kind) {
 		s.noteSlowSend(channelID, slowKind(s.id.Fingerprint(), msg.Kind), msg.Sent)
 	}
@@ -2651,6 +2659,9 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 	s.mu.Unlock()
 	// A founder-scheme guild's owner must match its group id (founderpin.go).
 	s.auditFounder(g.ID)
+	// A restricted channel this account was excluded from while it was away
+	// is purged before anything from it is shown (chanlane.go).
+	s.enforceExclusions(g.ID)
 
 	// Recover which leaves are linked devices before anyone can ask us about
 	// them; without this a restart makes every quiet second device a stranger.
@@ -2805,6 +2816,12 @@ type guildMeta struct {
 	// band, because a GIF would not fit in a gossip frame.
 	Gif   *GuildGif       `json:"gif,omitempty"`
 	GovOp json.RawMessage `json:"govOp,omitempty"` // a signed governance op (roles/bans)
+	// Sealed is a "sealed" frame: a channel-naming meta frame (a receipt) for
+	// a restricted channel, sealed under its key (chanlane.go).
+	Sealed []byte `json:"sealed,omitempty"`
+	// Grant is a chan_key: a signed channel-key grant (chankeys.go), verbatim,
+	// for the same reason GovOp is raw. An older build ignores the type.
+	Grant json.RawMessage `json:"grant,omitempty"`
 	// Chronicle carries the owner-signed manifest of a history archive
 	// (chronicle.go), verbatim. A RawMessage for the same reason GovOp is one:
 	// the signature covers the exact bytes, and a decode-then-re-encode on the
@@ -3683,6 +3700,11 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 	if !ok {
 		return fmt.Errorf("app: unknown guild %s", guildID)
 	}
+	// A restricted announcement channel publishes nowhere: a published copy
+	// lands in a channel the whole guild reads (chanaccess.go).
+	if len(links) > 0 && s.channelRestricted(guildID, channelID) {
+		return fmt.Errorf("app: a channel with restricted access can't publish to other channels")
+	}
 	var clean []string
 	seen := map[string]bool{}
 	for _, l := range links {
@@ -3833,6 +3855,14 @@ func (s *Service) publishMeta(groupID []byte, meta guildMeta) {
 			return
 		}
 	}
+	if sealableMeta[meta.Type] {
+		if id := s.guildIDForGroup(groupID); id != "" {
+			var ok bool
+			if meta, ok = s.sealMetaFor(id, meta); !ok {
+				return
+			}
+		}
+	}
 	payload, _ := json.Marshal(meta)
 	if ct, err := s.mls.Encrypt(s.ctx, groupID, payload); err == nil {
 		_ = s.ps.Publish(s.ctx, domain.GuildMetaTopicID(groupID), ct)
@@ -3963,7 +3993,11 @@ func (s *Service) sendTypingSignal(channelID string, b byte) error {
 	if err != nil {
 		return err
 	}
-	return s.ps.Publish(s.ctx, domain.TypingTopicID(groupID, channelID), []byte{b})
+	payload, ok := s.sealSide(channelID, []byte{b})
+	if !ok {
+		return nil // not ours to signal in
+	}
+	return s.ps.Publish(s.ctx, domain.TypingTopicID(groupID, channelID), payload)
 }
 
 // OnTyping fires when a peer signals typing in a channel; stop is true for an
@@ -4053,7 +4087,20 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		s.emitGuildUpdate()
 		return
 	case "delivered", "read_receipt":
+		// A restricted channel's receipts travel sealed; an unsealed one for
+		// it is from an older build or a modified client, and names messages
+		// in a room its sender is not meant to be telling the guild about.
+		if s.channelRestricted(guildID, m.ChannelID) || !s.canSeeChannel(guildID, m.ChannelID, actor) {
+			return
+		}
 		s.receiveReceipt(guildID, actor, m)
+		return
+	case "sealed":
+		inner, ok := s.openSealedMeta(guildID, m.Sealed)
+		if !ok || !s.canSeeChannel(guildID, inner.ChannelID, actor) {
+			return
+		}
+		s.receiveReceipt(guildID, actor, inner)
 		return
 	case "receipts_pref":
 		// The account's own setting, from one of its own devices, over the
@@ -4417,6 +4464,15 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 				s.ingestGovOp(guildID, o, true)
 			}
 		}
+	case "chan_key":
+		// A channel-key grant. Its minter must be the MLS sender, and allowed
+		// in the channel by our own fold; whether it is ever used to send is
+		// decided by channelSeal, never by the grant.
+		if len(m.Grant) > 0 {
+			if _, learned := s.acceptGrant(guildID, m.Grant, actor); learned {
+				s.onChannelKeyLearned(guildID)
+			}
+		}
 	}
 }
 
@@ -4602,11 +4658,9 @@ func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 	if lane != nil && !s.admitMailbox(carrier, groupID, msg, flagged, lane) {
 		return true // held by require_pq (mailboxpq.go): finished
 	}
-	var m domain.Message
-	if err := json.Unmarshal(msg.Plaintext, &m); err != nil {
-		return true
-	}
-	s.deliverMessage(carrier, m, msg.SenderID, msg.SenderKey, flagged)
+	// A sealed frame (a restricted channel, chanlane.go) is opened or held for
+	// its key here; either way the MLS frame is finished.
+	s.deliverInner(carrier, msg.Plaintext, msg.SenderID, msg.SenderKey, flagged)
 	return true
 }
 
@@ -4617,6 +4671,13 @@ func (s *Service) deliverCiphertextVia(groupID, ct []byte, lane *mbxLane) bool {
 // channel_added announcement (CreateThread). senderKey is the sending leaf's
 // signing key, and flagged says seatcheck.go flags that leaf.
 func (s *Service) deliverMessage(carrierGuild string, m domain.Message, senderID, senderKey []byte, flagged bool) {
+	s.deliverMessageAs(carrierGuild, m, senderID, senderKey, flagged, false)
+}
+
+// deliverMessageAs is deliverMessage with sealed saying whether m came out of a
+// channel-key frame (chanlane.go). A restricted channel takes only sealed
+// messages, and only from an author who may see it now.
+func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, senderID, senderKey []byte, flagged, sealed bool) {
 	if drop := s.dropLive.Load(); drop != nil && (*drop)(m) {
 		return
 	}
@@ -4719,8 +4780,25 @@ func (s *Service) deliverMessage(carrierGuild string, m domain.Message, senderID
 		removed := s.isRemoved(guildID, senderFpr)
 		if !inGroup || banned || removed {
 			if isMessageAction(m.Kind) && inGroup && !banned && removed {
-				s.holdForReadmit(carrierGuild, guildID, senderFpr, m, senderID, senderKey)
+				s.holdForReadmit(carrierGuild, guildID, senderFpr, m, senderID, senderKey, sealed)
 			}
+			return
+		}
+	}
+	// CHANNEL ACCESS (chanaccess.go). A restricted channel takes only sealed
+	// messages: an unsealed one is an older build, or a modified client, writing
+	// into a room whose members agreed to read only under the channel key. The
+	// author must be allowed to see the channel NOW, for actions too (the ACL
+	// governs who may write as well as who may read); and a posted row needs
+	// the send right, which is advisory like a mute.
+	if guildID != "" {
+		if !sealed && s.channelRestricted(guildID, m.ChannelID) {
+			return
+		}
+		if !s.canSeeChannel(guildID, m.ChannelID, senderFpr) {
+			return
+		}
+		if !isMessageAction(m.Kind) && !s.canSendChannel(guildID, m.ChannelID, senderFpr) {
 			return
 		}
 	}
@@ -4731,7 +4809,7 @@ func (s *Service) deliverMessage(carrierGuild string, m domain.Message, senderID
 		}
 		if !held {
 			// Not here yet: wait for the row to arrive.
-			s.holdForTarget(carrierGuild, guildID, senderFpr, m, senderID, senderKey)
+			s.holdForTarget(carrierGuild, guildID, senderFpr, m, senderID, senderKey, sealed)
 			return
 		}
 		if target.ChannelID != m.ChannelID {

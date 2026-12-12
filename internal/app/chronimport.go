@@ -604,6 +604,12 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 
 	for i, d := range decisions {
 		var mapped string
+		// History is never imported in front of a restricted channel: the
+		// archive is readable by the whole guild, and putting it there would
+		// say otherwise. It gets a channel of its own instead (chanaccess.go).
+		if d.match != "" && s.channelRestricted(guildID, d.match) {
+			d.match = ""
+		}
 		if d.match != "" {
 			mapped = d.match
 			res.reused++

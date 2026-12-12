@@ -179,6 +179,11 @@ type syncPayload struct {
 	// only to a requester that keeps marks; absent from older responders.
 	Space   string                 `json:"space,omitempty"`
 	Through map[string]syncThrough `json:"through,omitempty"`
+	// Sealed carries a restricted channel's rows (channelID -> a chanseal
+	// frame of the JSON rows), served only to a requester allowed in it, and
+	// Grants the grants that open them (chanlane.go). Older builds ignore both.
+	Sealed map[string][]byte            `json:"sealed,omitempty"`
+	Grants map[string][]json.RawMessage `json:"grants,omitempty"`
 }
 
 // syncThrough is one channel's position after a payload: every change up to Seq
@@ -276,6 +281,12 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 		space, _ = s.store.SyncSpace()
 	}
 	for _, ch := range guild.Channels {
+		// A restricted channel is served only to a requester this node's strict
+		// fold allows, and only by a node allowed itself (chanlane.go).
+		if s.channelRestricted(guild.ID, ch.ID) &&
+			(!s.canSeeChannel(guild.ID, ch.ID, src.reqFpr) || !s.canSeeChannel(guild.ID, ch.ID, src.selfFpr)) {
+			continue
+		}
 		if req.Marks == nil || space == "" {
 			// A requester from before marks: rows changed since its time cursor,
 			// in send order, as this protocol always served them.
@@ -319,6 +330,9 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	}
 	payload, truncated := buildSyncPayload(src, req.Have)
 	payload.Space = space
+	if s.sealSyncPayload(guild.ID, &payload) {
+		truncated = true
+	}
 	resp.More = truncated
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -678,7 +692,10 @@ type memberSet struct {
 	// creds is every leaf's credential, one per leaf: two devices of one
 	// account are one member above and two leaves here (aloneInGuild).
 	creds [][]byte
-	at    time.Time
+	// keys maps each account fingerprint to its Ed25519 account key, read
+	// from the MLS credentials: the keys channel grants wrap to (chankeys.go).
+	keys map[string][]byte
+	at   time.Time
 }
 
 // guildMemberSet resolves a guild's account fingerprints, from cache when it
@@ -715,6 +732,7 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 		fprs:  make(map[string]bool, len(creds)),
 		list:  make([]string, 0, len(creds)),
 		creds: creds,
+		keys:  make(map[string][]byte, len(creds)),
 		at:    time.Now(),
 	}
 	for _, cred := range creds {
@@ -724,6 +742,7 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 		}
 		c.fprs[fpr] = true
 		c.list = append(c.list, fpr)
+		c.keys[fpr] = accountKeyOf(cred)
 	}
 	s.memberSetMu.Lock()
 	if s.memberSets == nil {
@@ -1283,6 +1302,9 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		servedBy = nil
 	}
 	self := s.id.Fingerprint()
+	// Restricted channels: open what came sealed, refuse what came from a
+	// responder not allowed in the channel (chanlane.go).
+	s.openSyncSealed(guildID, &payload, accountFingerprintOf(dec.SenderID))
 	anyNew := false
 	refused := 0
 	failed := map[string]bool{}

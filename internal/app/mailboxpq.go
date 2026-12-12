@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ZahakJ/concord/internal/chanseal"
 	"github.com/ZahakJ/concord/internal/crypto/mls"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
@@ -470,10 +471,6 @@ func (s *Service) ReleaseMailboxRefused(id int64) error {
 		return errors.New("no such held message")
 	}
 	if !r.Delivered {
-		var m domain.Message
-		if err := json.Unmarshal(r.Plaintext, &m); err != nil {
-			return errors.New("the held message does not read as a message")
-		}
 		var carrier string
 		s.mu.RLock()
 		for gid, g := range s.guilds {
@@ -487,7 +484,14 @@ func (s *Service) ReleaseMailboxRefused(id int64) error {
 			return errors.New("the conversation of this message is gone")
 		}
 		flagged := strings.Contains(r.Reason, "sender flagged") || s.keyFlagged(carrier, r.SenderKey)
-		s.deliverMessage(carrier, m, r.SenderCred, r.SenderKey, flagged)
+		// Sealed (a restricted channel) or plain, as the live lane takes it.
+		if !chanseal.IsSealed(r.Plaintext) {
+			var m domain.Message
+			if err := json.Unmarshal(r.Plaintext, &m); err != nil {
+				return errors.New("the held message does not read as a message")
+			}
+		}
+		s.deliverInner(carrier, r.Plaintext, r.SenderCred, r.SenderKey, flagged)
 	}
 	return s.store.DeleteRefusedEnvelope(id)
 }

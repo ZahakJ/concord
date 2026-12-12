@@ -172,11 +172,31 @@ func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error
 	}
 	s.mu.RLock()
 	owner, known := s.channelToGuild[channelID]
+	kind := ""
+	if g, ok := s.guilds[guildID]; ok {
+		kind = g.Kind
+	}
 	s.mu.RUnlock()
 	if !known || owner != guildID {
 		return fmt.Errorf("app: unknown channel")
 	}
 	acl = acl.normalize()
+	if !acl.open() {
+		// Guilds only: DMs, group DMs and meetings are already small groups.
+		if kind != "" {
+			return fmt.Errorf("app: channel access is for guild channels")
+		}
+		ch := s.channelByID(guildID, channelID)
+		// A thread's parent is an unsigned field, so a forged record could move
+		// a thread out from under a restricted forum: forums and their posts
+		// wait for signed thread bindings (design stage 7).
+		if ch.Type == "forum" || ch.Type == "thread" || ch.Parent != "" {
+			return fmt.Errorf("app: forums and their posts can't be restricted yet")
+		}
+		if acl.Restricted() && len(ch.Links) > 0 {
+			return fmt.Errorf("app: this channel publishes to other channels; remove those first")
+		}
+	}
 	text := acl.encode()
 	if _, ok := parseChanACL(text); !ok {
 		return fmt.Errorf("app: that access list is not valid (too many roles or people?)")
@@ -232,4 +252,23 @@ func (s *Service) MarkedBots(guildID string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ChannelAccessFlags is the cheap per-channel read the channel list uses:
+// whether the channel is sealed, and whether this account may view and post.
+func (s *Service) ChannelAccessFlags(guildID, channelID string) (restricted, canView, canSend bool) {
+	self := s.id.Fingerprint()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.accessStateLocked(guildID)
+	if !ok {
+		return false, true, true
+	}
+	if _, has := st.ChanAccess[channelID]; !has {
+		return false, true, true
+	}
+	if st.owner == "" {
+		st.owner = s.effectiveOwnerLocked(guildID)
+	}
+	return st.ChannelRestricted(channelID), st.CanSee(channelID, self), st.CanSend(channelID, self)
 }
