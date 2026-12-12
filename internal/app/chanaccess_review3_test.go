@@ -109,6 +109,9 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 		return owner.channelRestricted(guildID, ch) && owner.canSeeChannel(guildID, ch, owner.id.Fingerprint())
 	}, "the former owner never saw the re-signed record")
 
+	// Caught up: the handover each holds is pinned now (review F1).
+	member.markGovCaughtUp(guildID)
+	bot.markGovCaughtUp(guildID)
 	var pin govOp
 	owner.mu.RLock()
 	for _, o := range owner.govOps[guildID] {
@@ -132,6 +135,18 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 		}
 		if s.OwnerConflict(guildID) == 0 {
 			t.Fatal("the refusal was not recorded")
+		}
+		// Review F2: the same refused ops again, as the next sync brings
+		// them, raise nothing more.
+		s.mu.RLock()
+		before := s.ownerConflictN
+		s.mu.RUnlock()
+		s.ingestGovOps(guildID, []govOp{back, heir}, false)
+		s.mu.RLock()
+		after := s.ownerConflictN
+		s.mu.RUnlock()
+		if after != before {
+			t.Fatal("a refusal already reported was reported again")
 		}
 	}
 	pins, err := member.store.OwnerPins()

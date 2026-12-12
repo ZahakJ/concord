@@ -725,6 +725,7 @@ export const api = {
     call("ChannelAccess", guildID, channelID, preview ? JSON.stringify(preview) : ""),
   setChannelAccess: (guildID, channelID, acl) => call("SetChannelAccess", guildID, channelID, JSON.stringify(acl)),
   markBot: (guildID, fingerprint, bot) => call("MarkBot", guildID, fingerprint, bot),
+  confirmHeld: (guildID, channelID) => call("ConfirmHeld", guildID, channelID),
   // Retention: "" as channelID sets the guild-wide policy; 0 seconds = keep
   // everything. Enforced locally by each client (see ModalRetention).
   // Empty channelID exports the whole guild. Reads the store, so it is the

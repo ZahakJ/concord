@@ -3256,6 +3256,16 @@ func (b *Bridge) SetChannelAccess(guildID, channelID, aclJSON string) error {
 	return svc.SetChannelAccess(guildID, channelID, a)
 }
 
+// ConfirmHeld has the owner sign again access an earlier owner set: one
+// channel's record, or with channelID "" all of it. Returns how many.
+func (b *Bridge) ConfirmHeld(guildID, channelID string) (int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.ConfirmHeld(guildID, channelID)
+}
+
 // MarkBot sets or clears the governance bot mark (owner, manage-members).
 func (b *Bridge) MarkBot(guildID, fingerprint string, bot bool) error {
 	svc, err := b.service()
@@ -5043,6 +5053,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "MarkBot":
 		return nil, b.MarkBot(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "ConfirmHeld":
+		return b.ConfirmHeld(argStr(args, 0), argStr(args, 1))
 	case "MuteMember":
 		return nil, b.MuteMember(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
 	case "UnmuteMember":

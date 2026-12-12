@@ -1386,21 +1386,35 @@ inside their own reign after handing the guild on. So a handover is a cut.
 The fold counts only access ops and bot marks of the current owner's reign;
 everything from before it is *held*: a held channel is closed to everyone but
 the current owner, and a held bot mark still counts as a mark but not as the
-owner's decision. The new owner's client signs every held record and mark
-again as soon as it sees the handover, which replaces them. Until it does,
-the channel is closed rather than run by the last owner's word, so a former
+owner's decision. The new owner's client signs again, on its own, every held
+record and mark it already had, with the same value, when it folded the
+handover; this happens whether or not the build issues access ops, so an
+owner without the feature is not left with closed channels. Anything that
+arrived with the handover or after it is listed in the owner's channel access
+editor, worded, and is signed only when the owner keeps it. Each item is read
+again just before it is signed, and one that changed meanwhile is skipped.
+The ops are the guild's log, which every member folds alike, so that list is
+also every channel other members hold closed. Until the owner signs, the
+channel is closed rather than run by the last owner's word, so a former
 owner's late op changes nothing, and nothing from an earlier reign can make
-a client delete history. A former owner can still race their own handover:
+a client delete history. The transfer dialog says that private channels
+close to all but the new owner until the new owner's app confirms them. A former owner can still race their own handover:
 an op signed just before handing over is as good as one signed just after.
 That is the power they had a moment earlier, not a new one.
 
-The ownership chain itself is pinned. A device records each handover
-(`transfer_owner`, `claim_heir`) the first time it folds it, and from then on
-refuses, from any source and backfills included, an ownership or access op by
-the same signer that would sort before it; the guild shows that it refused
-one. Without the pin a former owner could sign a second handover dated before
-the real one and give the guild to someone else. A device that meets both
-handovers at once, such as a member joining afterwards from the former
+The ownership chain itself is pinned. Once a device's copy of the log is
+caught up (a governance sync round has completed since it joined or
+started), it records each handover (`transfer_owner`, `claim_heir`) its fold
+holds, and from then on refuses, from any source and backfills included, a
+handover or `set_heir` by the same signer that would sort before it; the
+guild shows that it refused one, once per refused op. Without the pin a
+former owner could sign a second handover dated before the real one and give
+the guild to someone else. Before it is caught up a device pins nothing: a
+former owner could otherwise send a fresh joiner a bogus later handover
+before the real one reached it, and the joiner would refuse the real one for
+good; unpinned, the fold simply re-judges when the real one arrives. Pins
+already stored keep refusing after a restart. A device that meets both
+handovers before it is caught up, such as a member joining from the former
 owner's own copy, still takes the earlier one; closing that needs ops that
 name the log head they were built on.
 

@@ -126,6 +126,21 @@
     }
   }
 
+  // Access an earlier owner set, waiting for this owner to sign it again.
+  let confirming = $state(false);
+  async function confirmHeld(channelID) {
+    confirming = true;
+    try {
+      const n = await api.confirmHeld(gid, channelID);
+      current = await api.channelAccess(gid, channel.id);
+      flash(n === 1 ? "1 setting confirmed" : `${n} settings confirmed`, "success");
+    } catch (err) {
+      flash(err);
+    } finally {
+      confirming = false;
+    }
+  }
+
   function toggleIn(list, id) {
     const i = list.indexOf(id);
     if (i >= 0) list.splice(i, 1);
@@ -352,10 +367,29 @@
   {:else}
     {#if current.legacy}
       <p class="note">This guild was created before owners were tied to the guild's key, so channel access can't be enforced in it. A guild created now can.</p>
+    {:else if current.heldAll}
+      <div class="note held">
+        <p>
+          An earlier owner set who can read these channels. Until you confirm them, only you can read them.
+          Check each before you keep it: anything your app did not already have when you became owner is waiting for you.
+        </p>
+        <ul>
+          {#each current.heldAll.channels as h (h.id)}
+            <li>
+              <strong>#{h.name || h.id.slice(0, 8)}</strong>: {h.rule}
+              <button class="ghost" onclick={() => confirmHeld(h.id)} disabled={confirming}>Keep</button>
+            </li>
+          {/each}
+          {#if current.heldAll.bots > 0}
+            <li>{current.heldAll.bots === 1 ? "1 bot decision" : `${current.heldAll.bots} bot decisions`}</li>
+          {/if}
+        </ul>
+        <button class="primary" onclick={() => confirmHeld("")} disabled={confirming}>Keep all as they were</button>
+      </div>
     {:else if !current.enabled}
       <p class="note">This build shows channel access but cannot change it yet.</p>
     {:else if current.held}
-      <p class="note">This channel's access was set by an earlier owner. Only the owner can read it until the owner's app confirms it, which happens on its own when the owner is online.</p>
+      <p class="note">This channel's access was set by an earlier owner. Only the owner can read it until the owner confirms it.</p>
     {:else if !canEdit}
       <p class="note">Only the owner can change this.</p>
     {/if}
@@ -467,6 +501,16 @@
     padding: 8px 10px;
     border-radius: var(--radius-s, 6px);
     background: var(--bg-soft, rgba(127, 127, 127, 0.08));
+  }
+  .note.held ul {
+    margin: var(--sp-2) 0;
+    padding-left: 18px;
+  }
+  .note.held li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
   }
   .rule {
     display: flex;
