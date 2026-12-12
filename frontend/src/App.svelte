@@ -358,7 +358,12 @@
   // taking 64. The inspector is 320, dragged within 280–420. A drag persists
   // once, on release (colChannels / colMembers).
   const RAIL_W = 64;
-  const HIDDEN_W = 44;
+  // Put away, the sidebar's column is 0: the conversation takes the whole
+  // width, and the way back is the header's toggle, Ctrl/Cmd+B, or the grip on
+  // the left edge (.sb-edge).
+  const HIDDEN_W = 0;
+  // A drag of the sidebar's edge that ends narrower than this puts it away.
+  const SB_SNAP = 140;
   const sbMin = 240;
   const sbMax = $derived(S.narrow ? 320 : 360);
   const sbDefault = $derived(railModel ? (S.narrow ? 240 : 264) : S.narrow ? 264 : 280);
@@ -366,12 +371,22 @@
   const INSP_MAX = 420;
   const INSP_DEFAULT = 320;
   let liveCols = $state({ colChannels: 0, colMembers: 0 });
+  // A column drag is live: the grid's width transition is off while it is, or
+  // the column would trail the pointer.
+  let colDragging = $state(false);
+  // The sidebar dragged narrower than SB_SNAP: let go here and it is put away.
+  let sbWillHide = $state(false);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(v)));
   // A width you dragged on a wide window is kept, clamped to what the band
   // allows; an untouched one follows the band's default.
   const sidebarW = $derived(
     liveCols.colChannels || (Number(S.prefs.sidebarW) ? clamp(S.prefs.sidebarW, sbMin, sbMax) : sbDefault),
   );
+  // What the list inside is laid out at. Never under the minimum: dragged past
+  // it toward put-away, or folding away, the list keeps its shape and is
+  // clipped by its column instead of reflowing into a sliver.
+  const sidebarContentW = $derived(Math.max(sbMin, sidebarW));
+  const modLabel = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "⌘" : "Ctrl+";
   const inspectorW = $derived(
     liveCols.colMembers || (Number(S.prefs.inspectorW) ? clamp(S.prefs.inspectorW, INSP_MIN, INSP_MAX) : INSP_DEFAULT),
   );
@@ -469,14 +484,28 @@
     const [lo, hi] = key === "colChannels" ? [sbMin, sbMax] : [INSP_MIN, INSP_MAX];
     const startX = pointOf(e).x;
     handle.setPointerCapture(e.pointerId);
+    colDragging = true;
+    const sb = key === "colChannels";
     const move = (ev) => {
-      liveCols[key] = clamp(startW + dir * (pointOf(ev).x - startX), lo, hi);
+      const raw = startW + dir * (pointOf(ev).x - startX);
+      // The sidebar follows the pointer below its minimum, down to nothing,
+      // so a drag toward the edge reads as putting it away; past SB_SNAP it
+      // will be.
+      liveCols[key] = sb && raw < lo ? Math.max(1, Math.round(raw)) : clamp(raw, lo, hi);
+      if (sb) sbWillHide = raw < SB_SNAP;
     };
-    const up = () => {
+    const up = (ev) => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
-      if (liveCols[key]) setPref(key === "colChannels" ? "sidebarW" : "inspectorW", liveCols[key]);
+      colDragging = false;
+      if (sb && sbWillHide && ev?.type === "pointerup") {
+        // Put away, and the width it had before the drag is kept for coming back.
+        setPref("sidebarHidden", true);
+      } else if (liveCols[key]) {
+        setPref(sb ? "sidebarW" : "inspectorW", clamp(liveCols[key], lo, hi));
+      }
+      sbWillHide = false;
       liveCols[key] = 0;
     };
     handle.addEventListener("pointermove", move);
@@ -2184,6 +2213,7 @@
     class="app"
     class:rail-model={railModel}
     class:sb-hidden={sidebarHidden}
+    class:col-dragging={colDragging}
     class:offline-shift={S.offline}
     data-inspector={docked ? "docked" : "overlay"}
     data-nav-model={railModel ? "rail" : "sidebar"}
@@ -2192,19 +2222,18 @@
     onpointerdown={overlayOutside}
   >
     {#if railModel}<GuildRail layout="rail" />{/if}
-    {#if sidebarHidden}
-      <!-- The sidebar put away: a slim gutter holding the way back. -->
-      <div class="sb-gutter">
-        <button
-          class="iconbtn"
-          aria-label="Show sidebar"
-          use:tooltip={{ text: "Show sidebar", side: "right" }}
-          onclick={() => setPref("sidebarHidden", false)}
-        >
-          <Icon name="menu" size={16} />
-        </button>
-      </div>
-    {:else}
+    <!-- The sidebar stays mounted when it is put away (its call bar, its
+         scroll and its open categories are all still there when it comes
+         back); only its column closes, from its width to 0, and the list
+         inside keeps its own width and slides under the conversation's edge
+         instead of reflowing. Closed, it is inert: nothing in it takes focus. -->
+    <div
+      class="sb-slot"
+      class:closed={sidebarHidden}
+      class:will-hide={sbWillHide}
+      inert={sidebarHidden}
+      style="--sb-content-w:{sidebarContentW}px"
+    >
       <ChannelList
         strip={!railModel}
         callFloating={callFloats && !S.isMobile}
@@ -2215,8 +2244,22 @@
         onToggleShare={toggleScreenShare}
         onToggleCamera={toggleCamera}
       />
+    </div>
+    {#if sidebarHidden}
+      <!-- The way back on the edge itself: a grip on the conversation's left
+           edge that grows into a tab under the pointer. -->
+      <button
+        class="sb-edge"
+        aria-label="Show sidebar"
+        use:tooltip={{ text: `Show sidebar  ${modLabel}B`, side: "right" }}
+        onclick={() => setPref("sidebarHidden", false)}
+      >
+        <span class="sb-edge-tab" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+      </button>
+    {:else}
       <!-- The sidebar's resize handle: out of the grid flow (absolute), so it
-           never takes a track. Double-click resets to the default. -->
+           never takes a track. Double-click resets to the default; dragged
+           under SB_SNAP it puts the sidebar away. -->
       <div
         class="col-rz rz-channels"
         role="separator"
@@ -3222,14 +3265,114 @@
     margin-top: var(--ob-total);
     height: calc(100% - var(--ob-total));
   }
-  .sb-gutter {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding-top: 10px;
-    background: var(--bg-1);
-    border-right: 1px solid var(--hairline);
+  /* The sidebar's column opens and closes in 150ms. This IS a layout
+     transition, the one deliberate exception to tokens.test rule 6b: the
+     conversation has to widen with the column, or it jumps a sidebar's width
+     in one frame, and no transform can widen a column of text. It runs once,
+     on an explicit toggle; it is off while a column is dragged (it would
+     trail the pointer) and under reduced motion, where it simply changes.
+     The list itself only slides and fades (transform and opacity). */
+  .app {
+    transition: grid-template-columns var(--dur-standard) var(--ease-out);
   }
+  .app.col-dragging,
+  :global(:root[data-motion="reduced"]) .app {
+    transition: none;
+  }
+  .sb-slot {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+  }
+  .sb-slot > :global(.cols) {
+    flex: none;
+    width: var(--sb-content-w);
+    transition:
+      opacity var(--dur-standard) var(--ease-out),
+      transform var(--dur-move) var(--ease-out);
+  }
+  /* Folding away it drifts a little left and fades, so it reads as tucked
+     under the conversation rather than cropped. */
+  .sb-slot.closed > :global(.cols) {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+  .sb-slot.will-hide > :global(.cols) {
+    opacity: 0.4;
+  }
+  :global(:root[data-motion="reduced"]) .sb-slot > :global(.cols) {
+    transition: opacity var(--dur-quick) linear;
+    transform: none;
+  }
+  /* Put away: a grip on the conversation's left edge, below the header. A
+     3x36 rounded line at rest; under the pointer (or focus) it grows into a
+     tab holding a chevron. The hit area is the whole 14px strip. */
+  .sb-edge {
+    position: absolute;
+    left: var(--rail-w);
+    top: var(--header-h);
+    bottom: 0;
+    width: 14px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    animation: sb-edge-in var(--dur-standard) var(--ease-out) both;
+    animation-delay: var(--dur-quick);
+  }
+  @keyframes sb-edge-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .sb-edge-tab {
+    display: grid;
+    place-items: center;
+    width: 4px;
+    height: 36px;
+    margin-left: 3px;
+    border-radius: 999px;
+    background: var(--border-strong);
+    color: transparent;
+    opacity: 0.55;
+    transition:
+      width var(--dur-quick) var(--ease-out),
+      height var(--dur-quick) var(--ease-out),
+      margin var(--dur-quick) var(--ease-out),
+      background var(--dur-quick) ease,
+      color var(--dur-quick) ease,
+      opacity var(--dur-quick) ease;
+  }
+  .sb-edge:hover .sb-edge-tab,
+  .sb-edge:focus-visible .sb-edge-tab {
+    width: 20px;
+    height: 48px;
+    margin-left: 0;
+    border-radius: 0 12px 12px 0;
+    background: var(--bg-3);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      var(--shadow-rest);
+    color: var(--accent-hover);
+    opacity: 1;
+  }
+  .sb-edge:focus-visible {
+    outline: none;
+  }
+  .sb-edge:focus-visible .sb-edge-tab {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  :global(:root[data-motion="reduced"]) .sb-edge,
+  :global(:root[data-motion="reduced"]) .sb-edge-tab {
+    animation: none;
+    transition: none;
+  }
+
   /* The inspector's slot. Docked it is a grid column; as an overlay it sits
      over the conversation's right edge, below the header, on the lifted
      surface — it is floating, so it is the one that casts the shadow. */

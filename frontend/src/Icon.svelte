@@ -7,6 +7,10 @@
   const P = {
     hash: "M5 2 4 14 M12 2 11 14 M2.5 5.5h11 M2 10.5h11",
     menu: "M2.5 4.5h11 M2.5 8h11 M2.5 11.5h11",
+    // The sidebar toggle: a window with its left pane drawn, the chevron
+    // saying which way the press moves it (in to hide, out to show).
+    sidebarHide: "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M6 3v10 M11 6 9 8l2 2",
+    sidebarShow: "M2.5 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M6 3v10 M9.5 6l2 2-2 2",
     devices: "M1.5 3.5h8v6h-8z M3 11.5h5 M11 6h3v7.5h-3z M12.5 12h.01",
     pin: "M6 2h4 M8 2v5 M4.5 7h7l-1 4h-5z M8 11v3.5",
     reply: "M6.5 3.5 3 7l3.5 3.5 M3 7h6a4 4 0 0 1 4 4v1.5",

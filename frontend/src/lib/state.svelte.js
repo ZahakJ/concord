@@ -1124,6 +1124,13 @@ export function toggleMemberPanel() {
   setPref("memberPanel", !S.prefs.memberPanel);
 }
 
+// The sidebar (channel or DM list) put away to a slim gutter, or back. Desktop
+// only: a phone shows one pane at a time. Device-local, like every pref.
+export function toggleSidebar() {
+  if (S.isMobile) return;
+  setPref("sidebarHidden", !S.prefs.sidebarHidden);
+}
+
 // setPeerVolume sets one call participant's LOCAL playback gain (0..1) — silence
 // or quiet just them, for you only. Nothing is sent to anyone; it's your own
 // speakers. Volume 1 is the default, so it's dropped from the map.

@@ -7,7 +7,7 @@
 // below is what the sheet renders, it lives against the handler it describes,
 // and shortcutlist.test.mjs fails the build when the handler grows a key the
 // list has not heard of.
-import { S, activeGuild, selectChannel, closePost, postParentOf, selectGuild, jumpToChannel, markRead, markAllRead, toggleMemberPanel, isMuted, setAppearance, flash, flashSlot, toggleMicMute, toggleDeafen, focusFeed } from "./state.svelte.js";
+import { S, activeGuild, selectChannel, closePost, postParentOf, selectGuild, jumpToChannel, markRead, markAllRead, toggleMemberPanel, toggleSidebar, isMuted, setAppearance, flash, flashSlot, toggleMicMute, toggleDeafen, focusFeed } from "./state.svelte.js";
 import { popLayer, topKind } from "./navstack.svelte.js";
 import { pressesBind, releasesBind, typesCharacter } from "./keybind.js";
 import { appCovered } from "./layers.js";
@@ -32,6 +32,7 @@ export const SHORTCUTS = [
   { group: "Navigation", chords: [["Alt", "Shift", "↑"], ["Alt", "Shift", "↓"]], label: "Unread channel" },
   { group: "Navigation", chords: [["Ctrl", "Alt", "↑"], ["Ctrl", "Alt", "↓"]], label: "Previous / next guild" },
   { group: "Navigation", chords: [["Ctrl/⌘", "U"]], label: "Inspector (members, pins, files)" },
+  { group: "Navigation", chords: [["Ctrl/⌘", "B"], ["Ctrl/⌘", "Shift", "B"]], label: "Show or hide the sidebar (add Shift in a text box)" },
   { group: "Navigation", chords: [["F6"], ["Shift", "F6"]], label: "Next / previous region" },
   { group: "Navigation", chords: [["↑"], ["↓"], ["Home"], ["End"]], label: "Move along the channel or member list (or type a name)" },
   { group: "Navigation", chords: [["Shift", "F10"], ["Menu"]], label: "Options for the focused channel or member" },
@@ -227,6 +228,10 @@ function globalWhileTyping(e, mod) {
   // editing key in a browser textarea (Ctrl+U is readline's "kill line", which
   // no browser field implements).
   if (mod && !e.shiftKey && !e.altKey && (k === "f" || k === "u")) return true;
+  // Ctrl+Shift+B — the sidebar, from inside a field. Plain Ctrl+B there is
+  // Bold (mdformat's chordFor), so the field keeps it; Shift+B is bound to
+  // nothing in any field.
+  if (mod && e.shiftKey && !e.altKey && k === "b") return true;
   // Alt+↑/↓ (channel), Alt+Shift+↑/↓ (unread channel), Ctrl+Alt+↑/↓ (guild).
   // The bare-Alt arrows are a paragraph jump in some native text engines, but
   // not in a browser textarea on any platform Concord ships on — the caret
@@ -312,6 +317,14 @@ export function installShortcuts() {
       if (covered) return;
       e.preventDefault();
       toggleMemberPanel();
+      return;
+    }
+    // Ctrl/Cmd+B — show or hide the sidebar (Ctrl+Shift+B as well, which is
+    // the one that reaches here from a text field; see globalWhileTyping).
+    if (mod && !e.altKey && e.key.toLowerCase() === "b") {
+      if (covered || S.isMobile) return;
+      e.preventDefault();
+      toggleSidebar();
       return;
     }
     // Ctrl+Alt+↑/↓ — previous / next guild (distinct from plain Alt = channel).

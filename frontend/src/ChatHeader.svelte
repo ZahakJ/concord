@@ -28,6 +28,7 @@
     channelShort,
     markRead,
     setPref,
+    toggleSidebar,
     setChannelNotifs,
     guildNotifLevel,
     callHealth,
@@ -100,6 +101,7 @@
   const peerSharing = $derived(peerInCall && (voiceMembersFor(ch.id) || []).some((m) => !m.self && m.sharing));
   // The inspector toggle wears the member count (tabular figures): the people
   // glyph alone said nothing about how many were in here.
+  const modLabel = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "⌘" : "Ctrl+";
   const memberCount = $derived(S.members.length);
   const canManageChannels = $derived(!!g && (g.isOwner || has(g.myPerms || 0, PERM.MANAGE_CHANNELS)));
   async function copyChannelLink() {
@@ -212,6 +214,19 @@
   bind:this={headEl}
 >
   <div class="row title">
+    {#if !S.isMobile}
+      <!-- Put the sidebar away, or bring it back (also Ctrl/Cmd+B). -->
+      <button
+        class="ghost iconbtn sb-toggle"
+        class:on={S.prefs.sidebarHidden}
+        aria-label={S.prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"}
+        aria-expanded={!S.prefs.sidebarHidden}
+        use:tooltip={{ text: `${S.prefs.sidebarHidden ? "Show" : "Hide"} sidebar  ${modLabel}B` }}
+        onclick={toggleSidebar}
+      >
+        <Icon name={S.prefs.sidebarHidden ? "sidebarShow" : "sidebarHide"} size={16} />
+      </button>
+    {/if}
     {#if g?.kind === "dm"}
       <!-- A speech bubble, not a pencil. The pencil reads as "edit this", which
            is what it means everywhere else in this app. -->
@@ -549,11 +564,6 @@
         {#if ch && g.kind !== "dm"}
           <button class="menu-item" onclick={copyChannelLink}>
             <Icon name="link" size={14} /> Copy channel link
-          </button>
-        {/if}
-        {#if !S.isMobile}
-          <button class="menu-item" onclick={() => setPref("sidebarHidden", true)}>
-            <Icon name="menu" size={14} /> Hide sidebar
           </button>
         {/if}
         <div class="menu-sep"></div>
@@ -947,6 +957,12 @@
   .pin-active {
     color: var(--text);
     background: var(--bg-3);
+  }
+  /* The sidebar toggle leads the title line; it sits a little apart from the
+     name so it reads as a control, not part of the title. */
+  .sb-toggle {
+    flex: none;
+    margin-right: var(--sp-1);
   }
   .insp-toggle .count {
     font-weight: 600;
