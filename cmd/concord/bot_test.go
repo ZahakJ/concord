@@ -2,10 +2,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -149,6 +152,8 @@ type fakeService struct {
 	reacts   []string
 	name     string
 	joinErr  error
+	files    []fileCall
+	ingested []string
 }
 
 func (f *fakeService) Fingerprint() string { return "SELF" }
@@ -572,15 +577,18 @@ func TestBotBioAndStatus(t *testing.T) {
 		for range b.out {
 		}
 	}()
-	for _, line := range []string{`{"cmd":"bio","text":"less is more"}`, `{"cmd":"status","text":"reading"}`, `{"cmd":"avatar","text":"data:image/png;base64,iVBORw0KGgo="}`} {
+	for _, line := range []string{`{"cmd":"bio","text":"less is more"}`, `{"cmd":"status","text":"reading"}`, `{"cmd":"avatar","text":"data:image/png;base64,iVBORw0KGgo="}`, `{"cmd":"presence","text":" Idle "}`} {
 		c, err := parseBotCommand([]byte(line))
 		if err != nil {
 			t.Fatal(err)
 		}
 		b.handle(c)
 	}
-	if f.profile.Bio != "less is more" || f.profile.Status != "reading" || f.profile.Name != "Jabir" || f.profile.Avatar != "data:image/png;base64,iVBORw0KGgo=" {
+	if f.profile.Bio != "less is more" || f.profile.Status != "reading" || f.profile.Name != "Jabir" || f.profile.Avatar != "data:image/png;base64,iVBORw0KGgo=" || f.profile.Presence != "idle" {
 		t.Fatalf("profile %+v", f.profile)
+	}
+	if _, err := parseBotCommand([]byte(`{"cmd":"presence","text":"away"}`)); err == nil {
+		t.Fatal("presence accepted a value the app does not know")
 	}
 }
 
@@ -687,5 +695,191 @@ func TestBotGroupIcon(t *testing.T) {
 	}
 	if _, err := parseBotCommand([]byte(`{"cmd":"icon","text":"` + uri + `"}`)); err == nil {
 		t.Fatal("icon without channel accepted")
+	}
+}
+
+// fileCall is one file the fake was asked to send.
+type fileCall struct {
+	via, channel, uri, name, replyTo, text, mode string
+	w, h                                         int
+	size                                         int64
+}
+
+func (f *fakeService) recordFile(c fileCall) (domain.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files = append(f.files, c)
+	return domain.Message{ID: fmt.Sprintf("file-%d", len(f.files)), ChannelID: c.channel}, nil
+}
+func (f *fakeService) SendAttachment(ch, uri string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, _ ...string) (domain.Message, error) {
+	return f.recordFile(fileCall{via: "attachment", channel: ch, uri: uri, w: w, h: h, replyTo: replyTo, text: text})
+}
+func (f *fakeService) SendFile(ch, uri, name, replyTo, text, dir string, _ ...string) (domain.Message, error) {
+	return f.recordFile(fileCall{via: "file", channel: ch, uri: uri, name: name, replyTo: replyTo, text: text})
+}
+func (f *fakeService) SendFileAsIs(ch, uri, name, replyTo, text, dir string, _ ...string) (domain.Message, error) {
+	return f.recordFile(fileCall{via: "asis", channel: ch, uri: uri, name: name, replyTo: replyTo, text: text})
+}
+func (f *fakeService) SendFileWithoutText(ch, uri, name, replyTo, text, dir string, _ ...string) (domain.Message, error) {
+	return f.recordFile(fileCall{via: "droptext", channel: ch, uri: uri, name: name, replyTo: replyTo, text: text})
+}
+func (f *fakeService) BeginFileIngest(size int64, mime, name string) (string, error) {
+	return fmt.Sprintf("ticket|%d|%s|%s", size, mime, name), nil
+}
+func (f *fakeService) IngestFile(ticket string, body io.Reader) (app.StagedFile, error) {
+	n, err := io.Copy(io.Discard, body)
+	if err != nil {
+		return app.StagedFile{}, err
+	}
+	f.mu.Lock()
+	f.ingested = append(f.ingested, fmt.Sprintf("%s|%d", ticket, n))
+	f.mu.Unlock()
+	return app.StagedFile{ID: "staged", Size: n}, nil
+}
+func (f *fakeService) SendStagedFile(ch, staged, mode, text, replyTo, dir, sendID string) (domain.Message, error) {
+	return f.recordFile(fileCall{via: "staged:" + staged, channel: ch, mode: mode, replyTo: replyTo, text: text})
+}
+func (f *fakeService) DiscardStagedFile(id string) {}
+
+// tinyPNG is a 2x1 PNG with a tEXt chunk, as a camera or editor leaves one.
+func tinyPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestBotAttachRoutesLikeTheComposer(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	pic := write("cat.png", tinyPNG(t))
+	doc := write("notes.txt", []byte("hello"))
+	big := filepath.Join(dir, "big.mp4")
+	if f, err := os.Create(big); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = f.Truncate(botOnePieceMax + 1)
+		_ = f.Close()
+	}
+
+	f := &fakeService{guilds: testGuilds()[:1], members: map[string][]string{}}
+	b := newBot(f)
+	b.home = filepath.Join(dir, "home")
+
+	ids, err := b.attach("c1", botCommand{Files: []string{pic, doc, big}, Text: "look", ReplyTo: "m0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 3 || ids[2] != "file-3" {
+		t.Fatalf("ids = %v", ids)
+	}
+	got := f.files
+	if got[0].via != "attachment" || !strings.HasPrefix(got[0].uri, "data:image/png;base64,") || got[0].w != 2 || got[0].h != 1 {
+		t.Fatalf("picture went %+v", got[0])
+	}
+	if got[1].via != "file" || got[1].uri != "data:text/plain;base64,aGVsbG8=" || got[1].name != "notes.txt" {
+		t.Fatalf("document went %+v", got[1])
+	}
+	if got[2].via != "staged:staged" || got[2].mode != "" {
+		t.Fatalf("large file went %+v", got[2])
+	}
+	if want := fmt.Sprintf("ticket|%d|video/mp4|big.mp4|%d", botOnePieceMax+1, botOnePieceMax+1); len(f.ingested) != 1 || f.ingested[0] != want {
+		t.Fatalf("ingested %v, want %s", f.ingested, want)
+	}
+	// The reply goes on the first, the caption on the last, as in the composer.
+	if got[0].replyTo != "m0" || got[1].replyTo != "" || got[0].text != "" || got[2].text != "look" {
+		t.Fatalf("reply and caption: %+v", got)
+	}
+
+	// A held file goes only on the command's word, as on a person's.
+	f.files = nil
+	if _, err := b.attach("c1", botCommand{Files: []string{doc}, Mode: "asis"}); err != nil || f.files[0].via != "asis" {
+		t.Fatalf("asis: %v %+v", err, f.files)
+	}
+	if _, err := b.attach("c1", botCommand{Files: []string{doc}, Mode: "droptext"}); err != nil || f.files[1].via != "droptext" {
+		t.Fatalf("droptext: %v %+v", err, f.files)
+	}
+	if _, err := b.attach("c1", botCommand{Files: []string{doc}, Mode: "yolo"}); err == nil {
+		t.Fatal("unknown mode accepted")
+	}
+}
+
+func TestBotAttachRefusesBadPaths(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	for _, d := range []string{home, filepath.Join(home, "mls"), filepath.Join(home, "art"), filepath.Join(dir, "out")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p string, b []byte) string {
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ok := write(filepath.Join(dir, "ok.txt"), []byte("x"))
+	art := write(filepath.Join(home, "art", "a.txt"), []byte("x"))
+	keystore := write(filepath.Join(home, "keystore.json"), []byte("secret"))
+	mls := write(filepath.Join(home, "mls", "state"), []byte("secret"))
+	empty := write(filepath.Join(dir, "empty"), nil)
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(keystore, link); err != nil {
+		t.Fatal(err)
+	}
+	// A directory symlink that leads into the identity.
+	if err := os.Symlink(home, filepath.Join(dir, "h")); err != nil {
+		t.Fatal(err)
+	}
+	// Where FIFOs exist, one stands in for any path that is not a file.
+	fifo := filepath.Join(dir, "fifo")
+	if mkfifo(fifo) != nil {
+		fifo = dir
+	}
+
+	f := &fakeService{}
+	b := newBot(f)
+	b.home = home
+	for p, want := range map[string]string{
+		"ok.txt":                                 "absolute",
+		link:                                     "symlink",
+		dir:                                      "not a regular file",
+		fifo:                                     "not a regular file",
+		empty:                                    "empty",
+		keystore:                                 "identity",
+		mls:                                      "identity",
+		filepath.Join(dir, "h", "keystore.json"): "identity",
+		filepath.Join(dir, "missing"):            "no such file",
+	} {
+		// A bad path anywhere in the list sends nothing at all.
+		_, err := b.attach("c1", botCommand{Files: []string{ok, p}})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", p, err, want)
+		}
+	}
+	if len(f.files) != 0 {
+		t.Fatalf("sent %d files on refused commands", len(f.files))
+	}
+	if _, err := b.attach("c1", botCommand{Files: []string{art}}); err != nil {
+		t.Fatalf("a file in a subdirectory of the bot's home: %v", err)
+	}
+	b.filesRoot = filepath.Join(dir, "out")
+	if _, err := b.attach("c1", botCommand{Files: []string{ok}}); err == nil || !strings.Contains(err.Error(), "CONCORD_BOT_FILES") {
+		t.Fatalf("outside the root: %v", err)
+	}
+	for _, line := range []string{`{"cmd":"attach","channel":"c"}`, `{"cmd":"attach","files":["/x"]}`,
+		`{"cmd":"attach","channel":"c","files":["1","2","3","4","5","6","7","8","9","10","11"]}`} {
+		if _, err := parseBotCommand([]byte(line)); err == nil {
+			t.Errorf("%s accepted", line)
+		}
 	}
 }
