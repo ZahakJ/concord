@@ -105,6 +105,9 @@
 
   const lost = $derived(current && preview ? preview.excluded.filter((f) => !current.excluded.includes(f)) : []);
   const gained = $derived(current && preview ? current.excluded.filter((f) => !preview.excluded.includes(f)) : []);
+  // Out already, and staying out: the ones about to lose access are named on
+  // their own line below, not twice.
+  const keptOut = $derived(preview ? preview.excluded.filter((f) => !lost.includes(f)) : []);
   const nowMuted = $derived(current && preview ? preview.muted.filter((f) => !current.muted.includes(f)) : []);
 
   // Bots: what the switch acts on, and who says it is a bot without the mark.
@@ -374,8 +377,8 @@
           <p><strong>{plural(preview.allowed.length, "member")}</strong> will hold the key.</p>
           {@render faces(preview.allowed)}
         {/if}
-        {#if preview.excluded.length}
-          <p class="sub">Kept out: {preview.excluded.map(nameOf).join(", ")}</p>
+        {#if keptOut.length}
+          <p class="sub">Kept out: {keptOut.map(nameOf).join(", ")}</p>
         {/if}
         {#if preview.muted.length}
           <p class="sub">Can read, can't post: {preview.muted.map(nameOf).join(", ")}</p>
@@ -477,6 +480,9 @@
     min-width: 0;
   }
   .switch-btn {
+    /* The track is a span: it keeps its 36px only as a flex item. */
+    display: inline-flex;
+    flex: none;
     background: none;
     border: 0;
     padding: 0;
