@@ -180,6 +180,9 @@ type GuildState struct {
 	// The channel-access ops carry it and are refused when it does not match,
 	// or when the fold was not told (replayGuildOps without a guild).
 	guildID string
+	// bindFloor: per signer, the lowest Seq of a membership op it bound to
+	// this guild (bindFloorOf). Its unbound ones above that are refused.
+	bindFloor map[string]uint64
 	// owner is the CURRENT owner's account fingerprint as computed by replay:
 	// the founding owner unless a valid transfer_owner chain moved it.
 	// Unexported because it is derived — Owner() is the read, and every
@@ -339,6 +342,7 @@ func replayGuildOpsIn(guildID string, owner []byte, ops []govOp, record bool, ve
 	cur := identity.FingerprintOf(owner)
 	st := newGuildState()
 	st.guildID = guildID
+	st.bindFloor = bindFloorOf(guildID, ops, verify)
 	var verdicts map[string]opVerdict
 	if record {
 		verdicts = make(map[string]opVerdict, len(ops))
@@ -371,6 +375,9 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 	cur := *curp
 	signer := o.signerFpr()
 	isOwner := signer == cur
+	if !st.bindingOK(o) {
+		return false
+	}
 
 	switch o.Type {
 	case "role_upsert":
@@ -652,4 +659,69 @@ func removeStr(s []string, v string) []string {
 		return nil
 	}
 	return out
+}
+
+// ---- guild binding of the membership ops (channel access review P6) ----
+//
+// govOp names no guild and its signature covers none, so a ban, kick, readmit,
+// unban or role grant signed by someone who moderates two guilds could be
+// lifted from one into the other. Builds from this one on put the guild in
+// Color, which these ops did not use and older builds ignore on them: an old
+// build folds a bound op as it always did. The fold here refuses an op bound
+// to another guild, and an unbound one from a signer that has already bound
+// one in this guild at a lower Seq (it was signed by a build that binds, so
+// it is not an old op of this guild). What stays open is an unbound op signed
+// before its signer upgraded, lifted from another guild where that signer
+// also moderates: the same exposure as before, no wider, and closing with
+// every upgrade.
+
+var boundMembershipOps = map[string]bool{
+	"ban": true, "unban": true, "readmit": true, "remove_member": true, "role_assign": true,
+}
+
+// membershipBinding is what a membership op issued in guildID carries in
+// Color; "" for any other op, which keeps its own meaning of the field.
+func membershipBinding(guildID, typ string) string {
+	if guildID == "" || !boundMembershipOps[typ] {
+		return ""
+	}
+	return guildBinding(guildID)
+}
+
+// bindFloorOf finds, per signer, the lowest Seq of a verified membership op
+// bound to guildID.
+func bindFloorOf(guildID string, ops []govOp, verify func(govOp) bool) map[string]uint64 {
+	if guildID == "" {
+		return nil
+	}
+	want := guildBinding(guildID)
+	var floor map[string]uint64
+	for _, o := range ops {
+		if !boundMembershipOps[o.Type] || o.Color != want || !verify(o) {
+			continue
+		}
+		if floor == nil {
+			floor = map[string]uint64{}
+		}
+		f := o.signerFpr()
+		if cur, ok := floor[f]; !ok || o.Seq < cur {
+			floor[f] = o.Seq
+		}
+	}
+	return floor
+}
+
+// bindingOK reports whether a membership op may apply in this guild's fold.
+// Other ops are not this check's business.
+func (st *GuildState) bindingOK(o govOp) bool {
+	if !boundMembershipOps[o.Type] {
+		return true
+	}
+	if o.Color != "" {
+		return st.guildID != "" && o.Color == guildBinding(st.guildID)
+	}
+	if floor, ok := st.bindFloor[o.signerFpr()]; ok && o.Seq > floor {
+		return false
+	}
+	return true
 }

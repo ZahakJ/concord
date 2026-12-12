@@ -75,6 +75,7 @@ func (st GuildState) copy() GuildState {
 	out.owner = st.owner
 	out.heir = st.heir
 	out.guildID = st.guildID
+	out.bindFloor = st.bindFloor // never mutated after the fold
 	for k, v := range st.ChanAccess {
 		out.ChanAccess[k] = v // ChanACL's slices are never mutated after parse
 	}
@@ -375,6 +376,9 @@ func (s *Service) nextGovSeq(guildID string) uint64 {
 func (s *Service) issueGovOp(guildID string, o govOp) error {
 	if err := s.mintBarred(guildID); err != nil {
 		return err
+	}
+	if c := membershipBinding(guildID, o.Type); c != "" {
+		o.Color = c
 	}
 	o.Seq = s.nextGovSeq(guildID)
 	o.Signer = s.id.PublicKey()
