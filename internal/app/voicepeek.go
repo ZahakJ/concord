@@ -121,20 +121,25 @@ func sanitizeEyes(eyes []string) []string {
 }
 
 // peekableRoom reports whether a channel is one peeks exist for: a voice
-// channel of an ordinary guild ("" Kind) this node knows.
+// channel of an ordinary guild ("" Kind) this node knows, and not restricted.
+// A restricted room's presence travels sealed on its own topic; the peek
+// topic is the guild's and plaintext, so a peek of one would say who is
+// watching it to everyone (channel access, review P4).
 func (s *Service) peekableRoom(channelID string) bool {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	g := s.guilds[s.channelToGuild[channelID]]
-	if g == nil || g.Kind != "" {
-		return false
-	}
-	for _, c := range g.Channels {
-		if c.ID == channelID {
-			return c.ChannelType() == "voice"
+	gid := s.channelToGuild[channelID]
+	g := s.guilds[gid]
+	voice := false
+	if g != nil && g.Kind == "" {
+		for _, c := range g.Channels {
+			if c.ID == channelID {
+				voice = c.ChannelType() == "voice"
+				break
+			}
 		}
 	}
-	return false
+	s.mu.RUnlock()
+	return voice && !s.channelRestricted(gid, channelID)
 }
 
 // watchPeeks subscribes to the peek topic of the guild a voice channel belongs

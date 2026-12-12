@@ -113,6 +113,8 @@ func (s *Service) noteEvicted(guildID, reason string) {
 	if guildID == "" || reason == "" {
 		return
 	}
+	// Out of the guild: no channel key of it is ours to keep (review C7).
+	s.forgetGuildChannelSecrets(guildID)
 	note := ""
 	s.mu.Lock()
 	// The commit that blanked our leaf cannot say whether a ban came with it,

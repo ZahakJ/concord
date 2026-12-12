@@ -257,6 +257,13 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 		}
 		s.govHashes[guildID][hash] = true
 		s.recordGovOpLocked(guildID, o)
+		// When this node first saw it, in arrival order (strictfold.go, P2).
+		// Ops loaded from disk at start have no entry: seen before anything.
+		if s.govSeen == nil {
+			s.govSeen = map[string]uint64{}
+		}
+		s.govSeenN++
+		s.govSeen[hash] = s.govSeenN
 		added = append(added, fresh{o, hash})
 	}
 	if len(added) > 0 {

@@ -280,11 +280,15 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	if req.Marks != nil {
 		space, _ = s.store.SyncSpace()
 	}
+	// A grant minted against governance this node has not folded means its
+	// view of who may read restricted channels may be stale: serve none of
+	// them until it catches up (chankeys.go, review P1).
+	headsClear := s.headsClear(guild.ID)
 	for _, ch := range guild.Channels {
 		// A restricted channel is served only to a requester this node's strict
 		// fold allows, and only by a node allowed itself (chanlane.go).
 		if s.channelRestricted(guild.ID, ch.ID) &&
-			(!s.canSeeChannel(guild.ID, ch.ID, src.reqFpr) || !s.canSeeChannel(guild.ID, ch.ID, src.selfFpr)) {
+			(!headsClear || !s.canSeeChannel(guild.ID, ch.ID, src.reqFpr) || !s.canSeeChannel(guild.ID, ch.ID, src.selfFpr)) {
 			continue
 		}
 		if req.Marks == nil || space == "" {
