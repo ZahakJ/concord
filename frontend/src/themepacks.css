@@ -30,6 +30,7 @@
   --bg-1: #111527;
   --bg-2: #171c33;
   --bg-3: #222946;
+  --presence-on: #3FB46A; /* the online dot */
   --border: #2e3654;
   --text: #e6e9f5;
   --text-muted: #949cbd;
@@ -45,6 +46,7 @@
   --bg-1: #070709;
   --bg-2: #0d0e11;
   --bg-3: #17181d;
+  --presence-on: #3FB46A; /* the online dot */
   --border: #24262d;
   --text: #e8eaed;
   --text-muted: #8f939c;
@@ -63,6 +65,7 @@
   --bg-1: #2e3440;
   --bg-2: #3b4252;
   --bg-3: #434c5e;
+  --presence-on: #A3BE8C; /* the online dot */
   --border: #4c566a;
   --text: #eceff4;
   --text-muted: #b6bece;
@@ -78,6 +81,7 @@
   --bg-1: #282a36;
   --bg-2: #343746;
   --bg-3: #424456;
+  --presence-on: #50FA7B; /* the online dot */
   --border: #4d5066;
   --text: #f8f8f2;
   --text-muted: #bcc0d8;
@@ -93,6 +97,7 @@
   --bg-1: #282828;
   --bg-2: #32302f;
   --bg-3: #3c3836;
+  --presence-on: #B8BB26; /* the online dot */
   --border: #504945;
   --text: #ebdbb2;
   --text-muted: #bdae93;
@@ -108,6 +113,7 @@
   --bg-1: #1f1d2e;
   --bg-2: #26233a;
   --bg-3: #2f2b45;
+  --presence-on: #3FB46A; /* the online dot */
   --border: #403c58;
   --text: #e0def4;
   --text-muted: #a7a3c8;
@@ -152,6 +158,7 @@
   --bg-1: rgba(6, 27, 33, 0.7);
   --bg-2: rgba(4, 21, 27, 0.62);
   --bg-3: rgba(17, 46, 52, 0.74);
+  --presence-on: #3FB46A; /* the online dot */
   --border: rgba(126, 232, 205, 0.18);
   --text: #f0fdf8;
   --text-muted: #cae7e0;
@@ -243,6 +250,7 @@
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   --danger: #c93a41;
   --ok: #2b8446;
+  --presence-on: #1E7A3F; /* the online dot: --ok is a shade too light on bg-0 */
   --warn: #a3701a;
   /* Fills dark enough that white is the surviving ink — light theme's call. */
   --danger-fg: #ffffff;
@@ -265,6 +273,7 @@
   --bg-1: #f0eadc;
   --bg-2: #f8f3e8;
   --bg-3: #e9e2d1;
+  --presence-on: #1E7A3F; /* the online dot */
   --border: #cfc5ae;
   --text: #2a251c;
   --text-muted: #5c5445;
@@ -281,6 +290,7 @@
   --bg-1: #f3ebd3;
   --bg-2: #fdf6e3;
   --bg-3: #eee8d5;
+  --presence-on: #5A7A00; /* the online dot */
   --border: #cdc5a8;
   --text: #43565c;
   --text-muted: #52666c;

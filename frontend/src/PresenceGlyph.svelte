@@ -38,7 +38,8 @@
        clipped flat by the viewport. */
     overflow: visible;
     fill: currentColor;
-    color: var(--ok);
+    /* Green, not --ok: --ok is the ink in the default packs. */
+    color: var(--presence-on);
   }
   .idle {
     color: var(--warn);

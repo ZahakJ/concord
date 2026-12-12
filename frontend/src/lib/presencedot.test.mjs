@@ -61,6 +61,12 @@ const avatar = readFileSync(new URL("../Avatar.svelte", import.meta.url), "utf8"
 assert(!/--avatar-cut|border:\s*var\(--dot-ring\)/.test(avatar), "Avatar paints no ring in a guessed surface colour");
 assert(/\.face\.cut\s*\{[^}]*mask:/.test(avatar), "Avatar cuts the face around the dot");
 
+// Online is green: its own token, never --ok (the ink in the default packs,
+// which drew "online" as a white or black dot). themepacks.test.mjs measures
+// --presence-on at 3:1 on every ground in every pack.
+assert(/color:\s*var\(--presence-on\)/.test(glyph), "the online glyph is drawn in --presence-on");
+assert(!/var\(--ok\)/.test(glyph), "PresenceGlyph never uses --ok");
+
 if (failures) {
   console.error(`${failures} presence-dot test(s) failed`);
   process.exit(1);

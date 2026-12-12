@@ -328,6 +328,20 @@ const tail = (sel) => sel.replace(/^:root(:root)?(\[[^\]]*\])*/, "").trim();
       const p = contrast(over(muted, ground), ground);
       if (t < 4.5) fail(`fields: typed text (--text on --bg-input) is ${t.toFixed(2)}:1 for ${where}`);
       if (p < 4.5) fail(`fields: placeholder (--text-muted on --bg-input) is ${p.toFixed(2)}:1 for ${where}`);
+      // The online dot is a green of its own (--presence-on), never --ok: in
+      // the default packs --ok is the ink, which drew "online" as a white or
+      // black dot. As a graphic it needs 3:1 on every ground a list sits on.
+      const on = get("--presence-on");
+      if (!on) fail(`presence: --presence-on does not resolve for ${where}`);
+      else
+        for (const g of ["--bg-0", "--bg-1", "--bg-2", "--bg-3"]) {
+          const bg = get(g);
+          if (!bg) continue;
+          const solid = over(bg, over(get("--bg-0") || [0, 0, 0, 1], [0, 0, 0]));
+          const c = contrast(over(on, solid), solid);
+          if (process.env.PRESENCE_DEBUG) console.log(where, g, c.toFixed(2));
+          if (c < 3) fail(`presence: --presence-on on ${g} is ${c.toFixed(2)}:1 for ${where}`);
+        }
     }
   }
   if (measured < 2 * (PACKS.length + 1))

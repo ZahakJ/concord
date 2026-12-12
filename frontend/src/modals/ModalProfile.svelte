@@ -96,7 +96,7 @@
 
   const EMOJIS = ["😀", "😎", "🦊", "🐸", "👾", "🧙", "🚀", "🌸", "⚡", "🔥", "🌙", "🎮"];
   const PRESENCES = [
-    { id: "online", label: "Online", dot: "var(--ok)" },
+    { id: "online", label: "Online", dot: "var(--presence-on)" },
     { id: "idle", label: "Idle", dot: "#f0b232" },
     { id: "dnd", label: "Do Not Disturb", dot: "#f04747" },
     { id: "invisible", label: "Invisible", dot: "var(--text-faint)" },

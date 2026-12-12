@@ -55,6 +55,11 @@
   /* Fine is not a colour (Kit §5.1): a thing that is fine is drawn in ink. */
   --ok: #ECE8E1; /* kit: Dark.ink */
   --ok-soft: color-mix(in srgb, var(--ok) 14%, transparent);
+  /* …but "online" is. The presence dot is the one place a state is read at a
+     glance across a list, and everyone reads it as green; in ink it was a
+     white dot, then a black one in light. Its own token so --ok stays ink.
+     Clears 3:1 on bg-0 to bg-3 in every pack (themepacks.test.mjs). */
+  --presence-on: #3FB46A;
   --warn: #FFB23F; /* kit: Dark.signal */
   --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
   /* --accent-fg's contract, applied to the status fills: the ink that survives
@@ -517,6 +522,7 @@
   /* Status inks: each one clears 7:1 once --*-text mixes it toward --text. */
   --danger: #B3261E; /* kit: Light.danger */
   --ok: #1A1A17; /* kit: Light.ink */
+  --presence-on: #1F8A47;
   --warn: #9A5200; /* kit: Light.signal */
   /* Light's status fills are dark enough that white is the surviving ink — the
      inverse of dark mode. (--danger-text/--warn-text need no override: they

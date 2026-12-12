@@ -4,7 +4,7 @@
 // colour (disc, crescent, barred disc, ring) so the choice reads without
 // colour vision.
 export const PRESENCE_OPTIONS = [
-  { id: "online", label: "Online", desc: "Around and up for a chat", color: "var(--ok)" },
+  { id: "online", label: "Online", desc: "Around and up for a chat", color: "var(--presence-on)" },
   { id: "idle", label: "Idle", desc: "Away from the keyboard for a bit", color: "var(--warn)" },
   // DND is the one presence that changes this client's own behaviour: it
   // silences every ping, mentions included (see lib/notifs.js). Unread badges
