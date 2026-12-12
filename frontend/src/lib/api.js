@@ -818,6 +818,19 @@ export const api = {
   channelMembers: (guildID, channelID) => call("ChannelMembers", guildID, channelID),
   setChannelAccess: (guildID, channelID, acl) => call("SetChannelAccess", guildID, channelID, JSON.stringify(acl)),
   markBot: (guildID, fingerprint, bot) => call("MarkBot", guildID, fingerprint, bot),
+  // Agents: an AI bot with its own account. agentInvite starts a pairing (a
+  // one-time code and the pairing DM's id); agentPending is null until the
+  // agent has joined it.
+  agentInvite: () => call("AgentInvite"),
+  cancelAgentInvite: (guildID) => call("CancelAgentInvite", guildID),
+  agentPending: (guildID) => call("AgentPending", guildID),
+  approveAgent: (guildID, fingerprint) => call("ApproveAgent", guildID, fingerprint),
+  agents: () => call("Agents"),
+  // Asks the agent to join a guild; membership shows later in agents().guilds.
+  agentJoin: (fingerprint, guildID) => call("AgentJoin", fingerprint, guildID),
+  // mode: "off" | "owner" | "anyone"
+  setAgentChannel: (fingerprint, channelID, mode) => call("SetAgentChannel", fingerprint, channelID, mode),
+  revokeAgent: (fingerprint) => call("RevokeAgent", fingerprint),
   confirmHeld: (guildID, channelID) => call("ConfirmHeld", guildID, channelID),
   discardHeld: (guildID, channelID) => call("DiscardHeld", guildID, channelID),
   resolveOwnerConflict: (guildID) => call("ResolveOwnerConflict", guildID),

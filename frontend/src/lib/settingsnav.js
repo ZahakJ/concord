@@ -105,6 +105,12 @@ export const SETTINGS_GROUPS = [
         hue: "#6e74e8",
         sub: "Every device on this account, unlinking, and adding a new one",
       },
+      {
+        kind: "agents",
+        title: "Agents",
+        icon: "spark",
+        sub: "AI bots with their own account",
+      },
     ],
   },
 ];
