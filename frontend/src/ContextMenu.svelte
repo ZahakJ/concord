@@ -10,6 +10,10 @@
   // notification level, a channel's type) says what it's choosing, given this
   // menu deliberately has no submenus. `active` ticks the one in force.
   //
+  // opts.hero = {char|img, code, label, count} leads the menu with one thing
+  // drawn large — the who-reacted list opens on the emoji itself and its name,
+  // since "what is that" is half of what a reaction pill gets asked.
+  //
   // A `range:true` item is a slider — {label, value, onInput, fmt?}. It exists
   // for per-participant call volume, which is a setting with a POSITION rather
   // than a choice from a list: "quieter" is not a menu entry, and the mesh has
@@ -167,6 +171,19 @@
   const pct = (v) => `${Math.round(v * 100)}%`;
 </script>
 
+{#snippet heroCard(h)}
+  <div class="cm-hero">
+    <span class="cm-hero-big" aria-hidden="true">
+      {#if h.img}<img src={h.img} alt="" />{:else}{h.char}{/if}
+    </span>
+    <span class="cm-hero-text">
+      <span class="cm-hero-code">{h.code ? `:${h.code}:` : h.label || "Reaction"}</span>
+      {#if h.code && h.label}<span class="cm-hero-label">{h.label}</span>{/if}
+    </span>
+    {#if h.count}<span class="cm-hero-count">{h.count}</span>{/if}
+  </div>
+{/snippet}
+
 {#snippet volumeRow(item)}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div class="cm-range" onkeydown={onRangeKey}>
@@ -195,6 +212,7 @@
 {#if S.contextMenu}
   {#if S.isMobile}
     <BottomSheet onClose={closeContextMenu} title={S.contextMenu.title || ""}>
+      {#if S.contextMenu.hero}{@render heroCard(S.contextMenu.hero)}{/if}
       {#if S.contextMenu.quick}
         {@const quick = S.contextMenu.quick}
         <!-- Quick-reaction row: the most common action gets the top slot. -->
@@ -274,6 +292,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="cm-backdrop" onpointerdown={closeContextMenu} oncontextmenu={(e) => e.preventDefault()}></div>
     <div class="cm" bind:this={el} style="left:{pos.x}px; top:{pos.y}px" role="menu" tabindex="-1" onkeydown={onMenuKey}>
+      {#if S.contextMenu.hero}{@render heroCard(S.contextMenu.hero)}{/if}
       {#each S.contextMenu.items as item (item)}
         {#if item.sep}
           <div class="cm-sep"></div>
@@ -311,6 +330,62 @@
 {/if}
 
 <style>
+  /* The thing a menu is about, drawn large over its rows (opts.hero). */
+  .cm-hero {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 6px 8px 10px;
+    margin-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--border);
+  }
+  .cm-hero-big {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-md);
+    background: var(--bg-3);
+    font-size: 32px;
+    line-height: 1;
+    filter: var(--emoji-edge, none);
+  }
+  .cm-hero-big img {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+  }
+  .cm-hero-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+  .cm-hero-code {
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cm-hero-label {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .cm-hero-count {
+    flex: none;
+    min-width: 24px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-3);
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
   /* The row's own column, so a second line stacks under the label rather than
      beside the icon. */
   .cm-text {

@@ -1,9 +1,10 @@
 <script>
   import {
     emojiCategories, emojiChar, emojiTonable, searchEmoji, recentEmoji,
-    pushRecentEmoji, SKIN_TONES, applyTone, emojiTone, setEmojiTone, emojiName,
+    pushRecentEmoji, SKIN_TONES, applyTone, emojiTone, setEmojiTone, emojiName, emojiLabel,
   } from "./lib/emoji.js";
   import { emojiTable } from "./lib/emojifull.svelte.js";
+  import { labelAddsToCode, sentenceCase } from "./lib/reactors.js";
   import { S, activeGuild, keySurface } from "./lib/state.svelte.js";
   import { focusOnMount } from "./lib/focus.js";
   import { pushLayer } from "./lib/navstack.svelte.js";
@@ -77,6 +78,10 @@
   const searchHits = $derived(q ? searchEmoji(q, 64) : []);
   const searchCustom = $derived(q ? customList.filter((e) => e.name.includes(q)) : []);
   const catNames = $derived(categories.find((c) => c.key === activeCat)?.names || []);
+
+  // A cell's accessible name: Unicode's "face with tears of joy" rather than
+  // the shortcode "joy" once the table is in.
+  const spoken = (name) => emojiLabel(emojiChar(name)) || name;
 
   // Hovered-emoji preview: { char, name } or { img, name } for guild emoji.
   let preview = $state(null);
@@ -290,7 +295,7 @@
       {#each searchHits as [name] (name)}
         <button
           class="cell"
-          aria-label={name}
+          aria-label={spoken(name)}
           onmouseenter={() => (preview = { char: display(name), name })}
           onfocus={() => (preview = { char: display(name), name })}
           onclick={() => pick(display(name))}>{display(name)}</button>
@@ -305,7 +310,7 @@
       {#each recents as e, i (e + i)}
         <button
           class="cell"
-          aria-label={emojiName(e) || e}
+          aria-label={emojiLabel(e) || e}
           onmouseenter={() => (preview = { char: e, name: emojiName(e) })}
           onfocus={() => (preview = { char: e, name: emojiName(e) })}
           onclick={() => pick(e)}>{e}</button>
@@ -325,7 +330,7 @@
       {#each catNames as name (name)}
         <button
           class="cell"
-          aria-label={name}
+          aria-label={spoken(name)}
           onmouseenter={() => (preview = { char: display(name), name })}
           onfocus={() => (preview = { char: display(name), name })}
           onclick={() => pick(display(name))}>{display(name)}</button>
@@ -383,7 +388,13 @@
           <span class="pchar">{preview.char}</span>
         {/if}
       {/key}
-      {#if preview.name}<span class="pname">:{preview.name}:</span>{/if}
+      {@const label = preview.char ? emojiLabel(preview.char) : ""}
+      <span class="pnames">
+        {#if preview.name}<span class="pname">:{preview.name}:</span>{/if}
+        <!-- Unicode's own name, when it says more than the code: :joy: is a
+             face with tears of joy. -->
+        {#if label && labelAddsToCode({ code: preview.name || "", label })}<span class="plabel">{sentenceCase(label)}</span>{/if}
+      </span>
     {:else}
       <span class="phint">{hint}</span>
     {/if}
@@ -610,6 +621,19 @@
     font-size: var(--fs-ui);
     font-family: var(--font-mono, monospace);
     color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pnames {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .plabel {
+    font-size: var(--fs-compact);
+    color: var(--text-faint);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

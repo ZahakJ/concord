@@ -228,6 +228,7 @@ export function installFullEmoji(raw) {
   const items = [];
   const byName = new Map(Object.entries(EMOJI));
   const nameOf = new Map(NAME_OF);
+  const labelOf = new Map();
   const tonable = new Set();
   let g = null;
   for (const line of raw.split("\n")) {
@@ -247,12 +248,27 @@ export function installFullEmoji(raw) {
     }
     byName.set(name, char);
     if (!nameOf.has(char)) nameOf.set(char, name);
+    if (!labelOf.has(char)) labelOf.set(char, label);
     if (tone) tonable.add(name);
     items.push({ n: name, c: char, l: label.toLowerCase() });
     g.names.push(name);
   }
-  FULL = { groups, items, byName, nameOf, tonable };
+  FULL = { groups, items, byName, nameOf, labelOf, tonable };
   return FULL;
+}
+
+// emojiLabel: what an emoji is CALLED, for a person rather than a parser —
+// Unicode's own name ("thumbs up", "face with tears of joy", "flag: Japan")
+// where the full table is in, else the shortcode read aloud ("thumbsup").
+// Tone modifiers are stripped as in emojiName: 👍🏾 is still a thumbs up.
+// Returns "" for a char nothing names.
+export function emojiLabel(char) {
+  if (typeof char !== "string" || !char) return "";
+  const base = char.replace(/[\u{1F3FB}-\u{1F3FF}]/gu, "");
+  const look = (c) => FULL?.labelOf.get(c);
+  const label = look(char) || look(base) || look(base + "\uFE0F") || look(base.replace(/\uFE0F/gu, ""));
+  if (label) return label;
+  return emojiName(char).replace(/_/g, " ");
 }
 
 // Is the full table in yet? Callers that want to re-render when it lands read

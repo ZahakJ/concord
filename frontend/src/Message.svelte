@@ -79,6 +79,7 @@
     memberByFpr,
     nameColorFor,
     nameFor,
+    faceFor,
     customEmojiMap,
     mentionNames as sharedMentionNames,
     react,
@@ -122,6 +123,8 @@
   } from "./lib/emoji.js";
   import { reducedMotion } from "./lib/motion.js";
   import { reactionImage } from "./lib/customemoji.js";
+  import { reactionName, labelAddsToCode, reactorNames, reactorOrder, summarise, othersText, reactionAria, sentenceCase } from "./lib/reactors.js";
+  import { emojiTable } from "./lib/emojifull.svelte.js";
 
   // `entering` is set by MessageList for the newest appended message only, so
   // it fades/slides in once — history rows never animate.
@@ -170,15 +173,46 @@
   // pill on it used to pop as you read past.
   const drawnWith = untrack(() => new Map(Object.entries(m.reactions || {}).map(([e, f]) => [e, f.length])));
 
-  // Long-press a reaction pill: who reacted — the touch counterpart of the
-  // hover card. Rows are informational; tapping one just closes the sheet.
+  // Who reacted, in full: long-press a pill on a phone, right-click (or the
+  // context-menu key) on one at a desk, or the hover card's "N others". The
+  // sheet leads with the emoji itself, large, and its name — the question a
+  // reaction raises is as often "what IS that" as "who" — then one row per
+  // person, with their face.
   function whoReacted(emoji, fprs) {
-    return (e) =>
+    return (e) => {
+      const nm = nameOfReaction(emoji);
+      const self = S.identity.fingerprint;
+      const order = reactorOrder(fprs, self, (f) => nameFor(f));
       openContextMenu(
         e,
-        fprs.map((f) => ({ label: memberByFpr(f)?.name || f.slice(0, 9), onClick: () => {} })),
-        { title: `${emoji} reactions` },
+        order.map((f) => ({
+          label: f === self ? `${nameFor(f)} (you)` : nameFor(f),
+          avatar: faceFor(f),
+          onClick: () => {},
+        })),
+        {
+          title: "Reactions",
+          hero: {
+            char: emoji.startsWith(":") ? "" : emoji,
+            img: reactionImage(cemoji, emoji),
+            code: nm.code,
+            label: nm.custom ? "Custom emoji" : labelAddsToCode(nm) ? sentenceCase(nm.label) : "",
+            count: fprs.length,
+          },
+        },
       );
+    };
+  }
+  // A reaction's name improves when the full Unicode table lands ("thumbsup"
+  // becomes "thumbs up"); reading emojiTable() re-renders the pill then.
+  function nameOfReaction(emoji) {
+    emojiTable();
+    return reactionName(emoji);
+  }
+  // A keyboard click has no pointer position; anchor the menu to the control.
+  function atControl(ev) {
+    const r = ev.currentTarget.getBoundingClientRect();
+    return { clientX: r.left, clientY: r.bottom + 4, currentTarget: ev.currentTarget, preventDefault() {}, stopPropagation() {} };
   }
 
   // Svelte delegates touchstart at the root, so an ontouchstart attribute
@@ -1738,12 +1772,18 @@
       <div class="reactions" use:reactionAnim>
         {#each Object.entries(m.reactions) as [emoji, fprs] (emoji)}
           {@const cimg = reactionImage(cemoji, emoji)}
+          {@const nm = nameOfReaction(emoji)}
+          {@const names = reactorNames(fprs, S.identity.fingerprint, (f) => nameFor(f))}
+          {@const who = summarise(names)}
           <span class="react-wrap">
             <button
               class="reaction"
               class:fresh={!drawnWith.has(emoji)}
               class:mine={fprs.includes(S.identity.fingerprint)}
+              aria-label={reactionAria(nm.label, names)}
+              aria-pressed={fprs.includes(S.identity.fingerprint)}
               onclick={(ev) => reactWithBounce(emoji, ev)}
+              oncontextmenu={(ev) => whoReacted(emoji, fprs)(ev)}
               use:stopTouch
               use:longpress={{ handler: whoReacted(emoji, fprs) }}
             >
@@ -1760,16 +1800,30 @@
               <!-- keyed so the count re-mounts (and animates) when it changes -->
               {#key fprs.length}<span class="rcount" class:ticked={drawnWith.get(emoji) !== fprs.length}>{fprs.length}</span>{/key}
             </button>
-            <!-- who reacted, on hover -->
+            <!-- What this is and who put it there, on hover or keyboard focus.
+                 The pill's own aria-label already says all of it, so the card
+                 is hidden from assistive tech except its one control. -->
             <span class="react-who">
-              <strong>
-                {#if cimg}<img class="cemoji" src={cimg} alt={emoji} />{:else}{emoji}{/if}
-                · {fprs.length}
-              </strong>
-              {#each fprs.slice(0, 12) as f (f)}
-                <span class="rw-row">{memberByFpr(f)?.name || f.slice(0, 9)}</span>
-              {/each}
-              {#if fprs.length > 12}<span class="rw-more">+{fprs.length - 12} more</span>{/if}
+              <span class="rw-head" aria-hidden="true">
+                <span class="rw-big">
+                  {#if cimg}<img src={cimg} alt="" />{:else}{emoji}{/if}
+                </span>
+                <span class="rw-names">
+                  <span class="rw-code">{nm.code ? `:${nm.code}:` : nm.label}</span>
+                  {#if nm.custom}<span class="rw-label">Custom emoji</span>
+                  {:else if nm.code && labelAddsToCode(nm)}<span class="rw-label">{sentenceCase(nm.label)}</span>{/if}
+                </span>
+              </span>
+              <span class="rw-by">
+                <span aria-hidden="true">{who.rest ? `${who.shown.join(", ")} and ` : who.text}</span
+                >{#if who.rest}<button
+                    type="button"
+                    class="rw-others"
+                    aria-label="Everyone who reacted with {nm.label}"
+                    onclick={(ev) => whoReacted(emoji, fprs)(atControl(ev))}
+                  >{othersText(who.rest)}</button
+                  >{/if}
+              </span>
             </span>
           </span>
         {/each}
@@ -2826,26 +2880,30 @@
     position: relative;
     display: inline-flex;
   }
-  /* Who-reacted popover, on hover. */
+  /* What-and-who card, on hover or keyboard focus: the emoji large, its name,
+     then who. Reachable by the pointer (the ::after bridges the gap under it)
+     because "and 2 others" opens the full list. */
   .react-who {
     position: absolute;
     bottom: calc(100% + 6px);
     left: 0;
     z-index: 30;
-    min-width: 120px;
-    max-width: 220px;
-    padding: 7px 10px;
+    width: max-content;
+    min-width: 150px;
+    max-width: 260px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--sp-2);
     background: var(--bg-elevated, var(--bg-1));
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-pop);
     font-size: var(--fs-small);
-    white-space: nowrap;
+    color: var(--text);
+    text-align: start;
     /* Hover-intent: opacity/visibility (not display) so it can fade IN after a
-       short delay and fade OUT smoothly. The delay stops the popover strobing as
+       short delay and fade OUT smoothly. The delay stops the card strobing as
        the pointer sweeps across a row of reaction pills. */
     opacity: 0;
     visibility: hidden;
@@ -2854,6 +2912,13 @@
       opacity var(--dur-standard) ease,
       transform var(--dur-standard) ease,
       visibility 0s linear var(--dur-standard);
+  }
+  .react-who::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    height: 8px;
   }
   @media (pointer: fine) {
     .react-wrap:hover .react-who {
@@ -2866,14 +2931,74 @@
         visibility 0s;
     }
   }
-  .react-who strong {
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-    margin-bottom: 2px;
+  /* Keyboard focus shows it at once — no sweep to debounce. Not :focus-within:
+     a mouse click focuses the pill too, and the card is the hover's job then. */
+  .react-wrap:has(:focus-visible) .react-who {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+    transition: none;
   }
-  .rw-more {
-    color: var(--text-faint);
-    font-size: var(--fs-small);
+  .rw-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .rw-big {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-3);
+    font-size: 30px;
+    line-height: 1;
+    filter: var(--emoji-edge, none);
+  }
+  .rw-big img {
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
+  }
+  .rw-names {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .rw-code {
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rw-label {
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .rw-by {
+    color: var(--text-muted);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .rw-others {
+    display: inline;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--text-faint);
+    text-underline-offset: 2px;
+  }
+  .rw-others:hover {
+    text-decoration-color: currentColor;
   }
   /* The bar lives INSIDE the row it acts on. It used to hang 16px above, which
      put an opaque plate on whatever was there: the last line of the previous
