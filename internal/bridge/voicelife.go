@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -110,6 +111,11 @@ type VoiceSeats struct {
 	Seats map[string]string `json:"seats"`
 	Lost  []string          `json:"lost,omitempty"`
 }
+
+// errClientIDTooLong refuses a page id longer than any real one. Such an id
+// used to be treated as no id at all, which is the phone shell's way of
+// joining: the call was then held by nobody and could not be timed out.
+var errClientIDTooLong = errors.New("client id too long")
 
 // CodeHeldElsewhere: another live page of this node holds the room's seat.
 // Nothing was joined; JoinVoice again with take to move the call here.
@@ -395,6 +401,9 @@ func (b *Bridge) claimSeat(channelID, clientID string, take, joined bool) error 
 // it while it was frozen — has nothing to leave, and its goodbye must not pull
 // the node out from under the page that does.
 func (b *Bridge) LeaveVoiceFrom(channelID, reason, clientID string) error {
+	if len(clientID) > maxClientIDLen {
+		return errClientIDTooLong
+	}
 	v := b.voice()
 	v.claim.Lock()
 	defer v.claim.Unlock()

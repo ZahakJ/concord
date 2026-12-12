@@ -413,3 +413,19 @@ func TestABeatFromAPageHoldingNothingIsNotRecorded(t *testing.T) {
 		t.Fatal("the holder's beat is missing")
 	}
 }
+
+// An id longer than any real one is refused, not read as "no page": joining
+// with it would put the node in a call nobody holds and nothing times out.
+func TestAnOverLongClientIDIsRefusedOnJoinAndLeave(t *testing.T) {
+	b, ch := roomBridge(t, "tab-1")
+	long := strings.Repeat("x", maxClientIDLen+1)
+	if err := b.JoinVoiceFor(ch, long, false); !errors.Is(err, errClientIDTooLong) {
+		t.Fatalf("join with an over-long id: %v", err)
+	}
+	if err := b.LeaveVoiceFrom(ch, "", long); !errors.Is(err, errClientIDTooLong) {
+		t.Fatalf("leave with an over-long id: %v", err)
+	}
+	if got := b.seatHolder(ch); got != "tab-1" {
+		t.Fatalf("the call is held by %q after the refused calls, want tab-1", got)
+	}
+}
