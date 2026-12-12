@@ -61,6 +61,16 @@ type botService interface {
 	SetChatTimer(chatID string, secs int64) error
 	SelfProfile() app.Profile
 	SetProfile(p app.Profile) error
+
+	// The composer's file path, for "attach" (botattach.go).
+	SendAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, sendID ...string) (domain.Message, error)
+	SendFile(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) (domain.Message, error)
+	SendFileAsIs(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) (domain.Message, error)
+	SendFileWithoutText(channelID, dataURL, filename, replyTo, text, dir string, sendID ...string) (domain.Message, error)
+	BeginFileIngest(size int64, mimeType, name string) (string, error)
+	IngestFile(ticket string, body io.Reader) (app.StagedFile, error)
+	SendStagedFile(channelID, stagedID, mode, text, replyTo, dir, sendID string) (domain.Message, error)
+	DiscardStagedFile(id string)
 }
 
 // maxBotLine bounds one command line. A longer line is discarded with an
@@ -87,6 +97,12 @@ type botCommand struct {
 	Fingerprints []string `json:"fingerprints,omitempty"`
 	// Secs is a disappearing timer in seconds, for "timer" (0 turns it off).
 	Secs *int64 `json:"secs,omitempty"`
+	// Files are absolute local paths, for "attach"; Mode is "clean" (the
+	// default), "asis" or "droptext", the choices the composer offers for a
+	// file it would hold; Spoiler blurs pictures until tapped.
+	Files   []string `json:"files,omitempty"`
+	Mode    string   `json:"mode,omitempty"`
+	Spoiler bool     `json:"spoiler,omitempty"`
 }
 
 // parseBotCommand decodes and validates one line. The returned command carries
@@ -153,11 +169,26 @@ func parseBotCommand(line []byte) (botCommand, error) {
 	case "icon":
 		// Empty text clears the group photo.
 		err = need("channel", c.Channel)
+	case "presence":
+		switch c.Text = strings.ToLower(strings.TrimSpace(c.Text)); c.Text {
+		case "online", "idle", "dnd", "invisible":
+		default:
+			err = fmt.Errorf("presence: text is \"online\", \"idle\", \"dnd\" or \"invisible\", not %q", c.Text)
+		}
 	case "bio", "status", "avatar":
 		// Empty text clears the field (avatar: a png/jpeg/gif/webp data URI).
 	case "fetch":
 		if err = need("channel", c.Channel); err == nil {
 			err = need("text", c.Text)
+		}
+	case "attach":
+		if err = need("channel", c.Channel); err == nil {
+			switch {
+			case len(c.Files) == 0:
+				err = fmt.Errorf("attach: missing %q", "files")
+			case len(c.Files) > maxAttachFiles:
+				err = fmt.Errorf("attach: at most %d files at a time", maxAttachFiles)
+			}
 		}
 	case "list", "quit":
 	default:
@@ -305,6 +336,10 @@ type bot struct {
 	// fetchDir is where "fetch" writes decrypted attachments (0700, files
 	// 0600). Empty means fetch is unavailable.
 	fetchDir string
+	// home is the bot's data directory, whose identity files "attach" never
+	// sends; filesRoot, when set (CONCORD_BOT_FILES), is the one directory
+	// "attach" may read from.
+	home, filesRoot string
 }
 
 // seenCap bounds the message-id memory. It has to outlive the re-emits a
@@ -526,6 +561,18 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "sent", "channelId": ch.ID, "messageId": m.ID})
+	case "attach":
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		ids, err := b.attach(ch.ID, c)
+		if err != nil {
+			b.fail(c.ID, err)
+			return
+		}
+		b.reply(c.ID, map[string]any{"type": "sent", "channelId": ch.ID, "messageId": ids[len(ids)-1], "messageIds": ids})
 	case "react":
 		_, ch, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
@@ -660,9 +707,11 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "timer", "channelId": ch.ID, "secs": *c.Secs})
-	case "bio", "status", "avatar":
+	case "bio", "status", "avatar", "presence":
 		p := b.svc.SelfProfile()
 		switch c.Cmd {
+		case "presence":
+			p.Presence = c.Text
 		case "bio":
 			p.Bio = c.Text
 		case "avatar":
@@ -905,6 +954,8 @@ func runBot() error {
 	fmt.Fprintf(os.Stderr, "concord bot %s running in %s\n", svc.Fingerprint(), dataDir)
 	b := newBot(svc)
 	b.fetchDir = filepath.Join(dataDir, "files", "fetched")
+	b.home = dataDir
+	b.filesRoot = os.Getenv("CONCORD_BOT_FILES")
 	// Nothing fetched outlives the process that fetched it.
 	_ = os.RemoveAll(b.fetchDir)
 	defer os.RemoveAll(b.fetchDir)

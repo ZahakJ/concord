@@ -100,12 +100,14 @@ bot carries on. Lines over 1 MiB are discarded.
 | `cmd` | Fields | Reply |
 |---|---|---|
 | `send` | `channel`, `text`, `replyTo`? (a `messageId`) | `{"type":"sent","channelId","messageId"}` |
+| `attach` | `channel`, `files` (1 to 10 absolute paths the bot process can read), `text`? (a caption), `replyTo`?, `mode`? (`clean`, the default; `asis`; `droptext`), `spoiler`? | `{"type":"sent","channelId","messageId","messageIds"}`. Sends files the way the app's composer does, through the same calls: the reply goes on the first, the caption on the last, and `messageId` is the last. A png, jpeg, gif or webp picture up to 5 MB goes inline; anything else up to 25 MB goes in one piece; a larger file, up to 8 GB, goes the large-file way. Location and other details stored inside pictures and videos are removed first. A file whose details cannot be removed, or a video with subtitle tracks, is refused as in the app unless `mode` says to send it as it is (`asis`) or without its text tracks (`droptext`). Each path must name a regular file, not a symlink; files at the top of `CONCORD_HOME` and under its `mls` folder (the bot's identity) are never sent; with `CONCORD_BOT_FILES` set, only files under that directory are. Every path is checked before anything is sent. The bot answers nothing else while a large file is being sent. |
 | `react` | `channel`, `message` (a `messageId`), `emoji` | `{"type":"ok","cmd":"react"}`. Toggles: reacting twice removes it. |
 | `join` | `invite` | `{"type":"joined","guild":{…}}` |
 | `list` | — | `{"type":"guilds","guilds":[{"id","name","dm"?,"channels":[{"id","name","type"?,"ref"}]}]}` |
 | `members` | `guild` (id or name) | `{"type":"members","guildId","members":[{"fingerprint","name"}]}` |
 | `name` | `text` | `{"type":"ok","cmd":"name"}`. Sets the bot's display name. |
 | `bio` | `text` (empty clears it) | `{"type":"ok","cmd":"bio"}`. Sets the bot's "about me" (at most 600 bytes). |
+| `presence` | `text`: `online`, `idle`, `dnd` or `invisible` | `{"type":"ok","cmd":"presence"}`. Sets the dot on the bot's picture, as the status menu does in the app: idle is the moon, dnd do not disturb, invisible appears offline. |
 | `status` | `text` (empty clears it) | `{"type":"ok","cmd":"status"}`. Sets the bot's short status line. |
 | `avatar` | `text`: a base64 png, jpeg, gif or webp data URI, at most 64 KB (empty clears it) | `{"type":"ok","cmd":"avatar"}`. Sets the bot's profile picture, the same field a person sets in Settings. |
 | `dm` | `fingerprint` (a member's, any spacing) | `{"type":"dm","guildId","channelId"}`. Opens (or reuses) the direct conversation with that member; send into `channelId`. |
