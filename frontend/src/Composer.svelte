@@ -4,6 +4,7 @@
   // autocomplete, emoji picker, image attach (button/paste/drop via parent),
   // typing signals, reply banner, and ArrowUp-in-empty-composer to edit your
   // last message.
+  import BotBadge from "./BotBadge.svelte";
   import { mutedNote, muteHasNoEnd } from "./lib/muteend.js";
   import Icon from "./Icon.svelte";
   import QuoteLine from "./QuoteLine.svelte";
@@ -856,6 +857,7 @@
             key: `m:${m.fingerprint}`,
             name: m.name,
             kind: "member",
+            bot: !!m.bot,
             emoji: m.emoji,
             colour: m.color,
             image: m.avatar,
@@ -2397,6 +2399,7 @@
               ><Avatar name={item.name} emoji={item.emoji} color={item.colour} image={item.image} size={20} /></span
             >
             <span class="s-who">{item.name}</span>
+            {#if item.bot}<BotBadge />{/if}
           {:else}
             <span class="s-emoji">@</span><span style={roleTint(item)}>{item.name}</span>
             {#if item.kind === "role"}<span class="s-desc">role</span>{/if}

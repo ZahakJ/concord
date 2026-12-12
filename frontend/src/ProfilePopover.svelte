@@ -10,6 +10,7 @@
   // Floating profile card. Reads S.profilePopover ({fingerprint,
   // rect}); positions itself above the anchor (or below when there's no room),
   // clamped to the viewport. Rendered once at the app root so nothing clips it.
+  import BotBadge from "./BotBadge.svelte";
   import { popoverFocus } from "./lib/popoverfocus.js";
   import { tick } from "svelte";
   import { holdKeyboard, landKeyboard } from "./lib/kbfocus.js";
@@ -601,6 +602,7 @@
           >{mem.name || mem.fingerprint.slice(0, 9)}</strong
         >
         {#if mem.isSelf}<span class="tag">you</span>{/if}
+        {#if mem.bot}<BotBadge />{:else if mem.declaresBot}<BotBadge claimed title="Says it is a bot; no moderator has marked it" />{/if}
         <!-- Roles are named once, in the Roles row below; a "mod" tag here
              was a third word for authority beside the role and the member
              list's section. Ownership is not a role, so it stays. -->

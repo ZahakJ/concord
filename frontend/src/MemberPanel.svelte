@@ -1,4 +1,5 @@
 <script>
+  import BotBadge from "./BotBadge.svelte";
   import { mutedTitle } from "./lib/muteend.js";
   import { own } from "./lib/lookup.js";
   // Right panel: guild members (with the fingerprint-verification card) and
@@ -333,9 +334,9 @@
               <OwnerMark size={11} label={g?.kind === "dm" ? "Started this group" : "Guild owner"} />
             {/if}
             {#if mem.bot}
-              <span class="bot-tag" title="Marked as a bot by the guild's moderators">BOT</span>
+              <BotBadge />
             {:else if mem.declaresBot && g?.canManage}
-              <span class="bot-tag claimed" title="Says it is a bot; not marked. Mark it from its menu.">BOT?</span>
+              <BotBadge claimed />
             {/if}
             {#if birthdayToday(mem)}
               <span class="bday" title="Birthday today">🎂</span>
@@ -801,23 +802,5 @@
   .small {
     font-size: var(--fs-compact);
     padding: 6px 8px;
-  }
-  .bot-tag {
-    display: inline-block;
-    margin-left: var(--sp-1);
-    padding: 0 4px;
-    border-radius: 4px;
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    line-height: 15px;
-    vertical-align: 1px;
-    background: var(--accent);
-    color: var(--on-accent, #fff);
-  }
-  .bot-tag.claimed {
-    background: transparent;
-    color: var(--text-muted);
-    box-shadow: inset 0 0 0 1px var(--border-strong, var(--border));
   }
 </style>

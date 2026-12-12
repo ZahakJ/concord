@@ -9,6 +9,7 @@
   // Everything this screen says about WHO comes from the node (ChannelAccess,
   // the same CanSee the node seals with), never from a re-implementation here;
   // a preview record asks the node what saving it would do.
+  import BotBadge from "../BotBadge.svelte";
   import Modal from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
@@ -316,7 +317,7 @@
       >
         <Avatar name={m.name} emoji={m.emoji} color={m.color} image={m.avatar} size={20} />
         <span>{m.name}</span>
-        {#if m.bot}<span class="bot-tag">BOT</span>{/if}
+        {#if m.bot}<BotBadge />{/if}
       </button>
     {/each}
   {/if}
@@ -663,15 +664,6 @@
   }
   .pick:hover {
     background: var(--bg-hover, rgba(127, 127, 127, 0.12));
-  }
-  .bot-tag {
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: var(--accent);
-    color: var(--on-accent, #fff);
   }
   .faces {
     display: flex;

@@ -18,6 +18,7 @@
   // One message row. `compact` renders the grouped continuation form (no
   // avatar/header, hover timestamp). The action bar is keyboard-reachable
   // (focus-within) with labelled icon buttons.
+  import BotBadge from "./BotBadge.svelte";
   import Icon from "./Icon.svelte";
   import EditHistory from "./EditHistory.svelte";
   import { showUnsignedMark, UNSIGNED_TIP, UNSIGNED_LABEL } from "./lib/unsigned.js";
@@ -1456,6 +1457,7 @@
             onclick={(e) => openProfilePopover(m.sender, e.currentTarget)}
             >{nameFor(m.sender, m.senderName)}</button
           >
+          {#if mem?.bot}<BotBadge />{/if}
           <!-- The raw fingerprint used to sit on EVERY row (clutter, and
                meaningless on your own messages). Verification lives in the
                profile card now; here we show only a small check for a verified
