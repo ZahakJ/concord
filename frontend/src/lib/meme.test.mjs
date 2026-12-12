@@ -18,6 +18,7 @@ import {
   fitWidthAt,
   renderSize,
   searchTemplates,
+  mergeTemplates,
   newLayer,
   layerBox,
   layerAt,
@@ -539,6 +540,41 @@ eq(wrapLines(measure(10), "  one   two  ", 100), ["one two"], "runs of spaces co
   assert(!("src" in lay) && lay.asset === "a1", "a layer carries an asset key, never the image data");
   eq(usedAssets([lay], { a1: "data:x", a2: "data:y" }), { a1: "data:x" }, "saving a session drops orphaned assets");
   eq(usedAssets([], { a1: "data:x" }), {}, "and all of them when there are no layers left");
+}
+
+// ---- bundled pack + the user's own templates ----
+{
+  const bundled = [
+    { file: "drake.webp", label: "Drake" },
+    { file: "cat.webp", label: "Cat" },
+  ];
+  const user = [
+    { file: "mine.png", label: "Mine", tags: ["x"] },
+    { file: "cat.webp", label: "My cat" },
+  ];
+  const m = mergeTemplates(bundled, user);
+  eq(
+    m.map((t) => [t.file, t.label, !!t.user]),
+    [
+      ["drake.webp", "Drake", false],
+      ["cat.webp", "My cat", true],
+      ["mine.png", "Mine", true],
+    ],
+    "user templates follow the pack, and one sharing a pack file name replaces it in place",
+  );
+  eq(new Set(m.map((t) => t.file)).size, m.length, "no file appears twice, so the gallery's keyed list holds");
+  eq(mergeTemplates([], user).length, 2, "with no bundled pack (a release build) the user's stand alone");
+  eq(mergeTemplates(bundled, []).map((t) => t.file), ["drake.webp", "cat.webp"], "with none of the user's, the pack alone");
+  eq(mergeTemplates(null, undefined), [], "nothing on either side is an empty gallery, not a crash");
+  eq(
+    mergeTemplates([{ label: "no file" }, { file: "a.png", user: true }], [null, { file: 3 }, { file: "a.png" }]).map(
+      (t) => [t.file, !!t.user],
+    ),
+    [["a.png", true]],
+    "entries without a file name are dropped on both sides",
+  );
+  assert(!mergeTemplates([{ file: "p.png", user: true }], []).at(0).user, "a bundled entry cannot claim to be the user's");
+  eq(searchTemplates(m, "my cat").map((t) => t.file), ["cat.webp"], "search covers the user's templates too");
 }
 
 if (failures) {

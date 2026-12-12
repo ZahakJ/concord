@@ -38,6 +38,42 @@ it isn't there, so removing it costs nothing and breaks nothing — bring-your-o
 image, paste, and "Make a meme" on any picture in the conversation all keep
 working.
 
+## Your own templates
+
+A build with no pack still has templates if you bring them. The editor's
+**Import pack** button takes a `.zip`, or several pictures with an optional
+`manifest.json` in the format below, and the core writes them to a `memes/`
+folder in Concord's data directory (`~/.config/concord/memes` on Linux, or
+`$CONCORD_HOME/memes`). The gallery shows them beside any bundled pack. A
+template with the same file name as a bundled one replaces it. Because the
+folder lives with your data and not with the program, updates leave it
+alone; nothing in it is ever part of a build. **Remove all my templates** in
+the gallery deletes the folder.
+
+You can also copy files into that folder by hand, with a `manifest.json`
+beside them; the editor reads it each time it opens. Pictures without a
+manifest entry need the Import button, which writes one for them, labelled
+from the file name.
+
+The core treats the folder and every import as untrusted
+(`internal/memepack`):
+
+- A file name must match `^[A-Za-z0-9._-]+\.(webp|png|jpe?g|gif)$`, so no
+  entry can name a path outside the folder. An import lower-cases the
+  extension first (`IMG_1234.JPG` becomes `IMG_1234.jpg`).
+- Symlinks are never followed: a symlinked image, manifest or folder is not
+  served.
+- An image may be at most 4 MB and the manifest 1 MB; at most 1000
+  templates are kept.
+- An image is served only if its bytes sniff as WebP, PNG, JPEG or GIF.
+- A zip may have at most 2000 entries, 200 MB uncompressed in all, and no
+  entry compressed more than 100:1. One absolute path or `..` refuses the
+  whole zip; anything that is not an allowed picture or `manifest.json` is
+  dropped and counted as skipped.
+
+To turn this pack into one you can import, zip this directory after running
+`prep-memes.mjs`, or copy its contents into the folder above.
+
 ## manifest.json
 
 One entry per template:

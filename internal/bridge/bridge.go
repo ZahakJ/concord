@@ -25,6 +25,7 @@ import (
 	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/memepack"
 	"github.com/ZahakJ/concord/internal/store"
 	"github.com/ZahakJ/concord/internal/version"
 )
@@ -4520,6 +4521,20 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 			_ = json.Unmarshal(args[0], &games)
 		}
 		return nil, b.SetGames(games)
+	case "UserMemes":
+		return b.UserMemes()
+	case "UserMemeImage":
+		return b.UserMemeImage(argStr(args, 0))
+	case "ImportMemes":
+		var files []memepack.Upload
+		if len(args) > 0 {
+			if err := json.Unmarshal(args[0], &files); err != nil {
+				return nil, err
+			}
+		}
+		return b.ImportMemes(files)
+	case "RemoveUserMemes":
+		return nil, b.RemoveUserMemes()
 	case "SearchGames":
 		return b.SearchGames(argStr(args, 0))
 	case "NetworkStatus":
