@@ -1318,6 +1318,70 @@ so only members can derive it. But a **removed** member still knows that
 identifier, and can therefore keep subscribing and watch the roster change after
 their removal. Message content stays sealed; membership churn does not.
 
+### 7.7 Restricted channels
+
+A guild is one MLS group, so everything sealed for it is readable by every
+member. A channel that only some members may read therefore needs a second
+key. Concord gives each restricted channel one: a random 32-byte key, used
+with XChaCha20-Poly1305, under which the channel's messages, files, typing,
+receipts and call signalling are sealed *before* they enter the guild's MLS
+envelope. A member who is not allowed receives the MLS frame, opens it, and
+finds a ciphertext under a key it never held. (The feature is behind
+`CONCORD_CHANNEL_ACCESS=1` until it ships.)
+
+**Who is allowed** is a governance fact, so it lives in the signed governance
+log (section 7.4) as a `channel_access` op: a read rule and a post rule, each
+"everyone", "everyone except…" or "only…", over roles and named people, plus
+a "keep bots out" switch. A rule is evaluated in a fixed order: the owner
+always may; a banned or kicked account never may; a person denied by name is
+out, one allowed by name is in; a marked bot is out when bots are kept out; a
+denied role is out; under "only…" an allowed role is needed. The owner and
+holders of Manage Guild may write the op. Bots are marked by a `bot_mark` op
+written by a moderator; a bot's own declaration (`concord --bot` says so in
+its live profile) is shown as a hint and auto-marked once, but a moderator's
+decision always wins and a bot cannot unmark itself.
+
+**Distributing the key.** The sender who needs a key and holds none mints one
+and publishes a *grant*: the key wrapped once for each allowed account
+(X25519 derived from the account's Ed25519 key, HKDF, ChaCha20-Poly1305),
+signed by the minter, naming the governance head it was computed against.
+Every member computes the allowed set from its own fold of the log; a key is
+only ever used to send if its grant's recipients equal that set exactly and
+its minter is in it. A grant naming one extra account is therefore never used
+by an honest sender, and a removal changes the set, which retires every key
+minted before it. Keys also rotate after seven days. A recipient who is named
+but cannot open its wrap says so (`chan_key_bad`), and honest senders stop
+using that key. Newly allowed members are served earlier history by members
+who already hold it, each sealing under a key it minted itself, whose wraps it
+knows to be honest.
+
+**Why the log needs a second fold.** The governance log is gossiped and has
+no total order beyond what signers claim, so a demoted admin can sign an op
+dated before its demotion. For most ops that is a nuisance; for access it
+would be a leak (the backdated op could add the attacker back). A `seal` op,
+written by the owner or a Manage Guild holder who outranks the demoted
+account, lists the ops of that account it vouches for; the *strict fold*
+voids the rest, but only where the account's authority was in fact reduced.
+Seals are accepted monotonically, capped per signer and per guild, and the
+fold runs off the service lock with a work budget. When an access op is
+voided the channel fails closed: it keeps its last surviving restrictive
+record, or becomes owner-only. A demoted, sealed ex-admin can therefore lock
+a channel until the owner resets it, but cannot open one.
+
+**Posting** is not cryptographic. Anyone holding the key can seal a frame;
+what stops a muted member is that every honest client drops and refuses its
+posts, exactly as with a mute, and the composer says "You can read but not
+post here". A modified client can still send one, and honest clients will
+not show it.
+
+**What it does not do.** Someone who loses access keeps what they already
+received; an up-to-date client deletes it, a modified one need not. The
+channel's name, its existence and its access record are visible to the whole
+guild: what is said in it is not. Builds from before this feature cannot read
+a restricted channel at all; the editor counts the allowed members last seen
+on such a build. A forum cannot be restricted yet, and threads of a restricted
+channel are the next step.
+
 ---
 
 ## 8. The life of a message
