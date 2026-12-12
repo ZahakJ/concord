@@ -389,7 +389,7 @@ func (b *bot) onMessage(m domain.Message) {
 	if sender == b.self || b.svc.SenderBlocked(m.Sender) {
 		return
 	}
-	g, c, err := resolveChannel(b.svc.Guilds(), m.ChannelID)
+	g, c, err := resolveChannel(b.guilds(), m.ChannelID)
 	if err != nil {
 		return // a channel we cannot place (e.g. a closed DM): nothing to address a reply to
 	}
@@ -426,7 +426,7 @@ func (b *bot) onMessage(m domain.Message) {
 func (b *bot) snapshotMembers() (map[string]map[string]bool, map[string]string) {
 	members := map[string]map[string]bool{}
 	names := map[string]string{}
-	for _, g := range b.svc.Guilds() {
+	for _, g := range b.guilds() {
 		creds, err := b.svc.GuildMembers(g.ID)
 		if err != nil {
 			continue
@@ -513,9 +513,9 @@ func (b *bot) watchMembers(ctx context.Context) {
 func (b *bot) handle(c botCommand) (quit bool) {
 	switch c.Cmd {
 	case "list":
-		b.reply(c.ID, map[string]any{"type": "guilds", "guilds": guildViews(b.svc.Guilds())})
+		b.reply(c.ID, map[string]any{"type": "guilds", "guilds": guildViews(b.guilds())})
 	case "send":
-		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
 			b.fail(c.ID, err)
 			return
@@ -527,7 +527,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 		}
 		b.reply(c.ID, map[string]any{"type": "sent", "channelId": ch.ID, "messageId": m.ID})
 	case "react":
-		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
 			b.fail(c.ID, err)
 			return
@@ -538,7 +538,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "react"})
 	case "fetch":
-		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
 			b.fail(c.ID, err)
 			return
@@ -558,7 +558,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 		b.reply(c.ID, map[string]any{"type": "joined", "guild": guildViews([]domain.Guild{g})[0]})
 	case "members":
 		var gid string
-		for _, g := range b.svc.Guilds() {
+		for _, g := range b.guilds() {
 			if g.ID == c.Guild || g.Name == c.Guild {
 				if gid != "" {
 					b.fail(c.ID, fmt.Errorf("guild %q is ambiguous; use its id", c.Guild))
@@ -639,7 +639,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 		}
 		b.reply(c.ID, map[string]any{"type": "group", "guildId": g.ID, "channelId": g.Channels[0].ID})
 	case "icon":
-		g, _, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		g, _, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
 			b.fail(c.ID, err)
 			return
@@ -650,7 +650,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 		}
 		b.reply(c.ID, map[string]any{"type": "ok", "cmd": "icon", "guildId": g.ID})
 	case "timer":
-		_, ch, err := resolveChannel(b.svc.Guilds(), c.Channel)
+		_, ch, err := resolveChannel(b.guilds(), c.Channel)
 		if err != nil {
 			b.fail(c.ID, err)
 			return
@@ -765,7 +765,7 @@ func (b *bot) run(ctx context.Context, in io.Reader, out io.Writer) error {
 		"fingerprint": b.self,
 		"peerId":      b.svc.PeerID(),
 		"name":        b.svc.DisplayName(),
-		"guilds":      guildViews(b.svc.Guilds()),
+		"guilds":      guildViews(b.guilds()),
 	})
 
 	lines := make(chan []byte)
@@ -892,7 +892,9 @@ func runBot() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	svc, err := app.Start(ctx, serviceConfig(dataDir, pass))
+	cfg := serviceConfig(dataDir, pass)
+	cfg.Bot = true // declares itself; moderators' clients mark it (D6)
+	svc, err := app.Start(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -1044,7 +1046,7 @@ func (b *bot) diffReactions(m domain.Message, sender string, fresh bool) {
 	if len(keys) == 0 {
 		return
 	}
-	g, c, err := resolveChannel(b.svc.Guilds(), m.ChannelID)
+	g, c, err := resolveChannel(b.guilds(), m.ChannelID)
 	if err != nil {
 		return
 	}
@@ -1073,4 +1075,28 @@ func canonFpr(f string) string {
 		groups, raw = append(groups, raw[:4]), raw[4:]
 	}
 	return strings.Join(append(groups, raw), " ")
+}
+
+// guilds is the service's guilds as this bot may see them: a restricted
+// channel it is excluded from is left out of every listing and every
+// lookup, as it is for a person (D2). The node already drops that channel's
+// traffic; this keeps the names out of the bot's world too.
+func (b *bot) guilds() []domain.Guild {
+	gs := b.svc.Guilds()
+	acc, ok := b.svc.(interface {
+		ChannelAccessFlags(guildID, channelID string) (restricted, canView, canSend bool)
+	})
+	if !ok {
+		return gs
+	}
+	for i := range gs {
+		keep := make([]domain.Channel, 0, len(gs[i].Channels))
+		for _, c := range gs[i].Channels {
+			if _, canView, _ := acc.ChannelAccessFlags(gs[i].ID, c.ID); canView {
+				keep = append(keep, c)
+			}
+		}
+		gs[i].Channels = keep
+	}
+	return gs
 }

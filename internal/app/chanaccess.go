@@ -314,6 +314,7 @@ func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 		} else {
 			delete(st.Bots, o.Target)
 		}
+		st.BotDecided[o.Target] = true
 	default:
 		return false
 	}

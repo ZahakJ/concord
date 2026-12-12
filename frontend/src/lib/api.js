@@ -719,6 +719,12 @@ export const api = {
   muteMember: (guildID, fingerprint, minutes, reason = "") =>
     call("MuteMember", guildID, fingerprint, minutes, reason),
   setSlowMode: (guildID, channelID, seconds) => call("SetSlowMode", guildID, channelID, seconds),
+  // Channel access (app/chanaccess.go). channelAccess answers who the record
+  // adds up to; a preview record (JSON) answers what saving it would do.
+  channelAccess: (guildID, channelID, preview = null) =>
+    call("ChannelAccess", guildID, channelID, preview ? JSON.stringify(preview) : ""),
+  setChannelAccess: (guildID, channelID, acl) => call("SetChannelAccess", guildID, channelID, JSON.stringify(acl)),
+  markBot: (guildID, fingerprint, bot) => call("MarkBot", guildID, fingerprint, bot),
   // Retention: "" as channelID sets the guild-wide policy; 0 seconds = keep
   // everything. Enforced locally by each client (see ModalRetention).
   // Empty channelID exports the whole guild. Reads the store, so it is the

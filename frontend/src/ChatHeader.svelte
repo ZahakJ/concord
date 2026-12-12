@@ -249,6 +249,24 @@
           {slowLabel}
         </span>
       {/if}
+      {#if ch.restricted}
+        <!-- A restricted channel says so where you read it; the lock opens
+             the record: who holds the key, and what is enforced. -->
+        <button
+          class="slow-pill access-pill"
+          use:tooltip={ch.readOnly ? "Restricted channel. You can read but not post here" : "Only some members can see this channel"}
+          aria-label="Who can see this channel"
+          onclick={() => (S.modal = { kind: "channelAccess", channel: ch })}
+        >
+          <Icon name="lock" size={11} />
+          {ch.readOnly ? "Read only" : "Restricted"}
+        </button>
+      {:else if ch.readOnly}
+        <span class="slow-pill" use:tooltip={"You can read but not post here"} aria-label="You can read but not post here">
+          <Icon name="eye" size={11} />
+          Read only
+        </span>
+      {/if}
       {#if ch.topic}
         <span class="topic-sep"></span>
         <!-- Cut by fitText rather than by text-overflow alone, which keeps a
@@ -1041,5 +1059,15 @@
     margin-left: auto;
     display: inline-flex;
     color: var(--accent-hover);
+  }
+  .access-pill {
+    border: 0;
+    cursor: pointer;
+    font-family: inherit;
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--text) 9%, transparent);
+  }
+  .access-pill:hover {
+    color: var(--text);
   }
 </style>

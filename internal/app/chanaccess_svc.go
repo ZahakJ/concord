@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/ZahakJ/concord/internal/domain"
 )
@@ -104,6 +105,11 @@ type ChannelAccessView struct {
 	CanSend    bool     `json:"canSend"`  // this account
 	CanEdit    bool     `json:"canEdit"`  // this account may change the record
 	Enabled    bool     `json:"enabled"`  // this build issues access ops
+	// OldBuilds counts allowed members with a device last seen (since this
+	// app started) on a build that cannot read sealed channels (D7).
+	OldBuilds int `json:"oldBuilds"`
+	// Bots is the members marked as bots, sorted: what "Bots" switches off.
+	Bots []string `json:"bots"`
 }
 
 // ChannelAccess answers for one channel. preview, when non-nil, is a record not
@@ -140,12 +146,16 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 		Allowed:    []string{},
 		Excluded:   []string{},
 		Muted:      []string{},
+		Bots:       []string{},
 		CanView:    st.CanSee(channelID, self),
 		CanSend:    st.CanSend(channelID, self),
 		CanEdit:    chanAccessEnabled && (self == st.owner || st.Can(st.owner, self, PermManageGuild)),
 		Enabled:    chanAccessEnabled,
 	}
 	for _, f := range roster {
+		if st.IsBot(f) {
+			v.Bots = append(v.Bots, f)
+		}
 		switch {
 		case !st.CanSee(channelID, f):
 			v.Excluded = append(v.Excluded, f)
@@ -159,6 +169,10 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 	sort.Strings(v.Allowed)
 	sort.Strings(v.Excluded)
 	sort.Strings(v.Muted)
+	sort.Strings(v.Bots)
+	if v.Restricted {
+		v.OldBuilds = s.oldBuildCount(v.Allowed)
+	}
 	return v
 }
 
@@ -271,4 +285,152 @@ func (s *Service) ChannelAccessFlags(guildID, channelID string) (restricted, can
 		st.owner = s.effectiveOwnerLocked(guildID)
 	}
 	return st.ChannelRestricted(channelID), st.CanSee(channelID, self), st.CanSend(channelID, self)
+}
+
+// autoMarkBot turns an account's own bot declaration (Profile.Bot, set by
+// concord --bot) into a governance bot mark (D6). It acts only with the flag
+// on, only where this account may mark bots, and never against a moderator's
+// decision: an account any bot_mark op has named, marked or unmarked, is left
+// as decided. At admission the admitting moderator marks; on a later
+// announce (a bot that joined before this existed) only the owner does, so a
+// guild of moderators does not race to publish the same op.
+func (s *Service) autoMarkBot(guildID, fpr string, admitting bool) {
+	if !chanAccessEnabled || fpr == "" || fpr == s.id.Fingerprint() {
+		return
+	}
+	self := s.id.Fingerprint()
+	if !admitting && s.effectiveOwner(guildID) != self {
+		return
+	}
+	s.mu.RLock()
+	st, ok := s.accessStateLocked(guildID)
+	decided := ok && st.BotDecided[fpr]
+	s.mu.RUnlock()
+	if !ok || decided || !s.hasPerm(guildID, PermManageMembers) {
+		return
+	}
+	key := guildID + "/" + fpr
+	s.botMarkMu.Lock()
+	if s.botMarking == nil {
+		s.botMarking = map[string]bool{}
+	}
+	if s.botMarking[key] {
+		s.botMarkMu.Unlock()
+		return
+	}
+	s.botMarking[key] = true
+	s.botMarkMu.Unlock()
+	go func() {
+		if err := s.MarkBot(guildID, fpr, true); err != nil {
+			s.botMarkMu.Lock()
+			delete(s.botMarking, key) // let a later announce try again
+			s.botMarkMu.Unlock()
+		}
+	}()
+}
+
+// chanSealVersion is what this build sends in hello as ChanSeal.
+const chanSealVersion = 1
+
+// noteChanSealCap records one device's hello: whether its build reads sealed
+// channels. Memory only; an account is judged by the devices seen this run.
+func (s *Service) noteChanSealCap(account, device string, capable bool) {
+	if account == "" || device == "" {
+		return
+	}
+	s.sealCapMu.Lock()
+	defer s.sealCapMu.Unlock()
+	if s.sealCaps == nil {
+		s.sealCaps = map[string]map[string]bool{}
+	}
+	m := s.sealCaps[account]
+	if m == nil {
+		m = map[string]bool{}
+		s.sealCaps[account] = m
+	}
+	m[device] = capable
+}
+
+// oldBuildCount counts the accounts in fprs with any device last seen on a
+// build that cannot read sealed channels.
+func (s *Service) oldBuildCount(fprs []string) int {
+	s.sealCapMu.Lock()
+	defer s.sealCapMu.Unlock()
+	n := 0
+	for _, f := range fprs {
+		for _, capable := range s.sealCaps[f] {
+			if !capable {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// ChannelAccessEnabled reports whether this build issues channel-access ops
+// (CONCORD_CHANNEL_ACCESS=1 while the feature ships dark).
+func ChannelAccessEnabled() bool { return chanAccessEnabled }
+
+// describeChanACL renders an access record for the moderation log: "everyone
+// except bots, Guests and Sam; posting: everyone except Listeners". An
+// unreadable record says so rather than guessing.
+func (s *Service) describeChanACL(guildID, raw string, roleNames map[string]string) string {
+	acl, ok := parseChanACL(raw)
+	if !ok {
+		return "an unreadable access record"
+	}
+	names := func(roles, people []string) []string {
+		var out []string
+		for _, r := range roles {
+			if n := roleNames[r]; n != "" {
+				out = append(out, n)
+			} else {
+				out = append(out, "a deleted role")
+			}
+		}
+		for _, p := range people {
+			out = append(out, s.govActorName(guildID, p))
+		}
+		return out
+	}
+	list := func(xs []string) string {
+		switch len(xs) {
+		case 0:
+			return ""
+		case 1:
+			return xs[0]
+		}
+		return strings.Join(xs[:len(xs)-1], ", ") + " and " + xs[len(xs)-1]
+	}
+	rule := func(r AccessRule, all string) string {
+		var deny []string
+		if r.Bots {
+			deny = append(deny, "bots")
+		}
+		deny = append(deny, names(r.DenyRoles, r.DenyPeople)...)
+		switch r.Mode {
+		case accessDeny:
+			if len(deny) == 0 {
+				return all
+			}
+			return all + " except " + list(deny)
+		case accessOnly:
+			allow := names(r.AllowRoles, r.AllowPeople)
+			out := "only " + list(allow)
+			if len(allow) == 0 {
+				out = "only the owner"
+			}
+			if len(deny) > 0 {
+				out += ", never " + list(deny)
+			}
+			return out
+		}
+		return all
+	}
+	out := rule(acl.View, "everyone")
+	if !acl.Send.isOpen() {
+		out += "; posting: " + rule(acl.Send, "everyone who can read")
+	}
+	return out
 }

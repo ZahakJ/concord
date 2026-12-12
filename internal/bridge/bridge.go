@@ -372,15 +372,19 @@ type GuildView struct {
 	// Heir is the member the current owner pre-authorized to claim ownership
 	// ("" = none). Drives the heir badge, the owner's revoke affordance, and
 	// the heir's own "take ownership" affordance.
-	Heir        string         `json:"heir,omitempty"`
-	CanManage   bool           `json:"canManage"`   // viewer may invite/kick/ban here
-	MyPerms     uint32         `json:"myPerms"`     // viewer's effective permission bitmask
-	Icon        string         `json:"icon"`        // guild logo (data URI)
-	Banner      string         `json:"banner"`      // guild banner image (data URI)
-	Description string         `json:"description"` // guild blurb
-	Channels    []ChannelView  `json:"channels"`
-	Categories  []CategoryView `json:"categories"`
-	Emoji       []EmojiView    `json:"emoji"`
+	Heir      string `json:"heir,omitempty"`
+	CanManage bool   `json:"canManage"` // viewer may invite/kick/ban here
+	MyPerms   uint32 `json:"myPerms"`   // viewer's effective permission bitmask
+	// ChannelAccess: this build can change channel access (the flag is on and
+	// this is a guild, not a DM or meeting). Showing a restricted channel's
+	// record needs no flag.
+	ChannelAccess bool           `json:"channelAccess,omitempty"`
+	Icon          string         `json:"icon"`        // guild logo (data URI)
+	Banner        string         `json:"banner"`      // guild banner image (data URI)
+	Description   string         `json:"description"` // guild blurb
+	Channels      []ChannelView  `json:"channels"`
+	Categories    []CategoryView `json:"categories"`
+	Emoji         []EmojiView    `json:"emoji"`
 	// OutOfSync: this member is stranded at an old MLS epoch that no reachable
 	// peer could bridge; new messages can't be decrypted until re-invited.
 	OutOfSync bool `json:"outOfSync,omitempty"`
@@ -501,6 +505,11 @@ type MemberView struct {
 	// higher top role), so mute/kick/ban may be offered.
 	Outranked bool `json:"outranked"`
 	Pending   bool `json:"pending"` // added but not yet joined (shown greyed)
+	// Bot is the moderators' governance mark, what "deny bots" acts on.
+	// DeclaresBot is the account's own claim (concord --bot), shown to those
+	// who could mark it until they do (app/chanaccess.go, D6).
+	Bot         bool `json:"bot,omitempty"`
+	DeclaresBot bool `json:"declaresBot,omitempty"`
 }
 
 type ContactView struct {
@@ -2782,6 +2791,8 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 			RoleIDs:     svc.MemberRoleIDs(guildID, fpr),
 			MutedUntil:  svc.MutedUntil(guildID, fpr),
 			Outranked:   !isSelf && svc.Outranks(guildID, svc.Fingerprint(), fpr),
+			Bot:         svc.IsMarkedBot(guildID, fpr),
+			DeclaresBot: p.Bot,
 		})
 	}
 	// The MLS library yields members in map order (random per call), which made
@@ -3876,6 +3887,11 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 	for _, c := range g.Channels {
 		lastActivity = max(lastActivity, vc.activity[c.ID])
 	}
+	// D2: a restricted channel this account may not see is left out, except
+	// for those who may change its access (owner, Manage Guild), who keep a
+	// row marked Hidden so they can let themselves back in.
+	editor := svc.IsGuildOwner(g.ID, svc.Fingerprint()) ||
+		svc.MemberPermission(g.ID, svc.Fingerprint())&appsvc.PermManageGuild != 0
 	for _, c := range g.Channels {
 		cv := channelView(c)
 		if c.Parent != "" {
@@ -3887,6 +3903,9 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 			cv.Restricted, cv.Hidden, cv.ReadOnly = restricted, !canView, canView && !canSend
 			if restricted {
 				cv.Links = nil // a restricted channel publishes nowhere
+			}
+			if cv.Hidden && !editor {
+				continue
 			}
 		}
 		if cv.LockedBy != "" {
@@ -4018,6 +4037,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		DMPreviewAt:      dmPreviewAt,
 		CanManage:        svc.CanManageMembers(g.ID),
 		MyPerms:          uint32(svc.MemberPermission(g.ID, svc.Fingerprint())),
+		ChannelAccess:    appsvc.ChannelAccessEnabled() && g.Kind == "",
 		Icon:             g.Icon, Banner: g.Banner, Description: g.Description,
 		Channels: channels, Categories: cats, Emoji: emoji, OutOfSync: svc.OutOfSync(g.ID) || svc.CannotRepairHere(g.ID),
 		Evicted: svc.EvictedFrom(g.ID), EvictedReason: svc.EvictedReason(g.ID),

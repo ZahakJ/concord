@@ -190,6 +190,7 @@
     renameChannel: () => import("./modals/ModalRenameChannel.svelte"),
     channelTopic: () => import("./modals/ModalChannelTopic.svelte"),
     channelLinks: () => import("./modals/ModalChannelLinks.svelte"),
+    channelAccess: () => import("./modals/ModalChannelAccess.svelte"),
     publish: () => import("./modals/ModalPublish.svelte"),
     meeting: () => import("./modals/ModalMeeting.svelte"),
     meetingReady: () => import("./modals/ModalMeetingReady.svelte"),
@@ -2733,6 +2734,8 @@
         onClose={() => (S.modal = null)}
       />
     {:else if modalLoadedKind === "channelLinks"}
+      <ModalView channel={S.modal.channel} onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "channelAccess"}
       <ModalView channel={S.modal.channel} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "publish"}
       <ModalView message={S.modal.message} channel={S.modal.channel} onClose={() => (S.modal = null)} />
