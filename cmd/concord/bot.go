@@ -56,7 +56,7 @@ type botService interface {
 	StartDM(fingerprint string) (domain.Guild, error)
 	VerifyFingerprint(fingerprint string) error
 	CreateGroupDM(fingerprints []string) (domain.Guild, error)
-	RenameGuild(guildID, name string) error
+	RenameDM(guildID, name string) error
 	SetChatTimer(chatID string, secs int64) error
 	SelfProfile() app.Profile
 	SetProfile(p app.Profile) error
@@ -624,7 +624,7 @@ func (b *bot) handle(c botCommand) (quit bool) {
 			return
 		}
 		if name := strings.TrimSpace(c.Text); name != "" {
-			if err := b.svc.RenameGuild(g.ID, name); err != nil {
+			if err := b.svc.RenameDM(g.ID, name); err != nil {
 				b.fail(c.ID, err)
 				return
 			}
