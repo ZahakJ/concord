@@ -234,6 +234,9 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 			e.PrevName = prevNames[e.Hash]
 		case "channel_topic":
 			e.Name = o.Name // the topic; "" when it was cleared
+		case "channel_access":
+			// The record in words, names resolved here where they are known.
+			e.Name = s.describeChanACL(guildID, o.Name, roleNames)
 		case "ban", "mute", "remove_member":
 			// The three ops that carry a moderator's note. Nothing else does,
 			// and reading Name as a reason on a role op would print a role's

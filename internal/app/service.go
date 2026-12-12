@@ -299,6 +299,15 @@ type Service struct {
 	chanKeys chanKeyState
 	// sealedWaiting holds sealed frames that arrived before their key (chanlane.go).
 	sealedWaiting sealedStash
+	// declaredBot is Config.Bot: this account says it is a bot.
+	declaredBot bool
+	// sealCaps records, per account and device (peer id), whether its last
+	// hello said it reads sealed channels (chanaccess_svc.go, D7).
+	sealCapMu sync.Mutex
+	sealCaps  map[string]map[string]bool
+	// botMarking dedups autoMarkBot's publishes (chanaccess_svc.go).
+	botMarkMu  sync.Mutex
+	botMarking map[string]bool
 	// chanExcluded marks restricted channels this account was excluded from and
 	// has purged (chanlane.go, enforceExclusions).
 	exclMu       sync.Mutex
@@ -777,6 +786,11 @@ type Profile struct {
 	// the newest edit (last-writer-wins) and what stops a stale relay from
 	// rolling a profile back. Advisory metadata — never rendered.
 	UpdatedAt int64 `json:"updatedAt,omitempty"`
+	// Bot is the account's own declaration that it is a bot (concord --bot).
+	// It decides nothing by itself: a moderator's client turns it into a
+	// governance bot mark (chanaccess.go, D6). Like Activity it is live-only:
+	// never stored, never digested, never in the signed profile record.
+	Bot bool `json:"bot,omitempty"`
 }
 
 // Style is the dial-set behind the banner, plus the legacy ring and
@@ -1267,6 +1281,9 @@ type Config struct {
 	mailboxClassicalOnly bool
 	// Passphrase unlocks the identity keystore.
 	Passphrase string
+	// Bot declares this account a bot (concord --bot): its profile says so,
+	// and a moderator's client marks it at admission (chanaccess.go, D6).
+	Bot bool
 	// DeviceSlotID and DeviceSecret, when DeviceSecret is set, unlock it
 	// through the phone's fingerprint slot instead (identity/deviceslot.go).
 	// That path opens an existing keystore only: it never creates one.
@@ -1465,6 +1482,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		previews:         newPreviewCache(),
 		bootstrap:        bootstrap,
 		erase:            newEraseGate(),
+		declaredBot:      cfg.Bot,
 	}
 	if err := s.initMailboxKeys(cfg.mailboxClassicalOnly); err != nil {
 		_ = host.Close()
@@ -2395,6 +2413,7 @@ func (s *Service) selfStoredProfile() Profile {
 // profile to settle it. Now nothing a song touches is hashed at all.
 func (s *Service) selfWireProfile() Profile {
 	p := s.selfStoredProfile()
+	p.Bot = s.declaredBot
 	// Invisible means appearing offline, and an offline member is not
 	// listening to anything: what is playing would say otherwise.
 	if p.Presence == "invisible" {

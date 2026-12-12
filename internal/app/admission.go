@@ -318,6 +318,9 @@ func (s *Service) admitRound(g *domain.Guild, tickets []*admissionTicket) map[*a
 		// Learn the joiner's display name over this reliable stream (their
 		// gossip announce may be lost while their mesh warms up).
 		s.learnProfile(accountFingerprintOf(t.req.Credential), t.req.Profile)
+		if t.req.Profile.Bot {
+			s.autoMarkBot(g.ID, accountFingerprintOf(t.req.Credential), true)
+		}
 		s.clearPendingDMInvite(g.ID, accountFingerprintOf(t.req.Credential))
 		// Keep this member reachable, especially over a relay.
 		s.host.Protect(t.from)

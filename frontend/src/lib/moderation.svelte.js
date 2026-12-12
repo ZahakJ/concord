@@ -78,6 +78,17 @@ export async function unmuteMember(mem) {
   }
 }
 
+export async function setBotMark(mem, bot) {
+  const name = mem.name || "this member";
+  try {
+    await api.markBot(S.activeGuildId, mem.fingerprint, bot);
+    await refreshRightPanel();
+    flash(bot ? `${name} is marked as a bot` : `${name} is no longer marked as a bot`, "success");
+  } catch (err) {
+    flash(err);
+  }
+}
+
 export function confirmKick(mem, after) {
   const fpr = mem.fingerprint;
   const name = mem.name || "this member";
@@ -201,6 +212,7 @@ export function moderationItems(mem, { close } = {}) {
   const isAdmin = !!adminRole && !!mem.roleIds?.includes(adminRole.id);
   const muted = isMemberMuted(mem);
   const blocked = isBlocked(mem.fingerprint);
+  const canMarkBot = !mem.isSelf && !mem.isOwner && !!g.channelAccess && (g.isOwner || g.canManage);
   const go = (fn) => () => {
     close?.();
     fn();
@@ -220,7 +232,15 @@ export function moderationItems(mem, { close } = {}) {
       icon: muted ? "micOff" : "mic",
       onClick: go(() => (muted ? unmuteMember(mem) : openMuteDialog(mem))),
     },
-    (canMakeAdmin || canMute) && { sep: true },
+    // The bot mark is what "keep bots out" acts on (app/chanaccess.go). The
+    // member's own claim is shown as the hint, never acted on by itself.
+    canMarkBot && {
+      label: mem.bot ? "Unmark as bot" : "Mark as bot",
+      sub: !mem.bot && mem.declaresBot ? "Says it is a bot" : undefined,
+      icon: "apps",
+      onClick: go(() => setBotMark(mem, !mem.bot)),
+    },
+    (canMakeAdmin || canMute || canMarkBot) && { sep: true },
     canModerate && { label: "Kick", icon: "door", onClick: go(() => confirmKick(mem)) },
     canModerate && {
       label: "Ban",

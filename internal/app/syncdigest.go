@@ -134,6 +134,7 @@ func digestProfile(p Profile) string {
 	// profile, so our own copy (which carries them) and a peer's copy of it
 	// (which does not) must digest alike, or sync would resend it forever.
 	p.MailboxPQ = nil
+	p.Bot = false // live-only, like Activity
 	return digestOf(p)
 }
 

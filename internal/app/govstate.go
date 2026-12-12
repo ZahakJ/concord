@@ -173,6 +173,9 @@ type GuildState struct {
 	// Both are folded only from ops bound to this guild (guildID).
 	ChanAccess map[string]ChanACL
 	Bots       map[string]bool
+	// BotDecided holds every account a bot_mark op has named, either way: a
+	// moderator's decision, which a bot's own declaration never overrides.
+	BotDecided map[string]bool
 	// guildID is the guild this log belongs to, set by the replay entry point.
 	// The channel-access ops carry it and are refused when it does not match,
 	// or when the fold was not told (replayGuildOps without a guild).
@@ -209,6 +212,7 @@ func newGuildState() GuildState {
 		Retention:   map[string]int64{},
 		ChanAccess:  map[string]ChanACL{},
 		Bots:        map[string]bool{},
+		BotDecided:  map[string]bool{},
 	}
 }
 

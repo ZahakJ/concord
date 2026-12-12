@@ -231,10 +231,25 @@ const KNOWN = [
   "slow_mode", "retention", "transfer_owner", "set_heir", "claim_heir",
   "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic",
   "guild_rename", "emoji_add", "emoji_remove",
+  "channel_access", "bot_mark", "seal",
 ];
 for (const t of KNOWN) {
   const groups = GOV_FILTERS.filter((f) => f.types && f.types.includes(t));
   eq(groups.length, 1, `${t} belongs to exactly one filter group`);
+}
+
+// ---- channel access --------------------------------------------------------
+{
+  const base = { signer: "AAAA", signerName: "Avi", target: "BBBB", targetName: "Jabir", channelId: "c1", channelName: "general" };
+  eq(
+    govSentenceText({ ...base, type: "channel_access", name: "everyone except bots" }),
+    "Avi set who can see #general: everyone except bots",
+    "an access record reads as the node wrote it",
+  );
+  eq(govSentenceText({ ...base, type: "channel_access", name: "everyone" }), "Avi opened #general to everyone", "an open record");
+  eq(govSentenceText({ ...base, type: "bot_mark", add: true }), "Avi marked Jabir as a bot", "bot mark");
+  eq(govSentenceText({ ...base, type: "bot_mark", add: false }), "Avi unmarked Jabir as a bot", "bot unmark");
+  assert(!govSentenceText({ ...base, type: "seal" }).includes("does not recognise"), "seal has words");
 }
 
 if (failures) {

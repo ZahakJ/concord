@@ -241,6 +241,9 @@
     if (closedPost)
       return ch.lockedName ? `This post is closed — ${ch.lockedName} closed it.` : "This post is closed.";
     if (muted) return mutedNote(myMutedUntil, mutedNow);
+    // The channel's posting rule leaves this account out (app/chanaccess.go):
+    // every honest app refuses the post, so the composer does not pretend.
+    if (ch?.readOnly) return "You can read but not post here";
     if (!canPostHere) return "Only moderators can post here";
     return "";
   });
@@ -2424,7 +2427,7 @@
          replaces is the same height, so the feed does not jump when you walk
          into one. -->
     <div class="locked-strip" role="status">
-      <Icon name={evicted ? "door" : closedPost ? "lock" : muted ? "micOff" : "megaphone"} size={14} />
+      <Icon name={evicted ? "door" : closedPost ? "lock" : muted ? "micOff" : ch?.readOnly ? "eye" : "megaphone"} size={14} />
       <span>{lockedNote}</span>
       {#if closedPost && canReopen}
         <button class="primary reopen" onclick={reopenPost}>Reopen</button>

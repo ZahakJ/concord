@@ -444,6 +444,7 @@
   // guild switch in which the feed paints first is still the one being left.
   const g = $derived(chromeGuild());
   const canManageChannels = $derived(has(g?.myPerms || 0, PERM.MANAGE_CHANNELS));
+  const canEditAccess = $derived(!!g?.isOwner || has(g?.myPerms || 0, PERM.MANAGE_GUILD));
 
   // Channels hosting a live channel-located event right now (the event radar's
   // passive indicator). Derives from RADAR.now's tick, so the badge appears at
@@ -641,6 +642,12 @@
   const typeIcon = channelTypeIcon;
 
   function clickChannel(c) {
+    // A restricted channel this account may not see reaches the list only
+    // for those who can change its access: opening it shows the record.
+    if (c.hidden) {
+      S.modal = { kind: "channelAccess", channel: c };
+      return;
+    }
     if (c.type === "voice") {
       // First click joins and leaves you where you were. A second click — the
       // channel, or your own row under it — opens the full call. Right-click
@@ -933,7 +940,15 @@
         icon: "gear",
         onClick: () => (S.modal = { kind: "channelTopic", channel: c }),
       },
-      canManageChannels && c.type === "announcement" && {
+      // Who can see this (app/chanaccess.go): the editors, on a build that
+      // can change it; and anyone looking at a channel that is already
+      // restricted, who may read its record.
+      c.type !== "forum" && !c.parent && ((g?.channelAccess && canEditAccess) || c.restricted) && {
+        label: "Who can see this…",
+        icon: "lock",
+        onClick: () => (S.modal = { kind: "channelAccess", channel: c }),
+      },
+      canManageChannels && c.type === "announcement" && !c.restricted && {
         label: "Linked channels",
         icon: "link",
         onClick: () => (S.modal = { kind: "channelLinks", channel: c }),
@@ -1779,6 +1794,7 @@
           >
             <button
               class="channel"
+              class:hidden-ch={c.hidden}
               class:muted-ch={isMuted(c.id, g?.id)}
               class:peeking={peekRow === c.id}
               onclick={() => clickChannel(c)}
@@ -1805,6 +1821,20 @@
                   use:tooltip={`Slow mode: one message every ${slowShort(c.slowMode)}`}
                   aria-label={`Slow mode: one message every ${slowShort(c.slowMode)}`}
                 ><Icon name="clock" size={11} /></span
+                >
+              {/if}
+              {#if c.hidden}
+                <span class="ch-access" role="img" use:tooltip={"You are not in this channel's access list"} aria-label="You can't see this channel"
+                  ><Icon name="eyeOff" size={11} /></span
+                >
+              {:else if c.restricted}
+                <span class="ch-access" role="img" use:tooltip={"Only some members can see this channel"} aria-label="Restricted channel"
+                  ><Icon name="lock" size={11} /></span
+                >
+              {/if}
+              {#if c.readOnly}
+                <span class="ch-access" role="img" use:tooltip={"You can read but not post here"} aria-label="Read only"
+                  ><Icon name="eye" size={11} /></span
                 >
               {/if}
               {#if c.type === "voice" && isCallLocked(c.id)}
@@ -2634,6 +2664,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .ch-access {
+    display: inline-grid;
+    place-items: center;
+    color: var(--text-faint);
+    flex-shrink: 0;
+  }
+  .channel.hidden-ch {
+    opacity: 0.55;
+    font-style: italic;
   }
   .ch-lock {
     display: inline-grid;

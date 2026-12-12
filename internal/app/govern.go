@@ -81,6 +81,9 @@ func (st GuildState) copy() GuildState {
 	for k, v := range st.Bots {
 		out.Bots[k] = v
 	}
+	for k, v := range st.BotDecided {
+		out.BotDecided[k] = v
+	}
 	for k, v := range st.Roles {
 		out.Roles[k] = v
 	}

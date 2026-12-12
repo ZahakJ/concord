@@ -59,6 +59,10 @@ type helloFrame struct {
 	// proved the phone was running any of them — sideloaded Android builds do
 	// not self-update, and there was no way to see that from the other device.
 	AppVersion string `json:"appVersion,omitempty"`
+	// ChanSeal is the channel-access version this build reads (chanseal: 1).
+	// Absent from an older build, which is how a restricted channel's settings
+	// count the members who cannot read it yet (D7). Sent with Credential.
+	ChanSeal int `json:"chanSeal,omitempty"`
 	// Revoked, when present, tells the peer that the device it just introduced
 	// has been unlinked from this account. Only ever sent to a device of OUR
 	// account, and only carrying a revocation OUR account key signed — see
@@ -223,6 +227,7 @@ func (s *Service) greet(p peer.ID) {
 		Session:      s.helloSession,
 		Name:         s.deviceLabel(),
 		AppVersion:   version.Version,
+		ChanSeal:     chanSealVersion,
 		GuildInvites: s.guildInvitesFor(p),
 		Profile:      s.profileForDevice(p),
 		Left:         s.leftGuildsFor(p),
@@ -356,6 +361,7 @@ func (s *Service) handleHello(_ context.Context, from peer.ID, req []byte) ([]by
 	if out.Revoked == nil && s.canPlace(from) {
 		out.Credential, out.Name = s.myCredential, s.deviceLabel()
 		out.AppVersion = version.Version
+		out.ChanSeal = chanSealVersion
 	}
 	return marshalHello(out)
 }
@@ -581,6 +587,7 @@ func (s *Service) ingestHelloFrom(from peer.ID, raw []byte, asked bool) {
 	}
 	before := s.presence(from).Fingerprint
 	s.learnDeviceCert(f.Credential)
+	s.noteChanSealCap(accountFingerprintOf(f.Credential), from.String(), f.ChanSeal >= chanSealVersion)
 	if isDevice {
 		// If it's one of OURS, write it down — so this recognition survives
 		// restarts even when the device's leaf is in no roster we can read.

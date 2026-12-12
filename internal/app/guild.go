@@ -2816,6 +2816,8 @@ type guildMeta struct {
 	// band, because a GIF would not fit in a gossip frame.
 	Gif   *GuildGif       `json:"gif,omitempty"`
 	GovOp json.RawMessage `json:"govOp,omitempty"` // a signed governance op (roles/bans)
+	// Bot rides a "profile" frame: the sender's own bot declaration (Profile.Bot).
+	Bot bool `json:"bot,omitempty"`
 	// Sealed is a "sealed" frame: a channel-naming meta frame (a receipt) for
 	// a restricted channel, sealed under its key (chanlane.go).
 	Sealed []byte `json:"sealed,omitempty"`
@@ -2917,6 +2919,9 @@ func (s *Service) applyProfileMeta(guildID, actor string, m guildMeta) {
 	if s.learnProfile(actor, profileFromFrame(m)) {
 		s.announceProfileForce(guildID)
 	}
+	if m.Bot {
+		s.autoMarkBot(guildID, actor, false)
+	}
 	s.keepProfileRecord(actor, profileFromFrame(m), m.ProfileSeal)
 }
 
@@ -2931,7 +2936,7 @@ func profileFrame(p Profile, fingerprint string) guildMeta {
 		Banner: p.Banner, Presence: p.Presence, Bio: p.Bio, MailboxPub: p.MailboxPub, MailboxPQ: p.MailboxPQ,
 		Activity: p.Activity, Games: p.Games,
 		Color2: p.Color2, Frame: p.Frame, Effect: p.Effect, Style: p.Style,
-		UpdatedAt: p.UpdatedAt,
+		UpdatedAt: p.UpdatedAt, Bot: p.Bot,
 	}
 }
 
@@ -2941,7 +2946,7 @@ func profileFromFrame(m guildMeta) Profile {
 		Banner: m.Banner, Presence: m.Presence, Bio: m.Bio, MailboxPub: m.MailboxPub, MailboxPQ: m.MailboxPQ,
 		Activity: m.Activity, Games: m.Games,
 		Color2: m.Color2, Frame: m.Frame, Effect: m.Effect, Style: m.Style,
-		UpdatedAt: m.UpdatedAt,
+		UpdatedAt: m.UpdatedAt, Bot: m.Bot,
 	}
 }
 

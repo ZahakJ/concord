@@ -4,6 +4,7 @@
   import { S, activeGuild, refreshGuilds, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { PERM, has } from "../lib/perms.js";
+  import Icon from "../Icon.svelte";
   import { RETAIN_OPTIONS, retainLabel as retainSecsLabel } from "../lib/retention.js";
   let { channel, onSubmit, onClose } = $props();
   let topic = $state(channel?.topic || "");
@@ -132,6 +133,19 @@
       </p>
     </div>
   {/if}
+  {#if (activeGuild()?.channelAccess && (activeGuild()?.isOwner || has(activeGuild()?.myPerms || 0, PERM.MANAGE_GUILD))) || channel?.restricted}
+    <div class="slow">
+      <strong class="slow-label">Who can see this</strong>
+      <p class="muted tiny">
+        {channel?.restricted
+          ? "Only some members can read this channel; its messages are encrypted for them alone."
+          : "Everyone in the guild can read this channel."}
+      </p>
+      <button class="ghost access-btn" onclick={() => (S.modal = { kind: "channelAccess", channel })}>
+        <Icon name="lock" size={13} /> Change who can see and post…
+      </button>
+    </div>
+  {/if}
   <div class="actions">
     <button class="ghost" onclick={onClose}>Cancel</button>
     <button class="primary" onclick={save}>Save</button>
@@ -152,6 +166,12 @@
     margin-top: var(--sp-3);
     display: flex;
     flex-direction: column;
+    gap: 6px;
+  }
+  .access-btn {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
     gap: 6px;
   }
   .slow-label {

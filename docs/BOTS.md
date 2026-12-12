@@ -43,6 +43,24 @@ examples below take the code as an optional first argument and send this for
 you. Keep the bot running for a little while after it first joins: like a
 person's client, it needs a moment to settle into the guild.
 
+## Bots and restricted channels
+
+A bot says it is a bot: every profile `concord --bot` sends carries that
+declaration. The declaration decides nothing by itself. What counts is the
+guild's own bot mark, which moderators set ("Mark as bot" on a member) and
+which the admitting moderator's app sets automatically when a declared bot
+joins. A moderator can unmark it, and the bot's declaration never overrides
+that.
+
+A channel can deny bots, roles or people (channel settings, "Who can see
+this"). Messages, files, typing, receipts and calls in such a channel are
+encrypted under a key only the allowed members hold. A bot left out of it sees
+nothing there: no `message` events, the channel is absent from `list`, and
+`send` to it fails. A channel can also let a bot read but not post; then
+`send` fails with "you can read but not post here". A bot on a build older than
+the release that added this can read no restricted channel at all, allowed or
+not.
+
 ## Events (stdout)
 
 Every line is one JSON object with a `type`.

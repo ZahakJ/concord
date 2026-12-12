@@ -21,7 +21,7 @@ export const GOV_FILTERS = [
   {
     id: "members",
     label: "Members",
-    types: ["ban", "unban", "mute", "unmute", "remove_member", "readmit"],
+    types: ["ban", "unban", "mute", "unmute", "remove_member", "readmit", "bot_mark", "seal"],
   },
   { id: "roles", label: "Roles", types: ["role_upsert", "role_delete", "role_assign"] },
   {
@@ -41,6 +41,7 @@ export const GOV_FILTERS = [
       "category_create",
       "category_rename",
       "category_delete",
+      "channel_access",
     ],
   },
   { id: "guild", label: "Guild", types: ["guild_rename", "emoji_add", "emoji_remove"] },
@@ -200,6 +201,21 @@ function baseSentence(e) {
       return [who, text(` added the emoji :${e.name}:`)];
     case "emoji_remove":
       return [who, text(` removed the emoji :${e.name}:`)];
+    // Channel access (app/chanaccess.go). The record arrives already in words,
+    // with role and member names resolved by the node.
+    case "channel_access":
+      return e.name && e.name !== "everyone"
+        ? [who, text(" set who can see "), channel(e), text(`: ${e.name}`)]
+        : [who, text(" opened "), channel(e), text(" to everyone")];
+    case "bot_mark":
+      return e.add
+        ? [who, text(" marked "), whom(), text(" as a bot")]
+        : [who, text(" unmarked "), whom(), text(" as a bot")];
+    // Written by apps, not people: after someone's authority is reduced, a
+    // moderator's app pins down which of their changes came before it, so
+    // nothing they sign later can be passed off as earlier.
+    case "seal":
+      return [who, text("'s app sealed the earlier changes of "), whom()];
     default:
       // Not an error and not a blank row: a member on a newer build did
       // something this one has no words for, and saying so is more honest than
