@@ -32,7 +32,7 @@
 | Drafts (per-device) | `lib/drafts.svelte.js` |
 | Message requests from strangers | `internal/app/request.go`, `MessageRequests` |
 | Identity without phone number | keypair identity, `PRIVACY.md` |
-| Screenshot/app-switcher blocking (Android) | `apps/mobile/.../MainActivity.java` `FLAG_SECURE` |
+| App-switcher privacy with App Lock on (Android; screenshots stay allowed) | `apps/mobile/.../MainActivity.java` `applySecureFlag`: `setRecentsScreenshotEnabled(false)` on API 33+, `FLAG_SECURE` only while in the background below |
 | Biometric app lock | `lib/biometric.js` |
 | Forums, stories, announcements (broadcast-ish) | `forum.go`, `story.go`, `AnnouncementView.svelte` |
 | Bots | `docs/BOTS.md` (`concord --bot`) |

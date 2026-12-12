@@ -950,7 +950,7 @@ public class ConcordCorePlugin extends Plugin {
         getActivity().runOnUiThread(() -> BioUnlock.setWindow(getActivity(), n, w, (code, detail) -> bioResult(call, code, detail)));
     }
 
-    /** App Lock on → FLAG_SECURE, so the recents thumbnail and screenshots blank. */
+    /** App Lock on → the recents thumbnail is withheld (MainActivity.applySecureFlag); screenshots stay allowed. */
     @PluginMethod
     public void setSecure(PluginCall call) {
         // The page's call is the cue; the core's answer is the value
