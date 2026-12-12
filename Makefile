@@ -22,7 +22,7 @@ VERSION ?= dev
 RENDEZVOUS ?=
 RDV_X := -X github.com/ZahakJ/concord/internal/version.Rendezvous=$(RENDEZVOUS)
 
-.PHONY: docs gui gui-dev web cli rendezvous frontend test race fmt clean release-keygen \
+.PHONY: docs gui gui-dev web cli rendezvous frontend test race test-fast test-full fmt clean release-keygen \
         peers rendezvous-run dev-clean help release icons banner native \
         android-core ios-core android-app ios-app e2e
 
@@ -296,6 +296,26 @@ test:
 race:
 	go test -race ./internal/... . -count=1
 
+# Two tiers. TEST_PAR is how many tests marked t.Parallel run at once: they
+# wait on the network far more than they compute, so it is above the CPU count.
+TEST_PAR ?= 8
+
+# The merge gate: what CI runs on every push (ci.yml), in under five minutes.
+# -short skips the tests that stand up several nodes and wait for them
+# ("network integration test"); test-full runs those.
+test-fast:
+	go vet ./...
+	go test -short -race -count=1 -parallel $(TEST_PAR) -timeout 15m ./...
+	cd frontend && npm test
+
+# Nightly, and before a release: every Go test under the race detector, the
+# frontend tests, and the browser suite.
+test-full: frontend
+	go vet ./...
+	go test -race -count=1 -parallel $(TEST_PAR) -timeout 60m ./...
+	cd frontend && npm test
+	node scripts/e2e/run.mjs $(E2E_ARGS)
+
 fmt:
 	gofmt -w *.go internal cmd
 
@@ -317,6 +337,8 @@ help:
 	@echo "  make rendezvous-run run a local rendezvous/relay node"
 	@echo "  make release       build web binaries locally (smoke test only)"
 	@echo "  make test | race   run tests (optionally with the race detector)"
+	@echo "  make test-fast     the merge gate: vet, short tests with -race, frontend tests"
+	@echo "  make test-full     nightly: every test with -race, frontend tests, e2e"
 	@echo "  make e2e           run the browser end-to-end suite (scripts/e2e)"
 	@echo "  make docs          rebuild the documentation site (docs/manual/)"
 	@echo "  make dev-clean      delete local test data (.dev/)"
