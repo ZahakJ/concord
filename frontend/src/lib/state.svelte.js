@@ -2972,11 +2972,17 @@ onStreamReopen(() => {
       if (bootSeen && id && id !== bootSeen) location.reload();
     })
     .catch(() => {});
+  refreshSeats();
+});
+
+// refreshSeats asks the core who holds each call now: after the stream was
+// away, or when a call this page offered to take turned out to be over.
+export function refreshSeats() {
   api
     .voiceSeats()
     .then((v) => applySeats(v))
     .catch(() => {});
-});
+}
 
 // ---- which page holds the call ----
 

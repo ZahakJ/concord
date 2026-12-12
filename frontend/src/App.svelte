@@ -10,6 +10,7 @@
   import { precacheEmoji } from "./lib/emojifull.svelte.js";
   import { api, leaveVoiceOnUnload, on as onCoreEvent, seatID } from "./lib/api.js";
   import { callIce } from "./lib/callice.js";
+  import { holdSeat, standDownMessage } from "./lib/voiceseat.js";
   import { createVisibilityReporter } from "./lib/visibility.js";
   import { windowTitle } from "./lib/readstate.js";
   import { flushOutbox } from "./lib/outbox.svelte.js";
@@ -62,6 +63,7 @@
     heldOnOtherPage,
     callOnOtherPage,
     noteBoot,
+    refreshSeats,
     publishVoiceState,
     toggleMicMute,
     toggleDeafen,
@@ -619,23 +621,15 @@
   });
 
   // This page is still here: a beat every three seconds while it holds a call,
-  // and the answer says whether it still does (internal/bridge/voicelife.go).
-  // A page that stops — frozen in a phone's background, discarded — loses the
-  // call after about fifteen seconds instead of holding it for nobody. Not on
-  // the native shell, which joins as no page in particular.
+  // from a worker's timer, and the answer says whether it still does
+  // (lib/voiceseat.js, internal/bridge/voicelife.go). A page that stops —
+  // frozen in a phone's background, discarded — loses the call after about
+  // fifteen seconds instead of holding it for nobody. Not on the native
+  // shell, which joins as no page in particular.
   $effect(() => {
     const ch = S.voice?.channelId;
     if (!ch || !seatID()) return;
-    const beat = () =>
-      api
-        .voiceBeat()
-        .then((held) => {
-          if (Array.isArray(held) && !held.includes(ch)) standDown(ch);
-        })
-        .catch(() => {});
-    beat();
-    const id = setInterval(beat, 3000);
-    return () => clearInterval(id);
+    return holdSeat(ch, { beat: () => api.voiceBeat(), lost: standDown });
   });
   // Another page took the call: this one stands down at once. Asked of the
   // core first, because the event stream and the join's answer race: a seat
@@ -643,12 +637,7 @@
   $effect(() => {
     const ch = S.voice?.channelId;
     if (!ch || !heldOnOtherPage(ch)) return;
-    api
-      .voiceBeat()
-      .then((held) => {
-        if (Array.isArray(held) && !held.includes(ch)) standDown(ch);
-      })
-      .catch(() => {});
+    return holdSeat(ch, { beat: () => api.voiceBeat(), lost: standDown, tick: () => () => {} });
   });
   // The call another page of this node holds, if this one holds none.
   const otherPageCall = $derived(S.voice ? "" : callOnOtherPage());
@@ -1718,8 +1707,17 @@
       // mesh (open mic, peer connections) that leaveVoice can't fully undo.
       mesh.stop();
       hapticNotify("ERROR");
-      // Another page of this node answered first (two pages, one ring).
-      flash(err?.code === "held-elsewhere" ? "You're already in this call in another window" : err);
+      // Another page of this node answered first (two pages, one ring); or
+      // "Take it here" on a card whose call has since ended, which the core
+      // refuses rather than placing a new call — the card goes with it.
+      if (err?.code === "call-gone") refreshSeats();
+      flash(
+        err?.code === "held-elsewhere"
+          ? "You're already in this call in another window"
+          : err?.code === "call-gone"
+            ? "That call has ended"
+            : err,
+      );
       joining = false;
       S.joiningVoice = "";
       return;
@@ -1805,7 +1803,13 @@
     closeCallStage();
     dropMesh(ch);
     callEvent(ch, { type: "reset" });
-    flash(heldOnOtherPage(ch) ? "Your call moved to another window" : "This window was asleep and lost the call", "info");
+    // Which it was, from the core's table: the beat's answer can land before
+    // the seat event that says another page took the call.
+    api
+      .voiceSeats()
+      .then((v) => v?.seats)
+      .catch(() => S.voiceSeats)
+      .then((seats) => flash(standDownMessage(seats, ch, seatID()), "info"));
   }
 
   // Take the call another page of this node holds.

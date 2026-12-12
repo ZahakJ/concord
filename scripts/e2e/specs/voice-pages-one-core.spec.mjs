@@ -157,3 +157,33 @@ test("the callee hears the caller after Live · Join", async ({ world, assert, s
   await bar(b).waitFor({ timeout: 30000 });
   await hearsCaller({ a, b, assert, log, waitFor }, "Live · Join");
 });
+
+// Alone in a voice room in a tab that has been hidden for a while: Chrome then
+// runs the page's own timers once a minute (no peer connection exempts it), so
+// a beat on setInterval went quiet and the core took the call away after
+// fifteen seconds. The beat runs on a worker's timer instead. Here the page's
+// timers are slowed the way Chrome slows them, and the call must outlive the
+// deadline.
+test("alone in a voice room with the page's timers throttled, the call is kept", async ({ world, assert, step, log, sleep }) => {
+  const [bashir] = await world.peers(1);
+  await world.guild({ name: "Studio", members: [bashir], channels: [{ name: "Lounge", type: "voice" }] });
+  const b = await bashir.open({ viewport: "laptop", watchMedia: true });
+  await b.page.evaluate(() => {
+    // Intensive throttling: a timer of a second or more fires once a minute.
+    const si = window.setInterval;
+    const st = window.setTimeout;
+    window.setInterval = (fn, ms, ...a) => si(fn, ms >= 1000 ? 60000 : ms, ...a);
+    window.setTimeout = (fn, ms, ...a) => st(fn, ms >= 1000 ? 60000 : ms, ...a);
+  });
+  step("Bashir joins the Lounge alone, and nobody else ever comes");
+  await b.openGuild("Studio");
+  await b.page.locator(".channel", { hasText: "Lounge" }).first().click();
+  await b.page.locator(".voice-bar, .voice-line").first().waitFor({ timeout: 45000 });
+  assert.equal(await pcs(b), 0, "alone: no peer connection to exempt the page");
+  step("past the fifteen-second deadline, the core still has him in the room");
+  await sleep(22000);
+  const seats = await bashir.rpc("VoiceSeats");
+  log(`seats after 22 s with the page's timers throttled: ${JSON.stringify(seats)}`);
+  assert.equal(Object.keys(seats.seats).length, 1, "the page lost its seat");
+  assert.equal(await b.page.locator(".voice-bar, .voice-line").count() > 0, true, "the call bar is gone");
+});
