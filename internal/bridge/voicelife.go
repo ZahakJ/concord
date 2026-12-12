@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -18,6 +19,23 @@ import (
 // A var, not a const, only so the tests can run in milliseconds instead of
 // waiting out three heartbeats each.
 var voiceOwnerGrace = 10 * time.Second
+
+// How long a page holding a call may go without a VoiceBeat before the node
+// leaves the call it holds (with the last grace below, fifteen seconds: five
+// beats of a page that beats every three). The page beats from a dedicated
+// worker's timer (lib/voiceseat.js), which a browser does not throttle the
+// way it does a hidden page's own timers — Chrome slows those to once a
+// minute after five minutes hidden unless the page has a live peer
+// connection, and somebody alone in a voice room has none. So only a page
+// that is frozen (a mobile browser in the background, a discarded tab) or
+// dead goes this quiet. A var for the tests, like the grace.
+var voiceBeatTimeout = 11 * time.Second
+
+// voiceBeatConfirm is the last beat's grace once the deadline has passed. If
+// it was this process that stopped (a hung or suspended core), the page's
+// beats were waiting on it and land as it wakes; only a page still silent
+// after that loses its call. Deadline and grace together are fifteen seconds.
+var voiceBeatConfirm = 4 * time.Second
 
 // Why any of this exists.
 //
@@ -38,6 +56,15 @@ var voiceOwnerGrace = 10 * time.Second
 // stream ends and does not come back inside the grace, the call it started ends
 // with it.
 //
+// The stream is not enough on its own. A frozen page — a mobile browser in the
+// background, a page whose connection something in between keeps up — can
+// hold its /events stream open with nothing live behind it, and the node sat
+// in the call for it indefinitely: the caller saw "Live · Join" for a call
+// nobody was in, and every other page of the account took the room for one of
+// its own and stayed quiet instead of ringing. So a page holding a call also
+// beats (VoiceBeat), and one that stops beating loses the call as if it had
+// closed. A page being closed says so at once (lib/api.js leaveVoiceOnUnload).
+//
 // Deliberately keyed on a client that NAMED itself. A caller with no client id
 // — the gomobile shell calling JoinVoice through the Go API, a test — owns
 // nothing and is never hung up on, which keeps every path that worked before
@@ -45,19 +72,49 @@ var voiceOwnerGrace = 10 * time.Second
 
 type voiceOwners struct {
 	mu sync.Mutex
-	// channelID -> the set of client ids that asked for this room's call.
+	// channelID -> the one client holding the room's seat: the page whose
+	// mesh carries the call's media.
 	//
-	// A set, not a single owner: two windows of the same account on one node
-	// are one participant in the room, and the node must stay in it until the
-	// LAST of them has gone. With a single owner the second window to join
-	// replaced the first, and closing it hung up on a window that was still
-	// open and still showing itself in the call — the outcome noteVoiceOwner's
-	// own comment calls far worse than leaving a ghost.
-	rooms map[string]map[string]bool
+	// One holder, not a set. One node is one participant, and the far side
+	// keeps one media connection for it, so two pages of the same node in the
+	// same room took that connection from each other every few seconds: the
+	// call's audio went to whichever page had answered last, often one nobody
+	// was looking at. A second page that wants the call takes the seat
+	// (JoinVoiceFor with take), and the page it was taken from is told so on
+	// the "voice-seat" event and stands down without leaving the room.
+	rooms map[string]string
 	// clientID -> the timer that will end its rooms, armed when its stream
 	// dropped and disarmed if it comes back.
 	pending map[string]*time.Timer
+	// clientID -> the timer that ends its rooms when its page stops beating.
+	// See VoiceBeat.
+	silent map[string]*time.Timer
+	// clientID -> when it last beat (or joined): what an eviction that had to
+	// wait for the core checks, so a beat that landed meanwhile still counts.
+	beat map[string]time.Time
+	// claim serialises every change of seat against the room itself — a join's
+	// check-then-take, a leave, an eviction, the beat's tidying — so two pages
+	// answering the same ring at once cannot both be let in, and a call taken
+	// here is not left from under the page that just took it.
+	claim sync.Mutex
 }
+
+// VoiceSeats is the "voice-seat" event: which client holds each room this
+// node is in, and which rooms were just taken from a page that stopped
+// answering (Lost), as opposed to left on purpose.
+type VoiceSeats struct {
+	Seats map[string]string `json:"seats"`
+	Lost  []string          `json:"lost,omitempty"`
+}
+
+// CodeHeldElsewhere: another live page of this node holds the room's seat.
+// Nothing was joined; JoinVoice again with take to move the call here.
+const CodeHeldElsewhere = "held-elsewhere"
+
+// CodeCallGone: asked to take a call that is no longer up on this node (the
+// card offering it was stale). Nothing was joined — taking it would have
+// placed a new call instead.
+const CodeCallGone = "call-gone"
 
 // noteVoiceOwner records which client asked for a call. An empty id clears any
 // previous owner rather than leaving a stale one: the room is now held by
@@ -70,29 +127,52 @@ func (b *Bridge) noteVoiceOwner(channelID, clientID string) {
 	}
 	v := b.voice()
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	if clientID == "" || len(clientID) > maxClientIDLen {
 		delete(v.rooms, channelID)
+		v.mu.Unlock()
+		b.emitVoiceSeats(nil)
 		return
 	}
-	if v.rooms[channelID] == nil {
-		v.rooms[channelID] = map[string]bool{}
-	}
-	v.rooms[channelID][clientID] = true
+	v.rooms[channelID] = clientID
+	v.beat[clientID] = time.Now()
 	// This client is demonstrably alive — it just made a call. Anything armed
 	// against it is stale.
 	if t, ok := v.pending[clientID]; ok {
 		t.Stop()
 		delete(v.pending, clientID)
 	}
+	v.mu.Unlock()
+	b.armSilence(clientID)
+	b.emitVoiceSeats(nil)
 }
 
 // forgetVoiceOwner drops the ownership record for a room we have left.
 func (b *Bridge) forgetVoiceOwner(channelID string) {
 	v := b.voice()
 	v.mu.Lock()
-	defer v.mu.Unlock()
+	_, had := v.rooms[channelID]
 	delete(v.rooms, channelID)
+	v.mu.Unlock()
+	if had {
+		b.emitVoiceSeats(nil)
+	}
+}
+
+// seatHolder is the client holding a room's seat, or "".
+func (b *Bridge) seatHolder(channelID string) string {
+	v := b.voice()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.rooms[channelID]
+}
+
+// clientLive reports whether a client's /events stream is attached. A holder
+// that has stopped beating is not asked about: armSilence has already taken
+// its seat away.
+func (b *Bridge) clientLive(clientID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.clientStreams[clientID] > 0
 }
 
 // voiceClientGone arms the grace timer for a client whose /events stream ended.
@@ -110,7 +190,7 @@ func (b *Bridge) voiceClientGone(clientID string) {
 		t.Stop()
 	}
 	v.pending[clientID] = time.AfterFunc(voiceOwnerGrace, func() {
-		b.endVoiceFor(clientID)
+		b.endVoiceFor(clientID, 0)
 	})
 }
 
@@ -128,20 +208,36 @@ func (b *Bridge) voiceClientBack(clientID string) {
 	}
 }
 
-// endVoiceFor leaves every call the departed client was the last one holding.
-// A room another attached window also asked for is left alone: this client is
-// gone, that one is not, and the node is still genuinely in the call.
-func (b *Bridge) endVoiceFor(clientID string) {
+// endVoiceFor leaves every call the departed client was holding: its stream
+// ended and stayed gone (quiet 0), or it has not beaten for quiet.
+//
+// The core may be what kept it waiting: the service sits behind b.mu, which
+// a slow operation can hold for longer than the whole deadline. So the
+// client is judged after the service is in hand, not before — a stream that
+// came back or a beat that landed meanwhile keeps the call.
+func (b *Bridge) endVoiceFor(clientID string, quiet time.Duration) {
 	v := b.voice()
+	v.claim.Lock()
+	defer v.claim.Unlock()
+	svc, svcErr := b.service()
+	live := b.clientLive(clientID)
 	v.mu.Lock()
-	delete(v.pending, clientID)
+	if (quiet > 0 && time.Since(v.beat[clientID]) < quiet) || (quiet == 0 && live) {
+		v.mu.Unlock()
+		return
+	}
+	if t, ok := v.pending[clientID]; ok {
+		t.Stop()
+		delete(v.pending, clientID)
+	}
+	if t, ok := v.silent[clientID]; ok {
+		t.Stop()
+		delete(v.silent, clientID)
+	}
+	delete(v.beat, clientID)
 	var rooms []string
-	for ch, holders := range v.rooms {
-		if !holders[clientID] {
-			continue
-		}
-		delete(holders, clientID)
-		if len(holders) == 0 {
+	for ch, holder := range v.rooms {
+		if holder == clientID {
 			delete(v.rooms, ch)
 			rooms = append(rooms, ch)
 		}
@@ -150,22 +246,71 @@ func (b *Bridge) endVoiceFor(clientID string) {
 	if len(rooms) == 0 {
 		return
 	}
+	if svcErr == nil {
+		for _, ch := range rooms {
+			// LeaveVoice cancels the heartbeat goroutine AND announces the
+			// departure, so the room hears about it on the same beat it would
+			// have heard another "join". The page that held the call went
+			// away, which is what "unload" says — the same as its own goodbye
+			// would have.
+			_ = svc.LeaveVoiceBecause(ch, appsvc.LeaveReasonUnload)
+		}
+	}
+	b.emitVoiceSeats(rooms)
+}
+
+// clearVoiceSeats forgets every seat and stops every timer: the session they
+// belong to has ended (sessionEnded, b.mu held — this takes only v.mu). A
+// later session's calls start from nothing, and no timer from this one is left
+// to leave a room in the next.
+func (b *Bridge) clearVoiceSeats() {
+	v := b.voice()
+	v.mu.Lock()
+	had := len(v.rooms) > 0
+	for _, t := range v.pending {
+		t.Stop()
+	}
+	for _, t := range v.silent {
+		t.Stop()
+	}
+	clear(v.rooms)
+	clear(v.pending)
+	clear(v.silent)
+	clear(v.beat)
+	v.mu.Unlock()
+	if had {
+		b.emitVoiceSeats(nil)
+	}
+}
+
+// pruneSeats drops the seats of rooms the node is no longer in, however it
+// left them, so a stale seat cannot be kept alive by its page's beats or
+// offered to another page to "take". The caller holds v.claim. Without a
+// session nothing is pruned here: clearVoiceSeats saw to that when it ended.
+func (b *Bridge) pruneSeats() {
 	svc, err := b.service()
 	if err != nil {
 		return
 	}
-	for _, ch := range rooms {
-		// LeaveVoice cancels the heartbeat goroutine AND announces the
-		// departure, so the room hears about it on the same beat it would have
-		// heard another "join". The page that held the call went away, which
-		// is what "unload" says — the same as its own goodbye would have.
-		_ = svc.LeaveVoiceBecause(ch, appsvc.LeaveReasonUnload)
+	joined := svc.VoiceRoomIDs()
+	v := b.voice()
+	v.mu.Lock()
+	pruned := false
+	for ch := range v.rooms {
+		if !slices.Contains(joined, ch) {
+			delete(v.rooms, ch)
+			pruned = true
+		}
+	}
+	v.mu.Unlock()
+	if pruned {
+		b.emitVoiceSeats(nil)
 	}
 }
 
 func (v *voiceOwners) ownsAnyLocked(clientID string) bool {
-	for _, holders := range v.rooms {
-		if holders[clientID] {
+	for _, holder := range v.rooms {
+		if holder == clientID {
 			return true
 		}
 	}
@@ -180,7 +325,12 @@ func (v *voiceOwners) ownsAnyLocked(clientID string) bool {
 // service mid-call).
 func (b *Bridge) voice() *voiceOwners {
 	b.voiceOnce.Do(func() {
-		b.voiceOwn = &voiceOwners{rooms: map[string]map[string]bool{}, pending: map[string]*time.Timer{}}
+		b.voiceOwn = &voiceOwners{
+			rooms:   map[string]string{},
+			pending: map[string]*time.Timer{},
+			silent:  map[string]*time.Timer{},
+			beat:    map[string]time.Time{},
+		}
 	})
 	return b.voiceOwn
 }
@@ -202,20 +352,191 @@ func (b *Bridge) VoiceHeldElsewhere(clientID string) string {
 	type hold struct{ ch, id string }
 	var holds []hold
 	v.mu.Lock()
-	for ch, holders := range v.rooms {
-		for id := range holders {
-			if id != clientID {
-				holds = append(holds, hold{ch, id})
-			}
+	for ch, id := range v.rooms {
+		if id != clientID {
+			holds = append(holds, hold{ch, id})
 		}
 	}
 	v.mu.Unlock()
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	for _, h := range holds {
-		if b.clientStreams[h.id] > 0 {
+		if b.clientLive(h.id) {
 			return h.ch
 		}
 	}
 	return ""
+}
+
+// claimSeat takes a room's seat for clientID before the node joins it. A live
+// holder that is somebody else keeps it unless take says the user asked to
+// move the call here; a holder whose page has gone (its stream ended, inside
+// the hang-up grace) holds nothing anyone can use and is replaced. take is
+// only for a call that is up — held, and the node in the room (joined) —
+// or a stale "Take it here" would place a brand-new call. The caller holds
+// v.claim until the seat is written.
+func (b *Bridge) claimSeat(channelID, clientID string, take, joined bool) error {
+	prev := b.seatHolder(channelID)
+	if take && (prev == "" || !joined) {
+		return &CodedError{Code: CodeCallGone, Msg: "that call has ended"}
+	}
+	if prev != "" && prev != clientID && !take && b.clientLive(prev) {
+		return &CodedError{Code: CodeHeldElsewhere, Msg: "this call is open in another window"}
+	}
+	return nil
+}
+
+// LeaveVoiceFrom is LeaveVoiceBecause for a named page. A page that does not
+// hold the room's seat — the call was moved to another window, or taken from
+// it while it was frozen — has nothing to leave, and its goodbye must not pull
+// the node out from under the page that does.
+func (b *Bridge) LeaveVoiceFrom(channelID, reason, clientID string) error {
+	v := b.voice()
+	v.claim.Lock()
+	defer v.claim.Unlock()
+	if clientID != "" {
+		if holder := b.seatHolder(channelID); holder != "" && holder != clientID {
+			return nil
+		}
+	}
+	return b.LeaveVoiceBecause(channelID, reason)
+}
+
+// VoiceBeat is a page saying it is still there, every few seconds while it is
+// in a call. It answers with the rooms the page still holds: a page that
+// finds its call missing from the answer lost the seat (another window took
+// it, the page was frozen past voiceBeatTimeout, or the node left the room
+// some other way) and stands down.
+func (b *Bridge) VoiceBeat(clientID string) []string {
+	held := []string{}
+	if clientID == "" {
+		return held
+	}
+	v := b.voice()
+	// Noted first, before anything that can wait on the core: an eviction
+	// that was itself waiting on it checks this (endVoiceFor).
+	v.mu.Lock()
+	v.beat[clientID] = time.Now()
+	v.mu.Unlock()
+	v.claim.Lock()
+	defer v.claim.Unlock()
+	b.pruneSeats()
+	v.mu.Lock()
+	for ch, holder := range v.rooms {
+		if holder == clientID {
+			held = append(held, ch)
+		}
+	}
+	v.mu.Unlock()
+	if len(held) > 0 {
+		b.armSilence(clientID)
+	}
+	return held
+}
+
+// armSilence (re)starts the deadline on a holding page's next beat. Only a
+// page with an /events stream is held to it: the desktop window takes its
+// events over the native runtime, has no stream, is never frozen by a
+// browser, and is the one window its node has.
+func (b *Bridge) armSilence(clientID string) {
+	if !b.clientLive(clientID) {
+		return
+	}
+	v := b.voice()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.ownsAnyLocked(clientID) {
+		return
+	}
+	if t, ok := v.silent[clientID]; ok {
+		t.Stop()
+	}
+	b.silenceAfter(clientID, voiceBeatTimeout, voiceBeatConfirm, voiceBeatTimeout)
+}
+
+// silenceAfter arms a client's silence timer, the caller holding v.mu. The
+// deadline passing arms the last beat's grace (then); that passing too, with
+// no grace left, ends the call of a page quiet for longer than quiet. A timer
+// a beat has since replaced does nothing when it fires.
+func (b *Bridge) silenceAfter(clientID string, d, then, quiet time.Duration) {
+	v := b.voice()
+	var t *time.Timer
+	t = time.AfterFunc(d, func() {
+		v.mu.Lock()
+		if v.silent[clientID] != t {
+			v.mu.Unlock()
+			return
+		}
+		if then > 0 {
+			b.silenceAfter(clientID, then, 0, quiet)
+			v.mu.Unlock()
+			return
+		}
+		v.mu.Unlock()
+		b.endVoiceFor(clientID, quiet)
+	})
+	v.silent[clientID] = t
+}
+
+// VoiceSignalClients names the pages a call's signalling is for: the seat
+// holders of the rooms this node is in. nil means every page — no room is
+// held by a named page (the phone's shell joins with no client id), or one
+// is in a room nobody named, and that page must still hear its call.
+//
+// Signalling is what the media follows: whichever page answers the far side's
+// offer is the page the audio goes to. Sent to every page, a second window
+// with a mesh of its own (a frozen page waking up, one that had not yet heard
+// its seat was taken) could answer it, and the call's audio went to a page
+// nobody was looking at.
+func (b *Bridge) VoiceSignalClients() []string {
+	svc, err := b.service()
+	if err != nil {
+		return nil
+	}
+	rooms := svc.VoiceRoomIDs()
+	if len(rooms) == 0 {
+		return nil
+	}
+	v := b.voice()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var ids []string
+	for _, ch := range rooms {
+		holder := v.rooms[ch]
+		if holder == "" {
+			return nil
+		}
+		ids = append(ids, holder)
+	}
+	return ids
+}
+
+// VoiceSeatsNow is the seat table as the "voice-seat" event carries it, for a
+// page that has just (re)connected and missed the last one: only rooms the
+// node is in.
+func (b *Bridge) VoiceSeatsNow() VoiceSeats {
+	v := b.voice()
+	v.claim.Lock()
+	b.pruneSeats()
+	v.claim.Unlock()
+	return b.seatTable()
+}
+
+// seatTable is the seat table as it stands, taking only v.mu: the event goes
+// out from places that hold b.mu (a session ending).
+func (b *Bridge) seatTable() VoiceSeats {
+	v := b.voice()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	seats := make(map[string]string, len(v.rooms))
+	for ch, id := range v.rooms {
+		seats[ch] = id
+	}
+	return VoiceSeats{Seats: seats}
+}
+
+func (b *Bridge) emitVoiceSeats(lost []string) {
+	if fn := b.OnVoiceSeat; fn != nil {
+		ev := b.seatTable()
+		ev.Lost = lost
+		fn(ev)
+	}
 }

@@ -83,6 +83,11 @@ func main() {
 	// turns the lock off is the lock nobody notices is off.
 	token := os.Getenv("CONCORD_API_TOKEN")
 	pinned := token != ""
+	// A self-update restart (bridge.RestartApp) hands the token the pages
+	// already hold to this image, so they reconnect instead of being refused.
+	if carried := carriedToken(); carried != "" && !pinned {
+		token = carried
+	}
 	if token == "" {
 		var b [32]byte
 		if _, err := rand.Read(b[:]); err != nil {
@@ -117,6 +122,7 @@ func main() {
 			}
 		}))
 	srv.WireSSE()
+	b.CarryToken = srv.Token
 	defer srv.Bridge().Close()
 
 	mux := http.NewServeMux()

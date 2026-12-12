@@ -152,6 +152,10 @@ async function getBrowser() {
     "--auto-select-desktop-capture-source=Entire screen",
     "--enable-usermedia-screen-capturing",
     "--disable-dev-shm-usage",
+    // Calls on a machine whose only interface is loopback (a container, a
+    // sandbox): Chromium gathers no loopback ICE candidates by default, so
+    // every call sat at "Connecting…". Peers here are all on 127.0.0.1.
+    "--allow-loopback-in-peer-connection",
   ];
   // The system Chromium when there is one; otherwise whatever browser the
   // borrowed playwright-core install has downloaded.

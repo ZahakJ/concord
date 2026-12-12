@@ -4,9 +4,12 @@ package bridge
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // RestartApp relaunches the (freshly updated) executable in place. The RPC
@@ -23,9 +26,71 @@ func (b *Bridge) RestartApp() error {
 	// original path — exec that, not our own parked corpse.
 	exe = strings.TrimSuffix(exe, ".old")
 	time.AfterFunc(400*time.Millisecond, func() {
+		env, fd := b.carryToken(os.Environ())
 		b.Close() // flush/close the store cleanly before the image swap
-		_ = syscall.Exec(exe, os.Args, os.Environ())
+		// No fork from here on, so the pipe crosses into the new image and
+		// into nothing else (see carryToken).
+		syscall.ForkLock.Lock()
+		if fd >= 0 {
+			_ = inheritFD(fd)
+		}
+		_ = syscall.Exec(exe, os.Args, env)
 		os.Exit(0) // exec failed; exit so a supervisor/user can restart
 	})
 	return nil
+}
+
+// carryToken hands the browser build's access token to the new image.
+//
+// Without it the new process minted a fresh random token, and every page that
+// was open — including the one that pressed Restart — was left holding a dead
+// one: its event stream was refused (an EventSource does not retry a 401) and
+// its polls failed, so it sat on "Installing update" until somebody found a
+// new launch code. The token goes down a pipe, not into the environment: the
+// environment of a process can be read for its whole life, and the new process
+// reads the pipe and closes it before it serves anything.
+//
+// Both ends are close-on-exec from birth (made under syscall.ForkLock, as the
+// standard library makes its own descriptors), so no child the core starts
+// meanwhile inherits either one; the write end is closed at once, and the read
+// end is opened up for the exec only at the exec itself (inheritFD, under the
+// lock). fd is that read end, or -1.
+func (b *Bridge) carryToken(env []string) (_ []string, fd int) {
+	out := env[:0:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, TokenFDEnv+"=") {
+			out = append(out, kv)
+		}
+	}
+	if b.CarryToken == nil {
+		return out, -1
+	}
+	tok := b.CarryToken()
+	if tok == "" {
+		return out, -1
+	}
+	var p [2]int
+	syscall.ForkLock.RLock()
+	err := syscall.Pipe(p[:])
+	if err == nil {
+		syscall.CloseOnExec(p[0])
+		syscall.CloseOnExec(p[1])
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		return out, -1
+	}
+	_, err = syscall.Write(p[1], []byte(tok))
+	syscall.Close(p[1])
+	if err != nil {
+		syscall.Close(p[0])
+		return out, -1
+	}
+	return append(out, TokenFDEnv+"="+strconv.Itoa(p[0])), p[0]
+}
+
+// inheritFD clears close-on-exec on fd, so it crosses the exec that follows.
+func inheritFD(fd int) error {
+	_, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0)
+	return err
 }

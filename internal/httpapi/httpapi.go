@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
@@ -65,8 +66,11 @@ type Server struct {
 	// capacitor://localhost (iOS) and http://localhost (Android) — read responses.
 	corsOrigins map[string]bool
 
-	mu      sync.Mutex
-	clients map[chan sseEvent]struct{}
+	mu sync.Mutex
+	// clients maps each open /events stream to the client id its page named
+	// itself by ("" when it named none), so a call's signalling can go to the
+	// one page carrying the call.
+	clients map[chan sseEvent]string
 }
 
 // Option configures optional Server behavior.
@@ -95,7 +99,7 @@ func New(ctx context.Context, trusted bool, opts ...Option) *Server {
 }
 
 func NewWith(b *bridge.Bridge, trusted bool, opts ...Option) *Server {
-	s := &Server{b: b, trusted: trusted, clients: map[chan sseEvent]struct{}{}, launch: newLaunchCodes(), revoked: make(chan struct{})}
+	s := &Server{b: b, trusted: trusted, clients: map[chan sseEvent]string{}, launch: newLaunchCodes(), revoked: make(chan struct{})}
 	s.dispatch = b.Dispatch
 	for _, o := range opts {
 		o(s)
@@ -113,7 +117,10 @@ func (s *Server) WireSSE() {
 	s.b.OnMessage = func(m bridge.MessageView) { s.broadcast(sseEvent{"message", m}) }
 	s.b.OnPresence = func() { s.broadcast(sseEvent{"presence", nil}) }
 	s.b.OnVoicePresence = func(v bridge.VoicePresence) { s.broadcast(sseEvent{"voice-presence", v}) }
-	s.b.OnVoiceSignal = func(v bridge.VoiceSignal) { s.broadcast(sseEvent{"voice-signal", v}) }
+	// A call's signalling goes only to the page holding the call: the page
+	// that answers it is the page the audio goes to (bridge/voicelife.go).
+	s.b.OnVoiceSignal = func(v bridge.VoiceSignal) { s.send(sseEvent{"voice-signal", v}, s.b.VoiceSignalClients()) }
+	s.b.OnVoiceSeat = func(v bridge.VoiceSeats) { s.broadcast(sseEvent{"voice-seat", v}) }
 	s.b.OnTyping = func(t bridge.TypingInfo) { s.broadcast(sseEvent{"typing", t}) }
 	s.b.OnGuildUpdate = func() { s.broadcast(sseEvent{"guild-updated", nil}) }
 	s.b.OnGuildInvite = func(inv appsvc.GuildInvite) { s.broadcast(sseEvent{"guild-invite", inv}) }
@@ -174,6 +181,10 @@ func (s *Server) authorized(r *http.Request) bool {
 	}
 	return subtle.ConstantTimeCompare([]byte(supplied), []byte(token)) == 1
 }
+
+// Token is the bearer token in force now, for a self-update restart to hand
+// to the new image (bridge.CarryToken).
+func (s *Server) Token() string { return s.token() }
 
 // token is the bearer token in force now ("" when none is required).
 func (s *Server) token() string {
@@ -274,13 +285,14 @@ func (s *Server) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	// simply stops, and the deferred DropClient takes it out of the vote so it
 	// cannot pin the node to the foreground cadence forever. See
 	// bridge/visibility.go.
-	if id := r.URL.Query().Get("client"); id != "" {
+	id := r.URL.Query().Get("client")
+	if id != "" {
 		s.b.AttachClient(id)
 		defer s.b.DropClient(id)
 	}
 
 	ch := make(chan sseEvent, 16)
-	s.addClient(ch)
+	s.addClient(ch, id)
 	defer s.removeClient(ch)
 
 	// Answer now, not with the first event. The browser holds an EventSource
@@ -306,9 +318,9 @@ func (s *Server) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) addClient(ch chan sseEvent) {
+func (s *Server) addClient(ch chan sseEvent, id string) {
 	s.mu.Lock()
-	s.clients[ch] = struct{}{}
+	s.clients[ch] = id
 	s.mu.Unlock()
 }
 
@@ -318,7 +330,11 @@ func (s *Server) removeClient(ch chan sseEvent) {
 	s.mu.Unlock()
 }
 
-func (s *Server) broadcast(ev sseEvent) {
+func (s *Server) broadcast(ev sseEvent) { s.send(ev, nil) }
+
+// send fans an event out to the streams of the named clients, or to every
+// stream when to is nil.
+func (s *Server) send(ev sseEvent, to []string) {
 	// Behind the App Lock gate the page hears only that the gate moved and a
 	// call's signalling; what it missed it fetches again once the fingerprint
 	// opens it.
@@ -327,7 +343,10 @@ func (s *Server) broadcast(ev sseEvent) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for ch := range s.clients {
+	for ch, id := range s.clients {
+		if to != nil && !slices.Contains(to, id) {
+			continue
+		}
 		select {
 		case ch <- ev:
 		default: // drop for a slow client rather than block the Service

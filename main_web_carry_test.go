@@ -1,0 +1,58 @@
+//go:build !wails && !windows
+
+package main
+
+import (
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/ZahakJ/concord/internal/bridge"
+)
+
+// The other half of bridge.carryToken: the new image takes the token from the
+// descriptor, closes it, and keeps the variable from reaching anything it
+// starts. A descriptor that does not carry a token is ignored.
+func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.WriteString(tok)
+	w.Close()
+	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(r.Fd())))
+	if got := carriedToken(); got != tok {
+		t.Fatalf("carried token %q", got)
+	}
+	if _, set := os.LookupEnv(bridge.TokenFDEnv); set {
+		t.Error("the descriptor's number is still in the environment")
+	}
+
+	r, w, _ = os.Pipe()
+	_, _ = w.WriteString("not a token")
+	w.Close()
+	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(r.Fd())))
+	if got := carriedToken(); got != "" {
+		t.Errorf("took %q from a descriptor that carried no token", got)
+	}
+
+	// The pipe's other end still open somewhere (a child that inherited it
+	// from a core built before the pipe was close-on-exec): the token is
+	// taken in one read, not by waiting for an end that never comes.
+	r, w, _ = os.Pipe()
+	defer w.Close()
+	_, _ = w.WriteString(tok)
+	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(r.Fd())))
+	got := make(chan string, 1)
+	go func() { got <- carriedToken() }()
+	select {
+	case g := <-got:
+		if g != tok {
+			t.Errorf("carried token %q with the write end open", g)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the new core hung reading a pipe whose write end is still open")
+	}
+}

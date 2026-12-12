@@ -4,7 +4,7 @@
 import { tick, untrack } from "svelte";
 import { closeGuildSwitcher } from "./guildswitch.svelte.js";
 import { MOM } from "./momentsunseen.svelte.js";
-import { api, on, onStreamReopen, onTransportHealth, probeCore } from "./api.js";
+import { api, on, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
 import { notify, retract, wantsPermissionPrompt, trayPosts, asksLazily, sendNativePolicy } from "./notify.js";
 import { createPolicySync } from "./nativepolicy.js";
 import { draftIn, noteDraft } from "./drafts.svelte.js";
@@ -447,6 +447,10 @@ export const S = $state({
   // Each DM call as this side sees it — ringing, incoming, active, ended — by
   // channel id. The machine and why it exists: lib/callflow.js.
   calls: {},
+  // Which page of this node holds each call it is in, { channelId: clientId }
+  // (internal/bridge/voicelife.go). A call held by another page is "in a call
+  // on another device" here: it does not ring, and it can be taken here.
+  voiceSeats: {},
   // A DM call that ended on its own (declined, rang out, the other side hung
   // up): the channel App.svelte should leave. App owns the mesh.
   callEnd: "",
@@ -2949,6 +2953,72 @@ export function catchUpAfterGap() {
 }
 onStreamReopen(catchUpAfterGap);
 
+// The core this page is talking to, by run (api.bootId). A self-update
+// restarts the core in place — same address, same PID, the open page's token
+// carried over — and the page that was open carried on as the old version,
+// or sat on "Installing update" for good. A stream that comes back from a
+// different run reloads the page into whatever is serving now.
+let bootSeen = "";
+export function noteBoot() {
+  api
+    .bootId()
+    .then((id) => (bootSeen ||= id || ""))
+    .catch(() => {});
+}
+onStreamReopen(() => {
+  api
+    .bootId()
+    .then((id) => {
+      if (bootSeen && id && id !== bootSeen) location.reload();
+    })
+    .catch(() => {});
+  refreshSeats();
+});
+
+// refreshSeats asks the core who holds each call now: after the stream was
+// away, or when a call this page offered to take turned out to be over.
+export function refreshSeats() {
+  api
+    .voiceSeats()
+    .then((v) => applySeats(v))
+    .catch(() => {});
+}
+
+// ---- which page holds the call ----
+
+// heldOnOtherPage: this node is in the call on a channel for ANOTHER page of
+// it (a second tab or window). That page has the
+// call's media; here it is "in a call on another device".
+export function heldOnOtherPage(channelId) {
+  const id = own(S.voiceSeats, channelId);
+  return !!id && id !== seatID();
+}
+
+// The call another page of this node holds, for the card that offers to take
+// it here; "" when there is none.
+export function callOnOtherPage() {
+  for (const ch of Object.keys(S.voiceSeats)) if (heldOnOtherPage(ch)) return ch;
+  return "";
+}
+
+// applySeats takes the core's "voice-seat" event (or its VoiceSeats answer).
+function applySeats(v) {
+  S.voiceSeats = { ...(v?.seats || {}) };
+  for (const ch of Object.keys(S.voiceSeats)) {
+    // Answered on another page: the ring here stops, and does not come back
+    // when that page hangs up while the caller is still on their way out.
+    if (heldOnOtherPage(ch)) callEvent(ch, { type: "elsewhere" });
+  }
+  for (const ch of v?.lost || []) {
+    // The page holding it stopped answering and the core gave the call up —
+    // it was never answered by anybody who is here. If the caller is still in
+    // the room, ring the pages that are.
+    if (S.voice?.channelId === ch) continue;
+    callEvent(ch, { type: "reset" });
+    dmRosterChanged(ch);
+  }
+}
+
 // ---- notification permission, asked late ----
 
 // offerNotifications raises the in-app rationale bar the first time a message
@@ -4725,6 +4795,7 @@ function initEvents() {
     playDM();
     S.modal = { kind: "guildInvite", invite: inv };
   });
+  on("voice-seat", (v) => applySeats(v));
   on("voice-signal", (v) => {
     const declined = parseDecline(v.data);
     if (declined) return onDeclineSignal(declined, v.data);
@@ -5536,8 +5607,12 @@ function dmRosterChanged(channelId, v = null) {
   }
   // One of OUR devices is in the room: that call is ours already, and the
   // desktop ringing for the call the phone placed is a ring at yourself.
+  // Another page of this very node holding it is the same thing: that page
+  // has the call (see heldOnOtherPage). A page that stopped answering holds
+  // nothing for long — the core gives its call up — and nor does a device
+  // whose core did that: its heartbeat stops and its entry here expires.
   const selfIn = Object.values(roster).some((i) => i.fingerprint === S.identity?.fingerprint);
-  if (selfIn || !others.size) return;
+  if (selfIn || heldOnOtherPage(channelId) || !others.size) return;
   const st = own(S.calls, channelId);
   if (!st || st.phase === "idle") {
     // The caller is whoever was in the room first, as far as we heard it.

@@ -33,14 +33,14 @@ var (
 // asking whether it is, signing out (which ends the session the gate
 // guards), hanging up, and a notification's Mark as read (which runs but
 // answers nothing). A call's signalling passes only while this node is in a
-// call: a call in progress keeps going behind the gate, and nothing else
+// call (and so do its page's beats): a call in progress keeps going behind the gate, and nothing else
 // may use those methods to reach a peer.
 // None of these reads anything the gate protects.
 func (b *Bridge) gateAllows(method string) bool {
 	switch method {
 	case "SessionState", "Logout", "LeaveVoice", "MarkRead":
 		return true
-	case "SignalCall", "RelaySignal", "CallIceServers":
+	case "SignalCall", "RelaySignal", "CallIceServers", "VoiceBeat", "VoiceSeats":
 		return b.inCall()
 	}
 	return false
@@ -53,7 +53,7 @@ func (b *Bridge) GateEventAllowed(name string) bool {
 	switch name {
 	case "applock":
 		return true
-	case "voice-signal", "voice-presence":
+	case "voice-signal", "voice-presence", "voice-seat":
 		return b.inCall()
 	}
 	return false
