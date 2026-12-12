@@ -113,7 +113,13 @@ func TestReviewSealFloodBounded(t *testing.T) {
 		t0 := time.Now()
 		r := replayStrict(testGuild, owner.PublicKey(), all, func(govOp) bool { return true })
 		t.Logf("signer %d: %v", signer, time.Since(t0))
-		if d := time.Since(t0); d > 2*time.Second {
+		// The bound is the fold's work budget (strictWorkBudget); the clock
+		// only catches a regression, with room for -race and a loaded box.
+		limit := 2 * time.Second
+		if raceEnabled {
+			limit = 30 * time.Second
+		}
+		if d := time.Since(t0); d > limit {
 			t.Fatalf("2000 seals by signer %d took %v", signer, d)
 		}
 		if !r.st.ChannelRestricted("staff") {
