@@ -160,8 +160,10 @@ type strictResult struct {
 	needsSeal map[string]bool
 	// lastSeal: index into ordered of each account's last effective seal.
 	lastSeal map[string]int
-	ordered  []govOp
-	skipped  map[int]bool
+	// reducedAt: index of the op that last reduced each account in needsSeal.
+	reducedAt map[string]int
+	ordered   []govOp
+	skipped   map[int]bool
 	// sealers: accounts that ever held seal authority in the normal fold.
 	sealers map[string]bool
 }
@@ -349,6 +351,7 @@ func strictPass(guildID string, owner []byte, ordered []govOp, set *sealSet, spa
 	st := newGuildState()
 	st.guildID = guildID
 	needs := map[string]bool{}
+	reducedAt := map[string]int{}
 	last := map[string]int{}
 	sealers := map[string]bool{cur: true}
 	authAt := map[int]authority{}
@@ -408,6 +411,7 @@ func strictPass(guildID string, owner []byte, ordered []govOp, set *sealSet, spa
 			now := st.authorityOf(cur, f)
 			if before[k].reducedTo(now) {
 				needs[f] = true
+				reducedAt[f] = i
 			}
 			if st.maySeal(cur, f) {
 				sealers[f] = true
@@ -416,6 +420,7 @@ func strictPass(guildID string, owner []byte, ordered []govOp, set *sealSet, spa
 		sealers[cur] = true
 		if (o.Type == "ban" || o.Type == "remove_member") && before != nil && (before[0].perms != 0 || before[0].owner) {
 			needs[o.Target] = true
+			reducedAt[o.Target] = i
 		}
 	}
 	st.owner = cur
@@ -427,7 +432,7 @@ func strictPass(guildID string, owner []byte, ordered []govOp, set *sealSet, spa
 	}
 	failClosed(&st, voided)
 	return passOut{
-		result:    strictResult{st: st, needsSeal: needs, lastSeal: last, ordered: ordered, skipped: skip},
+		result:    strictResult{st: st, needsSeal: needs, reducedAt: reducedAt, lastSeal: last, ordered: ordered, skipped: skip},
 		valid:     valid,
 		sealers:   sealers,
 		skippedBy: skippedBy,
@@ -455,7 +460,16 @@ func failClosed(st *GuildState, voided map[string]bool) {
 
 // sealListFor is what a seal of target issued now should list: the hashes of
 // target's ops after its last effective seal, in log order.
-func (r strictResult) sealListFor(target string) string {
+//
+// seen, when given, says when this node first saw an op (0: before anything).
+// An op positioned before the reduction but first seen after it is exactly
+// what a backdater sends: it is left out, and so voided (review P2).
+func (r strictResult) sealListFor(target string, seen ...func(hash string) uint64) string {
+	var cut uint64
+	red, hasRed := r.reducedAt[target]
+	if len(seen) > 0 && hasRed {
+		cut = seen[0](r.ordered[red].hash())
+	}
 	start := 0
 	if j, ok := r.lastSeal[target]; ok {
 		start = j + 1
@@ -463,6 +477,9 @@ func (r strictResult) sealListFor(target string) string {
 	var hs []string
 	for i := start; i < len(r.ordered); i++ {
 		if r.ordered[i].signerFpr() == target {
+			if cut > 0 && i < red && seen[0](r.ordered[i].hash()) > cut {
+				continue
+			}
 			hs = append(hs, sealHash(r.ordered[i]))
 		}
 	}
@@ -502,8 +519,9 @@ func (s *Service) sealsDue(guildID string) (targets, lists []string) {
 		}
 	}
 	sort.Strings(targets)
+	seen := func(h string) uint64 { return s.govSeen[h] }
 	for _, f := range targets {
-		lists = append(lists, r.sealListFor(f))
+		lists = append(lists, r.sealListFor(f, seen))
 	}
 	return targets, lists
 }

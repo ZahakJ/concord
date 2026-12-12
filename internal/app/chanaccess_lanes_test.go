@@ -70,6 +70,7 @@ var metaLanes = map[string]laneClass{
 	"nickname":         lanePublic,
 	"gov_op":           lanePublic, // the ACL itself is visible to the guild (design 4)
 	"chan_key":         lanePublic, // grants: only the wraps are secret
+	"chan_key_bad":     lanePublic, // names a key id, nothing it opens
 }
 
 var streamLanes = map[string]laneClass{
@@ -290,4 +291,42 @@ func TestChannelAccessRefusals(t *testing.T) {
 		t.Fatal("a restricted announcement channel was linked to an open one")
 	}
 	_ = domain.Channel{}
+}
+
+// P4: a restricted voice room has no peeks: nothing about who watches it goes
+// out on the guild's plaintext peek topic.
+func TestRestrictedVoiceRoomNotPeekable(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	withChanAccess(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svcs, guildID, _ := guildOf(t, ctx, 2)
+	owner, member := svcs[0], svcs[1]
+	room, err := owner.CreateChannel(guildID, "back room", "voice", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 10*time.Second, func() bool { return member.peekableRoom(room.ID) }, "the room never became peekable")
+	if err := owner.SetChannelAccess(guildID, room.ID, ChanACL{View: AccessRule{Mode: accessDeny, Bots: true}, Send: AccessRule{Mode: accessOpen}}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 10*time.Second, func() bool { return !member.peekableRoom(room.ID) && !owner.peekableRoom(room.ID) }, "a restricted room stayed peekable")
+}
+
+// P5: one guild's waiting frames cannot push out another's.
+func TestSealedStashPerGuildQuota(t *testing.T) {
+	var st sealedStash
+	now := time.Now()
+	st.add(sealedWait{carrier: "quiet", at: now})
+	for i := 0; i < sealedStashCap*2; i++ {
+		st.add(sealedWait{carrier: "loud", at: now})
+	}
+	if got := len(st.takeFor("quiet")); got != 1 {
+		t.Fatalf("the quiet guild's frame was pushed out (%d left)", got)
+	}
+	if got := len(st.takeFor("loud")); got != sealedStashPerGuild {
+		t.Fatalf("loud guild holds %d frames, want %d", got, sealedStashPerGuild)
+	}
 }

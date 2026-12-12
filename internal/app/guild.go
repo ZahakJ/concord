@@ -646,6 +646,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	s.mu.Unlock()
 	_ = s.store.DeleteReadState(chIDs)
 	s.dropChatPrefs(chIDs)
+	s.forgetGuildChannelSecrets(guildID)
 	if !ok {
 		return fmt.Errorf("app: unknown guild %s", guildID)
 	}
@@ -2822,6 +2823,9 @@ type guildMeta struct {
 	// band, because a GIF would not fit in a gossip frame.
 	Gif   *GuildGif       `json:"gif,omitempty"`
 	GovOp json.RawMessage `json:"govOp,omitempty"` // a signed governance op (roles/bans)
+	// KeyID rides a "chan_key_bad" frame: the channel key the sender cannot
+	// unwrap from its grant (chankeys.go).
+	KeyID []byte `json:"keyId,omitempty"`
 	// Bot rides a "profile" frame: the sender's own bot declaration (Profile.Bot).
 	Bot bool `json:"bot,omitempty"`
 	// Sealed is a "sealed" frame: a channel-naming meta frame (a receipt) for
@@ -3449,6 +3453,8 @@ func (s *Service) applyChannelRemoved(guildID, channelID string) {
 	}
 	s.mu.Unlock()
 	_ = s.store.DeleteChannel(channelID)
+	s.forgetChannelSecrets(channelID)
+	s.sealedWaiting.dropChannel(channelID)
 	s.reapOrphanFiles()
 	_ = s.store.DeleteReadState([]string{channelID})
 	s.dropChatPrefs([]string{channelID})
@@ -4475,6 +4481,10 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 				s.ingestGovOp(guildID, o, true)
 			}
 		}
+	case "chan_key_bad":
+		// An allowed recipient cannot open its wrap in a grant (chankeys.go).
+		s.receiveKeyComplaint(guildID, actor, m.ChannelID, m.KeyID)
+		return
 	case "chan_key":
 		// A channel-key grant. Its minter must be the MLS sender, and allowed
 		// in the channel by our own fold; whether it is ever used to send is

@@ -997,6 +997,26 @@ func (s *Store) PurgeChannel(channelID string) error {
 }
 
 func purgeChannelTx(tx *sql.Tx, channelID string) error {
+	// Media first, while the message rows still say which blobs are whose: an
+	// attachment no other channel's message names goes with this channel, and
+	// its refs with it, so the large-file sweep (OrphanLargeFiles) finds the
+	// rest. Saved and scheduled messages and the media index name the channel
+	// directly.
+	for _, q := range []string{
+		`DELETE FROM attachments WHERE blob_id IN (
+		   SELECT r.blob_id FROM blob_refs r JOIN messages m ON m.id = r.message_id
+		   WHERE m.channel_id = ?1 AND NOT EXISTS (
+		     SELECT 1 FROM blob_refs r2 JOIN messages m2 ON m2.id = r2.message_id
+		     WHERE r2.blob_id = r.blob_id AND m2.channel_id != ?1))`,
+		`DELETE FROM blob_refs WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?1)`,
+		`DELETE FROM media_index WHERE channel_id = ?1`,
+		`DELETE FROM saved_messages WHERE channel_id = ?1`,
+		`DELETE FROM scheduled_sends WHERE channel_id = ?1`,
+	} {
+		if _, err := tx.Exec(q, channelID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)`, channelID); err != nil {
 		return err
 	}

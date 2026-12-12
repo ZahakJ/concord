@@ -122,3 +122,24 @@ func TestReviewSealFloodBounded(t *testing.T) {
 	}
 	_ = admin
 }
+
+// P2: an op of the demoted account positioned before its demotion but first
+// seen after it is what a backdater sends; the seal leaves it out.
+func TestReviewSealOmitsOpsSeenAfterReduction(t *testing.T) {
+	w := newWorld(t, 4)
+	owner, ex := w.ids[0], w.ids[1]
+	exF := w.fps[1]
+	real := botOp(ex, 3, testGuild, w.fps[2], true)
+	late := botOp(ex, 4, testGuild, w.fps[3], true) // backdated, arrives late
+	ops := append(baseRoles(w), assignRole(owner, 2, exF, "r_admin", true), real,
+		assignRole(owner, 10, exF, "r_admin", false), late)
+	r := strictIn(owner, ops)
+	seen := map[string]uint64{real.hash(): 0, ops[len(ops)-2].hash(): 5, late.hash(): 9}
+	list := r.sealListFor(exF, func(h string) uint64 { return seen[h] })
+	if !strings.Contains(list, sealHash(real)) {
+		t.Fatal("the seal left out an op seen before the reduction")
+	}
+	if strings.Contains(list, sealHash(late)) {
+		t.Fatal("the seal listed an op seen only after the reduction")
+	}
+}

@@ -227,7 +227,12 @@ type Grant struct {
 	Recipients []string `json:"r"`
 	Eph        []byte   `json:"e"` // X25519 ephemeral public key, one per grant
 	Wraps      []byte   `json:"w"`
-	Sig        []byte   `json:"sig"`
+	// Head is the minter's governance head when it minted: the hash of the
+	// newest op it had folded. A receiver that has not folded that op yet
+	// may be judging the allowed set from an older log, and waits for it
+	// before it seals or serves (app/chankeys.go). Signed like the rest.
+	Head string `json:"h,omitempty"`
+	Sig  []byte `json:"sig"`
 }
 
 // ID is the key id the grant carries.
@@ -255,6 +260,14 @@ func wrapInfo(guildID, channelID string, id ID, eph []byte, recipient ed25519.Pu
 // Mint wraps k to every recipient and signs the grant with the minter's account
 // key. Recipients are sorted and must not repeat.
 func Mint(k Key, guildID, channelID string, recipients []Recipient, minter ed25519.PrivateKey, created int64) (*Grant, error) {
+	return MintAt(k, guildID, channelID, recipients, minter, created, "")
+}
+
+// MintAt is Mint carrying the minter's governance head.
+func MintAt(k Key, guildID, channelID string, recipients []Recipient, minter ed25519.PrivateKey, created int64, head string) (*Grant, error) {
+	if len(head) > maxIDLen*2 {
+		return nil, ErrMalformed
+	}
 	if len(recipients) == 0 || len(recipients) > MaxRecipients || channelID == "" ||
 		len(guildID) > maxIDLen || len(channelID) > maxIDLen {
 		return nil, ErrMalformed
@@ -276,7 +289,7 @@ func Mint(k Key, guildID, channelID string, recipients []Recipient, minter ed255
 		V: 1, Guild: guildID, Channel: channelID, KeyID: id[:],
 		Minter: append([]byte(nil), minter.Public().(ed25519.PublicKey)...), Created: created,
 		Recipients: make([]string, len(rs)), Eph: ephPub,
-		Wraps: make([]byte, 0, wrapSize*len(rs)),
+		Wraps: make([]byte, 0, wrapSize*len(rs)), Head: head,
 	}
 	for i, r := range rs {
 		g.Recipients[i] = r.Fingerprint
@@ -310,7 +323,8 @@ func (g *Grant) Verify() error {
 	if g.V != 1 || g.Channel == "" || len(g.Guild) > maxIDLen || len(g.Channel) > maxIDLen ||
 		len(g.KeyID) != IDSize || len(g.Minter) != ed25519.PublicKeySize || len(g.Eph) != 32 ||
 		len(g.Recipients) == 0 || len(g.Recipients) > MaxRecipients ||
-		len(g.Wraps) != wrapSize*len(g.Recipients) || len(g.Sig) != ed25519.SignatureSize {
+		len(g.Wraps) != wrapSize*len(g.Recipients) || len(g.Sig) != ed25519.SignatureSize ||
+		len(g.Head) > maxIDLen*2 {
 		return ErrMalformed
 	}
 	for i := 1; i < len(g.Recipients); i++ {

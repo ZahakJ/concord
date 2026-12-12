@@ -118,8 +118,9 @@ type sealedWait struct {
 // sealedStash bounds what waits: a member flooding frames under a key id that
 // will never come costs this many entries for this long, then nothing.
 const (
-	sealedStashCap = 256
-	sealedStashTTL = 30 * time.Minute
+	sealedStashCap      = 256
+	sealedStashPerGuild = 64
+	sealedStashTTL      = 30 * time.Minute
 )
 
 type sealedStash struct {
@@ -131,7 +132,20 @@ func (st *sealedStash) add(w sealedWait) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.pruneLocked(w.at)
-	if len(st.q) >= sealedStashCap {
+	// One guild may not fill the stash for every other (review P5): past its
+	// quota its own oldest frame goes.
+	mine, first := 0, -1
+	for i, x := range st.q {
+		if x.carrier == w.carrier {
+			if first < 0 {
+				first = i
+			}
+			mine++
+		}
+	}
+	if mine >= sealedStashPerGuild && first >= 0 {
+		st.q = append(st.q[:first], st.q[first+1:]...)
+	} else if len(st.q) >= sealedStashCap {
 		st.q = st.q[1:]
 	}
 	st.q = append(st.q, w)
@@ -159,6 +173,33 @@ func (st *sealedStash) takeFor(carrier string) []sealedWait {
 	}
 	st.q = keep
 	return out
+}
+
+// dropChannel forgets every waiting frame sealed for a channel.
+func (st *sealedStash) dropChannel(channelID string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	keep := st.q[:0]
+	for _, w := range st.q {
+		if ch, _, ok := chanseal.Peek(w.frame); ok && ch == channelID {
+			continue
+		}
+		keep = append(keep, w)
+	}
+	st.q = keep
+}
+
+// dropCarrier forgets every waiting frame of a guild.
+func (st *sealedStash) dropCarrier(carrier string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	keep := st.q[:0]
+	for _, w := range st.q {
+		if w.carrier != carrier {
+			keep = append(keep, w)
+		}
+	}
+	st.q = keep
 }
 
 func (st *sealedStash) len() int {
@@ -219,7 +260,7 @@ func (s *Service) sealSyncPayload(guildID string, p *syncPayload) (heldBack bool
 			continue
 		}
 		delete(p.Messages, ch)
-		mode, k, err := s.channelSeal(guildID, ch)
+		mode, k, err := s.channelSealAs(guildID, ch, true)
 		if err != nil || mode != sealWith {
 			delete(p.Through, ch)
 			continue
@@ -470,6 +511,10 @@ func (s *Service) enforceExclusions(guildID string) {
 		_ = s.store.PurgeChannel(ch)
 		_ = s.store.DeleteReadState([]string{ch})
 		s.forgetChannelSecrets(ch)
+		s.sealedWaiting.dropChannel(ch)
+	}
+	if len(purge) > 0 {
+		s.reapOrphanFiles() // large files only the purged messages named
 	}
 	for _, ch := range back {
 		s.subscribeTyping(guildID, groupID, ch)

@@ -311,6 +311,13 @@ type Service struct {
 	strictJobs map[string]strictJob
 	strictWant map[string]uint64
 	strictSeq  uint64
+	// govSeen orders governance ops by when this node first saw them, by
+	// hash; govSeenN is the counter (strictfold.go, review P2).
+	govSeen  map[string]uint64
+	govSeenN uint64
+	// headsPending: governance heads named by grants that this node has not
+	// folded yet, with when to stop waiting for each (chankeys.go, P1).
+	headsPending map[string]map[string]time.Time
 	// botMarking dedups autoMarkBot's publishes (chanaccess_svc.go).
 	botMarkMu  sync.Mutex
 	botMarking map[string]bool
