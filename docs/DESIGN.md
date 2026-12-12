@@ -1326,8 +1326,7 @@ key. Concord gives each restricted channel one: a random 32-byte key, used
 with XChaCha20-Poly1305, under which the channel's messages, files, typing,
 receipts and call signalling are sealed *before* they enter the guild's MLS
 envelope. A member who is not allowed receives the MLS frame, opens it, and
-finds a ciphertext under a key it never held. (The feature is behind
-`CONCORD_CHANNEL_ACCESS=1` until it ships.)
+finds a ciphertext under a key it never held. (`CONCORD_CHANNEL_ACCESS=0` turns off issuing access ops; a build with it off still follows the ones in the log.)
 
 **Who is allowed** is a governance fact, so it lives in the signed governance
 log (section 7.4) as a `channel_access` op: a read rule and a post rule, each
@@ -1391,7 +1390,12 @@ record and mark it already had, with the same value, when it folded the
 handover; this happens whether or not the build issues access ops, so an
 owner without the feature is not left with closed channels. Anything that
 arrived with the handover or after it is listed in the owner's channel access
-editor, worded, and is signed only when the owner keeps it. Each item is read
+editor, worded, marked as having arrived after the handover, and is signed
+only when the owner keeps that one record; "keep all" never covers it, and
+Discard signs the channel open instead. The owner is told when one arrives.
+This matters because a former owner can still sign an access op dated inside
+their old reign: it folds as a held record and closes the channel, open or
+not, until the owner discards it. Each item is read
 again just before it is signed, and one that changed meanwhile is skipped.
 The ops are the guild's log, which every member folds alike, so that list is
 also every channel other members hold closed. Until the owner signs, the
@@ -1409,7 +1413,15 @@ holds, and from then on refuses, from any source and backfills included, a
 handover or `set_heir` by the same signer that would sort before it; the
 guild shows that it refused one, once per refused op. Without the pin a
 former owner could sign a second handover dated before the real one and give
-the guild to someone else. Before it is caught up a device pins nothing: a
+the guild to someone else. Caught up means that at least two different members have served it the log
+(one, in a guild of two), so a former owner who is the only member a fresh
+device reaches cannot have a bogus handover pinned. When a pin does refuse
+something, the device cannot tell which owner is real, so it treats access as
+it does with an unverified owner: every channel any access op names is
+closed, to everyone, the owner included, and nothing restricted is sent open.
+The banner offers two ways out: keep the owner this device knew, or drop the
+pins and ask the members again, after which the fold re-judges both
+handovers. Before it is caught up a device pins nothing: a
 former owner could otherwise send a fresh joiner a bogus later handover
 before the real one reached it, and the joiner would refuse the real one for
 good; unpinned, the fold simply re-judges when the real one arrives. Pins

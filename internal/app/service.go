@@ -325,6 +325,9 @@ type Service struct {
 	refusedOps     map[string]map[string]bool
 	ownerConflictN int
 	preHandover    map[string]heldSnapshot
+	// govResponders: accounts that served the guild's log since this device
+	// joined or started (review G1). Guarded by mu.
+	govResponders map[string]map[string]bool
 	// chanExcluded marks restricted channels this account was excluded from and
 	// has purged (chanlane.go, enforceExclusions).
 	exclMu       sync.Mutex

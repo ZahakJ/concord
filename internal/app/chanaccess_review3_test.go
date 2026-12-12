@@ -149,6 +149,23 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 			t.Fatal("a refusal already reported was reported again")
 		}
 	}
+	// Review G1: the refusal holds access closed on that device, to everyone,
+	// until the user resolves it.
+	if !member.accessDisputed(guildID) || member.canSeeChannel(guildID, ch, mF) || !member.channelRestricted(guildID, ch) {
+		t.Fatal("a refused rewrite left access followed")
+	}
+	if err := member.SetChannelAccess(guildID, ch, ChanACL{View: AccessRule{Mode: accessOpen}, Send: AccessRule{Mode: accessOpen}}); err == nil {
+		t.Fatal("access changed while disputed")
+	}
+	if err := bot.ResolveOwnerConflict(guildID, false); err != nil {
+		t.Fatal(err)
+	}
+	bot.mu.RLock()
+	dropped := len(bot.ownerPins[guildID]) == 0 && !bot.govCaughtUp[guildID]
+	bot.mu.RUnlock()
+	if !dropped || bot.OwnerConflict(guildID) != 0 {
+		t.Fatal("asking again did not drop the pins")
+	}
 	pins, err := member.store.OwnerPins()
 	if err != nil || len(pins) == 0 {
 		t.Fatalf("no pin stored (%v)", err)
@@ -160,6 +177,12 @@ func TestReview3BackdatedTransferRefused(t *testing.T) {
 	member.mu.Unlock()
 	if !refused {
 		t.Fatal("the stored pin did not refuse the backdated handover")
+	}
+	if err := member.ResolveOwnerConflict(guildID, true); err != nil {
+		t.Fatal(err)
+	}
+	if member.accessDisputed(guildID) || !member.canSeeChannel(guildID, ch, mF) || member.OwnerConflict(guildID) != 0 {
+		t.Fatal("keeping the known owner did not restore access")
 	}
 }
 

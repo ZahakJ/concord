@@ -95,6 +95,12 @@ func (s *Store) OwnerConflicts() (map[string]int64, error) {
 	return out, rows.Err()
 }
 
+// ClearOwnerConflict forgets a guild's conflict, keeping its pins.
+func (s *Store) ClearOwnerConflict(guildID string) error {
+	_, err := s.db.Exec(`DELETE FROM owner_conflicts WHERE guild_id = ?`, guildID)
+	return err
+}
+
 // DeleteGuildOwnerPins drops a guild's pins and conflict, when it is left.
 func (s *Store) DeleteGuildOwnerPins(guildID string) error {
 	if _, err := s.db.Exec(`DELETE FROM owner_pins WHERE guild_id = ?`, guildID); err != nil {

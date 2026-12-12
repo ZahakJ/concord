@@ -73,9 +73,10 @@ func TestSecReview4ResignOnlyWhatWasHeld(t *testing.T) {
 	owner.mu.RUnlock()
 	grabACL := ChanACL{View: AccessRule{Mode: accessOnly, AllowPeople: []string{owner.id.Fingerprint()}}, Send: AccessRule{Mode: accessOpen}}
 	grab := accessOp(owner.id, seq+1, guildID, "x-channel", grabACL)
+	grab2 := accessOp(owner.id, seq+1, guildID, "y-channel", grabACL)
 	transfer := signOp(owner.id, govOp{Seq: seq + 2, Type: "transfer_owner", Target: mF})
-	if n := member.ingestGovOps(guildID, []govOp{grab, transfer}, false); n != 2 {
-		t.Fatalf("took %d of 2 ops", n)
+	if n := member.ingestGovOps(guildID, []govOp{grab, grab2, transfer}, false); n != 3 {
+		t.Fatalf("took %d of 3 ops", n)
 	}
 	waitUntil(t, 20*time.Second, func() bool {
 		member.mu.RLock()
@@ -91,11 +92,27 @@ func TestSecReview4ResignOnlyWhatWasHeld(t *testing.T) {
 		t.Fatal("a record that arrived with the handover was signed without asking")
 	}
 	h := member.HeldAccessOf(guildID)
-	if len(h.Channels) != 1 || h.Channels[0].ID != "x-channel" || h.Channels[0].Rule == "" {
+	if len(h.Channels) != 2 || h.Channels[0].ID != "x-channel" || h.Channels[0].Rule == "" || !h.Channels[0].Late || !h.Channels[1].Late {
 		t.Fatalf("held list %+v", h)
 	}
-	if v := member.ChannelAccess(guildID, ch, nil); v.HeldAll == nil || len(v.HeldAll.Channels) != 1 {
-		t.Fatal("the owner's editor does not list the held channel")
+	if v := member.ChannelAccess(guildID, ch, nil); v.HeldAll == nil || len(v.HeldAll.Channels) != 2 {
+		t.Fatal("the owner's editor does not list the held channels")
+	}
+	// Review G2: the owner is told, and "Keep all" leaves late records out.
+	if member.HeldLate(guildID) != 2 {
+		t.Fatalf("late count %d", member.HeldLate(guildID))
+	}
+	if n, err := member.ConfirmHeld(guildID, ""); err != nil || n != 0 {
+		t.Fatalf("keep all signed %d late records (%v)", n, err)
+	}
+	if err := member.DiscardHeld(guildID, "y-channel"); err != nil {
+		t.Fatal(err)
+	}
+	member.mu.RLock()
+	yst := member.govState[guildID]
+	member.mu.RUnlock()
+	if yst.held("y-channel") || yst.ChannelRestricted("y-channel") {
+		t.Fatal("discard did not sign the channel open")
 	}
 	// F4: an item whose value changed is not signed.
 	if n, err := member.resignHeld(guildID, []resignItem{{channel: "x-channel", acl: "stale"}}); err != nil || n != 0 {

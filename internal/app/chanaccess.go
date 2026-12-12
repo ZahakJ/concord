@@ -27,10 +27,11 @@ import (
 // and an exclusion are the same sentence with a different verb.
 
 // chanAccessEnabled gates ISSUING the new ops (and so the settings screen).
-// Folding them and enforcing what they say does not depend on it: a build that
-// knows the rule follows the log, and with no op in the log every channel is
-// open and every path runs exactly as before.
-var chanAccessEnabled = os.Getenv("CONCORD_CHANNEL_ACCESS") == "1"
+// On by default; CONCORD_CHANNEL_ACCESS=0 turns it off. Folding the ops and
+// enforcing what they say does not depend on it: a build that knows the rule
+// follows the log, and with no op in the log every channel is open and every
+// path runs exactly as before.
+var chanAccessEnabled = os.Getenv("CONCORD_CHANNEL_ACCESS") != "0"
 
 // Access modes.
 const (
@@ -211,7 +212,7 @@ func (st GuildState) ruleAllows(r AccessRule, fpr string) bool {
 func (st GuildState) CanSee(channelID, fpr string) bool {
 	a, ok := st.ChanAccess[channelID]
 	if !ok {
-		return !st.held(channelID) || (fpr != "" && fpr == st.owner)
+		return !st.held(channelID) || (fpr != "" && fpr == st.owner && !st.accessDisputed)
 	}
 	if a.View.isOpen() {
 		return true
@@ -224,7 +225,7 @@ func (st GuildState) CanSee(channelID, fpr string) bool {
 func (st GuildState) CanSend(channelID, fpr string) bool {
 	a, ok := st.ChanAccess[channelID]
 	if !ok {
-		return !st.held(channelID) || (fpr != "" && fpr == st.owner)
+		return !st.held(channelID) || (fpr != "" && fpr == st.owner && !st.accessDisputed)
 	}
 	if !a.View.isOpen() && !st.accessFor(a.View, fpr) {
 		return false
@@ -442,6 +443,36 @@ func (st *GuildState) cutReign(o govOp) {
 	}
 	st.Bots = map[string]bool{}
 	st.BotDecided = map[string]bool{}
+}
+
+// disputeAccess holds every record and mark, and closes every channel any
+// access op names, to everyone (review G1): the device cannot tell which
+// owner is real, so no owner's access op is followed and nothing that was
+// restricted is sent open.
+func (st *GuildState) disputeAccess(ops []govOp, verify func(govOp) bool) {
+	for c, a := range st.ChanAccess {
+		st.Held[c] = a
+	}
+	st.ChanAccess = map[string]ChanACL{}
+	for f := range st.BotDecided {
+		st.HeldBots[f] = st.Bots[f]
+	}
+	for f, b := range st.Bots {
+		if b {
+			st.HeldBots[f] = true
+		}
+	}
+	st.Bots = map[string]bool{}
+	st.BotDecided = map[string]bool{}
+	held := make(map[string]ChanACL, len(st.Held))
+	for c, a := range st.Held {
+		held[c] = a
+	}
+	st.holdNamedChannels(ops, verify)
+	for c, a := range held {
+		st.Held[c] = a
+	}
+	st.accessDisputed = true
 }
 
 // holdNamedChannels holds closed every channel an access op bound to this

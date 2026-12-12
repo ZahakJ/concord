@@ -1,4 +1,4 @@
-// Channel access against a real `concord --bot` (dark, CONCORD_CHANNEL_ACCESS=1).
+// Channel access against a real `concord --bot` (on by default; the spec sets CONCORD_CHANNEL_ACCESS=1 explicitly).
 // The owner's first use: Workshop's #general keeps bots out, #requests stays
 // open. The bot declares itself and is marked on admission with nobody
 // clicking anything; once #general keeps bots out it loses the channel, holds

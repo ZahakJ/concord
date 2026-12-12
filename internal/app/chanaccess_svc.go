@@ -106,6 +106,9 @@ type ChannelAccessView struct {
 	// number of held bot decisions: what the owner is asked to confirm when
 	// their device did not hold it before the handover (review F2, F3).
 	HeldAll *HeldAccess `json:"heldAll,omitempty"`
+	// Disputed: this device refused a conflicting change of owner and holds
+	// access closed until the user resolves it (review G1).
+	Disputed bool `json:"disputed,omitempty"`
 	// OldBuilds counts allowed members with a device last seen (since this
 	// app started) on a build that cannot read sealed channels (D7).
 	OldBuilds int `json:"oldBuilds"`
@@ -163,10 +166,11 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 		Bots:       []string{},
 		CanView:    st.CanSeeIn(channelID, rec, self),
 		CanSend:    st.CanSendIn(channelID, rec, self),
-		CanEdit:    chanAccessEnabled && self == st.owner && !legacy,
+		CanEdit:    chanAccessEnabled && self == st.owner && !legacy && !st.accessDisputed,
 		Enabled:    chanAccessEnabled,
 		Legacy:     legacy,
 		Held:       st.held(channelID),
+		Disputed:   st.accessDisputed,
 	}
 	for _, f := range roster {
 		if st.IsBot(f) {
@@ -182,7 +186,7 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 			v.Allowed = append(v.Allowed, f)
 		}
 	}
-	if self == st.owner && (len(st.Held) > 0 || len(st.HeldBots) > 0) {
+	if self == st.owner && !st.accessDisputed && (len(st.Held) > 0 || len(st.HeldBots) > 0) {
 		h := s.HeldAccessOf(guildID)
 		v.HeldAll = &h
 	}
@@ -206,6 +210,9 @@ func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error
 	}
 	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return fmt.Errorf("app: only the guild's owner can change who sees a channel")
+	}
+	if s.accessDisputed(guildID) {
+		return errOwnerDisputed
 	}
 	s.mu.RLock()
 	owner, known := s.channelToGuild[channelID]
@@ -249,6 +256,14 @@ func (s *Service) SetChannelAccess(guildID, channelID string, acl ChanACL) error
 // errAccessLegacy is the refusal in a guild whose owner its group id does not
 // pin (review L1).
 var errAccessLegacy = errors.New("app: this guild was created before owners were tied to the guild's key, so channel access cannot be enforced here; a new guild can")
+
+// accessDisputed reports whether this device holds the guild's access
+// closed over an unresolved ownership conflict (review G1).
+func (s *Service) accessDisputed(guildID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.govState[guildID].accessDisputed
+}
 
 // accessLegacy reports whether channel access is off in the guild (L1).
 func (s *Service) accessLegacy(guildID string) bool {
@@ -459,7 +474,7 @@ func (s *Service) oldBuildCount(fprs []string) int {
 }
 
 // ChannelAccessEnabled reports whether this build issues channel-access ops
-// (CONCORD_CHANNEL_ACCESS=1 while the feature ships dark).
+// (on unless CONCORD_CHANNEL_ACCESS=0).
 func ChannelAccessEnabled() bool { return chanAccessEnabled }
 
 // describeChanACL renders an access record for the moderation log: "everyone
