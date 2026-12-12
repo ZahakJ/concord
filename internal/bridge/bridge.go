@@ -198,12 +198,19 @@ type VoicePresence struct {
 	Target      string `json:"target,omitempty"` // the fingerprint being admitted/moved/disconnected
 	Dest        string `json:"dest,omitempty"`   // move: the voice channel to send them to
 	Reason      string `json:"reason,omitempty"` // leave: "unload" when a page went away rather than hanging up
+	// join: how many media connections that node's page reports, nil when it
+	// has not said (an older node, or a page that has not reported yet).
+	Links *int `json:"links,omitempty"`
 }
 
 // VoiceSignal carries an opaque WebRTC signaling blob from a peer.
 type VoiceSignal struct {
 	From string `json:"from"`
-	Data string `json:"data"`
+	// ChannelID is the call the node checked the sender's membership for (or
+	// the room a guest was admitted to). The page applies Data to that call;
+	// what Data says about its own channel is not consulted.
+	ChannelID string `json:"channelId"`
+	Data      string `json:"data"`
 }
 
 func New(ctx context.Context) *Bridge { return &Bridge{ctx: ctx} }
@@ -1039,18 +1046,30 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 	unlinked := weak.Make(svc) // the retry of the erase must not keep the session alive
 	svc.OnUnlinked(func(erased error) { b.noteUnlinked(unlinked, erased) })
 	svc.OnVoicePresence(func(from, fingerprint, channelID, action, target, dest string) {
-		if b.OnVoicePresence != nil {
+		{
 			p := VoicePresence{From: from, Fingerprint: fingerprint, ChannelID: channelID, Action: action, Target: target, Dest: dest}
 			// app.watchVoice hands a leave's reason over in the dest slot.
 			if action == "leave" {
 				p.Reason, p.Dest = dest, ""
 			}
-			b.OnVoicePresence(p)
+			// …and a join's link count (app.watchVoice formats it).
+			if action == "join" {
+				p.Dest = ""
+				if n, ok := strings.CutPrefix(dest, "links:"); ok {
+					if v, err := strconv.Atoi(n); err == nil && v >= 0 {
+						p.Links = &v
+					}
+				}
+			}
+			b.noteVoiceSeen(p, svc.Fingerprint())
+			if b.OnVoicePresence != nil {
+				b.OnVoicePresence(p)
+			}
 		}
 	})
-	svc.OnVoiceSignal(func(from string, data []byte) {
+	svc.OnVoiceSignal(func(from, channelID string, data []byte) {
 		if b.OnVoiceSignal != nil {
-			b.OnVoiceSignal(VoiceSignal{From: from, Data: string(data)})
+			b.OnVoiceSignal(VoiceSignal{From: from, ChannelID: channelID, Data: string(data)})
 		}
 	})
 	svc.OnTyping(func(from, channelID string, stop bool) {
@@ -1879,6 +1898,7 @@ func (b *Bridge) JoinVoiceFor(channelID, clientID string, take bool) error {
 		return err
 	}
 	b.noteVoiceOwner(channelID, clientID)
+	b.noteVoiceOurs(channelID)
 	return nil
 }
 
@@ -4857,12 +4877,20 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		// passes one argument and owns nothing, which is the old behaviour.
 		// take, after it, moves a call another page of this node holds.
 		return nil, b.JoinVoiceFor(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "VoiceRosters":
+		return b.VoiceRosters(), nil
 	case "VoiceHeldElsewhere":
 		return b.VoiceHeldElsewhere(argStr(args, 0)), nil
 	case "VoiceSeats":
 		return b.VoiceSeatsNow(), nil
 	case "VoiceBeat":
-		return b.VoiceBeat(argStr(args, 0)), nil
+		// The page's count of media connections rides second; a caller that
+		// leaves it out says nothing about them.
+		links := -1
+		if len(args) > 1 {
+			links = argInt(args, 1)
+		}
+		return b.VoiceBeat(argStr(args, 0), links), nil
 	case "LeaveVoice":
 		// The page's client id, third, keeps a page that no longer holds the
 		// call from taking the node out of it.

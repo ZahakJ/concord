@@ -202,7 +202,7 @@ func TestABeatLandingAsAHungCoreWakesKeepsTheCall(t *testing.T) {
 	b.AttachClient("tab")
 	b.noteVoiceOwner("dm", "tab")
 	time.Sleep(70 * time.Millisecond) // past the deadline, inside the grace
-	b.VoiceBeat("tab")
+	b.VoiceBeat("tab", -1)
 	time.Sleep(50 * time.Millisecond)
 	if !owns(b, "dm") {
 		t.Fatal("a beat inside the last grace did not save the call")
@@ -221,7 +221,7 @@ func TestABeatingPageKeepsItsCall(t *testing.T) {
 	b.noteVoiceOwner("dm", "tab")
 	for i := 0; i < 8; i++ {
 		time.Sleep(20 * time.Millisecond)
-		if held := b.VoiceBeat("tab"); len(held) != 1 || held[0] != "dm" {
+		if held := b.VoiceBeat("tab", -1); len(held) != 1 || held[0] != "dm" {
 			t.Fatalf("beat %d: the page was told it holds %v", i, held)
 		}
 	}
@@ -230,7 +230,7 @@ func TestABeatingPageKeepsItsCall(t *testing.T) {
 	}
 	// A page whose call was taken hears it from its next beat.
 	b.noteVoiceOwner("dm", "other")
-	if held := b.VoiceBeat("tab"); len(held) != 0 {
+	if held := b.VoiceBeat("tab", -1); len(held) != 0 {
 		t.Errorf("a page whose call moved was told it still holds %v", held)
 	}
 }
@@ -339,11 +339,11 @@ func TestBeatsDoNotKeepASeatForARoomTheNodeLeft(t *testing.T) {
 	if err := b.JoinVoiceFor(ch, "tab-1", false); err != nil {
 		t.Fatal(err)
 	}
-	if held := b.VoiceBeat("tab-1"); len(held) != 1 {
+	if held := b.VoiceBeat("tab-1", -1); len(held) != 1 {
 		t.Fatalf("in the call, the beat says it holds %v", held)
 	}
 	_ = b.svc.LeaveVoiceBecause(ch, "") // behind the seat's back
-	if held := b.VoiceBeat("tab-1"); len(held) != 0 {
+	if held := b.VoiceBeat("tab-1", -1); len(held) != 0 {
 		t.Errorf("the node left the room and the page is told it holds %v", held)
 	}
 	if seats := b.VoiceSeatsNow().Seats; len(seats) != 0 {
@@ -382,7 +382,7 @@ func TestABeatThatLandedWhileTheCoreWasHeldUpKeepsTheCall(t *testing.T) {
 	b.mu.Lock() // the core, busy
 	time.Sleep(150 * time.Millisecond)
 	beat := make(chan []string, 1)
-	go func() { beat <- b.VoiceBeat("tab") }()
+	go func() { beat <- b.VoiceBeat("tab", -1) }()
 	time.Sleep(20 * time.Millisecond)
 	b.mu.Unlock()
 	if held := <-beat; len(held) != 1 || held[0] != "dm" {

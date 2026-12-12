@@ -1,15 +1,25 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/routing"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	cnet "github.com/ZahakJ/concord/internal/net"
 )
 
 // Voice/video is a browser-to-browser WebRTC mesh. Go's only jobs are:
@@ -49,7 +59,20 @@ type voiceAnnounce struct {
 	// older peer ignores it (and so ends the call at once, as it always did),
 	// and an older sender never sets it.
 	Reason string `json:"reason,omitempty"`
+	// "join": how many media connections this node's page reports for the
+	// room (SetVoiceLinks). Absent until a page has reported, and from every
+	// node that predates it. Presence says a node is in the room; this says
+	// whether anybody is behind it. A device of the same account reads it to
+	// decide whether the call is already answered there or should ring here.
+	Links *int `json:"links,omitempty"`
 }
+
+// maxVoiceLinks bounds the count a peer may claim; a room is a small mesh.
+const maxVoiceLinks = 999
+
+// linksDest is how a join's link count rides the presence callback's dest
+// slot, which a join does not otherwise use (a leave's reason does the same).
+const linksDest = "links:"
 
 // LeaveReasonUnload marks a goodbye sent by a page going away.
 const LeaveReasonUnload = "unload"
@@ -89,15 +112,46 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 			if s.IsBlocked(fpr) {
 				return
 			}
+			// The topic is not a secret and anybody can publish to it: its name
+			// is a hash of ids every past member knows, and the announcement is
+			// plaintext signed by whatever key sent it. Who may be in this
+			// room is who is in the guild NOW, by this device's own roster.
+			// Without this somebody kicked or banned could still announce
+			// themselves into a call, be shown in it and be offered media, and
+			// anybody at all could make this node look them up and dial them.
+			if !s.callMember(channelID, fpr) {
+				return
+			}
+			// "held" and "unheld" are this node talking to its own pages
+			// (bridge/voicelife.go); they are never sent, so one that arrives
+			// is somebody else's.
+			if a.Action == "held" || a.Action == "unheld" {
+				return
+			}
 			// A leave has no destination; its slot carries the leave's reason
 			// to the client instead (bridge.VoicePresence.Reason). Only the one
 			// known value passes, so nothing a peer writes reaches the UI raw.
 			dest := a.Dest
-			if a.Action == "leave" {
+			switch a.Action {
+			case "leave":
 				dest = ""
 				if a.Reason == LeaveReasonUnload {
 					dest = LeaveReasonUnload
 				}
+			case "join":
+				// A join has no destination either; its slot carries the
+				// link count, as a number this node formats itself.
+				dest = ""
+				if a.Links != nil {
+					dest = linksDest + strconv.Itoa(min(max(*a.Links, 0), maxVoiceLinks))
+				}
+			}
+			// Somebody is in a room this node is in: the two are about to
+			// exchange offers, node to node. Hearing them does not mean being
+			// connected to them (gossip comes through any subscriber), so
+			// make sure of the connection now rather than on the first offer.
+			if a.Action == "join" && from != s.host.PeerID() && s.InVoiceRoom(channelID) {
+				s.reachCallPeer(channelID, from)
 			}
 			s.emitVoicePresence(from.String(), fpr, channelID, a.Action, a.Target, dest)
 		}
@@ -194,6 +248,7 @@ func (s *Service) LeaveVoiceBecause(channelID, reason string) error {
 	cancel, in := s.voiceRooms[channelID]
 	if in {
 		delete(s.voiceRooms, channelID)
+		delete(s.voiceLinks, channelID)
 	}
 	s.voiceMu.Unlock()
 	if !in {
@@ -222,12 +277,311 @@ func (s *Service) RelaySignal(toPeerID string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("app: bad peer id: %w", err)
 	}
-	return s.host.SendSignal(s.ctx, pid, data)
+	err = s.host.SendSignal(s.ctx, pid, data)
+	if err != nil {
+		s.noteSignalLost(pid, err)
+	}
+	return err
+}
+
+// callMember reports whether an account may take part in a channel's calls:
+// a current member of the channel's guild (or DM) by this device's own MLS
+// roster, not banned and not removed. A guild whose roster cannot be read on
+// this device answers no; so does a channel this node does not know.
+func (s *Service) callMember(channelID, fingerprint string) bool {
+	if fingerprint == "" {
+		return false
+	}
+	s.mu.RLock()
+	guildID, ok := s.channelToGuild[channelID]
+	s.mu.RUnlock()
+	if !ok || s.isBanned(guildID, fingerprint) || s.isRemoved(guildID, fingerprint) {
+		return false
+	}
+	return s.guildHasMember(guildID, fingerprint)
+}
+
+// signalChannel reads which channel a signalling blob is about: a mesh blob
+// names it as channelId, a decline as decline (frontend lib/callflow.js). It
+// answers "" for anything it would not stake a membership check on.
+//
+// It reads the blob the way the page does, not the way encoding/json does.
+// Unmarshal into a struct matches keys without regard to case and lets the
+// last one win, while the page's JSON.parse is exact. So a blob carrying
+// "channelId" for one room and "CHANNELID" for another was checked here
+// against the second and acted on there under the first, which let somebody
+// removed from a guild signal its call through any other room they shared
+// with the victim. Here: an object, no key twice, no other spelling of either
+// key, exactly one of the two, and its value a non-empty string.
+func signalChannel(data []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return ""
+	}
+	seen := map[string]bool{}
+	var channel, decline string
+	var hasChannel, hasDecline bool
+	for dec.More() {
+		t, err := dec.Token()
+		key, ok := t.(string)
+		if err != nil || !ok || seen[key] {
+			return ""
+		}
+		seen[key] = true
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return ""
+		}
+		isChannel, isDecline := key == "channelId", key == "decline"
+		if !isChannel && !isDecline {
+			if strings.EqualFold(key, "channelId") || strings.EqualFold(key, "decline") {
+				return ""
+			}
+			continue
+		}
+		var v string
+		if json.Unmarshal(raw, &v) != nil || v == "" {
+			return ""
+		}
+		if isChannel {
+			channel, hasChannel = v, true
+		} else {
+			decline, hasDecline = v, true
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return ""
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "" // something after the object
+	}
+	switch {
+	case hasChannel && !hasDecline:
+		return channel
+	case hasDecline && !hasChannel:
+		return decline
+	}
+	return ""
+}
+
+// signalAllowed reports which channel a signalling blob from a peer may be
+// delivered for, or "" when it may not be delivered: the blob names exactly
+// one channel, and the sender's account is a member of that channel's guild
+// now. The mesh opens a connection for any blob from a peer it does not hold,
+// so this is the door to a media path. The channel checked here is handed to
+// the page with the blob, and the page goes by that, never by reading the
+// blob again.
+func (s *Service) signalAllowed(from peer.ID, data []byte) string {
+	fpr := s.presence(from).Fingerprint
+	if s.IsBlocked(fpr) {
+		return ""
+	}
+	ch := signalChannel(data)
+	if ch == "" || !s.callMember(ch, fpr) {
+		return ""
+	}
+	return ch
+}
+
+// What a presence heard on a topic may cost this node in lookups and dials.
+const (
+	// callReachBackoff: a call peer that could not be reached is not tried
+	// again on the strength of its presence for this long. Its heartbeat
+	// arrives every few seconds for as long as it likes.
+	callReachBackoff = 60 * time.Second
+	// callReachAtOnce bounds presence-driven reaches in flight.
+	callReachAtOnce = 4
+	// callRoomPlausible: more distinct nodes than this announcing in one room
+	// within a heartbeat window is not a call this node dials into. A mesh
+	// call is a handful of people.
+	callRoomPlausible = 32
+	callRoomWindow    = 10 * time.Second
+)
+
+// callReach is the bookkeeping behind reachCallPeer (guarded by its own mu).
+type callReach struct {
+	mu      sync.Mutex
+	flying  map[peer.ID]bool
+	failed  map[peer.ID]time.Time
+	heard   map[string]map[peer.ID]time.Time // channel -> node -> last join heard
+	attempt func(peer.ID) error              // tests only; the real one is host.ReachPeer
+}
+
+// allow notes that p was heard in channelID and reports whether a reach for
+// it may start now. A true answer claims a slot; done releases it.
+func (c *callReach) allow(channelID string, p peer.ID, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.flying == nil {
+		c.flying = map[peer.ID]bool{}
+		c.failed = map[peer.ID]time.Time{}
+		c.heard = map[string]map[peer.ID]time.Time{}
+	}
+	room := c.heard[channelID]
+	if room == nil {
+		if len(c.heard) >= 256 {
+			clear(c.heard)
+		}
+		room = map[peer.ID]time.Time{}
+		c.heard[channelID] = room
+	}
+	for id, at := range room {
+		if now.Sub(at) > callRoomWindow {
+			delete(room, id)
+		}
+	}
+	if _, known := room[p]; known || len(room) <= callRoomPlausible {
+		room[p] = now
+	}
+	if len(room) > callRoomPlausible {
+		return false
+	}
+	if c.flying[p] || len(c.flying) >= callReachAtOnce {
+		return false
+	}
+	if at, ok := c.failed[p]; ok && now.Sub(at) < callReachBackoff {
+		return false
+	}
+	c.flying[p] = true
+	return true
+}
+
+func (c *callReach) done(p peer.ID, err error, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.flying, p)
+	if err == nil {
+		delete(c.failed, p)
+		return
+	}
+	if len(c.failed) >= 1024 {
+		clear(c.failed)
+	}
+	c.failed[p] = now
+}
+
+// reachCallPeer connects, in the background, to a member's node heard in a
+// room this node is in. The caller has already established that the node
+// belongs to a current member (watchVoice); this bounds what it costs.
+func (s *Service) reachCallPeer(channelID string, p peer.ID) {
+	if s.host.Linked(p) {
+		return
+	}
+	if !s.callReach.allow(channelID, p, time.Now()) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+		defer cancel()
+		var err error
+		if s.callReach.attempt != nil {
+			err = s.callReach.attempt(p)
+		} else {
+			err = s.host.ReachPeer(ctx, p)
+		}
+		s.callReach.done(p, err, time.Now())
+	}()
+}
+
+// signalFailure names why a signal was not sent, in one of a fixed set of
+// words. The error itself is never logged: a dial error spells out the peer's
+// id and every address tried, which is where somebody lives.
+func signalFailure(err error) string {
+	var dial *swarm.DialError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, cnet.ErrReachBackoff):
+		return "no route (unreachable a moment ago)"
+	case errors.Is(err, cnet.ErrReachBusy):
+		return "busy"
+	case errors.Is(err, network.ErrReset):
+		return "stream reset"
+	case errors.Is(err, swarm.ErrNoAddresses), errors.Is(err, swarm.ErrNoGoodAddresses),
+		errors.Is(err, network.ErrNoConn), errors.Is(err, routing.ErrNotFound):
+		return "no route"
+	case errors.As(err, &dial), errors.Is(err, swarm.ErrDialBackoff), errors.Is(err, swarm.ErrAllDialsFailed):
+		return "dial failed"
+	}
+	return "failed"
+}
+
+// noteSignalLost logs a call signal that could not be sent, at most once per
+// peer every ten seconds. The page is told too, but it only writes to a
+// browser console nobody has open: a call that sat on "Connecting…" used to
+// leave nothing behind to say why.
+func (s *Service) noteSignalLost(p peer.ID, err error) {
+	now := time.Now()
+	s.voiceMu.Lock()
+	if s.signalLost == nil {
+		s.signalLost = map[peer.ID]time.Time{}
+	}
+	last := s.signalLost[p]
+	if now.Sub(last) >= 10*time.Second {
+		if len(s.signalLost) > 256 {
+			clear(s.signalLost)
+		}
+		s.signalLost[p] = now
+	}
+	s.voiceMu.Unlock()
+	if now.Sub(last) < 10*time.Second {
+		return
+	}
+	logf := s.signalLog
+	if logf == nil {
+		logf = log.Printf
+	}
+	logf("concord/app: call signal not sent: %s", signalFailure(err))
 }
 
 func (s *Service) announceVoice(topic, channelID, action string) {
-	payload, _ := json.Marshal(voiceAnnounce{ChannelID: channelID, Action: action})
+	a := voiceAnnounce{ChannelID: channelID, Action: action}
+	if action == "join" {
+		s.voiceMu.Lock()
+		if n, ok := s.voiceLinks[channelID]; ok {
+			a.Links = &n
+		}
+		s.voiceMu.Unlock()
+	}
+	payload, _ := json.Marshal(a)
 	_ = s.ps.Publish(s.ctx, topic, payload)
+}
+
+// SetVoiceLinks records how many media connections the page holding a room's
+// call has, for the presence heartbeat to carry. A change is announced at
+// once rather than on the next beat: it is what stops this account's other
+// devices ringing for a call that has just been answered here. A room this
+// node is not in is ignored.
+func (s *Service) SetVoiceLinks(channelID string, n int) {
+	n = min(max(n, 0), maxVoiceLinks)
+	s.voiceMu.Lock()
+	_, in := s.voiceRooms[channelID]
+	old, known := s.voiceLinks[channelID]
+	if in {
+		if s.voiceLinks == nil {
+			s.voiceLinks = map[string]int{}
+		}
+		s.voiceLinks[channelID] = n
+	}
+	s.voiceMu.Unlock()
+	if !in || (known && old == n) {
+		return
+	}
+	// The room may have been left since the lock was dropped; a "join" sent
+	// after the leave would put this node back in everybody's roster.
+	if groupID, err := s.groupForChannel(channelID); err == nil && s.InVoiceRoom(channelID) {
+		s.announceVoice(domain.VoiceTopicID(groupID, channelID), channelID, "join")
+	}
+}
+
+// InVoiceRoom reports whether this node is in one channel's voice room.
+func (s *Service) InVoiceRoom(channelID string) bool {
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	_, in := s.voiceRooms[channelID]
+	return in
 }
 
 // PublishCallControl broadcasts a call control action (lock/unlock/knock/admit/
@@ -305,7 +659,9 @@ func (s *Service) OnVoicePresence(fn func(from, fingerprint, channelID, action, 
 }
 
 // OnVoiceSignal fires when a WebRTC signaling blob arrives from a peer.
-func (s *Service) OnVoiceSignal(fn func(from string, data []byte)) {
+// channelID is the channel the node checked the sender against; the page
+// applies the blob to that call and no other.
+func (s *Service) OnVoiceSignal(fn func(from, channelID string, data []byte)) {
 	s.mu.Lock()
 	s.onVoiceSignal = append(s.onVoiceSignal, fn)
 	s.mu.Unlock()
@@ -320,11 +676,11 @@ func (s *Service) emitVoicePresence(from, fingerprint, channelID, action, target
 	}
 }
 
-func (s *Service) emitVoiceSignal(from string, data []byte) {
+func (s *Service) emitVoiceSignal(from, channelID string, data []byte) {
 	s.mu.RLock()
-	cbs := append([]func(string, []byte){}, s.onVoiceSignal...)
+	cbs := append([]func(string, string, []byte){}, s.onVoiceSignal...)
 	s.mu.RUnlock()
 	for _, cb := range cbs {
-		cb(from, data)
+		cb(from, channelID, data)
 	}
 }

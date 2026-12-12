@@ -35,11 +35,14 @@
     setVideoStream,
     clearVideoStreams,
     incomingCall,
+    connectedPeers,
+    notePeerStatus,
     declineCall,
     acceptingCall,
     joinedDMCall,
     leavingDMCall,
     isDMChannel,
+    voiceMembersFor,
     jumpToChannel,
     openCallStage,
     closeCallStage,
@@ -628,8 +631,15 @@
   // shell, which joins as no page in particular.
   $effect(() => {
     const ch = S.voice?.channelId;
-    if (!ch || !seatID()) return;
-    return holdSeat(ch, { beat: () => api.voiceBeat(), lost: standDown });
+    if (!ch) return;
+    // The phone's shell holds no seat and is never timed out (its page sleeps
+    // while the call service carries the call), but it still says how many
+    // connections it has.
+    if (!seatID()) {
+      const id = setInterval(() => api.voiceBeat(connectedPeers()).catch(() => {}), 3000);
+      return () => clearInterval(id);
+    }
+    return holdSeat(ch, { beat: () => api.voiceBeat(connectedPeers()), lost: seatLost });
   });
   // Another page took the call: this one stands down at once. Asked of the
   // core first, because the event stream and the join's answer race: a seat
@@ -637,7 +647,7 @@
   $effect(() => {
     const ch = S.voice?.channelId;
     if (!ch || !heldOnOtherPage(ch)) return;
-    return holdSeat(ch, { beat: () => api.voiceBeat(), lost: standDown, tick: () => () => {} });
+    return holdSeat(ch, { beat: () => api.voiceBeat(connectedPeers()), lost: seatLost, tick: () => () => {} });
   });
   // The call another page of this node holds, if this one holds none.
   const otherPageCall = $derived(S.voice ? "" : callOnOtherPage());
@@ -729,7 +739,12 @@
       left = null;
     }
     // Two minutes: past that it is not "a second ago", and the call has moved on.
-    if (left?.channelId && Date.now() - left.at < 120000) rejoin = left.channelId;
+    if (left?.channelId && Date.now() - left.at < 120000) {
+      rejoin = left.channelId;
+      // Back where the call is: a reload used to land on the first channel,
+      // with the call it had just left out of sight in another conversation.
+      jumpToChannel(left.channelId).catch(() => {});
+    }
   });
   const rejoinWhere = $derived.by(() => {
     for (const gg of S.guilds) {
@@ -740,6 +755,10 @@
     }
     return "";
   });
+
+  // Is somebody still in the call we reloaded out of? Then it is the same
+  // call to go back into, not a new one to place.
+  const rejoinLive = $derived(!!rejoin && voiceMembersFor(rejoin).some((m) => !m.self));
 
   async function acceptCall(channelId) {
     acceptingCall(channelId);
@@ -1658,7 +1677,14 @@
       onSpeaking: (keys) => (S.voiceSpeaking = keys),
       // How each connection is really doing, per peer. The stage renders it;
       // without it a deadlocked call and a working one look identical.
-      onPeerStatus: (peerId, st) => (S.voicePeerStatus = { ...S.voicePeerStatus, [peerId]: st }),
+      onPeerStatus: (peerId, st) => {
+        const was = connectedPeers();
+        S.voicePeerStatus = { ...S.voicePeerStatus, [peerId]: st };
+        // A connection is what answers a DM call (lib/callflow.js), and the
+        // count of them is what this node's heartbeat tells our other devices.
+        notePeerStatus(peerId, st);
+        if (connectedPeers() !== was) api.voiceBeat(connectedPeers()).catch(() => {});
+      },
       onVideo: (key, stream, meta) => setVideoStream(key, stream, meta),
       onWatcher: (peerId) => {
         const fpr = own(S.voicePeerFpr, peerId);
@@ -1810,6 +1836,31 @@
       .then((v) => v?.seats)
       .catch(() => S.voiceSeats)
       .then((seats) => flash(standDownMessage(seats, ch, seatID()), "info"));
+  }
+
+  // seatLost: the core says this page does not hold its call. If another page
+  // of this node has it, this one stands down. If nobody has it, the node left
+  // the room without us (it was restarted, or this page was quiet too long)
+  // and the page, which still has the call on screen, takes the node back in.
+  let retaking = "";
+  async function seatLost(ch) {
+    if (S.voice?.channelId !== ch || retaking === ch) return;
+    retaking = ch;
+    try {
+      const seats = await api
+        .voiceSeats()
+        .then((v) => v?.seats)
+        .catch(() => S.voiceSeats);
+      if (S.voice?.channelId !== ch) return;
+      const holder = seats?.[ch];
+      if (holder && holder !== seatID()) return standDown(ch);
+      if (holder === seatID()) return;
+      await api.joinVoice(ch);
+    } catch (e) {
+      if (e?.code === "held-elsewhere") standDown(ch);
+    } finally {
+      retaking = "";
+    }
   }
 
   // Take the call another page of this node holds.
@@ -2391,7 +2442,7 @@
             acceptCall(ch);
           }}
         >
-          {isDMChannel(rejoin) ? "Call again" : "Rejoin"}
+          {isDMChannel(rejoin) && !rejoinLive ? "Call again" : "Rejoin"}
         </button>
       </div>
     </div>

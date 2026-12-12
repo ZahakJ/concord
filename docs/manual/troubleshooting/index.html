@@ -82,6 +82,7 @@
 <ul>
 <li><strong>This machine can't make calls: … the WebRTC plugins are missing.</strong> Install your distribution's <code>gst-plugins-good</code> and <code>gst-plugins-bad</code> packages (package names vary by distribution) and restart Concord. Everything except calls works without them.</li>
 <li><strong>No microphone found</strong> while the microphone works in other programs usually means <code>gst-plugins-good</code> is missing.</li>
+<li><strong>The desktop app can't make calls on this system: its web engine (WebKitGTK) is built here without call support.</strong> Some distributions build WebKitGTK without WebRTC (Arch Linux's <code>webkit2gtk-4.1</code> is one). Installing GStreamer plugins does not change that. Use the web build for calls; it opens the same account.</li>
 </ul>
 <p>The web build (<code>concord-linux-amd64-&lt;version&gt;</code>, which opens in your browser) uses the browser's own media stack and does not need these plugins.</p>
 <p><strong>The window is blank or the app crashes at start on Wayland.</strong> Concord picks a WebKitGTK rendering mode for Wayland on its own, and leaves it alone if you set one. To override it, start Concord with <code>WEBKIT_DISABLE_DMABUF_RENDERER=1</code> in the environment.</p>

@@ -318,6 +318,12 @@ type Host struct {
 	// openStream stands in for h.NewStream in tests that need a stream open to
 	// lose its connection at a chosen moment. nil in the product.
 	openStream func(context.Context, peer.ID, ...protocol.ID) (network.Stream, error)
+	// findPeer replaces the DHT lookup in ReachPeer; tests only.
+	findPeer func(context.Context, peer.ID) (peer.AddrInfo, error)
+	// reach rations lookups and dials made on behalf of calls (signal.go).
+	reach reacher
+	// reachFailFor overrides how long a failed reach is remembered; tests only.
+	reachFailFor *time.Duration
 }
 
 // New brings up a libp2p host bound to cfg.Identity. The caller owns shutdown

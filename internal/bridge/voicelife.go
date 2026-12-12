@@ -97,6 +97,10 @@ type voiceOwners struct {
 	// answering the same ring at once cannot both be let in, and a call taken
 	// here is not left from under the page that just took it.
 	claim sync.Mutex
+	// channelID -> node -> what was last heard of it there (voiceseen.go).
+	seen map[string]map[string]*seenPeer
+	// channelID -> one of this account's devices has been in that call.
+	ours map[string]bool
 }
 
 // VoiceSeats is the "voice-seat" event: which client holds each room this
@@ -330,6 +334,8 @@ func (b *Bridge) voice() *voiceOwners {
 			pending: map[string]*time.Timer{},
 			silent:  map[string]*time.Timer{},
 			beat:    map[string]time.Time{},
+			seen:    map[string]map[string]*seenPeer{},
+			ours:    map[string]bool{},
 		}
 	})
 	return b.voiceOwn
@@ -405,9 +411,18 @@ func (b *Bridge) LeaveVoiceFrom(channelID, reason, clientID string) error {
 // finds its call missing from the answer lost the seat (another window took
 // it, the page was frozen past voiceBeatTimeout, or the node left the room
 // some other way) and stands down.
-func (b *Bridge) VoiceBeat(clientID string) []string {
+func (b *Bridge) VoiceBeat(clientID string, links int) []string {
 	held := []string{}
 	if clientID == "" {
+		// The phone's shell: it holds no seat and is never timed out, but it
+		// says how many connections it has, for the rooms no page holds.
+		if svc, err := b.service(); err == nil && links >= 0 {
+			for _, ch := range svc.VoiceRoomIDs() {
+				if b.seatHolder(ch) == "" {
+					svc.SetVoiceLinks(ch, links)
+				}
+			}
+		}
 		return held
 	}
 	v := b.voice()
@@ -428,6 +443,15 @@ func (b *Bridge) VoiceBeat(clientID string) []string {
 	v.mu.Unlock()
 	if len(held) > 0 {
 		b.armSilence(clientID)
+		// What the page says of its media connections goes into the node's
+		// presence for the rooms that page holds (app.SetVoiceLinks), so the
+		// other side can tell a node with a page behind it from one without.
+		// links < 0: a caller that does not say.
+		if svc, err := b.service(); err == nil && links >= 0 {
+			for _, ch := range held {
+				svc.SetVoiceLinks(ch, links)
+			}
+		}
 	}
 	return held
 }
@@ -476,37 +500,30 @@ func (b *Bridge) silenceAfter(clientID string, d, then, quiet time.Duration) {
 	v.silent[clientID] = t
 }
 
-// VoiceSignalClients names the pages a call's signalling is for: the seat
-// holders of the rooms this node is in. nil means every page — no room is
-// held by a named page (the phone's shell joins with no client id), or one
-// is in a room nobody named, and that page must still hear its call.
+// VoiceSignalClients names the page a call's signalling is for: the seat
+// holder of that call's room. nil means every page: the room is held by no
+// named page (the phone's shell joins with no client id), and whichever page
+// is in it must still hear its call.
 //
 // Signalling is what the media follows: whichever page answers the far side's
 // offer is the page the audio goes to. Sent to every page, a second window
 // with a mesh of its own (a frozen page waking up, one that had not yet heard
 // its seat was taken) could answer it, and the call's audio went to a page
 // nobody was looking at.
-func (b *Bridge) VoiceSignalClients() []string {
-	svc, err := b.service()
-	if err != nil {
-		return nil
-	}
-	rooms := svc.VoiceRoomIDs()
-	if len(rooms) == 0 {
-		return nil
-	}
+//
+// The page is the holder of the room the signal is FOR: channelID is the
+// channel the node checked the sender's membership against
+// (VoiceSignal.ChannelID). It used to be the holders of every room the node
+// is in, so a signal for one call also reached the page holding another.
+func (b *Bridge) VoiceSignalClients(channelID string) []string {
 	v := b.voice()
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	var ids []string
-	for _, ch := range rooms {
-		holder := v.rooms[ch]
-		if holder == "" {
-			return nil
-		}
-		ids = append(ids, holder)
+	holder := v.rooms[channelID]
+	if holder == "" {
+		return nil
 	}
-	return ids
+	return []string{holder}
 }
 
 // VoiceSeatsNow is the seat table as the "voice-seat" event carries it, for a

@@ -13,7 +13,9 @@
 // on false; markup reads media.inline.
 import { api } from "./api.js";
 
-export const media = $state({ inline: null, missing: [] });
+// webrtcPlugins: whether GStreamer's WebRTC elements are installed (true or
+// false), or null when the shell did not say. See lib/nocall.js.
+export const media = $state({ inline: null, missing: [], webrtcPlugins: null });
 
 let ready = null;
 
@@ -23,6 +25,7 @@ export function mediaReady() {
       (v) => {
         media.inline = v?.inline !== false;
         media.missing = Array.isArray(v?.missing) ? v.missing : [];
+        media.webrtcPlugins = typeof v?.webrtcPlugins === "boolean" ? v.webrtcPlugins : null;
         return media.inline;
       },
       (err) => {

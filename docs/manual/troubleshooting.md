@@ -78,6 +78,7 @@ The Linux desktop window runs on WebKitGTK, which handles audio and video throug
 
 - **This machine can't make calls: … the WebRTC plugins are missing.** Install your distribution's `gst-plugins-good` and `gst-plugins-bad` packages (package names vary by distribution) and restart Concord. Everything except calls works without them.
 - **No microphone found** while the microphone works in other programs usually means `gst-plugins-good` is missing.
+- **The desktop app can't make calls on this system: its web engine (WebKitGTK) is built here without call support.** Some distributions build WebKitGTK without WebRTC (Arch Linux's `webkit2gtk-4.1` is one). Installing GStreamer plugins does not change that. Use the web build for calls; it opens the same account.
 
 The web build (`concord-linux-amd64-<version>`, which opens in your browser) uses the browser's own media stack and does not need these plugins.
 
