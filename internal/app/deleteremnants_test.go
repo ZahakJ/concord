@@ -401,7 +401,10 @@ func TestADeletedMessagesBlobGoesWhereItsBodyGoes(t *testing.T) {
 	x := blob("a")
 	pic := send(reader, "a picture "+testBlobToken(x))
 	deleteEverywhere(owner, pic.ID)
-	if serves(t, reader, x) || !reader.store.BlobBanned(x) {
+	// The row is marked deleted a moment before its body is erased and its
+	// blobs released (applyDelete), so the ban is waited for, not raced.
+	waitFor(t, 10*time.Second, func() bool { return reader.store.BlobBanned(x) }, "a device that may not reveal never banned a deleted message's blob")
+	if serves(t, reader, x) {
 		t.Error("a device that may not reveal kept and served a deleted message's blob")
 	}
 	for _, name := range []string{"owner", "mod"} {
