@@ -648,6 +648,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	_ = s.store.DeleteReadState(chIDs)
 	s.dropChatPrefs(chIDs)
 	s.forgetGuildChannelSecrets(guildID)
+	s.forgetOwnerPins(guildID)
 	if !ok {
 		return fmt.Errorf("app: unknown guild %s", guildID)
 	}
@@ -1559,6 +1560,7 @@ func (s *Service) guildProfileRoster(guildID string) map[string]Profile {
 			continue // don't relay someone we only know as "unknown" — it would
 			// blank the name for a peer who already learned it
 		}
+		p.Bot = p.Bot || s.declaredBots[fpr] // so a late joiner learns it (L3)
 		out[fpr] = p
 	}
 	s.mu.RUnlock()
@@ -2666,6 +2668,9 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 	s.mu.Unlock()
 	// A founder-scheme guild's owner must match its group id (founderpin.go).
 	s.auditFounder(g.ID)
+	// A handover that landed while this device was off: sign the old
+	// reign's access records again (ownerpin.go).
+	s.maybeResign(g.ID)
 	// A restricted channel this account was excluded from while it was away
 	// is purged before anything from it is shown (chanlane.go).
 	s.enforceExclusions(g.ID)
@@ -2936,6 +2941,7 @@ func (s *Service) applyProfileMeta(guildID, actor string, m guildMeta) {
 		s.announceProfileForce(guildID)
 	}
 	if m.Bot {
+		s.noteDeclaredBot(actor)
 		s.autoMarkBot(guildID, actor, false)
 	}
 	s.keepProfileRecord(actor, profileFromFrame(m), m.ProfileSeal)
@@ -3808,21 +3814,16 @@ func (s *Service) CreateThread(guildID, forumID, title, firstMessage string, tag
 		}
 	}
 
+	// The id names its parent (domain.NewThreadID): a thread of a restricted
+	// channel is read only by who may read that channel, and the record's
+	// parent is unsigned, so no record can say otherwise.
 	ch := domain.Channel{
-		ID: domain.NewID(), GuildID: guildID, Name: title, Type: "thread", Parent: forumID,
+		ID: domain.NewThreadID(forumID), GuildID: guildID, Name: title, Type: "thread", Parent: forumID,
 		Tags: sanitizePostTags(tagIDs),
 	}
-	// A thread of a restricted channel is read only by who may read that
-	// channel. Its record's parent is unsigned, so the tie is also signed
-	// (thread_bind), before anyone hears of the thread.
 	restricted := s.channelRestricted(guildID, forumID)
-	if restricted {
-		if !s.canSeeChannel(guildID, forumID, s.id.Fingerprint()) {
-			return domain.Channel{}, errCannotSeeHere
-		}
-		if err := s.bindThread(guildID, ch.ID, forumID); err != nil {
-			return domain.Channel{}, err
-		}
+	if restricted && !s.canSeeChannel(guildID, forumID, s.id.Fingerprint()) {
+		return domain.Channel{}, errCannotSeeHere
 	}
 	s.addChannel(guildID, ch)
 	announce := func(opener *domain.Message) error {

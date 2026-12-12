@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"sort"
+
+	"github.com/ZahakJ/concord/internal/domain"
 )
 
 // chanaccess.go is the pure core of per-channel access: the access record a
@@ -181,7 +183,7 @@ func (st GuildState) ruleAllows(r AccessRule, fpr string) bool {
 	if containsStr(r.AllowPeople, fpr) {
 		return true
 	}
-	if r.Bots && st.Bots[fpr] {
+	if r.Bots && st.IsBot(fpr) {
 		return false
 	}
 	held := st.MemberRoles[fpr]
@@ -208,7 +210,10 @@ func (st GuildState) ruleAllows(r AccessRule, fpr string) bool {
 // "everyone" when the rule denies bots.
 func (st GuildState) CanSee(channelID, fpr string) bool {
 	a, ok := st.ChanAccess[channelID]
-	if !ok || a.View.isOpen() {
+	if !ok {
+		return !st.held(channelID) || (fpr != "" && fpr == st.owner)
+	}
+	if a.View.isOpen() {
 		return true
 	}
 	return st.accessFor(a.View, fpr)
@@ -219,7 +224,7 @@ func (st GuildState) CanSee(channelID, fpr string) bool {
 func (st GuildState) CanSend(channelID, fpr string) bool {
 	a, ok := st.ChanAccess[channelID]
 	if !ok {
-		return true
+		return !st.held(channelID) || (fpr != "" && fpr == st.owner)
 	}
 	if !a.View.isOpen() && !st.accessFor(a.View, fpr) {
 		return false
@@ -256,13 +261,55 @@ func (st GuildState) AllowedSet(channelID string, roster []string) []string {
 	return out
 }
 
+// held reports whether a channel's record is held closed (see Held).
+func (st GuildState) held(channelID string) bool {
+	_, ok := st.Held[channelID]
+	return ok
+}
+
 // maxThreadBinds bounds the parents bindings can give one thread.
 const maxThreadBinds = 4
 
 // threadBind is one thread_bind: the parent it ties the thread to, and who
-// signed it.
+// signed it (the owner of the day).
 type threadBind struct {
 	Parent, Signer string
+}
+
+// derivedParents are the restricted channels a thread's id was made under
+// (domain.NewThreadID). Only restricted ones matter: an open parent narrows
+// nothing.
+func (st GuildState) derivedParents(channelID string) []string {
+	var out []string
+	for c := range st.ChanAccess {
+		if domain.ThreadOf(channelID, c) {
+			out = append(out, c)
+		}
+	}
+	for c := range st.Held {
+		if domain.ThreadOf(channelID, c) && !containsStr(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// isThread reports whether the fold knows channelID for a thread: bound to a
+// parent, or made under a restricted one.
+func (st GuildState) isThread(channelID string) bool {
+	return len(st.ThreadBinds[channelID]) > 0 || len(st.derivedParents(channelID)) > 0
+}
+
+// isBindParent reports whether some binding names channelID as its parent.
+func (st GuildState) isBindParent(channelID string) bool {
+	for _, bs := range st.ThreadBinds {
+		for _, b := range bs {
+			if b.Parent == channelID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // boundTo reports whether a thread has a binding to parent.
@@ -276,21 +323,24 @@ func (st GuildState) boundTo(thread, parent string) bool {
 }
 
 // parentsOf is every parent a thread has: rec, the parent its channel record
-// names, and those signed thread_bind ops name. A channel whose record names
-// no parent is not a thread and has none: bindings are for threads only, or a
-// member who reads two channels could bind an open one under a restricted one
-// and close it to everyone else.
+// names; the restricted channel its id was made under; and those the owner's
+// thread_bind ops name. The record is unsigned, so the last two are what hold
+// when it is forged: a thread made under R stays R's whatever a record says
+// (review T1), and an older thread the owner bound to R likewise.
 func (st GuildState) parentsOf(channelID, rec string) []string {
-	if rec == "" || rec == channelID {
-		return nil
+	var ps []string
+	if rec != "" && rec != channelID {
+		ps = append(ps, rec)
 	}
-	ps := []string{rec}
+	if len(st.ChanAccess)+len(st.Held) > 0 {
+		for _, p := range st.derivedParents(channelID) {
+			if !containsStr(ps, p) {
+				ps = append(ps, p)
+			}
+		}
+	}
 	for _, b := range st.ThreadBinds[channelID] {
-		// A binding counts only from someone who reads the parent the record
-		// names: a stranger to the thread cannot narrow it either. When the
-		// record is forged (an open parent), everyone reads that, so the
-		// honest binding still counts and keeps the thread closed.
-		if b.Parent != rec && !containsStr(ps, b.Parent) && (b.Signer == st.owner || st.CanSee(rec, b.Signer)) {
+		if !containsStr(ps, b.Parent) {
 			ps = append(ps, b.Parent)
 		}
 	}
@@ -352,7 +402,13 @@ func (st GuildState) AllowedSetIn(channelID, rec string, roster []string) []stri
 // ChannelRestricted reports whether the channel's messages must be sealed.
 func (st GuildState) ChannelRestricted(channelID string) bool {
 	a, ok := st.ChanAccess[channelID]
-	return ok && a.Restricted()
+	return ok && a.Restricted() || !ok && st.held(channelID)
+}
+
+// HasRecord reports whether the channel has an access record, counted or held.
+func (st GuildState) HasRecord(channelID string) bool {
+	_, ok := st.ChanAccess[channelID]
+	return ok || st.held(channelID)
 }
 
 // ChannelACL returns the channel's record (open when there is none).
@@ -360,17 +416,62 @@ func (st GuildState) ChannelACL(channelID string) ChanACL {
 	if a, ok := st.ChanAccess[channelID]; ok {
 		return a
 	}
+	if a, ok := st.Held[channelID]; ok {
+		return a
+	}
 	return ChanACL{View: AccessRule{Mode: accessOpen}, Send: AccessRule{Mode: accessOpen}}
 }
 
-// IsBot reports whether a moderator has marked the account as a bot.
-func (st GuildState) IsBot(fpr string) bool { return st.Bots[fpr] }
+// IsBot reports whether the owner has marked the account as a bot; a mark
+// held from an earlier reign still counts.
+func (st GuildState) IsBot(fpr string) bool { return st.Bots[fpr] || st.HeldBots[fpr] }
+
+// cutReign is what a change of owner does to access (review O1): every record
+// and bot decision so far is held, not counted, until the new owner signs it
+// again. A former owner can still sign ops dated inside their own reign; this
+// is why those can no longer decide anything. Thread bindings stay: they only
+// ever narrow, and the new owner can unbind.
+func (st *GuildState) cutReign(o govOp) {
+	st.handovers = append(st.handovers, o)
+	for c, a := range st.ChanAccess {
+		st.Held[c] = a
+	}
+	st.ChanAccess = map[string]ChanACL{}
+	for f := range st.BotDecided {
+		st.HeldBots[f] = st.Bots[f]
+	}
+	st.Bots = map[string]bool{}
+	st.BotDecided = map[string]bool{}
+}
+
+// holdNamedChannels holds closed every channel an access op bound to this
+// guild names, for a fold with no owner to judge them by (review L2): while
+// the owner is unverified, a channel someone restricted must not read open.
+func (st *GuildState) holdNamedChannels(ops []govOp, verify func(govOp) bool) {
+	if st.guildID == "" {
+		return
+	}
+	closed := ChanACL{View: AccessRule{Mode: accessOnly}, Send: AccessRule{Mode: accessOnly}}
+	for _, o := range ops {
+		if o.Type != "channel_access" || o.Color != guildBinding(st.guildID) ||
+			o.ChannelID == "" || len(o.ChannelID) > maxAccessIDLen || !verify(o) {
+			continue
+		}
+		if len(st.Held) >= maxHeldUnverified {
+			return
+		}
+		st.Held[o.ChannelID] = closed
+	}
+}
+
+// maxHeldUnverified bounds the channels an unverified fold holds closed.
+const maxHeldUnverified = 4096
 
 // applyChanAccessOp folds channel_access and bot_mark. Both are refused unless
 // bound to this guild.
 func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 	isOwner := signer == cur
-	if st.guildID == "" || o.Color != guildBinding(st.guildID) {
+	if st.accessOff || st.guildID == "" || o.Color != guildBinding(st.guildID) {
 		return false
 	}
 	switch o.Type {
@@ -394,21 +495,41 @@ func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 		} else {
 			st.ChanAccess[o.ChannelID] = a
 		}
-	case "thread_bind":
-		// Ties a thread to a parent channel (stage 7). It can only narrow who
-		// reads the thread: a thread is read by who may read EVERY parent it
-		// has, so a binding nobody wanted cuts its audience, never widens it.
-		// That is why the first binding need not win, and a backdated one
-		// gains nothing. The signer must read the parent and the thread as it
-		// stands, so a stranger to the thread cannot touch it.
+		delete(st.Held, o.ChannelID)
+	case "thread_bind", "thread_unbind":
+		// Ties a thread made before thread ids named their parent to a
+		// restricted channel (stage 7), so a forged record cannot open it.
+		// The owner only (review T1, T2): a binding narrows who reads the
+		// thread, and anyone else could use that to hide a thread of an
+		// open channel. New threads need none (domain.NewThreadID).
+		if !isOwner {
+			return false
+		}
 		th, parent := o.ChannelID, o.Target
 		if th == "" || parent == "" || th == parent || len(th) > maxAccessIDLen || len(parent) > maxAccessIDLen {
 			return false
 		}
-		if len(st.ThreadBinds[parent]) > 0 || st.boundTo(th, parent) || len(st.ThreadBinds[th]) >= maxThreadBinds {
-			return false // no chains, no repeats, bounded
+		if o.Type == "thread_unbind" {
+			if !st.boundTo(th, parent) {
+				return false
+			}
+			var bs []threadBind
+			for _, b := range st.ThreadBinds[th] {
+				if b.Parent != parent {
+					bs = append(bs, b)
+				}
+			}
+			if len(bs) == 0 {
+				delete(st.ThreadBinds, th)
+			} else {
+				st.ThreadBinds[th] = bs
+			}
+			return true
 		}
-		if !st.CanSee(parent, signer) { // the owner passes
+		// The thread has no record of its own and is no binding's parent; the
+		// parent is not itself a thread. No repeats, and few.
+		if st.HasRecord(th) || st.isBindParent(th) || st.isThread(parent) ||
+			st.boundTo(th, parent) || len(st.ThreadBinds[th]) >= maxThreadBinds {
 			return false
 		}
 		bs := append(append([]threadBind(nil), st.ThreadBinds[th]...), threadBind{Parent: parent, Signer: signer})
@@ -430,6 +551,7 @@ func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 			delete(st.Bots, o.Target)
 		}
 		st.BotDecided[o.Target] = true
+		delete(st.HeldBots, o.Target)
 	default:
 		return false
 	}

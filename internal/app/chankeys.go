@@ -77,7 +77,10 @@ const grantSkew = 10 * time.Minute
 // before the grant. One head waits per minter; a minter whose head expired
 // unfolded is not waited for again, so a forged head blocks once, briefly.
 var (
-	headWait     = 60 * time.Second
+	headWait = 60 * time.Second
+	// headDistrust is how long a minter whose head expired unfolded is not
+	// waited for again.
+	headDistrust = time.Hour
 	headWaitSend = 3 * time.Second
 )
 
@@ -339,7 +342,7 @@ func (s *Service) allowedNow(guildID, channelID string) (allowed []string, keys 
 	}
 	if botsOut {
 		for _, f := range ms.list {
-			if s.profiles[f].Bot && !st.BotDecided[f] {
+			if (s.profiles[f].Bot || s.declaredBots[f]) && !st.BotDecided[f] {
 				if declared == nil {
 					declared = map[string]bool{}
 				}
@@ -807,6 +810,7 @@ var accessKinds = map[string]bool{
 	"channel_access": true, "bot_mark": true, "ban": true, "unban": true,
 	"remove_member": true, "readmit": true, "role_assign": true,
 	"role_upsert": true, "role_delete": true, "transfer_owner": true, "claim_heir": true,
+	"thread_bind": true, "thread_unbind": true,
 }
 
 // govHead is this node's access head for a guild: the hash of the newest op
@@ -836,7 +840,7 @@ type pendingHead struct {
 func (s *Service) noteHead(guildID, channelID, minter, head string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.govHashes[guildID][head] || s.headsDistrust[guildID][minter] {
+	if s.govHashes[guildID][head] || time.Now().Before(s.headsDistrust[guildID][minter]) {
 		return
 	}
 	if s.headsPending == nil {
@@ -853,14 +857,25 @@ func (s *Service) noteHead(guildID, channelID, minter, head string) {
 	m[minter] = pendingHead{channel: channelID, head: head, until: time.Now().Add(headWait)}
 }
 
-// headsClear reports whether no unfolded head holds the channel back. Heads
-// since folded are dropped; one that expired marks its minter distrusted.
+// headsClear reports whether no unfolded head holds the channel back: one
+// named by a grant for the channel or for any parent it has, since a change
+// to who reads R is a change to who reads R's threads (review L4). Heads
+// since folded are dropped; one that expired marks its minter distrusted for
+// headDistrust (review L5: a minter whose op was only slow is waited for
+// again later).
 func (s *Service) headsClear(guildID, channelID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.headsPending[guildID]
+	if len(m) == 0 {
+		return true
+	}
 	now := time.Now()
 	clear := true
+	chans := []string{channelID}
+	if st, ok := s.accessStateLocked(guildID); ok {
+		chans = append(chans, st.parentsOf(channelID, s.recordParentLocked(guildID, channelID))...)
+	}
 	for minter, p := range m {
 		switch {
 		case s.govHashes[guildID][p.head]:
@@ -868,13 +883,13 @@ func (s *Service) headsClear(guildID, channelID string) bool {
 		case now.After(p.until):
 			delete(m, minter)
 			if s.headsDistrust == nil {
-				s.headsDistrust = map[string]map[string]bool{}
+				s.headsDistrust = map[string]map[string]time.Time{}
 			}
 			if s.headsDistrust[guildID] == nil {
-				s.headsDistrust[guildID] = map[string]bool{}
+				s.headsDistrust[guildID] = map[string]time.Time{}
 			}
-			s.headsDistrust[guildID][minter] = true
-		case p.channel == channelID:
+			s.headsDistrust[guildID][minter] = now.Add(headDistrust)
+		case containsStr(chans, p.channel):
 			clear = false
 		}
 	}

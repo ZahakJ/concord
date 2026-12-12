@@ -1520,6 +1520,17 @@
     </span>
     <button class="oos-act" onclick={retrySync}>Retry now</button>
   </div>
+{:else if activeGuild()?.ownerConflict}
+  <!-- The core refused an ownership op dated before a handover its signer
+       had already made (app/ownerpin.go): someone tried to rewrite who owns
+       this guild. Members who joined since may disagree about the owner. -->
+  <div class="oos-banner" role="status">
+    <span class="oos-dot"></span>
+    <span class="oos-text">
+      This device turned down changes dated before an earlier handover of this guild, signed by the member who handed it on.
+      It kept the owner it already knew. Members who joined since may see a different owner; check with them.
+    </span>
+  </div>
 {/if}
 
 {#if seatLines.length && !activeGuild()?.evicted}

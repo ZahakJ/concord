@@ -343,6 +343,30 @@ func NewID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// NewThreadID returns a thread id tied to its parent channel: eight random
+// bytes, then the first eight of a hash over the parent and those bytes. It
+// looks like any other id; ThreadOf finds the parent from the id alone, so no
+// unsigned record can move a thread out from under a restricted channel.
+func NewThreadID(parent string) string {
+	var n [8]byte
+	_, _ = rand.Read(n[:])
+	nonce := hex.EncodeToString(n[:])
+	return nonce + threadTag(parent, nonce)
+}
+
+// ThreadOf reports whether id was made by NewThreadID under parent.
+func ThreadOf(id, parent string) bool {
+	if len(id) != 32 || parent == "" {
+		return false
+	}
+	return id[16:] == threadTag(parent, id[:16])
+}
+
+func threadTag(parent, nonce string) string {
+	h := sha256.Sum256([]byte("concord/thread\x00" + parent + "\x00" + nonce))
+	return hex.EncodeToString(h[:8])
+}
+
 // NewGuild constructs a guild owned by ownerKey with a default #general channel.
 func NewGuild(name string, groupID, ownerKey []byte) Guild {
 	id := NewID()

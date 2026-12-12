@@ -1184,6 +1184,13 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		if !s.guildHasMember(guildID, fpr) {
 			continue
 		}
+		// A bot declaration only narrows who gets a key, but a false one
+		// about a person would keep them out until the owner decides: taken
+		// from the account itself or a trusted source only (review L3).
+		if p.Bot && (trusted || fpr == srcFpr) {
+			s.noteDeclaredBot(fpr)
+			s.autoMarkBot(guildID, fpr, false)
+		}
 		// An untrusted backfill may fill in profiles we don't know yet, but must not
 		// overwrite a member's cached identity. Trusted sources (owner/SyncHost) may
 		// refresh — and so may the member itself for its OWN row (fpr == srcFpr):

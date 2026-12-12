@@ -180,6 +180,21 @@ type GuildState struct {
 	// tie it to (chanaccess.go). A thread may be read only by who may read
 	// every parent it has, by record or by binding.
 	ThreadBinds map[string][]threadBind
+	// Held are access records the fold does not count but will not let go
+	// open (review O1, L2): a record from an earlier owner's reign that the
+	// current owner has not re-signed, or, while the owner is unverified, any
+	// channel an access op names. A held channel is restricted and only the
+	// current owner reads it. HeldBots are an earlier reign's bot decisions
+	// (account -> marked), kept for the new owner to re-sign: a held mark
+	// still counts as a bot, a held unmark is no decision.
+	Held     map[string]ChanACL
+	HeldBots map[string]bool
+	// handovers are the transfer_owner and claim_heir ops the fold applied,
+	// in order: what the service pins on first sight (review O2).
+	handovers []govOp
+	// accessOff refuses every access op: a guild whose owner is not pinned
+	// by its group id (review L1).
+	accessOff bool
 	// guildID is the guild this log belongs to, set by the replay entry point.
 	// The channel-access ops carry it and are refused when it does not match,
 	// or when the fold was not told (replayGuildOps without a guild).
@@ -218,6 +233,8 @@ func newGuildState() GuildState {
 		Bots:        map[string]bool{},
 		BotDecided:  map[string]bool{},
 		ThreadBinds: map[string][]threadBind{},
+		Held:        map[string]ChanACL{},
+		HeldBots:    map[string]bool{},
 	}
 }
 
@@ -341,9 +358,16 @@ func replayGuildOpsVerifying(owner []byte, ops []govOp, record bool, verify func
 // a guild (channel_access, bot_mark) need. Every service-level fold goes
 // through here; the guild-less forms above remain for tests of the older ops.
 func replayGuildOpsIn(guildID string, owner []byte, ops []govOp, record bool, verify func(govOp) bool) (GuildState, map[string]opVerdict) {
+	return replayGuildFold(guildID, true, owner, ops, record, verify)
+}
+
+// replayGuildFold is replayGuildOpsIn with channel access switched off for a
+// guild whose owner its group id does not pin (review L1).
+func replayGuildFold(guildID string, access bool, owner []byte, ops []govOp, record bool, verify func(govOp) bool) (GuildState, map[string]opVerdict) {
 	cur := identity.FingerprintOf(owner)
 	st := newGuildState()
 	st.guildID = guildID
+	st.accessOff = !access
 	var verdicts map[string]opVerdict
 	if record {
 		verdicts = make(map[string]opVerdict, len(ops))
@@ -361,6 +385,9 @@ func replayGuildOpsIn(guildID string, owner []byte, ops []govOp, record bool, ve
 		}
 	}
 	st.owner = cur
+	if len(owner) == 0 && access {
+		st.holdNamedChannels(ops, verify)
+	}
 	return st, verdicts
 }
 
@@ -560,6 +587,7 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		// A handover voids any standing heir designation: it was the OLD
 		// owner's trust decision, and the new owner names their own.
 		st.heir = ""
+		st.cutReign(o)
 	case "set_heir":
 		// Only the reigning owner pre-authorizes a successor (or revokes
 		// the designation with an empty Target). This is the involuntary-
@@ -593,6 +621,7 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		}
 		*curp = signer
 		st.heir = ""
+		st.cutReign(o)
 	case "category_create", "category_rename", "category_delete":
 		// AUDIT ONLY, and the same shape as the channel ops below: the category
 		// travels on the guild-meta lane, this records who decided it. It names
@@ -627,7 +656,7 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if o.Name == "" {
 			return false
 		}
-	case "channel_access", "bot_mark", "thread_bind":
+	case "channel_access", "bot_mark", "thread_bind", "thread_unbind":
 		return st.applyChanAccessOp(cur, signer, o)
 	default:
 		// An op type this build does not know folds to nothing, and says so.
