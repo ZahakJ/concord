@@ -1647,9 +1647,14 @@
     const noThirdParty = S.prefs.noThirdPartyIce !== false;
     let iceServers = callIce(null, { noThirdParty });
     let forceRelay = false;
+    let peerRelayOnly = false;
     try {
       const cfg = await api.callIceServers();
       iceServers = callIce(cfg?.iceServers, { noThirdParty });
+      // The browser suite's relay-only mode, set in the core's environment by
+      // the e2e harness alone (internal/app/ice.go): no server but the member
+      // relay, no candidate that is not relayed.
+      peerRelayOnly = cfg?.peerRelayOnly === true;
       const wantRelay = kind === "meeting" || S.prefs.hideCallIp === true;
       forceRelay = wantRelay && cfg?.relayAvailable === true;
       if (S.prefs.hideCallIp === true && !cfg?.relayAvailable && !hidIpNotice) {
@@ -1662,10 +1667,7 @@
     } catch {
       // stay on the default (no relay, and no server at all unless the user allowed the public one)
     }
-    // Test-only: relay-only ICE through the member relay and nothing else, so
-    // the browser suite can prove media crosses it (voice-member-relay spec).
-    // Nothing in the app sets this.
-    if (window.__concordPeerRelayOnly === true) {
+    if (peerRelayOnly) {
       iceServers = [];
       forceRelay = true;
     }

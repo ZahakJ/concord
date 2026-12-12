@@ -1184,7 +1184,9 @@ everything from before it is <em>held</em>: a held channel is closed to everyone
 the current owner, and a held bot mark still counts as a mark but not as the
 owner's decision. The new owner's client signs again, on its own, every held
 record and mark it already had, with the same value, when it folded the
-handover; this happens whether or not the build issues access ops, so an
+handover, and only if its copy of the log was caught up before then (a new
+device of the new owner cannot tell a record it had from one planted
+alongside the handover); this happens whether or not the build issues access ops, so an
 owner without the feature is not left with closed channels. Anything that
 arrived with the handover or after it is listed in the owner's channel access
 editor, worded, marked as having arrived after the handover, and is signed
@@ -1215,9 +1217,15 @@ device reaches cannot have a bogus handover pinned. When a pin does refuse
 something, the device cannot tell which owner is real, so it treats access as
 it does with an unverified owner: every channel any access op names is
 closed, to everyone, the owner included, and nothing restricted is sent open.
-The banner offers two ways out: keep the owner this device knew, or drop the
-pins and ask the members again, after which the fold re-judges both
-handovers. Before it is caught up a device pins nothing: a
+The banner offers one way out: keep the owner this device knew. That settles
+the pins, and from then on a rewrite against them by the same signer is
+refused without a new dispute, so a former owner cannot close the channels
+again and again. There is deliberately no &quot;ask the members again&quot;: it would
+drop the pins and let the backdated handover win, one click away on a
+prompt the attacker can raise. A device that pinned the wrong owner leaves
+the guild and joins again. The count is of accounts, so one person with two
+accounts in the guild counts twice; and in a guild of three, a member who is
+offline holds back pinning on a fresh device until they are back. Before it is caught up a device pins nothing: a
 former owner could otherwise send a fresh joiner a bogus later handover
 before the real one reached it, and the joiner would refuse the real one for
 good; unpinned, the fold simply re-judges when the real one arrives. Pins
@@ -1481,8 +1489,11 @@ signalling (<code>internal/mediarelay</code>).</p>
 desktop webview --TURN/TCP, loopback--------------------------------------+</code></pre>
 <p>The desktop runs pion's TURN server in-process. Its clients arrive as libp2p
 streams on <code>/concord/mediarelay/1.0.0</code> rather than as TCP connections, and its
-relayed addresses are in-memory queues at 192.0.2.1 (a documentation address
-nobody owns) rather than UDP sockets. Both webviews allocate on that one server,
+relayed addresses are in-memory queues rather than UDP sockets. Each allocation
+gets an address of its own in 192.0.2.0/24 (then 100.64.0.0/10), ranges no
+webview can reach any other way; one address per allocation matters because a
+TURN permission is granted per IP, and the relay admits a permission only
+towards a live allocation of the same call. Both webviews allocate on that one server,
 so the packets between their two allocations never leave the process. The relay
 binds no UDP port and has no code path that sends to an IP address, so it
 cannot be an open relay, an amplifier or a pivot; a test counts the process's
@@ -1492,16 +1503,24 @@ that copies bytes into the stream; it parses no TURN.</p>
 peer must be a member of a guild this node shares or a known contact, and not
 blocked. The first frame names a channel, and the desktop checks by its own MLS
 roster that the requester may take part in that channel's calls (<code>callMember</code>),
-and that the desktop is itself in that call: in this first stage it relays only
-calls it is an endpoint of. The answer is a TURN credential minted for that
+that the requester is in this node's voice roster for the room, that this
+node's own page has opened a connection to it (the page is what knows who is
+past a lock), and that the desktop is itself in that call: in this first stage
+it relays only calls it is an endpoint of. The answer is a TURN credential minted for that
 peer ID and that call, refused from any other connection: the TURN
 authentication handler maps each stream's synthetic client address back to the
 peer it came from. A credential must be used within 60 seconds and then lasts
 as long as its peer keeps passing the roster check, which runs again every 30
 seconds; a removed or banned member loses the relay within one check, closing
 for this service the gap in §13. Quotas: 8 tunnelled streams per node, 4 per
-peer per call, 4 Mbit/s per allocation and 20 Mbit/s per node, enforced by
-dropping, never by queueing.</p>
+peer per call, 16 streams still in their first frame, a per-peer rate on opening
+streams, 4 credentials per peer per call (the oldest one no live connection
+uses is retired), 4 Mbit/s per allocation and 20 Mbit/s per node, datagrams of
+at most 2 KiB, all enforced by dropping, never by queueing. A connection that
+has not authenticated within 5 seconds is cut, and so is one idle for 30.
+Identify advertises the protocol to every peer it talks to; libp2p offers no
+per-peer protocol list, so a stranger learns that a desktop serves, and is
+refused at the gate.</p>
 <p><strong>Which relay.</strong> Both ends must allocate on the same server, because a relayed
 address means something only inside it. Each side decides alone: whichever end
 serves (identify publishes the protocol only while the switch is on), and if
@@ -1512,8 +1531,8 @@ carries a call only when nothing direct connects. It is not a third party, so
 <p><strong>Over the rendezvous circuit.</strong> When the two cores have no direct libp2p
 connection either, the tunnel rides their circuit through the rendezvous as one
 more stream. The rendezvous then carries call ciphertext, as it already carries
-chat. The page holds video to 300 kbit/s on such a path and the relay drops
-anything above 512 kbit/s per allocation, so voice comes first and the
+chat. The page holds video to 300 kbit/s on such a path and the relay drops whole
+media frames above 512 kbit/s each way on a connection that rides a circuit, so voice comes first and the
 rendezvous's small machine is not asked to carry video calls. The client gives
 hole punching a second before it commits a tunnel to a circuit, since a stream
 stays on the connection it was opened on. libp2p prefers QUIC where both ends

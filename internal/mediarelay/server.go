@@ -35,6 +35,17 @@ type Config struct {
 	Admit func(p peer.ID, channel string) error
 }
 
+// public turns an internal error into one a requester may see.
+func public(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrRefused), errors.Is(err, ErrQuota), errors.Is(err, ErrClosed):
+		return err
+	}
+	return ErrQuota // a listener that would not bind, and the like
+}
+
 // Server is the desktop half: pion/turn behind libp2p streams and a loopback
 // listener, one TURN server and one in-memory switch per call.
 type Server struct {
@@ -44,26 +55,71 @@ type Server struct {
 	mu      sync.Mutex
 	calls   map[string]*call
 	streams int // tunnelled streams, all calls
+	pending int // streams still in their first frame (or waiting on Admit)
 	seq     uint32
 	closed  bool
+	opens   map[peer.ID]*opener // per-peer stream rate
 
 	// Tunables, for tests.
-	recheck  time.Duration
-	idle     time.Duration
-	grantTTL time.Duration
+	recheck   time.Duration
+	idle      time.Duration
+	grantTTL  time.Duration
+	authWait  time.Duration
+	admitWait time.Duration
+}
+
+// opener is a per-peer token bucket on opening streams, in streams.
+type opener struct {
+	tokens float64
+	last   time.Time
 }
 
 // NewServer returns a relay with no calls. It binds nothing until a grant is
 // asked for.
 func NewServer(cfg Config) *Server {
 	return &Server{
-		cfg:      cfg,
-		global:   newBucket(func() float64 { return globalRate }),
-		calls:    map[string]*call{},
-		recheck:  recheckEvery,
-		idle:     idleAfter,
-		grantTTL: grantTTL,
+		cfg:       cfg,
+		global:    newBucket(func() float64 { return globalRate }),
+		calls:     map[string]*call{},
+		opens:     map[peer.ID]*opener{},
+		recheck:   recheckEvery,
+		idle:      idleAfter,
+		grantTTL:  grantTTL,
+		authWait:  authWait,
+		admitWait: admitWait,
 	}
+}
+
+// allowOpen spends one of p's stream openings, or refuses.
+func (s *Server) allowOpen(p peer.ID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	o := s.opens[p]
+	if o == nil {
+		if len(s.opens) >= 256 {
+			for id, x := range s.opens { // forget the peers that are full again
+				if x.tokens+now.Sub(x.last).Seconds()*opensPerSecond >= opensBurst {
+					delete(s.opens, id)
+				}
+			}
+			if len(s.opens) >= 256 {
+				return false
+			}
+		}
+		o = &opener{tokens: opensBurst, last: now}
+		s.opens[p] = o
+	}
+	o.tokens += now.Sub(o.last).Seconds() * opensPerSecond
+	if o.tokens > opensBurst {
+		o.tokens = opensBurst
+	}
+	o.last = now
+	if o.tokens < 1 {
+		return false
+	}
+	o.tokens--
+	return true
 }
 
 // Errors a requester may see. They name the rule, never the roster.
@@ -105,7 +161,7 @@ type grant struct {
 func (s *Server) LocalGrant(channel string) (Grant, error) {
 	c, g, err := s.grant(s.cfg.Self, channel)
 	if err != nil {
-		return Grant{}, err
+		return Grant{}, public(err)
 	}
 	return Grant{
 		URL:        fmt.Sprintf("turn:127.0.0.1:%d?transport=tcp", c.port),
@@ -155,11 +211,17 @@ func (s *Server) grant(p peer.ID, channel string) (*call, *grant, error) {
 		}
 	}
 	if len(mine) >= maxGrantsPerPeer {
-		// Make room by retiring the oldest credential nothing has used yet.
-		// One in use stays: its allocation refreshes with it.
+		// Make room by retiring the oldest credential no live connection is
+		// using. One in use stays: its allocation refreshes with it.
+		inUse := map[string]bool{}
+		for _, cn := range c.conns {
+			if cn.user != "" {
+				inUse[cn.user] = true
+			}
+		}
 		var oldest *grant
 		for _, o := range mine {
-			if !o.used && (oldest == nil || o.minted.Before(oldest.minted)) {
+			if !inUse[o.user] && (oldest == nil || o.minted.Before(oldest.minted)) {
 				oldest = o
 			}
 		}
@@ -206,7 +268,7 @@ func (s *Server) callFor(channel string) (*call, error) {
 	}
 	c, err := s.newCall(channel)
 	if err != nil {
-		return nil, err
+		return nil, public(err)
 	}
 	s.calls[channel] = c
 	go c.watch()
@@ -222,12 +284,7 @@ func (s *Server) newCall(channel string) (*call, error) {
 		conns:   map[string]*conn{},
 		perPeer: map[peer.ID]int{},
 	}
-	c.sw = newSwitch(func() float64 {
-		if c.circuit.Load() {
-			return circuitRate
-		}
-		return allocRate
-	}, s.global)
+	c.sw = newSwitch(func() float64 { return allocRate }, s.global)
 	c.tunnel = &tunnelListener{ch: make(chan net.Conn), done: make(chan struct{})}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -243,8 +300,8 @@ func (s *Server) newCall(channel string) (*call, error) {
 		LoggerFactory: lf,
 		AuthHandler:   c.auth,
 		ListenerConfigs: []turn.ListenerConfig{
-			{Listener: c.tunnel, RelayAddressGenerator: gen, PermissionHandler: permit},
-			{Listener: c.loop, RelayAddressGenerator: gen, PermissionHandler: permit},
+			{Listener: c.tunnel, RelayAddressGenerator: gen, PermissionHandler: c.sw.permit},
+			{Listener: c.loop, RelayAddressGenerator: gen, PermissionHandler: c.sw.permit},
 		},
 	})
 	if err != nil {
@@ -284,39 +341,64 @@ func (c *call) auth(user, rlm string, src net.Addr) ([]byte, bool) {
 // HandleStream serves one inbound /concord/mediarelay stream.
 func (s *Server) HandleStream(st network.Stream) {
 	p := st.Conn().RemotePeer()
-	if s.cfg.Gate == nil || !s.cfg.Gate(p) {
+	if s.cfg.Gate == nil || !s.cfg.Gate(p) || !s.allowOpen(p) {
 		_ = st.Reset()
 		return
 	}
+	// Streams still in their first frame are bounded too: a grant stream
+	// may wait on Admit for a few seconds.
+	s.mu.Lock()
+	if s.pending >= maxPending {
+		s.mu.Unlock()
+		_ = st.Reset()
+		return
+	}
+	s.pending++
+	s.mu.Unlock()
+	handed := false
+	defer func() {
+		if !handed {
+			s.mu.Lock()
+			s.pending--
+			s.mu.Unlock()
+		}
+	}()
 	_ = st.SetReadDeadline(time.Now().Add(headerWait))
 	var req request
 	if err := readMsg(st, &req); err != nil {
 		_ = st.Reset()
 		return
 	}
-	limited := OnCircuit(st.Conn())
-	_ = st.SetWriteDeadline(time.Now().Add(headerWait))
+	circuit := OnCircuit(st.Conn())
 	switch req.Op {
 	case opGrant:
+		// The far page may ask a moment before this node's own page has let
+		// that peer into the call (Admit says so): wait a little for it.
 		c, g, err := s.grant(p, req.Channel)
+		for until := time.Now().Add(s.admitWait); errors.Is(err, ErrRefused) && time.Now().Before(until); {
+			time.Sleep(admitPoll)
+			c, g, err = s.grant(p, req.Channel)
+		}
+		_ = st.SetWriteDeadline(time.Now().Add(headerWait))
 		if err != nil {
-			_ = writeMsg(st, reply{Err: err.Error()})
+			_ = writeMsg(st, reply{Err: public(err).Error()})
 			_ = st.Close()
 			return
 		}
-		if limited {
+		if circuit {
 			c.circuit.Store(true)
 		}
 		_ = writeMsg(st, reply{OK: true, User: g.user, Pass: g.pass})
 		_ = st.Close()
 	case opTURN:
-		cn, c, err := s.openTunnel(p, req.Channel, st)
+		_ = st.SetWriteDeadline(time.Now().Add(headerWait))
+		cn, c, err := s.openTunnel(p, req.Channel, st, circuit)
 		if err != nil {
-			_ = writeMsg(st, reply{Err: err.Error()})
+			_ = writeMsg(st, reply{Err: public(err).Error()})
 			_ = st.Close()
 			return
 		}
-		if limited {
+		if circuit {
 			c.circuit.Store(true)
 		}
 		if err := writeMsg(st, reply{OK: true}); err != nil {
@@ -324,6 +406,10 @@ func (s *Server) HandleStream(st network.Stream) {
 			return
 		}
 		_ = st.SetDeadline(time.Time{})
+		s.mu.Lock()
+		s.pending--
+		s.mu.Unlock()
+		handed = true
 		select {
 		case c.tunnel.ch <- cn:
 		case <-c.tunnel.done:
@@ -340,49 +426,65 @@ func (s *Server) HandleStream(st network.Stream) {
 // pion keys an allocation by the client's five-tuple and builds it only from a
 // *net.TCPAddr or *net.UDPAddr: any other net.Addr type collapses every client
 // onto one tuple. So every stream gets a distinct address in TEST-NET-2
-// (198.51.100.0/24), and the call's table maps it back to the peer.
-func (s *Server) openTunnel(p peer.ID, channel string, st network.Stream) (*conn, *call, error) {
+// (198.51.100.0/24), and the call's table maps it back to the peer. An address
+// still held by a live stream is never handed out again, however far the
+// counter has wrapped: that would hand the new stream the old one's
+// allocation and credential.
+func (s *Server) openTunnel(p peer.ID, channel string, st network.Stream, circuit bool) (*conn, *call, error) {
 	if err := s.admit(p, channel); err != nil {
 		return nil, nil, err
 	}
 	s.mu.Lock()
 	c := s.calls[channel]
+	s.mu.Unlock()
 	if c == nil {
 		// A TURN stream comes after a grant, which started the call.
-		s.mu.Unlock()
 		return nil, nil, ErrRefused
 	}
-	if s.streams >= maxStreams {
-		s.mu.Unlock()
-		return nil, nil, ErrQuota
+	cn := &conn{Conn: streamConn{st}, peer: p, local: &net.TCPAddr{IP: relayIP, Port: 3478}, stream: st}
+	if circuit {
+		// Voice and low-bitrate video only, in each direction of this
+		// connection: it rides somebody's relay circuit.
+		cn.limit = newBucket(func() float64 { return circuitRate })
+		cn.limitOut = newBucket(func() float64 { return circuitRate })
 	}
-	s.seq++
-	n := s.seq
-	s.mu.Unlock()
-
-	remote := &net.TCPAddr{IP: net.IPv4(198, 51, 100, byte(1+(n/60000)%250)), Port: int(1024 + n%60000)}
-	cn := &conn{Conn: streamConn{st}, peer: p, remote: remote, local: &net.TCPAddr{IP: relayIP, Port: 3478}, stream: st}
 	cn.touch()
 
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.perPeer[p] >= maxStreamsPerPeer {
-		c.mu.Unlock()
 		return nil, nil, ErrQuota
 	}
 	s.mu.Lock()
 	if s.streams >= maxStreams || s.calls[channel] != c {
 		s.mu.Unlock()
-		c.mu.Unlock()
+		return nil, nil, ErrQuota
+	}
+	var remote *net.TCPAddr
+	for tries := 0; tries < 64; tries++ {
+		s.seq++
+		n := s.seq
+		a := &net.TCPAddr{IP: net.IPv4(198, 51, 100, byte(1+(n/60000)%250)), Port: int(1024 + n%60000)}
+		if c.conns[a.String()] == nil {
+			remote = a
+			break
+		}
+	}
+	if remote == nil {
+		s.mu.Unlock()
 		return nil, nil, ErrQuota
 	}
 	s.streams++
 	s.mu.Unlock()
+	cn.remote = remote
+	key := remote.String()
 	c.perPeer[p]++
-	c.conns[remote.String()] = cn
-	c.mu.Unlock()
+	c.conns[key] = cn
 	cn.release = func() {
 		c.mu.Lock()
-		delete(c.conns, remote.String())
+		if c.conns[key] == cn {
+			delete(c.conns, key)
+		}
 		c.perPeer[p]--
 		if c.perPeer[p] <= 0 {
 			delete(c.perPeer, p)
@@ -392,7 +494,21 @@ func (s *Server) openTunnel(p peer.ID, channel string, st network.Stream) (*conn
 		s.streams--
 		s.mu.Unlock()
 	}
+	c.cutIfSilent(cn)
 	return cn, c, nil
+}
+
+// cutIfSilent closes cn unless it has authenticated within authWait: a
+// connection holding a slot without a credential is holding it for nothing.
+func (c *call) cutIfSilent(cn *conn) {
+	time.AfterFunc(c.s.authWait, func() {
+		c.mu.Lock()
+		authed := cn.user != ""
+		c.mu.Unlock()
+		if !authed {
+			_ = cn.Close()
+		}
+	})
 }
 
 // watch rechecks the call's members and cuts idle connections, until the call
@@ -539,12 +655,21 @@ type conn struct {
 	last          atomic.Int64
 	once          sync.Once
 	release       func()
+
+	// limit and limitOut cap the media each way on a connection that rides a
+	// relay circuit; nil elsewhere. Only whole data frames are dropped, so
+	// the TURN conversation itself is never cut short.
+	limit, limitOut *bucket
+	fr              frames
 }
 
 func (c *conn) touch()                { c.last.Store(time.Now().UnixNano()) }
 func (c *conn) lastActive() time.Time { return time.Unix(0, c.last.Load()) }
 
 func (c *conn) Read(b []byte) (int, error) {
+	if c.limit != nil {
+		return c.fr.read(c, b)
+	}
 	n, err := c.Conn.Read(b)
 	if n > 0 {
 		c.touch()
@@ -553,6 +678,9 @@ func (c *conn) Read(b []byte) (int, error) {
 }
 
 func (c *conn) Write(b []byte) (int, error) {
+	if c.limitOut != nil && isData(b) && !c.limitOut.take(len(b)) {
+		return len(b), nil // dropped, as a datagram over the rate would be
+	}
 	n, err := c.Conn.Write(b)
 	if n > 0 {
 		c.touch()
@@ -625,6 +753,12 @@ func (l *loopListener) Accept() (net.Conn, error) {
 			_ = tc.SetNoDelay(true)
 		}
 		c := l.c
+		select {
+		case <-c.done:
+			_ = raw.Close()
+			return nil, net.ErrClosed
+		default:
+		}
 		cn := &conn{Conn: raw, peer: c.s.cfg.Self, local: raw.LocalAddr(), remote: raw.RemoteAddr()}
 		cn.touch()
 		key := raw.RemoteAddr().String()
@@ -645,6 +779,7 @@ func (l *loopListener) Accept() (net.Conn, error) {
 			c.loops--
 			c.mu.Unlock()
 		}
+		c.cutIfSilent(cn)
 		return cn, nil
 	}
 }

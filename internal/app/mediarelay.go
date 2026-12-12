@@ -1,7 +1,7 @@
 package app
 
 // The call media relay, app side (see internal/mediarelay for the mechanism
-// and docs/DESIGN.md §9.4 for the reasoning).
+// and docs/DESIGN.md §9.3 for the reasoning).
 //
 // Stage 1 is the endpoint relay: a desktop carries the media of calls it is
 // itself in, for a caller who cannot reach it directly (a phone behind carrier
@@ -28,6 +28,10 @@ type mediaRelay struct {
 	server *mediarelay.Server // nil on a phone
 	client *mediarelay.Client
 	on     atomic.Bool // the switch, desktop only
+	// letIn holds, per call, the peers this node's own page has asked a relay
+	// for (CallRelayFor): the page is what knows who is past a lock, so a
+	// peer it never connected to is not relayed for. Guarded by mu.
+	letIn map[string]map[peer.ID]bool
 }
 
 // CallRelay is one extra ICE server for one peer connection of a call.
@@ -117,8 +121,11 @@ func (s *Service) mediaRelayGate(p peer.ID) bool {
 
 // mediaRelayAdmit decides whether p may relay through this node for
 // channelID now, and is asked again every 30 seconds while it does: the switch
-// is on, this node is in that call (stage 1: endpoint relay only), and p's
-// account is a member of the call by this node's own MLS roster.
+// is on, this node is in that call (stage 1: endpoint relay only), p's account
+// is a member of the call by this node's own MLS roster, p is in this node's
+// voice roster for the room (heard announcing a join within its TTL), and
+// this node's page has opened a connection to p, which it does only past the
+// room's lock.
 func (s *Service) mediaRelayAdmit(p peer.ID, channelID string) error {
 	if !s.relay.on.Load() {
 		return errRelayOff
@@ -133,7 +140,40 @@ func (s *Service) mediaRelayAdmit(p peer.ID, channelID string) error {
 	if s.IsBlocked(fpr) || !s.callMember(channelID, fpr) {
 		return errors.New("app: not a member of that call")
 	}
+	if !s.inVoiceRoster(channelID, p) {
+		return errors.New("app: not in the room")
+	}
+	s.relay.mu.Lock()
+	let := s.relay.letIn[channelID][p]
+	s.relay.mu.Unlock()
+	if !let {
+		return errors.New("app: not let into the call by this page")
+	}
 	return nil
+}
+
+// inVoiceRoster reports whether p has announced a join in channelID recently
+// enough to count as in the room (voiceroom.go).
+func (s *Service) inVoiceRoster(channelID string, p peer.ID) bool {
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	at, ok := s.voicePeers[channelID][p]
+	return ok && time.Since(at) <= voicePeerTTL
+}
+
+// letIntoRelay records that this node's page connects to p in channelID.
+func (s *Service) letIntoRelay(channelID string, p peer.ID) {
+	s.relay.mu.Lock()
+	defer s.relay.mu.Unlock()
+	if s.relay.letIn == nil {
+		s.relay.letIn = map[string]map[peer.ID]bool{}
+	}
+	if s.relay.letIn[channelID] == nil {
+		s.relay.letIn[channelID] = map[peer.ID]bool{}
+	}
+	if len(s.relay.letIn[channelID]) < 64 {
+		s.relay.letIn[channelID][p] = true
+	}
 }
 
 // CallRelayFor returns the relay a peer connection to peerID in channelID's
@@ -164,6 +204,7 @@ func (s *Service) CallRelayFor(channelID, peerID string) (*CallRelay, error) {
 	peerServes := s.host.ServesMediaRelay(pid)
 	switch {
 	case selfServes && (!peerServes || self < pid):
+		s.letIntoRelay(channelID, pid)
 		g, err := s.relay.server.LocalGrant(channelID)
 		if err != nil {
 			return nil, nil
@@ -196,6 +237,9 @@ func callRelay(g mediarelay.Grant, relay peer.ID) *CallRelay {
 // endCallRelay closes this node's relay state for a call it left: the pipes
 // it used and the relay it served.
 func (s *Service) endCallRelay(channelID string) {
+	s.relay.mu.Lock()
+	delete(s.relay.letIn, channelID)
+	s.relay.mu.Unlock()
 	if s.relay.client != nil {
 		s.relay.client.CloseChannel(channelID)
 	}
