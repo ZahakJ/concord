@@ -1,12 +1,12 @@
-// The phone composer's chrome leaves room for the conversation: the + sheet
-// stays inside the screen above the composer, and Formatting is one row of
+// The phone composer's chrome leaves room for the conversation: the Attach
+// panel + opens stays inside the screen, and Formatting is one row of
 // finger-sized buttons (it wrapped to three rows, ~150px, which with the
 // keyboard up left about a hundred pixels of feed). Appearance on a phone does
 // not offer the desktop's window layouts, which do nothing there, and a page
 // opened from the You tab stays inside that tab.
 import { test } from "../harness.mjs";
 
-test("phone: the + sheet fits, Formatting is one row, and Layout is not offered", async ({ world, assert, step, waitFor, shot }) => {
+test("phone: the Attach panel fits, Formatting is one row, and Layout is not offered", async ({ world, assert, step, waitFor, shot }) => {
   const [alice] = await world.peers(1);
   const g = await world.guild({ name: "Pocket", members: [alice] });
   const ch = g.allChannels[0];
@@ -18,19 +18,23 @@ test("phone: the + sheet fits, Formatting is one row, and Layout is not offered"
   await a.composer().tap();
   await a.composer().fill("washi paper and PVA");
 
-  step("The + sheet opens inside the viewport");
-  await page.getByRole("button", { name: /^Attach a file/ }).tap();
-  const formatting = page.getByRole("button", { name: "Formatting" });
-  await formatting.waitFor({ state: "visible" });
-  // Polled: the sheet slides up from below the edge before it settles.
+  step("+ opens the Attach panel inside the viewport");
+  await page.getByRole("button", { name: "Add photos and more" }).tap();
+  const dock = page.locator("#composer-dock");
+  await dock.waitFor({ state: "visible" });
+  // Polled: the panel rises into the keyboard's place before it settles.
   const inside = async () => {
-    const r = await page.locator(".bs-sheet").last().evaluate((e) => {
+    const r = await dock.evaluate((e) => {
       const b = e.getBoundingClientRect();
       return { top: b.top, bottom: b.bottom, left: b.left, right: b.right };
     });
     return r.top >= 0 && r.bottom <= 450 + 1 && r.left >= 0 && r.right <= 390 + 1 && r;
   };
-  await waitFor(inside, { message: "the + sheet settled inside the viewport" });
+  await waitFor(inside, { message: "the Attach panel settled inside the viewport" });
+  // Formatting is on its More page, two taps from +.
+  await page.getByRole("button", { name: "More to add" }).tap();
+  const formatting = page.getByRole("group", { name: "More to add" }).getByRole("button", { name: /Formatting$/ });
+  await formatting.waitFor({ state: "visible" });
 
   step("Formatting is a single row of 44px buttons");
   await formatting.tap();
