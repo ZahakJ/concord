@@ -295,13 +295,17 @@ type botHarness struct {
 	done  chan error
 }
 
-func startBot(t *testing.T, ctx context.Context, svc botService) *botHarness {
+func startBot(t *testing.T, ctx context.Context, svc botService, setup ...func(*bot)) *botHarness {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	h := &botHarness{t: t, in: inW, lines: make(chan map[string]any, 256), done: make(chan error, 1)}
 	go func() {
-		err := newBot(svc).run(ctx, inR, outW)
+		b := newBot(svc)
+		for _, f := range setup {
+			f(b)
+		}
+		err := b.run(ctx, inR, outW)
 		_ = outW.Close()
 		h.done <- err
 	}()
@@ -774,6 +778,7 @@ func TestBotAttachRoutesLikeTheComposer(t *testing.T) {
 	f := &fakeService{guilds: testGuilds()[:1], members: map[string][]string{}}
 	b := newBot(f)
 	b.home = filepath.Join(dir, "home")
+	b.filesRoot = dir
 
 	ids, err := b.attach("c1", botCommand{Files: []string{pic, doc, big}, Text: "look", ReplyTo: "m0"})
 	if err != nil {
@@ -849,6 +854,10 @@ func TestBotAttachRefusesBadPaths(t *testing.T) {
 	f := &fakeService{}
 	b := newBot(f)
 	b.home = home
+	if _, err := b.attach("c1", botCommand{Files: []string{ok}}); err == nil || !strings.Contains(err.Error(), "CONCORD_BOT_FILES") {
+		t.Fatalf("with no CONCORD_BOT_FILES, attach must be off: %v", err)
+	}
+	b.filesRoot = dir
 	for p, want := range map[string]string{
 		"ok.txt":                                 "absolute",
 		link:                                     "symlink",

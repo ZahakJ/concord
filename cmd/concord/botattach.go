@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -46,15 +48,26 @@ type botFile struct {
 	mime string
 }
 
-// openBotFile opens a file the bot was asked to send. The path must be
-// absolute and name a regular file, not a symlink, a device or a FIFO. It must
-// not reach into the bot's own identity: the top level of its data directory
-// (keystore, database) and the MLS state under it are refused wherever the
-// path that names them leads from. With CONCORD_BOT_FILES set, the file's real
-// path must also lie under that directory, so a symlinked directory cannot
-// lead out of it.
+// openBotFile opens a file the bot was asked to send.
+//
+// root (CONCORD_BOT_FILES) is the one directory a bot may send from; with none
+// set, attach is off. The path must be absolute and name a regular file, not
+// a symlink, a device or a FIFO. Everything that decides is read from the
+// file as opened, not from the path that named it: its real path (the
+// descriptor's, where the system says it) must lie under root and outside
+// /proc, /sys and /dev, and the file must not be one the bot's identity is
+// made of (a file at the top of home, the data directory, or anything under
+// its mls folder), compared by file identity, so a hard link or a second
+// mount of the data directory is still refused.
 func openBotFile(p, home, root string) (*botFile, error) {
-	if !filepath.IsAbs(p) {
+	switch {
+	case root == "":
+		return nil, errors.New("sending files is off: set CONCORD_BOT_FILES to the directory this bot may send from")
+	case !filepath.IsAbs(root):
+		return nil, fmt.Errorf("CONCORD_BOT_FILES %q is not an absolute path", root)
+	case home == "" || !filepath.IsAbs(home):
+		return nil, fmt.Errorf("the bot's data directory %q is not an absolute path", home)
+	case !filepath.IsAbs(p):
 		return nil, fmt.Errorf("%q: the path must be absolute", p)
 	}
 	p = filepath.Clean(p)
@@ -68,37 +81,94 @@ func openBotFile(p, home, root string) (*botFile, error) {
 	if !lst.Mode().IsRegular() {
 		return nil, fmt.Errorf("%q is not a regular file", p)
 	}
-	real, err := filepath.EvalSymlinks(p)
-	if err != nil {
-		return nil, err
-	}
-	if home != "" && inBotIdentity(real, realDir(home)) {
-		return nil, fmt.Errorf("%q is part of the bot's own identity and is never sent", p)
-	}
-	if root != "" && !within(real, realDir(root)) {
-		return nil, fmt.Errorf("%q is outside CONCORD_BOT_FILES", p)
-	}
 	// Non-blocking, so a FIFO swapped in after the check cannot hang the bot;
 	// SameFile below then refuses it.
-	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
+	}
+	refuse := func(format string, a ...any) (*botFile, error) {
+		_ = f.Close()
+		return nil, fmt.Errorf(format, a...)
 	}
 	fst, err := f.Stat()
 	if err != nil || !os.SameFile(lst, fst) || !fst.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("%q changed while it was being opened", p)
+		return refuse("%q changed while it was being opened", p)
+	}
+	real, err := openedPath(f, p)
+	if err != nil {
+		return refuse("%q: cannot tell where it is: %v", p, err)
+	}
+	for _, sys := range []string{"/proc", "/sys", "/dev"} {
+		if within(real, sys) {
+			return refuse("%q is a system file and is never sent", p)
+		}
+	}
+	if !within(real, realDir(root)) {
+		return refuse("%q is outside CONCORD_BOT_FILES", p)
+	}
+	if inBotIdentity(real, realDir(home)) || isIdentityFile(fst, realDir(home)) {
+		return refuse("%q is part of the bot's own identity and is never sent", p)
 	}
 	size := fst.Size()
 	switch {
 	case size == 0:
-		_ = f.Close()
-		return nil, fmt.Errorf("%q is empty; there is nothing in it to send", p)
+		return refuse("%q is empty; there is nothing in it to send", p)
 	case size > app.MaxDirectFileSize:
-		_ = f.Close()
-		return nil, fmt.Errorf("%q is over the %d GB a file can be", p, app.MaxDirectFileSize>>30)
+		return refuse("%q is over the %d GB a file can be", p, app.MaxDirectFileSize>>30)
 	}
 	return &botFile{f: f, name: filepath.Base(p), size: size, mime: mimeOf(p, f)}, nil
+}
+
+// openedPath is where an open file really is: the descriptor's own path on
+// Linux, which no later rename or swapped directory can change, and the
+// resolved name elsewhere.
+func openedPath(f *os.File, p string) (string, error) {
+	if runtime.GOOS == "linux" {
+		return os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// maxIdentityScan bounds the walk of the mls folder; past it, everything left
+// is assumed to be identity and the check refuses rather than guesses.
+const maxIdentityScan = 10000
+
+// isIdentityFile reports whether fi is the same file as one the bot's identity
+// is made of, by device and inode, wherever else it is linked or mounted.
+func isIdentityFile(fi os.FileInfo, home string) bool {
+	ents, err := os.ReadDir(home)
+	if err != nil {
+		return false // no data directory, no identity in it
+	}
+	same := func(e fs.DirEntry) bool {
+		if !e.Type().IsRegular() {
+			return false
+		}
+		info, err := e.Info()
+		return err == nil && os.SameFile(fi, info)
+	}
+	for _, e := range ents {
+		if same(e) {
+			return true
+		}
+	}
+	n, hit := 0, false
+	_ = filepath.WalkDir(filepath.Join(home, "mls"), func(_ string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if n++; n > maxIdentityScan {
+			hit = true
+			return fs.SkipAll
+		}
+		if same(e) {
+			hit = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return hit
 }
 
 func realDir(d string) string {
