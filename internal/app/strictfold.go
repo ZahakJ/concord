@@ -350,6 +350,7 @@ func strictPass(guildID string, owner []byte, ordered []govOp, set *sealSet, spa
 	cur := identity.FingerprintOf(owner)
 	st := newGuildState()
 	st.guildID = guildID
+	st.bindFloor = bindFloorOf(guildID, ordered, func(govOp) bool { return true })
 	needs := map[string]bool{}
 	reducedAt := map[string]int{}
 	last := map[string]int{}

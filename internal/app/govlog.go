@@ -202,7 +202,7 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 			Target:      o.Target,
 			RoleID:      o.RoleID,
 			RoleName:    roleNames[o.RoleID],
-			Color:       o.Color,
+			Color:       logColor(o),
 			Perms:       o.Perms,
 			Position:    o.Position,
 			Add:         o.Add,
@@ -346,4 +346,13 @@ func (s *Service) ModerationDetails(guildID string, types ...string) map[string]
 		out[fpr] = d
 	}
 	return out
+}
+
+// logColor is an op's Color as the log shows it: a membership op's guild
+// binding is not a color.
+func logColor(o govOp) string {
+	if boundMembershipOps[o.Type] {
+		return ""
+	}
+	return o.Color
 }
