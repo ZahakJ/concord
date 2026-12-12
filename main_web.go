@@ -14,7 +14,6 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -22,8 +21,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -269,33 +266,4 @@ func startupLine(addr, launchSock string, terminal bool, mint func() string) str
 func stdoutIsTerminal() bool {
 	fi, err := os.Stdout.Stat()
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
-
-// carriedToken reads the access token a restart handed over on the descriptor
-// bridge.TokenFDEnv names, closes it, and drops the variable so nothing this
-// process starts inherits it. Anything but a plain hex token is ignored.
-func carriedToken() string {
-	v := os.Getenv(bridge.TokenFDEnv)
-	if v == "" {
-		return ""
-	}
-	_ = os.Unsetenv(bridge.TokenFDEnv)
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 3 {
-		return ""
-	}
-	f := os.NewFile(uintptr(n), "carried-token")
-	if f == nil {
-		return ""
-	}
-	defer f.Close()
-	buf, _ := io.ReadAll(io.LimitReader(f, 256))
-	tok := strings.TrimSpace(string(buf))
-	if len(tok) < 32 {
-		return ""
-	}
-	if _, err := hex.DecodeString(tok); err != nil {
-		return ""
-	}
-	return tok
 }

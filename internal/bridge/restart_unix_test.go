@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // A self-update restart re-executes in place, and the new image used to mint a
@@ -17,7 +19,7 @@ import (
 func TestARestartCarriesTheTokenOnAPipe(t *testing.T) {
 	const tok = "0123456789abcdef0123456789abcdef"
 	b := &Bridge{CarryToken: func() string { return tok }}
-	env := b.carryToken([]string{"HOME=/x", TokenFDEnv + "=99"})
+	env, fd := b.carryToken([]string{"HOME=/x", TokenFDEnv + "=99"})
 	var fds []string
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, TokenFDEnv+"="); ok {
@@ -28,6 +30,20 @@ func TestARestartCarriesTheTokenOnAPipe(t *testing.T) {
 		t.Fatalf("environment carries %v", fds)
 	}
 	n, _ := strconv.Atoi(fds[0])
+	if n != fd {
+		t.Fatalf("the environment names %d, the restart would open up %d", n, fd)
+	}
+	// Close-on-exec until the exec itself: a child the core starts meanwhile
+	// (a browser opened, an updater) must not walk off with the token.
+	if flags, err := unix.FcntlInt(uintptr(n), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
+		t.Fatalf("the token's pipe would cross into any child: flags %#x, %v", flags, err)
+	}
+	if err := inheritFD(n); err != nil {
+		t.Fatal(err)
+	}
+	if flags, _ := unix.FcntlInt(uintptr(n), unix.F_GETFD, 0); flags&unix.FD_CLOEXEC != 0 {
+		t.Fatal("opened up for the exec, the pipe is still close-on-exec")
+	}
 	f := os.NewFile(uintptr(n), "carried")
 	defer f.Close()
 	buf := make([]byte, 128)
@@ -37,7 +53,11 @@ func TestARestartCarriesTheTokenOnAPipe(t *testing.T) {
 	}
 	// Nothing to carry: nothing on the environment.
 	b.CarryToken = nil
-	for _, kv := range b.carryToken([]string{TokenFDEnv + "=7"}) {
+	env, fd = b.carryToken([]string{TokenFDEnv + "=7"})
+	if fd != -1 {
+		t.Fatalf("a restart with no token opened descriptor %d", fd)
+	}
+	for _, kv := range env {
 		if strings.HasPrefix(kv, TokenFDEnv) {
 			t.Fatalf("a restart with no token still names a descriptor: %s", kv)
 		}

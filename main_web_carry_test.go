@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/bridge"
 )
@@ -35,5 +36,23 @@ func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
 	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(r.Fd())))
 	if got := carriedToken(); got != "" {
 		t.Errorf("took %q from a descriptor that carried no token", got)
+	}
+
+	// The pipe's other end still open somewhere (a child that inherited it
+	// from a core built before the pipe was close-on-exec): the token is
+	// taken in one read, not by waiting for an end that never comes.
+	r, w, _ = os.Pipe()
+	defer w.Close()
+	_, _ = w.WriteString(tok)
+	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(r.Fd())))
+	got := make(chan string, 1)
+	go func() { got <- carriedToken() }()
+	select {
+	case g := <-got:
+		if g != tok {
+			t.Errorf("carried token %q with the write end open", g)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the new core hung reading a pipe whose write end is still open")
 	}
 }
