@@ -25,6 +25,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -235,4 +236,67 @@ func serveLaunchSocket(runDir, addr string, mint func() string) (path string, st
 		})
 	}
 	return path, stop, nil
+}
+
+// openRunning asks a Concord already running on addr for a launch code, over
+// its launch socket in <runDir>/concord, and returns the address to open with
+// it. False when nothing answers there: no runtime directory, a unix-socket
+// listener, no socket, a stale one, or a directory or socket that is not this
+// user's. The address opened is built from addr, never from the answer, and
+// the answer must look like a code this program mints (32 hex digits), so a
+// socket that is not ours can at worst fail to open anything.
+func openRunning(runDir, addr string) (string, bool) {
+	if runDir == "" || strings.HasPrefix(addr, unixPrefix) {
+		return "", false
+	}
+	if checkRuntimeDir(runDir) != nil {
+		return "", false
+	}
+	dir := filepath.Join(runDir, "concord")
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || !ownedBy(fi, launchOwnerUID()) || fi.Mode().Perm()&0o077 != 0 {
+		return "", false
+	}
+	sock := filepath.Join(dir, "launch-"+launchAddrName(addr)+".sock")
+	si, err := os.Lstat(sock)
+	if err != nil || si.Mode()&os.ModeSocket == 0 || !ownedBy(si, launchOwnerUID()) {
+		return "", false
+	}
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sock)
+			},
+		},
+	}
+	resp, err := client.Get("http://launch/code")
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil {
+		return "", false
+	}
+	code := strings.TrimSpace(string(b))
+	if len(code) != 32 {
+		return "", false
+	}
+	for _, c := range code {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return "", false
+		}
+	}
+	return "http://" + addr + "/?c=" + code, true
+}
+
+// launchAddrName is a listen address as it appears in the launch socket's
+// file name: 127.0.0.1:8787 → 127.0.0.1_8787.
+func launchAddrName(addr string) string {
+	return strings.NewReplacer(":", "_", "/", "_", "[", "", "]", "").Replace(addr)
 }
