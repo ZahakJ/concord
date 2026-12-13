@@ -196,6 +196,32 @@ assert(fileSub({ kind: 3, mime: "application/pdf", name: "a.pdf", size: 1258291 
   assert(unsignedItem({ unverified: true, sender: me, guest: true }, me), "a relayed guest's copy is, as in the feed");
 }
 
+// ---- a tile is local only once it has a picture; nothing asks forever ----
+{
+  const states = {};
+  const decoded = [];
+  const q = new FetchQueue({
+    ensure: (it) => (itemKey(it) === "hang:0" ? new Promise(() => {}) : itemKey(it) === "gone:0" ? Promise.reject(new Error("not found")) : Promise.resolve("local")),
+    decode: async (it) => {
+      if (itemKey(it) === "bad:0") throw new Error("undecodable");
+      decoded.push(itemKey(it));
+    },
+    stillWanted: () => true,
+    onState: (k, st) => (states[k] = st),
+    limit: 2,
+    timeoutMs: 50,
+  });
+  for (const id of ["ok", "hang", "gone", "bad", "ok2"]) q.push(item(id));
+  assert(q.active === 2, "two at a time");
+  await new Promise((r) => setTimeout(r, 200));
+  eq(decoded, ["ok:0", "ok2:0"], "local blobs are drawn");
+  assert(states["ok:0"] === "local" && states["ok2:0"] === "local", "drawn tiles are local");
+  assert(states["hang:0"] === "missing", "a fetch that never answers ends as missing, not asking forever");
+  assert(states["gone:0"] === "missing", "a blob nobody holds is missing");
+  assert(states["bad:0"] === "missing", "a blob that will not draw is missing, not local and blank");
+  assert(q.active === 0 && globalThis.__concordMediaFetches === 0, "nothing left in flight");
+}
+
 if (failures) {
   console.error(`gallery: ${failures} failure(s)`);
   process.exit(1);

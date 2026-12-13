@@ -322,6 +322,8 @@
       clearTimeout(restTimer);
       clearTimeout(scrubIdle);
       queue?.close();
+      for (const url of thumbs.values()) URL.revokeObjectURL(url);
+      thumbs.clear();
     };
   });
 
@@ -527,11 +529,44 @@
     const top = lay.tops[i];
     return top + rowH > scrollTop && top < scrollTop + (viewH || 600);
   }
+  // A picture's tile draws a small copy of it, made here once the blob is on
+  // this device. Tiles used to draw only what the feed or the viewer had
+  // already decrypted, so in a channel of more pictures than the feed had
+  // shown (or its cache of 30 kept) the rest shimmered forever.
+  const THUMB_PX = 320;
+  const THUMBS_MAX = 600;
+  const thumbs = new Map(); // itemKey -> object URL
+  async function makeThumb(it) {
+    if (it.kind !== KIND_PHOTO) return;
+    const k = itemKey(it);
+    if (thumbs.has(k) || cachedAttachment(it.blobId)) return;
+    const src = await loadAttachment(it.channelId, it);
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const f = Math.min(1, THUMB_PX / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth * f));
+    c.height = Math.max(1, Math.round(img.naturalHeight * f));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.82));
+    if (!blob) throw new Error("no thumbnail");
+    thumbs.set(k, URL.createObjectURL(blob));
+    if (thumbs.size > THUMBS_MAX) {
+      const [old, url] = thumbs.entries().next().value;
+      thumbs.delete(old);
+      URL.revokeObjectURL(url);
+      tileState.delete(old); // asked again if it comes back on screen
+    }
+    cacheTick++;
+  }
   function makeQueue() {
     return new FetchQueue({
       ensure: (it, allowMetered) => api.ensureMedia(it.channelId, it.blobId, allowMetered),
+      decode: makeThumb,
       stillWanted: (it) => onScreen(it),
       onState: (k, st) => tileState.set(k, st),
+      limit: 2,
     });
   }
   // Asked once the grid has come to rest (150 ms without a scroll): a fling
@@ -548,7 +583,7 @@
       for (const { row, top } of rows_) {
         if (row.kind !== "tiles" || top + rowH <= lo || top >= hi) continue;
         for (const it of row.items) {
-          if (tileState.has(itemKey(it)) || cachedAttachment(it.blobId)) continue;
+          if (tileState.has(itemKey(it)) || thumbs.has(itemKey(it)) || cachedAttachment(it.blobId)) continue;
           queue.push(it);
         }
       }
@@ -878,13 +913,13 @@
                      data-k, since an action's parameters are not updated. -->
                 {#each m.row.items as it}
                   {@const st = tileState.get(itemKey(it)) || ""}
-                  {@const src = it.kind === KIND_PHOTO && cacheTick >= 0 ? cachedAttachment(it.blobId) : ""}
+                  {@const src = it.kind === KIND_PHOTO && cacheTick >= 0 ? thumbs.get(itemKey(it)) || cachedAttachment(it.blobId) : ""}
                   {@const k = itemKey(it)}
                   <button
                     type="button"
                     class="tile"
                     class:spoiler={it.spoiler}
-                    class:wait={!src}
+                    class:wait={it.kind === KIND_PHOTO && !src && st !== "missing" && st !== "metered"}
                     class:sel={selecting && selected.has(k)}
                     class:picking={selecting}
                     aria-label={tileLabel(it)}
