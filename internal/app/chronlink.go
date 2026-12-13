@@ -73,14 +73,28 @@ const (
 	// day ahead of this clock). Past that no client stores it, so a declined
 	// claim can leave the table's list once it has expired without any
 	// client ever taking it back in.
-	maxLinkClaimAge     = 90 * 24 * 3600
-	maxLinkClaimSkew    = 24 * 3600
-	maxLinkRoles        = 16
-	maxLinkRoleBytes    = 64
-	maxDiscordNameBytes = 64
-	maxDiscordIDBytes   = 32
-	maxLinkPostBytes    = 100
-	maxLinkGuildIDBytes = 128
+	maxLinkClaimAge  = 90 * 24 * 3600
+	maxLinkClaimSkew = 24 * 3600
+	// A claim past its 90 days is kept a few days more, unserved and out of
+	// the pending set, so the owner's queue can say it expired. Nothing about
+	// expiry is ever recorded: it is worked out again from the signed time
+	// on every read, so a device whose clock once ran ahead loses nothing.
+	linkExpiredShown = 3 * 24 * 3600
+	// An account with this many declines still fresh on the table's list
+	// can make no new claim, on any client: that bounds what one account can
+	// cost the list, as the unlink cap bounds withdrawals.
+	maxLinkDeclinesPerAccount = 8
+	// An account's unlinks, pending claims and living evidence together stay
+	// below this (a claim that would bring them to 16 is refused), so every
+	// pending claim and link has an unlink in reserve and no account ever
+	// holds more than 16 unlinks anywhere.
+	maxLinkCommitmentsPerAccount = maxLinkUnlinksPerAccount
+	maxLinkRoles                 = 16
+	maxLinkRoleBytes             = 64
+	maxDiscordNameBytes          = 64
+	maxDiscordIDBytes            = 32
+	maxLinkPostBytes             = 100
+	maxLinkGuildIDBytes          = 128
 
 	// Evidence kinds. Only hand is produced and honoured by this build;
 	// invite and claim are parsed and never count as living evidence.
@@ -819,6 +833,8 @@ var (
 	errClaimGuildCap    = errors.New("app: this guild has 256 link requests waiting already")
 	errClaimUnlinkedCap = errors.New("app: you have withdrawn 16 links in this guild, which is the limit")
 	errClaimExpired     = errors.New("app: that claim is too old (or dated ahead): a claim is good for 90 days")
+	errClaimDeclined    = errors.New("app: this guild's owner has declined 8 of your link requests in the last 90 days; you can ask again when they expire")
+	errClaimCommitted   = errors.New("app: your link requests, links and withdrawals in this guild would reach 16, the limit")
 )
 
 func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) error {
@@ -849,6 +865,16 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 	}
 	if s.store.CountLinkUnlinks(guildID, fpr) >= maxLinkUnlinksPerAccount {
 		return errClaimUnlinkedCap
+	}
+	if s.freshDeclines(guildID, fpr) >= maxLinkDeclinesPerAccount {
+		return errClaimDeclined
+	}
+	// Stale rows of this account leave first (not a mark: the claim is
+	// refused again from its own date wherever it comes back), so asking
+	// again after an expiry is never blocked by the old claim.
+	s.dropStaleClaims(guildID, fpr)
+	if s.linkCommitments(guildID, fpr)+1 >= maxLinkCommitmentsPerAccount {
+		return errClaimCommitted
 	}
 	saved, err := s.store.SaveLinkClaim(store.LinkClaimRow{ClaimID: c.ID, GuildID: guildID, KeyFpr: fpr, Raw: raw, Created: time.Now().Unix()},
 		maxLinkPendingPerAccount, maxLinkPendingPerGuild)
@@ -946,13 +972,21 @@ type pendingClaim struct {
 // claim leaves it when the table names it, when it is withdrawn, or when its
 // account is no longer seated (the row is then dropped, not spent).
 func (s *Service) pendingClaims(guildID string) []pendingClaim {
+	pend, _ := s.claimSets(guildID)
+	return pend
+}
+
+// claimSets is the pending set, and the claims that expired unanswered in
+// the last few days (for the owner's queue). A claim's expiry is read from
+// its signed time on every read; a stale row is dropped (never spent) once
+// it is past the few days it is shown.
+func (s *Service) claimSets(guildID string) (pend, expired []pendingClaim) {
 	rows, err := s.store.LinkClaims(guildID)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	v := s.guildLinkView(guildID)
 	now := time.Now().Unix()
-	var out []pendingClaim
 	for _, r := range rows {
 		c, err := decodeLinkClaim(r.Raw)
 		if err != nil || c.Guild != guildID || c.ID != r.ClaimID || identity.FingerprintOf(c.Key) != r.KeyFpr {
@@ -963,19 +997,79 @@ func (s *Service) pendingClaims(guildID string) []pendingClaim {
 			_ = s.store.DropLinkClaim(guildID, r.KeyFpr, r.ClaimID)
 			continue
 		}
-		if !claimFresh(c.At, now) {
-			_ = s.spendClaim(guildID, r.KeyFpr, c.ID, "expired")
-			continue
-		}
 		if v.Named[c.ID] || v.Declined[r.KeyFpr+"|"+c.ID] || s.store.HasLinkUnlink(guildID, r.KeyFpr, evHand, c.ID) {
 			continue
 		}
 		if c.Chronicle != v.Chronicle {
 			continue // made against an archive this guild no longer shows
 		}
-		out = append(out, pendingClaim{Claim: c, Raw: r.Raw, Created: r.Created})
+		p := pendingClaim{Claim: c, Raw: r.Raw, Created: r.Created}
+		switch {
+		case claimFresh(c.At, now):
+			pend = append(pend, p)
+		case c.At > now:
+			// Dated ahead of this clock: neither pending nor expired here.
+		case now-c.At <= maxLinkClaimAge+linkExpiredShown:
+			expired = append(expired, p)
+		default:
+			_ = s.store.DropLinkClaim(guildID, r.KeyFpr, r.ClaimID)
+		}
 	}
-	return out
+	return pend, expired
+}
+
+// dropStaleClaims removes fpr's rows whose claims are past their 90 days.
+func (s *Service) dropStaleClaims(guildID, fpr string) {
+	rows, _ := s.store.LinkClaims(guildID)
+	now := time.Now().Unix()
+	for _, r := range rows {
+		if r.KeyFpr != fpr {
+			continue
+		}
+		if c, err := decodeLinkClaim(r.Raw); err == nil && c.At <= now && !claimFresh(c.At, now) {
+			_ = s.store.DropLinkClaim(guildID, r.KeyFpr, r.ClaimID)
+		}
+	}
+}
+
+// freshDeclines counts the declines of fpr's claims still fresh on the
+// table's list.
+func (s *Service) freshDeclines(guildID, fpr string) int {
+	v := s.guildLinkView(guildID)
+	if !v.HasTable {
+		return 0
+	}
+	now := time.Now().Unix()
+	n := 0
+	for _, d := range v.Table.Declined {
+		if d.Member == fpr && claimFresh(d.At, now) {
+			n++
+		}
+	}
+	return n
+}
+
+// linkCommitments is what fpr has withdrawn plus what it could still
+// withdraw: its unlinks, its claims held, and the evidence the held table
+// carries under its key that it has not withdrawn.
+func (s *Service) linkCommitments(guildID, fpr string) int {
+	n := s.store.CountLinkUnlinks(guildID, fpr)
+	mine, _, _ := s.store.CountLinkClaims(guildID, fpr)
+	n += mine
+	v := s.guildLinkView(guildID)
+	if v.HasTable {
+		for _, e := range v.Table.Links {
+			if len(e.Key) != 32 || identity.FingerprintOf(e.Key) != fpr {
+				continue
+			}
+			for _, ev := range e.Evidence {
+				if ev.Kind == evHand && !s.store.HasLinkUnlink(guildID, fpr, evHand, ev.ID) {
+					n++
+				}
+			}
+		}
+	}
+	return n
 }
 
 // ---- sync and gossip ----
@@ -987,8 +1081,12 @@ func (s *Service) linkRecordsForSync(guildID string) (table json.RawMessage, cla
 		table = json.RawMessage(row.Raw)
 	}
 	if rows, err := s.store.LinkClaims(guildID); err == nil {
+		now := time.Now().Unix()
 		for _, r := range rows {
-			claims = append(claims, json.RawMessage(r.Raw))
+			// A claim past its days is not served: every client would refuse it.
+			if c, err := decodeLinkClaim(r.Raw); err == nil && claimFresh(c.At, now) {
+				claims = append(claims, json.RawMessage(r.Raw))
+			}
 		}
 	}
 	if rows, err := s.store.LinkUnlinks(guildID); err == nil {
@@ -1221,7 +1319,8 @@ type MyLinkClaim struct {
 	Author  int    `json:"author"`
 	Name    string `json:"name"`
 	Avatar  string `json:"avatar,omitempty"`
-	// State: pending, linked, declined, unlinked (by the owner) or withdrawn.
+	// State: pending, linked, declined, unlinked (by the owner), withdrawn,
+	// or expired (not answered in 90 days).
 	State   string `json:"state"`
 	Code    string `json:"code,omitempty"`
 	Discord string `json:"discord,omitempty"`
@@ -1272,6 +1371,8 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 			state = "declined"
 		case s.store.LinkSpent(guildID, self, mine.ID) == "linked":
 			state = "unlinked"
+		case mine.At <= time.Now().Unix() && !claimFresh(mine.At, time.Now().Unix()):
+			state = "expired" // not answered in 90 days
 		default:
 			continue
 		}
@@ -1381,6 +1482,9 @@ type LinkRequestView struct {
 	// Warnings: the persona or that Discord account already has a link or
 	// another pending claim. Confirm is refused while any stands.
 	Warnings []string `json:"warnings,omitempty"`
+	// Expired: the claim went unanswered for 90 days. Shown for a few days,
+	// and nothing can be done with it; the member may ask again.
+	Expired bool `json:"expired,omitempty"`
 }
 
 func (s *Service) requireOwner(guildID string) error {
@@ -1404,9 +1508,10 @@ func (s *Service) ChronicleLinkQueue(guildID string) ([]LinkRequestView, error) 
 		return out, nil
 	}
 	amap, _ := s.loadAuthorMap(guildID)
-	pend := s.pendingClaims(guildID)
+	pend, expired := s.claimSets(guildID)
 	self := s.id.Fingerprint()
-	for _, p := range pend {
+	all := append(append([]pendingClaim(nil), pend...), expired...)
+	for i, p := range all {
 		fpr := identity.FingerprintOf(p.Claim.Key)
 		prof := s.ProfileOf(fpr)
 		name := prof.Name
@@ -1432,10 +1537,18 @@ func (s *Service) ChronicleLinkQueue(guildID string) ([]LinkRequestView, error) 
 				r.MapDiscordID, r.MapDiscordName, r.MapMessages, r.MapFirst = ma.discordID(), ma.Name, ma.Messages, ma.First
 			}
 		}
-		r.Warnings = s.confirmConflicts(guildID, p.Claim, pend, amap)
+		if i < len(pend) {
+			r.Warnings = s.confirmConflicts(guildID, p.Claim, pend, amap)
+		} else {
+			r.Expired = true
+		}
 		out = append(out, r)
 	}
+	// Live requests first (his own first among them), the expired after.
 	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Expired != out[j].Expired {
+			return !out[i].Expired
+		}
 		if out[i].Mine != out[j].Mine {
 			return out[i].Mine
 		}
@@ -1626,7 +1739,8 @@ func (s *Service) ChronicleLinkDecline(guildID, member, claimID string) error {
 		}
 		t.Declined = kept
 		if len(t.Declined) >= maxLinkDeclined {
-			return fmt.Errorf("app: %d claims declined in the last 90 days is the most the link table holds; this one will expire on its own", maxLinkDeclined)
+			return fmt.Errorf("app: the link table already lists %d claims declined in the last 90 days, the most it holds; "+
+				"to clear this request now, remove the member from the guild (that drops their requests), or let it expire", maxLinkDeclined)
 		}
 		t.Declined = append(t.Declined, d)
 		return nil

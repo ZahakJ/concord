@@ -267,6 +267,7 @@ export const S = $state({
   chronLinks: {},
   chronMine: [],
   chronQueue: [],
+  chronExpired: [],
   // How many archive cards are open inline in the feed. While any is, the
   // feed does not re-pin itself to the newest message: a card opened near the
   // bottom grows its row, and the re-pin would push the card's top out of view.
@@ -2113,6 +2114,7 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
     S.chronLinks = {};
     S.chronMine = [];
     S.chronQueue = [];
+    S.chronExpired = [];
     return;
   }
   const isOwner = !!S.guilds.find((g) => g.id === guildID)?.isOwner;
@@ -2126,7 +2128,10 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   for (const l of links || []) byAuthor[l.author] = l;
   S.chronLinks = byAuthor;
   S.chronMine = mine || [];
-  S.chronQueue = queue || [];
+  // The queue holds live requests; ones that went unanswered for 90 days
+  // come flagged, shown apart for a few days and counted nowhere.
+  S.chronQueue = (queue || []).filter((q) => !q.expired);
+  S.chronExpired = (queue || []).filter((q) => q.expired);
 }
 
 // archiveChannel is the archived channel whose history sits above the one on

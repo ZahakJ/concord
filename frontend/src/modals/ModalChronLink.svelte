@@ -64,10 +64,18 @@
 
   const mineByAuthor = $derived(Object.fromEntries((S.chronMine || []).filter((c) => c.state === "pending").map((c) => [c.author, c])));
 
+  // The newest of the viewer's claims on each author (the core lists newest first).
+  const lastByAuthor = $derived.by(() => {
+    const m = {};
+    for (const c of S.chronMine || []) if (!(c.author in m)) m[c.author] = c;
+    return m;
+  });
+
   function rowState(a) {
     const l = S.chronLinks?.[a.index];
     if (l) return l.member === S.identity?.fingerprint ? { label: "Linked to you", tone: "accent" } : { label: `Linked to ${faceFor(l.member).name}`, tone: "muted" };
     if (mineByAuthor[a.index]) return { label: "Requested", tone: "warn" };
+    if (lastByAuthor[a.index]?.state === "expired") return { label: "Not answered in 90 days. Ask again.", tone: "muted" };
     return null;
   }
 

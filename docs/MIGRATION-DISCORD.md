@@ -219,7 +219,21 @@ and the member need not be. A client stores a claim record only if all hold:
 6. `at` is no more than **90 days** ago and no more than a day ahead. A claim
    is good for 90 days; past that no client stores it, and a pending one
    leaves the pending set. That bound is what lets a declined claim leave the
-   table's list (2.4) without any client taking it back.
+   table's list (2.4) without any client taking it back;
+7. the held table's `declined` list has fewer than **8** entries naming this
+   key whose `at` is still within the 90 days. That bounds what one account
+   can cost the list, as the unlink cap bounds withdrawals;
+8. the account's unlinks, its claims held, and the hand evidence the held
+   table carries under its key that it has not withdrawn, together with this
+   claim, stay below **16**. Every pending claim and every link then has an
+   unlink in reserve, and no account holds more than 16 unlinks anywhere.
+
+Expiry is never recorded. It is worked out again from the signed `at` each
+time a client reads its claims, so a device whose clock once ran ahead loses
+nothing for good. A claim past its 90 days is not served in sync and leaves
+the pending set; the claimant's list and card say *"Not answered in 90 days.
+Ask again."*, with the button, and the owner's queue shows a line that it
+expired for three days, after which the stored row is dropped without a mark.
 
 Claims are stored and spent by **guild, account key and claim id** together.
 The id is chosen by the claimant, so another member can sign a claim of his
@@ -345,9 +359,11 @@ id, so it never touches another key's claim. Clients drop the pending claim
 named there and keep their own durable mark that it was declined, and the
 claimant's card says *"Not confirmed by Avicenna"*. An entry leaves the list
 only once its claim is past the 90 days of 2.2, when no client would store it
-anyway; a list of 256 claims still fresh refuses a further decline (those
-claims expire on their own). A declined member may claim again, with a new
-id.
+anyway. A list of 256 claims still fresh refuses a further decline; the
+error says what works now, which is removing the member (that drops his
+claims), or letting the claim expire. Since no account can claim with 8 fresh
+declines on the list (2.2, check 7), filling it takes 32 accounts. A declined
+member may claim again, with a new id.
 
 What these checks prevent, and what they do not:
 
@@ -447,7 +463,10 @@ Unchanged from PERSONAL-INVITES 2.12 and 8.2; restated for `hand` evidence.
   for good.
 - The caps are the ones already set: 16 unlinks per account and 8,192 per
   guild, never evicted. An account at its cap can make no further claim in
-  that guild, which is the bound on claim-and-withdraw churn. **An unlink
+  that guild, which is the bound on claim-and-withdraw churn, and a claim is
+  refused while the account's unlinks, claims and links would reach 16 (2.2,
+  check 8), so the exemption below never takes an account past 16 and only
+  matters at the guild cap. **An unlink
   that names evidence the held table carries under that key, or a claim held
   from that key, is stored whatever the caps say**: the caps bound only
   unlinks that name nothing, which is all an attacker joining with fresh keys

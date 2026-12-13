@@ -95,7 +95,7 @@ export function cardState({ authorIx, links, mine, conflict = false, viewer, sea
   if (pending) return { state: "pending", link: null, pending };
   // What became of the viewer's last claim on this persona, newest first in
   // the list the core returns.
-  const last = own.find((c) => c.state === "declined" || c.state === "unlinked") || null;
+  const last = own.find((c) => c.state === "declined" || c.state === "unlinked" || c.state === "expired") || null;
   return {
     state: "unclaimed",
     link: null,
