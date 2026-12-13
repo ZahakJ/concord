@@ -18,13 +18,13 @@
   let model = $state("");
   let pending = $state(null);
   let agent = $state(null);
-  let copied = $state(false);
+  let copied = $state(""); // which was copied: "command" or "code"
   let busy = $state(false);
   let trouble = $state(""); // why the pairing cannot go on, when it cannot
   let timer = null;
   let off = null;
 
-  const command = $derived(invite ? pairCommand(invite.code, runtime, model) : "");
+  const command = $derived(pairCommand(runtime, model));
   const ready = $derived(pairReady(runtime, model));
 
   function stop() {
@@ -70,14 +70,14 @@
     if (invite && step < 3) api.cancelAgentInvite(invite.guildId).catch(() => {});
   });
 
-  async function copy() {
+  async function copy(what) {
     try {
-      await navigator.clipboard?.writeText(command);
-      copied = true;
-      flash("Command copied", "success");
-      setTimeout(() => (copied = false), 1600);
+      await navigator.clipboard?.writeText(what === "code" ? invite.code : command);
+      copied = what;
+      flash(what === "code" ? "Code copied" : "Command copied", "success");
+      setTimeout(() => (copied = ""), 1600);
     } catch {
-      /* clipboard denied: the command is on screen to select */
+      /* clipboard denied: it is on screen to select */
     }
   }
 
@@ -125,7 +125,12 @@
       {#if ready}
         <div class="cmd">
           <code>{command}</code>
-          <button class="quiet sm" onclick={copy}>{copied ? "Copied" : "Copy"}</button>
+          <button class="quiet sm" onclick={() => copy("command")}>{copied === "command" ? "Copied" : "Copy"}</button>
+        </div>
+        <p class="muted">It asks for the pairing code. Paste this:</p>
+        <div class="cmd">
+          <code>{invite.code}</code>
+          <button class="quiet sm" onclick={() => copy("code")}>{copied === "code" ? "Copied" : "Copy"}</button>
         </div>
         {#if model.trim() && !validModel(model)}
           <p class="muted">That model name has characters a command cannot carry, so it was left out.</p>

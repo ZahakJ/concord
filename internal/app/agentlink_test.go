@@ -170,7 +170,7 @@ func TestSetAgentGrant(t *testing.T) {
 	bot := recordService(t, botID)
 	text := EncodeAgentGrant(signAgentGrant(owner, botID.Fingerprint(), 1000))
 
-	if err := bot.SetAgentGrant(text); err == nil {
+	if err := bot.SetAgentGrant(text, owner.Fingerprint()); err == nil {
 		t.Fatal("an account that is not a bot took an agent grant")
 	}
 	bot.declaredBot = true
@@ -178,15 +178,20 @@ func TestSetAgentGrant(t *testing.T) {
 		"for another account": EncodeAgentGrant(signAgentGrant(owner, mustID(t).Fingerprint(), 1000)),
 		"not a grant":         "aGVsbG8",
 		"empty":               "",
+		// REVIEW-1849 F7: valid, for this agent, but not by its owner.
+		"by another account": EncodeAgentGrant(signAgentGrant(mustID(t), botID.Fingerprint(), 1000)),
 	} {
-		if err := bot.SetAgentGrant(bad); err == nil {
+		if err := bot.SetAgentGrant(bad, owner.Fingerprint()); err == nil {
 			t.Errorf("SetAgentGrant accepted a grant that is %s", name)
 		}
 	}
 	if g, _ := bot.ownAgentLink(); g != nil {
 		t.Fatal("a refused grant is presented")
 	}
-	if err := bot.SetAgentGrant(text); err != nil {
+	if err := bot.SetAgentGrant(text, ""); err == nil {
+		t.Fatal("a grant was taken with no owner to check it against")
+	}
+	if err := bot.SetAgentGrant(text, owner.Fingerprint()); err != nil {
 		t.Fatal(err)
 	}
 	g, _ := bot.ownAgentLink()
@@ -214,7 +219,7 @@ func TestAgentFieldsAreOptionalOnTheWire(t *testing.T) {
 	if err := json.Unmarshal(plain, &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"agent", "agentEpoch"} {
+	for _, k := range []string{"agent", "agentEpoch", "agentEpochs"} {
 		if _, ok := fields[k]; ok {
 			t.Errorf("a profile frame with no %s still carries the field", k)
 		}
