@@ -267,6 +267,77 @@ export const SCENES = [
       }
     },
   },
+  {
+    version: "0.69.9",
+    name: "phone-call-screen",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas] });
+      await k.world.dm(tomas, maya);
+      const t = await tomas.open({ viewport: "laptop", watchMedia: true, init: speakingMic });
+      await t.openDM("Maya");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: "phone", watchMedia: true, init: quietMic, quiet: [g.id] });
+        await t.page.getByRole("button", { name: "Start a call" }).click();
+        const ring = m.page.locator(".ring-full");
+        await ring.waitFor({ timeout: 45000 });
+        await m.page.waitForTimeout(1200); // the pulse under way
+        await k.capture(m, "phone-call-screen", { x: 0, y: 0, width: 390, height: 844 }, { settle: 300 });
+        await t.page.getByRole("button", { name: "End call" }).click();
+        await ring.waitFor({ state: "detached", timeout: 30000 }).catch(() => {});
+        await m.close();
+        await k.sleep(1500);
+      }
+    },
+  },
+  {
+    version: "0.69.9",
+    name: "pinned-channels",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas], channels: ["mixing", "scripts", "schedule"] });
+      const h = await k.world.guild({ name: "Night Owls", members: [maya], channels: ["reading-list"] });
+      const listRow = (app, name) =>
+        app.page.locator(".channel-row:not(.pin-row) .channel").filter({ has: app.page.locator(".ch-name", { hasText: new RegExp(`^${name}$`) }) }).first();
+      const pin = async (app, name) => {
+        await listRow(app, name).click({ button: "right" });
+        await app.page.getByRole("menuitem", { name: "Pin to top", exact: true }).click();
+      };
+      let pinned = false;
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id, h.id] });
+        if (!pinned) {
+          await m.openChannel("general", "Night Owls");
+          await pin(m, "reading-list");
+          await m.openChannel("general", "Northwind");
+          await pin(m, "mixing");
+          await pin(m, "schedule");
+          pinned = true;
+        } else await m.openChannel("general", "Northwind");
+        const pins = m.page.locator('section[aria-label="Pinned channels"]');
+        await k.waitFor(async () => (await pins.locator(".channel").count()) === 3, { message: "three pins" });
+        await m.openChannel("mixing", "Northwind");
+        const last = await listRow(m, "schedule").boundingBox();
+        await k.capture(m, "pinned-channels", { x: 0, y: 0, width: last.x + last.width + 16, height: last.y + last.height + 70 }, { settle: 700 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.9",
+    name: "theme-packs",
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      for (const theme of k.THEMES) {
+        const pack = theme === "light" ? "linen" : "ink";
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, prefs: { themePack: pack } });
+        const dlg = await m.openSettings("Appearance");
+        await k.waitFor(() => m.page.evaluate((p) => document.documentElement.dataset.themePack === p, pack), { message: `the ${pack} pack` });
+        await k.capture(m, "theme-packs", dlg, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
