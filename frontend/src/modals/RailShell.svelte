@@ -22,6 +22,7 @@
   // dialog it was before: Modal ignores the rail when S.isMobile, the panel
   // keeps its ‹, and nothing else changes.
   import Modal from "./Modal.svelte";
+  import Icon from "../Icon.svelte";
   import SettingsRail from "./SettingsRail.svelte";
   import HubRail from "./HubRail.svelte";
   import { S, activeGuild } from "../lib/state.svelte.js";
@@ -55,9 +56,12 @@
   const hubSub = hub && hubAt && S.modal?.kind === hubAt ? guildItem(hubAt)?.sub : null;
   const lead = hub
     ? (typeof hubSub === "function" ? hubSub(activeGuild()) : hubSub) || ""
-    : here && !(S.isMobile && here === "settings")
+    : here
       ? settingsItem(here)?.sub || ""
       : "";
+  // The page's tile beside that line: the same colour and glyph it wears on
+  // the overview and in the rail, so arriving looks like where you clicked.
+  const page = hub ? null : settingsItem(here);
 
   // Arriving from settings search: the wish was parked before this page
   // existed (lib/settingsearch.js). Collect it and land on the row.
@@ -78,7 +82,12 @@
 
 {#if hub || at}
   <Modal {title} {onClose} {rail}>
-    {#if lead}<p class="page-lead">{lead}</p>{/if}
+    {#if lead}
+      <div class="page-lead" class:tiled={!!page}>
+        {#if page}<span class="lead-tile" style:--hue={page.hue} aria-hidden="true"><Icon name={page.icon} size={18} /></span>{/if}
+        <p>{lead}</p>
+      </div>
+    {/if}
     {@render children()}
   </Modal>
 {:else}
@@ -92,9 +101,36 @@
      scrolls away with the page, the title stays. */
   .page-lead {
     margin: calc(-1 * var(--sp-3)) 0 var(--sp-2);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .page-lead p {
+    margin: 0;
     font-size: var(--fs-compact);
     line-height: 1.45;
     color: var(--text-muted);
+  }
+  .page-lead.tiled {
+    margin-top: calc(-1 * var(--sp-2));
+    padding: 0 0 var(--sp-1);
+  }
+  .page-lead.tiled p {
+    font-size: var(--fs-ui);
+    color: var(--text-muted);
+  }
+  .lead-tile {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--hue) 78%, #fff), var(--hue));
+    color: #fff;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, #000 8%, transparent),
+      0 4px 12px -4px color-mix(in srgb, var(--hue) 60%, transparent);
   }
   /* The row a settings search landed on: an accent wash and an accent edge
      that fade out over the moment it is lit. A colour transition, so reduced

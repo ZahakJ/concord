@@ -60,8 +60,12 @@
   // M 560 (most forms), L 720 (lists and tables) and XL 900 (a workspace, and
   // every railed page). `wide` and `lg` are the older names for M and L, kept
   // so a caller that says them still gets the size it meant.
-  let { title, subtitle = "", onClose, wide = false, size = "", rail = null, children } = $props();
+  // `boxed` is the railed box with no rail in it: the settings overview, which
+  // must be exactly the size of the pages it opens onto so that going from
+  // the tiles to a page moves nothing but the contents.
+  let { title, subtitle = "", onClose, wide = false, size = "", rail = null, boxed = false, children } = $props();
   const railed = $derived(!!rail && !S.isMobile);
+  const solo = $derived(boxed && !rail && !S.isMobile);
   const sz = $derived(
     size === "xl" ? "xl" : size === "lg" || size === "l" ? "l" : size === "m" || wide ? "m" : "s",
   );
@@ -73,7 +77,7 @@
   // no grip, no × and no dim; the other tabs and the system back are the ways
   // out. Only the outermost panel — a confirm raised over it is a sheet.
   const tabPage = $derived(S.isMobile && !!S.modal?.tab);
-  const page = $derived((!!rail || tabPage) && S.isMobile);
+  const page = $derived((!!rail || boxed || tabPage) && S.isMobile);
   let dialog = $state(null);
   let titleEl = $state(null);
   // TalkBack/VoiceOver announce a dialog by its label; without an id to point
@@ -235,7 +239,7 @@
   // nothing, so it is drawn only while the scroller actually overflows.
   let scrolls = $state(false);
   $effect(() => {
-    const box = railed ? dialog?.querySelector(":scope > .pane") : dialog;
+    const box = railed || solo ? dialog?.querySelector(":scope > .pane") : dialog;
     if (!box) return;
     const check = () => (scrolls = box.scrollHeight > box.clientHeight + 1);
     const ro = new ResizeObserver(check);
@@ -363,7 +367,8 @@
   <div
     bind:this={dialog}
     class="dialog {sz}"
-    class:railed
+    class:railed={railed || solo}
+    class:solo
     class:page
     class:tabpage={tabPage && !me.hasOtherOfKind}
     class:scrolls
@@ -419,6 +424,8 @@
            hairline under it and nothing to say the page continued. Notifications
            was cut through its alert-word chips. One class, both pages, and
            every railed page after them. -->
+      <div class="pane scroll-fade">{@render body()}</div>
+    {:else if solo}
       <div class="pane scroll-fade">{@render body()}</div>
     {:else}
       {@render body()}
@@ -523,10 +530,13 @@
     grid-template-columns: 224px minmax(0, 1fr);
     overflow: hidden;
   }
+  .dialog.railed.solo {
+    grid-template-columns: minmax(0, 1fr);
+  }
   /* The rail keeps its words at every desktop and tablet width; at the phone
      contract the railed dialog is a page with no rail. See SettingsRail. */
   @media (max-width: 768px) {
-    .dialog.railed {
+    .dialog.railed:not(.solo) {
       grid-template-columns: auto minmax(0, 1fr);
     }
   }

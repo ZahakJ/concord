@@ -214,6 +214,7 @@
     rename: () => import("./modals/ModalCreate.svelte"),
     profile: () => import("./modals/ModalProfile.svelte"),
     settings: () => import("./modals/ModalSettings.svelte"),
+    account: () => import("./modals/ModalAccount.svelte"),
     notifications: () => import("./modals/ModalNotifications.svelte"),
     inbox: () => import("./modals/ModalInbox.svelte"),
     privacy: () => import("./modals/ModalPrivacy.svelte"),
@@ -250,7 +251,7 @@
     const key = inSettings(kind) ? "settings" : inGuildHub(kind) ? "guild" : "";
     if (!key || railFamilyPreloaded.has(key)) return;
     railFamilyPreloaded.add(key);
-    const items = key === "settings" ? SETTINGS_ITEMS : GUILD_ITEMS;
+    const items = key === "settings" ? [{ kind: "settings" }, ...SETTINGS_ITEMS] : GUILD_ITEMS;
     for (const it of items) {
       if (it.kind !== kind) MODAL_LOADERS[it.kind]?.();
     }
@@ -3078,7 +3079,7 @@
       />
     {:else if modalLoadedKind === "profile"}
       <ModalView identity={S.identity} onSubmit={saveProfile} onClose={() => (S.modal = null)} />
-    {:else if modalLoadedKind === "settings"}
+    {:else if modalLoadedKind === "settings" || modalLoadedKind === "account"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "notifications"}
       <ModalView onClose={() => (S.modal = null)} />

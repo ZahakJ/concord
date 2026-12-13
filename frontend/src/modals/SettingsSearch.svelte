@@ -16,7 +16,28 @@
   import { asksLazily } from "../lib/notify.js";
   import { searchSettings, requestJump, takeJump, runJump, topSettingsRoot } from "../lib/settingsearch.js";
 
-  let { query = $bindable(""), variant = "rail", input = $bindable(null) } = $props();
+  // `shortcut`: this box answers "/" and Ctrl/⌘+F. Only one box in a dialog
+  // asks for it (the rail's on a page, the overview's on the overview).
+  let { query = $bindable(""), variant = "rail", input = $bindable(null), shortcut = false, onexit = null } = $props();
+  let root = $state(null);
+
+  // "/" from anywhere in Settings, and Ctrl/⌘+F (which outside a dialog is
+  // message search, and is refused while one covers the app), put the caret in
+  // the box. "/" only when nothing is being typed into.
+  function onWindowKey(e) {
+    if (!shortcut || !input) return;
+    const t = e.target;
+    const typing = t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    const mod = e.ctrlKey || e.metaKey;
+    if ((e.key === "/" && !typing && !mod && !e.altKey) || (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f")) {
+      // Only the topmost dialog's box answers.
+      const dialogs = document.querySelectorAll('[data-modal-overlay] [role="dialog"]');
+      if (!root || dialogs[dialogs.length - 1] !== root.closest('[role="dialog"]')) return;
+      e.preventDefault();
+      input.focus();
+      input.select();
+    }
+  }
 
   const listId = `set-results-${Math.random().toString(36).slice(2, 8)}`;
   // Rows only some installs draw are offered only where they are drawn.
@@ -47,7 +68,10 @@
   const reduced = () => document.documentElement.dataset.motion === "reduced";
 
   function onKey(e) {
-    if (e.key === "ArrowDown" && results.length) {
+    if (e.key === "ArrowDown" && !query && onexit) {
+      e.preventDefault();
+      onexit();
+    } else if (e.key === "ArrowDown" && results.length) {
       e.preventDefault();
       active = (active + 1) % results.length;
     } else if (e.key === "ArrowUp" && results.length) {
@@ -66,9 +90,11 @@
   }
 </script>
 
-<div class="set-search {variant}" role="search">
+<svelte:window onkeydown={onWindowKey} />
+
+<div class="set-search {variant}" role="search" bind:this={root}>
   <label class="box">
-    <Icon name="search" size={14} />
+    <Icon name="search" size={variant === "hero" ? 18 : 14} />
     <input
       bind:this={input}
       bind:value={query}
@@ -79,7 +105,7 @@
       aria-expanded={!!query}
       aria-controls={listId}
       aria-activedescendant={query && results.length ? `${listId}-${active}` : undefined}
-      placeholder="Search settings"
+      placeholder={variant === "hero" ? "Search settings — try “dark mode” or “ringtone”" : "Search settings"}
       autocomplete="off"
       spellcheck="false"
       enterkeyhint="go"
@@ -90,7 +116,7 @@
       <button type="button" class="clear" aria-label="Clear search" onclick={() => ((query = ""), input?.focus())}>
         <Icon name="close" size={12} />
       </button>
-    {:else if variant === "rail"}
+    {:else if variant !== "page"}
       <span class="hint" aria-hidden="true"><Kbd>/</Kbd></span>
     {/if}
   </label>
@@ -107,11 +133,12 @@
           onclick={() => go(r)}
           onpointermove={() => (active = i)}
         >
-          <span class="tile" aria-hidden="true"><Icon name={r.icon} size={14} /></span>
+          <span class="tile" style:--hue={r.hue || null} aria-hidden="true"><Icon name={r.icon} size={variant === "rail" ? 14 : 16} /></span>
           <span class="t">
             <span class="rt">{r.title}</span>
             <span class="rp">{r.page}</span>
           </span>
+          {#if variant !== "rail"}<span class="go" aria-hidden="true"><Icon name="chevron" size={14} /></span>{/if}
         </li>
       {/each}
     </ul>
@@ -207,6 +234,8 @@
   .results li.active {
     background: var(--bg-3);
   }
+  /* The page's own colour, the same tile the rail and the overview draw, so
+     a result says where it lives before its second line is read. */
   .tile {
     flex: none;
     display: grid;
@@ -214,12 +243,19 @@
     width: 26px;
     height: 26px;
     border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--text) 7%, transparent);
-    color: var(--text-muted);
+    background: linear-gradient(160deg, color-mix(in srgb, var(--hue, var(--accent)) 78%, #fff), var(--hue, var(--accent)));
+    color: #fff;
   }
-  .results li.active .tile {
-    background: var(--accent);
-    color: var(--accent-fg);
+  .go {
+    flex: none;
+    margin-left: auto;
+    display: grid;
+    color: var(--text-faint);
+    opacity: 0;
+    transition: opacity var(--dur-quick) ease;
+  }
+  .results li.active .go {
+    opacity: 1;
   }
   .t {
     display: flex;
@@ -247,19 +283,50 @@
     line-height: 1.45;
   }
 
-  /* The phone: a full-width field at the top of the list, 44px for a thumb,
-     results as rows with room to breathe. */
+  /* The phone gets the same box as the overview, 48px for a thumb. */
+  /* The overview: the box is the first thing on the page and is drawn like it,
+     tall, rounded, lifted; results come up under it as one card. */
+  .set-search.hero .box,
   .set-search.page .box {
-    height: 44px;
-    border-radius: var(--radius-md);
-    padding-left: var(--sp-3);
+    height: 48px;
+    padding: 0 var(--sp-3) 0 var(--sp-4);
+    gap: var(--sp-3);
+    border-radius: var(--radius-lg);
+    background: var(--bg-input);
+    border-color: var(--border);
+    box-shadow: 0 1px 2px color-mix(in srgb, #000 8%, transparent);
   }
+  .set-search.hero .box input,
+  .set-search.page .box input {
+    font-size: var(--fs-body);
+  }
+  .set-search.hero .box:focus-within,
+  .set-search.page .box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .set-search.hero .results,
+  .set-search.page .results {
+    padding: var(--sp-1);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--bg-3) 35%, var(--bg-elevated));
+  }
+  .set-search.hero .results li,
   .set-search.page .results li {
-    min-height: 52px;
+    min-height: 54px;
+    gap: var(--sp-3);
     padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
   }
+  .set-search.hero .tile,
   .set-search.page .tile {
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+  .set-search.hero .rt,
+  .set-search.page .rt {
+    font-size: var(--fs-body);
   }
 </style>
