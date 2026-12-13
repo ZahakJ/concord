@@ -267,6 +267,10 @@ export const S = $state({
   chronLinks: {},
   chronMine: [],
   chronQueue: [],
+  // How many archive cards are open inline in the feed. While any is, the
+  // feed does not re-pin itself to the newest message: a card opened near the
+  // bottom grows its row, and the re-pin would push the card's top out of view.
+  archiveCardHold: 0,
   // A running chat-export import, and the outcome of the last one. Both live
   // out here rather than inside the wizard because the job is asynchronous and
   // the wizard is closable while it runs: whoever started an import gets the

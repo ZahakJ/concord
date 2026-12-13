@@ -148,6 +148,18 @@
     };
   });
 
+  // An archive card open in a row (ArchiveCard) holds the feed where it is:
+  // the reader is looking at that row, as if they had scrolled up to it, so
+  // nothing pins the feed to the newest message underneath the card. When the
+  // last card closes, the feed is at the bottom again only if it really is.
+  $effect.pre(() => {
+    const held = S.archiveCardHold > 0;
+    untrack(() => {
+      if (held) atBottom = false;
+      else if (feedEl) atBottom = feedNearBottom();
+    });
+  });
+
   // Entrance animation: only a genuinely-APPENDED newest message animates in.
   // Channel switches, history loads, and jump-to-message replacements render
   // statically — old rows never re-animate.
@@ -1690,7 +1702,7 @@
       // A scroll the LAYOUT caused — the pane resized (a rotation, a window
       // dragged across the phone breakpoint) and the content reflowed under a
       // clamped scrollTop — is not the reader scrolling up.
-      if (performance.now() >= layoutHold)
+      if (performance.now() >= layoutHold && !(S.archiveCardHold > 0))
         atBottom = st < lastScrollTop - 2 ? feedNearBottom() : atBottom || feedNearBottom();
       lastScrollTop = st;
     }

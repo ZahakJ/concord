@@ -13,6 +13,7 @@
   // withdraw; the linked member may leave the persona; the owner confirms or
   // unlinks. The core refuses all of it to anyone else, so this file only
   // decides what is offered.
+  import { untrack } from "svelte";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import { S, activeGuild, faceFor, flash, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
@@ -21,13 +22,26 @@
 
   let { authorIx = -1, name = "", avatar = "", roles = [], nameColor = "", onClose = null, onClaim = null, framed = true } = $props();
   let el = $state(null);
-  // A card opened from a row is drawn in the row, which may sit at the edge
-  // of the feed: bring all of it into view once.
+  // A card opened from a row lives in the feed. It holds the feed still while
+  // it is open (MessageList stops re-pinning to the newest message), then
+  // brings the whole card into view once the row has grown.
+  $effect.pre(() => {
+    if (!framed) return;
+    untrack(() => S.archiveCardHold++);
+    return () => untrack(() => (S.archiveCardHold = Math.max(0, S.archiveCardHold - 1)));
+  });
   $effect(() => {
     if (!framed || !el) return;
-    // After the feed has settled its own scroll (it keeps to the bottom).
-    const t = setTimeout(() => el?.scrollIntoView?.({ block: "nearest" }), 80);
-    return () => clearTimeout(t);
+    // And again whenever the card itself changes size (a claim turns into a
+    // code, a code into a link), so no state of it ends up half off screen.
+    const show = () => el?.scrollIntoView?.({ block: "nearest" });
+    let raf = requestAnimationFrame(() => (raf = requestAnimationFrame(show)));
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => requestAnimationFrame(show)) : null;
+    ro?.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro?.disconnect();
+    };
   });
 
   const g = $derived(activeGuild());
