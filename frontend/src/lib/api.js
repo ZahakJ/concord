@@ -915,9 +915,37 @@ function sse() {
     // EventSource redials on its own schedule; `error` fires on every failed
     // attempt, so this is also the heartbeat that keeps the bar up while the
     // core is down, and `open` above is what takes it away again.
-    es.addEventListener("error", () => es === eventSource && reportTransport(false));
+    es.addEventListener("error", () => {
+      if (es !== eventSource) return;
+      reportTransport(false);
+      // ...except when it gives up. An EventSource redials only after a
+      // dropped or refused connection; an HTTP error answer (a proxy's 502
+      // while the core restarts, a 503 from a core still starting) closes it
+      // for good, and the page carried on with a stream that would never
+      // speak again: sends went out, nothing came in, and only a reload
+      // brought the chat back. A closed stream is redialled here, with
+      // backoff, and its `open` is a reopen like any other (a new core run
+      // reloads the page; anything else catches up).
+      if (es.readyState === 2) redialSoon();
+    });
   }
   return eventSource;
+}
+
+let redialTimer = null;
+let redialDelay = 0;
+function redialSoon() {
+  if (redialTimer) return;
+  redialDelay = Math.min(redialDelay ? redialDelay * 2 : 1000, 15000);
+  redialTimer = setTimeout(() => {
+    redialTimer = null;
+    if (!eventSource || eventSource.readyState !== 2) return;
+    const old = eventSource;
+    eventSource = null;
+    const es = sse();
+    old.close();
+    es.addEventListener("open", () => (redialDelay = 0), { once: true });
+  }, redialDelay);
 }
 
 // onStreamReopen calls cb every time the event stream comes back after the
