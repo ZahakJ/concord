@@ -10,6 +10,7 @@
 import { loadDenoiser, makeDenoiseNode, nrValue } from "./denoise.js";
 import { media, mediaReady } from "./mediasupport.svelte.js";
 import { callBlocker } from "./nocall.js";
+import { noteGranted } from "./audiodevices.js";
 
 // Pref keys for the three choices, so nothing has to spell them twice.
 export const PREF = { mic: "micId", speaker: "speakerId", camera: "cameraId" };
@@ -62,14 +63,18 @@ export async function listDevices() {
   return out;
 }
 
-// unlockLabels asks for permission purely so the browser will reveal device
-// names: before any grant, enumerateDevices returns anonymous ids nobody could
-// choose between. The stream is stopped the instant we have it.
-export async function unlockLabels({ video = false } = {}) {
+// unlockLabels asks for the microphone purely so device names show: before
+// any grant, enumerateDevices returns anonymous entries nobody could choose
+// between. Audio only: asking for the camera in the same request (as this
+// once did) failed the whole request whenever the camera was refused or busy,
+// which left the microphone's names hidden too. The stream is stopped the
+// instant we have it; openStream's grant note refreshes the lists.
+export async function unlockLabels() {
   if (!hasMedia()) return false;
   try {
-    const s = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
     s.getTracks().forEach((t) => t.stop());
+    noteGranted("audio");
     return true;
   } catch {
     return false;
@@ -135,13 +140,18 @@ async function openStream(kind, deviceId, extra = {}) {
   const base = { ...baseFor(kind), ...extra };
   const want = { ...base };
   if (deviceId) want.deviceId = { exact: deviceId };
+  let stream;
   try {
-    return await navigator.mediaDevices.getUserMedia({ [kind]: want });
+    stream = await navigator.mediaDevices.getUserMedia({ [kind]: want });
   } catch (err) {
     // OverconstrainedError = that exact device isn't here anymore.
     if (!deviceId || err?.name !== "OverconstrainedError") throw err;
-    return navigator.mediaDevices.getUserMedia({ [kind]: base });
+    stream = await navigator.mediaDevices.getUserMedia({ [kind]: base });
   }
+  // A stream opened, so the permission is granted and device names are
+  // visible from now on: every device list refreshes with them, whoever asked.
+  noteGranted(kind);
+  return stream;
 }
 
 // Is this the Linux desktop shell? WebKitGTK with no Chrome token in the UA —
@@ -243,18 +253,21 @@ export async function applySink(el, deviceId) {
 // carry no Capacitor dependency, and every function here no-ops when the plugin
 // is absent. The plugin contract is small on purpose:
 //
-//   CallAudio.setRoute({ route: "earpiece"|"speaker"|"bluetooth" }) -> {route}
-//   CallAudio.getRoute() -> { route, available: string[] }
+//   CallAudio.setRoute({ route: "earpiece"|"speaker"|"headset"|"bluetooth" }) -> {route}
+//   CallAudio.getRoute() -> { route, available: string[], names: {route: name} }
+//   CallAudio.start()  call began: follow headsets as they connect
+//   "routeChange" event when a headset connecting or leaving moved the call
 //
 // backed by setMode(MODE_IN_COMMUNICATION) + setSpeakerphoneOn / setCommunication-
 // Device on Android and overrideOutputAudioPort / setCategory(.playAndRecord,
-// .allowBluetooth) on iOS. Until that plugin ships, canRouteAudio() is false
-// everywhere and the UI hides the control rather than offering a switch that
-// silently does nothing — which is the state this replaces.
+// .allowBluetooth) on iOS. Android has it (CallAudioPlugin.java); where the
+// plugin is absent canRouteAudio() is false and the UI hides the control rather
+// than offering a switch that silently does nothing.
 export const AUDIO_ROUTES = [
   { id: "earpiece", label: "Phone", icon: "phone" },
   { id: "speaker", label: "Speaker", icon: "speaker" },
-  { id: "bluetooth", label: "Bluetooth", icon: "devices" },
+  { id: "headset", label: "Headset", icon: "headphones" },
+  { id: "bluetooth", label: "Bluetooth", icon: "bluetooth" },
 ];
 
 const routePlugin = () => (typeof window !== "undefined" ? window.Capacitor?.Plugins?.CallAudio : null);
@@ -287,6 +300,25 @@ export async function setAudioRoute(route) {
   } catch {
     return null;
   }
+}
+
+// onRouteChange(fn): fn({ route, available, name, reason, previous }) when the
+// native layer moves the call by itself — a headset connected ("connected") or
+// the one in use went away ("disconnected"). Returns an unsubscribe; a no-op
+// where there is no native route control.
+export function onRouteChange(fn) {
+  const p = routePlugin();
+  if (!p?.addListener) return () => {};
+  let handle = null;
+  let gone = false;
+  Promise.resolve(p.addListener("routeChange", fn)).then((h) => {
+    handle = h;
+    if (gone) h?.remove?.();
+  });
+  return () => {
+    gone = true;
+    handle?.remove?.();
+  };
 }
 
 // onDeviceChange fires when hardware is plugged in or pulled out, so an open

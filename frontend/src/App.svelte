@@ -17,6 +17,7 @@
   import { windowTitle } from "./lib/readstate.js";
   import { flushOutbox } from "./lib/outbox.svelte.js";
   import { VoiceMesh } from "./lib/voice.js";
+  import { followDevices } from "./lib/audiodevices.js";
   import {
     peekBeforeJoin,
     peekCallEnded,
@@ -1876,6 +1877,14 @@
     }
     S.voice = { mesh, channelId };
     S.joiningVoice = "";
+    // The call follows the hardware: a headset plugged in takes it over (with
+    // an Undo), a picked device that returns is picked again, and "Default"
+    // means the OS default as it is now (lib/audiodevices.js).
+    deviceFollow?.stop();
+    deviceFollow = followDevices(mesh, {
+      prefs: () => ({ mic: S.prefs.micId || "", speaker: S.prefs.speakerId || "" }),
+      notify: (text, undo) => flash(text, "info", { label: "Undo", run: undo }),
+    });
     syncPeekState();
     // We are inside. Everyone already in the room goes on the admitted set, and
     // the door is not ours to hold for a few seconds yet — see noteCallJoined.
@@ -1981,7 +1990,10 @@
 
   // dropMesh takes the call off this page: the mesh, the microphone and every
   // piece of call state. What it means for the room is the caller's business.
+  let deviceFollow = null;
   function dropMesh(ch) {
+    deviceFollow?.stop();
+    deviceFollow = null;
     clearCallState(ch);
     peekCallEnded();
     S.voice.mesh.stop();

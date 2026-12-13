@@ -27,14 +27,21 @@
     PREF,
     PROCESSING,
     canPickOutput,
-    listDevices,
+    canRouteAudio,
     unlockLabels,
     micStream,
     cameraStream,
-    onDeviceChange,
     testTone,
     recordSelfTest,
   } from "../lib/devices.js";
+  import {
+    subscribeDevices,
+    micPermission,
+    namesState,
+    NAMES_COPY,
+    isVirtual,
+    defaultOf,
+  } from "../lib/audiodevices.js";
   import { media, mediaReady, MEDIA_OUTSIDE_NOTE, MEDIA_CAMERA_NOTE } from "../lib/mediasupport.svelte.js";
   import { NR_LEVELS, canDenoise } from "../lib/denoise.js";
   import { rangefill } from "../lib/rangefill.js";
@@ -44,7 +51,7 @@
 
   let { onClose } = $props();
 
-  let devices = $state({ mic: [], speaker: [], camera: [], labelled: true });
+  let devices = $state({ mic: [], speaker: [], camera: [], audioNamed: true, cameraNamed: true });
   let loading = $state(true);
   let advanced = $state(false);
   // "Keep calls going in the background" (lib/callbg.js). The shell reads it
@@ -90,20 +97,53 @@
   // raw 0–0.25 RMS units the mesh wants, which mean nothing to anyone.
   const GATE_DEFAULT = 0.04;
 
-  async function refresh() {
-    devices = await listDevices();
+  // The lists come from lib/audiodevices.js's one store, which re-reads the
+  // hardware on every plug and unplug and whenever a microphone opens anywhere
+  // in the app (this panel's own meter included) — so names appear the moment
+  // the microphone is allowed, with nothing to press.
+  //
+  // This used to need several clicks of "Show device names". Three things
+  // stacked: the panel listed devices at the same instant its meter asked for
+  // the microphone, so the list was read nameless and never read again after
+  // the grant; "named" was one flag over microphones, speakers AND cameras, so
+  // a camera never allowed kept the button up after the microphone was; and
+  // the button asked for the camera too, in one request that failed whole when
+  // the camera was refused or busy. Each click could also lose a race between
+  // two unordered enumerations. See audiodevices.test.mjs.
+  let names = $state("ok"); // namesState(): "ok" | "quiet" | "ask"
+  let quietTried = false;
+  let lastMicIds = "";
+  async function onDevices(snap) {
+    devices = snap;
     loading = false;
+    const st = namesState({ audioNamed: snap.audioNamed, permission: await micPermission() });
+    if (destroyed) return;
+    names = st;
+    // Allowed already, names still hidden (an engine that shows them only
+    // while a stream is open): open the mic once, silently, and they appear.
+    if (st === "quiet" && !quietTried) {
+      quietTried = true;
+      unlockLabels();
+    }
+    // The meter follows the hardware too: a new default, or the chosen mic
+    // pulled out, reopens it on whatever the call would use now.
+    // Names appearing after a grant is not a change of hardware.
+    const ids = snap.audioNamed ? snap.mic.map((d) => `${d.id}:${d.groupId}:${d.label}`).join("|") : "";
+    const changed = !!lastMicIds && !!ids && ids !== lastMicIds;
+    if (ids) lastMicIds = ids;
+    if (changed && micTesting && !selfTest && (!chosen("mic") || !snap.mic.some((d) => d.id === chosen("mic")))) {
+      startMicTest(autoTest);
+    }
   }
 
-  // Names stay hidden until some media permission has been granted, so an
-  // un-permissioned user would see a list of opaque ids. Ask once, explicitly.
+  // Before the first grant: one button, which asks for the microphone once.
   let asking = $state(false);
   async function reveal() {
     asking = true;
-    const ok = await unlockLabels({ video: devices.camera.length > 0 });
+    const ok = await unlockLabels();
     asking = false;
-    if (!ok) flash("Permission denied — device names stay hidden", "error");
-    refresh();
+    if (!ok) flash(NAMES_COPY.denied, "error");
+    else startMicTest(); // the meter could not open either until now
   }
 
   let stopWatching = () => {};
@@ -114,9 +154,8 @@
   // of left running behind a dialog nobody can see.
   let destroyed = false;
   onMount(() => {
-    refresh();
-    // Plugging in a headset mid-dialog should show it without a reopen.
-    stopWatching = onDeviceChange(refresh);
+    // Plugging in a headset mid-dialog shows it without a reopen.
+    stopWatching = subscribeDevices(onDevices);
     // "Is my microphone working" is the question that brings people to this
     // dialog, and the meter that answers it used to be hidden behind a Test
     // button you had to know to press — so the panel opened as a dropdown and
@@ -467,7 +506,8 @@
   // read as some other device that we're not actually using.
   const LABELS = { mic: "Microphone", speaker: "Speaker", camera: "Camera" };
   function options(which) {
-    const list = devices[which];
+    // "Default"/"Communications" aliases are the System default row's job.
+    const list = devices[which].filter((d) => !isVirtual(d.id));
     const id = chosen(which);
     const opts = list.map((d, i) => ({ id: d.id, label: d.label || `${LABELS[which]} ${i + 1}` }));
     if (id && !list.some((d) => d.id === id)) {
@@ -488,6 +528,12 @@
   // call to be carrying — and only about the row that is actually chosen, which
   // is the only device this app can honestly say is carrying anything.
   const inCall = $derived(!!S.voice);
+
+  // The device the OS default points at right now, when the platform says.
+  function defaultName(which) {
+    if (which === "camera") return "";
+    return defaultOf(devices[which])?.label || "";
+  }
 </script>
 
 <!-- One picker, three times. Native `<select>`s sat in the middle of a
@@ -519,7 +565,9 @@
       <span class="dev-pick" class:disabled={loading}>
         <span class="dev-pick-txt">
           <span class="dev-pick-name">{currentLabel(which)}</span>
-          {#if !chosen(which)}<span class="dev-pick-sub">whatever your system is set to</span>{/if}
+          {#if !chosen(which)}
+            <span class="dev-pick-sub">{defaultName(which) ? `now ${defaultName(which)}` : "whatever your system is set to"}</span>
+          {/if}
         </span>
         <span class="dev-pick-chev"><Icon name="chevron" size={13} /></span>
       </span>
@@ -542,11 +590,11 @@
 {/snippet}
 
 <RailShell title="Voice &amp; video" here="devices" {onClose}>
-  {#if !loading && !devices.labelled}
+  {#if !loading && names === "ask"}
     <button class="reveal" onclick={reveal} disabled={asking}>
       <Icon name="lock" size={15} />
-      {asking ? "Waiting for permission…" : "Show device names"}
-      <span class="reveal-sub">Your browser hides them until you've allowed the mic once</span>
+      {asking ? "Waiting for permission…" : NAMES_COPY.button}
+      <span class="reveal-sub">{NAMES_COPY.sub}</span>
     </button>
   {/if}
 
@@ -635,9 +683,7 @@
     <div class="dev-head">
       <span class="chip"><Icon name="speaker" size={16} /></span>
       <span class="dev-title">Speaker</span>
-      {#if canPickOutput}
-        <button class="test" onclick={testSpeaker}>Test</button>
-      {/if}
+      <button class="test" onclick={testSpeaker} title="Play a short sound through this speaker">Test</button>
     </div>
     {#if canPickOutput}
       {@render picker("speaker", "Speaker")}
@@ -648,7 +694,10 @@
            is nonsense — the phone routes calls itself, and the earpiece/speaker
            choice belongs to the OS until the native route plugin lands. -->
       <span class="hint">
-        {#if S.isMobile}
+        {#if S.isMobile && canRouteAudio()}
+          A headset takes over as soon as you connect it. In a call, the
+          audio button switches between phone, speaker, headset and Bluetooth.
+        {:else if S.isMobile}
           Your phone decides where call audio goes — use its own speaker or
           Bluetooth control while you're in a call.
         {:else}
@@ -865,7 +914,7 @@
           <span class="dev-title">
             Quality
             <InfoDot
-              text="Browsers negotiate about 32 kbit/s on their own. Higher is clearer and costs upload — on a call you send one copy per person, so a five-person room sends it five times. A screen share's own sound always goes stereo at a higher rate."
+              text="Left alone, a call settles at about 32 kbit/s. Higher is clearer and costs upload — on a call you send one copy per person, so a five-person room sends it five times. A screen share's own sound always goes stereo at a higher rate."
               label="About audio quality"
             />
           </span>
