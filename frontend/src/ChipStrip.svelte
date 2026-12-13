@@ -220,21 +220,27 @@
   /* The cross: a 20 disc near the corner, inside a 48 target centred 12 in
      from it, so the target reaches 12 past the chip's top and right edges
      (the strip's 12 top padding and 16 gap leave it room). */
+  /* The cross's touch target reaches past the chip's corner, out where
+     nothing else is, and stops short of the chip's middle: at 48 px square
+     it covered the centre of the 64 px picture, so the natural tap on a
+     photo (to open its options) removed it instead. 42 × 44 still makes a
+     generous target; the disc sits where it always did. */
   .x {
     position: absolute;
     top: -12px;
     right: -12px;
-    width: 48px;
-    height: 48px;
+    width: 42px;
+    height: 44px;
     padding: 0;
-    display: grid;
-    place-items: center;
     background: transparent;
     border: none;
     -webkit-tap-highlight-color: transparent;
     z-index: 1;
   }
   .x-disc {
+    position: absolute;
+    top: 14px;
+    right: 14px;
     display: grid;
     place-items: center;
     width: 20px;
