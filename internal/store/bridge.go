@@ -66,19 +66,21 @@ CREATE TABLE IF NOT EXISTS mirror_secrets (
   sealed  BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS mirror_cursor (
+  guild   TEXT NOT NULL,
   net     TEXT NOT NULL,
   room    TEXT NOT NULL,
   cursor  TEXT NOT NULL,
-  PRIMARY KEY (net, room)
+  PRIMARY KEY (guild, net, room)
 );
 CREATE TABLE IF NOT EXISTS mirror_sent (
+  guild    TEXT NOT NULL,
   net      TEXT NOT NULL,
   mid      TEXT NOT NULL,
   room     TEXT NOT NULL,
   edited   INTEGER NOT NULL DEFAULT 0,
   deleted  INTEGER NOT NULL DEFAULT 0,
   at       INTEGER NOT NULL,
-  PRIMARY KEY (net, mid)
+  PRIMARY KEY (guild, net, mid)
 );
 CREATE TABLE IF NOT EXISTS bridge_status (
   guild_id  TEXT PRIMARY KEY,
@@ -484,9 +486,9 @@ func (s *Store) DeleteMirrorSecret(name string) error {
 }
 
 // MirrorCursor is a room's cursor, "" when none is set.
-func (s *Store) MirrorCursor(net, room string) (string, error) {
+func (s *Store) MirrorCursor(guild, net, room string) (string, error) {
 	var c string
-	err := s.db.QueryRow(`SELECT cursor FROM mirror_cursor WHERE net = ? AND room = ?`, net, room).Scan(&c)
+	err := s.db.QueryRow(`SELECT cursor FROM mirror_cursor WHERE guild = ? AND net = ? AND room = ?`, guild, net, room).Scan(&c)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -494,14 +496,15 @@ func (s *Store) MirrorCursor(net, room string) (string, error) {
 }
 
 // SetMirrorCursor sets a room's cursor outright: the start of a mirror (4.4).
-func (s *Store) SetMirrorCursor(net, room, cursor string) error {
-	_, err := s.db.Exec(`INSERT INTO mirror_cursor (net, room, cursor) VALUES (?, ?, ?)
-		ON CONFLICT(net, room) DO UPDATE SET cursor = excluded.cursor`, net, room, cursor)
+func (s *Store) SetMirrorCursor(guild, net, room, cursor string) error {
+	_, err := s.db.Exec(`INSERT INTO mirror_cursor (guild, net, room, cursor) VALUES (?, ?, ?, ?)
+		ON CONFLICT(guild, net, room) DO UPDATE SET cursor = excluded.cursor`, guild, net, room, cursor)
 	return err
 }
 
 // MirrorSentRow is what was last applied for one remote message.
 type MirrorSentRow struct {
+	Guild          string
 	Net, Mid, Room string
 	Edited         int64 // unix milliseconds of the edit applied; 0 for none
 	Deleted        bool
@@ -509,10 +512,10 @@ type MirrorSentRow struct {
 }
 
 // MirrorSent returns the row for a remote message.
-func (s *Store) MirrorSent(net, mid string) (MirrorSentRow, bool, error) {
-	r := MirrorSentRow{Net: net, Mid: mid}
+func (s *Store) MirrorSent(guild, net, mid string) (MirrorSentRow, bool, error) {
+	r := MirrorSentRow{Guild: guild, Net: net, Mid: mid}
 	var del int
-	err := s.db.QueryRow(`SELECT room, edited, deleted, at FROM mirror_sent WHERE net = ? AND mid = ?`, net, mid).
+	err := s.db.QueryRow(`SELECT room, edited, deleted, at FROM mirror_sent WHERE guild = ? AND net = ? AND mid = ?`, guild, net, mid).
 		Scan(&r.Room, &r.Edited, &del, &r.At)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
@@ -535,17 +538,17 @@ func (s *Store) MirrorCommit(r MirrorSentRow, cursor string) error {
 	if r.Deleted {
 		del = 1
 	}
-	if _, err := tx.Exec(`INSERT INTO mirror_sent (net, mid, room, edited, deleted, at) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(net, mid) DO UPDATE SET
+	if _, err := tx.Exec(`INSERT INTO mirror_sent (guild, net, mid, room, edited, deleted, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(guild, net, mid) DO UPDATE SET
 		  edited = max(mirror_sent.edited, excluded.edited),
 		  deleted = max(mirror_sent.deleted, excluded.deleted),
 		  at = excluded.at`,
-		r.Net, r.Mid, r.Room, r.Edited, del, r.At); err != nil {
+		r.Guild, r.Net, r.Mid, r.Room, r.Edited, del, r.At); err != nil {
 		return err
 	}
 	if cursor != "" {
-		if _, err := tx.Exec(`INSERT INTO mirror_cursor (net, room, cursor) VALUES (?, ?, ?)
-			ON CONFLICT(net, room) DO UPDATE SET cursor = excluded.cursor`, r.Net, r.Room, cursor); err != nil {
+		if _, err := tx.Exec(`INSERT INTO mirror_cursor (guild, net, room, cursor) VALUES (?, ?, ?, ?)
+			ON CONFLICT(guild, net, room) DO UPDATE SET cursor = excluded.cursor`, r.Guild, r.Net, r.Room, cursor); err != nil {
 			return err
 		}
 	}

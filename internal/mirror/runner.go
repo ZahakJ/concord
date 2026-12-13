@@ -33,16 +33,8 @@ type Core interface {
 	BridgeStatusFor(guildID string) (app.BridgeStatus, bool)
 }
 
-// State is the bridge's sealed state (4.1); *store.Store is one.
-type State interface {
-	MirrorSecret(name string) ([]byte, bool, error)
-	SetMirrorSecret(name string, v []byte) error
-	MirrorCursor(net, room string) (string, error)
-	SetMirrorCursor(net, room, cursor string) error
-	MirrorSent(net, mid string) (store.MirrorSentRow, bool, error)
-	MirrorCommit(r store.MirrorSentRow, cursor string) error
-	PruneMirrorSent(cutoff int64) error
-}
+// State is the bridge's sealed state (4.1), as Service.BridgeState gives it.
+type State = app.MirrorState
 
 // Secret names in State.
 const (
@@ -61,6 +53,12 @@ const (
 	statusEvery   = 5 * time.Minute
 	sentKeep      = 30 * 24 * time.Hour
 	keptInstances = 8
+	// maxTries is how often one event is tried before it is passed over,
+	// with "passed-over" in the status, so one event the core keeps
+	// refusing cannot hold its room for ever (review 21, E1).
+	maxTries = 8
+	// problemPassedOver is the status code for that (9.5).
+	problemPassedOver Problem = "passed-over"
 )
 
 var (
@@ -121,6 +119,8 @@ type room struct {
 	cursor    Cursor
 	last      int64 // unix seconds of the last event applied
 	wake      chan struct{}
+
+	tries map[string]int // failed tries per event; the worker's own
 }
 
 // New loads or makes the runner's keys and picks this start's instance id.
@@ -206,6 +206,11 @@ func keyed(key []byte, fields ...string) string {
 func (r *Runner) guard() error {
 	st, ok := r.core.BridgeStatusFor(r.guild)
 	if !ok || st.Instance == r.instance || slices.Contains(r.issued, st.Instance) {
+		return nil
+	}
+	// A status dated ahead of this clock is a fast clock's, not a live
+	// copy's evidence (review 21, E3).
+	if time.Unix(st.At, 0).After(r.now().Add(5 * time.Minute)) {
 		return nil
 	}
 	if r.now().Sub(time.Unix(st.At, 0)) < app.BridgeStatusFresh {
@@ -336,7 +341,7 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 		<-rm.done
 	}
 	for _, rm := range start {
-		cur, err := r.st.MirrorCursor(r.net, string(rm.id))
+		cur, err := r.st.MirrorCursor(r.guild, r.net, string(rm.id))
 		if err != nil {
 			return err
 		}
@@ -461,31 +466,37 @@ func (r *Runner) work(ctx context.Context, rm *room) {
 	}
 }
 
-// step catches the room up when it needs it, then applies what is queued.
-func (r *Runner) step(ctx context.Context, rm *room) error {
+// take takes the catch-up flag and the queued events together, under one
+// lock, so an inbox dropped for a catch-up between the two cannot be
+// missed (review 21, E4).
+func (r *Runner) take(rm *room) (catch bool, batch []Event) {
 	rm.mu.Lock()
-	catch := rm.needCatch
-	rm.needCatch = false
+	defer rm.mu.Unlock()
+	catch, batch = rm.needCatch, rm.inbox
+	rm.needCatch, rm.inbox = false, nil
 	rm.catching = catch
-	rm.mu.Unlock()
+	return catch, batch
+}
+
+// step catches the room up when it needs it, then applies what was queued.
+// Queued events at or before the cursor the catch-up reached were applied
+// by it, and are skipped (4.4, step 3).
+func (r *Runner) step(ctx context.Context, rm *room) error {
+	catch, batch := r.take(rm)
 	if catch {
 		err := r.catchUp(ctx, rm)
 		rm.mu.Lock()
 		rm.catching = false
 		rm.mu.Unlock()
 		if err != nil {
-			return err
+			return r.requeue(rm, batch, err)
 		}
 	}
-	rm.mu.Lock()
-	batch := rm.inbox
-	rm.inbox = nil
-	rm.mu.Unlock()
 	// A message created and deleted while it waited here is never sent:
 	// its delete is applied first, as a tombstone (4.4).
 	for _, e := range batch {
 		if e.Kind == KindDelete {
-			if err := r.applyDelete(rm, e); err != nil {
+			if err := r.try(rm, e, r.applyDelete); err != nil {
 				return r.requeue(rm, batch, err)
 			}
 		}
@@ -494,19 +505,47 @@ func (r *Runner) step(ctx context.Context, rm *room) error {
 		var err error
 		switch e.Kind {
 		case KindMessage:
-			// Buffered events at or before the cursor were applied by the
-			// catch-up (4.4, step 3).
 			if r.ad.Compare(Cursor(e.ID), rm.cursor) > 0 {
-				err = r.applyMessage(rm, e)
+				err = r.try(rm, e, r.applyMessage)
 			}
 		case KindEdit:
-			err = r.applyEdit(rm, e)
+			err = r.try(rm, e, r.applyEdit)
 		}
 		if err != nil {
 			return r.requeue(rm, batch[i:], err)
 		}
 	}
 	return nil
+}
+
+// try applies one event, counting its failures; past maxTries the event
+// is passed over: recorded as done, logged, and named in the status.
+func (r *Runner) try(rm *room, e Event, apply func(*room, Event) error) error {
+	err := apply(rm, e)
+	key := fmt.Sprintf("%d/%s", e.Kind, e.ID)
+	if err == nil {
+		delete(rm.tries, key)
+		return nil
+	}
+	if rm.tries == nil {
+		rm.tries = map[string]int{}
+	}
+	rm.tries[key]++
+	if rm.tries[key] < maxTries {
+		return err
+	}
+	delete(rm.tries, key)
+	r.logf("mirror: room %s: passed over %s after %d tries: %v", rm.id, e.ID, maxTries, err)
+	r.mu.Lock()
+	r.need[problemPassedOver] = true
+	r.mu.Unlock()
+	switch e.Kind {
+	case KindDelete:
+		return r.commit(rm, e, 0, true, false)
+	case KindEdit:
+		return r.commit(rm, e, editedMS(e), false, false)
+	}
+	return r.commit(rm, e, editedMS(e), false, true)
 }
 
 // requeue puts what was not applied back in front of the inbox.
@@ -526,7 +565,7 @@ func (r *Runner) catchUp(ctx context.Context, rm *room) error {
 		if err != nil {
 			return err
 		}
-		if err := r.st.SetMirrorCursor(r.net, string(rm.id), string(c)); err != nil {
+		if err := r.st.SetMirrorCursor(r.guild, r.net, string(rm.id), string(c)); err != nil {
 			return err
 		}
 		rm.cursor = c
@@ -540,12 +579,12 @@ func (r *Runner) catchUp(ctx context.Context, rm *room) error {
 			if e.Kind != KindMessage || r.ad.Compare(Cursor(e.ID), rm.cursor) <= 0 {
 				continue
 			}
-			if err := r.applyMessage(rm, e); err != nil {
+			if err := r.try(rm, e, r.applyMessage); err != nil {
 				return err
 			}
 		}
 		if r.ad.Compare(next, rm.cursor) > 0 {
-			if err := r.st.SetMirrorCursor(r.net, string(rm.id), string(next)); err != nil {
+			if err := r.st.SetMirrorCursor(r.guild, r.net, string(rm.id), string(next)); err != nil {
 				return err
 			}
 			rm.cursor = next
@@ -563,7 +602,7 @@ func (r *Runner) commit(rm *room, e Event, edited int64, deleted, move bool) err
 		cur = e.ID
 	}
 	if err := r.st.MirrorCommit(store.MirrorSentRow{
-		Net: r.net, Mid: e.ID, Room: string(rm.id), Edited: edited, Deleted: deleted, At: r.now().Unix(),
+		Guild: r.guild, Net: r.net, Mid: e.ID, Room: string(rm.id), Edited: edited, Deleted: deleted, At: r.now().Unix(),
 	}, cur); err != nil {
 		return err
 	}
@@ -577,7 +616,7 @@ func (r *Runner) commit(rm *room, e Event, edited int64, deleted, move bool) err
 }
 
 func (r *Runner) applyMessage(rm *room, e Event) error {
-	row, held, err := r.st.MirrorSent(r.net, e.ID)
+	row, held, err := r.st.MirrorSent(r.guild, r.net, e.ID)
 	if err != nil {
 		return err
 	}
@@ -624,7 +663,7 @@ func (r *Runner) applyEdit(rm *room, e Event) error {
 	if e.Edited.IsZero() {
 		return nil
 	}
-	row, held, err := r.st.MirrorSent(r.net, e.ID)
+	row, held, err := r.st.MirrorSent(r.guild, r.net, e.ID)
 	if err != nil {
 		return err
 	}
@@ -640,7 +679,10 @@ func (r *Runner) applyEdit(rm *room, e Event) error {
 	if err != nil {
 		return err
 	}
-	if err := r.core.EditMessage(rm.channel, target, Shape(e.Text), "", r.editSendID(rm.id, e.ID, at)); err != nil {
+	if err := r.core.EditMessage(rm.channel, target, Shape(e.Text), "", r.editSendID(rm.id, e.ID, at)); err != nil &&
+		!errors.Is(err, app.ErrTargetNotHeld) {
+		// Not held: the message was never mirrored (older than the mirror,
+		// passed over, or removed on Concord's side). Nothing to edit; done.
 		return err
 	}
 	return r.commit(rm, e, at, false, false)
@@ -649,7 +691,7 @@ func (r *Runner) applyEdit(rm *room, e Event) error {
 // applyDelete deletes a message that was sent, and tombstones one that was
 // not yet, so it never is.
 func (r *Runner) applyDelete(rm *room, e Event) error {
-	row, held, err := r.st.MirrorSent(r.net, e.ID)
+	row, held, err := r.st.MirrorSent(r.guild, r.net, e.ID)
 	if err != nil {
 		return err
 	}
@@ -663,8 +705,8 @@ func (r *Runner) applyDelete(rm *room, e Event) error {
 		if err != nil {
 			return err
 		}
-		if err := r.core.DeleteMessage(rm.channel, target); err != nil {
-			return err
+		if err := r.core.DeleteMessage(rm.channel, target); err != nil && !errors.Is(err, app.ErrTargetNotHeld) {
+			return err // not held is nothing to delete: done
 		}
 	}
 	return r.commit(rm, e, row.Edited, true, false)

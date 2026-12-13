@@ -188,7 +188,18 @@ says where the other one is. "Another" means one this data directory did not
 start: the directory keeps the ids of its own last few starts, so a bridge
 restarted within the twelve minutes does not take its own last status for a
 rival's. A running bridge checks again every quarter minute and stops when a
-younger rival appears. Two copies would not duplicate messages (4.2);
+younger rival appears. A status dated more than five minutes ahead of the
+bridge's clock is a fast clock's, not a rival's, and is ignored; and a
+bridge may replace a held status of its own that is dated ahead.
+
+On one machine the guard is a lock file in the data directory naming the
+host and process: a second start, or a copy of the directory made while the
+bridge runs, refuses at once. Across machines it is the status alone, and
+that has a limit: a copy carried to another machine and started there runs
+beside the original until the first status of either reaches the other,
+under a quarter minute when both are online and up to twelve minutes if one
+was offline. Two copies duplicate nothing (4.2); they spend Discord's rate
+limits for that while. Moving a bridge (1.4) erases the old copy. Two copies would not duplicate messages (4.2);
 they would spend Discord's rate limits against each other.
 
 ### 1.4 The token
@@ -577,6 +588,12 @@ rules of section 3 hold whether or not the bridge applied them.
   arrives.
 - Names pass the archive author rules. Nothing from Discord is ever used as a
   file name or a path on disk.
+- A mirrored row mentions nobody in Concord. An `@name` or `@role` written on
+  Discord addresses Discord's members; a name that matches someone here is a
+  coincidence a Discord user could aim, so a row that carries an origin
+  never counts as a mention, in the inbox or for a notification. Turning a
+  Discord mention of a linked member into a real one comes later, with the
+  link table.
 
 ### 6.2 Files
 
@@ -1329,6 +1346,7 @@ code or a fix they cannot perform.
 | `out-too-large` | nothing | Before sending: *`talk.mkv` is too large for Discord (10 MB there). It will be shared in Concord only.* |
 | `out-refused` | In Activity: *Discord refused a message from **Malik** (blocked by the server's AutoMod).* | *Not sent to Discord: the Discord server's filter refused it.* |
 | `out-blocked` | nothing | The composer line for a blocked member (9.4) |
+| `passed-over` | *A change from Discord to **#general** could not be applied after several tries and was passed over.* **[Re-check this channel]** | nothing |
 
 The bridge never fails silently and never shows a raw error from Discord.
 An error it has no row for is reported as *Something unexpected went wrong
