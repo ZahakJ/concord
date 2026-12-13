@@ -84,6 +84,13 @@ test("the setup card: progress ring, steps, template, fold, finish once, then go
       await c.waitFor();
       await c.getByText("Invite people").waitFor();
       assert.match(await c.innerText(), /0 of 4 done/, "the last guild's members do not tick this one");
+      if (viewport === "desktop") {
+        // The room keeps its whole welcome beside the card, not just the tile.
+        const hero = a.page.getByText("This is the start of #general");
+        await hero.waitFor();
+        await a.page.getByRole("button", { name: "Set a topic" }).waitFor();
+        await waitFor(async () => (await hero.evaluate((el) => getComputedStyle(el).opacity)) === "1", { message: "the welcome to finish rising" });
+      }
       await save(a, shot, `setup card ${viewport} ${t}`);
       await a.close();
     }
