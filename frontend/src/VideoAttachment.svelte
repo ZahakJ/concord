@@ -651,8 +651,16 @@
     content: "";
     position: absolute;
     inset: auto 0 0 0;
-    height: 96px;
-    background: linear-gradient(to top, rgba(0, 0, 0, 0.62), rgba(0, 0, 0, 0.18) 60%, transparent);
+    /* The scrim the bar sits on: dark enough under the track that a white
+       or yellow frame cannot swallow it, eased out so it has no edge. */
+    height: 112px;
+    background: linear-gradient(
+      to top,
+      rgba(0, 0, 0, 0.72),
+      rgba(0, 0, 0, 0.5) 38%,
+      rgba(0, 0, 0, 0.2) 70%,
+      transparent
+    );
     pointer-events: none;
     z-index: 1;
     transition: opacity 0.35s ease;
@@ -778,9 +786,10 @@
   .vp-track {
     position: relative;
     flex: 1;
-    height: 4px;
-    border-radius: 2px;
-    background: rgba(255, 255, 255, 0.22);
+    height: 5px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.28);
+    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.35);
     overflow: hidden;
     transition: height var(--dur-standard) ease;
   }
@@ -791,7 +800,7 @@
     transform-origin: left center;
   }
   .vp-buf {
-    background: rgba(255, 255, 255, 0.38);
+    background: rgba(255, 255, 255, 0.45);
     transform: scaleX(var(--buffered));
   }
   .vp-fill {
@@ -827,7 +836,8 @@
   }
   @media (pointer: fine) {
     .vp-seek:hover .vp-track {
-      height: 6px;
+      height: 8px;
+      border-radius: 4px;
     }
     .vp-seek:hover .vp-knob {
       transform: scale(1);
@@ -1006,7 +1016,7 @@
       height: 24px;
     }
     .vp-track {
-      height: 5px;
+      height: 6px;
     }
     .vp-knob {
       transform: scale(1);
