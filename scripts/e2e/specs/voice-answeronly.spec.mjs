@@ -1,7 +1,7 @@
 // A peer that never offers and only ever answers (Pocket now does this) must
 // still get a call from us, whichever role we hold toward it and whoever joins
 // first: impolite, we offer at once; polite, we hold our first offer for
-// INITIAL_HOLD_MS (1.75 s) and then offer, since no offer is coming. Audio both
+// INITIAL_HOLD_MS (0.95 s) and then offer, since no offer is coming. Audio both
 // ways within 5 s of the second join, with no deadlock.
 import { test } from "../harness.mjs";
 

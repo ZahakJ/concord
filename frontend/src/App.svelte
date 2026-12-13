@@ -51,6 +51,7 @@
     declineCall,
     acceptingCall,
     joinedDMCall,
+    meetRoster,
     leavingDMCall,
     isDMChannel,
     voiceMembersFor,
@@ -707,6 +708,18 @@
   });
   // The call another page of this node holds, if this one holds none.
   const otherPageCall = $derived(S.voice ? "" : callOnOtherPage());
+  // A DM whose call is going on without us: we left it, or it started while
+  // we were away. A room lasts while anyone is in it, so this is a call to go
+  // back to, said in the conversation itself, with no ring.
+  const dmRejoin = $derived.by(() => {
+    const ch = S.activeChannelId;
+    if (!ch || !isDMChannel(ch) || S.voice?.channelId === ch || call?.channelId === ch) return null;
+    const self = S.identity?.fingerprint;
+    const fprs = [...new Set((voiceMembersFor(ch) || []).filter((m) => !m.self && m.fingerprint !== self).map((m) => m.fingerprint))];
+    if (!fprs.length) return null;
+    const names = fprs.slice(0, 3).map((f) => nameFor(f));
+    return { ch, who: names.join(", "), many: fprs.length > 1 };
+  });
   // The call another DEVICE of this account is in, if this page is in none:
   // "In call on <device> · Switch here".
   const ownDeviceCall = $derived(S.voice ? null : callOnOwnDevice());
@@ -1889,10 +1902,16 @@
     // We are inside. Everyone already in the room goes on the admitted set, and
     // the door is not ours to hold for a few seconds yet — see noteCallJoined.
     noteCallJoined(channelId);
+    // Everyone the roster already shows, connected to now rather than at
+    // their next heartbeat.
+    meetRoster(channelId);
     // A DM call's clock starts when somebody answers, not when we start
     // ringing them — the machine starts it. Everything else is answered by
     // walking in.
     const dmPhase = joinedDMCall(channelId);
+    // Answered into a room the caller had just left: the machine has already
+    // said so and asked for the leave (S.callEnd).
+    if (dmPhase === "gone") return;
     if (!dmPhase) startCallClock();
     // Android: a microphone-type foreground service for the call's duration —
     // without it, Android 14+ cuts the mic the moment the app leaves the
@@ -2479,6 +2498,13 @@
               {/if}
               <MessageList onJoinVoice={joinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
               <TransfersStrip />
+              {#if dmRejoin}
+                <div class="call-rejoin" role="region" aria-label="Call in this conversation">
+                  <span class="cr-dot" aria-hidden="true"></span>
+                  <span class="cr-text">{dmRejoin.who} {dmRejoin.many ? "are" : "is"} in the call</span>
+                  <button class="ring-btn accept" onclick={() => joinVoice(dmRejoin.ch)}>Join call</button>
+                </div>
+              {/if}
               <Composer bind:this={composer} />
             </div>
           {/if}
@@ -4002,6 +4028,33 @@
     transform: none;
   }
   /* Below the header, so it never sits on the header's own controls. */
+  /* The call going on in this DM without us: a strip above the composer. */
+  .call-rejoin {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin: 0 var(--sp-3) var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    background: var(--bg-1);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-lg);
+  }
+  .cr-dot {
+    width: var(--sp-2);
+    height: var(--sp-2);
+    border-radius: 50%;
+    background: var(--ok);
+    flex: none;
+  }
+  .cr-text {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-ui);
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .ring-card {
     position: fixed;
     top: calc(var(--header-h) + var(--sp-3));

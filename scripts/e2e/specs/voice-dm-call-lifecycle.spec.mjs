@@ -23,7 +23,7 @@ async function startCall(app, name) {
   await bar(app).waitFor({ timeout: 30000 });
 }
 
-test("a declined call is told to the caller and ends", async ({ world, assert, step, waitFor, shot }) => {
+test("a declined call is told to the caller, who stays in the room waiting", async ({ world, assert, step, waitFor, shot }) => {
   const { alice, bashir, dm } = await pair(world);
   const a = await alice.open({ viewport: "laptop" });
   const b = await bashir.open({ viewport: "laptop" });
@@ -40,9 +40,14 @@ test("a declined call is told to the caller and ends", async ({ world, assert, s
   await ringCard(b).getByRole("button", { name: "Decline" }).click();
   await ringCard(b).waitFor({ state: "detached", timeout: 10000 });
 
-  step("Alice's call ends by itself, and her conversation says Bashir declined");
-  await bar(a).waitFor({ state: "detached", timeout: 30000 });
+  // The owner's rule (2026-12-12): declining is not leaving, and it does not
+  // end the caller's room. She stays in it, waiting for him.
+  step("Alice is told Bashir declined, and stays in her room, waiting for him");
   await callLine(a, "Bashir declined").waitFor({ timeout: 30000 });
+  await waitFor(async () => /Waiting for Bashir/.test(await bar(a).innerText().catch(() => "")), {
+    timeout: 30000,
+    message: "Alice's bar to say Waiting for Bashir",
+  });
   await shot(a, "caller after decline");
   const line = await bashir.waitForMessage(dm.channelId, (m) => m.kind === "call-missed", { timeout: 30000 });
   assert.equal(line.content, "Declined");
@@ -147,17 +152,26 @@ test("leaving a 1:1 keeps it live for the other; it ends when the last one leave
 // Gone without a goodbye is different: the node stopped, nobody chose to
 // leave. The other side waits behind "Reconnecting…" and then ends, so a lone
 // call does not hold the microphone open behind a peer that is not coming back.
-test("a 1:1 whose other side vanishes without a goodbye ends after the wait", async ({ world, assert, step, waitFor }) => {
+test("a 1:1 whose other side vanishes without a goodbye waits for them after the wait", async ({ world, assert, step, waitFor }) => {
   const { alice, bashir, dm, a } = await answeredCall(world);
 
-  step("Bashir's node dies: Alice sees Reconnecting…, and after a minute the call ends");
+  // The owner's rule: the room stays for the one still in it. After the
+  // minute of Reconnecting… it is a room waiting for him (it ends itself
+  // only after SOLO_MS alone, lib/callflow.js).
+  step("Bashir's node dies: Alice sees Reconnecting…, and after a minute she is waiting for him");
   // SIGKILL, so the node gets no chance to say goodbye.
   process.kill(bashir.child.pid, "SIGKILL");
   await waitFor(async () => /Reconnecting…/.test(await bar(a).innerText().catch(() => "")), {
     timeout: 30000,
     message: "Alice's bar to say Reconnecting…",
   });
-  await bar(a).waitFor({ state: "detached", timeout: 90000 });
+  await waitFor(async () => /Waiting for Bashir/.test(await bar(a).innerText().catch(() => "")), {
+    timeout: 90000,
+    message: "Alice's bar to say Waiting for Bashir",
+  });
+  step("Alice hangs up: one record of the call");
+  await a.page.getByRole("button", { name: /^(End call|Leave call)$/ }).first().click();
+  await bar(a).waitFor({ state: "detached", timeout: 30000 });
   await callLine(a, "Call ended ·").waitFor({ timeout: 30000 });
   assert.equal((await alice.messages(dm.channelId)).filter((m) => m.kind === "call").length, 1);
 }, { timeout: 420000 });

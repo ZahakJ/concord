@@ -11,7 +11,6 @@ import {
   decline,
   expectHeard,
   expectRooms,
-  fixme,
   groupDM,
   hangUp,
   heard,
@@ -84,7 +83,7 @@ test("6a: a group DM call — one declines and joins late, one leaves and rejoin
 // The owner's rule (2026-12-12): whoever leaves a group DM call is offered it
 // back on a "Join call" banner, and going back rings nobody. The call ends
 // only when the last person leaves.
-fixme("6b: a group DM call — the leaver rejoins from the Join call banner; the room lives until the last one leaves", async ({ world, step }) => {
+test("6b: a group DM call — the leaver rejoins from the Join call banner; the room lives until the last one leaves", async ({ world, step }) => {
   const { peers, g, apps } = await crew(world);
   const [a, b, c] = apps;
   await startDMCall(a, "Crew");

@@ -8,14 +8,12 @@ import { test } from "../harness.mjs";
 import {
   answer,
   bar,
-  callFromHeader,
   callLine,
   decline,
   expectBar,
   expectHeard,
   expectRooms,
   groupDM,
-  hangUp,
   joinRoom,
   noTwoCalls,
   open,
@@ -132,11 +130,10 @@ test("4: Alice calls Bashir while he is in a voice channel with Chen; he answers
   await teardown([a, b, c], peers);
 });
 
-// From a voice channel, the DM header offers no "Start a call" (DESIGN: a
-// second call button would mean leaving the first, so it waits). The way to
-// call is to hang up and call; if a direct call button is ever offered, the
-// spec uses it, and the move must be just as clean.
-test("5: Alice is in a voice channel and then calls Bashir in their DM; she leaves the channel", async ({ world, step, log }) => {
+// From a voice channel, the DM header offers "Leave Lounge and call Bashir":
+// one click leaves the room cleanly and rings (the owner: "call him while I'm
+// in another group"). The move must be as clean as hanging up and calling.
+test("5: Alice is in a voice channel and then calls Bashir in their DM; she leaves the channel", async ({ world, step, assert }) => {
   const peers = await world.peers(3);
   const [, , chen] = peers;
   const g = await world.guild({ name: "Studio", members: peers, channels: [{ name: "Lounge", type: "voice" }] });
@@ -148,17 +145,11 @@ test("5: Alice is in a voice channel and then calls Bashir in their DM; she leav
   await joinRoom(c, "Studio", "Lounge");
   await expectHeard(a, ["Chen"]);
 
-  step("Alice opens her DM with Bashir and calls him");
+  step("Alice opens her DM with Bashir and calls him with one click");
   await a.openDM("Bashir");
-  const direct = a.page.getByRole("button", { name: /^Start a call/ });
-  if (await direct.count()) {
-    log("the DM header offers a call while Alice is in Lounge: using it");
-    await direct.first().click();
-  } else {
-    log("no call button in the DM while in Lounge (by design): Alice hangs up first");
-    await hangUp(a);
-    await callFromHeader(a);
-  }
+  const direct = a.page.getByRole("button", { name: /^Leave .* and call Bashir$/ });
+  assert.ok(await direct.count(), "the DM header offers Leave … and call Bashir");
+  await direct.first().click();
   await expectBar(a, /Calling…/);
   await ringCard(b).waitFor({ timeout: 45000 });
   await expectHeard(c, []);

@@ -6,6 +6,7 @@ import {
   GRACE_MS,
   LOST_MS,
   DECLINED,
+  SOLO_MS,
   recordText,
   callLength,
   declineBlob,
@@ -21,6 +22,8 @@ import {
   oneDevicePerPerson,
   lingeringDevices,
   lingeringOwnDevice,
+  ownDevicePlacedCall,
+  callerOf,
   shunDelay,
   signalIsFor,
 } from "./callflow.js";
@@ -56,13 +59,22 @@ check("an unreachable callee who answers is answered", r.st.phase === "active");
 
 r = run(idle(), { type: "dial", now: 0 }, { type: "declined", by: "ben", now: 4000 });
 check(
-  "1:1 decline ends the caller's call, posts Declined and says so",
-  r.st.phase === "ended" && r.st.outcome === "declined" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.wire === DECLINED) && has(r.fx, (f) => f.say === "declined"),
+  "1:1 decline: the caller stays in the room, waiting; Declined is posted and said",
+  r.st.phase === "active" && r.st.aloneSince === 4000 && !has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.wire === DECLINED) && has(r.fx, (f) => f.say === "declined"),
 );
+{
+  const d = r.st;
+  let q = step(d, { type: "arrive", now: 9000 });
+  check("they come after declining: the call starts, clock and all", q.st.phase === "active" && q.st.answeredAt === 9000 && q.st.aloneSince === undefined && has(q.fx, (f) => f.clock === "start"));
+  q = step(d, { type: "hangup", now: 9000 });
+  check("the caller gives up after a decline: ended, no call length recorded", q.st.phase === "ended" && q.fx.length === 0);
+  q = step(d, { type: "tick", now: 4000 + SOLO_MS });
+  check("nobody comes for SOLO_MS: it ends on its own, and says why", q.st.phase === "ended" && has(q.fx, (f) => f.leave) && has(q.fx, (f) => f.say === "alone") && !has(q.fx, (f) => f.local));
+}
 r = run(idle(), { type: "dial", now: 0, group: true }, { type: "declined", by: "ben", now: 4000 });
 check("group: one decline keeps ringing the others", r.st.phase === "ringing" && r.st.declinedBy.includes("ben") && !has(r.fx, (f) => f.leave));
 r = run(idle(), { type: "dial", now: 0, group: true }, { type: "declined", by: "ben", now: 4000, everyone: true });
-check("group: when everyone has declined the call ends", r.st.phase === "ended" && has(r.fx, (f) => f.leave));
+check("group: when everyone has declined, the caller waits in the room", r.st.phase === "active" && r.st.aloneSince === 4000 && !has(r.fx, (f) => f.leave));
 r = run(idle(), { type: "dial", now: 0 }, { type: "arrive", now: 1 }, { type: "declined", by: "ben", now: 2 });
 check("a stale decline after the answer changes nothing", r.st.phase === "active" && r.fx.length === 0);
 
@@ -98,8 +110,13 @@ check(
   r.st.phase === "active" && r.st.aloneSince === 61000 && !has(r.fx, (f) => f.leave || f.local || f.wire) && has(r.fx, (f) => f.say === "left"),
 );
 const alone = r.st;
-r = run(alone, { type: "tick", now: 61000 + LOST_MS * 100 });
-check("a call the other person left is never ended by a clock", r.st.phase === "active" && r.fx.length === 0);
+r = run(alone, { type: "tick", now: 61000 + SOLO_MS - 1 });
+check("a call the other person left waits for them", r.st.phase === "active" && r.fx.length === 0);
+r = run(alone, { type: "tick", now: 61000 + SOLO_MS });
+check(
+  "…for SOLO_MS, then ends on its own, timed to when they left",
+  r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60") && has(r.fx, (f) => f.say === "alone"),
+);
 r = run(alone, { type: "present", now: 90000 });
 check("their node back in the room: no longer alone, same call", r.st.phase === "active" && r.st.aloneSince === undefined && r.st.answeredAt === 1000);
 r = run(alone, { type: "arrive", now: 90000 });
@@ -127,9 +144,11 @@ r = run(active, lost, { type: "arrive", now: 100000 }, { type: "tick", now: 6100
 check("a call that came back is not ended by the old grace", r.st.phase === "active");
 r = run(active, lost, { type: "tick", now: 61000 + LOST_MS });
 check(
-  "nobody back in a minute: the call ends, the microphone is released, timed to when they went",
-  r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60") && has(r.fx, (f) => f.say === "ended"),
+  "nobody back in a minute: we stay in the room, alone since they went",
+  r.st.phase === "active" && r.st.aloneSince === 61000 && !has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.say === "left"),
 );
+r = run(active, lost, { type: "tick", now: 61000 + LOST_MS }, { type: "tick", now: 61000 + SOLO_MS });
+check("…and SOLO_MS after they went it ends, timed to then", r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60"));
 r = run(active, lost, { type: "depart", goodbye: true, remaining: 0, now: 70000 });
 check(
   "their goodbye while we wait for them: they left, we stay, alone since they were lost",
@@ -160,10 +179,13 @@ check("a peer we could not reach: Reconnecting, marked unreachable", r.st.phase 
 r = run(active, gaveUp, { type: "present", now: 64000 });
 check("its heartbeat does not bring the call back", r.st.phase === "reconnecting" && r.st.lostAt === 61000);
 r = run(active, gaveUp, { type: "present", now: 64000 }, { type: "present", now: 67000 }, { type: "tick", now: 61000 + LOST_MS });
-check(
-  "active, dropped, present, present, tick: the call ends and our side leaves",
-  r.st.phase === "ended" && has(r.fx, (f) => f.leave) && has(r.fx, (f) => f.local === "ended:60"),
-);
+check("active, dropped, present, present, tick: alone, still marked unreachable", r.st.phase === "active" && r.st.aloneSince === 61000 && r.st.unreachable === true);
+{
+  const q = run(r.st, { type: "present", now: 70000 }, { type: "tick", now: 61000 + SOLO_MS });
+  check("…its heartbeat does not stop the solo clock: the call ends and our side leaves", q.st.phase === "ended" && has(q.fx, (f) => f.leave) && has(q.fx, (f) => f.local === "ended:60"));
+  const back = step(r.st, { type: "arrive", now: 70000 });
+  check("…a real connection brings it back, unmarked", back.st.phase === "active" && back.st.aloneSince === undefined && back.st.unreachable === undefined);
+}
 r = run(active, gaveUp, { type: "present", now: 64000 }, { type: "arrive", now: 65000 });
 check("a real connection does bring it back, unmarked", r.st.phase === "active" && r.st.unreachable === undefined && r.st.answeredAt === 1000);
 r = run(active, lost, { type: "present", now: 64000 });
@@ -351,6 +373,28 @@ check("no call of ours, nothing applies", !signalIsFor("room", "room", ""));
   check("the old device went quiet after the ask: it left", lingeringOwnDevice(room, "A", "me", 2000, 3000) === "");
   check("the old device still heard after the ask: it stayed", lingeringOwnDevice({ ...room, old: { fingerprint: "A", ts: 8000 } }, "A", "me", 2000, 3000) === "old");
   check("others in the room are not ours", lingeringOwnDevice({ b: { fingerprint: "B", ts: 9e9 } }, "A", "me", 0, 0) === "");
+}
+
+{
+  // Our phone placed the call; the callee came in 5 s later. However long
+  // it goes unconnected, it is our call: no ring on our other devices.
+  const r = [
+    { fingerprint: "ME", since: 1000 },
+    { fingerprint: "THEM", since: 6000 },
+  ];
+  check("our phone's call is ours", ownDevicePlacedCall(r, "ME"));
+  check("the ring names them, not us", callerOf(r, "ME") === "THEM");
+  // A device of ours that sat in the room long before they came: a ghost,
+  // and their call rings as before.
+  const ghost = [
+    { fingerprint: "ME", since: 0 },
+    { fingerprint: "THEM", since: 120000 },
+  ];
+  check("a ghost of ours is not a caller", !ownDevicePlacedCall(ghost, "ME"));
+  // They were first: their call.
+  check("their call rings", !ownDevicePlacedCall([{ fingerprint: "THEM", since: 0 }, { fingerprint: "ME", since: 5 }], "ME"));
+  check("alone in the room: nothing to say", !ownDevicePlacedCall([{ fingerprint: "ME", since: 0 }], "ME"));
+  check("ts stands in for since", ownDevicePlacedCall([{ fingerprint: "ME", ts: 10 }, { fingerprint: "THEM", ts: 20 }], "ME"));
 }
 
 console.log(failures ? `callflow.test.mjs: ${failures} failure(s)` : "callflow.test.mjs: OK");
