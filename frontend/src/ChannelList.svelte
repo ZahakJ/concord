@@ -77,6 +77,11 @@
     setChatPinned,
     setChatArchived,
     moveChatPin,
+    channelPins,
+    setChannelPinned,
+    moveChannelPin,
+    orderChannelPins,
+    jumpToChannel,
     isCallLocked,
     CHANNEL_TYPES,
     channelTypeIcon,
@@ -103,6 +108,7 @@
   import { MOM } from "./lib/momentsunseen.svelte.js";
   import { guildMenu } from "./lib/guildmenu.js";
   import { arrange, isPinned, isArchived, chatIdOf, archivedUnread } from "./lib/chatlist.js";
+  import { isChannelPinned, dropPinned, marksGuilds } from "./lib/channelpins.js";
   import { syncLayer } from "./lib/navstack.svelte.js";
   import { api } from "./lib/api.js";
   import { tooltip } from "./lib/tooltip.js";
@@ -639,13 +645,13 @@
   // threads don't appear in the sidebar, so their unread has to surface on the
   // parent's row or it's invisible. Text channels can parent threads too now,
   // so both kinds roll up; voice and announcement rows keep the cheap path.
-  function channelUnread(c) {
+  function channelUnread(c, gg = g) {
     const mine = own(S.unread, c.id);
     if (c.type !== "forum" && (c.type || "text") !== "text") return mine;
     let count = mine?.count || 0;
     let mentions = mine?.mentions || 0;
-    for (const t of g?.channels || []) {
-      if (t.parent !== c.id || isMuted(t.id, g?.id)) continue;
+    for (const t of gg?.channels || []) {
+      if (t.parent !== c.id || isMuted(t.id, gg?.id)) continue;
       const u = own(S.unread, t.id);
       if (!u) continue;
       count += u.count;
@@ -863,6 +869,87 @@
     openContextMenu(e, channelMenuItems(c));
   }
 
+  // ---- Pinned channels ------------------------------------------------------
+  // Channels from any guild, kept at the top of the sidebar in the user's
+  // order. Private: the record is the account's own (lib/channelpins.js), synced
+  // only to its own devices, never to a guild or a person.
+  const pins = $derived(g && g.kind !== "dm" ? channelPins() : []);
+  // Rows name their guild only when some pin lives somewhere other than here.
+  const pinMarks = $derived(marksGuilds(pins, g?.id));
+
+  function pinItem(c) {
+    const on = isChannelPinned(S.chatPrefs, c.id);
+    return { label: on ? "Unpin" : "Pin to top", icon: "pin", onClick: () => setChannelPinned(c.id, !on) };
+  }
+
+  // A pin opens its channel wherever it is: a room in another guild switches
+  // guild first, the way the quick switcher does; everything else is the row's
+  // own click.
+  async function openPin(p) {
+    if (p.g.id === g?.id) return clickChannel(p.c);
+    if (p.c.hidden) return clickChannel(p.c);
+    if (p.c.type === "voice") {
+      await selectGuild(p.g.id);
+      return clickChannel(p.c);
+    }
+    await jumpToChannel(p.c.id);
+  }
+
+  function pinMenu(e, p) {
+    const i = pins.findIndex((x) => x.c.id === p.c.id);
+    openContextMenu(e, [
+      { label: "Unpin", icon: "pin", onClick: () => setChannelPinned(p.c.id, false) },
+      i > 0 && { label: "Move up", icon: "chevron", onClick: () => moveChannelPin(p.c.id, -1) },
+      i < pins.length - 1 && { label: "Move down", icon: "chevron", onClick: () => moveChannelPin(p.c.id, 1) },
+      { sep: true },
+      { label: "Mark as read", icon: "check", onClick: () => markRead(p.c.id) },
+    ]);
+  }
+
+  // Alt+Up / Alt+Down move a focused pin, so reordering never needs a mouse.
+  async function pinKey(e, p) {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const id = p.c.id;
+    await moveChannelPin(id, e.key === "ArrowUp" ? -1 : 1);
+    await tick();
+    scrollEl?.querySelector(`[data-pin-id="${CSS.escape(id)}"] .channel`)?.focus();
+  }
+
+  // Drag to reorder (fine pointers). The hint says which pin the lifted one
+  // lands before; "" is the end.
+  let pinDrag = $state("");
+  let pinHint = $state(null); // { id, edge: "before"|"after" }
+  function pinDragStart(e, p) {
+    pinDrag = p.c.id;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", p.c.id);
+  }
+  function pinDragEnd() {
+    pinDrag = "";
+    pinHint = null;
+  }
+  function pinTarget(e, p) {
+    const edge = rowEdge(e);
+    const i = pins.findIndex((x) => x.c.id === p.c.id);
+    const before = edge === "before" ? p.c.id : pins[i + 1]?.c.id || "";
+    return { edge, before };
+  }
+  function pinDragOver(e, p) {
+    if (!pinDrag) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const t = pinTarget(e, p);
+    pinHint = dropPinned(pins, pinDrag, t.before) ? { id: p.c.id, edge: t.edge } : null;
+  }
+  function pinDrop(e, p) {
+    if (!pinDrag) return;
+    e.preventDefault();
+    const order = dropPinned(pins, pinDrag, pinTarget(e, p).before);
+    pinDragEnd();
+    if (order) orderChannelPins(order);
+  }
+
   function channelMenuItems(c) {
     return [
       c.type === "voice" &&
@@ -888,6 +975,7 @@
       },
       c.type === "voice" && { sep: true },
       { label: "Mark as read", icon: "check", onClick: () => markRead(c.id) },
+      !c.parent && pinItem(c),
       // Notification level, listed flat with a tick on the one in force — the
       // same shape "Change type to…" uses below, since this menu has no
       // submenus. "Use guild default" is a fourth, distinct answer: it's not a
@@ -1667,6 +1755,70 @@
         </div>
       {/if}
     {:else if g}
+      {#if pins.length}
+        <!-- Pinned: the user's own shortcuts, from any guild. Same rows as the
+             list below; a guild tile on each only when some pin is from
+             elsewhere. Drag (or Alt+Up/Down) reorders; the menu unpins. -->
+        <section class="pins" aria-label="Pinned channels">
+          <div class="cat-head pin-head"><span class="cat-label">Pinned</span></div>
+          {#each pins as p (p.c.id)}
+            {@const c = p.c}
+            {@const u = channelUnread(c, p.g)}
+            {@const quiet = isMuted(c.id, p.g.id)}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              class="channel-row pin-row"
+              data-menu-row
+              data-pin-id={c.id}
+              class:active={c.id === mainColumnId}
+              class:unread={!!u && !quiet}
+              class:dragging={pinDrag === c.id}
+              class:drop-before={pinHint?.id === c.id && pinHint.edge === "before"}
+              class:drop-after={pinHint?.id === c.id && pinHint.edge === "after"}
+              draggable={!coarse && pins.length > 1}
+              ondragstart={(e) => pinDragStart(e, p)}
+              ondragend={pinDragEnd}
+              ondragover={(e) => pinDragOver(e, p)}
+              ondrop={(e) => pinDrop(e, p)}
+            >
+              <button
+                class="channel"
+                class:muted-ch={quiet}
+                aria-label={pinMarks ? `${c.name}, ${p.g.name}` : undefined}
+                aria-current={c.id === mainColumnId ? "page" : undefined}
+                aria-keyshortcuts={pins.length > 1 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+                onclick={() => openPin(p)}
+                onkeydown={(e) => pinKey(e, p)}
+                oncontextmenu={coarse ? (e) => e.preventDefault() : (e) => pinMenu(e, p)}
+                use:longpress={{ handler: (e) => pinMenu(e, p) }}
+              >
+                <Icon name={typeIcon(c.type)} size={13} />
+                <span class="ch-name">{c.name}</span>
+                {#if c.type !== "voice" && u && !quiet}
+                  <span class="ch-mark">
+                    {#if u.mentions > 0}
+                      <Badge count={u.mentions} label={`${u.count} unread, ${u.mentions} mentioning you`} />
+                    {:else}
+                      <Badge dot label={`${u.count} unread`} />
+                    {/if}
+                  </span>
+                {/if}
+                {#if pinMarks}
+                  <span
+                    class="pin-guild"
+                    class:hasicon={!!p.g.icon}
+                    style={p.g.icon ? undefined : `--guild-accent:${tileColor(p.g)}`}
+                    use:tooltip={p.g.name}
+                    aria-hidden="true"
+                  >
+                    {#if p.g.icon}<img src={p.g.icon} alt="" />{:else}<GuildMark g={p.g} size={10} />{/if}
+                  </span>
+                {/if}
+              </button>
+            </div>
+          {/each}
+        </section>
+      {/if}
       {#if !(g?.channels || []).length}
         <!-- On a phone this list is the whole screen, and it used to be empty
              with nothing to say why. -->
@@ -3720,6 +3872,41 @@
   }
   .channel-row.drop-after::after {
     bottom: -1px;
+  }
+  /* ———————— pinned ———————— */
+  /* The user's shortcuts sit above the guild's own list, closed off by a
+     hairline so an uncategorised channel below never reads as one of them. */
+  .pins {
+    padding-bottom: var(--sp-2);
+    margin-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--hairline);
+  }
+  .pin-row[draggable="true"] {
+    cursor: grab;
+  }
+  .pin-row[draggable="true"]:active {
+    cursor: grabbing;
+  }
+  .pin-row .channel > :global(svg:first-child) {
+    color: var(--text-faint);
+  }
+  /* Which guild, as a tile the size of a glyph: the rail's face, shrunk. */
+  .pin-guild {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: calc(var(--radius-sm) / 2);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--guild-accent, var(--text-muted)) 22%, var(--bg-3));
+    color: color-mix(in srgb, var(--guild-accent, var(--text-muted)) 70%, var(--text));
+    font-size: var(--fs-micro);
+  }
+  .pin-guild img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
   .add-ch {
     margin-top: var(--sp-2);

@@ -1302,7 +1302,7 @@ func (b *Bridge) ChatPrefs() (map[string]store.ChatPref, error) {
 	return svc.ChatPrefs()
 }
 
-// SetChatPinned pins or unpins a direct chat.
+// SetChatPinned pins or unpins a direct chat or a guild channel.
 func (b *Bridge) SetChatPinned(chatID string, pinned bool) error {
 	svc, err := b.service()
 	if err != nil {
