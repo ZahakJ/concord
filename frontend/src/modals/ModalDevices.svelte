@@ -884,14 +884,20 @@
 <style>
   /* A group, not a card: the device's label over its controls, groups told
      apart by air and a hairline (no boxed cards in a settings pane). */
+  /* Each device is a card, the same card the other settings pages put their
+     sections on (SettingsSection): one subject per card, so the page scans as
+     microphone, speaker, camera rather than as one long column. */
   .dev {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: var(--sp-3) 0;
+    padding: var(--sp-4);
+    background: color-mix(in srgb, var(--bg-3) 50%, var(--bg-elevated));
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-lg);
   }
   .dev + .dev {
-    border-top: 1px solid var(--hairline);
+    margin-top: var(--sp-1);
   }
   .dev-head {
     display: flex;
@@ -902,7 +908,7 @@
     display: none;
   }
   .dev-title {
-    font-size: var(--fs-compact);
+    font-size: var(--fs-ui);
     font-weight: 600;
     color: var(--text);
     margin-right: auto;

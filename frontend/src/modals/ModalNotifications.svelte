@@ -2,7 +2,7 @@
   // Everything that makes noise or lights up. Split out of Settings so the
   // top level can stay a short list of places to go.
   import RailShell from "./RailShell.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import Icon from "../Icon.svelte";
   import Select from "../Select.svelte";
@@ -198,7 +198,7 @@
        and the alert-word validation line is always in the layout. A panel that
        grows a row under the control you just touched moves everything you were
        about to touch next. -->
-  <SettingGroup
+  <SettingsSection
     label="Pings"
     info="Every guild and channel has its own level — all messages, only @mentions, or nothing — on its {S.isMobile
       ? 'long-press'
@@ -211,9 +211,9 @@
       checked={dnd}
       onclick={toggleDnd}
     />
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="Sound">
+  <SettingsSection label="Sound">
     {#if trouble}
       <!-- Named, not endured. This is the one place a person can act on it. -->
       <div class="trouble" role="status">
@@ -270,9 +270,9 @@
         <p>Nothing played because Volume is set to Off above. Drag it up to hear mentions, messages and calls.</p>
       </div>
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Alert words"
     info="Concord matches these here, on this machine, against messages that are already on it. Any app with a server has to do this matching on the server, which means telling it what you are watching for. There is no server here to tell."
   >
@@ -315,10 +315,10 @@
         <p class="count">No alert words yet. A project name, a release, a nickname.</p>
       {/if}
     </div>
-  </SettingGroup>
+  </SettingsSection>
 
   {#if asksLazily() && osKnown}
-    <SettingGroup label="System">
+    <SettingsSection label="System">
       <SettingRow
         icon="bell"
         title="Show notifications"
@@ -330,11 +330,11 @@
           {osNotif.enabled ? "Allowed" : osNotif.canRequest ? "Allow…" : "Blocked"}
         </span>
       </SettingRow>
-    </SettingGroup>
+    </SettingsSection>
   {/if}
 
   {#if S.isMobile}
-    <SettingGroup label="Background">
+    <SettingsSection label="Background">
       <SettingRow
         icon="bell"
         title="Stay connected"
@@ -343,7 +343,7 @@
         checked={stayConnected}
         onclick={toggleStayConnected}
       />
-    </SettingGroup>
+    </SettingsSection>
   {/if}
 </RailShell>
 

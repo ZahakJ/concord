@@ -12,7 +12,7 @@
   import SettingRow from "./SettingRow.svelte";
   import Segmented from "../Segmented.svelte";
   import Select from "../Select.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import FxOverlay from "../FxOverlay.svelte";
   import { THEME_FX, seasonFx } from "../lib/themefx.js";
   import { PACKS, packById, packIdOrDefault } from "../lib/packs.js";
@@ -157,7 +157,7 @@
     </button>
   {/snippet}
 
-  <SettingGroup label="Theme">
+  <SettingsSection label="Theme">
     <div class="cards">
       <div class="theme-row" role="radiogroup" aria-label="Theme">
         {#each THEMES as t (t.id)}
@@ -195,9 +195,9 @@
         {/if}
       </p>
     </div>
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="Colour and shape">
+  <SettingsSection label="Colour and shape">
     <SettingRow title="Accent" sub="Your colour for focus, selection, mentions of you and your reactions. The ring follows your profile colour.">
       <div class="swatches" role="radiogroup" aria-label="Accent colour">
         <button
@@ -250,9 +250,9 @@
         options={FONTS.map((f) => ({ value: f.id, label: f.label }))}
       />
     </SettingRow>
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="Reading">
+  <SettingsSection label="Reading">
     <SettingRow title="Density" sub={DENSITIES.find((d) => d.id === density)?.note}>
       <Segmented
         label="Message density"
@@ -301,12 +301,12 @@
         ]}
       />
     </SettingRow>
-  </SettingGroup>
+  </SettingsSection>
 
   <!-- How the window is arranged. Each card draws the arrangement in the app's
        own surfaces. Not on a phone: the phone has one arrangement. -->
   {#if !S.isMobile}
-    <SettingGroup label="Layout">
+    <SettingsSection label="Layout">
       <div class="cards">
         <div class="layout-row" role="radiogroup" aria-label="Layout">
           {#each LAYOUTS as l (l.id)}
@@ -334,10 +334,10 @@
         </div>
         <p class="note">{LAYOUTS.find((l) => l.id === layout)?.note}</p>
       </div>
-    </SettingGroup>
+    </SettingsSection>
   {/if}
 
-  <SettingGroup label="Motion and effects">
+  <SettingsSection label="Motion and effects">
     <!-- One switch for movement. The OS setting turns it down too, and wins:
          asking for less motion anywhere is asking for less motion here. -->
     <SettingRow
@@ -396,16 +396,16 @@
         when Motion is Reduced. It starts off on each device.
       </p>
     </div>
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="What others see">
+  <SettingsSection label="What others see">
     <SettingRow
       title="Your profile's look"
       sub="Picture, banner and profile colours live with your profile."
       to="profile"
       from="appearance"
     />
-  </SettingGroup>
+  </SettingsSection>
 </RailShell>
 
 <style>

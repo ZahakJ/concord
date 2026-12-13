@@ -11,7 +11,7 @@
   import Icon from "../Icon.svelte";
   import Select from "../Select.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
@@ -134,7 +134,7 @@
 </script>
 
 <RailShell title="Bookings" here="bookings" {onClose}>
-  <SettingGroup
+  <SettingsSection
     label="Public booking page"
     info="The link points at your rendezvous server, but the server stores nothing: every visit asks your running Concord app for free slots, so the page only works while this app is open — and says so honestly when it isn't. Each booking creates a knock-to-enter meeting room and an event in your Notes calendar. The visitor keeps their meeting link and an .ics file; no email is involved, on purpose."
   >
@@ -163,9 +163,9 @@
         bind:value={blurb}
       />
     </div>
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Office hours"
     note="Hours are this computer's local time; visitors see them converted to theirs."
   >
@@ -232,9 +232,9 @@
         <button class="savebtn" onclick={saveAvailability}>Save availability</button>
       </div>
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Upcoming bookings"
     info="Each booking is also an event in your Notes calendar and a ⚡ meeting room in your sidebar. Cancelling frees the slot and expires the visitor's link — they'll see the meeting is no longer valid."
   >
@@ -258,7 +258,7 @@
         </div>
       {/each}
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 </RailShell>
 
 {#if confirmCancel}
@@ -279,7 +279,8 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 10px 14px;
+    /* On the section card, which owns the side padding. */
+    padding: 10px 0;
   }
   .linkrow,
   .winrow,
@@ -404,7 +405,7 @@
   }
   .empty {
     margin: 0;
-    padding: 14px;
+    padding: 14px 0;
     font-size: var(--fs-compact);
     color: var(--text-muted);
   }

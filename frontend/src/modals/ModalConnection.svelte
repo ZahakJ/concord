@@ -3,7 +3,7 @@
   // local-only extras that depend on what's installed on this machine.
   import RailShell from "./RailShell.svelte";
   import Icon from "../Icon.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
@@ -104,7 +104,7 @@
 </script>
 
 <RailShell title="Connection" here="connection" {onClose}>
-  <SettingGroup
+  <SettingsSection
     label="Rendezvous server"
     info="The tiny relay that lets friends on other networks find you. You only need to set this if you host it yourself — friends get it automatically from your invite code. Blank means same-Wi-Fi only."
   >
@@ -151,9 +151,9 @@
         </div>
       {/if}
     </div>
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Direct connection"
     note="Pinning a port publishes this computer's public IP address — to peers, and inside the invite codes you hand out. Applies after a restart."
   >
@@ -204,9 +204,9 @@
         {/if}
       </p>
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Fallback discovery"
     note="Joining the public network makes your peer ID and IP visible to strangers there. Your messages stay encrypted either way. Applies after a restart."
   >
@@ -218,9 +218,9 @@
       checked={publicDht}
       onclick={togglePublicDht}
     />
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="Diagnostics">
+  <SettingsSection label="Diagnostics">
     <SettingRow
       icon="poll"
       title="Stats &amp; diagnostics"
@@ -228,7 +228,7 @@
       to="stats"
       from="connection"
     />
-  </SettingGroup>
+  </SettingsSection>
 
 </RailShell>
 
@@ -244,7 +244,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 14px;
+    padding: 12px 0;
   }
   .hint {
     font-size: var(--fs-compact);
@@ -313,7 +313,7 @@
   }
   .note-line {
     margin: 0;
-    padding: 0 14px 12px;
+    padding: 0 0 12px;
     font-size: var(--fs-small);
     line-height: 1.5;
     color: var(--text-muted);

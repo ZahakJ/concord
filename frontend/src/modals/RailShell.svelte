@@ -25,7 +25,9 @@
   import SettingsRail from "./SettingsRail.svelte";
   import HubRail from "./HubRail.svelte";
   import { S } from "../lib/state.svelte.js";
-  import { railFor } from "../lib/settingsnav.js";
+  import { railFor, settingsItem } from "../lib/settingsnav.js";
+  import { takeJump, runJump, topSettingsRoot } from "../lib/settingsearch.js";
+  import { onMount } from "svelte";
   import { guildRailFor, onGuildTrail } from "../lib/guildnav.js";
 
   let { title, onClose, here = null, wide = false, size = "", children } = $props();
@@ -41,6 +43,20 @@
   const hub = onGuildTrail(S.modal, S.modalStack);
   const hubAt = hub ? guildRailFor(S.modal, S.modalStack) : "";
   const at = hub ? "" : (here ?? railFor(S.modal, S.modalStack));
+
+  // A settings page says what it is for under its title, in the same words the
+  // phone list and the rail's tooltip use, so nobody has to open a page to
+  // learn whether it is the one they wanted. Only a page that names itself:
+  // a dialog hanging off one (Blocked users) has its own title to explain.
+  const lead = !hub && here && !(S.isMobile && here === "settings") ? settingsItem(here)?.sub || "" : "";
+
+  // Arriving from settings search: the wish was parked before this page
+  // existed (lib/settingsearch.js). Collect it and land on the row.
+  onMount(() => {
+    if (hub || !here) return;
+    const j = takeJump(here);
+    if (j) runJump(topSettingsRoot, j.title, { reduced: document.documentElement.dataset.motion === "reduced" });
+  });
 </script>
 
 {#snippet rail()}
@@ -53,6 +69,7 @@
 
 {#if hub || at}
   <Modal {title} {onClose} {rail}>
+    {#if lead}<p class="page-lead">{lead}</p>{/if}
     {@render children()}
   </Modal>
 {:else}
@@ -60,3 +77,24 @@
     {@render children()}
   </Modal>
 {/if}
+
+<style>
+  /* The page's one-line purpose, tucked up under the pinned title: it
+     scrolls away with the page, the title stays. */
+  .page-lead {
+    margin: calc(-1 * var(--sp-3)) 0 var(--sp-2);
+    font-size: var(--fs-compact);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  /* The row a settings search landed on: an accent wash and an accent edge
+     that fade out over the moment it is lit. A colour transition, so reduced
+     motion keeps the tint and loses only the fade (lib/settingsearch.js). */
+  :global(.set-jump) {
+    background: color-mix(in srgb, var(--accent) 16%, transparent) !important;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent) !important;
+    transition:
+      background var(--dur-standard) ease,
+      box-shadow var(--dur-standard) ease;
+  }
+</style>
