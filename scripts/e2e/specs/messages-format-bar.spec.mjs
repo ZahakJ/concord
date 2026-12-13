@@ -177,9 +177,18 @@ test("phone: the + sheet's Aa raises one row of finger-sized buttons, remembered
   // The phone row stays four targets: no Aa of its own.
   assert.equal(await page.getByRole("button", { name: "Formatting bar" }).count(), 0, "the phone row grew a fifth button");
 
-  step("+ › Aa Formatting raises the bar");
-  await page.getByRole("button", { name: /^Attach a file/ }).tap();
-  await page.locator(".sheet-grid .tile", { hasText: "Formatting" }).tap();
+  // + opens the Attach panel in the dock (8fcba4fc); Formatting is on its
+  // More page.
+  const fmtTile = async () => {
+    await page.getByRole("button", { name: "Add photos and more" }).tap();
+    await page.getByRole("button", { name: "More to add" }).tap();
+    const t = page.getByRole("group", { name: "More to add" }).getByRole("button", { name: /Formatting$/ });
+    await t.waitFor({ state: "visible" });
+    return t;
+  };
+
+  step("+ › More › Formatting raises the bar");
+  await (await fmtTile()).tap();
   await bar.waitFor({ state: "visible" });
   const m = await bar.evaluate((el) => {
     const btns = [...el.querySelectorAll(".fmtbtn")].map((b) => b.getBoundingClientRect());
@@ -205,8 +214,7 @@ test("phone: the + sheet's Aa raises one row of finger-sized buttons, remembered
   // The phone comes back inside the conversation it left.
   await a.reload();
   await bar.waitFor({ state: "visible" });
-  await page.getByRole("button", { name: /^Attach a file/ }).tap();
-  const tile = page.locator(".sheet-grid .tile", { hasText: "Formatting" });
+  const tile = await fmtTile();
   assert.equal(await tile.getAttribute("aria-pressed"), "true");
   await tile.tap();
   await bar.waitFor({ state: "detached" });
@@ -231,7 +239,8 @@ test("the send control matches emoji and takes the accent only when there is som
       page.evaluate(() => {
         const box = (e) => e && { w: Math.round(e.getBoundingClientRect().width), h: Math.round(e.getBoundingClientRect().height) };
         const send = document.querySelector(".composer .sendbtn");
-        const emoji = document.querySelector('.composer button[aria-label="Emoji picker"]');
+        // The phone's emoji key opens the dock's Express panel and is named for it.
+        const emoji = document.querySelector('.composer button[aria-label="Emoji picker"], .composer button[aria-label="Emoji and GIFs"]');
         return {
           send: box(send),
           emoji: box(emoji),

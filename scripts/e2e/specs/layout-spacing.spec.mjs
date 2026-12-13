@@ -154,7 +154,9 @@ test("layout: nothing touches an edge, overlaps or overflows", async ({ world, s
       });
       await screen("staged", tag, async () => {
         await app.attach(...staged);
-        await page.waitForFunction(() => document.querySelectorAll(".attach-tray .att-chip img").length === 3, null, { timeout: 20000 });
+        // The desktop stages cards in .attach-tray; a phone stages chips in
+        // its ChipStrip (ad754007).
+        await page.waitForFunction(() => document.querySelectorAll(".attach-tray .att-chip img, .chips .chip img").length === 3, null, { timeout: 20000 });
         await audit(app, "staged", tag, vp);
         await app.reload();
       });
