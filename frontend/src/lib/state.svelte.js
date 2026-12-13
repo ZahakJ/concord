@@ -122,6 +122,10 @@ export const S = $state({
   // is a real stored message with a real id. See lib/outbox.svelte.js.
   outbox: [],
   members: [],
+  // Who may read the active channel, when it is restricted:
+  // { channelId, fprs: Set } from api.channelMembers, else null (everyone in
+  // the guild). channelMembers() below is what a member list reads.
+  channelSeers: null,
   roles: [], // active guild's roles (highest position first)
   contacts: [],
   blocked: [], // account fingerprints you've blocked
@@ -3987,6 +3991,38 @@ export async function refreshRightPanel() {
     /* the contact list is a convenience; an empty one is not a reason to
        refuse to open the app */
   }
+}
+
+// refreshChannelSeers asks the core who may read the active channel. Only a
+// restricted channel has members other than the guild's; the core answers
+// with the set its key is wrapped to (app ChannelMembers), never a rule
+// re-evaluated here.
+let seersSeq = 0;
+export async function refreshChannelSeers() {
+  const gid = S.activeGuildId;
+  const cid = S.activeChannelId;
+  const ch = activeChannel();
+  const mine = ++seersSeq;
+  if (!gid || !cid || !ch?.restricted) {
+    S.channelSeers = null;
+    return;
+  }
+  try {
+    const fprs = (await api.channelMembers(gid, cid)) || [];
+    if (mine !== seersSeq) return;
+    S.channelSeers = { channelId: cid, fprs: new Set(fprs) };
+  } catch {
+    if (mine === seersSeq) S.channelSeers = null;
+  }
+}
+
+// channelMembers: the members of the active channel. For a restricted one,
+// only who may read it: a bot kept out of #general is not drawn as one of its
+// members, counted in its header, or offered for an @-mention there.
+export function channelMembers() {
+  const seers = S.channelSeers;
+  if (!seers || seers.channelId !== S.activeChannelId) return S.members;
+  return S.members.filter((m) => seers.fprs.has(m.fingerprint));
 }
 
 // roleColorFor: the color of a member's highest-ranked colored role (roles come

@@ -148,6 +148,10 @@
     rotate: "M3.5 8.5a5 5 0 1 0 1.6-3.7 M2.5 2.5v3h3",
     pen: "M2.5 13.5c1.5-.3 2.4-1 3.4-2l7-7a1.4 1.4 0 0 0-2-2l-7 7c-1 1-1.7 1.9-2 3.4z M9.5 4l2 2",
     arrowup: "M3 13 13 3 M6.5 3H13v6.5",
+    // A robot's head: BotBadge's glyph at the 16-unit grid.
+    bot: "M8 2v2.4 M4.5 4.4h7a2.2 2.2 0 0 1 2.2 2.2v4.2a2.2 2.2 0 0 1-2.2 2.2h-7a2.2 2.2 0 0 1-2.2-2.2V6.6a2.2 2.2 0 0 1 2.2-2.2z M6 8.4v.6 M10 8.4v.6",
+    globe: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M1.5 8h13 M8 1.5c1.8 1.8 2.6 4 2.6 6.5S9.8 12.7 8 14.5 M8 1.5C6.2 3.3 5.4 5.5 5.4 8s.8 4.7 2.6 6.5",
+    move: "M8 2.5v11 M5.5 5 8 2.5 10.5 5 M5.5 11 8 13.5l2.5-2.5",
     resize: "M9.5 2.5h4v4 M13.5 2.5l-5 5 M6.5 13.5h-4v-4 M2.5 13.5l5-5",
     texttool: "M3 3.5h10 M8 3.5v9.5 M6 13h4",
     // Invite people: one person with a plus beside them (the place header).

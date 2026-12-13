@@ -58,7 +58,6 @@
     toggleCallStageChat,
     channelShort,
     checkForUpdate,
-    setChannelTopic,
     nudge,
     selectChannel,
     closePost,
@@ -83,6 +82,7 @@
     toggleMicMute,
     toggleDeafen,
     setPref,
+    refreshChannelSeers,
   } from "./lib/state.svelte.js";
   import { keepsCallsInBackground, backAtRoot, LEFT_CALL_NOTE } from "./lib/callbg.js";
 
@@ -192,9 +192,12 @@
     groupPhoto: () => import("./modals/ModalGroupPhoto.svelte"),
     groupMembers: () => import("./modals/ModalGroupMembers.svelte"),
     renameChannel: () => import("./modals/ModalRenameChannel.svelte"),
-    channelTopic: () => import("./modals/ModalChannelTopic.svelte"),
+    // One channel editor (General, Access), whichever door it is opened by.
+    channelTopic: () => import("./modals/ModalChannelSettings.svelte"),
+    channelSettings: () => import("./modals/ModalChannelSettings.svelte"),
+    guildChannels: () => import("./modals/ModalGuildChannels.svelte"),
     channelLinks: () => import("./modals/ModalChannelLinks.svelte"),
-    channelAccess: () => import("./modals/ModalChannelAccess.svelte"),
+    channelAccess: () => import("./modals/ModalChannelSettings.svelte"),
     publish: () => import("./modals/ModalPublish.svelte"),
     meeting: () => import("./modals/ModalMeeting.svelte"),
     meetingReady: () => import("./modals/ModalMeetingReady.svelte"),
@@ -248,6 +251,12 @@
   // moment the surface is wanted, so the {#if}s below can render it the tick
   // it lands. warmIslands() in onMount fetches them all after boot anyway;
   // these cover a surface opened in the first seconds.
+  // Who may read the open channel, asked again whenever the channel, its rule
+  // or the guild's roster changes.
+  $effect(() => {
+    void [S.activeChannelId, activeChannel()?.restricted, activeChannel()?.access, S.members.length];
+    refreshChannelSeers();
+  });
   $effect(() => {
     if (S.callStage) voiceStage.want((err) => islandFailed(err, () => (S.callStage = false)));
   });
@@ -2892,18 +2901,19 @@
         current={S.modal.current}
         onClose={() => (S.modal = null)}
       />
-    {:else if modalLoadedKind === "channelTopic"}
-      <ModalView
-        channel={S.modal.channel}
-        onSubmit={(t) => {
-          setChannelTopic(S.modal.channel, t.trim());
-          S.modal = null;
-        }}
-        onClose={() => (S.modal = null)}
-      />
+    {:else if modalLoadedKind === "channelTopic" || modalLoadedKind === "channelSettings" || modalLoadedKind === "channelAccess"}
+      <!-- Keyed and guarded: while the next dialog's chunk loads, this branch
+           is still drawn with the next S.modal, which carries no channel. -->
+      {#if S.modal.channel}{#key S.modal.channel.id}
+        <ModalView
+          channel={S.modal.channel}
+          tab={modalLoadedKind === "channelAccess" ? "access" : S.modal.tab || "general"}
+          onClose={() => (S.modal = null)}
+        />
+      {/key}{/if}
+    {:else if modalLoadedKind === "guildChannels"}
+      <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "channelLinks"}
-      <ModalView channel={S.modal.channel} onClose={() => (S.modal = null)} />
-    {:else if modalLoadedKind === "channelAccess"}
       <ModalView channel={S.modal.channel} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "publish"}
       <ModalView message={S.modal.message} channel={S.modal.channel} onClose={() => (S.modal = null)} />

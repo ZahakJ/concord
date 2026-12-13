@@ -937,7 +937,7 @@
       // organizer looking for rate limiting had no reason to open a menu item
       // about topics, and the panel that holds slow mode was called "Edit
       // topic" the whole time.
-      canManageChannels && c.type !== "voice" && {
+      canManageChannels && {
         label: "Channel settings…",
         icon: "gear",
         onClick: () => (S.modal = { kind: "channelTopic", channel: c }),

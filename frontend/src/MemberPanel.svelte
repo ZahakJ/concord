@@ -23,6 +23,8 @@
     toggleMemberPanel,
     inviteToCall,
     isBlocked,
+    channelMembers,
+    activeChannel,
   } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { longpress } from "./lib/touch.js";
@@ -170,7 +172,8 @@
     const roles = [...S.roles].sort((a, b) => b.position - a.position);
     const bucket = new Map();
     const noRole = [];
-    for (const m of S.members) {
+    // A restricted channel's members are who may read it, not the guild.
+    for (const m of channelMembers()) {
       const r = topRole(m);
       if (r) (bucket.get(r.id) || bucket.set(r.id, []).get(r.id)).push(m);
       else noRole.push(m);
@@ -208,7 +211,10 @@
   // Only worth its pixels once the roster outgrows a glance — below ~15 rows
   // scanning is faster than typing.
   let memberFilter = $state("");
-  const showFilter = $derived(S.members.length > 15);
+  const showFilter = $derived(channelMembers().length > 15);
+  // How many of the guild's members the open channel leaves out, for the
+  // line that says this list is the channel's and not the guild's.
+  const leftOut = $derived(activeChannel()?.restricted ? S.members.length - channelMembers().length : 0);
   const filtering = $derived(!!memberFilter.trim());
 
   // A query typed against one guild's roster means nothing in the next one's —
@@ -284,6 +290,12 @@
       history below is your own copy and stays on this device.
     </p>
   {:else}
+  {#if leftOut > 0}
+    <p class="chan-scope">
+      <Icon name="lock" size={12} />
+      <span>Who can see <strong>#{activeChannel()?.name}</strong> · {leftOut} kept out</span>
+    </p>
+  {/if}
   {#if showFilter}
     <div class="filter-wrap">
       <input
@@ -428,6 +440,21 @@
 {/if}
 
 <style>
+  /* The list is the channel's: one quiet line over it says so when the
+     channel keeps some of the guild out. */
+  .chan-scope {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin: 0 0 var(--sp-2);
+    padding: 0 var(--sp-1);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .chan-scope strong {
+    font-weight: 600;
+    color: var(--text);
+  }
   .gone-note {
     margin: 0;
     padding: var(--sp-4) var(--sp-3);

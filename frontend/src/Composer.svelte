@@ -32,7 +32,7 @@
   import { haptic } from "./lib/touch.js";
   import { emoteText } from "./lib/emote.js";
   import { plainSnippet } from "./lib/snippet.js";
-  import { S, activeChannel, activeGuild, react, flash, flashSlot, nameColorFor, memberByFpr, mentionRefs, customEmojiMap, setPref } from "./lib/state.svelte.js";
+  import { S, activeChannel, activeGuild, react, flash, flashSlot, nameColorFor, memberByFpr, mentionRefs, customEmojiMap, setPref, channelMembers } from "./lib/state.svelte.js";
   import { media, mediaReady, MEDIA_OUTSIDE_NOTE } from "./lib/mediasupport.svelte.js";
   import { humanError } from "./lib/errors.js";
 
@@ -849,7 +849,9 @@
       // People first, then roles. Same order the renderer resolves them in, so
       // what the list offers is what the message will actually mean.
       const items = [
-        ...S.members
+        // Only who can read this channel: mentioning someone it keeps out
+        // would ping nobody.
+        ...channelMembers()
           .filter((m) => !m.isSelf && hit(m.name))
           // The picker draws a face, so it carries what a face is made of.
           // Same fields the member panel passes, so the two cannot drift.

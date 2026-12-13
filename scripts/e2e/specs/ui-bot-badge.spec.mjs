@@ -86,7 +86,7 @@ test("the bot badge is one pill in every place a bot is named", async ({ world, 
     const dlg = a.dialog();
     await dlg.waitFor({ state: "visible" });
     await dlg.getByRole("radiogroup", { name: "Who can read" }).getByRole("radio", { name: "Everyone except…" }).click();
-    await dlg.getByRole("searchbox", { name: "Search members to add" }).first().fill("Ro");
+    await dlg.getByRole("searchbox", { name: /Add a person/ }).first().fill("Ro");
     const pick = dlg.locator(".pick", { hasText: "Robo" }).first();
     await pick.waitFor();
     fits.access = await pick.evaluate(badgeFit);

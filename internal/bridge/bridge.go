@@ -299,6 +299,9 @@ type ChannelView struct {
 	Restricted bool `json:"restricted,omitempty"`
 	Hidden     bool `json:"hidden,omitempty"`
 	ReadOnly   bool `json:"readOnly,omitempty"`
+	// Access is who may read a restricted channel, in a few words
+	// ("everyone except bots"): the header's access chip.
+	Access string `json:"access,omitempty"`
 	// SlowMode is the governed posting interval in seconds (0 = off); the
 	// composer paces itself with it and managers see it in channel settings.
 	SlowMode int64 `json:"slowMode,omitempty"`
@@ -3280,6 +3283,16 @@ func (b *Bridge) GuildRetention(guildID string) (int64, error) {
 // the guild's members. previewJSON, when not empty, is an unsaved record: the
 // answer is what saving it would do (the settings screen's roster preview),
 // computed by the node's own CanSee rather than re-implemented in JavaScript.
+// ChannelMembers is the fingerprints of who may read the channel: its member
+// list, which for a restricted channel is not the guild's.
+func (b *Bridge) ChannelMembers(guildID, channelID string) ([]string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChannelMembers(guildID, channelID), nil
+}
+
 func (b *Bridge) ChannelAccess(guildID, channelID, previewJSON string) (appsvc.ChannelAccessView, error) {
 	svc, err := b.service()
 	if err != nil {
@@ -3989,6 +4002,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 			cv.Restricted, cv.Hidden, cv.ReadOnly = restricted, !canView, canView && !canSend
 			if restricted {
 				cv.Links = nil // a restricted channel publishes nowhere
+				cv.Access = svc.ChannelAccessSummary(g.ID, c.ID)
 			}
 			if cv.Hidden && !editor {
 				continue
@@ -5128,6 +5142,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetSlowMode(argStr(args, 0), argStr(args, 1), argInt(args, 2))
 	case "ChannelAccess":
 		return b.ChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "ChannelMembers":
+		return b.ChannelMembers(argStr(args, 0), argStr(args, 1))
 	case "SetChannelAccess":
 		return nil, b.SetChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "MarkBot":
