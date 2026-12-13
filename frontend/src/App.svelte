@@ -1039,8 +1039,17 @@
           flash(err);
         }
       }
-    } catch {
-      /* not unlocked yet — show the login screen */
+    } catch (err) {
+      // Not unlocked yet: the login screen. Unless the App Lock gate refused
+      // the question, which it does only over an open session: a page the
+      // phone reloaded behind the gate (its renderer was killed) shows the
+      // gate, and goes into the app when it opens. It used to fall through to
+      // the login screen, which then took the gate's refusal of HasIdentity
+      // for "no account" and offered to create one.
+      if (err?.code === "app-locked") {
+        appLocked = true;
+        tryBioGate();
+      }
     } finally {
       clearTimeout(deadline);
       settle();
@@ -1193,6 +1202,12 @@
   function openGate() {
     if (!appLocked) return;
     appLocked = false;
+    // Locked before this page ever started (it loaded behind the gate): there
+    // is nothing to catch up, the whole start is still to do.
+    if (!S.ready) {
+      start().catch(flash);
+      return;
+    }
     catchUpAfterGap();
     // Asked behind the gate, App Lock's state was refused; ask again now.
     refreshAppLock();
@@ -2420,6 +2435,8 @@
 {#if booting}
   <!-- Nothing: index.html's boot splash still owns the screen until the
        session probe says whether this is a login or a restored session. -->
+{:else if appLocked && !S.ready}
+  <!-- Loaded behind the App Lock gate: the gate below is the whole screen. -->
 {:else if !S.ready}
   <Login onLogin={() => start(true)} {resumeBackup} />
 {:else if S.isMobile}
@@ -2888,40 +2905,6 @@
     <PassNudge />
   {/if}
 
-  <!-- App lock: fully opaque (privacy in the app switcher), above everything. -->
-  {#if appLocked}
-    <div class="lock-gate" role="dialog" aria-label="Locked">
-      <div class="lock-inner">
-        <span class="lock-badge"><Icon name="lock" size={26} /></span>
-        <h2>Concord is locked</h2>
-        <p class="muted">Unlock with your fingerprint.</p>
-        {#if gateNote}<p class="gate-note" role="status">{gateNote}</p>{/if}
-        <button class="primary lock-btn" onclick={tryBioGate}>Unlock</button>
-        <!-- Honest label: this path signs the device out and reloads. It used to
-             read "Use passphrase instead", which sounds like a second door into
-             the same room. -->
-        <button
-          class="lock-alt"
-          onclick={async () => {
-            await signOut();
-            location.reload();
-          }}
-        >
-          Sign out and use my passphrase
-        </button>
-      </div>
-      <!-- The gate is opaque and above the call dock, so backgrounding the app
-           mid-call left no way to mute or hang up until biometrics succeeded.
-           These two controls reveal nothing the gate is protecting. -->
-      {#if S.voice}
-        <div class="lock-call">
-          <span class="lc-label">In a call{callLabel ? ` · ${callLabel}` : ""}</span>
-          <button class="lc-btn" onclick={toggleMicMute}>{S.muted ? "Unmute" : "Mute"}</button>
-          <button class="lc-btn danger" onclick={leaveVoice}>Leave</button>
-        </div>
-      {/if}
-    </div>
-  {/if}
 
   <!-- Modals. One component variable for all of them: ModalView is whichever
        dialog the current S.modal.kind has been loaded for (see MODAL_LOADERS),
@@ -3157,6 +3140,43 @@
       <span class="mw-spin"></span>
     </div>
   {/if}
+{/if}
+
+<!-- App lock: fully opaque (privacy in the app switcher), above everything.
+     Outside the S.ready block: a page loaded behind the gate shows it before
+     the app has started (App's onMount). -->
+{#if appLocked}
+  <div class="lock-gate" role="dialog" aria-label="Locked">
+    <div class="lock-inner">
+      <span class="lock-badge"><Icon name="lock" size={26} /></span>
+      <h2>Concord is locked</h2>
+      <p class="muted">Unlock with your fingerprint.</p>
+      {#if gateNote}<p class="gate-note" role="status">{gateNote}</p>{/if}
+      <button class="primary lock-btn" onclick={tryBioGate}>Unlock</button>
+      <!-- Honest label: this path signs the device out and reloads. It used to
+           read "Use passphrase instead", which sounds like a second door into
+           the same room. -->
+      <button
+        class="lock-alt"
+        onclick={async () => {
+          await signOut();
+          location.reload();
+        }}
+      >
+        Sign out and use my passphrase
+      </button>
+    </div>
+    <!-- The gate is opaque and above the call dock, so backgrounding the app
+         mid-call left no way to mute or hang up until biometrics succeeded.
+         These two controls reveal nothing the gate is protecting. -->
+    {#if S.voice}
+      <div class="lock-call">
+        <span class="lc-label">In a call{callLabel ? ` · ${callLabel}` : ""}</span>
+        <button class="lc-btn" onclick={toggleMicMute}>{S.muted ? "Unmute" : "Mute"}</button>
+        <button class="lc-btn danger" onclick={leaveVoice}>Leave</button>
+      </div>
+    {/if}
+  </div>
 {/if}
 
 <style>
