@@ -46,7 +46,7 @@ export const GOV_FILTERS = [
       "thread_unbind",
     ],
   },
-  { id: "guild", label: "Guild", types: ["guild_rename", "emoji_add", "emoji_remove"] },
+  { id: "guild", label: "Guild", types: ["guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove"] },
   { id: "ownership", label: "Ownership", types: ["transfer_owner", "set_heir", "claim_heir"] },
 ];
 
@@ -203,6 +203,12 @@ function baseSentence(e) {
       return [who, text(` added the emoji :${e.name}:`)];
     case "emoji_remove":
       return [who, text(` removed the emoji :${e.name}:`)];
+    // Archive links (MIGRATION-DISCORD 2.10): the owner linked or unlinked a
+    // member to an archived author's messages.
+    case "link_add":
+      return [who, text(" linked "), whom(), text(` to the archived author ${e.name || "an author"}`)];
+    case "link_remove":
+      return [who, text(" unlinked "), whom(), text(` from the archived author ${e.name || "an author"}`)];
     // Channel access (app/chanaccess.go). The record arrives already in words,
     // with role and member names resolved by the node.
     case "channel_access":

@@ -44,6 +44,10 @@ type authorMapEntry struct {
 	Messages int64  `json:"messages"`
 	First    int64  `json:"first"`
 	Bot      bool   `json:"bot"`
+	// Avatar is where the export keeps the author's portrait (relative to
+	// its asset root), for the full-size picture of 2.9. Empty in a map
+	// located before it was recorded: Locate again to fill it.
+	Avatar string `json:"avatar,omitempty"`
 }
 
 // discordID is the Discord user id the export recorded, or "".
@@ -151,7 +155,7 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest) ([]chronic
 				before := len(acc.authors)
 				i := acc.authorIndex(msg.Author, func() string { return s.importedAvatar(acc.assets, msg.Author) })
 				if len(acc.authors) > before {
-					e := authorMapEntry{Index: i, Key: msg.Author.Key(), Name: msg.Author.Name, Display: msg.Author.Display(), Bot: msg.Author.IsBot, First: nano / 1e9}
+					e := authorMapEntry{Index: i, Key: msg.Author.Key(), Name: msg.Author.Name, Display: msg.Author.Display(), Bot: msg.Author.IsBot, First: nano / 1e9, Avatar: msg.Author.AvatarURL}
 					if i == acc.overflow && acc.overflow != 0 {
 						e = authorMapEntry{Index: i, Name: "someone", Display: "someone", First: nano / 1e9}
 					}

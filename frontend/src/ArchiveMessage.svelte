@@ -37,7 +37,7 @@
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
   import { splitPlaceholders, archiveToken } from "./lib/chronicle.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild } from "./lib/state.svelte.js";
+  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild, archiveFace } from "./lib/state.svelte.js";
   import { linkLine, lineText } from "./lib/chronlink.js";
   import { reactionImage } from "./lib/customemoji.js";
   import { longpress } from "./lib/touch.js";
@@ -133,6 +133,9 @@
   // face (2.6): a link adds a mark after the name, nothing else.
   const link = $derived(m.authorIx >= 0 ? S.chronLinks?.[m.authorIx] || null : null);
   const linkMine = $derived(!!link && link.member === S.identity?.fingerprint);
+  // The face the row draws: the archive's, or the member's current look when
+  // they chose it (2.10). importedAs keeps the archive's name on the row.
+  const face = $derived(archiveFace(m.authorIx ?? -1, m.author, m.avatar));
   const linkTitle = $derived.by(() => {
     if (!link) return "";
     const g = activeGuild();
@@ -174,9 +177,9 @@
       <button type="button" class="arc-face" aria-label="{m.author || 'unknown'} in the imported archive"
         aria-expanded={card} onclick={() => (card = !card)}>
         <Avatar
-          name={m.author || "?"}
-          image={m.avatar || ""}
-          color={tintFor(m.author || "?")}
+          name={face.name || "?"}
+          image={face.image}
+          color={face.color}
           size={S.isMobile ? 34 : S.prefs.density === "comfortable" ? 40 : 36}
         />
       </button>
@@ -189,7 +192,11 @@
     {#if first}
       <div class="msg-head">
         <button type="button" class="sender arc-sender" style:color={nameColor || null}
-          aria-expanded={card} onclick={() => (card = !card)}>{m.author || "unknown"}</button>
+          aria-expanded={card} onclick={() => (card = !card)}>{face.name}</button>
+        {#if face.importedAs}
+          <!-- The archive's name, always on the row, in plain text (2.10). -->
+          <span class="imported-as" data-testid="arc-imported-as">· imported as {face.importedAs}</span>
+        {/if}
         {#if m.bot}<BotBadge title="A bot or webhook in the source community" />{/if}
         {#if link}
           <!-- The link mark: the persona is linked to a member. Its title is
@@ -354,6 +361,14 @@
   }
   /* The link mark (MIGRATION-DISCORD 2.6): a small chain after the name,
      beside "imported". The viewer's own personas say "you". */
+  .imported-as {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
   .arc-linkmark {
     display: inline-flex;
     align-items: center;

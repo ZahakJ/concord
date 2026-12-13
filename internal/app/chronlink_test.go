@@ -611,9 +611,9 @@ func TestChronLinkWithdrawIsFinal(t *testing.T) {
 	// the link, even when the owner's dropped entry is re-added.
 	dana := mustID(t)
 	d := linkSvc(t, dana, c.owner, c.archive, c.owner, c.alice, c.bob, dana)
-	tb, cl, ul := c.b.linkRecordsForSync("g1")
-	d.applySyncedLinks("g1", tb, cl, ul)
-	d.applySyncedLinks("g1", again, nil, nil)
+	tb, cl, ul, lk := c.b.linkRecordsForSync("g1")
+	d.applySyncedLinks("g1", tb, cl, ul, lk)
+	d.applySyncedLinks("g1", again, nil, nil, nil)
 	if linkedTo(d, 0) != "" {
 		t.Fatal("a member who joined later honoured withdrawn evidence")
 	}
@@ -853,13 +853,13 @@ func TestChronLinkRecordsTravelInSync(t *testing.T) {
 	// The third peer was offline throughout and hears it all from Bob.
 	chen := mustID(t)
 	x := linkSvc(t, chen, c.owner, c.archive, c.owner, c.alice, c.bob, chen)
-	c.b.applySyncedLinks("g1", tableRaw(t, c.o), nil, nil)
+	c.b.applySyncedLinks("g1", tableRaw(t, c.o), nil, nil, nil)
 	src := syncSource{}
-	src.linkTable, src.linkClaims, src.linkUnlinks = c.b.linkRecordsForSync("g1")
+	src.linkTable, src.linkClaims, src.linkUnlinks, src.linkLooks = c.b.linkRecordsForSync("g1")
 	if !bytes.Equal(src.linkTable, tableRaw(t, c.o)) {
 		t.Fatal("the table is not served as the bytes the owner signed")
 	}
-	x.applySyncedLinks("g1", src.linkTable, src.linkClaims, src.linkUnlinks)
+	x.applySyncedLinks("g1", src.linkTable, src.linkClaims, src.linkUnlinks, src.linkLooks)
 	if linkedTo(x, 0) != c.alice.Fingerprint() {
 		t.Fatal("the offline peer does not see the link")
 	}
@@ -877,7 +877,7 @@ func TestChronLinkRecordsTravelInSync(t *testing.T) {
 	// The digest inventory makes a second round send nothing new.
 	d := sourceDigest(func() syncSource {
 		s := syncSource{}
-		s.linkTable, s.linkClaims, s.linkUnlinks = x.linkRecordsForSync("g1")
+		s.linkTable, s.linkClaims, s.linkUnlinks, s.linkLooks = x.linkRecordsForSync("g1")
 		return s
 	}())
 	if d.LinkTable != digestRaw(src.linkTable) {

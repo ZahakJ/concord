@@ -102,6 +102,16 @@ eq(
   "emoji removed",
 );
 eq(govSentenceText(e({ type: "unmute" })), "Ada unmuted Ben", "unmute");
+eq(
+  govSentenceText(e({ type: "link_add", name: "Malikovnikov's Rule" })),
+  "Ada linked Ben to the archived author Malikovnikov's Rule",
+  "link added",
+);
+eq(
+  govSentenceText(e({ type: "link_remove", name: "Malikovnikov's Rule" })),
+  "Ada unlinked Ben from the archived author Malikovnikov's Rule",
+  "link removed",
+);
 eq(govSentenceText(e({ type: "mute" })), "Ada muted Ben", "mute with no expiry");
 eq(
   govSentenceText(e({ type: "mute", until: 1000000 })),
@@ -230,7 +240,7 @@ const KNOWN = [
   "remove_member", "readmit",
   "slow_mode", "retention", "transfer_owner", "set_heir", "claim_heir",
   "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic",
-  "guild_rename", "emoji_add", "emoji_remove",
+  "guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove",
   "channel_access", "bot_mark", "thread_bind", "thread_unbind",
 ];
 for (const t of KNOWN) {

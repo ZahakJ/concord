@@ -151,7 +151,9 @@
       <p class="published" data-testid="claim-published">
         <Icon name="info" size={12} />
         <span>If you are linked, every member of {g?.name || "this guild"} can see the Discord username you type here
-          and the Discord username and user id the export recorded for {picked.name}.</span>
+          and the Discord username and user id the export recorded for {picked.name}.
+          {ownerName} may also attach the full-size picture the export holds for {picked.name}, which you could then
+          choose to use as your own; your profile never changes unless you do.</span>
       </p>
       <label class="fld" for="claim-discord">Your Discord username <span class="opt">optional</span></label>
       <input id="claim-discord" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. malik" bind:value={discord}

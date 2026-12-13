@@ -3325,6 +3325,73 @@ func (b *Bridge) ChronicleLinkWithdraw(guildID, claimID string) error {
 	return svc.ChronicleLinkWithdraw(guildID, claimID)
 }
 
+// ChronicleLinkSetLook records the viewer's choice to show their current
+// look on a persona linked to them (MIGRATION-DISCORD 2.10).
+func (b *Bridge) ChronicleLinkSetLook(guildID string, author int, on bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkSetLook(guildID, author, on)
+}
+
+// ChronicleLinkLookPolicy is the owner's guild-wide switch; it can only keep
+// the archive's names.
+func (b *Bridge) ChronicleLinkLookPolicy(guildID string, archiveOnly bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkLookPolicy(guildID, archiveOnly)
+}
+
+// ChronicleLinkAttachPictures attaches the full-size picture to the links
+// that have none (owner, located export).
+func (b *Bridge) ChronicleLinkAttachPictures(guildID string) (int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.ChronicleLinkAttachPictures(guildID)
+}
+
+// ChronicleLinkLookPreview is the name and picture the viewer may take from
+// a persona linked to them (2.9).
+func (b *Bridge) ChronicleLinkLookPreview(guildID string, author int) (appsvc.LinkLookPreview, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LinkLookPreview{}, err
+	}
+	return svc.ChronicleLinkLookPreview(guildID, author)
+}
+
+// ChronicleLinkUseLook applies the persona's name and/or picture.
+func (b *Bridge) ChronicleLinkUseLook(guildID string, author int, where string, picture bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkUseLook(guildID, author, where, picture)
+}
+
+// ChronicleLinkLookUndoable reports the one Undo, if still good.
+func (b *Bridge) ChronicleLinkLookUndoable() (appsvc.LinkLookUndoView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LinkLookUndoView{Author: -1}, err
+	}
+	return svc.ChronicleLinkLookUndoable(), nil
+}
+
+// ChronicleLinkUndoLook puts back the name and picture Apply replaced.
+func (b *Bridge) ChronicleLinkUndoLook() error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkUndoLook()
+}
+
 // ChronicleLinkQueue is the owner's pending claims.
 func (b *Bridge) ChronicleLinkQueue(guildID string) ([]appsvc.LinkRequestView, error) {
 	svc, err := b.service()
@@ -5386,6 +5453,20 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleLinkMine(argStr(args, 0))
 	case "ChronicleLinkWithdraw":
 		return nil, b.ChronicleLinkWithdraw(argStr(args, 0), argStr(args, 1))
+	case "ChronicleLinkSetLook":
+		return nil, b.ChronicleLinkSetLook(argStr(args, 0), argInt(args, 1), argBool(args, 2))
+	case "ChronicleLinkLookPolicy":
+		return nil, b.ChronicleLinkLookPolicy(argStr(args, 0), argBool(args, 1))
+	case "ChronicleLinkAttachPictures":
+		return b.ChronicleLinkAttachPictures(argStr(args, 0))
+	case "ChronicleLinkLookPreview":
+		return b.ChronicleLinkLookPreview(argStr(args, 0), argInt(args, 1))
+	case "ChronicleLinkUseLook":
+		return nil, b.ChronicleLinkUseLook(argStr(args, 0), argInt(args, 1), argStr(args, 2), argBool(args, 3))
+	case "ChronicleLinkLookUndoable":
+		return b.ChronicleLinkLookUndoable()
+	case "ChronicleLinkUndoLook":
+		return nil, b.ChronicleLinkUndoLook()
 	case "ChronicleLinkQueue":
 		return b.ChronicleLinkQueue(argStr(args, 0))
 	case "ChronicleLinkConfirm":

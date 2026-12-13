@@ -149,3 +149,13 @@ export function confirmReady({ basis, mine, code, pasted, link, mapServer }) {
   if (mapServer && l.server && l.server !== mapServer) return { ok: false, why: "That message is in another Discord server than the export's." };
   return { ok: true, dm: l.dm };
 }
+
+// rowName is how an archived row names its author (2.10). With the member's
+// current look on, the row carries the member's current name and the archive's
+// name after it, in plain text, always: a reader sees who the export said
+// wrote it without opening anything. Otherwise the archive's name alone.
+export function rowName(link, archiveName, currentName) {
+  const arc = archiveName || "unknown";
+  if (link?.look && currentName && currentName !== arc) return { name: currentName, importedAs: arc };
+  return { name: arc, importedAs: "" };
+}

@@ -1,0 +1,233 @@
+<script>
+  // Use this name and picture (docs/MIGRATION-DISCORD.md 2.9). A preview of
+  // the member's profile card as it will look, with two ticks, and Apply.
+  // Apply is an ordinary profile change (or a nickname in this guild only),
+  // never a tie to the archive: unlinking does not undo it. One Undo is kept
+  // until the next profile edit. The core rebuilds what it applies from the
+  // link itself; this sheet only says what to take.
+  import Modal from "./Modal.svelte";
+  import Avatar from "../Avatar.svelte";
+  import Icon from "../Icon.svelte";
+  import { S, activeGuild, faceFor, flash, memberByFpr, refreshChronLinks, tintFor } from "../lib/state.svelte.js";
+  import { api } from "../lib/api.js";
+
+  let { onClose } = $props();
+  const start = S.modal || {};
+  const author = start.author ?? -1;
+  const g = $derived(activeGuild());
+  const ownerName = $derived(g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner");
+  const me = $derived(memberByFpr(S.identity?.fingerprint) || null);
+
+  let pv = $state(null);
+  let err = $state("");
+  let takeName = $state(true);
+  let where = $state("profile");
+  let takePicture = $state(false);
+  let sending = $state(false);
+
+  $effect(() => {
+    api
+      .chronicleLinkLookPreview(S.activeGuildId, author)
+      .then((r) => {
+        pv = r;
+        takePicture = !!r?.picture;
+      })
+      .catch((e) => (err = String(e?.message || e)));
+  });
+
+  const shownName = $derived(takeName && pv ? pv.name : me?.name || S.displayName || "You");
+  const shownImage = $derived(takePicture && pv?.picture ? pv.picture : me?.avatar || "");
+  const ready = $derived(!!pv && (takeName || (takePicture && !!pv.picture)));
+
+  async function apply() {
+    if (!ready) return;
+    sending = true;
+    err = "";
+    try {
+      await api.chronicleLinkUseLook(S.activeGuildId, author, takeName ? where : "", takePicture && !!pv.picture);
+      await refreshChronLinks();
+      onClose();
+      flash(`You now use ${pv.name}'s ${takeName && takePicture ? "name and picture" : takeName ? "name" : "picture"}`, "success", { label: "Undo", run: undo });
+    } catch (e) {
+      err = String(e?.message || e);
+    } finally {
+      sending = false;
+    }
+  }
+
+  async function undo() {
+    try {
+      await api.chronicleLinkUndoLook();
+      await refreshChronLinks();
+      flash("Put back your name and picture", "success");
+    } catch (e) {
+      flash(e);
+    }
+  }
+</script>
+
+<Modal title="Use this name and picture" {onClose}>
+  {#if !pv && !err}
+    <p class="empty">Reading the link…</p>
+  {:else if pv}
+    <div class="sheet" data-testid="look-sheet">
+      <!-- The profile card as it will look. -->
+      <div class="preview" data-testid="look-preview">
+        <Avatar name={shownName || "?"} image={shownImage} color={me?.color || tintFor(shownName || "?")} size={72} />
+        <div class="pw">
+          <strong data-testid="look-preview-name">{shownName}</strong>
+          <span class="kicker">
+            {#if takeName && where === "guild"}Name only in {g?.name || "this guild"}{takePicture && pv.picture ? ", picture everywhere" : ""}{:else}Your profile, everywhere{/if}
+          </span>
+        </div>
+      </div>
+
+      <label class="tick">
+        <input type="checkbox" bind:checked={takeName} data-testid="look-take-name" />
+        <span class="tw">
+          <span class="tt">Name: <strong>{pv.name}</strong></span>
+          {#if takeName}
+            <span class="where" role="radiogroup" aria-label="Where the name goes">
+              <label><input type="radio" name="where" value="profile" bind:group={where} /> My profile, everywhere</label>
+              <label><input type="radio" name="where" value="guild" bind:group={where} data-testid="look-where-guild" /> Only in {g?.name || "this guild"}</label>
+            </span>
+          {/if}
+        </span>
+      </label>
+
+      <label class="tick" class:off={!pv.picture}>
+        <input type="checkbox" bind:checked={takePicture} disabled={!pv.picture} data-testid="look-take-picture" />
+        <span class="tw">
+          <span class="tt">Picture</span>
+          {#if !pv.picture}
+            <span class="hint">The archive has no picture for {pv.name}. You can upload one in your profile as anyone does.</span>
+          {:else}
+            <span class="hint">
+              {pv.source === "owner"
+                ? `The full-size picture ${ownerName} attached from the export.`
+                : "The archive's small portrait; it may look soft at this size."}
+              This changes your picture in every guild and conversation.
+            </span>
+          {/if}
+        </span>
+      </label>
+
+      <p class="note">
+        <Icon name="info" size={12} />
+        <span>An ordinary profile change. It does not follow the archive or the link, and unlinking does not undo it.
+          You can undo it once, until you next edit your profile. Your banner, bio, colours and frame stay as they are.</span>
+      </p>
+      {#if err}<p class="err" role="alert">{err}</p>{/if}
+      <div class="actions">
+        <button type="button" class="ghost" onclick={onClose}>Cancel</button>
+        <button type="button" class="primary" disabled={sending || !ready} onclick={apply} data-testid="look-apply">
+          {sending ? "Applying…" : "Apply"}
+        </button>
+      </div>
+    </div>
+  {:else}
+    <p class="err" role="alert">{err}</p>
+  {/if}
+</Modal>
+
+<style>
+  .sheet {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+  .preview {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border-radius: var(--radius-lg, 14px);
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+  }
+  .pw {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .pw strong {
+    font-size: var(--fs-title, 17px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kicker {
+    font-size: var(--fs-small);
+    color: var(--text-faint);
+  }
+  .tick {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: flex-start;
+    cursor: pointer;
+  }
+  .tick.off {
+    cursor: default;
+  }
+  .tick input[type="checkbox"] {
+    margin-top: 3px;
+    accent-color: var(--accent);
+  }
+  .tw {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .tt {
+    font-size: var(--fs-ui);
+  }
+  .where {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-3);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .where label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    cursor: pointer;
+  }
+  .where input {
+    accent-color: var(--accent);
+  }
+  .hint {
+    font-size: var(--fs-small);
+    line-height: 1.5;
+    color: var(--text-faint);
+  }
+  .note {
+    margin: 0;
+    display: flex;
+    gap: var(--sp-2);
+    align-items: flex-start;
+    font-size: var(--fs-small);
+    line-height: 1.5;
+    color: var(--text-muted);
+  }
+  .note :global(svg) {
+    flex-shrink: 0;
+    margin-top: 3px;
+  }
+  .empty {
+    color: var(--text-muted);
+  }
+  .err {
+    margin: 0;
+    font-size: var(--fs-small);
+    color: var(--danger-text);
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+</style>

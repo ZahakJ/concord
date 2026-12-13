@@ -232,6 +232,8 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 		case "guild_rename", "emoji_add", "emoji_remove":
 			e.Name = o.Name
 			e.PrevName = prevNames[e.Hash]
+		case "link_add", "link_remove":
+			e.Name = o.Name // the archived author's name
 		case "channel_topic":
 			e.Name = o.Name // the topic; "" when it was cleared
 		case "channel_access":

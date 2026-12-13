@@ -17,6 +17,9 @@ import (
 //	link_claims2    members' claims still in play, by guild, account key and
 //	                claim id: one key can never squat another key's id
 //	link_unlinks    members' withdrawals, never evicted
+//	link_looks      members' choice to show their current look on their
+//	                archived rows: one record per key and evidence, the
+//	                highest n (on equal n, false wins)
 //	link_spent2     claims that are no longer pending and must not become
 //	                pending again (confirmed, declined or withdrawn), by the
 //	                same key; an empty key spends the id for every key (a
@@ -86,6 +89,16 @@ CREATE TABLE IF NOT EXISTS link_own_claims (
   raw        BLOB NOT NULL,
   created    INTEGER NOT NULL,
   PRIMARY KEY (guild_id, claim_id)
+);
+CREATE TABLE IF NOT EXISTS link_looks (
+  guild_id   TEXT NOT NULL,
+  key_fpr    TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  evidence   TEXT NOT NULL,
+  n          INTEGER NOT NULL,
+  look       INTEGER NOT NULL,
+  raw        BLOB NOT NULL,
+  PRIMARY KEY (guild_id, key_fpr, kind, evidence)
 );
 CREATE TABLE IF NOT EXISTS link_author_maps (
   guild_id   TEXT PRIMARY KEY,
@@ -424,4 +437,82 @@ func (s *Store) OwnLinkClaims(guildID string) ([][]byte, error) {
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// LinkLookRow is a member's look record, one per key and evidence.
+type LinkLookRow struct {
+	GuildID, KeyFpr, Kind, Evidence string
+	N                               uint64
+	Look                            bool
+	Raw                             []byte
+}
+
+// SaveLinkLook keeps r if it beats the record held for its key and evidence:
+// a higher n, or the same n saying false where the held one says true. A
+// record for a new key and evidence is taken only while the account holds
+// fewer than perAccount and the guild fewer than perGuild. Reports whether
+// anything was written.
+func (s *Store) SaveLinkLook(r LinkLookRow, perAccount, perGuild int) (bool, error) {
+	look := 0
+	if r.Look {
+		look = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO link_looks (guild_id, key_fpr, kind, evidence, n, look, raw)
+		SELECT ?, ?, ?, ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM link_looks WHERE guild_id = ? AND key_fpr = ? AND kind = ? AND evidence = ?)
+		   OR ((SELECT COUNT(*) FROM link_looks WHERE guild_id = ? AND key_fpr = ?) < ?
+		  AND (SELECT COUNT(*) FROM link_looks WHERE guild_id = ?) < ?)
+		ON CONFLICT (guild_id, key_fpr, kind, evidence) DO UPDATE SET n = excluded.n, look = excluded.look, raw = excluded.raw
+		WHERE excluded.n > link_looks.n OR (excluded.n = link_looks.n AND excluded.look = 0 AND link_looks.look = 1)`,
+		r.GuildID, r.KeyFpr, r.Kind, r.Evidence, int64(r.N), look, r.Raw,
+		r.GuildID, r.KeyFpr, r.Kind, r.Evidence,
+		r.GuildID, r.KeyFpr, perAccount,
+		r.GuildID, perGuild)
+	if err != nil {
+		return false, fmt.Errorf("store: save link look: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return err == nil && n > 0, nil
+}
+
+// LinkLooks returns a guild's look records.
+func (s *Store) LinkLooks(guildID string) ([]LinkLookRow, error) {
+	rows, err := s.rd().Query(`SELECT guild_id, key_fpr, kind, evidence, n, look, raw FROM link_looks WHERE guild_id = ? ORDER BY key_fpr, kind, evidence`, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("store: link looks: %w", err)
+	}
+	defer rows.Close()
+	var out []LinkLookRow
+	for rows.Next() {
+		var r LinkLookRow
+		var n int64
+		var look int
+		if err := rows.Scan(&r.GuildID, &r.KeyFpr, &r.Kind, &r.Evidence, &n, &look, &r.Raw); err != nil {
+			return nil, err
+		}
+		r.N, r.Look = uint64(n), look == 1
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// LinkLook returns the record held for one key and evidence.
+func (s *Store) LinkLook(guildID, keyFpr, kind, evidence string) (LinkLookRow, bool) {
+	r := LinkLookRow{GuildID: guildID, KeyFpr: keyFpr, Kind: kind, Evidence: evidence}
+	var n int64
+	var look int
+	err := s.rd().QueryRow(`SELECT n, look, raw FROM link_looks WHERE guild_id = ? AND key_fpr = ? AND kind = ? AND evidence = ?`,
+		guildID, keyFpr, kind, evidence).Scan(&n, &look, &r.Raw)
+	if err != nil {
+		return LinkLookRow{}, false
+	}
+	r.N, r.Look = uint64(n), look == 1
+	return r, true
+}
+
+// DropLinkLook forgets the record for one key and evidence (the evidence was
+// withdrawn by that key, so it can never be drawn again).
+func (s *Store) DropLinkLook(guildID, keyFpr, kind, evidence string) error {
+	_, err := s.db.Exec(`DELETE FROM link_looks WHERE guild_id = ? AND key_fpr = ? AND kind = ? AND evidence = ?`, guildID, keyFpr, kind, evidence)
+	return err
 }

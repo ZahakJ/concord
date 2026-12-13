@@ -11,6 +11,7 @@ import {
   validDiscordName,
   linksByAuthor,
   confirmReady,
+  rowName,
 } from "./chronlink.js";
 
 let fails = 0;
@@ -81,6 +82,16 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
   ok(dec.state === "unclaimed" && dec.note === "declined" && dec.canClaim, "declined, and may claim again");
   const unl = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "unlinked", claimId: "c1" }], viewer: "ME" });
   ok(unl.note === "unlinked" && unl.noteClaim === "c1", "unlinked by the owner, with the claim to leave for good");
+  {
+    const off = rowName({ look: false }, "Malikovnikov's Rule", "Malik");
+    ok(off.name === "Malikovnikov's Rule" && !off.importedAs, "look off: the archive's name");
+    const on = rowName({ look: true }, "Malikovnikov's Rule", "Malik");
+    ok(on.name === "Malik" && on.importedAs === "Malikovnikov's Rule", "look on: current name, archive name kept");
+    const none = rowName(null, "ada", "Malik");
+    ok(none.name === "ada" && !none.importedAs, "no link: the archive's name");
+    const same = rowName({ look: true }, "Malik", "Malik");
+    ok(same.name === "Malik", "the same name is not said twice");
+  }
   const exp = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "expired", claimId: "c2" }], viewer: "ME" });
   ok(exp.state === "unclaimed" && exp.note === "expired" && exp.canClaim, "expired unanswered, and may ask again");
   ok(cardState({ authorIx: 1, links, mine: [{ author: 1, state: "withdrawn" }], viewer: "ME" }).note === "", "a withdrawal is not a note");

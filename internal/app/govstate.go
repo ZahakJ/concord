@@ -77,7 +77,7 @@ type govOp struct {
 	//     claim_heir | slow_mode | retention
 	//   AUDIT-ONLY — channel_create | channel_rename | channel_delete |
 	//     channel_move | channel_topic | category_create | category_rename | category_delete |
-	//     guild_rename | emoji_add | emoji_remove
+	//     guild_rename | emoji_add | emoji_remove | link_add | link_remove
 	// An audit-only op records that an authorized member did something whose
 	// EFFECT travels on the guild-meta lane; replay checks the authority and
 	// changes no state. It exists so the moderation log can answer "who deleted
@@ -658,6 +658,17 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 			return false
 		}
 		if o.Name == "" {
+			return false
+		}
+	case "link_add", "link_remove":
+		// Audit only (MIGRATION-DISCORD 2.10): the owner linked or unlinked a
+		// member to an archived author. The link itself travels in the
+		// owner's signed table; this records the decision for the log.
+		// Target is the member's fingerprint, Name the persona's name.
+		if !isOwner {
+			return false
+		}
+		if !fprRe.MatchString(o.Target) || o.Name == "" {
 			return false
 		}
 	case "channel_access", "bot_mark", "thread_bind", "thread_unbind":

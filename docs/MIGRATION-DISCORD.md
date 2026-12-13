@@ -503,7 +503,8 @@ the profile card as it will look, with two ticks.
 other, and it is not a link to the archive: later edits to the archive or to
 the link do not follow into the profile, and unlinking does not undo it. The
 previous name and picture are kept locally for one **Undo** until the next
-profile edit. Banner, bio, colours and frame are never touched; a Discord
+profile edit (any change of the profile's edit stamp, or, for the nickname,
+any change of the nickname, ends it). Banner, bio, colours and frame are never touched; a Discord
 export carries no bio, so there is none to offer.
 
 Which picture. The archive carries a portrait redrawn to at most 64 pixels
@@ -518,7 +519,12 @@ and 2 KiB, which is soft at card size. Three sources, best first:
    attachment and puts its token in the entry as `picture`. This happens only
    for a linked persona, after the member's claim, and the claim sheet says
    that the owner may attach the full-size picture. It is the same picture
-   the old server's members already saw.
+   the old server's members already saw. The token is an image attachment
+   (`concord://attach/v1/…/jpeg|png/WxH`); any other shape is no picture. The
+   owner's client attaches it when it confirms a link, and **Migration →
+   Attach full-size pictures** does it for links made before the export was
+   located. The author map records where each portrait sits under the asset
+   root; a map located before that was recorded needs **Locate again**.
 2. **The archive's small portrait.** Always there if the export had media.
    The preview shows it at full card size so the member sees what they get.
 3. **None.** The member uploads a picture as anyone does.
@@ -554,8 +560,14 @@ evidence id, `look` as one byte, `n` as eight bytes, length-prefixed. `n` is a
 counter the member's client raises on every change. A client keeps one look
 record per key and evidence id, the one with the highest `n`; on equal `n`,
 `false` wins. Stored only if it verifies under `key` and names evidence that
-key holds in the current table. Gossiped as `link_look` and carried in sync
-with the unlinks. No date anywhere.
+key holds in the current table and has not withdrawn. Gossiped as `link_look`
+and carried in sync as a set of its own beside the unlinks (`linkLooks`, with
+the unlinks' inventory: one digest each up to 256, then 64 buckets). At most
+16 records per account and 8,192 per guild; a record is dropped when its key's
+unlink names its evidence, which can then never be drawn again. A record for
+evidence the owner removed is kept, so restoring the link restores the
+member's choice and a client that kept a higher `n` is never outrun by one
+that forgot it. No date anywhere.
 
 A row is drawn with the current look only if **all** of these hold, checked
 by the reading client each time:
@@ -598,7 +610,8 @@ the owner cannot turn it on for anyone. He can turn it **off** for the guild:
 the table's optional top-level field `"look": "archive"` makes every client
 ignore look records and draw archive names. Absent means members choose. This
 is the one place the owner outranks the member's choice, and only towards the
-archive as imported.
+archive as imported. The owner's client writes only `"archive"`; every other
+value reads the same, so no table value turns the look on for anyone.
 
 Every link and unlink the owner publishes is also written to the moderation
 log as an audit-only governance op, `link_add` or `link_remove`, with the
