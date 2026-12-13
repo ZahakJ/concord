@@ -10,7 +10,9 @@
   // bundled into this lazy chunk at build time — no network. The deck opens on
   // a frame with the version and the release in one sentence, walks one slide
   // per feature (a drawing on the stage, the notes' own bullets beside it),
-  // and ends on the fine print. Security, Known limits and the rest are never
+  // and ends on the fine print. A feature with a shot shows a real picture of
+  // itself (public/releases/<version>/, made by scripts/release-shots.mjs) in
+  // the theme the app is wearing; the drawing is the fallback. Security, Known limits and the rest are never
   // a slide and never trimmed: Full notes shows every section word for word in
   // the chrome's own ink.
   //
@@ -48,6 +50,32 @@
         ...(notes.fine.length ? [{ kind: "fine", title: "The fine print" }] : []),
       ]
     : [];
+  // The shots: the app's ground decides light or dark, and follows a theme
+  // change made while the deck is open. A shot that fails to load gives its
+  // slide back to the drawing.
+  const groundNow = () => (document.documentElement.dataset.ground === "light" ? "light" : "dark");
+  let ground = $state(groundNow());
+  let shotLoaded = $state(false);
+  let shotCap = $state(0);
+  let shotFailed = $state({});
+  const BASE = import.meta.env.BASE_URL || "/";
+  const shotURL = (shot, phone) => `${BASE}releases/${chosen}/${shot.name}${phone ? "-phone" : ""}-${ground}.webp`;
+  function shotReady(e) {
+    // Shots are taken at twice the pixels: never drawn larger than half
+    // their width, so they stay sharp on every screen.
+    shotCap = Math.round(e.currentTarget.naturalWidth / 2);
+    shotLoaded = true;
+  }
+  $effect(() => {
+    void index;
+    shotLoaded = false;
+    shotCap = 0;
+  });
+  onMount(() => {
+    const mo = new MutationObserver(() => (ground = groundNow()));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ground"] });
+    return () => mo.disconnect();
+  });
   const limits = notes?.fine.find((s) => s.fine === "limits") || null;
   const otherFine = notes?.fine.filter((s) => s !== limits) || [];
   const secId = (i) => `wn-sec-${i}`;
@@ -248,10 +276,32 @@
               {:else if slide.kind === "feature"}
                 <!-- One idea per slide: the drawing, a headline, one
                      sentence. The bullets are in the full notes, a tap away. -->
-                <div class="art" aria-hidden="true">
-                  <div class="pool"></div>
-                  <div class="float"><ReleaseHero kind={slide.f.hero} /></div>
-                </div>
+                {#if slide.f.shot && !shotFailed[slide.f.shot.name]}
+                  <figure class="art has-shot" class:loaded={shotLoaded}>
+                    <div class="pool" aria-hidden="true"></div>
+                    <picture>
+                      {#if slide.f.shot.phone}
+                        <source media="(max-width: 768px)" srcset={shotURL(slide.f.shot, true)} type="image/webp" />
+                      {/if}
+                      <img
+                        class="shot"
+                        src={shotURL(slide.f.shot, false)}
+                        alt={plainText(slide.f.headline)}
+                        loading="lazy"
+                        decoding="async"
+                        draggable="false"
+                        style:--cap={shotCap ? `${shotCap}px` : null}
+                        onload={shotReady}
+                        onerror={() => (shotFailed = { ...shotFailed, [slide.f.shot.name]: true })}
+                      />
+                    </picture>
+                  </figure>
+                {:else}
+                  <div class="art" aria-hidden="true">
+                    <div class="pool"></div>
+                    <div class="float"><ReleaseHero kind={slide.f.hero} /></div>
+                  </div>
+                {/if}
                 <div class="copy">
                   <h2 class="headline rv" style="--i: 1">{@render runs(slide.f.headline)}</h2>
                   {#if slide.f.tagline}
@@ -805,6 +855,48 @@
       transform: scale(1.04);
     }
   }
+  /* A shot: the real screen, framed. It sits inside its column instead of
+     bleeding off the frame, keeps its own shape (a phone screen is tall, a
+     dialog square, a strip of composer wide) and is never drawn wider than
+     half its pixels. It arrives once, lifting into place; nothing drifts. */
+  .art.has-shot {
+    margin: 0;
+    padding: var(--sp-6) 0 var(--sp-6) var(--sp-6);
+    container-type: size;
+    animation: none;
+  }
+  .art.has-shot .pool {
+    inset: 10% 6% 10% 10%;
+  }
+  .art.has-shot picture {
+    position: relative;
+    display: contents;
+  }
+  .shot {
+    position: relative;
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: min(100cqw, var(--cap, 100cqw));
+    max-height: 100cqh;
+    border-radius: var(--radius-lg);
+    border: 1px solid color-mix(in srgb, var(--stage-ink) 14%, transparent);
+    background: var(--stage-ground);
+    box-shadow:
+      0 1px 2px color-mix(in srgb, #000 18%, transparent),
+      0 12px 28px -10px color-mix(in srgb, #000 34%, transparent),
+      0 40px 80px -28px color-mix(in srgb, var(--aurora-2) 40%, color-mix(in srgb, #000 40%, transparent));
+    user-select: none;
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+    transition:
+      opacity var(--dur-reveal) ease-out,
+      transform calc(var(--dur-reveal) * 1.4) var(--ease-spring);
+  }
+  .art.has-shot.loaded .shot {
+    opacity: 1;
+    transform: none;
+  }
   .copy {
     position: relative;
     display: flex;
@@ -1105,6 +1197,13 @@
     }
     .float {
       width: 112%;
+    }
+    .art.has-shot {
+      margin: 0;
+      padding: var(--sp-4) 0 var(--sp-3);
+    }
+    .shot {
+      border-radius: var(--radius-md, 12px);
     }
     .copy {
       gap: var(--sp-3);

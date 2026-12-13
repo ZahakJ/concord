@@ -15,6 +15,9 @@ import {
   plainText,
   firstSentence,
   TAGLINE_WORDS,
+  shotFiles,
+  SHOTS_SINCE,
+  cmpVersion,
 } from "./releasenotes.js";
 
 // ---- parsing ---------------------------------------------------------------
@@ -183,6 +186,43 @@ for (const f of fs.readdirSync(path.join(path.dirname(fileURLToPath(import.meta.
   for (const s of parseNotes(md).features) {
     assert.ok(s.headline.split(/\s+/).length <= 8, `${f}: "${s.headline}" is longer than a headline`);
     assert.ok(s.tagline && s.tagline.split(/\s+/).length <= TAGLINE_WORDS, `${f}: ${s.title} needs a tagline of at most ${TAGLINE_WORDS} words`);
+  }
+}
+
+// ---- shots ---------------------------------------------------------------------
+{
+  const md = "Lead.\n\n## One\n<!-- shot: call-stage -->\n<!-- hero: call -->\n- a.\n\n## Two\n<!-- shot: Settings-Search +phone -->\n- b.\n\n## Three\n- c.\n\n## Known limits\n<!-- shot: nope -->\n- d.\n";
+  const p = parseNotes(md, "9.9.9");
+  assert.deepEqual(p.features[0].shot, { name: "call-stage", phone: false });
+  assert.equal(p.features[0].hero, "call", "the hero stays, as the fallback");
+  assert.deepEqual(p.features[1].shot, { name: "settings-search", phone: true });
+  assert.equal(p.features[2].shot, null, "no shot named");
+  assert.equal(p.fine[0].shot, null, "fine print never wears a shot");
+  assert.deepEqual(shotFiles("9.9.9", p.features[0].shot), ["releases/9.9.9/call-stage-light.webp", "releases/9.9.9/call-stage-dark.webp"]);
+  assert.equal(shotFiles("9.9.9", p.features[1].shot).length, 4, "+phone adds the phone pair");
+  assert.deepEqual(shotFiles("9.9.9", null), []);
+  assert.equal(parseNotes("L.\n\n## A\n<!-- shot: ../../etc -->\n- a.\n").features[0].shot, null, "a shot name is a plain name, never a path");
+}
+
+// The shipped notes, from SHOTS_SINCE on: every feature section shows a real
+// picture of itself, not only a drawing, in both themes, and each file is
+// small enough to ship inside every build.
+const PUB = path.join(HERE, "..", "..", "public");
+const MAX_SHOT = 120 * 1024;
+for (const f of files) {
+  const v = versionOfPath(f);
+  if (cmpVersion(parseVersion(v), parseVersion(SHOTS_SINCE)) < 0) continue;
+  const notes = parseNotes(fs.readFileSync(path.join(REL, f), "utf8"), v);
+  for (const s of notes.features) {
+    assert.ok(s.shot, `${f}: "${s.title}" has only a hero; give it <!-- shot: name --> and run scripts/release-shots.mjs ${v}`);
+    for (const rel of shotFiles(v, s.shot)) {
+      const file = path.join(PUB, rel);
+      assert.ok(fs.existsSync(file), `${f}: "${s.title}" names ${rel}, which does not exist`);
+      const n = fs.statSync(file).size;
+      assert.ok(n <= MAX_SHOT, `${rel} is ${n} bytes; at most ${MAX_SHOT}`);
+      const head = fs.readFileSync(file).subarray(0, 12);
+      assert.ok(head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP", `${rel} is not a WebP file`);
+    }
   }
 }
 

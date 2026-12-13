@@ -450,6 +450,9 @@ export class App {
       isMobile: !!phone,
       reducedMotion: o.reducedMotion ? "reduce" : "no-preference",
       colorScheme: o.colorScheme || "dark",
+      // Release shots take the page at 2x, so the What's new deck can draw
+      // them crisp on a high-density screen.
+      deviceScaleFactor: o.scale || 1,
       // WebKit refuses permission names it does not know rather than ignoring
       // them, and grants none of these: under BROWSER=webkit, ask for none.
       permissions:
@@ -464,6 +467,15 @@ export class App {
     // A spec's own page setup, run before the app's first script (a stand-in
     // microphone, say). A function, serialised into the page.
     if (o.init) await this.ctx.addInitScript(o.init);
+    // Device prefs merged into localStorage before every load (the theme,
+    // say), so the page starts in them rather than switching after a reload.
+    if (o.prefs)
+      await this.ctx.addInitScript((p) => {
+        try {
+          const cur = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
+          localStorage.setItem("concord.prefs", JSON.stringify({ ...cur, ...p }));
+        } catch {}
+      }, o.prefs);
     this.page = await this.ctx.newPage();
     this.page.setDefaultTimeout(scaled(20000));
     this.page.on("console", (m) => {
