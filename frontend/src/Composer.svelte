@@ -54,7 +54,7 @@
   import { stashStaged, takeStaged, addStaged, isBlankText } from "./lib/compose.js";
   import Avatar from "./Avatar.svelte";
   import { isNotesLike } from "./lib/notes.js";
-  import { stagedImage, dataUrlBytes, sentAsIs, AS_IS_NOTE } from "./lib/attachopts.js";
+  import { stagedImage, dataUrlBytes, sentAsIs, AS_IS_NOTE, sentSize, canSendOriginal, SCALE_IN_MAX_BYTES } from "./lib/attachopts.js";
   import { editable } from "./lib/photoedit.js";
   import { displayFileName } from "./lib/attachments.js";
   import { fmtBytes } from "./lib/chronicle.js";
@@ -1288,6 +1288,19 @@
   function toggleSpoiler(id) {
     pending = pending.map((p) => (p.id === id ? { ...p, spoiler: !p.spoiler } : p));
   }
+  // "Send original": this picture goes at its own size instead of scaled to
+  // 2048 (lib/attachopts.js). Per picture, per send; metadata is removed
+  // either way.
+  function toggleOriginal(id) {
+    pending = pending.map((p) => (p.id === id ? { ...p, original: !p.original } : p));
+  }
+  // The size line under a staged picture: what goes out, not what was picked.
+  function sizeLine(p) {
+    const s = sentSize(p);
+    if (!p.w) return fmtBytes(p.bytes);
+    if (s.scaled) return `${s.w}×${s.h} · from ${p.w}×${p.h}`;
+    return `${p.w}×${p.h} · ${fmtBytes(p.bytes)}${p.original && canSendOriginal(p) ? " · original" : ""}`;
+  }
 
   // A large file (lib/largefile.js): streamed to the core while it sits in
   // the composer ("Preparing 34%"), and sent when it is ready. The message
@@ -1336,7 +1349,7 @@
       // The bytes decide, not the name (see pictureType): an AVIF saved as
       // .jpg goes through the canvas, which the core does not refuse, and a
       // JPEG typed image/jpg is read as image/jpeg.
-      const native = await nativePicture(file);
+      const native = await nativePicture(file, SCALE_IN_MAX_BYTES);
       if (native) {
         dataUrl = await readAsDataURL(native);
         ({ w, h } = await imageDims(dataUrl));
@@ -2651,7 +2664,7 @@
               <span class="att-foot">
                 <span class="att-meta" title={p.name || p.origName || ""}>
                   <span class="am-name">{p.name || p.origName || "image"}</span>
-                  <span class="am-num">{p.w ? `${p.w}×${p.h} · ` : ""}{fmtBytes(p.bytes)}</span>
+                  <span class="am-num" data-testid="att-size">{sizeLine(p)}</span>
                 </span>
                 {#if !mobile}
                   <span class="att-tools" role="toolbar" aria-label="Attachment actions">
@@ -2678,6 +2691,20 @@
                     >
                       <Icon name="spoiler" size={14} />
                     </button>
+                    {#if canSendOriginal(p)}
+                      <button
+                        type="button"
+                        class="att-tool orig"
+                        class:on={p.original}
+                        aria-label="Send original"
+                        aria-pressed={!!p.original}
+                        data-testid="att-original"
+                        use:tooltip={p.original ? "Sending at full size. Click to send it smaller" : `Send original (${p.w}×${p.h}) instead of ${sentSize({ ...p, original: false }).w}×${sentSize({ ...p, original: false }).h}`}
+                        onclick={() => toggleOriginal(p.id)}
+                      >
+                        <span class="orig-lbl">HD</span>
+                      </button>
+                    {/if}
                     <button
                       type="button"
                       class="att-tool"
@@ -2825,6 +2852,12 @@
               {#if p.isImage}
                 <button type="button" class="att-act" class:on={p.spoiler} aria-pressed={!!p.spoiler} onclick={() => toggleSpoiler(p.id)}>
                   <Icon name="spoiler" size={16} /> {p.spoiler ? "Not a spoiler" : "Mark as spoiler"}
+                </button>
+              {/if}
+              {#if p.isImage && canSendOriginal(p)}
+                <button type="button" class="att-act" class:on={p.original} aria-pressed={!!p.original} data-testid="att-original" onclick={() => toggleOriginal(p.id)}>
+                  <span class="orig-lbl">HD</span>
+                  {p.original ? `Sending original · ${p.w}×${p.h}` : `Send original · ${p.w}×${p.h}`}
                 </button>
               {/if}
               <button type="button" class="att-act danger" onclick={() => removePending(p.id)}>
@@ -4138,6 +4171,30 @@
   }
   .af-tile.af-poster :global(svg) {
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+  }
+  /* "Send original": a tiny HD badge, outlined when off and filled when on,
+     so the state reads at a glance without a tooltip. */
+  .orig-lbl {
+    display: inline-grid;
+    place-items: center;
+    min-width: 22px;
+    height: 16px;
+    padding: 0 3px;
+    border: 1.5px solid currentColor;
+    border-radius: 4px;
+    font-size: var(--fs-micro);
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1;
+  }
+  .att-tool.orig.on .orig-lbl,
+  .att-act.on .orig-lbl {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+  }
+  .att-act .orig-lbl {
+    margin-right: 2px;
   }
   .att-tool.asis {
     width: auto;

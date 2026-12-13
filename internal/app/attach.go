@@ -56,6 +56,10 @@ import (
 // file attachment (larger, since files aren't rendered inline).
 const maxAttachmentPlain = 5 << 20 // 5 MiB
 const maxFilePlain = 25 << 20      // 25 MiB
+
+// maxScaledInPlain caps a picture that comes in to be scaled down: a camera
+// photo is often over 5 MiB and under it once scaled.
+const maxScaledInPlain = maxFilePlain
 const maxFilenameLen = 200
 
 const attachKeysLen = 32 + 24 // secretbox key + nonce
@@ -125,7 +129,7 @@ const maxAttachDescLen = 500
 // a token: EditAttachment re-points an EXISTING message at a freshly sealed
 // blob, and doing that by sending and then deleting would leave a tombstone
 // where the original picture used to be.
-func (s *Service) sealAttachment(dataURL string, w, h int, spoiler bool, name, desc string) (blobID, token string, err error) {
+func (s *Service) sealAttachment(dataURL string, w, h int, spoiler bool, name, desc string, original bool) (blobID, token string, err error) {
 	m := dataURLRe.FindStringSubmatch(dataURL)
 	if m == nil {
 		return "", "", fmt.Errorf("app: attachment must be a png/jpeg/gif/webp image data URL")
@@ -135,16 +139,40 @@ func (s *Service) sealAttachment(dataURL string, w, h int, spoiler bool, name, d
 	if err != nil {
 		return "", "", fmt.Errorf("app: bad attachment encoding: %w", err)
 	}
-	if len(plain) == 0 || len(plain) > maxAttachmentPlain {
+	// A picture that will be scaled may come in as large as a file: what is
+	// sealed is held to the inline cap after scaling. An original is held to
+	// it as it is.
+	limit := maxScaledInPlain
+	if original {
+		limit = maxAttachmentPlain
+	}
+	if len(plain) == 0 || len(plain) > limit {
 		return "", "", fmt.Errorf("app: attachment must be 1 byte – %d MB", maxAttachmentPlain>>20)
 	}
 	if plain, err = cleanImage(plain); err != nil {
 		return "", "", err
 	}
+	// Scaled down to 2048 on its long edge and re-encoded unless the person
+	// chose to send the original (imagescale.go). A preview is sealed as a
+	// blob of its own and named by a rider after the token.
+	sized := s.sizeImage(plain, original)
+	plain = sized.Data
+	if len(plain) > maxAttachmentPlain {
+		return "", "", fmt.Errorf("app: attachment must be 1 byte – %d MB", maxAttachmentPlain>>20)
+	}
+	if sized.Scaled {
+		w, h = scaledDims(w, h, sized.W, sized.H)
+	}
 
 	blobID, keys, err := s.sealBlob(plain)
 	if err != nil {
 		return "", "", err
+	}
+	rider := ""
+	if sized.Preview != nil {
+		if pid, pkeys, err := s.sealBlob(sized.Preview); err == nil {
+			rider = previewRider(blobID, pid, pkeys, sized.PreviewFormat)
+		}
 	}
 	if w < 0 || w > 99999 {
 		w = 0
@@ -155,7 +183,7 @@ func (s *Service) sealAttachment(dataURL string, w, h int, spoiler bool, name, d
 	name = clampBytes(name, maxFilenameLen)
 	desc = clampBytes(desc, maxAttachDescLen)
 	if !spoiler && name == "" && desc == "" {
-		return blobID, fmt.Sprintf("![image](concord://attach/v1/%s/%s/%s/%dx%d)", blobID, keys, subtype, w, h), nil
+		return blobID, fmt.Sprintf("![image](concord://attach/v1/%s/%s/%s/%dx%d)", blobID, keys, subtype, w, h) + rider, nil
 	}
 	flags := 0
 	if spoiler {
@@ -163,7 +191,7 @@ func (s *Service) sealAttachment(dataURL string, w, h int, spoiler bool, name, d
 	}
 	return blobID, fmt.Sprintf("![image](concord://attach/v2/%s/%s/%s/%dx%d/%d/%s/%s)",
 		blobID, keys, subtype, w, h, flags,
-		b64url.EncodeToString([]byte(name)), b64url.EncodeToString([]byte(desc))), nil
+		b64url.EncodeToString([]byte(name)), b64url.EncodeToString([]byte(desc))) + rider, nil
 }
 
 // SendAttachment seals an image (a data URL from the UI) into a local blob
@@ -179,8 +207,19 @@ func (s *Service) sealAttachment(dataURL string, w, h int, spoiler bool, name, d
 // sendID, when given, makes the send safe to repeat as SendMessageOnce does:
 // a retried picture is the same message, and is not sealed or sent again.
 func (s *Service) SendAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, sendID ...string) (domain.Message, error) {
-	return s.sendOnceAs(channelID, oneID(sendID), func(id string) (domain.Message, error) {
-		_, token, err := s.sealAttachment(dataURL, w, h, spoiler, name, desc)
+	return s.sendAttachment(channelID, dataURL, w, h, replyTo, spoiler, name, desc, text, dir, false, oneID(sendID))
+}
+
+// SendOriginalAttachment is SendAttachment for the composer's "Send
+// original": the picture keeps its size and encoding. Its metadata is
+// removed all the same.
+func (s *Service) SendOriginalAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, sendID ...string) (domain.Message, error) {
+	return s.sendAttachment(channelID, dataURL, w, h, replyTo, spoiler, name, desc, text, dir, true, oneID(sendID))
+}
+
+func (s *Service) sendAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, original bool, sendID string) (domain.Message, error) {
+	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
+		_, token, err := s.sealAttachment(dataURL, w, h, spoiler, name, desc, original)
 		if err != nil {
 			return domain.Message{}, err
 		}
@@ -204,8 +243,9 @@ func withText(token, text string) string {
 	return token + "\n" + text
 }
 
-// imageTokenRe is a whole image token, as sealAttachment writes it.
-var imageTokenRe = regexp.MustCompile(`!\[image\]\(concord://attach/v[12]/[^)\s]*\)`)
+// imageTokenRe is a whole image token, as sealAttachment writes it, with the
+// preview rider that follows it when there is one.
+var imageTokenRe = regexp.MustCompile(`!\[image\]\(concord://attach/v[12]/[^)\s]*\)(?:\[lp\]\(concord://lp/v1/[A-Za-z0-9_-]+\))?`)
 
 // EditAttachment replaces the picture in one of this peer's own image messages,
 // in place. The new image becomes its own blob and the ORIGINAL message is
@@ -226,7 +266,7 @@ func (s *Service) EditAttachment(channelID, targetID, dataURL string, w, h int) 
 	if targetID == "" {
 		return "", fmt.Errorf("app: which message?")
 	}
-	blobID, token, err := s.sealAttachment(dataURL, w, h, false, "", "")
+	blobID, token, err := s.sealAttachment(dataURL, w, h, false, "", "", false)
 	if err != nil {
 		return "", err
 	}

@@ -47,6 +47,7 @@
 // never a queue (lib/cardgate.js): any other send into the channel, and the
 // app going to the background, end it, and the message goes out first,
 // without its card.
+import { sendsOriginal } from "./attachopts.js";
 import { S, flash, scrollSoon, humanError, slowModeWait } from "./state.svelte.js";
 import { api, onTransportHealth, onBeforeSend, clientID } from "./api.js";
 import {
@@ -337,7 +338,7 @@ function deliver(entry) {
   if (entry.kind === "att") {
     const a = entry.att;
     if (a.isImage)
-      return api.sendAttachment(
+      return api[sendsOriginal(a) ? "sendOriginalAttachment" : "sendAttachment"](
         entry.channelId,
         a.dataUrl,
         a.w,

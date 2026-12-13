@@ -616,6 +616,12 @@ export const api = {
     sending(channelID);
     return call("SendAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
   },
+  // "Send original": the same, without scaling the picture down. Its
+  // metadata is removed all the same.
+  sendOriginalAttachment: (channelID, dataURL, w, h, replyTo = "", spoiler = false, name = "", desc = "", text = "", dir = "", sendId = "") => {
+    sending(channelID);
+    return call("SendOriginalAttachment", channelID, dataURL, w, h, replyTo, spoiler, name, desc, stampFor(channelID, text), dir, sendId);
+  },
   // Re-point one of your own image messages at a freshly sealed picture, in
   // place. Also resolves to the new blob id. NOT sendAttachment + delete: that
   // leaves a tombstone where the original was.

@@ -2658,6 +2658,20 @@ func (b *Bridge) SendVideo(channelID, dataURL, filename, replyTo, text, dir, mod
 	return err
 }
 
+// SendOriginalAttachment is SendAttachment for "Send original": the picture
+// keeps its size and encoding, and its metadata is removed all the same.
+func (b *Bridge) SendOriginalAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, sendID ...string) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	msg, err := svc.SendOriginalAttachment(channelID, dataURL, w, h, replyTo, spoiler, name, desc, text, dir, sendID...)
+	if err != nil {
+		return "", err
+	}
+	return appsvc.AttachBlobID(msg.Content), nil
+}
+
 // EditAttachment re-points one of this peer's own image messages at a newly
 // sealed picture, and returns the new blob's id. One message in, one message
 // out — see app.EditAttachment for why this isn't "send then delete".
@@ -4996,6 +5010,9 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "SendVideo":
 		return nil, b.SendVideo(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5),
 			argStr(args, 6), argStr(args, 7), argInt(args, 8), argInt(args, 9), argInt64(args, 10), argStr(args, 11))
+	case "SendOriginalAttachment":
+		return b.SendOriginalAttachment(argStr(args, 0), argStr(args, 1), argInt(args, 2), argInt(args, 3), argStr(args, 4),
+			argBool(args, 5), argStr(args, 6), argStr(args, 7), argStr(args, 8), argStr(args, 9), argStr(args, 10))
 	case "EditAttachment":
 		return b.EditAttachment(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3), argInt(args, 4))
 	case "FetchAttachment":

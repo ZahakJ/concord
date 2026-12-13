@@ -16,6 +16,7 @@ import {
   midTrunc,
   fileLabel,
   parseAttachTokens,
+  parsePreviews,
   parseFileTokens,
   parsePosters,
   placeholderName,
@@ -212,6 +213,34 @@ eq(placeholderName({ name: "" }), "", "a v1 token has no name and gets no line")
   }
   const odd = parsePosters(rider([{ po: vid, i: { b: pid, k: keys, t: "jpeg" }, w: -4, h: 1e9, d: "long" }])).get(vid);
   eq(odd.w + odd.h + odd.durMs, 0, "odd sizes and lengths are dropped, the poster kept");
+}
+
+// ---- previews (internal/app/imagescale.go) ----
+{
+  const b64u = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const full = "a".repeat(64);
+  const pvId = "b".repeat(64);
+  const keys = "K".repeat(75);
+  const token = `![image](concord://attach/v1/${full}/${keys}/jpeg/2048x1536)`;
+  const rider = (o) => `[lp](concord://lp/v1/${b64u(o)})`;
+  const good = [{ pv: full, i: { b: pvId, k: keys, t: "jpeg" } }];
+  const [t] = parseAttachTokens(`${token}${rider(good)}\ncaption`);
+  eq(t.preview?.blobId, pvId, "the rider after a token is that picture's preview");
+  eq(t.preview?.subtype, "jpeg", "with its type");
+  eq(parseAttachTokens(token)[0].preview, null, "a token with no rider has no preview");
+  // Anything off-shape is no preview, never a fetch of something odd.
+  for (const [bad, why] of [
+    [[{ pv: full, i: { b: pvId, k: keys, t: "svg+xml" } }], "a type other than jpeg or png"],
+    [[{ pv: full, i: { b: "zz", k: keys, t: "jpeg" } }], "a bad blob id"],
+    [[{ pv: full, i: { b: pvId, k: "short", t: "jpeg" } }], "bad keys"],
+    [[{ pv: full, i: { b: full, k: keys, t: "jpeg" } }], "a preview that is the picture itself"],
+    [{ pv: full }, "not an array"],
+  ]) {
+    eq(parsePreviews(`${token}${rider(bad)}`).size, 0, `refused: ${why}`);
+  }
+  eq(parsePreviews(`${token}[lp](concord://lp/v1/%%%)`).size, 0, "garbage is no preview");
+  // A link-preview rider from the retired form (an array of embeds) names no picture of ours.
+  eq(parsePreviews(rider([{ u: "https://example.com", i: { b: pvId } }])).size, 0, "a retired link preview is not a picture preview");
 }
 
 if (failures) {

@@ -156,9 +156,26 @@ func jpegSegment(m byte, payload []byte) []byte {
 // JPEG is a 64×40 picture from a phone: EXIF (make, orientation 6, maker
 // note, GPS, thumbnail), XMP, an ICC profile, IPTC, a comment, and data after
 // the end-of-image marker.
-func JPEG() []byte {
+func JPEG() []byte { return PhotoJPEG(64, 40, 90) }
+
+// PhotoJPEG is JPEG at any size and quality: a w×h camera photo with the same
+// planted metadata. Its pixels carry fine noise so it compresses like a photo
+// rather than like a gradient.
+func PhotoJPEG(w, h, quality int) []byte {
+	img := picture(w, h)
+	if w > 64 {
+		seed := uint32(1)
+		for i := 0; i < len(img.Pix); i++ {
+			if i%4 == 3 {
+				continue
+			}
+			seed = seed*1664525 + 1013904223
+			v := int(img.Pix[i]) + int(seed>>27) - 16
+			img.Pix[i] = uint8(max(0, min(255, v)))
+		}
+	}
 	var enc bytes.Buffer
-	if err := jpeg.Encode(&enc, picture(64, 40), &jpeg.Options{Quality: 90}); err != nil {
+	if err := jpeg.Encode(&enc, img, &jpeg.Options{Quality: quality}); err != nil {
 		panic(err)
 	}
 	b := enc.Bytes()

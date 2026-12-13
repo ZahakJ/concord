@@ -444,9 +444,15 @@ export async function sniffedType(blob) {
 // URL after the blob's type, and the core admits only the four standard
 // subtypes, so a JPEG a share source typed image/jpg (or image/pjpeg) must be
 // read through this Blob, not the File, to arrive as data:image/jpeg.
-export async function nativePicture(file) {
+// scaledMax, when given, is the larger cap for a JPEG the core will scale
+// down before sending (internal/imgscale): such a photo is read as it is
+// rather than redrawn through a canvas at full size, and comes out well under
+// the inline cap. A PNG over the cap still goes through the canvas: scaled, it
+// can still be over.
+export async function nativePicture(file, scaledMax = 0) {
   const type = await sniffedType(file);
-  if (!sendsAsIs(type, file.size)) return null;
+  const scaled = scaledMax > 0 && type === "image/jpeg" && file.size <= scaledMax;
+  if (!scaled && !sendsAsIs(type, file.size)) return null;
   return file.type === type ? file : new Blob([file], { type });
 }
 
