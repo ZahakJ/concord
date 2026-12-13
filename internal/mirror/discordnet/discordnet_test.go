@@ -3,6 +3,8 @@ package discordnet
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -98,9 +100,12 @@ func TestStreamConverts(t *testing.T) {
 	if len(got) != 8 {
 		t.Fatalf("%d events: %+v", len(got), got)
 	}
-	want := "hi @bridge in #general :benzene: 13 Dec 2026 00:06 UTC @role @someone\n*(2 files, not mirrored yet)*"
+	want := "hi @bridge in #general :benzene: 13 Dec 2026 00:06 UTC @role @someone"
 	if got[0].Text != want || got[0].Author.Name != "Malik" || got[0].Skip || got[0].Sent.IsZero() {
 		t.Fatalf("message: %+v\nwant text %q", got[0], want)
+	}
+	if len(got[0].Files) != 2 || got[0].Files[0].URL != "https://cdn.discordapp.com/a.png" || got[0].Files[0].Name != "a.png" {
+		t.Fatalf("files: %+v", got[0].Files)
 	}
 	if got[1].ReplyTo != "1300000000000000001" || got[1].Skip {
 		t.Fatalf("reply: %+v", got[1])
@@ -141,6 +146,17 @@ func TestCompare(t *testing.T) {
 	}{{"", "1", -1}, {"9", "10", -1}, {"10", "9", 1}, {"123", "123", 0}, {"124", "123", 1}} {
 		if got := Compare(c.a, c.b); (got > 0) != (c.want > 0) || (got < 0) != (c.want < 0) {
 			t.Fatalf("Compare(%q, %q) = %d", c.a, c.b, got)
+		}
+	}
+}
+
+// Attachments are fetched by the token-free client, from Discord's file
+// hosts only: an attachment URL naming the API host is refused.
+func TestFetchOnlyFromFileHosts(t *testing.T) {
+	a := newAdapter(&fakeClient{}, space, nil)
+	for _, u := range []string{"https://discord.com/api/v10/users/@me", "http://cdn.discordapp.com/a.png", "https://cdn.discordapp.com.evil.example/a.png"} {
+		if _, err := a.Fetch(context.Background(), mirror.MediaRef{URL: u}, io.Discard, 1); !errors.Is(err, mirror.ErrHostRefused) {
+			t.Fatalf("%s: %v", u, err)
 		}
 	}
 }

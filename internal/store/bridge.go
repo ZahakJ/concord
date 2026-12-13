@@ -61,6 +61,32 @@ CREATE TABLE IF NOT EXISTS bridge_policy_seqs (
   seq       INTEGER NOT NULL,
   PRIMARY KEY (guild_id, net, signer)
 );
+CREATE TABLE IF NOT EXISTS mirror_pool (
+  guild    TEXT NOT NULL,
+  blob_id  TEXT NOT NULL,
+  size     INTEGER NOT NULL,
+  at       INTEGER NOT NULL,
+  PRIMARY KEY (guild, blob_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mirror_pool_at ON mirror_pool(guild, at);
+CREATE TABLE IF NOT EXISTS mirror_skipped (
+  guild    TEXT NOT NULL,
+  net      TEXT NOT NULL,
+  room     TEXT NOT NULL,
+  mid      TEXT NOT NULL,
+  ref      TEXT NOT NULL,
+  name     TEXT NOT NULL,
+  size     INTEGER NOT NULL,
+  reason   TEXT NOT NULL,
+  at       INTEGER NOT NULL,
+  PRIMARY KEY (guild, net, mid, ref)
+);
+CREATE TABLE IF NOT EXISTS mirror_budget (
+  guild    TEXT NOT NULL,
+  day      TEXT NOT NULL,
+  bytes    INTEGER NOT NULL,
+  PRIMARY KEY (guild, day)
+);
 CREATE TABLE IF NOT EXISTS mirror_secrets (
   name    TEXT PRIMARY KEY,
   sealed  BLOB NOT NULL
@@ -560,4 +586,106 @@ func (s *Store) MirrorCommit(r MirrorSentRow, cursor string) error {
 func (s *Store) PruneMirrorSent(cutoff int64) error {
 	_, err := s.db.Exec(`DELETE FROM mirror_sent WHERE at < ?`, cutoff)
 	return err
+}
+
+// ---- mirrored files (docs/DISCORD-BRIDGE.md 6.2, 6.3) ----
+
+// AddMirrorPoolBlob records a blob the bridge sealed for guild, and holds
+// the pool under max bytes by unpinning its oldest blobs: they then live
+// under ordinary cache rules. It returns how many were unpinned. max <= 0
+// is no limit.
+func (s *Store) AddMirrorPoolBlob(guild, blobID string, size, at, max int64) (int, error) {
+	if _, err := s.db.Exec(`INSERT INTO mirror_pool (guild, blob_id, size, at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(guild, blob_id) DO NOTHING`, guild, blobID, size, at); err != nil {
+		return 0, err
+	}
+	if max <= 0 {
+		return 0, nil
+	}
+	unpinned := 0
+	for {
+		var total int64
+		if err := s.db.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM mirror_pool WHERE guild = ?`, guild).Scan(&total); err != nil {
+			return unpinned, err
+		}
+		if total <= max {
+			return unpinned, nil
+		}
+		var oldest string
+		if err := s.db.QueryRow(`SELECT blob_id FROM mirror_pool WHERE guild = ? ORDER BY at ASC, rowid ASC LIMIT 1`, guild).Scan(&oldest); err != nil {
+			return unpinned, err
+		}
+		if oldest == blobID {
+			return unpinned, nil // the newest alone is over: it stays pinned
+		}
+		if err := s.PinAttachment(oldest, false); err != nil {
+			return unpinned, err
+		}
+		if _, err := s.db.Exec(`DELETE FROM mirror_pool WHERE guild = ? AND blob_id = ?`, guild, oldest); err != nil {
+			return unpinned, err
+		}
+		unpinned++
+	}
+}
+
+// MirrorPoolSize is the bytes pinned in a guild's mirror pool.
+func (s *Store) MirrorPoolSize(guild string) (int64, error) {
+	var total int64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(size), 0) FROM mirror_pool WHERE guild = ?`, guild).Scan(&total)
+	return total, err
+}
+
+// MirrorSkip is a file not mirrored, and why: over-cap, budget, disk-full,
+// failed, refused.
+type MirrorSkip struct {
+	Guild, Net, Room, Mid, Ref string
+	Name                       string
+	Size                       int64
+	Reason                     string
+	At                         int64
+}
+
+// AddMirrorSkipped lists a file not mirrored, for Fetch skipped files.
+func (s *Store) AddMirrorSkipped(k MirrorSkip) error {
+	_, err := s.db.Exec(`INSERT INTO mirror_skipped (guild, net, room, mid, ref, name, size, reason, at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(guild, net, mid, ref) DO UPDATE SET reason = excluded.reason, at = excluded.at`,
+		k.Guild, k.Net, k.Room, k.Mid, k.Ref, k.Name, k.Size, k.Reason, k.At)
+	return err
+}
+
+// MirrorSkipped lists a guild's skipped files, oldest first.
+func (s *Store) MirrorSkipped(guild string) ([]MirrorSkip, error) {
+	rows, err := s.db.Query(`SELECT net, room, mid, ref, name, size, reason, at FROM mirror_skipped
+		WHERE guild = ? ORDER BY at, mid, ref`, guild)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MirrorSkip
+	for rows.Next() {
+		k := MirrorSkip{Guild: guild}
+		if err := rows.Scan(&k.Net, &k.Room, &k.Mid, &k.Ref, &k.Name, &k.Size, &k.Reason, &k.At); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// AddMirrorBytes counts n bytes downloaded for guild on day (YYYY-MM-DD,
+// UTC) and returns the day's total.
+func (s *Store) AddMirrorBytes(guild, day string, n int64) (int64, error) {
+	if _, err := s.db.Exec(`INSERT INTO mirror_budget (guild, day, bytes) VALUES (?, ?, ?)
+		ON CONFLICT(guild, day) DO UPDATE SET bytes = bytes + excluded.bytes`, guild, day, n); err != nil {
+		return 0, err
+	}
+	return s.MirrorBytes(guild, day)
+}
+
+// MirrorBytes is the bytes downloaded for guild on day.
+func (s *Store) MirrorBytes(guild, day string) (int64, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT COALESCE((SELECT bytes FROM mirror_budget WHERE guild = ? AND day = ?), 0)`, guild, day).Scan(&n)
+	return n, err
 }

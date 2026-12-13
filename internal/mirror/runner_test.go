@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/store"
 )
@@ -30,17 +32,20 @@ const (
 // ---- a fake network ----
 
 type fakeNet struct {
-	mu      sync.Mutex
-	msgs    map[RoomID][]Event // by id, ascending
-	sink    func(Event)
-	gap     func()
-	ready   chan struct{}
-	onPage  func(n int) // called before each History answer, with the call's number
-	history int
+	mu       sync.Mutex
+	msgs     map[RoomID][]Event // by id, ascending
+	sink     func(Event)
+	gap      func()
+	ready    chan struct{}
+	onPage   func(n int) // called before each History answer, with the call's number
+	history  int
+	files    map[string][]byte // URL -> bytes
+	fetchErr error
+	fetches  int
 }
 
 func newFakeNet() *fakeNet {
-	return &fakeNet{msgs: map[RoomID][]Event{}, ready: make(chan struct{})}
+	return &fakeNet{msgs: map[RoomID][]Event{}, ready: make(chan struct{}), files: map[string][]byte{}}
 }
 
 func mid(n int) string { return strconv.Itoa(1300000000000000000 + n) }
@@ -86,6 +91,26 @@ func cmpID(a, b string) int {
 		return 1
 	}
 	return 0
+}
+
+func (f *fakeNet) Fetch(_ context.Context, ref MediaRef, w io.Writer, max int64) (MediaInfo, error) {
+	f.mu.Lock()
+	b, ok := f.files[ref.URL]
+	err := f.fetchErr
+	f.fetches++
+	f.mu.Unlock()
+	if err != nil {
+		return MediaInfo{}, err
+	}
+	if !ok {
+		return MediaInfo{}, ErrHostRefused
+	}
+	if int64(len(b)) > max {
+		n, _ := w.Write(b[:max])
+		return MediaInfo{Size: int64(n)}, ErrTooLarge
+	}
+	n, err := w.Write(b)
+	return MediaInfo{Size: int64(n)}, err
 }
 
 func (f *fakeNet) Network() string { return "discord" }
@@ -154,14 +179,45 @@ type sent struct {
 }
 
 type fakeCore struct {
-	mu     sync.Mutex
-	key    []byte
-	byID   map[string]*sent // Concord message id -> message
-	order  []string         // Concord ids in the order first sent
-	sends  int              // SendMirrored calls, repeats included
-	status *app.BridgeStatus
-	other  *app.BridgeStatus
-	policy app.BridgePolicy
+	mu      sync.Mutex
+	key     []byte
+	byID    map[string]*sent // Concord message id -> message
+	order   []string         // Concord ids in the order first sent
+	sends   int              // SendMirrored calls, repeats included
+	status  *app.BridgeStatus
+	other   *app.BridgeStatus
+	policy  app.BridgePolicy
+	sealed  [][]byte // file bytes sealed, in order
+	sealErr error
+}
+
+func (c *fakeCore) SealMirroredFile(guildID, dir, name, display string, poolMax int64) (string, int, error) {
+	c.mu.Lock()
+	err := c.sealErr
+	c.mu.Unlock()
+	if err != nil {
+		return "", 0, err
+	}
+	f, ok := chronimport.OpenLocalAsset(dir, name)
+	if !ok {
+		return "", 0, app.ErrMirrorFileRefused
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", 0, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sealed = append(c.sealed, b)
+	return fmt.Sprintf("[file](concord://file/v1/blob%d/%s)", len(c.sealed), display), 0, nil
+}
+
+func (c *fakeCore) MessageHeld(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.byID[id]
+	return ok
 }
 
 func newFakeCore() *fakeCore {
@@ -268,6 +324,7 @@ type world struct {
 	net  *fakeNet
 	core *fakeCore
 	st   *store.Store
+	tmp  string
 }
 
 func newWorld(t *testing.T) *world {
@@ -277,12 +334,12 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return &world{net: newFakeNet(), core: newFakeCore(), st: st}
+	return &world{net: newFakeNet(), core: newFakeCore(), st: st, tmp: filepath.Join(t.TempDir(), "tmp")}
 }
 
 func (w *world) runner(t *testing.T) *Runner {
 	t.Helper()
-	r, err := New(Config{Guild: tGuild, Core: w.core, State: w.st, Adapter: w.net})
+	r, err := New(Config{Guild: tGuild, Core: w.core, State: w.st, Adapter: w.net, TempDir: w.tmp})
 	if err != nil {
 		t.Fatal(err)
 	}

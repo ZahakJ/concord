@@ -7,6 +7,7 @@ package mirror
 
 import (
 	"context"
+	"io"
 	"time"
 )
 
@@ -48,10 +49,28 @@ type Event struct {
 	Sent    time.Time // when the message was posted
 	Edited  time.Time // KindMessage and KindEdit: the edit this text is; zero for none
 	ReplyTo string    // the remote id of the message this one answers, in the same room
+	// Files are the message's attachments, at most maxFiles of them kept
+	// by the runner.
+	Files []MediaRef
 	// Skip: a message of a kind that is not carried (a join notice, a
 	// pin notice, the bridge's own): the cursor moves past it, nothing is
 	// sent.
 	Skip bool
+}
+
+// MediaRef names one remote file. The runner reads Name and Size (the
+// size the remote announces, which is not trusted); the rest is the
+// adapter's.
+type MediaRef struct {
+	ID   string // stable per file within its message
+	Name string // as the remote names it, unsanitised
+	Size int64  // announced
+	URL  string // the adapter's; the runner never fetches it itself
+}
+
+// MediaInfo is what Fetch learned.
+type MediaInfo struct {
+	Size int64 // bytes written
 }
 
 // Caps says what a network can carry (10).
@@ -97,6 +116,10 @@ type Adapter interface {
 	// and calls gap when it may have missed something, so the runner
 	// catches up through History. sink and gap must not block, and do not.
 	Stream(ctx context.Context, sink func(Event), gap func()) error
+	// Fetch writes one file to w, stopping at max bytes (ErrTooLarge), with
+	// the network's own file client: no credential, the network's file hosts
+	// only (6.2).
+	Fetch(ctx context.Context, ref MediaRef, w io.Writer, max int64) (MediaInfo, error)
 	// Latest is the cursor of a room's newest message: where a mirror that
 	// wants only what is new starts (4.4, third case).
 	Latest(ctx context.Context, room RoomID) (Cursor, error)
