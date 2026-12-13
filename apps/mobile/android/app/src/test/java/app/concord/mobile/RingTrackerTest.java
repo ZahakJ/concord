@@ -22,8 +22,8 @@ public class RingTrackerTest {
     public void setUp() {
         t = new RingTracker(new RingTracker.Out() {
             @Override
-            public void ring(String ch, String caller) {
-                said.add("ring " + ch + " " + caller);
+            public void ring(String ch, String caller, boolean quiet) {
+                said.add((quiet ? "quiet " : "ring ") + ch + " " + caller);
             }
 
             @Override
@@ -106,12 +106,12 @@ public class RingTrackerTest {
     @Test
     public void declinedOrAnsweredHereStopsWithoutRingingAgain() {
         t.presence("dm", "bob-phone", "bob", "join", 0);
-        t.settle("dm", "declined");
+        t.settle("dm", "declined", 0);
         assertEquals("stop dm declined", last());
         t.presence("dm", "bob-phone", "bob", "join", 3000);
         assertEquals(2, said.size());
         // Settling twice says nothing more.
-        t.settle("dm", "declined");
+        t.settle("dm", "declined", 0);
         assertEquals(2, said.size());
     }
 
@@ -137,5 +137,58 @@ public class RingTrackerTest {
         t.presence("dm", "bob-phone", "bob", "sfx", 0);
         t.presence("dm", "bob-phone", "bob", "peek", 0);
         assertTrue(said.isEmpty());
+    }
+
+    // Rings and hangs up, n times, starting at t0 and 20 s apart.
+    private long hammer(String ch, long t0, int n) {
+        long now = t0;
+        for (int i = 0; i < n; i++) {
+            t.presence(ch, "bob-phone", "bob-fpr", "join", now);
+            t.presence(ch, "bob-phone", "bob-fpr", "leave", now + 5_000);
+            now += 20_000;
+        }
+        return now;
+    }
+
+    @Test
+    public void twoUnansweredRingsInTwoMinutesSilenceTheNextForFiveMinutes() {
+        long now = hammer("dm", 0, 2);
+        assertEquals("ring dm bob-fpr", said.get(0));
+        assertEquals("ring dm bob-fpr", said.get(2));
+        // The third, within five minutes of the second ending: shown, silent.
+        t.presence("dm", "bob-phone", "bob-fpr", "join", now);
+        assertEquals("quiet dm bob-fpr", last());
+        t.presence("dm", "bob-phone", "bob-fpr", "leave", now + 1_000);
+        // Five minutes after the cool-down began, a ring sounds again.
+        // (the quiet ring that ended at now + 1 s carried the cool-down on)
+        long later = now + 1_000 + RingTracker.COOL_MS + 1;
+        t.presence("dm", "bob-phone", "bob-fpr", "join", later);
+        assertEquals("ring dm bob-fpr", last());
+    }
+
+    @Test
+    public void ringsFarApartDoNotCoolAndOtherDmsAreUntouched() {
+        t.presence("dm", "bob-phone", "bob-fpr", "join", 0);
+        t.presence("dm", "bob-phone", "bob-fpr", "leave", 5_000);
+        long far = 5_000 + RingTracker.COOL_WINDOW_MS + 10_000;
+        t.presence("dm", "bob-phone", "bob-fpr", "join", far);
+        t.presence("dm", "bob-phone", "bob-fpr", "leave", far + 5_000);
+        t.presence("dm", "bob-phone", "bob-fpr", "join", far + 20_000);
+        // Only the second and third ended close together: the fourth would be quiet, the third is not.
+        assertEquals("ring dm bob-fpr", last());
+        hammer("dm2", 0, 2);
+        t.presence("other", "carol-phone", "carol-fpr", "join", 50_000);
+        assertEquals("ring other carol-fpr", last());
+    }
+
+    @Test
+    public void anAnsweredRingDoesNotCountTowardsTheCoolDown() {
+        t.presence("dm", "bob-phone", "bob-fpr", "join", 0);
+        t.settle("dm", "answered", 2_000);
+        t.presence("dm", "bob-phone", "bob-fpr", "leave", 60_000);
+        t.presence("dm", "bob-phone", "bob-fpr", "join", 70_000);
+        t.presence("dm", "bob-phone", "bob-fpr", "leave", 75_000);
+        t.presence("dm", "bob-phone", "bob-fpr", "join", 80_000);
+        assertEquals("ring dm bob-fpr", last());
     }
 }

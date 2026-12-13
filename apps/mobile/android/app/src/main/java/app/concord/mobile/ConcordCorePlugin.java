@@ -85,29 +85,31 @@ public class ConcordCorePlugin extends Plugin {
             PENDING_SHARES.clear();
         }
         for (JSObject s : stashed) emitShare(s);
-        java.util.List<String[]> rings;
+        java.util.List<Object[]> rings;
         synchronized (PENDING_RINGS) {
             rings = new java.util.ArrayList<>(PENDING_RINGS);
             PENDING_RINGS.clear();
         }
-        for (String[] r : rings) emitRingEvent(r[0], r[1]);
+        for (Object[] r : rings) emitRingEvent((String) r[0], (String) r[1], (Long) r[2]);
     }
 
     // ---- the native ring's Answer and Decline (NativeRing) ----
     // "answercall" / "declinedcall" {channelId}. Retained: Answer from a locked
     // phone may start the app cold, long before App.svelte listens.
-    private static final java.util.List<String[]> PENDING_RINGS = new java.util.ArrayList<>();
+    private static final java.util.List<Object[]> PENDING_RINGS = new java.util.ArrayList<>();
 
-    static void emitRingEvent(String name, String channelId) {
+    /** at: when the user tapped, epoch ms; the page drops an answer that arrives late. */
+    static void emitRingEvent(String name, String channelId, long at) {
         ConcordCorePlugin p = instance;
         if (p == null) {
             synchronized (PENDING_RINGS) {
-                PENDING_RINGS.add(new String[] {name, channelId});
+                PENDING_RINGS.add(new Object[] {name, channelId, at});
             }
             return;
         }
         JSObject d = new JSObject();
         d.put("channelId", channelId);
+        d.put("at", at);
         p.notifyListeners(name, d, true);
     }
 
