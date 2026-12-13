@@ -1039,7 +1039,7 @@
 
 <svelte:window onkeydown={sfxKey} />
 
-<div bind:this={panelEl} class="voice-panel" class:theater={inTheater} class:watching={!!focusedScreen} class:on-stage={onStage} class:hero style="--cols:{cols}">
+<div bind:this={panelEl} class="voice-panel" class:theater={inTheater} class:watching={!!focusedScreen} class:on-stage={onStage} class:hero class:phone={S.isMobile} style="--cols:{cols}">
   <!-- The stage's own header: which room, how many people, how long, and
        whether the door is locked. None of it existed — a call had no elapsed
        time anywhere in the app, and a locked call (which makes everyone else
@@ -1488,6 +1488,9 @@
          "unmute" would have meant "nothing happens" for the whole of a
          listen-only call. The unavailable state says so, and its click is the
          retry rather than a toggle of something that isn't there. -->
+    <!-- On a phone the three you reach for mid-sentence sit together as one
+         group; elsewhere the group is not a box at all (display: contents). -->
+    <div class="trio">
     <button
       class="ctl callbtn lg cut"
       class:on={S.muted && !S.micError}
@@ -1540,6 +1543,7 @@
     >
       <Icon name={S.cameraOn ? "cameraOff" : "camera"} size={18} />
     </button>
+    </div>
     {#if S.isMobile}
       <!-- Eight 48px controls do not fit a 390px phone, and wrapping them left
            the red hang-up button orphaned in the middle of a second, centred
@@ -1554,16 +1558,6 @@
           onclick={withHaptic(flipCamera)}
         >
           <Icon name="forward" size={18} />
-        </button>
-      {:else if shareable}
-        <button
-          class="ctl callbtn lg"
-          class:on={S.sharing}
-          aria-label={S.sharing ? "Stop sharing" : "Share screen"}
-          aria-pressed={S.sharing}
-          onclick={withHaptic(onToggleShare)}
-        >
-          <Icon name={S.sharing ? "screenOff" : "screen"} size={18} />
         </button>
       {/if}
       <button class="ctl callbtn lg" use:tooltip aria-label="More call controls" onclick={moreControls}>
@@ -1643,7 +1637,7 @@
     >
       <!-- A one-to-one call ends with the receiver put down; a room is a door
            you walk out of. -->
-      {#if isDM}<span class="hang-glyph"><Icon name="phone" size={20} /></span>{:else}<Icon name="door" size={18} />{/if}
+      {#if isDM || S.isMobile}<span class="hang-glyph"><Icon name="phone" size={22} /></span>{:else}<Icon name="door" size={18} />{/if}
     </button>
   </div>
 
@@ -1836,6 +1830,21 @@
   }
   .sh-min :global(svg) {
     transform: rotate(90deg); /* chevron points down: put the call away */
+  }
+  /* A phone's call screen has one way out of it at the top: put it away. The
+     chat toggle (a "#" nobody read as "chat") stays in ⋯, and the minimize
+     is a full-size target in the corner. */
+  .voice-panel.phone .sh-swap:not(.sh-min) {
+    display: none;
+  }
+  .voice-panel.phone .sh-min {
+    width: var(--tap-min);
+    height: var(--tap-min);
+    margin-right: calc(-1 * var(--sp-2));
+  }
+  .voice-panel.phone .sh-min :global(svg) {
+    width: 20px;
+    height: 20px;
   }
   :global(:root[data-motion="reduced"]) .sh-live {
     animation: none;
@@ -2789,8 +2798,33 @@
   }
   /* The calling screen names the person large; the header does not repeat it. */
   .voice-panel.hero .sh-room,
-  .voice-panel.hero .sh-count {
+  .voice-panel.hero .sh-count,
+  .voice-panel.hero .sh-live {
     visibility: hidden;
+  }
+  .trio {
+    display: contents;
+  }
+  /* The phone dock: the trio as one segmented group, then the extras, then
+     End, wider and a deeper red than any other control, alone at its end. */
+  .controls.phone {
+    align-items: center;
+  }
+  .controls.phone .trio {
+    display: flex;
+    gap: var(--sp-1);
+    padding: var(--sp-1);
+    border-radius: var(--radius-pill);
+    background: var(--bg-2);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .controls.phone .hang {
+    width: 68px;
+    border-radius: var(--radius-pill);
+    /* A call's end is a true red, deeper than the theme's coral danger. */
+    background: color-mix(in srgb, var(--danger) 30%, #d42a1e);
+    color: #fff;
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--danger) 35%, transparent);
   }
   .hang-glyph {
     display: grid;

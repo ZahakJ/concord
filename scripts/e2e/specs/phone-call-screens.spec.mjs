@@ -77,6 +77,8 @@ for (const [width, height, scheme, reduced] of [
     await a.page.locator(".call-btn").first().click();
     const hero = a.page.locator(".voice-panel .call-hero");
     await hero.waitFor({ timeout: 15000 });
+    // Let the pulse get going, so the screenshot below catches it mid-ring.
+    await a.page.waitForTimeout(700);
     assert.match(await hero.locator(".ch-name").innerText(), /Bashir/);
     assert.equal(await a.page.locator(".phone-call:visible, .call-pill:visible").count(), 0, "a banner over the calling screen");
     const face = await box(hero.locator(".ch-face"));
@@ -119,6 +121,12 @@ for (const [width, height, scheme, reduced] of [
     assert.ok(pb.x >= 0 && pb.r <= width, "the pill is off screen");
     assert.equal(await pill.locator("button").count(), 0, "buttons inside the pill");
     assert.match(await pill.getAttribute("aria-label"), /Bashir/);
+    // The pill is alive: its meter follows the call's audio (the fake
+    // microphones beep once a second).
+    await waitFor(
+      async () => (await pill.locator(".cp-meter").evaluate((e) => Number(getComputedStyle(e).getPropertyValue("--lvl")))) > 0.05,
+      { timeout: 8000, message: "the pill's meter never moved" },
+    );
     await shot(a, `${tag} minimized`);
     await pill.click();
     await a.page.locator(".voice-panel.on-stage").waitFor({ timeout: 5000 });

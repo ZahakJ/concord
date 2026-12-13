@@ -105,9 +105,18 @@ function kick() {
   if (!frame) frame = raf(tick);
 }
 
+// ANY is the loudest of everyone in the call: what a meter for the call as a
+// whole follows (the phone's call pill).
+export const ANY = "*";
+
 // setLevels takes the latest intensity per speaker key ("self" or a peer id);
 // a key left out is silent.
 export function setLevels(next) {
+  next = new Map(next);
+  next.delete(ANY);
+  let top = 0;
+  for (const v of next.values()) top = Math.max(top, v);
+  if (top > 0) next.set(ANY, top);
   for (const key of targets.keys()) if (!next.has(key)) targets.delete(key);
   for (const [key, v] of next) {
     if (v > 0) targets.set(key, v);

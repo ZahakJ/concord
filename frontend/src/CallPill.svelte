@@ -9,7 +9,7 @@
   // being called), wearing the same speaking ring as everywhere else.
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
-  import { speakLevel } from "./lib/speaklevel.js";
+  import { speakLevel, ANY } from "./lib/speaklevel.js";
   import { S, memberByFpr, nameFor, callHealth, voiceMembersFor, openCallStage } from "./lib/state.svelte.js";
   import { callClock } from "./lib/calltimer.svelte.js";
   import { haptic } from "./lib/touch.js";
@@ -63,6 +63,10 @@
   <span class="cp-text">
     <span class="cp-name">{label || "Call"}</span>
     <span class="cp-status">{status}</span>
+    {#if health.live}
+      <!-- The call's pulse: three bars following the loudest voice in it. -->
+      <span class="cp-meter" use:speakLevel={ANY} aria-hidden="true"><i></i><i></i><i></i></span>
+    {/if}
   </span>
   {#if muted}
     <span class="cp-muted" role="img" aria-label={muted === "deafened" ? "You are deafened" : "You are muted"}>
@@ -80,7 +84,7 @@
     gap: var(--sp-2);
     width: 100%;
     min-height: 48px;
-    padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
+    padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-3);
     border-radius: var(--radius-pill);
     border: 1px solid color-mix(in srgb, var(--tint) 34%, var(--border));
     background:
@@ -104,16 +108,16 @@
   .cp-faces {
     display: flex;
     flex-shrink: 0;
-    padding-left: var(--sp-1);
+    padding: 0 var(--sp-1);
   }
   .cp-face {
-    --ring-gap: 1px;
+    --ring-gap: 2px;
     display: inline-grid;
+    margin: var(--sp-1) 0;
     line-height: 0;
-    box-shadow: 0 0 0 2px var(--bg-2);
   }
   .cp-face + .cp-face {
-    margin-left: -8px;
+    margin-left: -6px;
   }
   .cp-live {
     flex-shrink: 0;
@@ -145,6 +149,39 @@
   }
   .call-pill.pending .cp-status {
     color: var(--text-muted);
+  }
+  .cp-meter {
+    --lvl: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 12px;
+    align-self: center;
+  }
+  .cp-meter i {
+    width: 3px;
+    height: 12px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--tint) 80%, var(--text));
+    transform: scaleY(calc(var(--rest) + (1 - var(--rest)) * var(--lvl) * var(--k)));
+    transform-origin: center;
+    will-change: transform;
+  }
+  /* At rest a small equalizer, not three dots; each bar rises its own way. */
+  .cp-meter i:nth-child(1) {
+    --k: 0.75;
+    --rest: 0.45;
+  }
+  .cp-meter i:nth-child(2) {
+    --k: 1;
+    --rest: 0.75;
+  }
+  .cp-meter i:nth-child(3) {
+    --k: 0.6;
+    --rest: 0.35;
+  }
+  :global(:root[data-motion="reduced"]) .cp-meter i {
+    transform: scaleY(var(--rest));
   }
   .cp-muted {
     display: grid;

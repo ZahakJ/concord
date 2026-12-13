@@ -4082,9 +4082,8 @@
     padding: var(--safe-top, 0px) 0 calc(var(--safe-bottom, 0px) + var(--sp-7)) 0;
     border: none;
     border-radius: 0;
-    background:
-      radial-gradient(120% 60% at 50% 30%, color-mix(in srgb, var(--presence-on) 14%, transparent), transparent 70%),
-      var(--bg-0, var(--bg-1));
+    background: var(--bg-0, var(--bg-1)); /* the caller's own glow is CallHero's */
+    overflow: hidden;
     box-shadow: none;
     /* Over the toasts too: a call taking the whole screen is the one thing
        on it. */
@@ -4117,7 +4116,7 @@
     transform: scale(0.94);
   }
   .rf-btn.decline {
-    background: var(--danger);
+    background: color-mix(in srgb, var(--danger) 30%, #d42a1e);
   }
   .rf-btn.accept {
     background: var(--presence-on);
