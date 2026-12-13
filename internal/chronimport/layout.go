@@ -207,3 +207,42 @@ func (m Message) StickerNames() []string {
 	}
 	return out
 }
+
+// StickerRef is one sticker on a message.
+type StickerRef struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Format    string `json:"format"`
+	SourceURL string `json:"sourceUrl"`
+}
+
+// Raster reports whether the sticker is a picture this app can show: a PNG,
+// APNG or GIF. A Lottie sticker is animated vectors and is named, not shown.
+func (s StickerRef) Raster() bool {
+	f := strings.ToLower(strings.TrimSpace(s.Format))
+	return f == "png" || f == "apng" || f == "gif"
+}
+
+// StickerRefs lists a message's stickers as objects, at most maxEmbedsRendered.
+func (m Message) StickerRefs() []StickerRef {
+	if len(m.Stickers) == 0 || m.Stickers[0] != '[' {
+		return nil
+	}
+	var raws []json.RawMessage
+	if json.Unmarshal(m.Stickers, &raws) != nil {
+		return nil
+	}
+	var out []StickerRef
+	for _, raw := range raws {
+		var st StickerRef
+		if json.Unmarshal(raw, &st) != nil || strings.TrimSpace(st.Name) == "" {
+			continue
+		}
+		st.Name = strings.TrimSpace(st.Name)
+		out = append(out, st)
+		if len(out) == maxEmbedsRendered {
+			break
+		}
+	}
+	return out
+}

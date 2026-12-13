@@ -43,6 +43,7 @@
     phaseLabel,
     progressPct,
     resultLines,
+    clonePlan,
   } from "../lib/chronicle.js";
 
   let { onClose } = $props();
@@ -209,6 +210,8 @@
 
   const prog = $derived(S.chronImport);
   const done = $derived(S.chronImportDone);
+  const plan = $derived(clonePlan(stats?.clone));
+  const hexOr = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : "var(--text-faint)");
   const pct = $derived(progressPct(prog));
 
   async function finish() {
@@ -321,6 +324,41 @@
 
       {#if billNotes(stats).length}
         <p class="note">{billNotes(stats).join(" ")}</p>
+      {/if}
+
+      {#if plan}
+        <!-- The dry run of the server itself, from the export's guild.json:
+             everything Import will make besides the archive, and what it
+             cannot carry, before anything is written. -->
+        <div class="sec-head">
+          <h4>The server{stats.clone.guildName ? `: ${stats.clone.guildName}` : ""}</h4>
+          <span class="muted small">from guild.json</span>
+        </div>
+        <div class="clone-plan" data-testid="clone-plan">
+          <p><strong>Will make:</strong> {plan.made.join(" · ") || "nothing"}.</p>
+          {#if plan.art.length}
+            <p><strong>Guild look:</strong> the source's {plan.art.join(", ")}.</p>
+          {/if}
+          {#if plan.slow}
+            <p><strong>Slow mode:</strong> kept on {plural(plan.slow, "channel")}.</p>
+          {/if}
+          {#if plan.roles.length}
+            <p class="muted small">
+              Roles come with their names, colours and order and with NO permissions. Archived
+              authors show their top role's colour and their roles on their card; that is display
+              only and grants nothing. Roles for people who join here stay yours to give.
+            </p>
+            <div class="clone-roles">
+              {#each plan.roles.slice(0, 60) as r, i (i)}
+                <span class="clone-role"><span class="clone-dot" style:background={hexOr(r.color)}></span>{r.name}</span>
+              {/each}
+              {#if plan.roles.length > 60}<span class="muted small">and {plan.roles.length - 60} more</span>{/if}
+            </div>
+          {/if}
+          {#if plan.behind.length}
+            <p class="muted small"><strong>Cannot come:</strong> {plan.behind.join("; ")}.</p>
+          {/if}
+        </div>
       {/if}
 
       <div class="sec-head">
@@ -612,6 +650,37 @@
     background: var(--bg-2);
     border-radius: var(--radius-sm);
     padding: 0 4px;
+  }
+  .clone-plan {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: 10px;
+    background: var(--bg-2);
+    margin-bottom: var(--sp-2);
+  }
+  .clone-plan p {
+    margin: 0;
+  }
+  .clone-roles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .clone-role {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: var(--fs-small);
+    background: var(--bg-3);
+  }
+  .clone-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
   }
   .note {
     margin: 0;

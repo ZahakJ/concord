@@ -402,6 +402,11 @@ type chronicleMessage struct {
 	Pinned bool  `json:"p,omitempty"`
 	Edited int64 `json:"e,omitempty"`
 	Bot    bool  `json:"b,omitempty"`
+	// Roles are the guild roles the author held in the source, highest first,
+	// as this guild's role ids (the import made the roles). Display only: an
+	// archive author is not a member, and nothing reads these to grant
+	// anything. A role deleted since simply stops showing.
+	Roles []string `json:"g,omitempty"`
 }
 
 // sealChronicleChunk compresses a run of messages, seals it under a fresh key,
@@ -904,6 +909,57 @@ type ChronicleMessageView struct {
 	// back carries only ReplyTo, and the row says it answers an earlier message.
 	ReplyAuthor string `json:"replyAuthor,omitempty"`
 	ReplyText   string `json:"replyText,omitempty"`
+	// Roles are the author's roles in the source, highest first, resolved
+	// against this guild's roles; RoleColor is the colour the name is drawn
+	// in, the first of them that has one, as Discord does.
+	Roles     []ChronicleRoleView `json:"roles,omitempty"`
+	RoleColor string              `json:"roleColor,omitempty"`
+}
+
+// ChronicleRoleView is one role on an archive author's card.
+type ChronicleRoleView struct {
+	Name  string `json:"name"`
+	Color string `json:"color,omitempty"`
+}
+
+// maxArchiveRolesShown bounds the roles one archived message carries to the UI.
+const maxArchiveRolesShown = 32
+
+// archiveRoles resolves a message's role ids against the guild's roles. The
+// map is read once per page by the caller.
+func archiveRoles(ids []string, roles map[string]Role) ([]ChronicleRoleView, string) {
+	var out []ChronicleRoleView
+	color := ""
+	for _, id := range ids {
+		r, ok := roles[id]
+		if !ok {
+			continue
+		}
+		if color == "" && r.Color != "" {
+			color = r.Color
+		}
+		out = append(out, ChronicleRoleView{Name: r.Name, Color: r.Color})
+		if len(out) == maxArchiveRolesShown {
+			break
+		}
+	}
+	return out, color
+}
+
+// guildRolesSnapshot copies a guild's role table for a read that resolves
+// archived role ids.
+func (s *Service) guildRolesSnapshot(guildID string) map[string]Role {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.govState[guildID]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]Role, len(st.Roles))
+	for k, v := range st.Roles {
+		out[k] = v
+	}
+	return out
 }
 
 // replyQuoteRunes bounds the quoted line of a reply.
@@ -1167,18 +1223,11 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 	// fetched for it is pinned when it arrives, within the bounds.
 	s.noteChroniclePictures(guildID, chronicleID, picked)
 
+	roles := s.guildRolesSnapshot(guildID)
 	out := make([]ChronicleMessageView, 0, len(picked))
 	for i := len(picked) - 1; i >= 0; i-- { // back into reading order
 		msg := picked[i]
-		v := ChronicleMessageView{
-			ID: msg.ID, Nano: msg.Nano, Content: msg.Content, ReplyTo: msg.ReplyTo,
-			Reactions: msg.Reactions, Attach: msg.Attach,
-			Pinned: msg.Pinned, Edited: msg.Edited, Bot: msg.Bot,
-		}
-		if msg.Author >= 0 && msg.Author < len(m.Authors) {
-			v.Author = m.Authors[msg.Author].Name
-			v.Avatar = m.Authors[msg.Author].Avatar
-		}
+		v := archiveView(m, msg, roles)
 		if t, ok := byID[msg.ReplyTo]; ok && msg.ReplyTo != "" {
 			if t.Author >= 0 && t.Author < len(m.Authors) {
 				v.ReplyAuthor = m.Authors[t.Author].Name
@@ -1190,6 +1239,73 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 		}
 		out = append(out, v)
 	}
+	return out, nil
+}
+
+// archiveView is one archived message as the UI draws it, without its reply quote.
+func archiveView(m chronicleManifest, msg chronicleMessage, roles map[string]Role) ChronicleMessageView {
+	v := ChronicleMessageView{
+		ID: msg.ID, Nano: msg.Nano, Content: msg.Content, ReplyTo: msg.ReplyTo,
+		Reactions: msg.Reactions, Attach: msg.Attach,
+		Pinned: msg.Pinned, Edited: msg.Edited, Bot: msg.Bot,
+	}
+	if msg.Author >= 0 && msg.Author < len(m.Authors) {
+		v.Author = m.Authors[msg.Author].Name
+		v.Avatar = m.Authors[msg.Author].Avatar
+	}
+	v.Roles, v.RoleColor = archiveRoles(msg.Roles, roles)
+	return v
+}
+
+// maxChroniclePins bounds the archived pins one channel lists.
+const maxChroniclePins = 250
+
+// ChroniclePins lists the archived messages that were pinned in the source
+// channels whose history sits under a live channel, newest first, for the
+// Pins tab. Like search it reads only the pages this device holds: the
+// importer holds them all, and a member's list grows as pages arrive.
+func (s *Service) ChroniclePins(guildID, channelID string) ([]ChronicleMessageView, error) {
+	out := []ChronicleMessageView{}
+	m, _, ok := s.guildChronicle(guildID)
+	if !ok {
+		return out, nil
+	}
+	sources := map[string]bool{}
+	for _, c := range m.Channels {
+		if c.Mapped == channelID || c.ID == channelID {
+			sources[c.ID] = true
+		}
+	}
+	if len(sources) == 0 {
+		return out, nil
+	}
+	var refs []chronicleChunkRef
+	for _, r := range m.Chunks {
+		if sources[r.Channel] {
+			refs = append(refs, r)
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].LastNano > refs[j].LastNano })
+	roles := s.guildRolesSnapshot(guildID)
+	for _, ref := range refs {
+		ct, ok, err := s.store.ChronicleChunkStale(ref.ID)
+		if err != nil || !ok {
+			continue
+		}
+		msgs, err := openChronicleChunk(ct, ref.Keys)
+		if err != nil {
+			continue
+		}
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Pinned {
+				out = append(out, archiveView(m, msgs[i], roles))
+				if len(out) == maxChroniclePins {
+					return out, nil
+				}
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Nano > out[j].Nano })
 	return out, nil
 }
 

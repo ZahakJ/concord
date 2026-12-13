@@ -33,7 +33,7 @@
   import { renderMarkdown } from "./lib/markdown.js";
   import { highlightCode } from "./lib/highlight.js";
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
-  import { splitPlaceholders } from "./lib/chronicle.js";
+  import { splitPlaceholders, archiveToken } from "./lib/chronicle.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
   import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor } from "./lib/state.svelte.js";
   import { reactionImage } from "./lib/customemoji.js";
@@ -52,7 +52,11 @@
   // ordinary blobs, so they fetch and decrypt through exactly the components a
   // live message uses. The archive carries them in their own field rather than
   // inline, so the body is joined back together here.
-  const attachContent = $derived((m.attach || []).join("\n"));
+  // A chunk carries bare concord://attach and concord://file tokens; the
+  // parsers read the markdown a live message carries, so each is wrapped as
+  // one. Bare, every archived picture and file parsed as nothing and the row
+  // drew empty.
+  const attachContent = $derived((m.attach || []).map(archiveToken).join("\n"));
   const images = $derived(parseAttachTokens(attachContent));
   const files = $derived(parseFileTokens(attachContent));
 
@@ -112,6 +116,15 @@
     setTimeout(() => el.classList.remove("arc-flash"), 1600);
   }
 
+  // The author's roles in the source, resolved by the core against this
+  // guild's roles: the name takes the colour of the highest coloured one, as it
+  // did there. Display only: an archived author is not a member and holds
+  // nothing here. Colours are checked as #rrggbb before they reach a style.
+  const hex = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : "");
+  const nameColor = $derived(hex(m.roleColor));
+  const roles = $derived((m.roles || []).slice(0, 32));
+  let card = $state(false);
+
   function rowMenu(e) {
     if (!plain) return;
     openContextMenu(
@@ -155,7 +168,8 @@
   <div class="msg-main">
     {#if first}
       <div class="msg-head">
-        <span class="sender">{m.author || "unknown"}</span>
+        <button type="button" class="sender arc-sender" style:color={nameColor || null}
+          aria-expanded={card} onclick={() => (card = !card)}>{m.author || "unknown"}</button>
         {#if m.bot}<span class="arc-bot" title="A bot or webhook in the source community">BOT</span>{/if}
         <!-- No per-row ARCHIVE chip. The import produces one divider that says
              the whole thing once — "imported archive · Jan 2019 – Dec 2021" —
@@ -169,6 +183,30 @@
              member called Ada who might be in the list beside the feed. -->
         <span class="imported" title="From an imported archive. This name is not a member here.">imported</span>
       </div>
+      {#if card}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div class="arc-card" role="dialog" aria-label="{m.author} in the imported archive" tabindex="-1"
+          onkeydown={(e) => e.key === "Escape" && (card = false)}>
+          <div class="arc-card-head">
+            <Avatar name={m.author || "?"} image={m.avatar || ""} color={tintFor(m.author || "?")} size={44} />
+            <div>
+              <strong style:color={nameColor || null}>{m.author || "unknown"}</strong>
+              <span class="arc-card-sub">From the imported archive. Not a member here.</span>
+            </div>
+            <button type="button" class="arc-card-x" aria-label="Close" onclick={() => (card = false)}><Icon name="close" size={14} /></button>
+          </div>
+          {#if roles.length}
+            <div class="arc-card-label">Roles</div>
+            <div class="arc-roles">
+              {#each roles as r, i (i)}
+                <span class="arc-role"><span class="arc-dot" style:background={hex(r.color) || "var(--text-faint)"}></span>{r.name}</span>
+              {/each}
+            </div>
+          {:else}
+            <div class="arc-card-sub">No roles in the source.</div>
+          {/if}
+        </div>
+      {/if}
     {/if}
 
     {#if m.replyTo}
@@ -284,7 +322,75 @@
     min-width: 0;
     flex-wrap: wrap;
   }
-  /* Muted, and not a button: an archived author has no profile card here. */
+  /* Muted unless a source role colours it; the button opens the archive card. */
+  .arc-sender {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+  .arc-sender:hover {
+    text-decoration: underline;
+  }
+  .arc-card {
+    position: relative;
+    z-index: 5;
+    margin: var(--sp-1) 0;
+    max-width: 340px;
+    padding: var(--sp-3);
+    border-radius: var(--radius-md, 10px);
+    background: var(--bg-3);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+  .arc-card-head {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: center;
+  }
+  .arc-card-head > div {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+  .arc-card-sub {
+    font-size: var(--fs-small);
+    color: var(--text-faint);
+  }
+  .arc-card-x {
+    background: none;
+    border: 0;
+    color: var(--text-faint);
+    cursor: pointer;
+    align-self: flex-start;
+  }
+  .arc-card-label {
+    margin: var(--sp-2) 0 var(--sp-1);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .arc-roles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .arc-role {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: var(--fs-small);
+    background: var(--bg-2);
+  }
+  .arc-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+  }
   .sender {
     font-weight: 600;
     color: var(--text-muted);

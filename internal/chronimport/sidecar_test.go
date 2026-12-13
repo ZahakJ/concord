@@ -1,0 +1,186 @@
+package chronimport
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image/color"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func cloneFixture(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "export")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := BuildCloneTestExport(dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// guild.json is not a channel: the scan must not count it as an unreadable one.
+func TestSidecarIsNotAChannelFile(t *testing.T) {
+	dir := cloneFixture(t)
+	files, err := ExportFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if filepath.Base(f) == SidecarName {
+			t.Fatal("guild.json listed as a channel export")
+		}
+	}
+	st, err := ScanChatExport(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fe := range st.FileErrors {
+		t.Errorf("file error: %s: %s", fe.File, fe.Reason)
+	}
+}
+
+// The scan lays channels out in Discord's sidebar order, adds the channels
+// that have no file, puts threads after their parents, and dry-runs the clone.
+func TestScanFollowsTheSidecarLayout(t *testing.T) {
+	st, err := ScanChatExport(cloneFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range st.Channels {
+		got = append(got, c.Name)
+	}
+	want := "welcome rules news memes general side chat help Crash on start Lounge" // voice after text-like, as Discord draws it
+	if strings.Join(got, " ") != want {
+		t.Fatalf("order\n got %q\nwant %q", strings.Join(got, " "), want)
+	}
+	by := map[string]ChannelStats{}
+	for _, c := range st.Channels {
+		by[c.ID] = c
+	}
+	if ChannelTypeOf(by["c_lounge"].Type) != "voice" || ChannelTypeOf(by["c_news"].Type) != "announcement" ||
+		ChannelTypeOf(by["c_help"].Type) != "forum" || !IsThread(by["p_crash"].Type) {
+		t.Fatalf("types: %+v", by)
+	}
+	if by["c_memes"].Category != "Chat" || by["c_memes"].Messages != 0 {
+		t.Fatalf("an empty channel was not added under its category: %+v", by["c_memes"])
+	}
+	if by["th_side"].CategoryID != "c_general" {
+		t.Fatalf("a thread's parent is %q", by["th_side"].CategoryID)
+	}
+
+	c := st.Clone
+	if c == nil {
+		t.Fatal("no clone summary")
+	}
+	if c.GuildName != "Benzene" || !c.Icon || !c.Banner || !c.Splash || !c.Description {
+		t.Fatalf("guild: %+v", c)
+	}
+	if strings.Join(c.Categories, ",") != "Info,Chat,Empty" {
+		t.Fatalf("categories %v", c.Categories)
+	}
+	var roles []string
+	for _, r := range c.Roles {
+		roles = append(roles, r.Name+r.Color)
+	}
+	if strings.Join(roles, ",") != "Admin#e91e63,Mod#2ecc71,Member" {
+		t.Fatalf("roles %v (no @everyone, highest first, black is no colour)", roles)
+	}
+	if c.Emojis != 1 || c.EmojisMissing != 2 {
+		// e2 is text named .png; e3 climbs out of the export.
+		t.Fatalf("emojis %d missing %d", c.Emojis, c.EmojisMissing)
+	}
+	if c.Stickers != 1 || c.StickersUnsupported != 1 {
+		t.Fatalf("stickers %d unsupported %d", c.Stickers, c.StickersUnsupported)
+	}
+	for _, p := range c.Channels {
+		if p.ID == "c_general" && p.Slowmode != 10 {
+			t.Fatalf("slowmode %+v", p)
+		}
+		if p.ID == "c_memes" && !p.NSFW {
+			t.Fatalf("nsfw %+v", p)
+		}
+		if p.ID == "p_crash" && p.Parent != "help" {
+			t.Fatalf("post parent %+v", p)
+		}
+	}
+}
+
+// One bad entry costs only itself; a wrong version, or a file over the cap,
+// is refused.
+func TestSidecarParsingIsBounded(t *testing.T) {
+	sc, err := parseSidecar([]byte(`{"version":1,"roles":[{"id":"a","name":"A"},{"name":"no id"},42],
+		"channels":[{"id":"c","type":"zero"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Roles) != 1 || sc.Dropped != 3 {
+		t.Fatalf("roles %d dropped %d", len(sc.Roles), sc.Dropped)
+	}
+	if _, err := parseSidecar([]byte(`{"version":2}`)); err == nil {
+		t.Fatal("version 2 read as version 1")
+	}
+	if _, err := parseSidecar([]byte(`not json`)); err == nil {
+		t.Fatal("garbage parsed")
+	}
+	dir := t.TempDir()
+	big := bytes.Repeat([]byte(" "), maxSidecarBytes+1)
+	_ = os.WriteFile(filepath.Join(dir, SidecarName), big, 0o644)
+	if _, err := LoadSidecar(dir); err == nil {
+		t.Fatal("an over-cap sidecar was read")
+	}
+	// A sidecar that is a link is not followed.
+	dir2 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "real.json"), []byte(`{"version":1}`), 0o644)
+	_ = os.Symlink(filepath.Join(dir, "real.json"), filepath.Join(dir2, SidecarName))
+	if sc, _ := LoadSidecar(dir2); sc != nil {
+		t.Fatal("a symlinked sidecar was followed")
+	}
+}
+
+// Pictures are judged by their bytes and their declared size, never their
+// name, and never fetched or read from outside the export.
+func TestReadImageAssetRefusesWhatItShould(t *testing.T) {
+	dir := cloneFixture(t)
+	if _, err := ReadImageAsset(dir, "assets/emojis/e1.png", MaxEmojiBytes, MaxEmojiSide); err != nil {
+		t.Fatalf("a good emoji: %v", err)
+	}
+	for _, rel := range []string{
+		"assets/emojis/e2.png",      // text named .png
+		"../outside.png",            // climbs out
+		"/etc/passwd",               // absolute
+		"https://cdn.example/x.png", // remote
+		"assets/stickers/s2.json",   // lottie
+		"assets/emojis/missing.png", // absent
+	} {
+		if _, err := ReadImageAsset(dir, rel, MaxEmojiBytes, MaxEmojiSide); err == nil {
+			t.Errorf("%s was read", rel)
+		}
+	}
+	// Over the byte cap.
+	if _, err := ReadImageAsset(dir, "assets/guild/icon.png", 64, MaxArtSide); err == nil {
+		t.Error("an over-cap picture was read")
+	}
+	// A symlink inside the export pointing at a good picture is still refused.
+	_ = os.Symlink(filepath.Join(dir, "assets/emojis/e1.png"), filepath.Join(dir, "assets/emojis/link.png"))
+	if _, err := ReadImageAsset(dir, "assets/emojis/link.png", MaxEmojiBytes, MaxEmojiSide); err == nil {
+		t.Error("a symlinked picture was read")
+	}
+	// A decompression bomb: a tiny PNG header declaring 60000x60000.
+	bomb := testPNG(1, 1, color.NRGBA{0, 0, 0, 255})
+	binary.BigEndian.PutUint32(bomb[16:20], 60000)
+	binary.BigEndian.PutUint32(bomb[20:24], 60000)
+	if _, err := CheckImage(bomb, MaxArtSide); err == nil {
+		t.Error("a 60000x60000 header was accepted")
+	}
+	// WebP sizes are read from the header.
+	webp := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00"), 0xff, 0x7f, 0x00, 0xff, 0x7f, 0x00)
+	webp = append(webp, make([]byte, 8)...)
+	if _, err := CheckImage(webp, MaxArtSide); err == nil {
+		t.Error("a 32768x32768 WebP was accepted")
+	}
+}

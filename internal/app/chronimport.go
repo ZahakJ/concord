@@ -129,6 +129,9 @@ type ChatImportResult struct {
 	Chunks        int   `json:"chunks"`
 	ChunkBytes    int64 `json:"chunkBytes"`
 	ManifestBytes int64 `json:"manifestBytes"`
+	// Clone is what the export's guild sidecar made: art, roles, packs, tags.
+	// Nil for an export without one.
+	Clone *CloneReport `json:"clone,omitempty"`
 }
 
 // ChatImportStatus is what the polling RPC answers.
@@ -391,9 +394,18 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 			est.Chunks, maxChronicleChunks)
 	}
 
+	// ---- the guild itself: art and roles (chronclone.go) ----
+	var clone *cloneState
+	if stats.Sidecar != nil {
+		clone = &cloneState{sc: stats.Sidecar}
+		s.setPhase(job, PhaseStructure, "", 0, int64(len(stats.Channels)))
+		s.importGuildArt(guildID, dir, clone)
+		s.importRoles(guildID, clone)
+	}
+
 	// ---- structure ----
 	s.setPhase(job, PhaseStructure, "", 0, int64(len(stats.Channels)))
-	plan, structRes, err := s.buildImportStructure(guildID, stats, policy, job)
+	plan, structRes, err := s.buildImportStructure(guildID, stats, policy, job, clone)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +414,13 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	emojiIn, emojiSkip := 0, 0
 	if policy.IncludeEmoji {
 		s.setPhase(job, PhaseEmoji, "", 0, int64(len(stats.Emoji)))
-		emojiIn, emojiSkip = s.importCustomEmoji(guildID, dir, stats, job)
+		var pack map[string]bool
+		if clone != nil {
+			s.importEmojiPack(guildID, dir, clone)
+			s.importStickerPack(guildID, dir, clone)
+			pack = clone.emojiNames
+		}
+		emojiIn, emojiSkip = s.importCustomEmoji(guildID, dir, stats, job, pack)
 	}
 
 	// ---- reading ----
@@ -411,6 +429,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		policy:   policy,
 		plan:     plan,
 		guildID:  guildID,
+		clone:    clone,
 		seen:     map[string]int{},
 		imported: map[string]bool{},
 		read:     map[string]bool{},
@@ -477,6 +496,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		Chunks:                len(chunks),
 		ChunkBytes:            chunkBytes,
 		ManifestBytes:         int64(len(raw)),
+		Clone:                 clone.report(),
 	}, nil
 }
 
@@ -514,7 +534,7 @@ type structureResult struct{ created, reused, categories int }
 // no export category lands under "Imported — {source}" rather than floating
 // uncategorised above the owner's own rooms.
 func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
-	policy chronimport.Policy, job *chatImportJob) (*importPlan, structureResult, error) {
+	policy chronimport.Policy, job *chatImportJob, clone *cloneState) (*importPlan, structureResult, error) {
 
 	var res structureResult
 	plan := &importPlan{bySource: map[string]*plannedChannel{}}
@@ -563,14 +583,21 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 		// already put it straight after the parent.
 		if parent, ok := stats.ThreadParent(c); ok {
 			catRaw = chronimport.SanitizeName(parent.Category)
-			if strings.TrimSpace(topic) == "" {
+			if clone != nil {
+				// A thread of a cloned guild is made a thread, under its
+				// parent, below; it needs neither a category nor a topic.
+				catRaw = ""
+			} else if strings.TrimSpace(topic) == "" {
 				topic = "Thread from #" + parent.Name
 			}
 		} else if chronimport.IsThread(c.Type) {
 			catRaw = ""
 		}
+		if clone != nil && chronimport.IsThread(c.Type) {
+			match = "" // threads are never matched against the guild's channels
+		}
 		decisions = append(decisions, decision{src: c, ctype: ctype, name: name, match: match, catRaw: catRaw, topic: topic})
-		if match != "" {
+		if match != "" || (clone != nil && chronimport.IsThread(c.Type)) {
 			continue
 		}
 		if catRaw == "" {
@@ -616,8 +643,40 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 		importedCat = "Imported — " + src
 	}
 
+	// A cloned guild gets every category of the source, the empty ones too, in
+	// the source's order; categories sort in the order they were made.
+	if clone != nil {
+		for _, cat := range clone.sc.SortedCategories() {
+			name := chronimport.SanitizeName(cat.Name)
+			if name == "" {
+				continue
+			}
+			if _, err := ensureCat(name); err != nil {
+				return nil, res, err
+			}
+		}
+	}
+
+	// mappedOf is where each source channel went, for its threads.
+	mappedOf := map[string]plannedChannel{}
 	for i, d := range decisions {
 		var mapped string
+		if clone != nil && chronimport.IsThread(d.src.Type) {
+			if parent, ok := mappedOf[d.src.CategoryID]; ok && (parent.ctype == "forum" || parent.ctype == "text") {
+				srcCh, _ := clone.sc.ChannelByID(d.src.ID)
+				ch, err := s.CreateThread(guildID, parent.mapped, d.name, "", clone.postTags(srcCh))
+				if err != nil {
+					return nil, res, fmt.Errorf("app: could not create the thread %q: %w", d.name, err)
+				}
+				res.created++
+				pc := plannedChannel{source: d.src, ctype: "thread", mapped: ch.ID, history: true}
+				plan.channels = append(plan.channels, pc)
+				s.setPhase(job, PhaseStructure, d.name, int64(i+1), int64(len(included)))
+				continue
+			}
+			// A thread whose parent did not come across, or sits under an
+			// announcement channel, is made a channel of its own as before.
+		}
 		// History is never imported in front of a restricted channel: the
 		// archive is readable by the whole guild, and putting it there would
 		// say otherwise. It gets a channel of its own instead (chanaccess.go).
@@ -629,9 +688,11 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 			res.reused++
 		} else {
 			catName := d.catRaw
-			if catName == "" || newInCat[catName] == 0 {
+			if clone == nil && (catName == "" || newInCat[catName] == 0) {
 				catName = importedCat
 			}
+			// A cloned guild keeps the source's uncategorised channels
+			// uncategorised: the sidecar says where everything goes.
 			catID, err := ensureCat(catName)
 			if err != nil {
 				return nil, res, err
@@ -649,8 +710,25 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 				_ = s.SetChannelMeta(guildID, ch.ID, ch.Type, ch.Category, ch.Position, topic)
 			}
 		}
-		pc := plannedChannel{source: d.src, ctype: d.ctype, mapped: mapped, history: d.ctype != "voice"}
+		if clone != nil {
+			// The source's place, category and settings, for a reused channel
+			// (a new guild's #general) as for a new one.
+			catID, err := ensureCat(d.catRaw)
+			if err != nil {
+				return nil, res, err
+			}
+			topic := chronimport.SanitizeName(d.topic)
+			_ = s.SetChannelMeta(guildID, mapped, d.ctype, catID, i, topic)
+			if src, ok := clone.sc.ChannelByID(d.src.ID); ok {
+				s.cloneChannelSettings(guildID, mapped, src, clone)
+			}
+		}
+		// A voice room's export is join and leave notices, except where the
+		// exporter read its text chat; then it has history like any channel.
+		pc := plannedChannel{source: d.src, ctype: d.ctype, mapped: mapped,
+			history: d.ctype != "voice" || (clone != nil && d.src.Messages > 0)}
 		plan.channels = append(plan.channels, pc)
+		mappedOf[d.src.ID] = pc
 		s.setPhase(job, PhaseStructure, d.name, int64(i+1), int64(len(included)))
 	}
 	for i := range plan.channels {
@@ -673,9 +751,16 @@ func foldName(s string) string {
 // would be an absurd trade. The three ways one fails — no local file, a name
 // that folds to nothing usable, an image the guild's own gate refuses — are all
 // reported as one number, because the user's response to all three is the same.
-func (s *Service) importCustomEmoji(guildID, dir string, stats *chronimport.Stats, job *chatImportJob) (imported, skipped int) {
+//
+// pack is the names the guild's own emoji pack (from the sidecar) already
+// created; a reaction's emoji of the same name from another server must not
+// replace them.
+func (s *Service) importCustomEmoji(guildID, dir string, stats *chronimport.Stats, job *chatImportJob, pack map[string]bool) (imported, skipped int) {
 	for i, e := range stats.Emoji {
 		s.setPhase(job, PhaseEmoji, e.Name, int64(i+1), int64(len(stats.Emoji)))
+		if pack[e.Sanitized] {
+			continue
+		}
 		if !e.Local || e.Sanitized == "" {
 			skipped++
 			continue
@@ -764,6 +849,10 @@ type importAccumulator struct {
 	// guildID is the guild the archive is imported into, recorded with each
 	// picture the import pins.
 	guildID string
+	// clone is the sidecar's side of the import, or nil (chronclone.go).
+	clone *cloneState
+	// stickerTokens is each sticker picture sealed once, by its source id.
+	stickerTokens map[string]string
 
 	byChannel map[string][]chronicleMessage
 	authors   []chronicleAuthor
@@ -900,7 +989,14 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 	}
 
 	tokens, notes := s.importAttachments(acc, m)
-	content := importedBody(messageText(m), notes)
+	shown := map[string]bool{}
+	for _, st := range m.StickerRefs() {
+		if tok, ok := s.importSticker(acc, st); ok {
+			tokens = append(tokens, tok)
+			shown[st.Name] = true
+		}
+	}
+	content := importedBody(messageText(m, shown), notes)
 	// A message with no text, no picture and no reaction is a message the export
 	// recorded and nobody wrote — an embed-only row, a deleted body. Dropping it
 	// keeps a decade of history from being a third empty.
@@ -917,6 +1013,9 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 		Attach:  tokens,
 		Pinned:  m.IsPinned,
 		Bot:     m.Author.IsBot,
+	}
+	if acc.clone != nil {
+		cm.Roles = acc.clone.memberRoles[m.Author.ID]
 	}
 	if ed, ok := chronimport.ParseStamp(m.TimestampEdited); ok && ed.UnixNano() > 0 {
 		cm.Edited = ed.UnixNano()
@@ -941,7 +1040,9 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 // each sticker. A bot's answer is often an embed and nothing else, and a
 // sticker reply is a sticker and nothing else; both used to import as empty
 // and be dropped.
-func messageText(m *chronimport.Message) string {
+//
+// shown names the stickers carried as pictures, which need no line.
+func messageText(m *chronimport.Message, shown map[string]bool) string {
 	parts := []string{}
 	if strings.TrimSpace(m.Content) != "" {
 		parts = append(parts, m.Content)
@@ -950,9 +1051,47 @@ func messageText(m *chronimport.Message) string {
 		parts = append(parts, et)
 	}
 	for _, name := range m.StickerNames() {
+		if shown[name] {
+			continue
+		}
 		parts = append(parts, "[sticker: "+name+"]")
 	}
 	return strings.Join(parts, "\n")
+}
+
+// importSticker seals a sticker's picture as an image on the message, once
+// per sticker however many messages use it. Only a raster sticker the export
+// holds, under the art caps, checked by its bytes.
+func (s *Service) importSticker(acc *importAccumulator, st chronimport.StickerRef) (string, bool) {
+	if !st.Raster() || strings.TrimSpace(st.SourceURL) == "" {
+		return "", false
+	}
+	key := st.ID + "\x00" + st.SourceURL
+	if tok, ok := acc.stickerTokens[key]; ok {
+		return tok, tok != ""
+	}
+	if acc.stickerTokens == nil {
+		acc.stickerTokens = map[string]string{}
+	}
+	acc.stickerTokens[key] = ""
+	a, err := chronimport.ReadImageAsset(acc.dir, st.SourceURL, chronimport.MaxArtBytes, chronimport.MaxArtSide)
+	if err != nil || len(a.Raw) > maxAttachmentPlain {
+		return "", false
+	}
+	raw, err := imgmeta.Strip(a.Raw)
+	if err != nil {
+		return "", false
+	}
+	blobID, keys, err := s.sealBlob(raw)
+	if err != nil {
+		return "", false
+	}
+	_ = s.store.PinImportedBlob(acc.guildID, blobID)
+	tok := fmt.Sprintf("concord://attach/v1/%s/%s/%s/%dx%d", blobID, keys, a.Subtype, a.W, a.H)
+	acc.stickerTokens[key] = tok
+	acc.sealed++
+	acc.sealedBytes += int64(len(raw))
+	return tok, true
 }
 
 // importedReactions folds an export's reaction list into the count map a chunk

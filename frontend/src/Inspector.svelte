@@ -20,6 +20,9 @@
     fmtClock as fmtTime,
     jumpToMessage,
     jumpToChannel,
+    archiveChannel,
+    tintFor,
+    flash,
   } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { PERM, has } from "./lib/perms.js";
@@ -31,6 +34,34 @@
 
   const g = $derived(activeGuild());
   const pinned = $derived(S.messages.filter((m) => m.pinned && !m.deleted));
+  // The archive's pins: what the source community had pinned in the channel
+  // whose history sits under this one. Read-only; nobody here pinned them.
+  let arcPins = $state([]);
+  $effect(() => {
+    const gid = S.activeGuildId;
+    const arc = archiveChannel();
+    const want = tab === "pins" && gid && arc;
+    arcPins = [];
+    if (!want) return;
+    let live = true;
+    api.chroniclePins(gid, arc.id).then((rows) => {
+      if (live) arcPins = rows || [];
+    }).catch(() => {});
+    return () => (live = false);
+  });
+  function arcDate(nano) {
+    return new Date(Math.floor(nano / 1e6)).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  }
+  function jumpToArchived(id) {
+    const el = document.querySelector(`[data-arc-id="${CSS.escape(id || "")}"]`);
+    if (!el) {
+      flash("Scroll up in the channel to reach that message", "info");
+      return;
+    }
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("arc-flash");
+    setTimeout(() => el.classList.remove("arc-flash"), 1600);
+  }
   const canPin = $derived(!!g?.kind || has(g?.myPerms || 0, PERM.MANAGE_MESSAGES));
   // Threads: the channels parented to this one, most recent first.
   const threads = $derived(
@@ -45,7 +76,7 @@
       ? [{ id: "media", label: "Media" }]
       : [
           { id: "members", label: "Members" },
-          { id: "pins", label: "Pins", count: pinned.length || undefined },
+          { id: "pins", label: "Pins", count: pinned.length + arcPins.length || undefined },
           { id: "media", label: "Media" },
           { id: "threads", label: "Threads", count: threads.length || undefined },
         ],
@@ -92,11 +123,27 @@
           {/if}
         </div>
       {:else}
+        {#if !arcPins.length}
         <p class="empty">
           <strong>No pinned messages yet</strong>
           {canPin ? "Pin a message from its ⋯ menu and it shows up here for everyone." : "People who can manage messages can pin one, and it shows up here for everyone."}
         </p>
+        {/if}
       {/each}
+      {#if arcPins.length}
+        <div class="arc-pins-head">Pinned in the imported archive</div>
+        {#each arcPins as m, i (m.id || i)}
+          <div class="row arc-pin-row">
+            <button type="button" class="row-main" onclick={() => jumpToArchived(m.id)}>
+              <Avatar name={m.author || "?"} image={m.avatar || ""} color={tintFor(m.author || "?")} size={28} />
+              <span class="row-text">
+                <span class="row-title"><span style:color={/^#[0-9a-f]{6}$/i.test(m.roleColor || "") ? m.roleColor : null}>{m.author || "unknown"}</span> <span class="row-meta">{arcDate(m.nano)}</span></span>
+                <span class="row-sub">{plainSnippet(m.content, 160) || "Attachment"}</span>
+              </span>
+            </button>
+          </div>
+        {/each}
+      {/if}
     {:else if tab === "media"}
       {#key S.activeChannelId}
         <!-- On a phone the inspector is a page over the conversation: going to
@@ -264,6 +311,12 @@
     flex: none;
     border-radius: var(--radius-sm);
     background: var(--bg-3);
+    color: var(--text-muted);
+  }
+  .arc-pins-head {
+    margin: var(--sp-3) var(--sp-2) var(--sp-1);
+    font-size: var(--fs-small);
+    font-weight: 600;
     color: var(--text-muted);
   }
   .empty {

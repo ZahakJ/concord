@@ -47,6 +47,41 @@ never matched against the members of the guild, an @mention in an archived body
 never resolves, and an archived row cannot be replied to or reacted to. That is
 deliberate, and the linking below is the only way it changes.
 
+## 1a. The guild sidecar (guild.json) **[security review]**
+
+DiscordChatExporter writes messages and nothing about the server. An exporter
+that knows the server writes `guild.json` beside the channel files, with its
+pictures under `assets/`; with it, the import clones the server, not only its
+history. Schema version 1 (internal/chronimport/sidecar.go): `guild` (name,
+description, icon, banner, splash), `categories` (id, name, position),
+`channels` (id, name, Discord numeric type, parentId, position, topic, nsfw,
+rateLimitPerUser, availableTags, appliedTags), `roles` (id, name, colour,
+position, icon), `members` (id, roles), `emojis` and `stickers` (id, name,
+file). Every path is relative to the export root.
+
+What it makes: every category, in order, the empty ones too; every channel in
+Discord's sidebar order (voice after text-like, per category), with topic and
+slow mode; forums with their tags; threads and forum posts as threads under
+their parent, posts carrying their tags; the guild icon, banner and
+description; roles with names, colours and order and **no permissions**; the
+emoji pack under the names reactions use; raster stickers in the guild's GIF
+pack and as pictures on the messages that used them. Each archived message
+carries its author's role ids (chunk field `g`, highest first), which the
+archive view resolves to a name colour and a role list on the author's card.
+Display only: archive authors are not members and nothing reads `g` to grant.
+Archived pins are listed in the Pins tab (`ChroniclePins`, local pages only).
+
+Not carried, and said so in the dry run: the invite splash, the NSFW mark,
+role icons and hoist (Concord has none of these), Lottie stickers.
+
+Untrusted-input rules: the sidecar is opened with the no-links, no-escape walk
+(`OpenLocalAsset`), read under an 8 MiB cap, decoded entry by entry with count
+caps per kind, and a wrong version is refused. Every picture goes through
+`ReadImageAsset`: the same walk, a byte cap (2 MiB art and stickers, 256 KiB
+emoji), the type from magic bytes, the dimensions from the header capped at
+4096 px (1024 for emoji) before anything decodes it, then `imgmeta.Strip` and
+the gate the settings screen uses. Over a cap is skipped and counted.
+
 ## 2. Linking a Discord account to a Concord key **[security review]**
 
 ### 2.1 What a link means

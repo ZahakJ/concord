@@ -1,0 +1,96 @@
+// A Discord server export with a guild sidecar (guild.json) imported through
+// the wizard: the dry run says what will be made before anything is, and
+// afterwards the guild is the server: categories and channels in order, a
+// forum whose post renders, roles colouring archived authors (display only),
+// the pack emoji in a reaction, a sticker as a picture, and the source's pin
+// in the Pins tab.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "../harness.mjs";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+test("a server export with guild.json imports as the server", async ({ world, assert, step, waitFor, shot }) => {
+  const [alice] = await world.peers(1, { names: ["Alice"] });
+  const g = await world.guild({ name: "Benzene", members: [alice] });
+  const dir = path.join(alice.home, "..", "benzene-export");
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: repo, stdio: "ignore" });
+
+  const app = await alice.open({ viewport: "desktop" });
+  await app.openChannel(g.allChannels[0].name || "general", "Benzene");
+
+  step("the wizard reads the folder and dry-runs the server");
+  await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
+  await app.dialog().getByText("Import a chat archive").first().click();
+  await app.page.locator("#chron-dir").fill(dir);
+  await app.page.getByRole("button", { name: "Read the folder" }).click();
+  const plan = app.page.locator('[data-testid="clone-plan"]');
+  await plan.waitFor({ timeout: 30000 });
+  const text = await plan.innerText();
+  for (const want of ["3 categories", "1 forum", "1 voice room", "2 threads and forum posts", "3 roles", "1 sticker", "invite splash", "age-restricted"]) {
+    assert.ok(text.includes(want), `the dry run says "${want}": ${text}`);
+  }
+  await shot(app, "dry run of the server");
+
+  step("import it");
+  await app.page.getByRole("button", { name: "Choose what to keep" }).click();
+  await app.page.getByRole("button", { name: /^Import/ }).last().click();
+  await app.page.getByText(/messages? imported/).first().waitFor({ timeout: 60000 });
+  await shot(app, "import result");
+  await app.closeModals();
+
+  step("categories and channels are in the source's order");
+  const guild = await waitFor(async () => {
+    const gs = await alice.rpc("Guilds");
+    const x = gs.find((y) => y.id === g.id);
+    return x && x.channels.some((c) => c.name === "Crash on start") ? x : null;
+  }, { message: "the cloned channels" });
+  const cats = [...(guild.categories || [])].sort((a, b) => a.position - b.position).map((c) => c.name);
+  assert.ok(cats.join(",").endsWith("Info,Chat,Empty"), `categories ${cats}`);
+  const pos = (n) => guild.channels.find((c) => c.name === n)?.position;
+  assert.ok(pos("rules") < pos("news") && pos("memes") < pos("general") && pos("general") < pos("Lounge"), "channel order");
+  const help = guild.channels.find((c) => c.name === "help");
+  const post = guild.channels.find((c) => c.name === "Crash on start");
+  assert.equal(post.parent, help.id, "the forum post is a post of the forum");
+  assert.equal(help.forumTags?.length, 2, "the forum keeps its tags");
+  await shot(app, "sidebar of the cloned server");
+
+  step("an archived author wears their top role's colour, and the card lists the roles");
+  await app.openChannel("general", "Benzene");
+  const ada = app.page.locator(".arc-sender", { hasText: "Ada" }).first();
+  await ada.waitFor({ timeout: 30000 });
+  const colour = await ada.evaluate((el) => getComputedStyle(el).color);
+  assert.equal(colour, "rgb(233, 30, 99)", "Ada's name is Admin pink");
+  await ada.click();
+  const card = app.page.locator(".arc-card");
+  await card.locator(".arc-role", { hasText: "Admin" }).waitFor();
+  await card.locator(".arc-role", { hasText: "Member" }).waitFor();
+  await shot(app, "archive profile card");
+
+  step("the reaction shows the pack emoji and the sticker is a picture");
+  await waitFor(async () => (await app.page.locator('.msg.arc img[alt=":pog:"], .msg.arc img[title=":pog:"], .msg.arc .reaction img').count()) > 0, {
+    message: "the :pog: reaction picture",
+  });
+  await waitFor(async () => (await app.page.locator('.msg.arc img[src^="blob:"], .msg.arc img[src^="data:"]').count()) >= 2, {
+    message: "the sticker picture",
+  });
+  await shot(app, "archived reaction emoji and sticker");
+
+  step("the source's pin is in the Pins tab");
+  await app.page.locator(".arc-card-x").click();
+  await app.page.getByRole("button", { name: "Pinned messages" }).click();
+  await app.page.locator(".arc-pin-row", { hasText: "Welcome to the general channel" }).waitFor({ timeout: 15000 });
+  const pinAv = await app.page.locator(".arc-pin-row img").count();
+  assert.ok(pinAv >= 1, "the archived pin shows the author's picture");
+  await shot(app, "archived pin in the Pins tab");
+
+  step("the forum post renders");
+  await app.page.locator(".chan-list, nav").getByText("help", { exact: true }).first().click();
+  await shot(app, "forum board with the imported post");
+  await app.page.getByRole("button", { name: "Open post: Crash on start" }).click();
+  await app.page.getByText("It crashes when I open it").waitFor({ timeout: 30000 });
+  await shot(app, "forum post from the archive");
+});
