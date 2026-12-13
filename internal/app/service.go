@@ -182,6 +182,20 @@ type Service struct {
 
 	voiceMu    sync.Mutex
 	voiceRooms map[string]context.CancelFunc // channel ID -> heartbeat stop (rooms we're IN)
+	// voiceSayMu orders what this node says about its own presence: a "join"
+	// (heartbeat, link-count change, reannounce) is checked against
+	// voiceRooms and published under it, and so is the "leave". Without it a
+	// join raced past the leave — the page's link count dropping to zero as
+	// it hung up was announced a moment after the goodbye — and put the node
+	// back in everybody's roster, ringing the other side for a call nobody
+	// was in. Taken before voiceMu, never while holding it.
+	voiceSayMu sync.Mutex
+	// voiceSeq is the number on the last presence this node published
+	// (nextVoiceSeqLocked); guarded by voiceSayMu.
+	voiceSeq int64
+	// voiceSeen: per room, per node, the number on the last presence taken
+	// from it (staleVoicePresence); guarded by voiceMu.
+	voiceSeen map[string]map[peer.ID]int64
 	// voiceLinks is, per room we are in, the media-connection count its page
 	// last reported (SetVoiceLinks); guarded by voiceMu like voiceRooms.
 	voiceLinks map[string]int

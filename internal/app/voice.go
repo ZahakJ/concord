@@ -72,6 +72,15 @@ type voiceAnnounce struct {
 	// ignores both, and an older page never sets them, so it is never peeked.
 	Live string   `json:"live,omitempty"`
 	Eyes []string `json:"eyes,omitempty"`
+	// "join" and "leave": when the sender said it, in its own nanoseconds,
+	// rising with every presence it publishes (nextVoiceSeq). Gossip does
+	// not keep a sender's order — received messages are checked by a pool
+	// of workers — so a page hanging up had its last link-count "join"
+	// overtake its "leave", and the node stood in everybody's roster again,
+	// ringing them, until the TTL ran out. A receiver drops a presence older
+	// than the last one it took from the same node in the same room. Absent
+	// from an older node, whose presence is taken as it always was.
+	Seq int64 `json:"seq,omitempty"`
 }
 
 // maxVoiceLinks bounds the count a peer may claim; a room is a small mesh.
@@ -152,6 +161,11 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 			// A leave has no destination; its slot carries the leave's reason
 			// to the client instead (bridge.VoicePresence.Reason). Only the one
 			// known value passes, so nothing a peer writes reaches the UI raw.
+			// An older word from this node, overtaken in gossip by a newer
+			// one, is dropped: above all a "join" landing after its "leave".
+			if (a.Action == "join" || a.Action == "leave") && s.staleVoicePresence(from, channelID, a.Seq) {
+				return
+			}
 			dest := a.Dest
 			switch a.Action {
 			case "leave":
@@ -300,8 +314,11 @@ func (s *Service) LeaveVoiceBecause(channelID, reason string) error {
 	s.endCallRelay(channelID)
 
 	if groupID, err := s.groupForChannel(channelID); err == nil {
-		payload, _ := json.Marshal(voiceAnnounce{ChannelID: channelID, Action: "leave", Reason: reason})
+		// After any join already on its way out, and before none (voiceSayMu).
+		s.voiceSayMu.Lock()
+		payload, _ := json.Marshal(voiceAnnounce{ChannelID: channelID, Action: "leave", Reason: reason, Seq: s.nextVoiceSeqLocked()})
 		_ = s.ps.Publish(s.ctx, domain.VoiceTopicID(groupID, channelID), payload)
+		s.voiceSayMu.Unlock()
 	}
 	return nil
 }
@@ -633,7 +650,15 @@ func (s *Service) noteSignalLost(p peer.ID, err error) {
 func (s *Service) announceVoice(topic, channelID, action string) {
 	a := voiceAnnounce{ChannelID: channelID, Action: action}
 	if action == "join" {
+		// A join for a room already left must not go out after the leave did:
+		// check and publish as one step against LeaveVoiceBecause.
+		s.voiceSayMu.Lock()
+		defer s.voiceSayMu.Unlock()
 		s.voiceMu.Lock()
+		if _, in := s.voiceRooms[channelID]; !in {
+			s.voiceMu.Unlock()
+			return
+		}
 		if n, ok := s.voiceLinks[channelID]; ok {
 			a.Links = &n
 		}
@@ -641,6 +666,7 @@ func (s *Service) announceVoice(topic, channelID, action string) {
 			a.Live, a.Eyes = ps.live, ps.eyes
 		}
 		s.voiceMu.Unlock()
+		a.Seq = s.nextVoiceSeqLocked()
 	}
 	payload, _ := json.Marshal(a)
 	payload, ok := s.sealSide(channelID, payload)
@@ -649,6 +675,44 @@ func (s *Service) announceVoice(topic, channelID, action string) {
 	}
 	_ = s.ps.Publish(s.ctx, topic, payload)
 }
+
+// nextVoiceSeqLocked numbers this node's next presence (voiceAnnounce.Seq):
+// the wall clock, so a restarted node still counts above what it said before,
+// and never less than one past the last, so a clock stepped back does not
+// make a later word look older. voiceSayMu is held.
+func (s *Service) nextVoiceSeqLocked() int64 {
+	s.voiceSeq = max(time.Now().UnixNano(), s.voiceSeq+1)
+	return s.voiceSeq
+}
+
+// staleVoicePresence reports whether a join or leave is older than the last
+// presence taken from the same node in the same room, and otherwise records
+// it as the last. A presence without a number (an older node) is never stale.
+func (s *Service) staleVoicePresence(from peer.ID, channelID string, seq int64) bool {
+	if seq <= 0 {
+		return false
+	}
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	room := s.voiceSeen[channelID]
+	if room[from] >= seq {
+		return true
+	}
+	// One number per node per room; a room with more senders than any
+	// real call starts over rather than grow without bound.
+	if room == nil || len(room) >= voiceSeenMax {
+		room = map[peer.ID]int64{}
+		if s.voiceSeen == nil {
+			s.voiceSeen = map[string]map[peer.ID]int64{}
+		}
+		s.voiceSeen[channelID] = room
+	}
+	room[from] = seq
+	return false
+}
+
+// voiceSeenMax bounds the senders remembered per room (staleVoicePresence).
+const voiceSeenMax = 256
 
 // SetVoiceLinks records how many media connections the page holding a room's
 // call has, for the presence heartbeat to carry. A change is announced at

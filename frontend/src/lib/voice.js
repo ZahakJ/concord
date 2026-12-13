@@ -72,10 +72,11 @@ const WATCHDOG_MS = 1000;
 
 // ---- the member relay -----------------------------------------------------
 //
-// How long a new connection waits for its member relay (relayFor) before it
-// starts gathering without one. The answer is local, or one round trip to the
-// other party's core.
-const RELAY_WAIT_MS = 4000;
+// A new connection does not wait for its member relay (relayFor): it offers
+// and answers at once on whatever path there is, and when the relay arrives
+// it is added and, if no path has come up by then, ICE is restarted to
+// gather with it (_relayArrived). Waiting for it first cost every call up to
+// four seconds, including the ones that connect directly in a fraction of one.
 // The video ceiling while media goes through a member relay whose own path is
 // a circuit through the rendezvous: voice comes first there, and the
 // rendezvous is somebody's small shared machine.
@@ -865,6 +866,7 @@ export class VoiceMesh {
       // Our offer went unanswered while we sat on one of theirs: the far side
       // kept its own offer rather than yielding. Yield instead; one of the
       // two has to, and waiting for it to change its mind wedges the call.
+      if (peer.relayRestart) this._relayArrived(peerId, peer);
       if (unanswered && !broken && peer.ignoredOffer && !peer.makingOffer) {
         this._yield(peerId, peer);
       } else if ((unanswered || broken) && !peer.makingOffer) {
@@ -948,12 +950,11 @@ export class VoiceMesh {
     peer.lastTry = Date.now();
     try {
       peer.makingOffer = true;
-      // A restart gathers afresh: the moment to pick up a relay that was not
-      // known (identify not yet in, or the far core slow) when we started.
-      if (iceRestart && !peer.relay && this.relayFor) {
-        peer.relayReady = this._attachRelay(peerId, peer);
-        await peer.relayReady;
-      }
+      // A restart is the moment to ask again for a relay that was not known
+      // (identify not yet in, or the far core slow) when we started. Not
+      // waited for: if it comes and nothing has connected, it restarts again
+      // with it (_attachRelay).
+      if (iceRestart && !peer.relay && this.relayFor) peer.relayReady = this._attachRelay(peerId, peer);
       if (iceRestart) {
         try {
           pc.restartIce();
@@ -978,36 +979,29 @@ export class VoiceMesh {
   // one, adds it to the connection's ICE servers. Never throws.
   async _attachRelay(peerId, peer) {
     if (!this.relayFor || peerId.startsWith("guest:")) return;
-    let r = null;
-    let timer;
-    let late = false;
-    const asked = Promise.resolve(this.relayFor(peerId)).catch(() => null);
-    try {
-      r = await Promise.race([
-        asked,
-        new Promise((res) => {
-          timer = setTimeout(() => {
-            late = true;
-            res(null);
-          }, RELAY_WAIT_MS);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-    if (late) {
-      // The relay's own page let us in after we stopped waiting (its core
-      // holds a grant for that a few seconds, and ours asks twice). If the
-      // connection has not found a path by the time the answer lands, gather
-      // again with it now rather than when the stats loop calls it failed.
-      asked.then((lr) => {
-        if (!this._setRelay(peerId, peer, lr)) return;
-        const st = peer.pc.iceConnectionState;
-        if (st !== "connected" && st !== "completed") this._renegotiate(peerId, peer, true);
-      });
+    const r = await Promise.resolve(this.relayFor(peerId)).catch(() => null);
+    if (!this._setRelay(peerId, peer, r)) return;
+    // Gathering began without it. If nothing has connected, gather again
+    // with it: now if the first exchange is done, else once it is (_tick).
+    peer.relayRestart = true;
+    this._relayArrived(peerId, peer);
+  }
+
+  // _relayArrived restarts ICE so a relay added mid-negotiation is gathered,
+  // unless a path is already up (then it is only a fallback for a later
+  // restart) or the first offer/answer has not completed (the watchdog asks
+  // again each tick; restarting before it would be an offer in glare).
+  _relayArrived(peerId, peer) {
+    if (!peer.relayRestart) return;
+    const { pc } = peer;
+    const ice = pc.iceConnectionState;
+    if (ice === "connected" || ice === "completed") {
+      peer.relayRestart = false;
       return;
     }
-    this._setRelay(peerId, peer, r);
+    if (!peer.everStable || pc.signalingState !== "stable" || peer.makingOffer) return;
+    peer.relayRestart = false;
+    this._renegotiate(peerId, peer, true);
   }
 
   // _setRelay adds relay r to peer's ICE servers, and says whether it did.
@@ -1357,10 +1351,10 @@ export class VoiceMesh {
     }
     if (!peer) peer = this.addPeer(from);
     if (msg.s) peer.session = msg.s;
-    // An offer or a candidate must not start gathering before the member
-    // relay is in the connection's configuration. Every signal waits on the
-    // same promise, so their order is kept.
-    await peer.relayReady;
+    // No wait for the member relay here: an answer goes out at once, and a
+    // relay that arrives later is gathered by an ICE restart (_relayArrived).
+    // The connection's own operations chain keeps description and candidates
+    // in the order they came.
     const { pc } = peer;
 
     try {
@@ -1474,8 +1468,7 @@ export class VoiceMesh {
     } catch {
       /* diagnostics are a convenience; a call never waits on them */
     }
-    // Nothing is gathered until the relay is known: negotiation and inbound
-    // signals both wait on this (bounded by RELAY_WAIT_MS).
+    // Asked for now, used when it comes (see _attachRelay).
     peer.relayReady = this._attachRelay(peerId, peer);
 
     const mic = this._micTrack();
@@ -1519,7 +1512,6 @@ export class VoiceMesh {
     const negotiate = async () => {
       try {
         peer.makingOffer = true;
-        await peer.relayReady;
         // Created explicitly (rather than the implicit setLocalDescription())
         // so the Opus parameters can be raised before the peer ever sees them.
         const offer = await pc.createOffer();
