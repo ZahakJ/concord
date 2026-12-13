@@ -405,8 +405,8 @@ consents, and until the Discord account presses **That's me** the persona
 carries a visible **unconfirmed** mark for every member to see, **wherever
 that account's name is drawn in that guild**: beside the persona's archived
 rows, on the member's card, in the roster, and on every live message the
-account sends. On consent the profile takes the persona's name and portrait,
-so without the mark on live rows a thief would speak in the channels under
+account sends. On consent a new account's profile takes the persona's name
+and portrait, so without the mark on live rows a thief would speak in the channels under
 that name and face unmarked. **That's me** removes it in the next
 table edition. It never times out into confirmed: silence is not assent.
 
@@ -530,7 +530,7 @@ On an archived row and on the member's card, a small link mark. Its text:
 | Personal invite, confirmed by the owner by hand | *Linked by a personal invite from **Avicenna**, confirmed by him by hand* |
 | Self-claim found in the export or by the bot | *Linked by their own Discord post* (with the post date) |
 | Both, same key | *Linked by their own Discord post and by a personal invite from **Avicenna*** |
-| Owner confirmed a late claim by hand | *Linked, confirmed by **Avicenna*** |
+| Claim made in Concord, confirmed by the owner by hand (`hand`) | The three lines of MIGRATION-DISCORD 2.6, by basis: from a Discord post, on his own word, or the owner's own persona |
 
 Never "verified". Confirmed means the owner's bot saw the Discord account
 press the button; members take that on the owner's signature, as they take the
@@ -825,8 +825,10 @@ the clipboard on its own.
    > You can leave this persona later in Settings. Leaving it does not remove
    > the old messages; ask Avicenna if you want those anonymised.
 
-4. On the tap the profile takes the persona's name and portrait (both
-   changeable), `accept` is sent, and the app opens the landing channel with
+4. On the tap a **new** account's profile takes the persona's name and
+   portrait (both changeable); an account that already had a profile keeps
+   it unchanged and may adopt them later (MIGRATION-DISCORD 2.9). `accept`
+   is sent, and the app opens the landing channel with
    the member's history already marked as theirs. A welcome card:
 
    > **Welcome back.** 12,345 of your messages are here. Your first was in
@@ -1348,7 +1350,7 @@ backup file with what it does and does not contain (3.3).
 | Member already uses Concord and is already in the guild | Either. The personal link opens in `bind` mode on their existing account: no new key, one consent tap. |
 | Member wants a link other people can check without trusting the owner's bot | Self-claim. The post is public in the Discord server and carries the member's own signature. |
 | A server with no bot, or an owner who will not send DMs | Self-claim, as MIGRATION-DISCORD describes. |
-| Member left the Discord server | Neither automatic path. Personal invite delivered by hand (6.3), or the owner-confirmed claim (MIGRATION-DISCORD 2.8). |
+| Member left the Discord server | Neither automatic path. Personal invite delivered by hand (6.3), or the claim made in Concord and confirmed by the owner by hand (MIGRATION-DISCORD 2.2 to 2.4). |
 
 The first-run card of MIGRATION-DISCORD 3.2 ("Were you in Benzene on
 Discord?") is not shown to someone who arrived by personal invite, whatever
@@ -1356,8 +1358,8 @@ they chose on the consent screen.
 
 ### 8.2 One link table
 
-MIGRATION-DISCORD 2.5 specifies a table whose entries each carry a claim.
-Since none of it is built, specify it once with a kind per piece of evidence:
+An earlier draft of MIGRATION-DISCORD specified a table whose entries each
+carried a claim. Since none of it is built, specify it once with a kind per piece of evidence:
 
 ```json
 { "v": 1, "guild": "<full guild id>", "chronicle": "<archive id>",
@@ -1378,7 +1380,7 @@ Stored, served and verified as raw bytes, as manifests are. `seq` increases
 with every edition; a client keeps the highest validly signed one. Every
 client checks, per entry: the table signature roots at the effective owner; at
 least one piece of evidence verifies under `key` (an `accept` per 1.5, or a
-claim per MIGRATION-DISCORD 2.3 check 5); `author` is within the named
+claim line per MIGRATION-DISCORD 2.12, or a `hand` claim per MIGRATION-DISCORD 2.4); `author` is within the named
 chronicle. An entry that fails is dropped alone; the rest of the table stands.
 
 `author` is an index into one chronicle, so a re-import means a new edition
@@ -1387,6 +1389,15 @@ cover the Discord id and the author's name and portrait, not the index or the
 chronicle id, and stay valid for as long as the author keeps both (1.5).
 Each client checks that the author at that index has the signed name and
 portrait. An entry carries at most 4 pieces of evidence.
+
+A third kind, `hand`, is the claim a member makes inside Concord and the
+owner confirms by hand; its fields, its signed string and its checks are in
+MIGRATION-DISCORD 2.2 to 2.4. It is the first kind built. A `hand` entry may
+lack `discord` and `discordId` when the owner has no author map; its unit for
+8.3 is then the author index. The table may also carry two optional top-level
+fields defined there: `declined` (claim ids) and `look` (MIGRATION-DISCORD
+2.10). An unlink for `hand` evidence carries an empty Discord user id and the
+claim id as its evidence id.
 
 `confirmed` is absent until confirmation; an invite entry without it is drawn
 with the unconfirmed mark. `confirmedBy` is `"discord"` (the bot saw the
@@ -1549,7 +1560,7 @@ link-handshake model, with these lemmas:
 |---|---|---|---|
 | S1 | Drafts, failed sends and per-account settings out of plaintext page storage | yes | |
 | S2 | Importer: author map, picture dimensions, sizes in the report | no | |
-| S3 | Link table, unlink set, marks | yes | |
+| S3 | Link table, unlink set, marks. Built as slice 1 of MIGRATION-DISCORD 2.13, together with `hand` evidence: the owner links himself and confirms others by hand | yes | |
 | S4 | Personal invite: mint, registry, redeem, consent, CLI | yes | S2, S3 |
 | S5 | The door | yes | S4 |
 | S6 | Page serving: members only, and the unconfirmed budget | yes | S3 |
@@ -1754,7 +1765,7 @@ the code crosses the re-exec only on the inherited pipe (not in the argument
 list, the environment or any file); the app killed between "make a new
 account" and redeem leaves an unspent invite and a usable new account.
 
-**S16. Self-claim.** MIGRATION-DISCORD 2.2 to 2.4 producing `claim` evidence
+**S16. Self-claim.** The signed claim line of MIGRATION-DISCORD 2.12 producing `claim` evidence
 in the same table, claim unlinks by post id, and the conflict panel.
 *Tests:* each rule of 8.3.
 
@@ -2030,7 +2041,8 @@ The link opens a chooser before anything is sent:
 - **Use my current account** redeems with that account: `bind` if it is
   already a member, an ordinary join otherwise, then the consent screen of
   4.4, with one added line: *"Benzene's members will see this persona linked
-  to the same account you use everywhere else."*
+  to the same account you use everywhere else."* The account's profile is
+  not changed (MIGRATION-DISCORD 2.9).
 - **Make a new account for this persona** runs the ordinary first run (a
   passphrase, the recovery phrase) into a new account directory, redeems as
   that account, shows consent, and leaves the member in the new account. The

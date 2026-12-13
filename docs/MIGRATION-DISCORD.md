@@ -13,8 +13,10 @@ channels, categories, topics and threads; it is created by the same import. The
 common, and nothing Discord gives an exporter proves that one person holds both.
 Most of this document is about that.
 
-Sections marked **[security review]** decide who may speak as whom. They are to
-be reviewed before any of them is built.
+Sections marked **[security review]** decide who may speak as whom and are to
+be reviewed before any of them is built. Sections marked **[reviewed** *date***]**
+have been, and may be built as written. Section 2 was reviewed together with
+`docs/PERSONAL-INVITES.md`, which specifies the link table both documents use.
 
 ## 1. What the import does today
 
@@ -96,173 +98,583 @@ emoji), the type from magic bytes, the dimensions from the header capped at
 4096 px (1024 for emoji) before anything decodes it, then `imgmeta.Strip` and
 the gate the settings screen uses. Over a cap is skipped and counted.
 
-## 2. Linking a Discord account to a Concord key **[security review]**
+## 2. Linking a Discord account to a Concord key **[reviewed 2026-12-13]**
+
+Reviewed and rewritten on 13 December 2026, after the import of Benzene and
+together with `docs/PERSONAL-INVITES.md`. There is **one** link mechanism. Its
+table, its unlink records and its conflict rules are specified once, in
+PERSONAL-INVITES 8.2 and 8.3, and built once, as stage S3 there. This section
+specifies what is built on that table first: the member's claim made inside
+Concord and confirmed by the owner by hand, the owner linking himself, and two
+things a linked member may choose (2.9, 2.10). The personal invite adds
+`invite` evidence to the same table later; the signed line posted in Discord
+adds `claim` evidence later still (2.12).
+
+What the review changed, in short:
+
+| Was | Now | Why |
+|---|---|---|
+| A 220-character signed line pasted into Discord, read out of the final export | A claim signed and carried inside Concord, and a short code posted in Discord for the owner to look at | The export is done and no claim is in it. A claim made now can only arrive after import, so that path is the first one, not the last. |
+| "A phone that holds only a device key asks the desktop to sign" | Removed | Every device of an account holds the account key (`internal/identity`); every signed record in the code is signed with it. |
+| The claim signs guild, Discord server, username, time | The claim signs guild, the persona's name and portrait, a claim id and the key | The manifest holds no Discord ids, so a member's client cannot check a Discord id. It can check the name and portrait the member was shown. Same rule as the invite's acceptance (PERSONAL-INVITES 1.5). |
+| Time windows on a claim (check 4) | None | Nothing a member signs carries a date, and no rule depends on one (PERSONAL-INVITES 8.2). Counts are capped instead. |
+| A link table with one claim per entry, an unlink by nonce | The table of PERSONAL-INVITES 8.2, with a third evidence kind, `hand` | One table for every path. |
+| "A linked author keeps the archive's name" | Still the default. A linked member may switch their own rows to their current look (2.10) | Asked for by the owner; safe on the conditions stated there. |
 
 ### 2.1 What a link means
 
-A link says: *the Discord account that wrote these messages posted, in the
-server, a statement signed by this Concord key, naming that account.* It does
-not say the two are the same person in any stronger sense. Discord accounts are
-shared, sold and stolen, and the export is a record the owner made with his own
-token, not something Discord signed. So a link is shown as **"linked by their
-own Discord post"**, never as verified, and a member can always see the post it
-rests on.
+A link says two things, signed by two parties:
 
-Linking is opt-in, per member. Nobody is linked by name similarity, by the
-owner's guess or by default.
+- the **member's account key** signed: *I accept being shown as the archived
+  author with this name and this portrait, in this guild*;
+- the **owner** signed the table that says: *that author is this member*, and
+  on what he bases it.
+
+Every member's client checks the first signature itself. It takes the owner's
+word for the second, because nobody else can check it: the archive is a record
+the owner made with his own token, and the owner could have written anything
+into it. A link therefore adds no trusted party and no power the owner did not
+have at import. What the member's signature adds is the other half: **the
+owner cannot attach a member to an archived author without that member's
+consent, and cannot keep them attached once they withdraw it.**
+
+It does not say the two are the same person in any stronger sense. A link is
+never shown as "verified". It is shown with the basis the owner recorded
+(2.6).
+
+A link is opt-in, per member. Nobody is linked by name similarity, by the
+owner's guess or by default. A link confers no permission: no role, no ability
+to edit, delete, react to or reply to an archived row, and archived mentions
+still do not resolve.
+
+Following PERSONAL-INVITES, one archived author with its name, portrait,
+messages and Discord display roles is called a **persona**.
 
 ### 2.2 The claim
 
-In the guild, a member chooses **Link my Discord history** and types their
-Discord username (the handle, not the display name). Concord produces one line
-to paste into Discord:
+Any seated member may claim a persona. Two ways in, one sheet:
+
+- on an archived row, click the picture or the name. The **archive card**
+  opens (2.6). On an unlinked persona it has the button **This was me**;
+- in the guild menu, **Link my Discord history**, which lists the archive's
+  authors with a search field and leads to the same card.
+
+The sheet shows the persona's name and portrait as the archive has them, asks
+for the member's Discord username (optional, a hint for the owner), and says:
+
+> You are asking **Avicenna** to link you to the messages **Malikovnikov's
+> Rule** wrote in Benzene on Discord. He confirms it by hand. Members will see
+> the link and that he confirmed it. Your profile does not change. You can
+> withdraw at any time.
+
+On **Ask to be linked** the client signs, with the account key, the string
 
 ```
-CONCORD-LINK v1 g=7f3a9c1e d=ibn_sina k=Q2ZK…43 chars…Xw t=1797120000 n=K7Q2M4XD s=…86 chars…
+"concord-archive-link-claim/v1"
+guild id (full) | author name as the manifest has it
+| SHA-256 of the author's portrait as the manifest has it (or of nothing)
+| claim id (16 random bytes) | account pubkey | Discord username as typed, lower-cased (may be empty)
 ```
 
-| Field | Meaning |
+each field length-prefixed, as every signed string in PERSONAL-INVITES 9.1 is.
+The chronicle id and the author index are deliberately not signed, for the
+reason given in PERSONAL-INVITES 1.5: a re-import that keeps the author's name
+and portrait keeps the link; one that renames the author, as anonymisation
+does, voids it.
+
+The **claim record** is that signature with its fields and two unsigned hints:
+
+```json
+{ "v": 1, "guild": "<full guild id>", "id": "<claim id>", "key": "<account pubkey>",
+  "name": "Malikovnikov's Rule", "portrait": "<sha256 hex>", "discord": "malik",
+  "chronicle": "<archive id>", "author": 12, "sig": "<Ed25519 by the account key>" }
+```
+
+It is gossiped on the guild's meta topic as type `link_claim` and carried in
+sync as a set of its own, so it reaches the owner whenever he is next online
+and the member need not be. A client stores a claim record only if all hold:
+
+1. the signature verifies under `key`, over the fields as carried;
+2. `guild` is this guild and `key` is the account key of a member the guild
+   seats now, not banned and not removed;
+3. the author at `author` in the named chronicle exists and has exactly the
+   signed name and portrait hash;
+4. the account has fewer than **4** claims pending in this guild, and the
+   guild fewer than **256**;
+5. no stored unlink names this claim id (2.8).
+
+A pending claim is drawn for two people only: the claimant, on the persona's
+card and under **Link my Discord history**, and the owner, in his queue.
+Nobody else is shown it, and it changes nothing about how any row is drawn.
+It leaves the pending set when it appears as evidence in a table edition, when
+the owner declines it (2.4), when the member withdraws it (2.8), or when its
+account stops being a member.
+
+The client then shows the member one line to post in Discord:
+
+```
+CONCORD-LINK K7Q2M-4XD9F-3APTC-ZR6HN
+```
+
+The code is the first 100 bits of `SHA-256("concord-archive-link-code/v1" |
+guild id | claim id | account pubkey)`, length-prefixed, in RFC 4648 base32
+without padding, grouped by five. It names the claim and nothing else: it does
+not reveal the member's Concord key to Discord, it is short enough to type,
+and it is not a secret. Its only job is to let the owner see that one Discord
+account stands behind one claim.
+
+The sheet says where to post it: in the old server (any channel the owner
+reads, `#concord-link` if there is one) or in a direct message to the owner on
+Discord, **from the account that wrote the messages**. A member who can no
+longer post from that account says so to the owner; see the `word` basis
+in 2.4.
+
+### 2.3 What the owner sees
+
+Guild settings, **Migration**, **Link requests**: one row per pending claim.
+
+| Shown | From |
 |---|---|
-| `g` | The first 8 hex characters of the Concord guild id. Scopes the claim to one community. |
-| `d` | The Discord username being claimed, lower-cased. |
-| `k` | The member's account public key, base64url (32 bytes). The fingerprint is derived from it, so the claim is checkable by anyone with no lookup. |
-| `t` | When the claim was made, unix seconds. |
-| `n` | 40 random bits, base32. Makes every claim unique, so a claim can be named and withdrawn. |
-| `s` | Ed25519 signature, base64url, by the account key. |
+| The member: name, portrait, fingerprint, when they joined | the roster |
+| The persona: name, portrait, a link to its first and latest archived message | the manifest |
+| The Discord username the member typed | the claim |
+| The Discord account the export recorded for that author: user id and username | the owner's author map (2.11), when he has one |
+| The code to look for | computed from the claim |
+| A warning when the persona or the same Discord account already has a link or another pending claim | the table and the pending set |
 
-The signature covers a fixed domain string and every field, with the **full**
-guild id and the Discord server id rather than their short forms:
+The row has **Confirm…**, **Decline** and nothing automatic.
 
-```
-concord-discord-link/v1\n<full guild id>\n<discord server id>\n<d>\n<base64url k>\n<t>\n<n>
-```
+### 2.4 Confirming by hand: what the owner checks
 
-The line is about 220 characters, well under Discord's limit, and survives being
-copied through a phone keyboard because it is plain ASCII. The guild knows the
-Discord server id because the owner records it when he starts the migration
-(the export carries it too).
+**Confirm…** opens a sheet that asks on what the owner bases the link. The
+answer is recorded in the entry as `basis` and shown to every member.
 
-It is signed by the **account** key, not a device key. A phone that holds only
-a device key asks the account's desktop to sign, or shows the claim as
-unavailable; a device-key claim would have to carry its certificate and no
-longer fit on one line. This is a point for review: the alternative is a longer,
-two-message claim.
+**`post`: he saw the code posted from that Discord account.** The owner opens
+Discord and finds the post. He checks two things with his own eyes, and the
+sheet states them as the two things he is signing for:
 
-### 2.3 Checking a claim
+1. the post's text carries this claim's code. He pastes the text of the
+   message; the client extracts the code and refuses to continue unless it is
+   exactly the claim's. Comparing by eye is not offered;
+2. **the account that posted it is the account that wrote the persona's
+   messages.** Not "has the same display name": the same account. In Discord
+   he opens the poster's profile from the post and from one of the persona's
+   old messages, or uses Copy User ID and compares it with the id the sheet
+   shows from the author map. This is the check that binds the post to the
+   history, and no software on the Concord side can make it for him.
 
-The importer looks for lines matching the claim grammar in every message of the
-final export and keeps a claim only if all of these hold:
+He then pastes the Discord message link. From
+`https://discord.com/channels/<server>/<channel>/<message>` the client records
+`<server>/<channel>/<message>` as `post`, and refuses a link whose server id
+differs from the author map's `discordServer` when he has a map. A direct
+message has no server; its link is not recorded and the basis is still
+`post`, with no link for members to follow.
 
-1. It parses exactly, `v1`, with every field present once and no others.
-2. `g` matches the guild being imported into, and the full ids in the signed
-   string match the guild and the export's Discord server id.
-3. `d` equals the username the export records **on the message that carries the
-   claim**, compared case-insensitively. This is the check that binds the post
-   to the account.
-4. The Discord message's timestamp is no earlier than `t` minus five minutes
-   and no later than `t` plus thirty days.
-5. The signature verifies under `k`.
+**`word`: he knows it some other way.** A call, a meeting, years of knowing
+who is who; or the member has lost the Discord account. No code is needed. The
+label says exactly this (2.6). In a guild of friends this is an honest basis
+and will be a common one; it is offered as plainly as the first.
 
-A claim that fails any check is ignored and listed in the import report with the
-reason, so the owner can tell a member what went wrong.
+**`self`: the persona is the owner's own.** See 2.5.
 
-### 2.4 What each check prevents
+On confirming, the owner's client adds evidence to the persona's entry in the
+link table of PERSONAL-INVITES 8.2 (making the entry if there is none):
 
-- **Copying someone else's claim.** Alice posts her claim; Mallory pastes the
-  same line from his own account. Check 3 fails: the claim names `alice`, the
-  post is Mallory's. Without check 3, Mallory's history would be attributed to
-  Alice's key, which is the attack worth worrying about, since he could write
-  anything first and link it to her after.
-- **Claiming another person's key.** Mallory cannot produce a signature by
-  Alice's key, so he can only ever link accounts he posts from to keys he holds.
-- **Replay across communities.** A claim for another guild or another Discord
-  server fails check 2.
-- **Old claims.** A claim found long after it was made fails check 4. That
-  bounds the damage of a key that was later lost or replaced, and it means a
-  claim posted for a migration that stalled does not quietly come back to life.
-- **Display-name lookalikes.** Display names are never compared. Only the
-  username the export records on the claim's own message counts.
-
-What it does not prevent: someone who controls a Discord account at the moment
-they post can link it to a key they hold. A stolen account can be linked by the
-thief. Two rules limit that:
-
-- If one Discord account carries valid claims for **two different keys**, the
-  link is not made automatically. The owner sees both claims and decides, and
-  the archive shows the account unlinked until he does. "Latest wins" would let
-  a thief who posts last take over.
-- One key may claim several Discord accounts. People have alts, and linking two
-  accounts to one person harms nobody else.
-
-### 2.5 Where links are kept
-
-Links do **not** go into the archive manifest. The manifest's format is version
-1 and is verified by re-encoding its fields, so a field an older build does not
-know would break its signature on every older peer. Links travel as their own
-record, a **link table**, signed by the owner and carried like the manifest
-(gossiped on the guild's meta topic and in sync):
-
-```
-{ "v": 1, "chronicle": "<archive id>", "links": [
-    { "author": 12, "discord": "ibn_sina", "claim": "<the claim line>",
-      "post": "<discord message id>", "postedAt": 1797120400 } ],
-  "signer": "...", "signerKey": "...", "sig": "..." }
+```json
+{ "kind": "hand", "id": "<claim id>", "accept": "<the claim's signature>",
+  "discordTyped": "malik", "at": 1797120400,
+  "confirmed": 1797120400, "confirmedBy": "owner",
+  "basis": "post", "post": "<server>/<channel>/<message>" }
 ```
 
-Each entry carries the **whole claim**, so every member's client checks the
-member's own signature itself and does not take the owner's word for it. The
-owner's signature vouches only for what a member cannot check: that the post
-was made by that account, as his export recorded. An older build ignores the
-record and keeps showing names.
+and sets the entry's `key`, `author`, and, from the author map when he has
+one, `discord` and `discordId`. Without a map those two are absent and the
+entry's unit for the conflict rules is the author index alone. He signs the
+next edition (`seq` + 1) and gossips it. A hand link is **confirmed from its
+first edition**: the owner's confirmation is what creates it, so it never
+passes through the unconfirmed state an invite link starts in
+(PERSONAL-INVITES 2.7), and the rules about **Not me** and the unconfirmed
+budget do not apply to it.
 
-A member withdraws a link by signing `concord-discord-unlink/v1\n<guild id>\n<n>`
-with the same key; every client drops the entry with that nonce. The owner may
-also remove an entry, for a dispute or an anonymisation request.
+What every client checks for `hand` evidence, in addition to the table checks
+of PERSONAL-INVITES 8.2: `accept` verifies under the entry's `key` over the
+claim string rebuilt from the guild id, the name and portrait hash **of the
+author the entry points at**, `id`, `key` and `discordTyped`; and no stored
+unlink names `id`. An entry whose only evidence fails is dropped alone.
+
+The owner's client refuses to confirm while PERSONAL-INVITES 8.3 would make
+the result a conflict: another key already linked to that persona or that
+Discord id, or another pending claim on it. He must first decline or unlink
+the other. There is no "latest wins".
+
+**Decline** adds the claim id to the table's `declined` list (a new optional
+top-level array, at most 256 ids, oldest dropped first) in the next edition.
+Clients drop a pending claim named there, and the claimant's card says *"Not
+confirmed by Avicenna"*. A declined member may claim again, with a new id.
+
+What these checks prevent, and what they do not:
+
+- **Posting someone else's code.** Mallory sees Alice's code in Discord, or
+  computes it from her claim record, and posts it from his own account. The
+  claim it names is Alice's key on Alice's persona; the poster is not that
+  persona's account; check 2 fails. He gains nothing even if the owner slips,
+  because the link made would be Alice's.
+- **Claiming someone else's persona.** Mallory claims Alice's persona with his
+  own key. His code would have to be posted from Alice's Discord account.
+- **Replaying a claim record.** It is bound to its guild and its key, and it
+  can only ever link that key.
+- **A link against the member's will.** No entry without a signature by the
+  member's key over that persona's name and portrait.
+- **Re-pointing a consent.** The owner cannot move a member's acceptance to
+  another author: the name and portrait are under the member's signature. Two
+  authors with the same name and the same portrait cannot be told apart by
+  this; the owner's tooling flags such pairs (PERSONAL-INVITES 1.5).
+
+Not prevented: whoever controls the Discord account when the code is posted
+can link it to a key they hold; a stolen Discord account can be linked by the
+thief. An owner who confirms carelessly, or lies, makes a false link. The
+first is why two keys on one account never resolve automatically. The second
+is the owner's power over his own archive, stated on every link as *confirmed
+by him*.
+
+### 2.5 The owner links himself
+
+The owner claims his own persona exactly as a member does (2.2). The claim
+appears at the top of his own queue, marked as his. **Confirm** offers one
+basis, `self`, and asks for no post: he made the export, so a post from his
+own Discord account would show members nothing they are not already taking on
+his word. The entry is ordinary `hand` evidence with `basis: "self"`, and it
+is labelled as what it is (2.6).
+
+Linking does not touch his profile. His name, picture, banner and bio stay as
+they are; adopting the old name and picture is a separate act he may or may
+not take (2.9).
 
 ### 2.6 How a link is shown
 
-A linked author keeps the archive's name, with a small link mark. Hovering or
-tapping it says *"Linked by their own Discord post to **Avicenna**"* and opens
-the member's card, with the claim's post date. A member who is linked sees their
-archived messages marked as theirs and can filter search by **from: me**.
-Mentions in archived bodies still do not resolve: the text is what someone wrote
-in another place.
+**The archive card is where link status lives.** It opens from the picture
+and from the name of any archived row, and shows:
 
-### 2.7 Without a claim
+| Persona state | The card shows |
+|---|---|
+| Unclaimed | *From the imported archive. Not a member here.* For a seated member: **This was me**. |
+| Claimed by the viewer, pending | *You asked to be linked. Waiting for Avicenna.* The code, **Copy**, **Withdraw**. |
+| Linked | The link line below, the member's current name and picture, and **Open profile**. |
+| Linked, and the viewer is that member | The same, with **Show my current look on my old messages** (2.10), **Use this name and picture** (2.9), **Leave this persona** (2.8). |
+| Any state, and the viewer is the owner | Pending claims on this persona with **Confirm…**; on a link, **Unlink**. |
 
-An author with no valid claim stays an archive name. Nothing is inferred from a
-matching display name, a matching avatar or the owner's knowledge of who is who.
+The link line, added to the table of PERSONAL-INVITES 2.11:
 
-### 2.8 Claims after the final export
+| Evidence | Text |
+|---|---|
+| `hand`, basis `post` | *Linked to **Malik**. Confirmed by **Avicenna** from a Discord post on 13 December 2026.* With **See the post** when a message link was recorded. |
+| `hand`, basis `word` | *Linked to **Malik**. Confirmed by **Avicenna** on his own word on 13 December 2026.* |
+| `hand`, basis `self` | *Linked by **Avicenna** to himself on 13 December 2026.* |
 
-The archive is fixed once imported, but the link table is separate, so links
-can be added later without importing again. Two ways, in order of strength:
+On an archived row, a linked persona keeps the archive's name and portrait
+and gains a small link mark after the name, beside the existing "imported"
+mark. That is the default and it stays the default; 2.10 is the member's
+choice to change it for their own rows. The member's own card in the roster
+gains one line, *"In the archive as **Malikovnikov's Rule**"*, which opens
+the archive card. A linked member sees their archived rows marked as theirs
+and can filter search by **from: me**.
 
-1. **The Discord bot sees the claim** (section 4). The bot reads the post as it
-   is made, with the author id Discord's gateway authenticates, runs the checks
-   in 2.3, and hands the result to the owner's client, which adds the entry.
-   Shown the same way.
-2. **The owner confirms it by hand.** The member submits the claim and a link to
-   their Discord message; the owner opens it in Discord, sees who posted it, and
-   approves. The entry records that it was confirmed by the owner, and is shown
-   as **"linked, confirmed by the owner"**.
+A link whose account is no longer seated (left, removed, banned) is still a
+link, drawn with the archive's name and portrait and the line *"Linked to
+**Malik**, who is no longer a member."*
 
-Re-importing a fresh export (which replaces the archive) also picks up every
-claim made since, and is the right move if the server stayed active.
+### 2.7 Without a link
+
+A persona with no valid entry stays an archive name. Nothing is inferred from
+a matching display name, a matching picture or anything the owner knows.
+
+### 2.8 Withdrawing, and the owner's unlink
+
+Unchanged from PERSONAL-INVITES 2.12 and 8.2; restated for `hand` evidence.
+
+- **The member withdraws**, from the card (**Withdraw** on a pending claim,
+  **Leave this persona** on a link). The client signs the unlink record of
+  PERSONAL-INVITES 8.2 with `kind: "hand"` and the claim id as the evidence
+  id. The Discord user id field of that record is **empty for `hand`
+  evidence**, because the member never signed one. Every client that holds
+  the unlink never honours that claim id again, pending or published,
+  whatever any later table says. It does not pass through the owner. The
+  archived messages stay, as an unclaimed persona's.
+- **The owner unlinks**, at any time, for any reason: the next edition has no
+  entry. It ends a link; it cannot make one. The member's card says *"Unlinked
+  by Avicenna"*.
+- The caps are the ones already set: 16 unlinks per account and 8,192 per
+  guild, never evicted. An account at its cap can make no further claim in
+  that guild, which is the bound on claim-and-withdraw churn.
+
+After either, the persona can be linked again only by a new claim with a new
+id and a new signature.
+
+### 2.9 Use this name and picture
+
+Opt-in by the linked member, once, never by the owner and never as a side
+effect of linking.
+
+**For an account that already has a profile, linking changes nothing in it.**
+That holds for every path: a hand link, the owner's own link, and a personal
+invite taken into an existing account (`bind`, or **Use my current account**
+in PERSONAL-INVITES 12.6). Only a brand-new account made for a persona starts
+with the persona's name and portrait, because it has none of its own
+(PERSONAL-INVITES 4.4).
+
+**Use this name and picture** on the member's own linked card opens a preview:
+the profile card as it will look, with two ticks.
+
+- **Name.** With a choice of where: *my profile, everywhere* (`SetProfile`),
+  or *only in Benzene* (`SetNickname`).
+- **Picture.** The profile picture, which is one for the whole account. The
+  preview says so: *"This changes your picture in every guild and
+  conversation."*
+
+**Apply** makes an ordinary profile change, signed and announced like any
+other, and it is not a link to the archive: later edits to the archive or to
+the link do not follow into the profile, and unlinking does not undo it. The
+previous name and picture are kept locally for one **Undo** until the next
+profile edit. Banner, bio, colours and frame are never touched; a Discord
+export carries no bio, so there is none to offer.
+
+Which picture. The archive carries a portrait redrawn to at most 64 pixels
+and 2 KiB, which is soft at card size. Three sources, best first:
+
+1. **The picture the owner attached to the link.** When the owner's client has
+   an author map and the export directory still holds the original file, it
+   reads that file through `ReadImageAsset` (the no-links walk, the 2 MiB cap,
+   the type from magic bytes, dimensions from the header before any decode,
+   `imgmeta.Strip`), takes the first frame, crops it square, redraws it at
+   256 pixels within the profile's 64 KiB limit, seals it as an ordinary
+   attachment and puts its token in the entry as `picture`. This happens only
+   for a linked persona, after the member's claim, and the claim sheet says
+   that the owner may attach the full-size picture. It is the same picture
+   the old server's members already saw.
+2. **The archive's small portrait.** Always there if the export had media.
+   The preview shows it at full card size so the member sees what they get.
+3. **None.** The member uploads a picture as anyone does.
+
+The member's client treats the attached picture as untrusted input from
+another machine: fetched by token, capped at 64 KiB, validated exactly as a
+profile picture it was handed by any peer, stripped again, and only then
+offered in the preview.
+
+### 2.10 Show my current look on my old messages
+
+Opt-in by the linked member, per persona, off by default.
+
+When it is on, that persona's archived rows are drawn with the member's
+**current** name and picture in the guild (the nickname where one is set),
+following later changes, and the
+archive's name stays on the row in plain text: ***Malik*** *· imported as
+Malikovnikov's Rule*. The "imported" mark, the link mark, the date header and
+the archive's role colour stay. The row stays what it was: not a live
+message, not editable, not repliable, mentions unresolved. The archive card
+still shows the archive's own name and portrait.
+
+The member's choice is a signed record of its own, like an unlink:
+
+```json
+{ "v": 1, "guild": "<full guild id>", "key": "<account pubkey>",
+  "kind": "hand", "evidence": "<claim id>", "look": true, "n": 3,
+  "sig": "<Ed25519 by the account key>" }
+```
+
+signed over `"concord-archive-link-look/v1"`, guild id, account pubkey, kind,
+evidence id, `look` as one byte, `n` as eight bytes, length-prefixed. `n` is a
+counter the member's client raises on every change. A client keeps one look
+record per key and evidence id, the one with the highest `n`; on equal `n`,
+`false` wins. Stored only if it verifies under `key` and names evidence that
+key holds in the current table. Gossiped as `link_look` and carried in sync
+with the unlinks. No date anywhere.
+
+A row is drawn with the current look only if **all** of these hold, checked
+by the reading client each time:
+
+1. the persona's entry is valid, with living evidence, and no conflict
+   (PERSONAL-INVITES 8.3 rule 3);
+2. the entry is **confirmed**. An unconfirmed invite link never changes how a
+   row reads;
+3. the highest look record for that key and evidence says `true`;
+4. the account is seated in the guild now;
+5. the table does not carry `"look": "archive"` (below).
+
+If any fails, the row is drawn as 2.6 describes. Withdrawal, the owner's
+unlink, leaving the guild and a ban therefore all restore the archive's name
+at once, with no further act.
+
+Is it safe? It reverses "a linked author keeps the archive's name", so the
+question is what a false or hostile link could now do to how history reads.
+
+- It changes a label, never a word. The text, dates, order, reactions and
+  attachments of the archive are untouched and stay under the owner's
+  signature over the manifest.
+- The archive's name is always on the row. A reader always sees who the
+  export said wrote it, without opening anything.
+- It applies only to links the owner confirmed, one key per persona, never to
+  a persona in conflict and never to an unconfirmed link. A member cannot put
+  their face on anyone's history by their own act: the owner has to have
+  confirmed that persona for that key. A member who lied to the owner to get
+  a link could mislead readers with the link alone; the current look adds a
+  face to a lie the owner already signed, and the owner's unlink removes both.
+- A member who later takes a misleading name ("Avicenna", "Admin") shows it on
+  their old rows too. That is the power every member already has over their
+  live messages, which also follow the current name, and it is governed the
+  same way: nicknames a moderator can set, and removal.
+- It cannot outlive the member. Rule 4 returns the rows to the archive's name
+  when the account leaves.
+
+So: safe **per member**, on those five rules. It is not a guild default and
+the owner cannot turn it on for anyone. He can turn it **off** for the guild:
+the table's optional top-level field `"look": "archive"` makes every client
+ignore look records and draw archive names. Absent means members choose. This
+is the one place the owner outranks the member's choice, and only towards the
+archive as imported.
+
+Every link and unlink the owner publishes is also written to the moderation
+log as an audit-only governance op, `link_add` or `link_remove`, with the
+member's fingerprint in `Target` and the persona's name in `Name` (existing
+fields; a new type is wire-safe, a new field is not). "Who linked Malik to
+those messages, and when" then has the same answer as "who deleted
+#introductions".
+
+### 2.11 What the owner's machine needs
+
+The manifest holds names and portraits and no Discord ids; the mapping from a
+Discord id to an author index existed only inside the import run. The author
+map of PERSONAL-INVITES 6.1 writes it down at import. Benzene was imported
+before that existed, so the first build also needs the map **for an archive
+already imported**:
+
+**Migration → Locate the export** takes the export directory, runs the
+importer's scan over it without importing anything, and rebuilds the author
+table in the order the import did. It accepts the result only if the table
+has the same length as the manifest's and every index has the same name and
+the same portrait hash; otherwise it says the directory is not the export this
+archive was made from and stores nothing. The map is kept in the owner's
+sealed store, never in the manifest and never gossiped. It remembers the
+export directory so 2.9 can find original pictures.
+
+Without a map everything in this section still works; the owner loses the
+Discord id shown in the queue, the server-id check on the message link, and
+the full-size pictures.
+
+### 2.12 What is not in the first build
+
+- **The signed claim line** (`CONCORD-LINK v1 g=… s=…`) posted in Discord and
+  found in an export or by a bot: `claim` evidence, PERSONAL-INVITES stage
+  S16. It is the path a member can use when they want a link other people can
+  check without the owner's word, and the path for a server whose owner runs a
+  claim window before exporting. Its grammar moves to that stage and is
+  re-derived there from the acceptance string, with the persona's name and
+  portrait hash in place of the lower-cased username; the five checks of the
+  earlier draft stand, less the time window.
+- **The bot** (4.2). Its place is to make check 2 of 2.4 for the owner: it
+  reads the author id Discord's gateway reports for the post and matches it to
+  the author map. Its result would be recorded as `basis: "bot"`.
+- **Personal invites**: `invite` evidence, stages S4 to S8.
+- **Carrying links across a re-import.** The signatures survive it by design;
+  resolving entries to the new indexes from the new author map is one function
+  in the import, done when a second import is actually wanted.
+
+### 2.13 Build order
+
+Three slices. Each ships alone and leaves the product working. Slice 1 is
+PERSONAL-INVITES stage S3 plus the hand path; it is **core** (it decides who
+is shown as whom) and gets the security code review before release. Nothing
+here changes a profile except the explicit act in slice 3.
+
+**Slice 1. The owner links himself and confirms others by hand, on a guild
+already imported.**
+
+1. *Records and verification* (`internal/app/chronlink.go`, new). The claim
+   string and record (2.2); the code; `hand` evidence and the table of
+   PERSONAL-INVITES 8.2 with `invite` and `claim` kinds parsed and not
+   produced, `declined`, `look` policy parsed; unlink records with the empty
+   Discord id for `hand`. The table is stored, served and verified as raw
+   bytes, as manifests are; ingest gates on the effective owner; highest valid
+   `seq` wins.
+2. *Transport.* Meta types `link_table`, `link_claim`, `link_unlink`; the
+   three sets in the sync payload and digest, beside `Chronicles`. Any member
+   may relay any of them; each proves itself.
+3. *Store.* Tables for the current link table per guild, pending claims,
+   unlinks; the owner-local author map in the sealed store.
+4. *Core RPCs*, on `Service`, then the bridge, Wails, HTTP and mobile
+   surfaces:
+   - member: `ChronicleAuthors(guild, query, limit)`,
+     `ChronicleLinkClaim(guild, chronicle, author, discordName)` returning the
+     claim id and code, `ChronicleLinkMine(guild)`,
+     `ChronicleLinkWithdraw(guild, claimID)`;
+   - owner: `ChronicleLinkQueue(guild)`,
+     `ChronicleLinkConfirm(guild, claimID, basis, pastedText, messageLink)`,
+     `ChronicleLinkDecline(guild, claimID)`,
+     `ChronicleLinkRemove(guild, author)`,
+     `ChronicleLocateExport(guild, dir)`;
+   - reading: `ChronicleMessageView` and search hits gain `authorIx` and a
+     `link` object (member fingerprint, basis, dates, post, seated);
+     `ChronicleLinks(guild)` for the cards and the roster line.
+5. *Interface.* The archive card from picture and name with the states of
+   2.6; the claim sheet; **Link my Discord history** in the guild menu;
+   **Migration → Link requests** and **Locate the export** in guild settings;
+   the link mark on archived rows; the roster line; `from: me`.
+6. *Tests.* Golden vectors for the claim string, the code, the unlink and the
+   table signature. Table ingest: wrong signer, dethroned owner, lower `seq`,
+   raw bytes through a stub that drops unknown fields, one bad entry dropped
+   alone, signed name or portrait differing from the manifest's, two entries
+   for one author shown unlinked. Claims: non-member, banned member, fifth
+   pending, replay into another guild, another key's signature. Unlink kills a
+   pending claim and a published one, across a later edition that re-adds it
+   and for a member who joins afterwards. Confirm refuses a pasted text with
+   another claim's code, a message link from another server, and a conflict.
+   **The owner's profile record is byte-identical before and after linking
+   himself.** Locate the export refuses a directory whose authors differ.
+   Decoder fuzzing and caps.
+7. *End to end* (the `scripts/e2e` harness, three peers, the invented cast):
+   owner imports a fixture export, locates it, claims and confirms his own
+   persona; a member claims from the archive card, the owner confirms from a
+   pasted post; the third peer, offline throughout, comes online and sees both
+   links with their lines; the member leaves the persona and all three show it
+   unclaimed; the owner cannot re-publish it.
+
+**Slice 2. The current look** (2.10). Look records, their lane and sync set;
+the five drawing rules in one function used by rows, search hits and pins; the
+table's `look` policy and its switch in Migration; the `link_add` and
+`link_remove` audit ops. *Tests:* each rule alone turns the look off; highest
+`n` wins and `false` wins a tie; a look record for evidence the key does not
+hold is not stored; an unconfirmed `invite` entry never draws the look; the
+archive's name is present in the row's text in every state. *End to end:* a
+member turns it on, changes their name, and a second peer's archive rows
+follow; the member leaves the guild and the rows revert.
+
+**Slice 3. Use this name and picture** (2.9). The preview and apply; the
+owner's `picture` attachment at confirm time and for existing links; one
+Undo. *Tests:* apply is an ordinary profile record and nothing else is
+written; nickname-only leaves the profile untouched; a hostile `picture`
+(oversized, wrong type, with metadata) is refused or cleaned before preview;
+no picture is ever attached for an unlinked persona.
+
+Then PERSONAL-INVITES S4 onward, unchanged, producing `invite` evidence into
+the table slice 1 built.
 
 ## 3. Onboarding
 
-The order for Benzene:
+Benzene's final export and import are done, and no claim window was run
+before them. For Benzene, steps 2 to 4 below are history and every link is
+made by step 5: the hand-confirmed claim of section 2 now, the personal invite
+when it is built. The order below is for a server that has not exported yet.
 
 1. **Announce.** The owner posts the migration in Discord with the pinned
    instructions below, and creates the Benzene guild in Concord.
-2. **Claim window**, two to four weeks. Members install Concord, join with the
-   invite, make their claim, and post it in `#concord-link`.
+2. **Claim window**, two to four weeks, once the signed claim line exists
+   (2.12). Members install Concord, join with the invite, and post their claim
+   in `#concord-link`.
 3. **Final export.** The owner runs DiscordChatExporter with media over the whole
    server. Claims posted before this are in it.
 4. **Import** from the guild menu, **Import a chat archive**. The report lists the links
    made, the claims refused and why, and any conflicts to decide.
-5. **Late joiners** link through the bot or the owner (2.8).
+5. **Everyone else** claims inside Concord and the owner confirms by hand
+   (2.2 to 2.4).
 
 ### 3.1 The invite
 
@@ -278,9 +690,9 @@ Right after joining, a card at the top of the channel:
 > **Were you in Benzene on Discord?** Link your account and your old messages
 > show as yours. [Link my Discord history] [Not now]
 
-Link opens the claim: the username field, the generated line with a copy button,
-and one sentence on where to paste it. Until the import or the bot picks it up,
-the card says the claim is waiting, and offers to copy it again.
+Link opens the list of the archive's authors and, from the one they pick, the
+claim sheet of 2.2. Until the owner confirms, the card says the claim is
+waiting and offers the code again.
 
 ### 3.3 After the link
 
@@ -289,12 +701,11 @@ Once a link exists, the member is shown, once:
 > **12,345 of your Discord messages are linked.** Your first was in #salon on
 > 25 March 2021. [Take me there]
 >
-> Use your Discord name and picture here? **Malikovnikov's Rule** [Use name]
-> [Use picture] [Keep mine]
+> [Use this name and picture…] [Show my current look on my old messages]
 
-Both are opt-in, previewed, and one-time; nothing about the member's profile
-changes without a tap. The picture is the archive's small portrait, so it is
-offered only when the export had media.
+Both are the member's own choices, described in 2.9 and 2.10, and both stay
+available on the archive card afterwards. Nothing about the member's profile
+changes without a tap.
 
 ## 4. The Discord side (design only)
 
@@ -304,37 +715,40 @@ In a channel `#concord-link`, read-only except for posting claims:
 
 > Benzene is moving to Concord. To keep your messages as yours:
 > 1. Install Concord and join with this link: …
-> 2. In Benzene, choose **Link my Discord history** and type your Discord
->    username.
+> 2. In Benzene, choose **Link my Discord history** and pick your old name.
 > 3. Paste the line it gives you here, from this account.
 >
-> The line names your Discord username and your Concord key and is signed by
-> it. Posting it here is what links the two. It says nothing else about you.
+> The line is a short code that names your request and nothing else. Posting
+> it here from this account is how the owner knows the request is yours.
 > Nothing happens to your Discord account.
 
 ### 4.2 Bot
 
-A bot, run by the owner, that only reads `#concord-link`:
+Not in the first build (2.12). A bot, run by the owner, that only reads
+`#concord-link`:
 
-- On each message, it applies the checks in 2.3 against the author Discord
-  reports for the message, and reacts ✅ or ❌, replying with the reason on a
-  failure ("this claim names `alice`; you are `mallory`"; "expired").
-- It appends every valid claim, with the message id, author id and username, to
-  a log the owner's Concord client imports as link entries (2.8).
+- On each message carrying a code, it records the message id and the author
+  id Discord's gateway reports, and reacts to show it was seen.
+- It appends these to a log the owner's Concord client reads. The client
+  matches each code to a pending claim and the author id to the author map,
+  which is check 2 of 2.4 made by the gateway instead of by eye. The owner
+  still confirms; the basis is recorded as `bot`.
 - It needs the message-content intent for one channel, no other permission, and
   holds no Concord key. It deletes nothing, so the post stays visible as the
   evidence the link rests on.
 
-The bot is a convenience; the export alone is enough for everyone who claims
-before the final export.
+The bot is a convenience. The owner's own eyes are enough for a server of
+Benzene's size (63 authors).
 
 ## 5. Privacy
 
 - A member who does not opt in stays an archive author: a name, a portrait if
   the export had one, and their messages. Nothing about them is matched,
   inferred or published beyond what the old server's members could already read.
-- Posting a claim publishes, in Discord, that the account holds that Concord key.
-  The claim page says so before the line is shown.
+- Posting a code in Discord publishes that the account asked to be linked in
+  Concord, and nothing about which Concord key asked. Inside the guild, a
+  pending claim is carried to every member's client and shown only to the
+  claimant and the owner (2.2).
 - **Anonymisation on request.** A member may ask the owner to anonymise them in
   the archive. The owner adds their Discord id to an `anonymise.txt` file in the
   export directory and imports again. Two modes:
@@ -351,29 +765,286 @@ before the final export.
 
 ## 6. Recommendations
 
-1. Build the claim (2.2, 2.3) and the link table (2.5) together, after review.
-   They are small; the review is the long part.
-2. Ship the onboarding card (3.2) and the post-link offer (3.3) with them. A link
-   no member is asked to make is a link nobody makes.
-3. Run the claim window before the final export, and rely on the export rather
-   than the bot for the bulk. Build the bot only if late joiners turn out to be
-   many.
-4. Add `anonymise.txt` support to the importer before announcing, so the answer
-   to "can I be left out" is yes on day one.
+1. Build section 2 in the three slices of 2.13. Slice 1 first: the owner links
+   himself and confirms others by hand on the guild already imported.
+2. Ship the onboarding card (3.2) and the post-link offer (3.3) with slices 2
+   and 3. A link no member is asked to make is a link nobody makes.
+3. Build the signed claim line and the bot only for a later server that can
+   run a claim window before its export, or if hand-confirming turns out to
+   be a burden. For Benzene it will not.
+4. Add `anonymise.txt` support to the importer, so the answer to "can I be
+   left out" is yes.
 5. Ask the owner's exporter (or a small helper) to record channel positions and
    categories next to the DCE export; the importer already honours `position`.
 
-## 7. For the reviewer
+## 7. Review record
 
-The parts that decide who speaks as whom:
+Section 2 was reviewed on 13 December 2026. The findings are folded into the
+text; the table at the head of section 2 lists what changed. For the code
+review of slice 1, the parts that decide who is shown as whom:
 
-- the claim grammar and the signed string (2.2), including the choice of the
-  account key over device keys;
-- the five checks, especially check 3, the username on the claim's own message
-  (2.3);
-- the conflict rule for one Discord account claimed by two keys (2.4);
-- the link table's split of trust between the member's signature and the
-  owner's (2.5), and the unlink;
-- the owner-confirmed path for late claims and how it is labelled (2.8);
+- the claim string, and that the name and portrait hash it signs are compared
+  with the author the entry points at, by every client (2.2, 2.4);
+- that a pending claim changes nothing anyone but the claimant and the owner
+  can see (2.2);
+- the two things the owner checks by hand, and that the client compares the
+  code itself and never by eye (2.4);
+- that a hand link is refused while it would be a conflict (2.4);
+- that an unlink kills its claim id for good and needs no owner (2.8);
+- that linking never writes a profile, and adopting is a separate, ordinary
+  profile change (2.5, 2.9);
+- the five rules under which a row may show the current look, and that the
+  archive's name is on the row in every state (2.10);
 - that a link never makes archived mentions resolve or archived rows
-  interactive (2.6).
+  interactive (2.1).
+
+Section 1a has not been reviewed. Section 8 is a design for the owner to read
+and is not to be built yet.
+
+## 8. Coming back without your keys (design only)
+
+**Not to be built until the owner has read this section and taken the
+decisions listed in 8.9.** Nothing in it is implemented and nothing in the
+build order of section 2 depends on it.
+
+The case, in the owner's words, condensed: a friend joins Benzene, leaves,
+and comes back two weeks later having lost his passphrase, his recovery
+phrase and his device. The owner wants to revive at least his Benzene
+identity on a new key, and to shut the old passphrase, phrase and device out
+of it. He also saw the problem: whatever lets him do that lets him present
+anyone as anyone.
+
+### 8.1 What is possible and what is not
+
+An account **is** its key. The fingerprint, the safety numbers, every message
+signature, every direct conversation and every guild seat are that key's.
+There is no second copy of it anywhere by design (PERSONAL-INVITES 1.1: no key
+is ever issued, copied or escrowed), so when the member has lost the device,
+the passphrase and the phrase, the account is gone. FAQ: *there is no one to
+ask*. That stays true.
+
+Anyone who could give the account back would have to hold something that
+opens it, and whoever holds that can be the member: read their direct
+messages, sign as them in every guild. So:
+
+| | |
+|---|---|
+| **Not possible, ever** | A guild owner, a guild, or "any node that stores the whole history" recovering someone's **account**: the key, the direct messages, the seats in other guilds, the verified marks other people gave it. |
+| **Possible, and honest** | The owner **re-admitting a new key as the same member of this guild**, on his own word, visibly, with the old key retired in this guild only. |
+| **Possible, and already there** | Getting the **history** back. A re-admitted key receives the guild's history from the members who hold it, as any member does. Nodes that store everything can give back what was said; they cannot give back who someone is. |
+
+On "are guild identities ephemeral": in one sense they already are what the
+owner hopes. A seat in a guild is a fact the guild keeps (the roster, the
+roles in the governance log), not a secret the member keeps, and the guild
+can re-bind it. What is not ephemeral is the key, and nothing here makes it
+so. Separate keys per guild derived from the account would not help either:
+they are lost with the same phrase.
+
+What re-admission gives the new key that an ordinary fresh join does not is
+exactly one thing: **the statement of continuity**. Roles the owner could
+grant any newcomer by hand. The statement "this is the same person as that
+earlier member" is new, it is the owner's, and it is labelled as his for as
+long as it stands.
+
+### 8.2 Re-admission
+
+The friend installs Concord, makes a new account (new key **K′**) and joins
+Benzene by an ordinary invite. He is now an ordinary new member. Then:
+
+The owner opens the **old** member's card (the roster keeps members who left)
+and chooses **Re-admit under a new key…**, picks K′ from the current members,
+and reads a sheet that says what he is about to sign:
+
+> You are telling every member of Benzene that **Malik** (new key `7Q4F …`)
+> is the same person as the earlier member **Malik** (key `AB12 …`), on your
+> word. The earlier key is retired here and cannot come back. This is shown on
+> his card permanently and written to the log. It does not recover his
+> account, his direct messages or his other guilds.
+
+He types the member's name to confirm. His client issues one governance op of
+a new type, `reseat`, with the old fingerprint in `Target` and the new one in
+`Name` (existing fields; a new type is wire-safe). Only the **effective
+owner** may sign it; it is not delegable to any role.
+
+What every client does when it folds a valid `reseat`:
+
+| | |
+|---|---|
+| **The seat** | K′ takes K's seat: the join date shown is the original one, with the re-admission date beside it. |
+| **Roles** | K's roles at the time move to K′. K has none. |
+| **Nickname** | K's guild nickname moves to K′ unless K′ has set one. |
+| **The old key** | K is **retired** in this guild: removed from the group if it is still in it (an ordinary removal commit, so the group re-keys and K reads nothing new), refused at the door from now on, and its sync requests are refused. Retired is not banned and not kicked: `readmit` does not lift it. Only 8.4 does. |
+| **His messages** | Rows signed by K stay signed by K and are drawn under K′'s card: one person in the roster, the search filter `from:` covers both keys, and each old row carries a small mark, *sent with an earlier key*. K′ cannot edit or delete them; they are not K′'s signatures. |
+| **Links to the archive** (section 2) | Not moved. The consent in a link is K's signature and K′ never gave one. K′ claims the persona again and the owner confirms by hand, in the same sitting; the owner unlinks K's entry first. One mechanism, no exception to "no link without the member's own signature". |
+| **Channel access** | Whatever K′'s roles now give, granted the ordinary way. |
+
+What does not move, because it cannot: direct conversations, other guilds,
+safety-number verifications (anyone who had verified K sees K′ as unverified,
+and the card says why), and anything K sealed for itself.
+
+For builds that do not know `reseat`, the owner's client also issues the
+ordinary ops that carry the enforcing half: `remove_member` for K and
+`role_assign` for K′. An older client then sees a member removed and a member
+promoted, which is true, and misses only the label.
+
+### 8.3 What every member sees
+
+Re-admission cannot be done quietly, by construction:
+
+- it is a governance op, replayed by every member's client from the log; there
+  is no other way for the seat to move;
+- every client posts a system line in the guild's first channel when it folds
+  the op: *"**Avicenna** re-admitted **Malik** under a new key. Earlier key
+  `AB12 …` is retired here."*;
+- K′'s card carries, permanently and in this guild: *"Re-admitted by
+  **Avicenna** on 13 December 2026. Previously `AB12 …`."* It does not age
+  out and K′ cannot remove it;
+- it is in the moderation log.
+
+A label that says "the owner's word" on something only the owner can know is
+the honest form of this feature. A version without the label would be the
+impersonation tool the owner was worried about.
+
+### 8.4 If the old key was never lost
+
+The old key may still exist: the owner was fooled, or made a mistake, or the
+"lost" device was stolen and is in someone's hands.
+
+K's client learns of the re-admission when its next request to the guild is
+refused with the reason and the op. It asks its holder:
+
+> Benzene's owner re-admitted someone else as you on 13 December 2026.
+> [That was me, on my new device] [I never lost this key]
+
+**I never lost this key** signs a **contest**: `"concord-reseat-contest/v1"`,
+guild id, the `reseat` op's hash, K's public key. K is outside the group, so
+the contest travels in the one request a retired key may still make: the door
+refuses admission and accepts a valid contest, and the member who took it
+gossips it. It proves itself; anyone may relay it.
+
+A contest does **not** undo anything on its own. If it did, a thief holding
+the stolen device would undo the owner's remedy for exactly the theft. What
+it does:
+
+- every client marks K′'s card and the system line: *"Contested: the earlier
+  key says it was never lost."*;
+- the owner is notified and must answer with one of two ops:
+  `reseat_undo`, which returns roles and seat to K, lifts the retirement, and
+  leaves K′ an ordinary member with no claim to continuity; or
+  `reseat_uphold`, after which the card reads *"Re-admitted by **Avicenna**;
+  contested by the earlier key; upheld by **Avicenna** on …"*.
+
+Either way the members can see that two keys said they were this person and
+what the owner decided. One contest per `reseat`; the old key has no other
+power in the guild.
+
+### 8.5 Limits
+
+- One `reseat` per seat in any 30 days, by the ops' own times; a second one
+  inside that folds to nothing. A member who "loses everything" twice in a
+  month is a conversation, not a button.
+- A banned key cannot be the old side or the new side. Re-admission is not a
+  way around a ban.
+- The owner cannot re-seat himself. Ownership moves by transfer and by the
+  heir, which already exist.
+- K′ must be a seated member before the op. Re-admission binds; it does not
+  admit.
+- No chain is hidden: a seat re-admitted twice shows both earlier keys.
+
+### 8.6 Proof a member can set up in advance
+
+Everything above rests on the owner's word. A member can lower that, while
+they still have their key, by leaving something behind that later speaks for
+them. Then the label can say more than "the owner says so", and every member
+can check it.
+
+**A return key (build first).** The member chooses **Let me come back if I
+lose everything** in the guild. Their client makes a random secret, shows it
+as a short file or a line of words, and gossips a record signed by K:
+*"whoever holds the secret behind this public key may take my seat in this
+guild"*. Later the new key K′ presents a signature made with that secret over
+(guild, K, K′). Every client verifies it against K's own record. The owner
+still issues the `reseat`, and the card reads *"Returned with his own return
+key, re-admitted by Avicenna"*. The old key authorised it in advance, so no
+contest is possible.
+
+Why this and not the recovery phrase: the return key opens **one seat in one
+guild** and nothing else. It can be kept where the recovery phrase must never
+be: mailed to oneself, in a notes app, with a friend. Someone who steals it
+gets a labelled seat in Benzene and no account, no direct messages, no other
+guild.
+
+This is also the honest form of the **email** idea. The owner floated: a
+member links an email address, and switching the account needs a recovery
+sent to that address. For Concord to send that mail, something must send it
+and something must decide the right person answered. There is no central
+server, so it would be the owner's node (then it proves nothing to anyone but
+the owner, who now also holds members' addresses) or a project-run service
+(then Concord has a server that knows who is in which guild, against "what the
+developer collects: nothing"). Either way the trust moves to the mail
+provider, who can read the message. A member who **mails the return key to
+himself** gets the same convenience with none of that: no sender to run, no
+address disclosed to anyone, and the mail provider's reach limited to one
+guild seat, by the member's own choice.
+
+**Friends who vouch (build second).** The member names, in a record signed by
+K, some members as guardians and a number: *"any 2 of Layla, Omar and Zayd may
+say a new key is mine here."* Later those members each sign *"K′ is K"* from
+their own clients, after talking to him. With enough valid vouches every
+client can check the result itself: *"Returned on the word of Layla and Omar,
+re-admitted by Avicenna"*. Nothing secret has to survive on the member's side
+at all, which is the only option that fits someone who really has lost
+everything, and it suits a guild of friends. The guardians must be named in
+advance by K: "any two members" would let two throwaway accounts vouch.
+
+**A sealed note held by the guild (never).** The account seed, or anything
+that opens it, encrypted under a passphrase and stored by members or by
+always-on nodes. Every holder can guess at the passphrase offline for ever,
+and the person it is meant to help is the one who has forgotten the
+passphrase. The account backup file (PERSONAL-INVITES 3.3) already covers the
+member who kept the phrase.
+
+**Never, in any form:** escrow of an account key with the owner, the guild or
+the project; a mail-sending service run by the project; recovery that anyone
+but the owner can trigger without a proof K set up itself; a re-admission that
+carries no label.
+
+### 8.7 Threats
+
+| Threat | Outcome |
+|---|---|
+| The owner presents a stranger as an old member | Possible; it is his word and labelled as his, permanently. The old key, if it exists, contests. Nobody's account is touched. |
+| Someone talks the owner into it ("it's me, I lost my phone") | Same label. The 30-day limit and the typed name slow it; a return key or guardians remove the need to trust a story. |
+| The owner's key is stolen | The thief can do this and everything else an owner can. Not made worse. |
+| A thief holds the lost device and its passphrase | The owner's `reseat` retires that key in the guild. The thief may contest; the owner upholds; all visible. |
+| A return key is stolen | A labelled seat in one guild. K, if still held, sees it and contests; the owner undoes it. |
+| Guardians collude | A labelled seat, named as their word. Choose guardians accordingly. |
+| A re-admitted key reads old direct messages | No. Nothing outside the guild moves. |
+
+### 8.8 Recommendation and build order
+
+Build guild-scoped re-admission with its label and its contest, then the
+return key, then guardians. Do not build email recovery or any escrow.
+
+1. `reseat`, `reseat_undo`, `reseat_uphold` in the governance fold; retirement
+   at the door and in sync; the seat's key chain; the system line, the card
+   label, the *earlier key* mark on rows; the owner's sheet. The contest
+   record and its one request at the door. Core: security code review, and a
+   model beside the existing ones with the lemmas: no `reseat` without the
+   effective owner's signature; a retired key is admitted by no honest
+   committer; a fold that shows K′ in K's seat always shows the label; a
+   contest never changes the seat.
+2. The return key: record, proof, verification by every client, the wording.
+3. Guardians: designation, vouches, threshold check.
+
+### 8.9 For the owner to decide before any of it is built
+
+| # | Question | Recommendation |
+|---|---|---|
+| G1 | Build re-admission at all? | Yes. It is the honest version of what was asked, and it adds no power over anyone's account. |
+| G2 | A waiting period before a re-admission takes effect, so the old key can object first? | No. Same answer as for links: effective at once, labelled, contestable. A hold punishes the common honest case. |
+| G3 | May the old key's contest undo the re-admission by itself? | No. It marks; the owner decides. Otherwise a stolen device undoes the remedy. |
+| G4 | Who may re-admit? | The owner only, not a role. |
+| G5 | Email recovery | Do not build. Offer the return key, which a member may mail to himself. |
+| G6 | Return key and guardians: both, and in that order? | Yes. The return key is small; guardians are the one option for someone who kept nothing. |
+| G7 | The 30-day limit per seat | Keep. |
