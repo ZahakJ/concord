@@ -1,0 +1,1797 @@
+# The Discord bridge
+
+This is the design for keeping a Discord server and a Concord guild in step
+while both are in use. `docs/MIGRATION-DISCORD.md` moves a server once: the
+history arrives as an archive and the people link themselves to it. That
+leaves a gap in time. Until the last member has moved, people still talk on
+Discord, and a guild that shows none of it looks abandoned on the day it
+opens. The bridge closes that gap in two steps. The **mirror** carries
+everything said on Discord into Concord, continuously, starting where the
+import stopped. The **two-way bridge**, turned on channel by channel, also
+carries what is said in Concord to Discord, so the two rooms are one
+conversation.
+
+It was written for Benzene (about 700,000 messages, 47 channels, 20 GB of
+files, already imported) and nothing in it is specific to Benzene.
+
+Sections marked **[security review]** decide who may be shown as whom, what
+leaves end-to-end encryption, or how untrusted bytes are read. They are
+reviewed before they are built. Nothing here is built yet.
+
+## 0. The design in one page
+
+1. **A bridge is a member.** It is a bot identity of its own, invited like any
+   bot, marked as a bot, and named as the guild's bridge by a record only the
+   owner can sign. It reads the channels it is let into and no others. Kicking
+   it stops it.
+2. **It runs in a process of its own, on a machine the owner chooses.** The
+   Concord binary gains a mode, `concord --bridge`. The desktop app starts it
+   as a child process, or the owner runs it on a machine that stays on. The
+   Discord bot token lives in that process's sealed store and nowhere else.
+   The process that holds the owner's account key never opens a connection to
+   Discord, and no member's client ever does.
+3. **A mirrored message is an ordinary live message with an origin.** The
+   bridge sends it; a signed field says which Discord message and which
+   Discord author it stands for. Clients draw it under the Discord author's
+   name with a Discord mark, and honour that field only from the bridge the
+   owner named.
+4. **Message ids are derived, not remembered.** The Concord id of a mirrored
+   message is a keyed hash of the Discord message id. Sending the same
+   Discord message twice produces the same Concord message, so a crash, a
+   restart or a replaced machine cannot make a duplicate.
+5. **The archive is the cursor.** Every archived message carries its Discord
+   id, so the bridge reads the point to continue from out of the archive
+   itself. Benzene continues from its last imported message with no gap and
+   no overlap.
+6. **Nothing leaves Concord unless the sender's own client marked it.** A
+   message is relayed to Discord only from a channel the owner declared
+   two-way, and only if the client that sent it showed its user the label
+   and set the outgoing mark. A client too old to show the label cannot set
+   the mark.
+7. **What members are told comes from the owner's signed record,** not from
+   the bridge. The label on a bridged channel, the notice when it is turned
+   on and the list of what is mirrored are drawn by each client from guild
+   state. The bridge cannot hide them.
+
+Two limits are stated here once. A bridge cannot make Discord private: what
+is relayed to Discord is held by Discord in plain text. And no design stops a
+member from copying a channel elsewhere by hand or with a silent bot; what
+this one guarantees is that the declared bridge relays only what was marked,
+and that every client shows what was declared.
+
+## 1. Who runs it, and where the token lives
+
+### 1.1 The bridge process
+
+`concord --bridge` is the headless core with a bot identity, as `concord
+--bot` is, plus the bridge runner (section 4) and one network adapter. It has
+its own data directory, keystore and passphrase. One data directory is one
+bridge, and one bridge serves one guild and one Discord server.
+
+It does not use the JSON bot interface of `docs/BOTS.md`. That interface
+cannot create channels, roles or emoji, and a mirrored message needs a field
+it does not carry. The runner calls the core in process. The bridge is
+otherwise a bot in every sense the guild knows: it declares itself one, the
+owner's client marks it, and a channel that keeps bots out keeps it out.
+
+There are two ways to run it, and the wizard offers both.
+
+| | On this computer | On another machine |
+|---|---|---|
+| Who starts it | The desktop app, as a child process, with the app | The owner, with `concord --bridge`, under whatever keeps services running there |
+| Data directory | `<CONCORD_HOME>/bridges/<guild id>/` | `CONCORD_HOME` on that machine |
+| Passphrase | Random, kept in the owner's sealed store, handed to the child on a pipe | `CONCORD_PASSPHRASE`, as for a bot |
+| Token entry | Pasted into the wizard, passed to the child on a pipe | Typed at that machine's terminal: `concord --bridge setup` reads it without echo |
+| Live when | The app is running on that computer | That machine is up |
+
+A phone cannot host a bridge. A phone can do everything else: read the
+status, pause, resume and change which channels are mirrored, because those
+are records the owner signs from any of his devices (1.3) and the bridge
+obeys when it sees them. No screen on a phone waits for an answer from the
+host; it shows what the host last reported and when.
+
+### 1.2 Why not the owner's own account
+
+The owner's key would be simpler to build on: it can already create channels
+and sign archives. We do not use it for the mirror, for four reasons.
+
+- A bridge that is the owner holds the key to every channel. A bridge that is
+  a bot holds only the keys of channels it was let into, and that is enforced
+  by the channel encryption of DESIGN §7.7, not by the bridge's good conduct.
+- The machine that stays on is the machine most likely to be a rented one. It
+  should hold a bot's key, not the key that owns the guild.
+- Members can see a bot, open its card and read what it may read. They cannot
+  see a second role played by the owner's account.
+- The rule "honour an origin only from the named bridge" needs a sender that
+  is not also a person who chats.
+
+The cost is that the bridge cannot sign an archive, since only the owner
+can. Section 5.3 shows where that matters and what is done about it.
+
+### 1.3 Two records: the policy and the status **[security review]**
+
+**The bridge policy** is guild state, signed by the effective owner, carried
+on the meta topic and in sync like the link table, stored and verified as raw
+bytes, newest `seq` wins:
+
+```json
+{ "v": 1, "guild": "<full guild id>", "seq": 7,
+  "bridge": "<account pubkey of the bridge member>",
+  "net": "discord", "space": "<discord server id>", "spaceName": "Benzene",
+  "state": "on",
+  "rooms": [ { "channel": "<concord channel id>", "remote": "<discord channel id>",
+               "mode": "mirror", "local": false, "since": 1797120400 } ],
+  "auto": "ask",
+  "signer": "…", "signerKey": "…", "sig": "…" }
+```
+
+`state` is `on`, `paused` or `off`. A room's `mode` is `mirror` or `twoway`,
+or `ended` with an `until` time once it has been stopped (9.6). `local` says
+whether members may post in a mirror-only channel (7.4). `auto` says what
+happens to a channel created on Discord later: `ask`, `public` or `never`. At
+most one policy per network per guild, at most 512 rooms.
+
+Every client reads it, and four things follow from it and from nothing else:
+which sender's `origin` fields are honoured, which channels carry the
+mirrored or bridged label, which channels accept the outgoing mark, and the
+notices members see when any of that changes.
+
+**The bridge status** is a small record the bridge itself sends on the meta
+topic, at most once a minute when something changed and every five minutes
+otherwise:
+
+```json
+{ "v": 1, "guild": "…", "instance": "<8 random bytes, per start>", "at": 1797120460,
+  "state": "live", "queue": 0, "last": 1797120455,
+  "rooms": { "<concord channel id>": { "state": "live", "last": 1797120455, "behind": 0 } },
+  "need": [ "intent-content" ] }
+```
+
+It is accepted only from the policy's `bridge` key. `need` holds problem
+codes from the table in 9.5, never free text. Clients treat a status older
+than twelve minutes as *offline*. A status tells members whether the mirror
+is working; it grants nothing and nothing is decided from it except what is
+drawn.
+
+`instance` is the guard against two copies. A bridge that starts and sees a
+status from another instance less than twelve minutes old refuses to run and
+says where the other one is. Two copies would not duplicate messages (4.2);
+they would spend Discord's rate limits against each other.
+
+### 1.4 The token
+
+The bot token is the one secret Discord gives. Whoever holds it reads
+everything the bot can read and, once two-way is on, can post into the
+server.
+
+- It is stored in the bridge's sealed store, encrypted at rest like any
+  keystore content.
+- It is never written to guild state, a policy, a status, a log, an export of
+  settings, a crash report or the command line. The log redactor replaces
+  anything of a token's shape.
+- It is never sent to another peer, including the owner's other devices. A
+  bridge on another machine gets its token typed at that machine.
+- The wizard shows it once, masked to its last four characters afterwards.
+  There is no "reveal". To replace it, paste a new one.
+- **Disconnect** erases it and, before that, deletes the webhooks it created
+  on Discord, so nothing that can post is left behind.
+
+Webhook URLs are secrets of the same kind, since anyone holding one can post
+under any name, and they are kept the same way. So are the two keys of 4.2
+and 3.2.
+
+Moving a bridge to another machine is an export of its data directory sealed
+under a passphrase the owner types, imported there. The old copy erases
+itself when the export completes, and the instance guard covers the case
+where it did not.
+
+## 2. What the mirror carries
+
+The rule for content is the import's rule: what the import carries, the
+mirror carries, in the same shape, so a channel reads the same above and
+below the line where the archive ends.
+
+| From Discord | In Concord |
+|---|---|
+| A message | A live message from the bridge with an `origin` (3.1), drawn under the Discord author's name and portrait |
+| An edit | An edit of that message; the row shows "(edited)" |
+| A delete, a bulk delete | The message is deleted. Deletes are always honoured |
+| A reply | A reply to the mirrored message; when the target is in the archive, a quote of it, as the import draws |
+| A forwarded message | A quote of the forwarded text and its files |
+| Reactions | A count per emoji on the row, kept current (3.4). Who reacted is not carried, as in the import |
+| A pin, an unpin | The message is pinned or unpinned in Concord |
+| A thread, a forum post | A thread under the mapped channel, opened when the first message arrives; forum tags carried |
+| A picture, video, file, voice message | Downloaded by the bridge, cleaned, sealed and attached (section 6) |
+| A raster sticker | A picture. A Lottie sticker is its name in text |
+| A custom emoji | The guild pack's emoji of that name; a new one is added to the pack |
+| A link preview or bot embed | Its text (title, description, fields) as a quoted card. Pictures on third-party hosts are not fetched |
+| A mention of a user, role or channel | The name as text; a real mention when the user is a linked member (8.5) or the channel is mirrored |
+| `@everyone`, `@here` | Text that pings nobody |
+| A poll | Its question and options as text; results when it closes |
+| A new channel, a rename, a topic, slow mode, a move | Applied to the mapped channel, subject to `auto` and 7.3 |
+| A deleted channel | The Concord channel is kept, with its history, and marked as ended (9.6). The mirror never deletes a channel |
+| A role's name, colour, order | Applied to the display role the import made. Mirrored roles never carry permissions |
+| A member's nickname, portrait, roles | The persona record is updated (3.2) |
+| Join, boost and pin notices; typing; presence; voice | Not carried |
+
+What it deliberately does not do: it does not map Discord permissions onto
+Concord, it does not mirror direct messages, and it does not carry anything
+from a channel the owner did not select.
+
+**Changes to messages that are already in the archive are not applied.** An
+archive is a signed snapshot. If someone edits or deletes on Discord a
+message older than the import, the archived row stays as it was until the
+next import. The bridge records such deletes in a local list so the owner
+can see how many there are and apply them by importing again; question 8 in
+section 14 asks whether that should be made automatic.
+
+## 3. A mirrored message on the wire **[security review]**
+
+### 3.1 The origin field
+
+A mirrored message is a `domain.Message` sent by the bridge with one more
+field, inside the same signed, MLS-encrypted body as the rest:
+
+```json
+"origin": { "net": "discord", "mid": "<discord message id>", "pid": "<persona id>",
+            "name": "Malikovnikov's Rule", "t": 1797120455123, "bot": false, "part": 0 }
+```
+
+- `mid` lets replies, edits and re-checks find the message. Discord message
+  ids are already in the archive (`i` in each archived message), so
+  publishing them is nothing new.
+- `pid` names the author's persona (3.2). `name` is the author's name at the
+  time, used when the client does not hold the persona record yet.
+- `t` is when the message was written on Discord, in milliseconds. The
+  message's own `Sent` carries the same instant, so the row sorts where it
+  belongs. A client that receives a mirrored message whose `t` is more than
+  two minutes in the past treats it as backfill: no sound, no badge, no
+  notification. That is what makes catching up silent.
+- `part` is the index when one Discord message had to be split to fit
+  Concord's message size.
+
+The rules every client applies:
+
+1. `origin` is honoured only when the sender's account key is the `bridge` of
+   the guild's current policy, the policy names this `net`, and the channel
+   is one of its rooms or a thread under one. From anyone else the field is
+   ignored and the message is drawn as that sender's own.
+2. `name` passes the validation and length cap of an archive author's name.
+   `mid` and `pid` are held to fixed shapes. A message whose origin fails any
+   check is drawn as the bridge's own message with a mark that it could not
+   be attributed.
+3. A mirrored row always carries the Discord mark. No setting and no link
+   removes it. The row is not editable or deletable by anyone but the bridge
+   and those who may manage messages, as for any member's message.
+4. A mirrored row can be replied to and reacted to, because it is a live
+   message. That is the visible difference from an archived row.
+
+A build that predates the field shows every mirrored message under the
+bridge's own name. The conversation is then unreadable, so the wizard tells
+the owner how many members are on such a build where the client knows, and
+the "what's new" of the release that adds the bridge says to update.
+
+### 3.2 Personas
+
+A persona is one Discord author as the guild sees them, the word
+PERSONAL-INVITES already uses for an archive author. The bridge sends one
+record per author on the meta topic, and again when it changes:
+
+```json
+{ "v": 1, "guild": "…", "net": "discord", "pid": "<16 bytes, hex>", "seq": 3,
+  "name": "Malikovnikov's Rule", "avatar": "data:image/webp;base64,…",
+  "bot": false, "roles": ["<concord role id>"], "gone": false }
+```
+
+It is accepted only from the policy's bridge. The portrait is a small raster
+data URI under the 8 KiB cap of an archive portrait, redrawn by the bridge
+from the Discord avatar and validated by every client as a profile picture
+is. Roles are display only, as in the archive. A guild holds at most 8,192
+personas. The bridge sends at most one update per persona per ten minutes, so
+a Discord user cycling nicknames costs the guild nothing.
+
+`pid` is not the Discord user id. It is
+
+```
+first 16 bytes of HMAC-SHA256(k_persona,
+  "concord-bridge-persona/v1" | net | discord server id | discord user id)
+```
+
+with each field length-prefixed. `k_persona` is a random key made at setup
+and held by the bridge and by the owner's device. The migration design keeps
+Discord user ids out of everything members receive until a member consents
+to a link, and the mirror keeps to that. A member who was never in the
+Discord server sees a name, a portrait and messages, which is what a visitor
+to the server would see, and gets no handle that finds the account anywhere
+else.
+
+A persona and an archive author that are the same Discord account should be
+one person on screen. The owner's device knows both sides: it holds the
+author map (MIGRATION-DISCORD 2.11) and `k_persona`. It publishes the
+correspondence in the link table, as an optional top-level list
+`personas: [ { "author": 12, "pid": "…" } ]`, signed with the table. The
+bridge cannot publish it. With it, the archive card and the persona card are
+the same card, and "from: this person" in search spans the archive and the
+mirror.
+
+### 3.3 Edits, deletes and pins
+
+These are the existing actions, performed by the bridge on its own messages:
+an edit replaces the body, a delete removes the row, a pin needs the Manage
+messages permission the bridge's role carries. An edit is applied only if
+Discord's `edited_timestamp` is newer than the one the bridge last applied
+for that message, so replayed events change nothing.
+
+### 3.4 Reaction counts
+
+Discord reactions are counts, not people. The bridge sends them as a tally on
+its own message, a state update in the family of an edit:
+
+```json
+{ "kind": "tally", "target": "<concord message id>", "counts": { "👍": 4, ":benzene:": 2 } }
+```
+
+A tally is accepted only from the bridge, only for a message it sent, with at
+most 20 emoji and counts capped at 9,999. The bridge sends at most one tally
+per message every five seconds, so a reaction storm on Discord is one small
+update. The row shows the Discord count and the reactions of Concord members
+side by side under one chip per emoji, and the chip's tooltip separates them:
+*"4 on Discord · Malik and Sara here"*.
+
+## 4. The runner: cursors, order and idempotence
+
+The runner is the part of the bridge that is the same for every network. An
+adapter (section 10) turns a network into a stream of neutral events; the
+runner decides what to do with each one and remembers how far it got.
+
+### 4.1 State
+
+All of it is in the bridge's sealed store:
+
+| Table | Holds |
+|---|---|
+| `cursor` | Per remote channel and thread: the id of the last Discord message fully applied |
+| `sent` | Per Discord message: the edit time last applied, deleted or not, last tally. Rows older than the re-check window (4.5) are dropped; nothing depends on them, because ids are derived |
+| `out` | Per relayed Concord message: the webhook and Discord message ids it became, and its state (8.6) |
+| `rooms` | The channel map and each webhook |
+| `skipped` | Files not mirrored, and why |
+| `late` | Deletes and edits that arrived for archived messages (section 2) |
+
+### 4.2 Derived ids
+
+The Concord id of the message that stands for Discord message `mid` is
+
+```
+SendMessageOnce's id for sendID =
+  hex(HMAC-SHA256(k_id, "concord-bridge-msg/v1" | guild id | net | remote channel id | mid | part))
+```
+
+`SendMessageOnce` already exists and already makes a send safe to repeat: the
+same account, channel and `sendID` give the same message, and the store drops
+the second. So applying a Discord message is idempotent by construction. The
+bridge needs no table to answer "did I already send this", and a reply's
+target is computed from the id Discord names without a lookup.
+
+`k_id` is secret so that the id cannot be predicted. If it could, a member
+who saw a message on Discord could post their own message under that id
+first and have the bridge's copy dropped as the duplicate.
+
+### 4.3 One event
+
+For a new Discord message in a mirrored room:
+
+1. Drop it if it is the bridge's own (8.3) or of a kind that is not carried.
+2. Convert the body (section 6.1), fetch and seal its files (6.2).
+3. Send it with the derived id.
+4. In one local transaction, record it in `sent` and move the room's cursor
+   to its id.
+
+A crash before step 4 replays the event after restart, and step 3 then
+changes nothing. Events of one room are applied by one worker in the order
+of their Discord ids; rooms run side by side. A file that is slow to
+download holds its own room and no other.
+
+### 4.4 Starting, and continuing from an archive
+
+When a room is first mirrored the cursor has to be set. There are three
+cases, and the wizard states which applies.
+
+- **The guild has an archive that covers the channel.** The manifest names
+  the Discord channel each archived channel came from, and every archived
+  message carries its Discord id. The owner's device reads the newest page of
+  each channel, takes the highest id and hands the bridge the starting
+  cursors. The mirror starts with the message after it. The owner's device
+  does this reading, not the bridge, because it is the one that can also
+  check the archive against the export. No one types a date. An archive
+  made by an import that recorded no message ids has no cursor in it; the
+  wizard then asks for the export directory (**Locate the export**,
+  MIGRATION-DISCORD 2.11) and reads the last id of each channel from there.
+- **No archive, and the owner wants the history.** The wizard runs an export
+  and an import first (5.3), then this case becomes the first.
+- **No archive, and the owner wants only what is new.** The cursor is the
+  newest message at the moment of starting.
+
+After the cursor is set, every start, restart and reconnect is the same
+procedure:
+
+1. Open the gateway and begin buffering events.
+2. For every room, ask Discord for messages after the cursor, a hundred at a
+   time, and apply them in order until none are left.
+3. Apply the buffered events, skipping any at or before the cursor.
+4. From then on apply events as they arrive.
+
+The gateway is never trusted to have delivered everything. After any
+reconnect that was not a clean resume, steps 2 to 4 run again. Every six
+hours the bridge asks each room once for anything after its cursor, which
+costs one request a room and catches an event lost without a disconnect.
+
+### 4.5 What was missed while it was off
+
+New messages are recovered completely by 4.4, however long the bridge was
+off, as long as they still exist on Discord. Edits, deletes, pins and
+reaction changes made in that time were events nobody received. For those
+the bridge **re-checks**: after any downtime it fetches the last 200 messages
+of each room, or back to the start of the downtime plus a day if that is
+further, up to 2,000, and compares them with `sent`. A message that is gone
+is deleted, a newer edit time is applied, tallies and pins are set from what
+Discord now shows.
+
+A change made during downtime to a message older than that window is not
+seen. The owner can run **Re-check this channel** from the status page, which
+does the same over a range he chooses.
+
+### 4.6 Rate limits and outages
+
+The Discord client keeps each route's rate-limit bucket from the response
+headers, waits out `retry_after` on a 429, and holds the whole client under
+Discord's global limit with room to spare. It retries 5xx and network errors
+with exponential backoff from one second to five minutes, with jitter. The
+gateway reconnects with the same backoff, resumes when Discord allows and
+identifies again when it does not. A 401 is not retried: the token is wrong
+or was reset, and the bridge stops and says so.
+
+While Discord cannot be reached the status is `waiting`, with the time it
+began. Nothing is lost, since the cursors have not moved. When Concord's
+side has no peers online, the bridge still stores what it sends and members
+receive it by sync when they connect, as with any member's messages.
+
+## 5. Catching up
+
+### 5.1 Three sizes of gap
+
+| Gap | Route |
+|---|---|
+| Up to 20,000 messages in the guild | The live path, as backfill (5.2) |
+| More than that, or a server never imported | An archive, built and signed on the owner's device (5.3) |
+| More than 20,000 after a long outage, in a guild that already has an archive | An archive extension (5.4) |
+
+Benzene writes about 330 messages a day, averaged over its life. Twenty
+thousand messages is two months of it, so every ordinary outage of its
+bridge is the first row.
+
+### 5.2 Backfill on the live path
+
+The messages are sent as in 4.3, each with its original time, at a paced
+rate that defaults to ten a second. Clients show nothing for them but the
+rows (3.1). The channel header shows the count remaining. The newest
+messages are not sent first: order within a room is kept, because a reply
+needs its target and because a reader scrolling up should not meet holes.
+
+### 5.3 A server that was never imported
+
+The wizard does what was done for Benzene by hand, as one flow:
+
+1. **Export.** The bridge process writes a DiscordChatExporter-format
+   directory with `guild.json` and `assets/`, the layout `internal/chronimport`
+   already reads and the layout the Binary bot's `archive server --dce`
+   produces. The work is the same: channels in sidebar order, threads found
+   under their parents, messages in parts of 10,000 with a checkpoint after
+   each, files downloaded four at a time, everything resumable. It runs in
+   the bridge process because that is the process allowed to talk to Discord.
+2. **Import.** The owner's device imports the directory with the existing
+   importer: dry run, sizes against free disk, the archive signed by the
+   owner, every file pinned.
+3. **Mirror.** The cursors come from the new archive (4.4), and the messages
+   written during the hours the export took are the first backfill.
+
+An owner who already has an export, from Binary or from DiscordChatExporter,
+points the wizard at it and skips step 1.
+
+### 5.4 Archive extensions
+
+The store keeps several archives per guild and the format allows them; the
+reading surface shows one. Showing several in order, a first archive and
+later extensions each beginning where the previous one ended, is a slice of
+its own (S12) and is needed only for the third row of 5.1. Until it exists a
+gap over the threshold is still mirrored on the live path, at the paced rate
+and with a warning of how long it will take; nothing is skipped.
+
+## 6. Untrusted content and media **[security review]**
+
+Everything that arrives from Discord was written by people who are not
+members, on a system with other rules. It gets the gates the import gives an
+export, applied by the bridge before anything is sent, and the client-side
+rules of section 3 hold whether or not the bridge applied them.
+
+### 6.1 Text
+
+- The body goes through the importer's sanitiser (`internal/chronimport/
+  sanitize.go`) unchanged in purpose: no `concord://` token written by a
+  Discord user survives as a token, `@everyone` and `@here` ping nobody, and
+  the other in-band forms it defangs stay defanged. The only tokens in a
+  mirrored body are the ones the bridge itself made for files it sealed.
+- Discord markdown is translated to Concord's where they differ. Mentions,
+  channel references, timestamps and custom emoji are resolved to text or to
+  the Concord form by the bridge.
+- A gateway frame is read under a size cap, a message under a cap on body
+  length, embeds (10), attachments (10), stickers (3) and fields per embed
+  (25). What is over a cap is dropped and counted, and the message still
+  arrives.
+- Names pass the archive author rules. Nothing from Discord is ever used as a
+  file name or a path on disk.
+
+### 6.2 Files
+
+- Downloads go only to Discord's own file hosts over HTTPS, by an allowlist
+  of host names, with redirects off the list refused. A URL in message text
+  is never fetched; only attachments, stickers, emoji and avatars are.
+- The size cap is enforced on the bytes as they arrive, not on the length
+  Discord announces. A download that stalls for thirty seconds is abandoned
+  and retried later.
+- A file is written under a random name in the bridge's own temporary
+  directory, opened with the no-links, no-escape walk the importer uses
+  (`OpenLocalAsset`), and deleted when sealed.
+- The type comes from the first bytes, not from the name or the header. A
+  picture's dimensions are read from its header and checked against the
+  existing limits before anything decodes it. It then goes through the same
+  cleaning, scaling and preview steps as a picture a member sends (DESIGN
+  §11.3), and a video through the same container rules. A file those steps
+  refuse is mirrored as a file, not shown inline.
+- The sealed blob is an ordinary attachment. Members fetch it from the bridge
+  or from any member who has viewed it. No client contacts Discord to show a
+  mirrored message, so Discord never learns who reads what in Concord.
+
+### 6.3 Size and storage
+
+| Limit | Default | Set by |
+|---|---|---|
+| One mirrored file | 25 MiB | Owner, up to 500 MiB (the large-file path carries those) |
+| Files mirrored per day | 2 GiB | Owner |
+| Mirrored files kept pinned on the bridge machine | 20 GiB | Owner, against that disk's free space |
+
+A file over the per-file cap is not fetched. The message arrives with a line
+in its place, *"`lecture-04.mp4` (212 MB) was not mirrored. It is over this
+guild's 25 MB limit for mirrored files."*, and the file is listed in
+`skipped` so the owner can raise the limit and choose **Fetch skipped
+files**, for as long as Discord still has them. Hitting the daily budget does
+the same and says so.
+
+Mirrored files are pinned on the bridge machine as imported files are pinned
+on the owner's, in a pool of their own that does not count against the 1 GiB
+attachment cache. When the pool is full the oldest files are unpinned. They
+then live under ordinary cache rules on every device that holds them. The
+status page shows the pool, and warns at 80 per cent. The bridge refuses to
+start a catch-up whose files would not fit in the free space of its disk,
+and says how much it needs.
+
+## 7. Privacy and consent
+
+### 7.1 Who learns what
+
+| Party | Learns |
+|---|---|
+| Discord | That a bot application is connected to the server from the bridge machine's IP address. With two-way on: every relayed message, with the sender's Concord display name and picture |
+| Discord, about members' reading | Nothing. No member's client contacts Discord |
+| Concord members | What was said in the mirrored Discord channels, by whom as Discord shows it (name, portrait, display roles), from the moment of the import or the start |
+| Concord members, about Discord accounts | No user ids. Usernames only where a member has linked |
+| Discord members | With two-way on: the name, picture and messages of Concord members who post in a bridged channel. Never their key, fingerprint, other channels or presence |
+| The bridge machine | The token, everything in the channels the bridge is in, and the files it sealed |
+
+### 7.2 Discord members
+
+The people writing on Discord are the ones being copied. They should know,
+and Discord's developer terms require an application to say what it does
+with what it reads.
+
+- The wizard offers a notice to post and pin in the Discord server, and will
+  not start the mirror until the owner has either posted it or ticked that
+  members have been told another way. The text is in 9.3.
+- **Leaving the mirror.** A Discord member may ask not to be mirrored. The
+  owner opens the persona's card and chooses **Don't mirror this person**.
+  From then on their messages are not carried. He chooses what happens to
+  what was already mirrored: it is kept, or it is deleted from the mirror and
+  their name on replies to them becomes "a Discord member". This is the same
+  choice `anonymise.txt` gives for the archive, and one switch should set
+  both. A later slice lets the member do this themselves from Discord with a
+  command answered only to them (S11).
+- Deletes are always honoured, including while catching up: a message deleted
+  on Discord before the bridge reached it is never fetched at all.
+
+### 7.3 Channels that are private on Discord
+
+A bot sees every channel its roles let it see, which on many servers
+includes the moderators' room. Mirroring that into a channel every Concord
+member can read would be the worst mistake this feature could make, so:
+
+- The wizard reads each channel's permission overwrites and sorts channels
+  into *everyone on Discord can read this* and *only some roles can*.
+- Channels of the second kind are off by default and are never turned on by
+  `auto`. Each shows who can read it on Discord.
+- When the owner turns one on, its Concord channel is made restricted first,
+  visible to the owner and the bridge only, and the wizard says so. He opens
+  it to roles or people afterwards in channel settings. The same holds for a
+  channel that becomes private on Discord later: the mirror of it pauses and
+  asks.
+- Age-restricted channels are off by default and carry Concord's own mark
+  when turned on.
+
+### 7.4 Concord members
+
+Mirroring alone sends nothing of theirs anywhere. A mirror-only channel is
+read-only for members by default: the conversation is on Discord, and a
+reply typed in Concord would be a reply nobody there can see. The owner may
+instead allow posting (`local: true`); the composer then says the message
+stays in Concord.
+
+Two-way is where their words leave. Section 8.2 gives the rules, and 9.4 the
+words they are shown.
+
+## 8. The two-way bridge **[security review]**
+
+### 8.1 What it is
+
+Per channel, off by default, turned on by the owner. In a two-way channel a
+message a Concord member posts is also posted to the Discord channel through
+a webhook, under that member's name and picture. Discord shows it with the
+APP tag it puts on every webhook message. Edits and deletes follow. People on
+Discord answer as usual and the mirror carries the answers back.
+
+### 8.2 Leaving end-to-end encryption, and consent
+
+A two-way channel is not end-to-end encrypted in the sense the rest of
+Concord is. Between members it still is; but every message posted in it is
+handed to Discord in plain text and kept there. The design does not soften
+this.
+
+1. **The label comes from the policy.** A room with `mode: "twoway"` is drawn
+   by every client with the bridged mark in the channel list, a banner under
+   the header and a line above the composer (9.4). The bridge has no say.
+2. **Turning it on is announced.** When a client sees a policy edition that
+   makes a room two-way, it shows a notice in that channel, written by the
+   client from the signed record. Each member sees it the next time they
+   open the channel, however long after.
+3. **Each member agrees once per guild** before their first message in a
+   bridged channel is sent, on a sheet that says what leaves (9.4).
+4. **The outgoing mark.** A message a client sends into a two-way room after
+   that agreement carries `"out": "discord"` in its signed body. The bridge
+   relays a message only if it carries the mark, the channel is two-way in
+   the current policy, the sender is seated and is neither muted nor on the
+   relay block list (8.8). A client that predates the bridge cannot set the
+   mark, so its user's messages never leave. Such a user sees no label, and
+   that is why nothing of theirs is sent.
+5. **A member can refuse for good.** Privacy & safety has **Never send my
+   messages to Discord**. With it on, the member can still read and post in
+   bridged channels; their messages carry no mark, and their composer says
+   people on Discord will not see them.
+6. **Only what was written in the open after the switch.** Turning two-way on
+   relays nothing from before. Messages in threads of the channel are relayed
+   only if the thread exists on Discord.
+7. **Never from a restricted channel without the owner saying so twice.**
+   Making a restricted channel two-way shows who can read it in Concord and
+   who can read it on Discord, side by side, and asks for the channel's name
+   typed.
+
+What leaves with a relayed message: its text, its files up to the Discord
+server's upload limit, the sender's display name in that guild, and their
+picture. What never leaves: keys, fingerprints, the member list, reactions'
+authors, read state, typing, presence, and anything from another channel.
+
+### 8.3 Loops
+
+A message must not come back as its own echo, and two bridges must not feed
+each other. Four rules, each sufficient alone for the common case:
+
+1. Inbound, the bridge drops every Discord message whose `webhook_id` is one
+   of its own webhooks, and every message by its own bot user.
+2. Outbound, it never relays a message that carries an `origin`, and never
+   one it sent itself.
+3. Outbound needs the outgoing mark, which only a member's client sets on a
+   message that member typed.
+4. Both directions are keyed by ids (4.2, 8.6), so even a message that
+   slipped through is applied once.
+
+A guild has one bridge per network. Messages that came from one network are
+not relayed to another: Concord is not a hub between Discord and something
+else in this version.
+
+### 8.4 Names, pictures and impersonation
+
+The webhook lets the bridge post under any name and picture, which is the
+feature and the danger.
+
+- The name sent is the member's display name in the guild, cut to Discord's
+  80 characters, with the words Discord refuses in a webhook name replaced.
+- **A Concord member must not be able to pass as a Discord member.** Before
+  sending, the bridge compares the name, folded for case, width and
+  look-alike characters, with the names, nicknames and global names of the
+  Discord server's members. If it matches someone and the sender is not
+  linked to that Discord account (8.5), the name is sent as *"Name
+  (Concord)"*. The same folding refuses a name that imitates the bridge
+  itself or the server's bots.
+- The picture: Discord's webhook takes a URL it can fetch, and Concord
+  pictures are not on the web. The bridge uploads the member's picture once
+  to a private channel it creates on the Discord server (`concord-bridge`,
+  visible to the bot and administrators), and gives Discord that file's
+  address, refreshed before each use because Discord's file addresses
+  expire. No third host is involved. Whether Discord keeps showing the
+  picture on old messages after the address expires has to be confirmed by
+  the live test in slice S9; if it does not, the fallback is one webhook per
+  active member with the picture stored on the webhook itself, within
+  Discord's limit of webhooks per channel, and beyond that the name alone.
+- Mentions are sent with `allowed_mentions` naming exactly the Discord users
+  the bridge resolved. `@everyone`, `@here` and role mentions typed in
+  Concord arrive on Discord as text and ping nobody, whatever permissions the
+  webhook has.
+
+### 8.5 Linking
+
+Linking is MIGRATION-DISCORD section 2 and its one table. The bridge adds
+two things to it and changes none of its rules.
+
+**A linked member's Discord messages are shown as linked.** A mirrored row
+whose persona corresponds to a linked archive author (3.2) is drawn as the
+archive draws a linked author: the persona's name and portrait, the link
+mark, and the member's profile one click away. If the member chose **Show my
+current look** (2.10), their current name and picture are used, with the
+Discord mark and "as *persona name*" still on the row. A mention of that
+Discord account in a mirrored message becomes a real mention of the member,
+so they are notified in Concord.
+
+That is more than the member agreed to when they claimed an archive: it now
+covers what that Discord account writes from today on. Whoever controls the
+Discord account speaks under the link. So it needs its own consent:
+
+```
+"concord-bridge-link-live/v1"
+guild id | net | evidence id of the link | account pubkey | on (1 or 0) | n
+```
+
+signed by the member's account key, gossiped and kept as the `look` record
+is, highest `n` wins. Without it, the link covers the archive only and live
+rows from that persona stay unlinked. The claim sheet gains one sentence and
+a ticked box when a bridge is on (*"Also show what this account posts on
+Discord from now on as linked to me"*), and members who linked before the
+bridge see a card asking once. Withdrawing the link withdraws this with it.
+
+**A persona that exists only in the mirror** (someone who joined Discord
+after the import) can be claimed the same way an archive author is, with the
+persona id in place of the author index and the same two checks by the
+owner. The signed string and the table field are specified with slice S10
+and reviewed there.
+
+**A Concord member who never used Discord** needs none of this. In a two-way
+channel they appear on Discord through the webhook under their Concord name.
+
+**A member who is on both** and posts in Concord appears on Discord through
+the webhook, not as their Discord account; a bot cannot post as a user. When
+they are linked the name is sent without the "(Concord)" suffix even though
+it matches their own Discord name, and a mention of them typed in Concord
+becomes a real Discord mention of their account. The Discord id this needs
+is the one in their link entry, which they consented to publish.
+
+### 8.6 Delivery, edits and deletes
+
+The `out` table gives each relayed message a state: *waiting*, *sent*,
+*failed*.
+
+- **Send.** The bridge writes the row as waiting, then executes the webhook
+  and records the Discord message id it returns. A Concord message longer
+  than Discord's 2,000 characters is split at paragraph or sentence ends and
+  the row holds every part.
+- **A crash between the two** leaves a waiting row. On restart the bridge
+  reads the webhook's recent messages in that channel and matches each
+  waiting row by sender name and a hash of the text. A match is recorded as
+  sent. No match means it was never accepted, and it is sent. This is the one
+  place a duplicate is possible in principle, when two identical messages
+  from one sender straddle a crash, and the match rule makes that case
+  resolve to one message.
+- **Edit.** An edit of a relayed message edits the webhook message. If the
+  new text needs more or fewer parts, parts are added or deleted.
+- **Delete.** A delete in Concord, by the author or a moderator, deletes on
+  Discord.
+- **Reply.** A webhook cannot make a Discord reply. The message begins with a
+  small line naming who is answered, the start of their message, and a jump
+  link to it. The other way, a Discord reply to a relayed message becomes a
+  real Concord reply to the member's own message, since `out` maps it back.
+- **Reactions.** A bot can react only as itself. When any Concord member
+  reacts to a message that exists on Discord with an emoji Discord knows, the
+  bridge adds that reaction once, and removes it when the last such reaction
+  goes. The tally (3.4) leaves the bridge's own reaction out, so nothing is
+  counted twice.
+- **Files.** The bridge fetches the blob and uploads it with the message when
+  it fits the Discord server's upload limit. A larger file is sent as a line,
+  *"📎 `talk.mkv` (480 MB), shared on Concord"*. There is nothing to link to,
+  and the sender's composer says so before sending.
+- **Failure.** When a message cannot be delivered the bridge sends a receipt
+  naming the message and a code from 9.5. The author and those who manage
+  messages see *Not sent to Discord* under the message, with the reason and
+  **Try again**. Success is silent.
+
+A message deleted on Discord by a Discord moderator after it was relayed
+stays in Concord: Discord's moderators are not this guild's. The author sees
+*Removed on Discord* under it, and the status page counts such removals.
+
+### 8.7 The rate cap towards Discord
+
+| Limit | Value |
+|---|---|
+| One member | 5 messages in 5 seconds, 20 a minute |
+| One channel | 25 a minute, under Discord's own limit for webhooks |
+| Waiting queue per channel | 200 messages, 10 minutes old at most |
+
+Over the member limit, the member's later messages wait; over the queue,
+they fail with the receipt of 8.6. A 429 from Discord is obeyed exactly. The
+caps are the bridge's own and hold even if a member's client is modified,
+because the bridge is the only thing that can post.
+
+### 8.8 Moderation across the two
+
+- Concord's owner and moderators can put a member on the **relay block
+  list**: their messages stay in Concord. It is a list in the policy, so the
+  member's client knows and says so in the composer.
+- A member muted in Concord is not relayed.
+- A Discord moderator who wants a Concord member stopped has two means
+  today: delete the messages on Discord, and ask the Concord owner. Question
+  6 in section 14 asks whether to give Discord moderators a command.
+
+## 9. The interface
+
+The bar is that an owner who has never made a Discord bot gets from the
+button to a live mirror without leaving the wizard confused once, and that
+afterwards nobody, owner or member, has to wonder whether it is working.
+Every screen and state is written out here. Names in the examples are
+Benzene's.
+
+### 9.1 Where it starts
+
+- On the **Create a guild** screen, beside *Start fresh*: **Bring your
+  Discord server**.
+- In an existing guild: guild menu, **Connect Discord**, shown to the owner.
+- Afterwards everything lives in **Guild settings → Connections → Discord**.
+  The owner sees controls there; every other member sees the same page
+  read-only (9.4).
+
+### 9.2 The wizard
+
+A stepper down the left with seven steps. Each step has one job and one
+primary button. **Back** never loses what was entered. Closing the wizard
+keeps its place, and the guild menu then shows **Continue connecting
+Discord**.
+
+**Step 1. What this does**
+
+> **Bring your Discord server**
+>
+> Concord can keep a copy of your Discord server up to date, live. New
+> messages, edits, threads, pictures and files appear here moments after they
+> appear there, under the names people use on Discord.
+>
+> - Your Discord server is not changed. Nothing is posted there unless you
+>   turn that on later, channel by channel.
+> - Nobody in your guild connects to Discord. One computer of yours does the
+>   copying.
+> - You can pause or stop at any time. What was copied stays.
+>
+> You need to be able to add a bot to the Discord server, and about ten
+> minutes.
+>
+> **[Get started]**
+
+When the guild already has an archive, a line is added above the button:
+*"Benzene's imported history ends on 12 December 2026 at 18:04. The mirror
+continues from exactly there."*
+
+**Step 2. Where it runs**
+
+> **Which computer keeps the mirror running?**
+>
+> The mirror is live while this computer is on and Concord is open. When it
+> is off, nothing is lost: it catches up the next time it starts.
+>
+> ◉ **This computer**. Recommended to start. *Start the mirror when I log
+>   in* ☐
+> ○ **Another machine that stays on**. A home server or a rented one. Shows a
+>   command to run there.
+>
+> **[Continue]**
+
+On a phone, this step is replaced by: *"The mirror needs a computer that
+stays on. Open Concord on that computer and choose Connect Discord. You can
+watch and control it from here afterwards."*
+
+Choosing another machine shows the three commands to run there (`concord
+--bridge init`, which prints a pairing code; `concord --bridge setup`, which
+asks for the token; `concord --bridge`), a field for the pairing code, and
+then step 4. Step 3's instructions are shown for the owner to follow on that
+machine, with the paste field replaced by *"Paste the token into the
+terminal on that machine, not here."*
+
+**Step 3. Make the bot**
+
+Four numbered cards. Each has a button that opens the right Discord page in
+the browser and a small picture of where to click. A card turns green when
+the wizard can see it was done.
+
+> **1. Create an application**
+> Open the Discord Developer Portal and choose **New Application**. Call it
+> anything; *Concord Bridge* is a good name. **[Open Developer Portal]**
+>
+> **2. Turn on two switches**
+> In your application, open **Bot**. Under *Privileged Gateway Intents* turn
+> on **Message Content Intent** and **Server Members Intent**, then **Save
+> Changes**.
+> *Without the first, Discord sends the bridge empty messages. The second
+> lets it show nicknames and roles.*
+>
+> **3. Copy the token**
+> On the same page choose **Reset Token**, then **Copy**.
+>
+> **4. Paste it here**
+> `[ ••••••••••••••••••••••••••••••• ]` **[Paste]**
+> *The token stays on this computer, encrypted. It is never sent to your
+> members or to anyone else. Treat it like a password: whoever has it can
+> read your server.*
+
+What the paste field says, checked as soon as something is pasted:
+
+| State | Text |
+|---|---|
+| Checking | *Checking with Discord…* |
+| Good | *✓ Connected as **Concord Bridge**.* |
+| Not a token's shape | *That doesn't look like a bot token. It is the long text shown after Reset Token, in three parts joined by dots.* |
+| A client secret or application id | *That is the application's ID or secret. The token is on the **Bot** page, under Reset Token.* |
+| Discord refuses it | *Discord doesn't accept this token. It may have been reset since you copied it. Choose Reset Token again and paste the new one.* |
+| A personal account's token | *This is a personal account's token. Concord only works with a bot, which is what Discord allows. Follow steps 1 to 3 to make one.* The token is discarded. |
+| No network | *Can't reach Discord from this computer. Check the connection and try again.* **[Try again]** |
+| An intent is off | *✓ Connected as **Concord Bridge**, but **Message Content Intent** is off.* Card 2 turns amber and reopens. **[I've turned it on, check again]** |
+
+**Step 4. Add it to your server**
+
+> **Add the bot to your server**
+>
+> This opens Discord and asks which server. Choose yours and approve. The bot
+> asks only to see channels and read their history.
+>
+> **[Add to Discord]**
+>
+> *Waiting for the bot to join…*
+
+The link is built by the wizard with exactly two permissions, View Channels
+and Read Message History (`permissions=66560`, `scope=bot`). The wizard
+watches for the bot's server list to change and moves on by itself.
+
+| State | Text |
+|---|---|
+| Joined one server | *✓ Joined **Benzene**.* |
+| The bot is in several | *This bot is in more than one server. Which one do you want to mirror?* and a list with icons and member counts |
+| Nothing after two minutes | *Still waiting. If Discord said you need permission, ask someone who can manage the server to open this link:* **[Copy link]** |
+| This guild already mirrors another server | *This guild is already connected to **Other**. A guild mirrors one Discord server. Disconnect it first.* |
+
+**Step 5. Check**
+
+A list that fills in from top to bottom in a second or two. Each failed line
+opens to its fix and has **Check again**.
+
+> ✓ The bot is in **Benzene**
+> ✓ It can read message text
+> ✓ It can see members and roles
+> ✓ It can see 47 of 49 channels
+> ⚠ It cannot read 2 channels: **#mod-log**, **#staff**
+> ✓ This computer has room: about 1.2 GB needed, 212 GB free
+> ✓ Everyone in your guild is on a Concord that shows mirrored messages
+
+| Problem | Text and fix |
+|---|---|
+| Message content intent off | *Discord is hiding message text from the bot. In the Developer Portal, open **Bot** and turn on **Message Content Intent**.* **[Open that page]** |
+| Members intent off | *The bot can't see nicknames or roles, so names will be Discord usernames and role colours won't update. In the Developer Portal, open **Bot** and turn on **Server Members Intent**.* **[Open that page]** **[Continue without]** |
+| Cannot read a channel | *The bot can't see **#staff**. If you want it mirrored: in Discord, open the channel's settings, **Permissions**, add **Concord Bridge**, and allow **View Channel** and **Read Message History**. If you don't, leave it.* |
+| Can see a channel but not its history | *The bot can see **#rules** but not its older messages. Allow **Read Message History** for it there.* |
+| Not enough disk | *This needs about 21 GB and this computer has 9 GB free. Free some space, lower the file limit in the next step, or run the mirror on another machine.* |
+| Older members | *3 members are on an older Concord. Until they update they will see every mirrored message under the bridge's name.* **[Who?]** |
+| The bot was removed while checking | *The bot is no longer in **Benzene**. Add it again.* **[Back to step 4]** |
+
+Only the first row blocks **Continue**.
+
+**Step 6. Choose what to mirror**
+
+Left: the server's channels as Discord's sidebar shows them, categories and
+all, each with a switch. Right: the summary, which updates as switches move.
+
+> **What should appear in Concord?**
+>
+> **TEXT CHANNELS** ☑ all
+> ☑ # general · *continues from 12 Dec, 18:04 · 212 new*
+> ☑ # organic · *continues from 12 Dec, 11:30 · 14 new*
+> ☑ # help-forum · *forum · 3 new posts*
+> ☐ # staff 🔒 · *only Moderators can read this on Discord*
+> ☐ # after-dark 🔞 · *age-restricted*
+> ☐ 🔈 Lounge · *voice channels can't be mirrored*
+>
+> **Channels created on Discord later** `[ Ask me ▾ ]` (*Ask me · Mirror
+> public ones automatically · Never*)
+>
+> **In mirrored channels, people in Concord** `[ can read ▾ ]` (*can read ·
+> can also talk among themselves*)
+
+For a guild with no archive, a history choice is shown first:
+
+> **How much history?**
+> ◉ **Everything**. About 700,000 messages and 20 GB of files. Around 3
+>   hours on this connection; you can keep using Concord meanwhile.
+> ○ **From a date** `[ 1 Jan 2026 ]`
+> ○ **Only new messages from now on**
+> ○ **I already have an export** **[Choose folder]**
+
+Under **Files**:
+
+> **Files** Mirror files up to `[ 25 MB ▾ ]` each. Keep up to `[ 20 GB ▾ ]`
+> of mirrored files on this computer.
+
+Turning on a private channel opens a sheet:
+
+> **Mirror #staff?**
+> On Discord only **Moderators** and **Admins** can read #staff. In Concord
+> it will start out visible to **you alone**. You choose who else sees it
+> afterwards, in the channel's settings.
+> **[Mirror it, visible to me only]** **[Cancel]**
+
+The summary on the right:
+
+> **31 channels**, 4 forums, 212 threads
+> **1,240 messages** to catch up, about 2 minutes
+> **310 MB** of files
+> New channels: ask me
+
+**Step 7. Tell your members, then start**
+
+> **Tell people on Discord**
+>
+> People in **Benzene** should know their messages are being copied to
+> Concord. Post this in your server and pin it. You can change the wording.
+>
+> > This server is mirrored to Concord, an end-to-end encrypted chat app,
+> > where the same channels continue. Messages posted in mirrored channels
+> > are copied there for the members of our Concord guild. Deleting a
+> > message here deletes the copy. If you don't want your messages mirrored,
+> > tell @Avicenna.
+>
+> **[Copy]**  ☐ I've posted this, or told my members another way
+>
+> **Tell people in Concord**
+> Everyone in the guild will see: *"Avicenna connected Benzene to its Discord
+> server. Messages from Discord now appear in 31 channels. Nothing you write
+> here is sent to Discord."*
+>
+> **[Start the mirror]**
+
+The button is disabled until the box is ticked. The wizard does not post to
+Discord itself: the bot was given no permission to write, and that is worth
+more than saving a paste.
+
+**Progress**
+
+The wizard becomes the status page (9.3), opened on its progress view:
+
+> **Catching up**
+> ▓▓▓▓▓▓▓▓░░░░░░░ 640 of 1,240 messages · about 1 minute left
+> # general ✓ · # organic ✓ · # help-forum 12 of 40 · 28 channels waiting
+> Files: 41 of 96 · 120 MB of 310 MB
+> *You can close this. It carries on in the background.*
+
+For a full history, the three stages of 5.3 are shown as three bars,
+*Reading from Discord*, *Building the archive*, *Catching up*, each with
+counts, a rate and a time left. Each stage survives a restart and says
+*Resumed from where it stopped* when it does.
+
+**Done**
+
+> **Benzene is live.**
+> New messages from Discord now appear here as they are written.
+> **[Open #general]** **[Mirror settings]**
+
+### 9.3 The status page (owner)
+
+Guild settings → Connections → Discord.
+
+> **Discord · Benzene** ● **Live**
+> Mirroring 31 channels since 13 December 2026. Last message 12 seconds ago.
+> Running on **this computer** as **Concord Bridge ····x4Qz**.
+>
+> **[Pause]** **[Channels…]** **[Re-check…]** **[⋯]**
+
+The state line, which is also what every member sees in short form:
+
+| State | Line |
+|---|---|
+| Live | ● **Live** · *Last message 12 seconds ago.* |
+| Live, quiet | ● **Live** · *Nothing new on Discord for 3 hours.* |
+| Catching up | ◐ **Catching up** · *640 of 1,240 messages, about 1 minute.* |
+| Paused by the owner | ❙❙ **Paused** by you on 14 Dec, 09:12 · *Resume to catch up; nothing is lost.* |
+| Waiting for Discord | ◌ **Waiting for Discord** · *Discord hasn't answered since 14:02. Trying again by itself.* |
+| Slowed by Discord | ◐ **Slowed down by Discord** · *Discord asked the bridge to wait. About 40 seconds behind.* |
+| Offline | ○ **Offline** since 14:02 · *The computer running the mirror is off or Concord is closed there. It catches up when it's back.* |
+| Needs attention | ▲ **Needs you** · one line from 9.5 with its button |
+| Stopped | ■ **Stopped** on 2 Jan 2027 · *History is kept.* **[Connect again]** |
+
+Below it:
+
+- **Channels**: each mirrored channel with its own dot, the time of its last
+  message, how far behind it is, and its mode (*Mirror* or *Two-way*). The
+  row opens the channel sheet (9.6).
+- **Waiting for you**: new Discord channels to accept or decline (*"**#exam-
+  prep** was created on Discord. Mirror it?"* **[Mirror]** **[Not this
+  one]**), channels that became private, link requests.
+- **Files**: *"3.1 GB of 20 GB kept on this computer · 2 files skipped as too
+  large"* **[See skipped]** **[Fetch skipped files]**.
+- **Activity**: the last fifty things the bridge did or could not do, in
+  words, newest first. *"14:02 Discord stopped answering." "14:09 Back.
+  Caught up 31 messages." "15:40 `lecture-04.mp4` not mirrored: over 25
+  MB."*
+- **⋯**: *Move the mirror to another computer…*, *Replace the token…*,
+  *Disconnect Discord…*.
+
+### 9.4 What members see
+
+**In the channel list**, a mirrored channel has a small Discord mark after
+its name. A two-way channel has a two-arrows mark. Both have a tooltip:
+*Mirrored from Discord* and *Bridged with Discord: messages here are also
+sent there*.
+
+**In the channel header**, the live chip. It is the answer to "is it live",
+and it is always there in a mirrored channel:
+
+| Chip | Tooltip |
+|---|---|
+| ● Live from Discord | *New messages from Discord appear here as they are written. Last one 12 seconds ago.* |
+| ◐ Catching up · 600 to go | *Fetching what was said on Discord while the mirror was off.* |
+| ❙❙ Mirror paused | *Avicenna paused the mirror on 14 Dec. Messages from Discord will appear when it resumes.* |
+| ○ Mirror offline · 2 h | *The computer that runs the mirror has been off since 14:02. Nothing is lost; messages will appear when it is back.* |
+| ⇄ Bridged with Discord | *Messages here are also sent to Discord, where they are not end-to-end encrypted.* |
+| ■ Mirror ended 2 Jan | *This channel was mirrored from Discord until 2 January 2027.* |
+
+The dot pulses once when a mirrored message arrives. The chip opens the
+read-only Connections page.
+
+**A mirrored row** shows the Discord author's name and portrait, a small
+Discord mark after the name where an archived row shows "imported", and the
+bot tag for Discord bots. The name opens the persona card:
+
+> **Malikovnikov's Rule** · on Discord
+> *Not a member here. This is how they appear in the Discord server
+> Benzene.*
+> Chem TA · Organic
+> **[This is me]**
+
+with the link line of MIGRATION-DISCORD 2.6 in place of the second line when
+the persona is linked. The owner also sees **Don't mirror this person…**.
+
+**Where the archive ends and the mirror begins** there is no gap and one
+quiet divider: *Imported history above · mirrored live from here*.
+
+**The composer in a mirror-only channel**, read-only (the default):
+
+> This channel is mirrored from Discord. The conversation is there for now.
+
+and when the owner allowed posting:
+
+> `Message #general` · *Stays in Concord. People on Discord won't see it.*
+
+**The first notice**, shown to every member once in the guild when the
+mirror starts, drawn from the policy:
+
+> **Avicenna connected Benzene to its Discord server.**
+> Messages from Discord now appear in 31 channels, marked with ⟨Discord
+> mark⟩. Nothing you write here is sent to Discord. **[What is mirrored]**
+
+**The bridge in the member list** sits under a heading of its own,
+*Bridge*, with a card:
+
+> **Concord Bridge** · bridge
+> Copies messages from the Discord server **Benzene** into this guild. Run by
+> **Avicenna**. It can read the 31 channels it mirrors and no others. It
+> cannot read direct messages.
+
+**The Connections page for a member** lists what is mirrored and what is
+bridged, since when, who runs it, the live state, and their own switch
+**Never send my messages to Discord**.
+
+**When a channel becomes two-way**, a notice in that channel, drawn from the
+policy:
+
+> **Avicenna bridged #general with Discord on 20 December 2026.**
+> From now on, messages posted here are also sent to the Discord server
+> **Benzene**. Discord can read them, and they stay there under Discord's
+> rules. Other channels are not affected. **[What this means]**
+
+**The banner** under the header of a two-way channel, always present, one
+line, not dismissible:
+
+> ⇄ **Bridged with Discord.** Messages here are not end-to-end encrypted:
+> they are also sent to Discord.
+
+**The composer** in a two-way channel:
+
+> `Message #general` · *Also sent to Discord*
+
+**The first time a member posts** in any two-way channel of the guild, the
+send is held and a sheet opens:
+
+> **This channel is bridged with Discord**
+>
+> What you post in **#general** is also sent to the Discord server
+> **Benzene**, where it appears under your name **Malik** and your picture.
+> Discord stores it and can read it. It is not end-to-end encrypted there,
+> and deleting it here asks Discord to delete it too.
+>
+> Everything else in Concord stays as it is: your other channels, your
+> direct messages and your identity are not shared.
+>
+> **[Send to both]** **[Keep my messages in Concord]**
+>
+> *You can change this in Privacy & safety.*
+
+*Keep my messages in Concord* turns on the member's switch. Their composer
+then reads:
+
+> `Message #general` · *Stays in Concord. People on Discord won't see it.*
+
+**Under a member's own message** when relaying failed: *Not sent to Discord:
+it was sent too fast. **Try again*** (reasons in 9.5). When Discord's
+moderators removed it: *Removed on Discord*.
+
+**A member on the relay block list** sees in the composer: *Your messages
+here stay in Concord. A moderator turned off sending yours to Discord.*
+
+### 9.5 Problems, in plain words
+
+Each has a code the bridge reports, a line for the owner with one action,
+and a line for members where they are affected. Members are never shown a
+code or a fix they cannot perform.
+
+| Code | The owner sees | Members see |
+|---|---|---|
+| `token-invalid` | *Discord no longer accepts the bot's token. It was probably reset. Paste the new one.* **[Replace token]** | *Mirror offline* |
+| `intent-content` | *Discord is hiding message text from the bot: Message Content Intent was turned off. Turn it on in the Developer Portal.* **[Open that page]** | *Mirror offline* |
+| `intent-members` | *The bot can't see nicknames and roles any more. Names may be out of date.* **[Open that page]** | nothing |
+| `removed` | *The bot was removed from **Benzene** on Discord. Add it again to continue; nothing mirrored is lost.* **[Add to Discord]** | *Mirror offline* |
+| `no-access` | *The bot can no longer read **#organic** on Discord. Give it View Channel and Read Message History there, or stop mirroring the channel.* **[How]** **[Stop mirroring #organic]** | *Mirror paused* on that channel |
+| `became-private` | ***#organic** was made private on Discord. Its mirror is paused so nothing private is shown to everyone.* **[Keep it paused]** **[Mirror it, visible to me only]** | *Mirror paused* on that channel |
+| `discord-down` | *Discord hasn't answered since 14:02. Trying again by itself; nothing is lost.* | *Mirror offline* with the same reason in the tooltip |
+| `rate-limited` | *Discord asked the bridge to slow down. It is about 40 seconds behind and will catch up.* | nothing unless behind by more than two minutes; then *Catching up* |
+| `flood` | ***#general** is getting messages faster than the mirror carries (over 300 a minute). It is paused there for 10 minutes and will catch up, skipping anything Discord's moderators delete meanwhile.* **[Resume now]** | *Mirror paused · unusually busy on Discord* |
+| `disk-full` | *This computer is out of room for mirrored files. Messages still arrive; files are skipped until there is space.* **[Free space]** **[Lower the limit]** | Files show *Not mirrored yet* |
+| `pool-full` | *Mirrored files have reached 20 GB. The oldest are no longer guaranteed to be kept on this computer.* **[Raise the limit]** | nothing |
+| `file-too-large` | In Activity: *`lecture-04.mp4` not mirrored: over 25 MB.* | The line of 6.3 in place of the file |
+| `second-instance` | *The mirror is already running on **homeserver** (last seen 2 minutes ago). Stop it there first, or move it here.* **[Move it here…]** | nothing |
+| `old-members` | *3 members see mirrored messages under the bridge's name until they update Concord.* **[Who?]** | nothing |
+| `bridge-kicked` | *The bridge was removed from the guild by **Sara**. The mirror has stopped.* **[Invite it again]** | *Mirror ended* |
+| `webhook-missing` | *Discord no longer has the bridge's webhook for **#general**; someone deleted it. Sending to Discord is paused there.* **[Recreate it]** | *Not sent to Discord: the bridge to this channel is being repaired.* |
+| `no-webhook-perm` | *To send messages to Discord the bot needs **Manage Webhooks** in **#general**.* **[Add the permission]** | Two-way cannot be turned on; nothing to see |
+| `out-rate` | nothing | *Not sent to Discord: sent too fast. **Try again*** |
+| `out-too-large` | nothing | Before sending: *`talk.mkv` is too large for Discord (10 MB there). It will be shared in Concord only.* |
+| `out-refused` | In Activity: *Discord refused a message from **Malik** (blocked by the server's AutoMod).* | *Not sent to Discord: the Discord server's filter refused it.* |
+| `out-blocked` | nothing | The composer line for a blocked member (9.4) |
+
+The bridge never fails silently and never shows a raw error from Discord.
+An error it has no row for is reported as *Something unexpected went wrong
+talking to Discord. The mirror is trying again.* with **Copy details**,
+which copies the technical text with the token redacted.
+
+### 9.6 Per channel: the sheet, pausing and stopping
+
+The channel sheet opens from the status page and from channel settings,
+**Discord**:
+
+> **# general** ↔ **#general** on Discord ● Live
+>
+> **Mirror from Discord** ◉ on
+> **Also send messages from here to Discord** ○ off
+> **People in Concord can post here** ○ off *(on when the line above is on)*
+>
+> **[Pause this channel]** **[Re-check…]** **[Stop mirroring…]**
+
+**Turning two-way on** opens a sheet, after the bot has been given what it
+needs (the wizard produces a new link adding Manage Webhooks, Send Messages
+and Add Reactions, `permissions=536939584`, and checks it took):
+
+> **Bridge #general with Discord?**
+>
+> Messages your members post in **#general** will also be sent to
+> **#general** on Discord, under their Concord names and pictures.
+>
+> - **Those messages are not end-to-end encrypted.** Discord receives them
+>   and keeps them.
+> - Every member sees a clear label on this channel, and is asked before
+>   their first message goes.
+> - Members can choose to keep their messages in Concord.
+> - Nothing posted before now is sent.
+>
+> **[Bridge #general]** **[Cancel]**
+
+**Turning two-way off** needs no confirmation: *"#general is no longer
+bridged. New messages here stay in Concord. What was already sent to
+Discord stays there."* Members see the same sentence as a notice.
+
+**Pause** (a channel, or everything) asks nothing and can be undone at once.
+The chip changes for everyone. **Resume** catches up from the cursor, so a
+pause loses nothing however long it lasts. If the pause was long:
+
+> **Resume #general?**
+> 3,400 messages were posted on Discord while it was paused.
+> ◉ **Catch up on all of them** (about 6 minutes)
+> ○ **Skip them and continue from now.** The gap is marked in the channel.
+
+Skipping leaves a divider in the channel, *"Not mirrored: 2 January to 14
+February 2027"*, so nobody takes the gap for silence.
+
+**Stop mirroring a channel**:
+
+> **Stop mirroring #general?**
+>
+> No new messages from Discord will appear here. **Everything already
+> mirrored stays**, marked as coming from Discord, and the channel becomes
+> an ordinary Concord channel that members can post in.
+>
+> You can start mirroring it again later and catch up on what was missed.
+>
+> **[Stop mirroring]** **[Cancel]**
+
+The room's mode becomes `ended` with the time. Its chip reads *Mirror ended
+2 Jan*. Mirrored rows keep their names, marks and files. If the channel was
+two-way, its webhook is deleted on Discord.
+
+**Disconnect Discord** (from ⋯):
+
+> **Disconnect Benzene from Discord?**
+>
+> - The mirror stops in all 31 channels. **Mirrored history stays.**
+> - The bridge leaves the guild.
+> - The bot's token is erased from this computer, and the webhooks it made
+>   on Discord are deleted.
+>
+> The bot itself stays in your Discord server until you remove it there.
+>
+> ☐ Also delete the messages that were mirrored since 13 December 2026
+>   *(the imported archive is not touched)*
+>
+> **[Disconnect]** **[Cancel]**
+
+Ticking the box turns the button red and asks for the guild's name typed.
+Without it nothing is deleted. Members see: *"Avicenna disconnected Benzene
+from Discord on 2 January 2027. Mirrored history is kept."*
+
+**Connecting again later**, to the same server, offers the same choice as a
+long pause. The wizard starts each channel after the newest mirrored row it
+finds there, read from the rows' `origin`, or after the archive where there
+is none. If the bridge's data was kept, or exported before disconnecting,
+its keys are the same and ids derive as before, so catching up over messages
+that were mirrored earlier creates nothing twice.
+
+**When the owner changes.** The policy is signed by the effective owner. A
+transfer of ownership leaves the bridge running under the old policy until
+the new owner signs an edition. He is asked on the day: *"This guild is
+mirrored from Discord by a bridge that **Avicenna** runs. Keep it, or stop
+it?"*
+
+## 10. A bridge to anything: the adapter
+
+The runner knows nothing about Discord. It talks to one interface, and a
+network is an implementation of it. The interface is what the Discord
+adapter needs and no more; the last table shows it is enough for the
+networks likely to follow.
+
+```go
+package mirror
+
+// An Adapter is one remote network. Implementations own the wire protocol,
+// the credentials and the remote's rate limits. They hold no Concord key and
+// never see a Concord message that was not handed to Send.
+type Adapter interface {
+    Network() string                         // "discord"
+    Caps() Caps
+    // Check reports what is wrong with the credentials and permissions,
+    // each problem as a code from a fixed list the interface maps to words.
+    Check(ctx context.Context) ([]Problem, error)
+    // Describe lists the space: rooms, threads, roles, emoji, and for each
+    // room who can read it on the remote.
+    Describe(ctx context.Context) (Space, error)
+    // History returns events after a cursor, oldest first. done is true
+    // when there is nothing more. A network without history returns done.
+    History(ctx context.Context, room RoomID, after Cursor, max int) (evs []Event, next Cursor, done bool, err error)
+    // Stream delivers live events until ctx ends. It reconnects by itself
+    // and calls gap when it may have missed something, so the runner
+    // catches up through History.
+    Stream(ctx context.Context, sink func(Event), gap func()) error
+    // Fetch writes one file to w, stopping at max bytes.
+    Fetch(ctx context.Context, ref MediaRef, w io.Writer, max int64) (MediaInfo, error)
+}
+
+// Sender is implemented by adapters that can post. Two-way needs it.
+type Sender interface {
+    Send(ctx context.Context, m Outgoing) ([]RemoteID, error)
+    Edit(ctx context.Context, ids []RemoteID, m Outgoing) ([]RemoteID, error)
+    Delete(ctx context.Context, ids []RemoteID) error
+    React(ctx context.Context, id RemoteID, emoji string, on bool) error
+    Recent(ctx context.Context, room RoomID, n int) ([]Sent, error) // for 8.6
+}
+
+type Caps struct {
+    History, Edits, Deletes, Reactions, Threads, Pins bool
+    PerSenderName, PerSenderPicture                  bool
+    MaxText                                           int
+    MaxFile                                           int64
+}
+```
+
+An `Event` is one of: message, edit, delete, tally, pin, room added, room
+changed, room removed, author changed, role changed, emoji changed. Its
+fields are neutral: text already in Concord's markdown with mentions
+resolved to structured references, files as `MediaRef`s, the author as a
+remote user id the runner turns into a persona id. A `Cursor` is an opaque
+string the adapter orders.
+
+What stays in the runner for every network: the policy and status, derived
+ids, cursors, catch-up, re-checks, shaping and caps, the sanitiser, file
+sealing and the pool, personas, the outgoing mark, receipts, and every word
+the interface shows. An adapter cannot weaken any of it.
+
+| Network | Credentials | History | Per-sender name | Notes |
+|---|---|---|---|---|
+| Discord | Bot token | Yes | Webhook | This document |
+| Matrix | Access token of a bot user or an application service | Yes | Application service only | Cursor is a sync token |
+| Slack | App token and bot token | Yes | `chat.postMessage` with a name and icon | Edits and deletes need the app to own the message |
+| Telegram | Bot token | No | No; the name goes in the text | Live only: `History` returns done |
+| IRC | Nick and optional password | No | No; the name goes in the text | No edits, deletes or files; files become lines |
+
+`Caps` is how the interface stays honest for the smaller networks: where
+there are no deletes, the sheet in 9.4 does not say deleting here deletes
+there.
+
+The Discord adapter is compiled into the binary. It is a package that only
+the bridge runner imports, and the runner exists only in the bridge process,
+so a Concord that never connects a bridge never executes a line of it and
+never resolves a Discord host name. We write the gateway and the fifteen or
+so REST routes it needs ourselves, on the websocket library Concord already
+ships, in place of adopting a Discord library: it is about 1,500 lines, and
+it is the part of the program that parses a third party's bytes with a
+secret in hand.
+
+A second form of the same interface, events as lines of JSON on a pipe as
+`concord --bot` speaks, would let someone write an adapter in another
+language without touching the core. It is not needed for Discord and is the
+last slice.
+
+## 11. Security and abuse, gathered
+
+Most of this is argued where it arises. This is the list a reviewer checks.
+
+**The token and other secrets.** Section 1.4. Sealed at rest; never in guild
+state, logs, argv or environment of the app-started child; never sent to a
+peer; erased on disconnect; webhooks deleted first.
+
+**Who may speak as whom.** `origin`, persona and tally records are honoured
+only from the bridge named in the owner's policy (3.1 to 3.4). A mirrored
+row always carries the Discord mark. The correspondence between a persona
+and a linked member lives only in the owner's table, and covers live
+messages only with the member's own signature (8.5). The bridge alone can
+attach nobody to anybody.
+
+**A stolen bridge machine or token.** The thief can read the mirrored
+channels, post mirrored-looking messages under any Discord name in them,
+and with two-way post to Discord under any Concord name. He cannot read
+other channels, direct messages or anything restricted from bots, cannot
+change roles above the bridge's own, and cannot sign a policy. The owner
+removes the bridge member and resets the token on Discord; both are one
+action each and are the first two lines of the incident note the status page
+links to.
+
+**The bridge's role.** It has Manage messages (to pin, and so that slow
+mode, mute and announcement gates do not drop its messages), Manage channels
+and Manage guild (to follow channel and emoji changes), and Manage roles
+ranked directly above the display roles the import made and below every
+role that carries a permission, so the roles it can edit are exactly the
+ones that grant nothing. An owner who wants a narrower bridge can drop the
+last three and accept channel, emoji and role changes by hand from the
+status page.
+
+**Untrusted content.** Section 6: the import's sanitiser on every body, caps
+on every count and size, downloads only from Discord's file hosts, type from
+content, dimensions before decoding, no remote string used as a path, the
+no-links walk on every file opened.
+
+**Flooding from Discord.** Mirrored messages are shaped per room (5 a second
+sustained, bursts of 50) and per guild (20 a second). A room whose backlog
+passes 5,000, or that receives over 300 messages a minute for three minutes,
+is paused for ten minutes with the `flood` state; when it resumes it reads
+from Discord again, so whatever Discord's moderators removed meanwhile never
+arrives. One Discord author who exceeds 30 messages a minute has their
+messages held for 60 seconds for the same reason. Persona, tally and status
+records each have their own rate cap (3.2, 3.4, 1.3). Files have a daily
+budget (6.3).
+
+**Flooding and abuse towards Discord.** The caps of 8.7, the mention rule
+and name rule of 8.4, the relay block list of 8.8, and the fact that only
+marked messages from seated, unmuted members are relayed.
+
+**Loops.** Section 8.3.
+
+**What Discord allows.** The bridge is a bot application the server's own
+administrator creates and invites, which is the supported way to read a
+server. It uses the Message Content and Server Members intents, which an
+application in fewer than a hundred servers turns on itself; each owner uses
+their own application, so there is no shared bot to verify and no party in
+the middle. It never accepts a personal account's token: automating a user
+account is against Discord's terms, and the wizard discards one on sight.
+Discord's developer terms also ask an application to tell users what it does
+with their data and to delete it on request, which 7.2 provides. This is our
+reading of the terms in December 2026, and the owner should read the
+Developer Terms of Service and Developer Policy himself before a public
+release, since they are his to accept.
+
+**Members' privacy.** Section 7. No member's device contacts Discord; no
+Discord user id reaches members without a link; private channels are never
+mirrored into the open; nothing leaves Concord without the sender's mark;
+deletes are honoured both ways.
+
+**What is not defended.** A dishonest owner can mirror or relay whatever his
+bridge can read, as he could with any bot, and can post a false notice on
+Discord. Discord can read everything it is sent and everything it already
+has. A Discord account that is taken over speaks under its link until the
+member or the owner withdraws it.
+
+## 12. Performance
+
+The figures here are targets and estimates. Each slice's tests measure the
+ones marked *measured in*, and the wizard prints real figures for the
+owner's own server, as the import does.
+
+**Steady state.** Benzene averages one message every four minutes. The
+bridge at rest is one websocket with a heartbeat every forty seconds or so,
+a status record every five minutes, and a Concord node. The targets: under
+1 per cent of one core averaged over an hour, under 150 MB of memory for
+the bridge process (it is a second Concord node, and most of that is the
+node), no disk writes when nothing arrives (*measured in* S5).
+
+**A message.** One Discord event becomes one local send: convert, seal
+files if any, encrypt, publish, one database transaction. The target is
+under 150 ms from Discord's event to the message being published for text,
+on the owner's desktop (*measured in* S5). Members see it as fast as they
+see each other's messages after that.
+
+**Batching.** Cursor and `sent` writes for a burst are grouped into one
+transaction per 50 events or 200 ms, whichever comes first, with the send
+before the commit so 4.3 still holds. Tallies and personas are debounced
+(3.4, 3.2). Status is at most one record a minute. Backfill is paced at 10
+messages a second so that members' devices, which decrypt and index each
+one, stay responsive; phones are the constraint, not the bridge.
+
+**Starting after an ordinary stop.** One history request per mirrored
+channel and active thread, a few hundred requests for Benzene, well inside
+Discord's limits: under 15 seconds to *Live* when little was missed
+(*measured in* S5). A day's gap of 330 messages adds half a minute at the
+paced rate. A two-week gap of 5,000 messages takes about 8 minutes and is
+silent for members.
+
+**Benzene's first start.** It is imported. The gap is whatever was written
+since the export: days or weeks, a few thousand messages and a few hundred
+megabytes of files at most. Expect minutes.
+
+**A server of Benzene's size from nothing** (700,000 messages, 20 GB):
+
+| Stage | Bound by | Estimate |
+|---|---|---|
+| Reading messages from Discord | 100 messages a request; Discord's per-channel limit, channels in parallel | 7,000 requests; 30 to 60 minutes |
+| Downloading files | The connection; four at a time | 20 GB: about 30 minutes at 100 Mbit/s, 3 hours at 16 Mbit/s |
+| Building the archive | Disk and one core: cleaning, sealing and hashing 20 GB | 20 to 40 minutes on an SSD |
+| Catching up on what was written meanwhile | The paced rate | Minutes |
+
+So an evening, unattended, resumable at every stage, with the owner's
+Concord usable throughout: file work runs at low priority, one picture
+decode at a time as everywhere else. The export and the archive are each
+about the size of the files, so the disk needs about twice the media size
+free until the export directory is deleted, and the wizard says so before
+starting and offers to delete it at the end.
+
+**Members' devices.** A mirrored message costs a member what any message
+costs. Mirrored files are fetched lazily as attachments are. Nothing about
+the mirror runs on a member's device when they are not reading.
+
+## 13. Build order
+
+Small slices, each shippable, each with its tests named. **[SR]** marks a
+slice that gets a security review before it merges. All Discord-facing
+tests run against `discordfake`, an in-process stand-in for Discord's
+gateway and REST built in S2; no test contacts Discord.
+
+**S1. The policy and the origin [SR].** The bridge policy record, its
+verification and storage; `origin` on messages and the four client rules;
+persona records; the Discord mark, persona card and divider in the client.
+No Discord code.
+Tests: `TestBridgePolicyOwnerOnly`, `TestBridgePolicyNewestSeqWins`,
+`TestOriginIgnoredFromNonBridge`, `TestOriginIgnoredOutsideRooms`,
+`TestOriginBadShapeDrawnUnattributed`, `TestOriginOldTimeIsBackfill`,
+`TestPersonaOnlyFromBridge`, `TestPersonaCapsAndRate`,
+`TestMirroredRowAlwaysMarked` (frontend), `TestOldBuildIgnoresOrigin`.
+
+**S2. The Discord client [SR].** Gateway (identify, heartbeat, resume,
+reconnect), the REST routes, rate-limit buckets, token handling and log
+redaction, `discordfake`.
+Tests: `TestGatewayResume`, `TestGatewayReidentifyReportsGap`,
+`TestRESTBucketWaits`, `TestREST429RetryAfter`, `TestBackoffOn5xx`,
+`TestUserTokenRefused`, `TestTokenNeverLogged`, `TestFrameSizeCap`,
+`FuzzGatewayPayload`, `FuzzMessageJSON`.
+
+**S3. The runner, text only [SR].** `concord --bridge`, the sealed state,
+derived ids on `SendMessageOnce`, the event loop of 4.3, start and reconnect
+of 4.4, the sanitiser on bodies, edits and deletes, the status record and
+instance guard, the adapter interface with Discord behind it.
+Tests: `TestDerivedIDStableAcrossRestart`, `TestCrashBeforeCursorNoDuplicate`
+(kills the process between send and commit at every step),
+`TestCatchUpThenLiveNoGapNoDup`, `TestBufferedEventsSkipAtOrBeforeCursor`,
+`TestOrderWithinRoom`, `TestEditOnlyIfNewer`, `TestDeleteDuringCatchUpNeverFetched`,
+`TestSanitiserOnMirroredBody` (the import's defang corpus),
+`TestSecondInstanceRefuses`, `TestStatusOnlyFromBridge`.
+
+**S4. Files [SR].** Download with the host allowlist, streaming caps and
+stall timeout; type and dimension checks; cleaning and sealing through the
+existing path; the pinned pool; skipped files and their placeholder line.
+Tests: `TestDownloadHostAllowlist`, `TestRedirectOffListRefused`,
+`TestSizeCapIgnoresAnnouncedLength`, `TestStallAbandoned`,
+`TestTypeFromBytes`, `TestHugeDimensionsNeverDecoded`,
+`TestTempFileNoLinksWalk`, `TestPoolUnpinsOldest`,
+`TestOverCapPlaceholderAndSkippedList`, `TestDailyBudget`,
+`TestDiskFullMessagesStillArrive`.
+
+**S5. Benzene goes live.** *This is the slice that lets the owner turn the
+mirror on for Benzene.* Cursors read from the existing archive on the
+owner's device; the channel map from the manifest; persona-to-author
+correspondence in the link table where the table is already built (it is
+stage S3 of PERSONAL-INVITES), and otherwise with S10; backfill on the live path at the paced
+rate; read-only composer in mirrored channels; the live chip and the first
+notice; a plain status page with Pause and Resume. Setup is a short form
+(paste token, pick the server, confirm the channel list read from the
+archive) and the full wizard comes in S8. Reactions, pins, threads and
+structure changes are not yet carried; threads' messages wait in the cursor
+and arrive with S6.
+Tests: `TestCursorFromArchiveLastPage`, `TestArchiveWithoutIDsAsksForExport`,
+`TestContinueFromArchiveNoGapNoOverlap`
+(a fixture archive and a `discordfake` holding the same server plus 500
+later messages; the result is compared id by id),
+`TestReplyToArchivedMessageQuotes`, `TestBackfillIsSilent`,
+`TestPauseResumeLosesNothing`, `TestChipStatesFromStatusAge` (frontend),
+`TestMirrorOnlyComposerReadOnly` (frontend), `BenchmarkSteadyStateIdle`,
+`BenchmarkEventToPublish`, `BenchmarkStartAfterStop`. Then the live check on
+Benzene itself: start it, post on Discord from a second account, edit,
+delete, send a picture, stop the app for ten minutes and start it again,
+and compare the channel with Discord message by message.
+
+**S6. Reactions, pins, threads, forums.** Tallies; pins; threads and forum
+posts with tags; the re-check of 4.5 and **Re-check this channel**.
+Tests: `TestTallyOnlyFromBridgeOnOwnMessage`, `TestTallyDebounce`,
+`TestTallyExcludesBridgeReaction`, `TestPinFollowsDiscord`,
+`TestThreadOpenedOnFirstMessage`, `TestForumPostCarriesTags`,
+`TestRecheckFindsOfflineDeleteEditPin`, `TestRecheckWindowBounds`.
+
+**S7. Structure and private channels [SR].** New, renamed, moved and deleted
+channels under `auto`; roles' names and colours; emoji and stickers into the
+packs; the public or private sorting of 7.3 and the restricted-first rule;
+the bridge's role and rank.
+Tests: `TestPrivateChannelNeverAuto`, `TestPrivateChannelStartsRestricted`,
+`TestBecamePrivatePausesRoom`, `TestDeletedChannelKeptAndEnded`,
+`TestBridgeRoleCannotEditPermissionedRoles`, `TestEmojiCapsOnMirror`,
+`TestNewChannelAsksByDefault`.
+
+**S8. The wizard and the full status page.** Section 9.2, 9.3 and 9.5
+complete, including the export-and-import path of 5.3 and running on
+another machine.
+Tests: a screenshot test for every state in the tables of 9.2 to 9.5, light
+and dark, desktop and phone widths; `TestWizardResumesAfterClose`;
+`TestEveryProblemCodeHasOwnerAndMemberText` (fails the build when a code is
+added without its words); `TestInviteLinkPermissionsExact`;
+`TestFullExportResumesEachStage`; `TestStartBlockedUntilMembersTold`.
+
+**S9. Two-way [SR].** The outgoing mark and the client sheets; webhooks;
+names, the collision rule and pictures; mentions; delivery states, edits,
+deletes, replies, reactions; caps; the relay block list; loop rules.
+Tests: `TestNoMarkNoRelay`, `TestOldClientNeverRelayed`,
+`TestMarkOutsideTwoWayRoomIgnored`, `TestMemberRefusalHonoured`,
+`TestEchoDroppedByWebhookID`, `TestOriginNeverRelayed`,
+`TestAllowedMentionsExact`, `TestEveryoneNeverPings`,
+`TestNameCollisionGetsSuffix` (with a confusables corpus),
+`TestLinkedMemberKeepsName`, `TestWaitingRowReconciledAfterCrash`,
+`TestSplitAndEditAcrossParts`, `TestOutRateCaps`, `TestBlockedMemberNotRelayed`,
+`TestRestrictedChannelNeedsTypedName`, `TestBridgedBannerFromPolicyAlone`
+(frontend, with a bridge that reports nothing). And one live test against a
+scratch Discord server for what cannot be faked: that a webhook picture
+persists after its address expires (8.4).
+
+**S10. Linking over the mirror [SR].** The live-link consent record; linked
+drawing of mirrored rows; real mentions of linked members; claims on
+mirror-only personas.
+Tests: `TestLiveRowsUnlinkedWithoutConsent`, `TestLiveConsentHighestNWins`,
+`TestUnlinkWithdrawsLiveConsent`, `TestMentionResolvesOnlyWhenLinkedLive`,
+`TestPersonaClaimSignedNameAndPortrait`, `TestBridgeCannotPublishCorrespondence`.
+
+**S11. Leaving the mirror.** **Don't mirror this person**, with keep or
+delete; the same switch writing `anonymise.txt`'s entry; the Discord command
+for members to do it themselves.
+Tests: `TestOptedOutAuthorNeverSent`, `TestOptOutDeleteRemovesAndRenamesQuotes`,
+`TestOptOutCommandOnlyForCaller`.
+
+**S12. Archive extensions.** Several archives read in order; gaps over the
+threshold built as an extension on the owner's device.
+Tests: `TestTwoArchivesOneChannelInOrder`, `TestExtensionBeginsAfterPrevious`,
+`TestLinkTableSpansArchives`.
+
+**S13. Adapters over a pipe.** The interface of section 10 as JSON lines,
+documented beside `docs/BOTS.md`.
+
+The order is the order of risk and of use. S1 to S4 are reviewed foundations
+with nothing to see; S5 is the first day Benzene is live; S6 and S7 make it
+complete one way; S8 makes it something another owner can set up alone; S9
+is the second half of the feature and the one with the most to review.
+
+## 14. For the owner to decide
+
+Each has our recommendation. None blocks S1 to S4.
+
+1. **Is the mirror's Discord code compiled into Concord?** PERSONAL-INVITES
+   6 kept Discord's API out of this repository and in Binary. The wizard the
+   owner asked for cannot exist that way without a second program to
+   install, which DESIGN rules out. *Recommendation: compile it in, isolated
+   as section 10 describes, in a process that holds no account key.*
+2. **A new bot application for the bridge, or Binary's?** Binary is already
+   in Benzene and its token would work. *Recommendation: a new application
+   named Concord Bridge. Its token then reads and does only what the bridge
+   needs, resetting it never breaks Binary, and the wizard is the same for
+   every owner.*
+3. **Where does Benzene's bridge run?** The desktop is simplest and is live
+   only while it is on. *Recommendation: start on the desktop with S5, and
+   move it to the always-on machine once S8 has the move flow, since a
+   community reads the mirror at all hours.*
+4. **Can members post in a mirror-only channel?** Read-only keeps one
+   conversation; posting lets Concord members talk under the mirror where
+   Discord cannot hear. *Recommendation: read-only by default, the owner's
+   switch per channel, and make the channels people should move to two-way
+   as soon as S9 lands.*
+5. **Should every relayed name carry "(Concord)"?** Always marking is
+   simpler to explain; marking only on a collision looks better and Discord
+   already tags every webhook message APP. *Recommendation: only on a
+   collision with a Discord member the sender is not linked to.*
+6. **Do Discord moderators get a command to stop a Concord member?** Without
+   it they can only delete and ask. It means the bot answers commands on
+   Discord, which is more surface. *Recommendation: not in S9. Add
+   `/concord mute` for Discord members with Moderate Members if a second
+   community asks.*
+7. **Must the owner post the notice on Discord before starting?** The design
+   blocks the start until he ticks that members were told. *Recommendation:
+   keep the block. It is one tick, and it is the difference between a mirror
+   and surveillance.*
+8. **Deletes of messages already in the archive.** Today they wait for a
+   re-import. An owner-signed list of removed archive rows that every client
+   honours would apply them at once, and is a new record to review.
+   *Recommendation: build it with S11, because a member who deletes a
+   message on Discord means all copies.*
+9. **Discord user ids.** The design hides them from members behind persona
+   ids, at the cost of a key the owner's device and the bridge share.
+   Publishing ids would be simpler and would let anyone look an author up.
+   *Recommendation: keep them hidden; it is what the migration design
+   already promised.*
+10. **The default file limits:** 25 MB a file, 2 GB a day, 20 GB kept.
+    *Recommendation: these for a new owner; for Benzene raise the kept pool
+    to what its disk allows, since it already holds the 20 GB archive.*
+11. **When the move is over.** A guild whose members have all arrived will
+    want to end the mirror. The design keeps the history and marks channels
+    as ended. *Recommendation: no automatic end and no nagging; add a
+    "Finish the move" flow, with a last notice for Discord, only when
+    Benzene gets there.*
