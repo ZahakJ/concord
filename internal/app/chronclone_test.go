@@ -152,15 +152,20 @@ func TestCloneImportMakesTheServer(t *testing.T) {
 		t.Fatalf("the thread is not under its channel: %+v", c)
 	}
 	at := func(n string) int { return gg.Channels[byName[n]].Position }
-	if at("memes") > at("general") || at("rules") > at("news") || at("general") > at("Lounge") {
+	// #general is the guild's own (CreateGuild made it) and stays where it
+	// was; the channels the import made follow the source's order.
+	if at("rules") > at("news") || at("news") > at("memes") || at("memes") > at("help") || at("help") > at("Lounge") {
 		var all []string
 		for _, c := range gg.Channels {
 			all = append(all, fmt.Sprintf("%s@%d", c.Name, c.Position))
 		}
 		t.Fatalf("channels are not in the source's order: %v", all)
 	}
-	if a.SlowModeSeconds(g.ID, general.ID) != 10 {
+	if a.SlowModeSeconds(g.ID, gg.Channels[byName["rules"]].ID) != 10 {
 		t.Fatal("slow mode not kept")
+	}
+	if a.SlowModeSeconds(g.ID, general.ID) != 0 {
+		t.Fatal("the guild's own #general was given the export's settings")
 	}
 
 	// Guild art.

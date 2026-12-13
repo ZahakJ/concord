@@ -246,11 +246,22 @@ func (s *Service) importRoles(guildID string, c *cloneState) {
 	for id, r := range s.guildRolesSnapshot(guildID) {
 		existing[foldName(r.Name)] = id
 	}
-	// Positions: the highest source role gets the highest number. Above any
-	// role the guild already has, so a fresh guild reads in the source's order.
-	base := 0
-	for _, r := range s.guildRolesSnapshot(guildID) {
-		base = max(base, r.Position)
+	// Positions keep the source's order. In a guild that already has roles
+	// they all go BELOW the lowest of them: rank is position alone, so a
+	// powerless label like "Member" placed on top would, once the owner hands
+	// it out, outrank the guild's own moderators and put its holders beyond
+	// their kick, ban and re-role. A fresh guild takes 1..n.
+	have := s.guildRolesSnapshot(guildID)
+	top := len(roles) // position of the highest imported role
+	if len(have) > 0 {
+		lowest := 0
+		first := true
+		for _, r := range have {
+			if first || r.Position < lowest {
+				lowest, first = r.Position, false
+			}
+		}
+		top = lowest - 1
 	}
 	c.roleIDs = map[string]string{}
 	for i, r := range roles {
@@ -263,7 +274,7 @@ func (s *Service) importRoles(guildID string, c *cloneState) {
 			c.roleIDs[r.ID] = id
 			continue
 		}
-		pos := base + len(roles) - i
+		pos := top - i
 		id, err := s.UpsertRole(guildID, "", name, chronimport.NormalizeColor(r.Color), 0, pos)
 		if err != nil {
 			c.note("The role %q was not made: %v", name, err)
@@ -330,8 +341,21 @@ func sortStableStrings(s []string, less func(a, b string) bool) {
 // reactions and messages use (SanitizeEmojiName, as reactionLabel does).
 func (s *Service) importEmojiPack(guildID, dir string, c *cloneState) {
 	c.emojiNames = map[string]bool{}
+	// An emoji the guild already has keeps its picture: AddCustomEmoji
+	// replaces by name, and the guild's own emoji is the owner's.
+	owned := map[string]bool{}
+	if rows, err := s.store.CustomEmoji(guildID); err == nil {
+		for _, r := range rows {
+			owned[r.Name] = true
+		}
+	}
 	for _, e := range c.sc.Emojis {
 		name := chronimport.SanitizeEmojiName(e.Name)
+		if owned[name] {
+			c.emojiNames[name] = true // the reaction pass must not replace it either
+			c.emojiSkipped++
+			continue
+		}
 		if name == "" || c.emojiNames[name] {
 			c.emojiSkipped++
 			continue

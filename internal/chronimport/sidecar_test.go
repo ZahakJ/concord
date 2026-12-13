@@ -98,7 +98,7 @@ func TestScanFollowsTheSidecarLayout(t *testing.T) {
 		t.Fatalf("stickers %d unsupported %d", c.Stickers, c.StickersUnsupported)
 	}
 	for _, p := range c.Channels {
-		if p.ID == "c_general" && p.Slowmode != 10 {
+		if p.ID == "c_rules" && p.Slowmode != 10 {
 			t.Fatalf("slowmode %+v", p)
 		}
 		if p.ID == "c_memes" && !p.NSFW {
