@@ -143,6 +143,16 @@ replay it after the page is in, to force a change that signs every tab out;
 that is the price of noticing. With `CONCORD_API_TOKEN` pinned, the changed
 token lasts only until the next start, when the pin comes back: after a
 "redeemed twice" line in the log, change the pin.
+A pinned token is the whole key to the account, so make it long and random:
+at least 32 bytes, as `head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'`
+gives (`make peers` does this). A tab that lost the core checks the port
+with `/hello` before it sends the token again, and `/hello` answers only for
+a token of 32 bytes or more, because its answers would let anyone on the
+machine test guesses at a short one; with a shorter pin such a tab stays
+offline until it is reloaded. Every request must also name the listened
+address in its `Host` header (`127.0.0.1`, `localhost` or another IP
+literal, on the listened port), which is what keeps a web page that rebinds
+its own DNS name to 127.0.0.1 out.
 Without `XDG_RUNTIME_DIR` (usual on macOS and Windows, under a system service,
 or over ssh without a login manager) there is no launch socket: the window
 opened at start is the only way in, short of a restart or a pinned token. To

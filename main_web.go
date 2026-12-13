@@ -52,7 +52,10 @@ Environment:
   CONCORD_WEB_ADDR      address to serve the interface on (default 127.0.0.1:8787)
   CONCORD_NO_OPEN       set to anything to print the address without opening
                         a browser
-  CONCORD_API_TOKEN     use this access token instead of a fresh random one
+  CONCORD_API_TOKEN     use this access token instead of a fresh random one;
+                        make it long and random (at least 32 bytes: a
+                        shorter one is easier to guess, and pages that lose
+                        the server cannot check it is back without a reload)
 ` + appEnvHelp
 
 func main() {
@@ -149,7 +152,11 @@ func main() {
 	// Clear the parked binary from a completed self-update, if any.
 	bridge.CleanupOldBinary()
 
-	httpSrv := &http.Server{Handler: mux}
+	var handler http.Handler = mux
+	if _, isSock := socketPath(addr); !isSock {
+		handler = httpapi.HostGuard(addr, mux) // DNS rebinding (internal/httpapi/host.go)
+	}
+	httpSrv := &http.Server{Handler: handler}
 	go func() {
 		<-ctx.Done()
 		_ = httpSrv.Close()

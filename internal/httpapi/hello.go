@@ -27,6 +27,13 @@ func (s *Server) HandleHello(w http.ResponseWriter, r *http.Request) {
 	if s.applyCORS(w, r) {
 		return
 	}
+	// A short key, pinned by hand, could be guessed offline from the answers
+	// here. A generated key is 64 hex digits; a pin under minHelloKey gets no
+	// oracle, and its pages simply never regain a lost core without a reload.
+	if len(s.token()) < minHelloKey {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -43,6 +50,9 @@ func (s *Server) HandleHello(w http.ResponseWriter, r *http.Request) {
 }
 
 const helloLabel = "concord-hello-v1\x00"
+
+// minHelloKey is the shortest key /hello answers for, in bytes.
+const minHelloKey = 32
 
 func helloProof(token, nonce string) string {
 	m := hmac.New(sha256.New, []byte(token))

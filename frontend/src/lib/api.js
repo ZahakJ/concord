@@ -10,10 +10,13 @@
 //
 // The rest of the UI is transport-agnostic — it only ever calls api.* and on().
 
+import { setLazyGate } from "./lazygate.js";
+import { showKeyChanged } from "./launch.js";
+
 // Mobile transport configuration. Empty base/token means the desktop behavior
 // (relative URLs, no auth) — the webview origin IS the API origin there.
 let apiBase = "";
-let apiToken = "";
+let apiToken = ""; // read only inside the key's door, below
 
 // clientID names this page in the backend's background-pacing vote. One node
 // can have several UIs attached — two browser tabs, a phone, the desktop
@@ -43,7 +46,6 @@ export const actionId = () =>
 // opened by its ticket alone, so a media element can load it.
 export const fileIngestURL = (ticket) => `${apiBase}/files/ingest?t=${encodeURIComponent(ticket)}`;
 export const fileReadURL = (ticket) => `${apiBase}/files/read?t=${encodeURIComponent(ticket)}`;
-export const fileAuthHeaders = () => (apiToken ? { Authorization: `Bearer ${apiToken}` } : {});
 
 // configureTransport points the HTTP/SSE transport at the mobile core's
 // loopback server. Must be called before the first api.* call.
@@ -125,30 +127,32 @@ function reportTransport(up) {
 let probeMisses = 0;
 export async function probeCore(timeoutMs = 6000) {
   if (wailsBindings() || typeof fetch !== "function") return true;
-  if (keyHeld) return false; // proveCore is already asking, without the key
-  const headers = { "Content-Type": "application/json" };
-  if (apiToken) headers["Authorization"] = `Bearer ${apiToken}`;
+  if (keyHeld || keyGone) return false; // proveCore is already asking, or the key is dead
+  // The question is /hello, which needs no key: a probe that carried it would
+  // hand it to anything that had taken the port since the last answer.
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    await fetch(`${apiBase}/rpc`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ method: "Session", args: [] }),
-      signal: ac.signal,
-    });
+  const a = await helloAnswer(ac.signal);
+  clearTimeout(timer);
+  if (a === "ours") {
     probeMisses = 0;
     reportTransport(true);
     return true;
-  } catch {
-    if (++probeMisses >= 2) {
-      reportTransport(false);
-      holdKey();
-    }
-    return false;
-  } finally {
-    clearTimeout(timer);
   }
+  if (a === "other") {
+    // Something answers that does not hold this page's key. Where the key
+    // can go stale that is the end of sending it (proveCore decides); the
+    // native shells' core lives in this process, so there it is still ours.
+    if (holdKey()) return false;
+    probeMisses = 0;
+    reportTransport(true);
+    return true;
+  }
+  if (++probeMisses >= 2) {
+    reportTransport(false);
+    holdKey();
+  }
+  return false;
 }
 
 // The one error the UI should never print verbatim.
@@ -164,18 +168,18 @@ async function call(name, ...args) {
     return b[name](...args);
   }
   // Browser transport. Not a word with the key until whatever answers on the
-  // port has shown it holds the key too (holdKey).
-  if (keyHeld) await coreProven();
-  const headers = { "Content-Type": "application/json" };
-  if (apiToken) headers["Authorization"] = `Bearer ${apiToken}`;
+  // port has shown it holds the key too (keyFetch).
   let res;
   try {
-    res = await fetch(`${apiBase}/rpc`, {
+    res = await keyFetch("/rpc", {
       method: "POST",
-      headers,
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ method: name, args }),
     });
-  } catch {
+  } catch (e) {
+    // The port has been shown not to hold the key: the stale-key screen is
+    // up, and this call has nothing to say to it.
+    if (e?.keyRefused) return new Promise(() => {});
     // fetch only rejects when the request never reached anything — a refused
     // connection, a dropped socket, DNS. That is the core being gone, not this
     // particular call failing.
@@ -237,11 +241,9 @@ async function sessionEnded() {
   bouncing = true;
   let reason = "restarted";
   try {
-    const headers = { "Content-Type": "application/json" };
-    if (apiToken) headers["Authorization"] = `Bearer ${apiToken}`;
-    const res = await fetch(`${apiBase}/rpc`, {
+    const res = await keyFetch("/rpc", {
       method: "POST",
-      headers,
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ method: "SessionState", args: [] }),
     });
     const body = await res.json();
@@ -284,12 +286,14 @@ export function leaveVoiceOnUnload(channelID) {
   // keeping it alive). Leaving there would hang up every time a pocket
   // darkened. Wails has no page teardown to speak of.
   if (!channelID || isWails() || isNativeShell() || typeof fetch !== "function") return false;
-  const headers = { "Content-Type": "application/json" };
-  if (apiToken) headers["Authorization"] = `Bearer ${apiToken}`;
+  // keyFetch sends a keepalive request at once or not at all: a page going
+  // away cannot wait for /hello, and while the key is held the goodbye is
+  // dropped (the core's own heartbeat expiry ends the seat).
+  if (!keyMayGo()) return false;
   try {
-    fetch(`${apiBase}/rpc`, {
+    keyFetch("/rpc", {
       method: "POST",
-      headers,
+      headers: { "Content-Type": "application/json" },
       // "unload": this goodbye is a page going away, not End call. A 1:1 on
       // the other side holds the call briefly for a reload to rejoin.
       // The client id: a page whose call was moved to another window has no
@@ -920,11 +924,9 @@ const reopenWatchers = new Set();
 
 function sse() {
   if (!eventSource) {
-    if (keyHeld) return { addEventListener() {}, removeEventListener() {}, close() {}, readyState: 2 };
-    const qs = new URLSearchParams();
-    if (apiToken) qs.set("token", apiToken);
-    qs.set("client", clientID);
-    const es = new EventSource(`${apiBase}/events?${qs}`);
+    const url = eventsURL();
+    if (!url) return { addEventListener() {}, removeEventListener() {}, close() {}, readyState: 2 };
+    const es = new EventSource(url);
     eventSource = es;
     for (const [name, set] of streamListeners) for (const l of set) es.addEventListener(name, l);
     // An EventSource redials on its own after a dropped connection, and the
@@ -986,7 +988,7 @@ let provenWaiters = [];
 const HELLO_LABEL = "concord-hello-v1\0";
 function holdKey() {
   if (keyHeld) return true;
-  if (!keyCanGoStale() || !apiToken || keyGone || !globalThis.crypto?.subtle) return false;
+  if (!keyCanGoStale() || !hasKey() || keyGone || !globalThis.crypto?.subtle) return false;
   keyHeld = true;
   clearTimeout(redialTimer);
   redialTimer = null;
@@ -996,11 +998,18 @@ function holdKey() {
   proveCore();
   return true;
 }
-function coreProven() {
+// keyProof resolves true once the port has proved it holds the key, false
+// once it has been shown not to; at once when the key is not held.
+function keyProof() {
+  if (keyGone) return Promise.resolve(false);
+  if (!keyHeld) return Promise.resolve(true);
   return new Promise((resolve) => provenWaiters.push(resolve));
 }
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-async function helloAnswer() {
+// helloAnswer asks the port POST /hello: "ours" when the answer proves the
+// key, "other" when something answered without proving it, "down" when
+// nothing did (or a proxy said the core is not there yet).
+async function helloAnswer(signal) {
   const nonce = hex(crypto.getRandomValues(new Uint8Array(24)));
   let r;
   try {
@@ -1009,6 +1018,7 @@ async function helloAnswer() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ nonce }),
       cache: "no-store",
+      signal,
     });
   } catch {
     return "down";
@@ -1018,11 +1028,11 @@ async function helloAnswer() {
   try {
     proof = (await r.json())?.proof || "";
   } catch {
+    if (signal?.aborted) return "down"; // the answer was too slow, not wrong
     /* not a core */
   }
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(apiToken), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const want = hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(HELLO_LABEL + nonce)));
-  return proof === want ? "ours" : "other";
+  if (!globalThis.crypto?.subtle) return "other";
+  return proof === (await helloProof(nonce)) ? "ours" : "other";
 }
 async function proveCore() {
   let wait = 500;
@@ -1040,7 +1050,7 @@ async function proveCore() {
   probeMisses = 0;
   const w = provenWaiters;
   provenWaiters = [];
-  for (const resolve of w) resolve();
+  for (const resolve of w) resolve(true);
   sse(); // its `open` takes the bar away and is a reopen like any other
 }
 
@@ -1057,44 +1067,37 @@ async function proveCore() {
 // If not, it stops dialling and says plainly what happened, and it comes back
 // by itself the moment a newer key lands in storage. The native shells get
 // their key from the shell, not from storage, and are left alone.
-const KEY_STORE = "concord.apiToken";
 let keyGone = false;
 const keyCanGoStale = () => !isNativeShell() && !apiBase && typeof window !== "undefined";
-function storedKey() {
-  try {
-    return localStorage.getItem(KEY_STORE) || "";
-  } catch {
-    return "";
-  }
-}
 function staleKey() {
   if (keyGone) return;
   const newer = storedKey();
-  if (newer && newer !== apiToken) {
+  if (newer && !isOurKey(newer)) {
     keyGone = true;
     location.reload();
     return;
   }
   keyGone = true;
+  const w = provenWaiters;
+  provenWaiters = [];
+  for (const resolve of w) resolve(false);
   clearTimeout(redialTimer);
   redialTimer = null;
   const es = eventSource;
   eventSource = null;
   es?.close();
   reportTransport(true); // not a connection problem: the bar goes
-  window.addEventListener("storage", (e) => {
-    if (e.key === KEY_STORE && e.newValue && e.newValue !== apiToken) location.reload();
-  });
-  import("./launch.js").then((m) => m.showKeyChanged(document)).catch(() => {});
+  onNewerKey(() => location.reload());
+  showKeyChanged(document); // a static import: lazy code is refused from here on
 }
 // Whether a closed stream was closed for its key: one cheap call that needs
 // no session, only the key.
 async function streamRefused() {
   if (!keyCanGoStale()) return false;
   try {
-    const r = await fetch(`${apiBase}/rpc`, {
+    const r = await keyFetch("/rpc", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ method: "BootID", args: [] }),
     });
     return r.status === 401;
@@ -1165,3 +1168,79 @@ export function on(event, handler) {
     eventSource?.removeEventListener(event, listener);
   };
 }
+
+// ---- the key's one door ----
+//
+// Every request that carries the key is made here and nowhere else in the
+// frontend (keydoor.test.mjs fails the build otherwise): the Authorization
+// header, the event stream's ?token=, and the stored copy. While the key is
+// held (holdKey) nothing leaves with it until /hello has proved that what
+// answers on the port holds the key too, and once the port has been shown
+// not to hold it (staleKey) nothing leaves with it at all. The same rule
+// gates the page's lazy code (lib/lazygate.js): a chunk fetched from
+// whatever holds the port would run inside this page, next to the key.
+const KEY_STORE = "concord.apiToken";
+
+function keyRefusedError() {
+  const err = offlineError();
+  err.keyRefused = true;
+  return err;
+}
+
+// keyMayGo: whether a request may carry the key this instant.
+const keyMayGo = () => !keyHeld && !keyGone;
+const hasKey = () => apiToken !== "";
+const isOurKey = (k) => k === apiToken;
+
+// keyHeaders resolves to the headers that carry the key, waiting while it is
+// held, and rejects (keyRefused) once the port has been shown not to hold it.
+export async function keyHeaders() {
+  for (;;) {
+    if (keyMayGo()) return apiToken ? { Authorization: `Bearer ${apiToken}` } : {};
+    if (!(await keyProof())) throw keyRefusedError();
+  }
+}
+
+// keyFetch is fetch(apiBase + path) with the key. A keepalive request (a page
+// going away) cannot wait: it goes at once or is refused.
+function keyFetch(path, init = {}) {
+  if (!keyMayGo() && init.keepalive) return Promise.reject(keyRefusedError());
+  return keyHeaders().then((auth) => fetch(`${apiBase}${path}`, { ...init, headers: { ...init.headers, ...auth } }));
+}
+
+// eventsURL is the event stream's address with the key in it (EventSource
+// cannot set headers), or "" while the key may not go.
+function eventsURL() {
+  if (!keyMayGo()) return "";
+  const qs = new URLSearchParams();
+  if (apiToken) qs.set("token", apiToken);
+  qs.set("client", clientID);
+  return `${apiBase}/events?${qs}`;
+}
+
+async function helloProof(nonce) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(apiToken), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(HELLO_LABEL + nonce)));
+}
+
+// The browser build keeps its key in this origin's storage (main.js).
+export function storedKey() {
+  try {
+    return localStorage.getItem(KEY_STORE) || "";
+  } catch {
+    return "";
+  }
+}
+export function storeKey(key) {
+  if (key) localStorage.setItem(KEY_STORE, key);
+  else localStorage.removeItem(KEY_STORE);
+}
+function onNewerKey(cb) {
+  window.addEventListener("storage", (e) => {
+    if (e.key === KEY_STORE && e.newValue && !isOurKey(e.newValue)) cb();
+  });
+}
+
+setLazyGate(() => (keyMayGo() ? null : keyProof().then((ok) => {
+  if (!ok) throw new Error("lazy code refused: the port does not hold this page's key");
+})));

@@ -97,6 +97,7 @@ func Start(dataDir string) (*Node, error) {
 	mux.HandleFunc("/events", srv.HandleEvents)
 	mux.HandleFunc("/files/ingest", srv.HandleFileIngest)
 	mux.HandleFunc("/files/read", srv.HandleFileRead)
+	mux.HandleFunc("/hello", srv.HandleHello)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -105,7 +106,7 @@ func Start(dataDir string) (*Node, error) {
 		return nil, fmt.Errorf("loopback listen: %w", err)
 	}
 
-	httpSrv := &http.Server{Handler: mux}
+	httpSrv := &http.Server{Handler: httpapi.HostGuard(ln.Addr().String(), mux)}
 	go func() { _ = httpSrv.Serve(ln) }()
 
 	return &Node{

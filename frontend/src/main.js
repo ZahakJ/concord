@@ -1,7 +1,7 @@
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";
-import { configureTransport, reopenEvents } from "./lib/api.js";
+import { configureTransport, reopenEvents, storedKey, storeKey } from "./lib/api.js";
 import { appRendered, installResume } from "./lib/resume.js";
 import { themePacksReady } from "./lib/state.svelte.js";
 import { loadAnimatedEmoji } from "./lib/markdown.js";
@@ -27,7 +27,6 @@ loadAnimatedEmoji();
 // cannot read this origin's storage. ?t= (a token outright) is still read:
 // the dev scripts and the test harness pin a token and open with it.
 // Resolves to LAUNCH_SPENT when someone else redeemed this page's code first.
-const TOKEN_KEY = "concord.apiToken";
 const LAUNCH_SPENT = Symbol("launch code spent");
 let launchFresh = ""; // the command that prints a new code, when there is one
 async function browserToken() {
@@ -45,14 +44,14 @@ async function browserToken() {
       const r = await tradeLaunchCode(code);
       if (r.spent) {
         // The server has changed the token, so the stored one is dead too.
-        localStorage.removeItem(TOKEN_KEY);
+        storeKey("");
         launchFresh = r.fresh || "";
         return LAUNCH_SPENT;
       }
       token = r.token || "";
     }
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else token = localStorage.getItem(TOKEN_KEY) || "";
+    if (token) storeKey(token);
+    else token = storedKey();
   } catch {
     /* file:// or a locked-down storage policy: fall through unauthenticated
        and let the API surface the 401 rather than failing silently here. */
