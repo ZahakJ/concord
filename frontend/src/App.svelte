@@ -673,11 +673,34 @@
   });
 
   // Ring while a DM call is incoming; stops when accepted, declined, or ended.
+  // In the phone's shell, a page out of sight leaves the ringtone to the
+  // native ring (NativeRing.java), which rings with the page asleep or gone;
+  // and a ring that ends here is one the native side must not ring again.
   $effect(() => {
-    if (!ringingChannel) return;
-    playRing();
-    const id = setInterval(playRing, 2400);
-    return () => clearInterval(id);
+    const ch = ringingChannel;
+    if (!ch) return;
+    const core = typeof window !== "undefined" ? window.Capacitor?.Plugins?.ConcordCore : null;
+    const ring = () => {
+      if (core && document.hidden) return;
+      playRing();
+    };
+    ring();
+    const id = setInterval(ring, 2400);
+    return () => {
+      clearInterval(id);
+      core?.settleRing?.({ channelId: ch }).catch(() => {});
+    };
+  });
+
+  // The native ring's Answer: join once the app is up and unlocked (a cold
+  // start from the lock screen is neither yet). Its Decline: the page's call
+  // machine hears it too, so it stops ringing here.
+  let shellAnswer = $state("");
+  $effect(() => {
+    const ch = shellAnswer;
+    if (!ch || !S.ready || appLocked) return;
+    shellAnswer = "";
+    untrack(() => acceptCall(ch));
   });
 
   // This page is still here: a beat every three seconds while it holds a call,
@@ -1450,6 +1473,13 @@
     // The notification's Mute, and its tap, which opens the call.
     cap?.Plugins?.ConcordCore?.addListener?.("callmute", () => S.voice && toggleMicMute());
     cap?.Plugins?.ConcordCore?.addListener?.("opencall", () => S.voice && openCallStage());
+    cap?.Plugins?.ConcordCore?.addListener?.("answercall", (e) => {
+      if (typeof e?.channelId === "string" && e.channelId) shellAnswer = e.channelId;
+    });
+    cap?.Plugins?.ConcordCore?.addListener?.("declinedcall", (e) => {
+      const ch = e?.channelId;
+      if (typeof ch === "string" && S.calls?.[ch]?.phase === "incoming") declineCall(ch);
+    });
     // A fresh page holds no call. A mic service still up from the page before
     // it (a reload, a renderer that died) announces a call nobody is on.
     // The core may still be in that call's room (the page joins with no

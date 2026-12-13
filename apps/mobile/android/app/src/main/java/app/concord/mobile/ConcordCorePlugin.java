@@ -85,6 +85,30 @@ public class ConcordCorePlugin extends Plugin {
             PENDING_SHARES.clear();
         }
         for (JSObject s : stashed) emitShare(s);
+        java.util.List<String[]> rings;
+        synchronized (PENDING_RINGS) {
+            rings = new java.util.ArrayList<>(PENDING_RINGS);
+            PENDING_RINGS.clear();
+        }
+        for (String[] r : rings) emitRingEvent(r[0], r[1]);
+    }
+
+    // ---- the native ring's Answer and Decline (NativeRing) ----
+    // "answercall" / "declinedcall" {channelId}. Retained: Answer from a locked
+    // phone may start the app cold, long before App.svelte listens.
+    private static final java.util.List<String[]> PENDING_RINGS = new java.util.ArrayList<>();
+
+    static void emitRingEvent(String name, String channelId) {
+        ConcordCorePlugin p = instance;
+        if (p == null) {
+            synchronized (PENDING_RINGS) {
+                PENDING_RINGS.add(new String[] {name, channelId});
+            }
+            return;
+        }
+        JSObject d = new JSObject();
+        d.put("channelId", channelId);
+        p.notifyListeners(name, d, true);
     }
 
     // ---- back, and who owns it ----
@@ -386,6 +410,15 @@ public class ConcordCorePlugin extends Plugin {
     @PluginMethod
     public void leaveAllVoice(PluginCall call) {
         ConcordCallService.leaveAllVoice();
+        call.resolve();
+    }
+
+    /** The page's ring for channelId ended (answered, declined, over): the native one does not ring it again. */
+    @PluginMethod
+    public void settleRing(PluginCall call) {
+        String ch = call.getString("channelId", "");
+        NativeRing r = NativeRing.get();
+        if (r != null && ch != null && !ch.isEmpty()) r.settledByPage(ch);
         call.resolve();
     }
 
