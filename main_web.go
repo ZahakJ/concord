@@ -143,6 +143,7 @@ func main() {
 	mux.HandleFunc("/files/ingest", srv.HandleFileIngest)
 	mux.HandleFunc("/files/read", srv.HandleFileRead)
 	mux.HandleFunc("/launch", srv.HandleLaunch)
+	mux.HandleFunc("/hello", srv.HandleHello)
 	mux.Handle("/", staticAssets())
 
 	// Clear the parked binary from a completed self-update, if any.
