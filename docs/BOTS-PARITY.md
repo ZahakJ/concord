@@ -119,7 +119,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `DownloadLargeFile` | `call` |
 | `EditAttachment` | `call` |
 | `EditMessage` | `edit` |
-| `EmptyTrash` | `call` |
+| `EmptyTrash` | human only: erases data stored on this device; the operator's housekeeping |
 | `EnsureMedia` | `call` |
 | `EstimateChatImport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `EventICS` | `call` |
@@ -291,12 +291,12 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetForumBanner` | `call` |
 | `SetForumTags` | `call` |
 | `SetGames` | `call` |
-| `SetGameSearchEnabled` | `call` |
-| `SetGifSearchEnabled` | `call` |
+| `SetGameSearchEnabled` | human only: a setting of this device the operator chooses |
+| `SetGifSearchEnabled` | human only: a setting of this device the operator chooses |
 | `SetGuestLinkHistory` | `call` |
 | `SetGuildProfile` | `call` |
 | `SetHeir` | `call` |
-| `SetLargeFileCeiling` | `call` |
+| `SetLargeFileCeiling` | human only: a setting of this device the operator chooses |
 | `SetListenPort` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
 | `SetMailboxRequirePQ` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
 | `SetMediaRelay` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
@@ -322,7 +322,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `StartMeeting` | `call` |
 | `StopTyping` | `typing` |
 | `StrandedData` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
-| `SweepUnstampedAttachments` | `call` |
+| `SweepUnstampedAttachments` | human only: erases data stored on this device; the operator's housekeeping |
 | `TakeCall` | human only: calls and voice need a media stack the headless binary does not have |
 | `TakeLinkCode` | human only: linking and unlinking this account's devices; one bot is one device |
 | `ToggleReaction` | `react`; polls: `vote` |

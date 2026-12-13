@@ -162,14 +162,19 @@ bot does with `call`, naming the method the app's page calls and its
 arguments:
 
 ```json
-{"cmd":"call","id":1,"method":"CreateChannel","args":{"guildID":"…","name":"announcements","ctype":"announcement"}}
+{"cmd":"call","id":1,"method":"CreateChannel","args":{"guildID":"…","name":"announcements","ctype":"announcement","category":""}}
 {"cmd":"call","id":2,"method":"RenameChannel","args":["…guild id…","…channel id…","news"]}
-{"cmd":"call","id":3,"method":"UpsertRole","args":{"guildID":"…","name":"Helpers","color":"#3366cc","perms":4,"position":2}}
+{"cmd":"call","id":3,"method":"UpsertRole","args":{"guildID":"…","roleID":"","name":"Helpers","color":"#3366cc","perms":4,"position":2}}
 ```
 
-`rpcs` lists the methods and the name and JSON type of each argument; an
-argument left out is empty. The answer is what the app gets: an id, a
-record, or nothing.
+`rpcs` lists the methods and the name and JSON type of each argument. Every
+argument must be given, with that type (`""` for an empty string); a call
+with one missing, extra or of the wrong type is refused before it runs. The
+answer is what the app gets: an id, a record, or nothing.
+
+`LinkCard`, the link preview, fetches the page from the bot's own host, so
+every site a bot previews learns that host's public IP address, as a
+person's would learn theirs.
 
 A call goes through the same code as the app's own button, with the same
 checks. A bot can create, rename and delete channels and categories when one
@@ -183,8 +188,9 @@ every other member's device when it arrives.
 Some methods belong to the person at the device rather than to the account
 in its guilds, and are refused to bots with the reason: the passphrase and
 App Lock, the identity, its recovery phrase and backups, linking and
-unlinking devices, network settings, updates, tokens for the app's shell,
-and files outside the bot's files directory (`attach` and `fetch` handle
+unlinking devices, network settings and this device's own settings,
+emptying its trash, updates, tokens for the app's shell, and files outside
+the bot's files directory (`attach` and `fetch` handle
 files). Calls and voice need a media stack the headless binary lacks.
 `docs/BOTS-PARITY.md` lists every method and which it is.
 

@@ -44,96 +44,103 @@ const (
 	whyToken    = "issues a token or ticket for the local shell"
 	whyFiles    = "reads or writes local files outside the bot's files directory; the bot's attach and fetch handle files"
 	whyCall     = "calls and voice need a media stack the headless binary does not have"
+	whyHouse    = "erases data stored on this device; the operator's housekeeping"
+	whySetting  = "a setting of this device the operator chooses"
 )
 
 // humanOnly are the methods a bot may not call, with the reason.
 var humanOnly = map[string]string{
-	"AppLock":                whyLock,
-	"SetAppLock":             whyLock,
-	"Session":                whyLock,
-	"SessionState":           whyLock,
-	"LockedAccount":          whyLock,
-	"Login":                  whyLock,
-	"Logout":                 whyLock,
-	"ChangePassphrase":       whyLock,
-	"HasIdentity":            whyIdentity,
-	"StrandedData":           whyIdentity,
-	"ResetIdentity":          whyIdentity,
-	"BeginStartOver":         whyIdentity,
-	"BeginWipe":              whyIdentity,
-	"ConfirmWipe":            whyIdentity,
-	"RevealMnemonic":         whyIdentity,
-	"CheckRecoveryPhrase":    whyIdentity,
-	"RestoreFromMnemonic":    whyIdentity,
-	"RestoreOverExisting":    whyIdentity,
-	"SetProvisionalName":     whyIdentity,
-	"GetRendezvousSource":    whyIdentity,
-	"GetRestoreRendezvous":   whyIdentity,
-	"SetRendezvousInput":     whyIdentity,
-	"ExportArchive":          whyIdentity,
-	"ImportArchive":          whyIdentity,
-	"PageValues":             whyPage,
-	"WritePageValues":        whyPage,
-	"ClaimSends":             whyPage,
-	"PageKey":                whyPage,
-	"SetForeground":          whyPage,
-	"SetClientVisible":       whyPage,
-	"HoldLinkCode":           whyLink,
-	"TakeLinkCode":           whyLink,
-	"LinkOffer":              whyLink,
-	"CancelLinkOffer":        whyLink,
-	"LinkStatus":             whyLink,
-	"ConfirmLink":            whyLink,
-	"LinkWaiting":            whyLink,
-	"RedeemLinkCode":         whyLink,
-	"UnlinkDevice":           whyLink,
-	"RemoveSeatDevice":       whyLink,
-	"DismissSeatNotices":     whyLink,
-	"LinkedDevices":          whyLink,
-	"SetBootstrap":           whyNet,
-	"SetBootstrapLive":       whyNet,
-	"SetPublicDHT":           whyNet,
-	"SetMediaRelay":          whyNet,
-	"SetListenPort":          whyNet,
-	"SetMailboxRequirePQ":    whyNet,
-	"SetMetered":             whyNet,
-	"UpdateState":            whyUpdate,
-	"ApplyUpdate":            whyUpdate,
-	"ApplyPeerUpdate":        whyUpdate,
-	"RestartApp":             whyUpdate,
-	"CheckForUpdate":         whyUpdate,
-	"CheckPeerUpdate":        whyUpdate,
-	"CanSelfUpdate":          whyUpdate,
-	"RegisterPush":           whyToken,
-	"FileReadTicket":         whyToken,
-	"CallRelayFor":           whyToken,
-	"CallIceServers":         whyToken,
-	"BeginFileIngest":        whyFiles,
-	"SendStagedFile":         whyFiles,
-	"DiscardStagedFile":      whyFiles,
-	"SaveLargeFile":          whyFiles,
-	"CanSaveLargeFile":       whyFiles,
-	"ImportPicker":           whyFiles,
-	"ChooseImportPath":       whyFiles,
-	"BrowseDir":              whyFiles,
-	"ChooseFolder":           whyFiles,
-	"CanChooseFolder":        whyFiles,
-	"ScanChatExport":         whyFiles,
-	"EstimateChatImport":     whyFiles,
-	"ImportChatExport":       whyFiles,
-	"ChronicleLocateExport":  whyFiles,
-	"ChronicleLocatedExport": whyFiles,
-	"JoinVoice":              whyCall,
-	"VoiceBeat":              whyCall,
-	"TakeCall":               whyCall,
-	"LeaveVoice":             whyCall,
-	"SignalCall":             whyCall,
-	"PeekVoice":              whyCall,
-	"UnpeekVoice":            whyCall,
-	"SetVoicePeekState":      whyCall,
-	"RelaySignal":            whyCall,
-	"SendCallNotice":         whyCall,
-	"NoteCall":               whyCall,
+	"EmptyTrash":                whyHouse,
+	"SweepUnstampedAttachments": whyHouse,
+	"SetGifSearchEnabled":       whySetting,
+	"SetGameSearchEnabled":      whySetting,
+	"SetLargeFileCeiling":       whySetting,
+	"AppLock":                   whyLock,
+	"SetAppLock":                whyLock,
+	"Session":                   whyLock,
+	"SessionState":              whyLock,
+	"LockedAccount":             whyLock,
+	"Login":                     whyLock,
+	"Logout":                    whyLock,
+	"ChangePassphrase":          whyLock,
+	"HasIdentity":               whyIdentity,
+	"StrandedData":              whyIdentity,
+	"ResetIdentity":             whyIdentity,
+	"BeginStartOver":            whyIdentity,
+	"BeginWipe":                 whyIdentity,
+	"ConfirmWipe":               whyIdentity,
+	"RevealMnemonic":            whyIdentity,
+	"CheckRecoveryPhrase":       whyIdentity,
+	"RestoreFromMnemonic":       whyIdentity,
+	"RestoreOverExisting":       whyIdentity,
+	"SetProvisionalName":        whyIdentity,
+	"GetRendezvousSource":       whyIdentity,
+	"GetRestoreRendezvous":      whyIdentity,
+	"SetRendezvousInput":        whyIdentity,
+	"ExportArchive":             whyIdentity,
+	"ImportArchive":             whyIdentity,
+	"PageValues":                whyPage,
+	"WritePageValues":           whyPage,
+	"ClaimSends":                whyPage,
+	"PageKey":                   whyPage,
+	"SetForeground":             whyPage,
+	"SetClientVisible":          whyPage,
+	"HoldLinkCode":              whyLink,
+	"TakeLinkCode":              whyLink,
+	"LinkOffer":                 whyLink,
+	"CancelLinkOffer":           whyLink,
+	"LinkStatus":                whyLink,
+	"ConfirmLink":               whyLink,
+	"LinkWaiting":               whyLink,
+	"RedeemLinkCode":            whyLink,
+	"UnlinkDevice":              whyLink,
+	"RemoveSeatDevice":          whyLink,
+	"DismissSeatNotices":        whyLink,
+	"LinkedDevices":             whyLink,
+	"SetBootstrap":              whyNet,
+	"SetBootstrapLive":          whyNet,
+	"SetPublicDHT":              whyNet,
+	"SetMediaRelay":             whyNet,
+	"SetListenPort":             whyNet,
+	"SetMailboxRequirePQ":       whyNet,
+	"SetMetered":                whyNet,
+	"UpdateState":               whyUpdate,
+	"ApplyUpdate":               whyUpdate,
+	"ApplyPeerUpdate":           whyUpdate,
+	"RestartApp":                whyUpdate,
+	"CheckForUpdate":            whyUpdate,
+	"CheckPeerUpdate":           whyUpdate,
+	"CanSelfUpdate":             whyUpdate,
+	"RegisterPush":              whyToken,
+	"FileReadTicket":            whyToken,
+	"CallRelayFor":              whyToken,
+	"CallIceServers":            whyToken,
+	"BeginFileIngest":           whyFiles,
+	"SendStagedFile":            whyFiles,
+	"DiscardStagedFile":         whyFiles,
+	"SaveLargeFile":             whyFiles,
+	"CanSaveLargeFile":          whyFiles,
+	"ImportPicker":              whyFiles,
+	"ChooseImportPath":          whyFiles,
+	"BrowseDir":                 whyFiles,
+	"ChooseFolder":              whyFiles,
+	"CanChooseFolder":           whyFiles,
+	"ScanChatExport":            whyFiles,
+	"EstimateChatImport":        whyFiles,
+	"ImportChatExport":          whyFiles,
+	"ChronicleLocateExport":     whyFiles,
+	"ChronicleLocatedExport":    whyFiles,
+	"JoinVoice":                 whyCall,
+	"VoiceBeat":                 whyCall,
+	"TakeCall":                  whyCall,
+	"LeaveVoice":                whyCall,
+	"SignalCall":                whyCall,
+	"PeekVoice":                 whyCall,
+	"UnpeekVoice":               whyCall,
+	"SetVoicePeekState":         whyCall,
+	"RelaySignal":               whyCall,
+	"SendCallNotice":            whyCall,
+	"NoteCall":                  whyCall,
 }
 
 // botAllowed are the methods a bot may call.
@@ -159,7 +166,7 @@ func init() {
 		"CreateGuestLink", "CreateGuild", "CreateThread", "DeclineMessageRequest",
 		"DeleteCategory", "DeleteChannel", "DeleteEvent", "DeleteMessage",
 		"DeleteRole", "DeleteStory", "DiscardHeld", "DiscardMailboxRecord",
-		"DownloadLargeFile", "EditAttachment", "EditMessage", "EmptyTrash",
+		"DownloadLargeFile", "EditAttachment", "EditMessage",
 		"EnsureMedia", "EventICS", "Events", "EventsICS", "ExpireMessage",
 		"ExportMarkdown", "FetchAttachment", "FetchFile", "FileGoesAsIs",
 		"ForumBoard", "GameSearchEnabled", "GetBootstrap", "GetListenPort",
@@ -190,13 +197,13 @@ func init() {
 		"SendVoiceClip", "SetBookingConfig", "SetBridgePolicy", "SetChannelAccess",
 		"SetChannelLinks", "SetChannelMeta", "SetChatArchived", "SetChatPinned",
 		"SetChatPinOrder", "SetChatTimer", "SetChroniclePinned", "SetDMIcon",
-		"SetForumBanner", "SetForumTags", "SetGames", "SetGameSearchEnabled",
-		"SetGifSearchEnabled", "SetGuestLinkHistory", "SetGuildProfile", "SetHeir",
-		"SetLargeFileCeiling", "SetMemberNickname", "SetNickname", "SetPostLocked",
+		"SetForumBanner", "SetForumTags", "SetGames",
+		"SetGuestLinkHistory", "SetGuildProfile", "SetHeir",
+		"SetMemberNickname", "SetNickname", "SetPostLocked",
 		"SetPostPinned", "SetPostSolved", "SetPostTags", "SetProfile",
 		"SetReadReceiptsEnabled", "SetRetention", "SetRichPresence", "SetSlowMode",
 		"SetTypingEnabled", "StartDM", "StartMeeting", "StopTyping",
-		"SweepUnstampedAttachments", "ToggleReaction", "TransferOwnership",
+		"ToggleReaction", "TransferOwnership",
 		"TypingEnabled", "UnbanMember", "UnblockUser", "UnbookmarkMessage",
 		"UnhideMessage", "UnmuteMember", "UnreadCounts", "UnreadMessages",
 		"UpdateEvent", "UpsertRole", "UserMemeImage", "UserMemes",
@@ -245,9 +252,10 @@ func BotRPCs() []RPCInfo {
 }
 
 // DispatchBot calls method for a bot. args is a JSON array of positional
-// arguments, an object naming them (as BotRPCs does), or empty for none. A
-// method closed to bots is refused before anything runs; the rest go through
-// Dispatch exactly as the page's calls do.
+// arguments, an object naming them (as BotRPCs does), or empty for none.
+// Every argument must be given, with the JSON type BotRPCs shows. A method
+// closed to bots, or arguments that do not match, are refused before anything
+// runs; the rest go through Dispatch exactly as the page's calls do.
 func (b *Bridge) DispatchBot(method string, args json.RawMessage) (any, error) {
 	if ok, why := BotRPC(method); !ok {
 		return nil, fmt.Errorf("%s is not open to bots: %s", method, why)
@@ -263,7 +271,7 @@ func (b *Bridge) DispatchBot(method string, args json.RawMessage) (any, error) {
 func botArgs(method string, raw json.RawMessage) ([]json.RawMessage, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return nil, nil
+		return nil, checkBotArgs(method, nil)
 	}
 	switch raw[0] {
 	case '[':
@@ -271,7 +279,7 @@ func botArgs(method string, raw json.RawMessage) ([]json.RawMessage, error) {
 		if err := json.Unmarshal(raw, &pos); err != nil {
 			return nil, fmt.Errorf("%s: bad arguments: %w", method, err)
 		}
-		return pos, nil
+		return pos, checkBotArgs(method, pos)
 	case '{':
 		var named map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &named); err != nil {
@@ -279,26 +287,93 @@ func botArgs(method string, raw json.RawMessage) ([]json.RawMessage, error) {
 		}
 		spec := botRPCArgs[method]
 		pos := make([]json.RawMessage, len(spec))
-		last := -1
 		for i, a := range spec {
 			if v, ok := named[a.Name]; ok {
 				pos[i] = v
-				last = i
 				delete(named, a.Name)
 			}
 		}
 		for n := range named {
 			return nil, fmt.Errorf("%s: no argument %q (see rpcs)", method, n)
 		}
-		// Trailing arguments left out stay absent, as a shorter positional
-		// call leaves them; one left out in the middle is sent as null.
-		pos = pos[:last+1]
-		for i := range pos {
-			if pos[i] == nil {
-				pos[i] = json.RawMessage("null")
-			}
-		}
-		return pos, nil
+		return pos, checkBotArgs(method, pos)
 	}
 	return nil, fmt.Errorf("%s: arguments are a JSON array or object", method)
+}
+
+// checkBotArgs refuses arguments that do not match what "rpcs" shows: every
+// argument present, none extra, each of its JSON type. Dispatch reads a
+// missing or mistyped argument as its zero value, and an empty id can mean
+// "all" to a method (review 23); a bot's call must say what it means.
+func checkBotArgs(method string, pos []json.RawMessage) error {
+	spec := botRPCArgs[method]
+	if len(pos) > len(spec) {
+		return fmt.Errorf("%s takes %d arguments, not %d (see rpcs)", method, len(spec), len(pos))
+	}
+	for i, a := range spec {
+		if i >= len(pos) || pos[i] == nil {
+			return fmt.Errorf("%s: missing argument %q (%s)", method, a.Name, a.Type)
+		}
+		if !jsonKind(pos[i], a.Type) {
+			return fmt.Errorf("%s: argument %q must be %s", method, a.Name, a.Type)
+		}
+	}
+	return nil
+}
+
+// jsonKind reports whether raw is a JSON value of the type rpcs names.
+func jsonKind(raw json.RawMessage, typ string) bool {
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return false
+	}
+	switch typ {
+	case "json":
+		return v != nil
+	case "string":
+		_, ok := v.(string)
+		return ok
+	case "bool":
+		_, ok := v.(bool)
+		return ok
+	case "int", "int64":
+		n, ok := v.(json.Number)
+		if !ok {
+			return false
+		}
+		_, err := n.Int64()
+		return err == nil
+	case "object":
+		_, ok := v.(map[string]any)
+		return ok
+	case "{string: string}":
+		m, ok := v.(map[string]any)
+		if !ok {
+			return false
+		}
+		for _, e := range m {
+			if _, ok := e.(string); !ok {
+				return false
+			}
+		}
+		return true
+	case "[]string", "[]object":
+		l, ok := v.([]any)
+		if !ok {
+			return false
+		}
+		for _, e := range l {
+			if typ == "[]string" {
+				if _, ok := e.(string); !ok {
+					return false
+				}
+			} else if _, ok := e.(map[string]any); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
