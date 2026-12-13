@@ -1821,6 +1821,24 @@ hole punching a second before it commits a tunnel to a circuit, since a stream
 stays on the connection it was opened on. libp2p prefers QUIC where both ends
 listen on it, and the tunnel does not force a transport.
 
+The caps are for the rendezvous's sake, so they apply only to a circuit
+through a rendezvous (a hop this node bootstraps through, or one it cannot
+read; `SharedCircuit` in `internal/mediarelay`). A circuit through a member's
+machine, or a relay that is the user's own desktop on a direct connection,
+carries video uncapped.
+
+**Screen shares.** A share asks for at most 1920x1080 at 30 fps and goes out
+at up to 2.5 Mbit/s with the "balanced" degradation preference, so a starved
+encoder gives up size before smoothness (`_capVideo` in `lib/voice.js`).
+Chromium treats a screen capture as detail content and, left alone, holds its
+resolution and drops frames: on a 300 kbit/s circuit a 1080p share with a video
+playing in it went out at 4.9 fps (voice-share-framerate spec), which is what
+a phone watching a desktop's share over the rendezvous saw. On a capped circuit
+a share now goes out at most 540 lines high, at 15 fps, with
+"maintain-framerate": 15 fps at 960x540 in the same spec. "Copy call
+diagnostics" lists each video stream's codec, size, frame rate, encoder or
+decoder, and quality limit, and whether a circuit cap is on.
+
 **What it costs in delay.** A libp2p stream is reliable and ordered, so a lost
 packet on the tunnel's path stalls the stream for one retransmission rather
 than costing one audio frame. Measured with Chromium, relay-only ICE, the

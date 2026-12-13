@@ -53,3 +53,26 @@ func (n *Host) HasDirect(p peer.ID) bool {
 	}
 	return false
 }
+
+// IsRendezvous reports whether p is one of the rendezvous nodes this host
+// bootstraps through: a shared relay, as opposed to a member's machine.
+func (n *Host) IsRendezvous(p peer.ID) bool {
+	return n.h.ConnManager().IsProtected(p, bootstrapTag)
+}
+
+// OnSharedCircuit reports whether every connection to p rides a relay
+// circuit and one of them goes through a rendezvous (or a hop it cannot
+// read): the media relay's circuit caps apply to such a peer.
+func (n *Host) OnSharedCircuit(p peer.ID) bool {
+	conns := n.h.Network().ConnsToPeer(p)
+	shared := false
+	for _, c := range conns {
+		if !mediarelay.OnCircuit(c) {
+			return false
+		}
+		if mediarelay.SharedCircuit(c, n.IsRendezvous) {
+			shared = true
+		}
+	}
+	return shared
+}

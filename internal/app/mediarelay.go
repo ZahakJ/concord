@@ -12,6 +12,7 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,16 +61,18 @@ var errRelayOff = errors.New("app: media relay is off")
 
 func (s *Service) startMediaRelay() {
 	s.relay.client = &mediarelay.Client{
-		Open:   s.host.OpenMediaRelay,
-		Direct: s.host.HasDirect,
+		Open:      s.host.OpenMediaRelay,
+		Direct:    s.host.HasDirect,
+		SharedHop: s.host.IsRendezvous,
 	}
 	if cnet.OnMobile() {
 		return
 	}
 	s.relay.server = mediarelay.NewServer(mediarelay.Config{
-		Self:  s.host.PeerID(),
-		Gate:  s.mediaRelayGate,
-		Admit: s.mediaRelayAdmit,
+		Self:      s.host.PeerID(),
+		Gate:      s.mediaRelayGate,
+		Admit:     s.mediaRelayAdmit,
+		SharedHop: s.host.IsRendezvous,
 	})
 	s.SetMediaRelay(!LoadNetConfig(s.dataDir).MediaRelayOff)
 }
@@ -222,7 +225,9 @@ func (s *Service) CallRelayFor(channelID, peerID string) (*CallRelay, error) {
 		if err != nil {
 			return nil, nil
 		}
-		if s.host.HasConnection(pid) && !s.host.HasDirect(pid) {
+		// CONCORD_E2E_RELAY_CIRCUIT=1 makes an end-to-end test's direct
+		// connection count as a circuit, so its call takes the circuit's caps.
+		if s.host.HasConnection(pid) && (s.host.OnSharedCircuit(pid) || os.Getenv("CONCORD_E2E_RELAY_CIRCUIT") == "1") {
 			s.relay.server.SetCircuit(channelID)
 			g.Circuit = true
 		}
@@ -238,6 +243,9 @@ func (s *Service) CallRelayFor(channelID, peerID string) (*CallRelay, error) {
 		}
 		if err != nil {
 			return nil, nil
+		}
+		if os.Getenv("CONCORD_E2E_RELAY_CIRCUIT") == "1" {
+			g.Circuit = true
 		}
 		return callRelay(g, pid), nil
 	}
