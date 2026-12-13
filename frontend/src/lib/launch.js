@@ -76,3 +76,29 @@ export function showLaunchSpent(doc = document, fresh = "") {
   doc.body.style.background = "#171a1c";
   root.replaceChildren(box);
 }
+
+// showKeyChanged replaces the app with a plain explanation when the core
+// stopped taking this tab's key (lib/api.js staleKey): it was started again
+// and made a new one. The tab reloads by itself once a newer key is stored,
+// which is what opening Concord again does.
+export const KEY_TITLE = "Concord restarted with a new key";
+export const KEY_TEXT =
+  "This tab's key no longer opens it. Open Concord again from your launcher " +
+  "and this tab comes back by itself. Nothing was lost.";
+export function showKeyChanged(doc = document) {
+  const root = doc.getElementById("app");
+  if (!root) return;
+  const box = doc.createElement("main");
+  box.setAttribute("role", "alert");
+  box.style.cssText =
+    "max-width:34rem;margin:15vh auto 0;padding:0 16px;font:16px/1.5 system-ui,sans-serif;color:#eceeef";
+  const h = doc.createElement("h1");
+  h.style.cssText = "font-size:1.25rem;margin:0 0 0.75rem";
+  h.textContent = KEY_TITLE;
+  const p = doc.createElement("p");
+  p.style.margin = "0 0 0.75rem";
+  p.textContent = KEY_TEXT;
+  box.append(h, p);
+  doc.body.style.background = "#171a1c";
+  root.replaceChildren(box);
+}
