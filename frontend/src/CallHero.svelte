@@ -32,7 +32,12 @@
   });
 </script>
 
-<div class="call-hero" class:pulse>
+<div class="call-hero" class:pulse style:--tint={color || null}>
+  <!-- Depth: one static layer behind everything, from the person themselves —
+       their picture blurred to a wash, or their colour as a glow. -->
+  <div class="ch-backdrop" aria-hidden="true">
+    {#if image}<img src={image} alt="" />{/if}
+  </div>
   <div class="ch-face">
     <span class="ch-wave w1" aria-hidden="true"></span>
     <span class="ch-wave w2" aria-hidden="true"></span>
@@ -47,6 +52,10 @@
 
 <style>
   .call-hero {
+    /* The face's own colour: an avatar with none set is drawn in the accent. */
+    --tint: var(--accent);
+    position: relative;
+    isolation: isolate;
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -56,6 +65,27 @@
     min-height: 0;
     padding: var(--sp-6) var(--sp-5);
     text-align: center;
+  }
+  .ch-backdrop {
+    position: absolute;
+    inset: -20% -30%;
+    z-index: -1;
+    overflow: hidden;
+    pointer-events: none;
+    background: radial-gradient(circle 300px at 50% 44%, color-mix(in srgb, var(--tint) 32%, transparent), color-mix(in srgb, var(--tint) 9%, transparent) 55%, transparent);
+  }
+  .ch-backdrop img {
+    position: absolute;
+    top: 44%;
+    left: 50%;
+    width: 420px;
+    height: 420px;
+    object-fit: cover;
+    border-radius: 50%;
+    opacity: 0.45;
+    filter: blur(70px) saturate(1.3);
+    transform: translate(-50%, -50%);
+    mask-image: radial-gradient(closest-side, #000 40%, transparent);
   }
   .ch-face {
     position: relative;
@@ -74,7 +104,8 @@
     width: 128px;
     height: 128px;
     border-radius: 50%;
-    background: radial-gradient(closest-side, transparent 62%, color-mix(in srgb, var(--presence-on) 30%, transparent) 63%, transparent);
+    border: 2px solid color-mix(in srgb, var(--tint) 55%, transparent);
+    background: color-mix(in srgb, var(--tint) 12%, transparent);
     opacity: 0;
     pointer-events: none;
   }
@@ -86,12 +117,12 @@
   }
   @keyframes ch-wave {
     0% {
-      opacity: 0.9;
+      opacity: 0.85;
       transform: scale(1);
     }
     100% {
       opacity: 0;
-      transform: scale(1.9);
+      transform: scale(1.75);
     }
   }
   .ch-name {
@@ -99,9 +130,9 @@
     overflow: hidden;
     max-width: 100%;
     color: var(--text);
-    font-size: var(--fs-headline);
-    font-weight: 650;
-    letter-spacing: -0.01em;
+    font-size: calc(var(--fs-headline) + 4px);
+    font-weight: 680;
+    letter-spacing: -0.02em;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -111,7 +142,9 @@
     gap: var(--sp-2);
     margin: 0;
     color: var(--text-muted);
-    font-size: var(--fs-body);
+    font-size: var(--fs-compact);
+    font-weight: 500;
+    letter-spacing: 0.02em;
   }
   .ch-time {
     color: var(--text-faint);
