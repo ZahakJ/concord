@@ -38,20 +38,14 @@ func TestReview16AFullDeclinedListStallsAContestedPersona(t *testing.T) {
 		Portrait: hex.EncodeToString(ph[:]), Chronicle: c.chronID(), Author: 0, At: now}
 	mc.Sig = c.mallory.Sign(mc.signingBytes())
 	mraw, _ := json.Marshal(mc)
-	if !c.o.ingestLinkClaim("g1", mraw) {
-		// R1: an account with 8 or more fresh declines can make no new claim.
-		t.Skip("fixed: an account declined 8 times in 90 days cannot claim the contested persona")
+	// R1: an account with 8 or more fresh declines can make no new claim.
+	if c.o.ingestLinkClaim("g1", mraw) {
+		t.Fatal("an account declined 256 times in 90 days could claim the contested persona")
 	}
 	r := c.claim(t, c.a, 0, "")
-	declineErr := c.o.ChronicleLinkDecline("g1", c.mallory.Fingerprint(), mc.ID)
-	if declineErr == nil {
-		t.Skip("fixed: a full list still lets the owner clear a claim")
+	if err := c.o.ChronicleLinkConfirm("g1", c.alice.Fingerprint(), r.ClaimID, basisWord, "", ""); err != nil {
+		t.Fatalf("Alice could not be confirmed with the declined list full: %v", err)
 	}
-	confirmErr := c.o.ChronicleLinkConfirm("g1", c.alice.Fingerprint(), r.ClaimID, basisWord, "", "")
-	if confirmErr == nil {
-		t.Skip("fixed: Alice can be confirmed while Mallory's claim stands")
-	}
-	t.Logf("R1 reproduced: decline: %v; confirm Alice: %v", declineErr, confirmErr)
 }
 
 // Review 16, R2. A claim past its 90 days is spent, durably, by whichever
@@ -75,8 +69,7 @@ func TestReview16AnExpiredClaimVanishesForItsClaimant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mine) != 0 {
-		t.Skipf("fixed: the claimant is told (%+v)", mine)
+	if len(mine) != 1 || mine[0].ClaimID != cl.ID || mine[0].State != "expired" {
+		t.Fatalf("Alice's list should show her claim expired: %+v (spent mark %q)", mine, c.a.store.LinkSpent("g1", c.alice.Fingerprint(), cl.ID))
 	}
-	t.Logf("R2 reproduced: Alice's list is empty; spent mark on her device: %q", c.a.store.LinkSpent("g1", c.alice.Fingerprint(), cl.ID))
 }
