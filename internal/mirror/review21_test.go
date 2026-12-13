@@ -129,9 +129,12 @@ func TestReview21ACopiedDirectoryRefuses(t *testing.T) {
 		t.Fatalf("a copied directory started beside the original: %v", err)
 	}
 	release()
-	if _, err := os.Stat(filepath.Join(dir, lockName)); !os.IsNotExist(err) {
-		t.Fatalf("release left the lock: %v", err)
+	// The original stopped: its copy may start now.
+	relCopy, err := LockDir(copyDir)
+	if err != nil {
+		t.Fatalf("the copy refuses after the original stopped: %v", err)
 	}
+	relCopy()
 	// A lock left by a process that is gone (the original, stopped) is
 	// taken over.
 	if err := os.WriteFile(filepath.Join(dir, lockName), []byte(fmt.Sprintf("%s\n%d\n", hostName(), deadPID())), 0o600); err != nil {
@@ -184,4 +187,49 @@ func deadPID() int {
 		return 1 << 22
 	}
 	return cmd.Process.Pid
+}
+
+// F1 (review 22). A lock left by an unclean stop that names this process's
+// own id, as in a container where the bridge is always the same pid, or a
+// pid since reused, is stale: only a held lock counts.
+func TestReview22ALockNamingThisPidIsStale(t *testing.T) {
+	dir := t.TempDir()
+	stale := fmt.Sprintf("%s\n%d\n%s\n", hostName(), os.Getpid(), filepath.Join(dir, lockName))
+	if err := os.WriteFile(filepath.Join(dir, lockName), []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := LockDir(dir)
+	if err != nil {
+		t.Fatalf("a lock left by this pid is taken for a live copy: %v", err)
+	}
+	release()
+}
+
+// F1. Of many starts at once, exactly one wins.
+func TestReview22OneOfManyStartsWins(t *testing.T) {
+	dir := t.TempDir()
+	results := make(chan func(), 16)
+	for range 16 {
+		go func() {
+			rel, err := LockDir(dir)
+			if err != nil {
+				rel = nil
+			}
+			results <- rel
+		}()
+	}
+	won := 0
+	var rels []func()
+	for range 16 {
+		if rel := <-results; rel != nil {
+			won++
+			rels = append(rels, rel)
+		}
+	}
+	for _, rel := range rels {
+		rel()
+	}
+	if won != 1 {
+		t.Fatalf("%d starts won", won)
+	}
 }

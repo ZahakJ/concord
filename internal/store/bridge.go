@@ -81,11 +81,13 @@ CREATE TABLE IF NOT EXISTS mirror_skipped (
   at       INTEGER NOT NULL,
   PRIMARY KEY (guild, net, mid, ref)
 );
+CREATE INDEX IF NOT EXISTS idx_mirror_skipped_at ON mirror_skipped(guild, at);
 CREATE TABLE IF NOT EXISTS mirror_budget (
   guild    TEXT NOT NULL,
   day      TEXT NOT NULL,
+  author   TEXT NOT NULL,
   bytes    INTEGER NOT NULL,
-  PRIMARY KEY (guild, day)
+  PRIMARY KEY (guild, day, author)
 );
 CREATE TABLE IF NOT EXISTS mirror_secrets (
   name    TEXT PRIMARY KEY,
@@ -106,6 +108,7 @@ CREATE TABLE IF NOT EXISTS mirror_sent (
   edited   INTEGER NOT NULL DEFAULT 0,
   deleted  INTEGER NOT NULL DEFAULT 0,
   at       INTEGER NOT NULL,
+  files    BLOB,
   PRIMARY KEY (guild, net, mid)
 );
 CREATE TABLE IF NOT EXISTS bridge_status (
@@ -535,19 +538,34 @@ type MirrorSentRow struct {
 	Edited         int64 // unix milliseconds of the edit applied; 0 for none
 	Deleted        bool
 	At             int64 // unix seconds the row was written
+	// Files is what stands for the message's files in its body: their
+	// tokens, and the lines for those not mirrored. An edit keeps them
+	// (review 22, F3). Sealed at rest: a token carries its blob's key.
+	Files string
 }
 
 // MirrorSent returns the row for a remote message.
 func (s *Store) MirrorSent(guild, net, mid string) (MirrorSentRow, bool, error) {
 	r := MirrorSentRow{Guild: guild, Net: net, Mid: mid}
 	var del int
-	err := s.db.QueryRow(`SELECT room, edited, deleted, at FROM mirror_sent WHERE guild = ? AND net = ? AND mid = ?`, guild, net, mid).
-		Scan(&r.Room, &r.Edited, &del, &r.At)
+	var files []byte
+	err := s.db.QueryRow(`SELECT room, edited, deleted, at, files FROM mirror_sent WHERE guild = ? AND net = ? AND mid = ?`, guild, net, mid).
+		Scan(&r.Room, &r.Edited, &del, &r.At, &files)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
 	}
+	if err != nil {
+		return r, false, err
+	}
 	r.Deleted = del != 0
-	return r, err == nil, err
+	if len(files) > 0 {
+		b, err := s.openBlob(files)
+		if err != nil {
+			return r, false, err
+		}
+		r.Files = string(b)
+	}
+	return r, true, nil
 }
 
 // MirrorCommit records r and, when cursor is not "", moves r.Room's cursor
@@ -564,12 +582,19 @@ func (s *Store) MirrorCommit(r MirrorSentRow, cursor string) error {
 	if r.Deleted {
 		del = 1
 	}
-	if _, err := tx.Exec(`INSERT INTO mirror_sent (guild, net, mid, room, edited, deleted, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+	var files []byte
+	if r.Files != "" {
+		if files, err = s.sealBlob([]byte(r.Files)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO mirror_sent (guild, net, mid, room, edited, deleted, at, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(guild, net, mid) DO UPDATE SET
 		  edited = max(mirror_sent.edited, excluded.edited),
 		  deleted = max(mirror_sent.deleted, excluded.deleted),
-		  at = excluded.at`,
-		r.Guild, r.Net, r.Mid, r.Room, r.Edited, del, r.At); err != nil {
+		  at = excluded.at,
+		  files = COALESCE(excluded.files, mirror_sent.files)`,
+		r.Guild, r.Net, r.Mid, r.Room, r.Edited, del, r.At, files); err != nil {
 		return err
 	}
 	if cursor != "" {
@@ -582,9 +607,11 @@ func (s *Store) MirrorCommit(r MirrorSentRow, cursor string) error {
 }
 
 // PruneMirrorSent drops rows written before cutoff (unix seconds): past the
-// re-check window nothing depends on them, ids being derived (4.1).
+// re-check window nothing depends on them, ids being derived (4.1). A row
+// that holds a message's file lines is kept, so an edit however late keeps
+// the files.
 func (s *Store) PruneMirrorSent(cutoff int64) error {
-	_, err := s.db.Exec(`DELETE FROM mirror_sent WHERE at < ?`, cutoff)
+	_, err := s.db.Exec(`DELETE FROM mirror_sent WHERE at < ? AND files IS NULL`, cutoff)
 	return err
 }
 
@@ -645,12 +672,30 @@ type MirrorSkip struct {
 	At                         int64
 }
 
-// AddMirrorSkipped lists a file not mirrored, for Fetch skipped files.
+// MaxMirrorSkipped bounds a guild's skipped list, and MirrorSkippedKeep is
+// how long a row is kept: Discord's file links expire long before (F4).
+const (
+	MaxMirrorSkipped  = 10000
+	MirrorSkippedKeep = 30 * 24 * 3600
+)
+
+// AddMirrorSkipped lists a file not mirrored, for Fetch skipped files. The
+// list keeps the newest MaxMirrorSkipped rows of a guild, none older than
+// MirrorSkippedKeep.
 func (s *Store) AddMirrorSkipped(k MirrorSkip) error {
-	_, err := s.db.Exec(`INSERT INTO mirror_skipped (guild, net, room, mid, ref, name, size, reason, at)
+	if _, err := s.db.Exec(`INSERT INTO mirror_skipped (guild, net, room, mid, ref, name, size, reason, at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(guild, net, mid, ref) DO UPDATE SET reason = excluded.reason, at = excluded.at`,
-		k.Guild, k.Net, k.Room, k.Mid, k.Ref, k.Name, k.Size, k.Reason, k.At)
+		k.Guild, k.Net, k.Room, k.Mid, k.Ref, k.Name, k.Size, k.Reason, k.At); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM mirror_skipped WHERE guild = ? AND at < ?`, k.Guild, k.At-MirrorSkippedKeep); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM mirror_skipped WHERE rowid IN (
+		SELECT rowid FROM mirror_skipped WHERE guild = ? ORDER BY at ASC, rowid ASC
+		LIMIT max(0, (SELECT COUNT(*) FROM mirror_skipped WHERE guild = ?) - ?))`,
+		k.Guild, k.Guild, MaxMirrorSkipped)
 	return err
 }
 
@@ -674,18 +719,21 @@ func (s *Store) MirrorSkipped(guild string) ([]MirrorSkip, error) {
 }
 
 // AddMirrorBytes counts n bytes downloaded for guild on day (YYYY-MM-DD,
-// UTC) and returns the day's total.
-func (s *Store) AddMirrorBytes(guild, day string, n int64) (int64, error) {
-	if _, err := s.db.Exec(`INSERT INTO mirror_budget (guild, day, bytes) VALUES (?, ?, ?)
-		ON CONFLICT(guild, day) DO UPDATE SET bytes = bytes + excluded.bytes`, guild, day, n); err != nil {
-		return 0, err
+// UTC) for one author (an opaque persona id).
+func (s *Store) AddMirrorBytes(guild, day, author string, n int64) error {
+	if _, err := s.db.Exec(`INSERT INTO mirror_budget (guild, day, author, bytes) VALUES (?, ?, ?, ?)
+		ON CONFLICT(guild, day, author) DO UPDATE SET bytes = bytes + excluded.bytes`, guild, day, author, n); err != nil {
+		return err
 	}
-	return s.MirrorBytes(guild, day)
+	// Days past are of no use.
+	_, err := s.db.Exec(`DELETE FROM mirror_budget WHERE guild = ? AND day < ?`, guild, day)
+	return err
 }
 
-// MirrorBytes is the bytes downloaded for guild on day.
-func (s *Store) MirrorBytes(guild, day string) (int64, error) {
-	var n int64
-	err := s.db.QueryRow(`SELECT COALESCE((SELECT bytes FROM mirror_budget WHERE guild = ? AND day = ?), 0)`, guild, day).Scan(&n)
-	return n, err
+// MirrorBytes is the bytes downloaded for guild on day, in all and for one
+// author.
+func (s *Store) MirrorBytes(guild, day, author string) (total, mine int64, err error) {
+	err = s.db.QueryRow(`SELECT COALESCE(SUM(bytes), 0), COALESCE(SUM(CASE WHEN author = ? THEN bytes END), 0)
+		FROM mirror_budget WHERE guild = ? AND day = ?`, author, guild, day).Scan(&total, &mine)
+	return total, mine, err
 }

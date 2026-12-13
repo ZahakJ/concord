@@ -303,8 +303,8 @@ type MirrorState interface {
 	PruneMirrorSent(cutoff int64) error
 	AddMirrorSkipped(k store.MirrorSkip) error
 	MirrorSkipped(guild string) ([]store.MirrorSkip, error)
-	AddMirrorBytes(guild, day string, n int64) (int64, error)
-	MirrorBytes(guild, day string) (int64, error)
+	AddMirrorBytes(guild, day, author string, n int64) error
+	MirrorBytes(guild, day, author string) (total, mine int64, err error)
 }
 
 // BridgeState is the bridge runner's state, in this account's sealed store.

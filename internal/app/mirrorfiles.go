@@ -108,9 +108,13 @@ func sniffMime(b []byte) string {
 	return m
 }
 
-// MessageHeld reports whether this device holds the message id: the runner
-// asks before fetching a message's files, so a replayed send fetches nothing.
-func (s *Service) MessageHeld(id string) bool {
-	_, ok, err := s.store.MessageByID(id)
-	return err == nil && ok
+// MessageContent is the body of a message this device holds: the runner
+// asks before fetching a message's files, so a replayed send fetches nothing
+// and keeps the file lines it was sent with.
+func (s *Service) MessageContent(id string) (string, bool) {
+	m, ok, err := s.store.MessageByID(id)
+	if err != nil || !ok {
+		return "", false
+	}
+	return m.Content, true
 }
