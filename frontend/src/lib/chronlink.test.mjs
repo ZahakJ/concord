@@ -1,0 +1,108 @@
+// Run with: node src/lib/chronlink.test.mjs
+import {
+  extractCodes,
+  codeMatch,
+  parseMessageLink,
+  postURL,
+  linkLine,
+  lineText,
+  cardState,
+  cleanDiscordName,
+  validDiscordName,
+  linksByAuthor,
+  confirmReady,
+} from "./chronlink.js";
+
+let fails = 0;
+function ok(cond, what) {
+  if (!cond) {
+    fails++;
+    console.error("FAIL:", what);
+  }
+}
+
+const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
+
+// Codes come out of pasted text whatever the case or grouping, and only
+// after the marker.
+{
+  ok(extractCodes(`CONCORD-LINK ${CODE}`)[0] === CODE, "the plain line");
+  ok(extractCodes(`hi\nconcord-link ${CODE.toLowerCase()} thanks`)[0] === CODE, "lower case in a sentence");
+  ok(extractCodes("CONCORD-LINK: ABCDEFGHIJKLMNOPQRS2")[0] === CODE, "ungrouped, with a colon");
+  ok(extractCodes(CODE).length === 0, "a bare code without the marker is not taken");
+  ok(extractCodes("CONCORD-LINK ABCDE-FGHIJ-KLMNO-PQRS1").length === 0, "1 is not base32");
+  ok(codeMatch(`CONCORD-LINK ${CODE}`, CODE) === "ok", "the right code");
+  ok(codeMatch("CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA", CODE) === "other", "another claim's code");
+  ok(codeMatch(`CONCORD-LINK ${CODE} CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA`, CODE) === "other", "two codes is not this post");
+  ok(codeMatch("it's me", CODE) === "none", "no code");
+}
+
+// Message links: Discord's own hosts, three numeric parts, a DM has no post.
+{
+  const l = parseMessageLink("https://discord.com/channels/123/456/789");
+  ok(l.ok && l.server === "123" && l.post === "123/456/789", "a server message");
+  ok(parseMessageLink(" https://ptb.discord.com/channels/1/2/3/ ").ok, "ptb and a trailing slash");
+  const dm = parseMessageLink("https://discord.com/channels/@me/2/3");
+  ok(dm.ok && dm.dm && dm.post === "", "a direct message records no post");
+  for (const bad of ["", "http://discord.com/channels/1/2/3", "https://discord.com.evil/channels/1/2/3", "https://discord.com/channels/1/2", "javascript:alert(1)//discord.com/channels/1/2/3"]) {
+    ok(!parseMessageLink(bad).ok, `refused: ${bad}`);
+  }
+  ok(postURL("1/2/3") === "https://discord.com/channels/1/2/3", "See the post");
+  ok(postURL("1/2/3?x") === "" && postURL("") === "" && postURL("../x/y") === "", "nothing else becomes a link");
+}
+
+// The link line, by basis, and for a member who left.
+{
+  const base = { confirmed: Date.UTC(2026, 11, 13, 12) / 1000, seated: true };
+  const post = lineText(linkLine({ ...base, basis: "post" }, "Malik", "Avicenna"));
+  ok(post === "Linked to Malik. Confirmed by Avicenna from a Discord post on 13 December 2026.", post);
+  const word = lineText(linkLine({ ...base, basis: "word" }, "Malik", "Avicenna"));
+  ok(word.includes("Confirmed by Avicenna on their own word on 13 December 2026."), word);
+  const self = lineText(linkLine({ ...base, basis: "self" }, "Avicenna", "Avicenna"));
+  ok(self === "Linked by Avicenna to themselves on 13 December 2026.", self);
+  const gone = lineText(linkLine({ ...base, basis: "word", seated: false }, "Malik", "Avicenna"));
+  ok(gone === "Linked to Malik, who is no longer a member.", gone);
+  ok(linkLine({ ...base, basis: "post" }, "M", "A").some((p) => p.name === "M"), "the names are parts of their own");
+  ok(!/verified/i.test(post + word + self + gone), "never 'verified'");
+}
+
+// The card's states.
+{
+  const links = linksByAuthor([{ author: 3, member: "BOB", basis: "word", confirmed: 1, seated: true }]);
+  ok(cardState({ authorIx: 3, links, mine: [], viewer: "ME" }).state === "linked", "linked to someone else");
+  ok(cardState({ authorIx: 3, links, mine: [], viewer: "BOB" }).state === "linkedMe", "linked to the viewer");
+  const pend = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "pending", code: CODE }], viewer: "ME" });
+  ok(pend.state === "pending" && pend.pending.code === CODE, "the viewer's pending claim");
+  const un = cardState({ authorIx: 1, links, mine: [], viewer: "ME" });
+  ok(un.state === "unclaimed" && un.canClaim, "unclaimed, claimable");
+  ok(!cardState({ authorIx: 1, links, mine: [], viewer: "ME", seated: false }).canClaim, "only a seated member may claim");
+  ok(!cardState({ authorIx: 1, links, mine: [], viewer: "ME", conflict: true }).canClaim, "a persona in conflict is not offered");
+  const dec = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "declined" }], viewer: "ME" });
+  ok(dec.state === "unclaimed" && dec.note === "declined" && dec.canClaim, "declined, and may claim again");
+  ok(cardState({ authorIx: 1, links, mine: [{ author: 1, state: "unlinked" }], viewer: "ME" }).note === "unlinked", "unlinked by the owner");
+  ok(cardState({ authorIx: 1, links, mine: [{ author: 1, state: "withdrawn" }], viewer: "ME" }).note === "", "a withdrawal is not a note");
+}
+
+// What the claim sheet sends.
+{
+  ok(cleanDiscordName("  @Malik ") === "malik", "trimmed, no @, lower case");
+  ok(validDiscordName("malik") && validDiscordName(""), "a name, or nothing");
+  ok(!validDiscordName("a‮b") && !validDiscordName("a".repeat(65)), "no bidi controls, no overlong names");
+}
+
+// The owner's Confirm sheet.
+{
+  ok(confirmReady({ basis: "self", mine: true }).ok, "his own claim, as his own");
+  ok(!confirmReady({ basis: "word", mine: true }).ok, "his own claim is not on his word");
+  ok(confirmReady({ basis: "word", mine: false }).ok, "on his word, nothing to paste");
+  const post = { basis: "post", mine: false, code: CODE, pasted: `CONCORD-LINK ${CODE}`, link: "https://discord.com/channels/9/2/3" };
+  ok(confirmReady(post).ok, "a post with the code and a link");
+  ok(!confirmReady({ ...post, pasted: "hello" }).ok, "no code");
+  ok(/different code/.test(confirmReady({ ...post, pasted: "CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA" }).why), "another code");
+  ok(!confirmReady({ ...post, link: "nope" }).ok, "no link");
+  ok(/another Discord server/.test(confirmReady({ ...post, mapServer: "8" }).why), "the wrong server");
+  ok(confirmReady({ ...post, mapServer: "8", link: "https://discord.com/channels/@me/2/3" }).dm, "a DM passes the server check, recording nothing");
+}
+
+console.log(fails ? `chronlink.js: ${fails} FAILED` : "chronlink.js: all tests passed");
+process.exit(fails ? 1 : 0);

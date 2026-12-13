@@ -160,6 +160,19 @@ export const GUILD_GROUPS = [
         gate: (g) => !!g?.isOwner,
       },
       {
+        // Linking archived authors to members (MIGRATION-DISCORD 2.3): the
+        // owner's queue of link requests, the links in force, and Locate the
+        // export. Offered once there is an archive to link.
+        kind: "migration",
+        title: "Migration",
+        icon: "link",
+        sub: (g, S) => {
+          const n = S?.chronQueue?.length || 0;
+          return n ? `${plural(n, "link request")} waiting` : "Link members to the authors of the imported archive";
+        },
+        gate: (g) => !!g?.isOwner,
+      },
+      {
         // Not gated, on the same reasoning as the moderation log. A retention
         // policy deletes the reader's own copy of their own conversation off
         // their own device on a timer nobody watches, so the people it acts on

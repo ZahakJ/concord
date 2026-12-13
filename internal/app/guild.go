@@ -2857,6 +2857,10 @@ type guildMeta struct {
 	// way past would strip anything this build does not know about and leave a
 	// record nobody could re-verify.
 	Chronicle json.RawMessage `json:"chronicle,omitempty"`
+	// LinkRecord carries an archive-link record verbatim (chronlink.go): the
+	// owner's link_table, a member's link_claim or link_unlink. Raw for the
+	// same reason as Chronicle; each proves itself, so any member may relay.
+	LinkRecord json.RawMessage `json:"linkRecord,omitempty"`
 	// guild_profile: icon/banner/description (Name reused from above).
 	GuildIcon        string `json:"gIcon,omitempty"`
 	GuildBanner      string `json:"gBanner,omitempty"`
@@ -4501,6 +4505,11 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// archive reachable once the machine that imported it is gone. The owner
 		// check itself lives in ingestChronicle, shared with the sync path.
 		s.applyChronicleMeta(guildID, m)
+	case "link_table", "link_claim", "link_unlink":
+		// Archive links. Like a chronicle, each record carries the signature
+		// that authorizes it, so the relaying sender is not consulted; every
+		// check lives in the ingest funnels of chronlink.go, shared with sync.
+		s.applyLinkMeta(guildID, m)
 	case "nickname":
 		// A per-guild nickname. Two legitimate authors: the member themselves,
 		// or a moderator with MANAGE_MEMBERS renaming someone.

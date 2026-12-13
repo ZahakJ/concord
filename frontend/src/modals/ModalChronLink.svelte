@@ -1,0 +1,325 @@
+<script>
+  // Link my Discord history (docs/MIGRATION-DISCORD.md 2.2): the archive's
+  // authors with a search field, each leading to the archive card; and the
+  // claim sheet, which the card's "This was me" opens too. One sheet, two
+  // ways in.
+  //
+  // S.modal: { kind: "chronLink", guildId, author?, step? }. With an author
+  // the dialog opens on that persona's card, or on its claim sheet when step
+  // is "claim".
+  import Modal from "./Modal.svelte";
+  import Avatar from "../Avatar.svelte";
+  import Icon from "../Icon.svelte";
+  import ArchiveCard from "../ArchiveCard.svelte";
+  import { S, activeGuild, faceFor, flash, refreshChronLinks, tintFor } from "../lib/state.svelte.js";
+  import { api } from "../lib/api.js";
+  import { cleanDiscordName, validDiscordName } from "../lib/chronlink.js";
+
+  let { onClose } = $props();
+
+  const g = $derived(activeGuild());
+  const ownerName = $derived(g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner");
+  const start = S.modal || {};
+  let step = $state(start.author >= 0 ? (start.step === "claim" ? "claim" : "card") : "list");
+  let query = $state("");
+  let authors = $state([]);
+  let loading = $state(true);
+  // The ChronicleAuthorView on screen. A card that opened this dialog hands
+  // over the persona's name and face, which are the archive's own.
+  let picked = $state(start.author >= 0 && start.name ? { index: start.author, name: start.name, avatar: start.avatar || "" } : null);
+  let discord = $state("");
+  let sending = $state(false);
+  let err = $state("");
+
+  let timer;
+  async function load(q) {
+    try {
+      const list = await api.chronicleAuthors(S.activeGuildId, q, 200);
+      authors = list || [];
+    } catch (e) {
+      flash(e);
+    } finally {
+      loading = false;
+    }
+  }
+  $effect(() => {
+    const q = query;
+    clearTimeout(timer);
+    timer = setTimeout(() => load(q), q ? 160 : 0);
+    return () => clearTimeout(timer);
+  });
+
+  // Opened on one persona: find it by index (the list is by name, so look the
+  // name up when the index is not on the first page).
+  $effect(() => {
+    if (picked || !(start.author >= 0)) return;
+    const hit = authors.find((a) => a.index === start.author);
+    if (hit) picked = hit;
+    else if (!loading && start.name && !query) {
+      api.chronicleAuthors(S.activeGuildId, start.name, 50).then((l) => {
+        picked = (l || []).find((a) => a.index === start.author) || { index: start.author, name: start.name || "", avatar: "" };
+      });
+    }
+  });
+
+  const mineByAuthor = $derived(Object.fromEntries((S.chronMine || []).filter((c) => c.state === "pending").map((c) => [c.author, c])));
+
+  function rowState(a) {
+    const l = S.chronLinks?.[a.index];
+    if (l) return l.member === S.identity?.fingerprint ? { label: "Linked to you", tone: "accent" } : { label: `Linked to ${faceFor(l.member).name}`, tone: "muted" };
+    if (mineByAuthor[a.index]) return { label: "Requested", tone: "warn" };
+    return null;
+  }
+
+  function open(a) {
+    picked = a;
+    step = "card";
+  }
+
+  const nameOk = $derived(validDiscordName(discord));
+
+  async function ask() {
+    if (!picked || sending || !nameOk) return;
+    sending = true;
+    err = "";
+    try {
+      await api.chronicleLinkClaim(S.activeGuildId, S.chronicle?.id || "", picked.index, cleanDiscordName(discord));
+      await refreshChronLinks();
+      step = "card";
+      flash("Request sent. Post the line it shows in Discord.", "success");
+    } catch (e) {
+      err = e?.message || String(e);
+    } finally {
+      sending = false;
+    }
+  }
+
+  const title = $derived(step === "claim" ? "This was me" : step === "card" ? "Archived author" : "Link my Discord history");
+</script>
+
+<Modal {title} {onClose}>
+  {#if step === "list"}
+    <p class="lead">
+      Find the name you wrote under in {g?.name || "this guild"}'s archive. Linking shows the
+      archive's messages as yours, once {ownerName} confirms it. Your profile does not change.
+    </p>
+    <label class="search">
+      <Icon name="search" size={14} />
+      <input type="search" placeholder="Search the archive's authors" bind:value={query} aria-label="Search the archive's authors" />
+    </label>
+    <div class="list">
+      {#each authors as a (a.index)}
+        {@const st = rowState(a)}
+        <button type="button" class="row" onclick={() => open(a)}>
+          <Avatar name={a.name || "?"} image={a.avatar || ""} color={tintFor(a.name || "?")} size={32} />
+          <span class="nm">{a.name}</span>
+          {#if st}<span class="pill {st.tone}">{st.label}</span>{/if}
+          <Icon name="chevron" size={12} />
+        </button>
+      {:else}
+        <p class="empty">{loading ? "Reading the archive…" : query ? `No author called “${query}”.` : "This archive names no authors."}</p>
+      {/each}
+    </div>
+  {:else if step === "card" && picked}
+    {#if !(start.author >= 0)}
+      <button type="button" class="back link" onclick={() => (step = "list")}><Icon name="back" size={12} /> All authors</button>
+    {/if}
+    <ArchiveCard authorIx={picked.index} name={picked.name} avatar={picked.avatar} framed={false} onClaim={() => (step = "claim")} />
+  {:else if step === "claim" && picked}
+    <div class="sheet">
+      <div class="persona">
+        <Avatar name={picked.name || "?"} image={picked.avatar || ""} color={tintFor(picked.name || "?")} size={56} />
+        <div class="pw">
+          <strong>{picked.name}</strong>
+          <span class="kicker"><Icon name="clock" size={11} /> As the archive has them</span>
+        </div>
+      </div>
+      <p class="consent" data-testid="claim-consent">
+        You are asking <strong>{ownerName}</strong> to link you to the messages
+        <strong>{picked.name}</strong> wrote in {g?.name || "this guild"} on Discord.
+        {ownerName} confirms it by hand. Members will see the link and that {ownerName} confirmed it.
+        Your profile does not change. You can withdraw at any time.
+      </p>
+      <label class="fld" for="claim-discord">Your Discord username <span class="opt">optional</span></label>
+      <input id="claim-discord" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. malik" bind:value={discord}
+        onkeydown={(e) => e.key === "Enter" && ask()} />
+      <p class="hint">
+        Helps {ownerName} find you in the old server. It goes with your request and is shown to {ownerName}.
+        {#if !nameOk}<span class="bad">That is not a username Discord allows.</span>{/if}
+      </p>
+      {#if err}<p class="err" role="alert">{err}</p>{/if}
+      <div class="actions">
+        <button type="button" class="ghost" onclick={() => (start.step === "claim" ? onClose() : (step = "card"))}>Cancel</button>
+        <button type="button" class="primary" disabled={sending || !nameOk} onclick={ask} data-testid="claim-ask">
+          {sending ? "Asking…" : "Ask to be linked"}
+        </button>
+      </div>
+    </div>
+  {:else}
+    <p class="empty">Reading the archive…</p>
+  {/if}
+</Modal>
+
+<style>
+  .lead {
+    margin: 0 0 var(--sp-3);
+    font-size: var(--fs-ui);
+    line-height: 1.5;
+    color: var(--text-muted);
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    background: var(--bg-2);
+    color: var(--text-faint);
+  }
+  .search input {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    padding: 9px 0;
+    min-width: 0;
+  }
+  .search input:focus {
+    outline: none;
+  }
+  .search:focus-within {
+    border-color: var(--accent);
+  }
+  .list {
+    display: flex;
+    flex-direction: column;
+    margin-top: var(--sp-2);
+    max-height: min(52vh, 440px);
+    overflow-y: auto;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 8px var(--sp-2);
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+  }
+  .row:hover,
+  .row:focus-visible {
+    background: var(--bg-2);
+  }
+  .row :global(svg:last-child) {
+    color: var(--text-faint);
+  }
+  .nm {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .pill {
+    flex-shrink: 0;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-micro, 11px);
+    font-weight: 600;
+    background: var(--bg-3);
+    color: var(--text-muted);
+  }
+  .pill.accent {
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+  }
+  .pill.warn {
+    background: var(--warn-soft);
+    color: var(--warn-text);
+  }
+  .empty {
+    padding: var(--sp-4) var(--sp-2);
+    text-align: center;
+    color: var(--text-faint);
+    font-size: var(--fs-small);
+  }
+  .back {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin-bottom: var(--sp-2);
+    font-size: var(--fs-small);
+  }
+  .sheet {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .persona {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border-radius: var(--radius-md);
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+  }
+  .pw {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .pw strong {
+    font-size: var(--fs-title, 17px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-small);
+    color: var(--text-faint);
+  }
+  .consent {
+    margin: var(--sp-1) 0;
+    font-size: var(--fs-ui);
+    line-height: 1.55;
+  }
+  .fld {
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .opt {
+    font-weight: 400;
+    color: var(--text-faint);
+  }
+  .hint {
+    margin: 0;
+    font-size: var(--fs-small);
+    line-height: 1.5;
+    color: var(--text-faint);
+  }
+  .bad,
+  .err {
+    color: var(--danger-text);
+  }
+  .err {
+    margin: 0;
+    font-size: var(--fs-small);
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+  }
+</style>

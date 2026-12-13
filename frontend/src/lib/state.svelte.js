@@ -262,6 +262,11 @@ export const S = $state({
   // because the connection is billed by the byte, and the reader is offered
   // the choice rather than having it made for them.
   chronicle: null,
+  // The archive's links by author index, the viewer's own claims, and (for
+  // the owner) the pending claims to confirm: refreshChronLinks.
+  chronLinks: {},
+  chronMine: [],
+  chronQueue: [],
   // A running chat-export import, and the outcome of the last one. Both live
   // out here rather than inside the wizard because the job is asynchronous and
   // the wizard is closable while it runs: whoever started an import gets the
@@ -1506,6 +1511,13 @@ export function guildMenuItems(g) {
     },
     { label: "Share a moment", icon: "plus", onClick: () => (S.modal = { kind: "storyCompose", guildId: g.id }) },
     { label: "Stats & diagnostics", icon: "poll", onClick: () => (S.modal = { kind: "stats", guildId: g.id }) },
+    // MIGRATION-DISCORD 2.2: a member finds the name they wrote under in the
+    // imported archive and asks to be linked to it. Only where there is one.
+    S.chronicle && S.activeGuildId === g.id && {
+      label: "Link my Discord history",
+      icon: "link",
+      onClick: () => (S.modal = { kind: "chronLink", guildId: g.id }),
+    },
     { sep: true },
     // The guild-wide default every channel falls back to. Flat, with a tick on
     // the one in force — this menu has no submenus.
@@ -2085,6 +2097,32 @@ export async function refreshChronicle(guildID = S.activeGuildId) {
   // Another guild was opened while this was in flight.
   if (S.activeGuildId !== guildID) return;
   S.chronicle = view && view.id ? view : null;
+  refreshChronLinks(guildID);
+}
+
+// refreshChronLinks loads the archive's links and the viewer's own claims
+// (docs/MIGRATION-DISCORD.md 2.6), and the owner's queue. The rows and the
+// card read these by author index, so a link confirmed, withdrawn or
+// unlinked anywhere redraws every row without reloading a page.
+export async function refreshChronLinks(guildID = S.activeGuildId) {
+  if (!guildID || !S.chronicle) {
+    S.chronLinks = {};
+    S.chronMine = [];
+    S.chronQueue = [];
+    return;
+  }
+  const isOwner = !!S.guilds.find((g) => g.id === guildID)?.isOwner;
+  const [links, mine, queue] = await Promise.all([
+    api.chronicleLinks(guildID).catch(() => []),
+    api.chronicleLinkMine(guildID).catch(() => []),
+    isOwner ? api.chronicleLinkQueue(guildID).catch(() => []) : Promise.resolve([]),
+  ]);
+  if (S.activeGuildId !== guildID) return;
+  const byAuthor = {};
+  for (const l of links || []) byAuthor[l.author] = l;
+  S.chronLinks = byAuthor;
+  S.chronMine = mine || [];
+  S.chronQueue = queue || [];
 }
 
 // archiveChannel is the archived channel whose history sits above the one on
