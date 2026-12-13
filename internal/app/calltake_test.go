@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -129,23 +128,31 @@ func TestTakeOffTheVoiceTopicIsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	topic := domain.VoiceTopicID(groupID, channel)
-	// A publish reaches only the peers B already knows are on the topic, and
-	// right after the two joins A's subscription may not have reached B yet:
-	// both announcements were then lost and "state" never came.
-	aID := a.host.PeerID()
-	waitUntil(t, 20*time.Second, func() bool { return slices.Contains(b.ps.TopicPeers(topic), aID) },
-		"B never saw A on the voice topic")
-	for _, act := range []string{"take", "state"} {
-		payload, _ := json.Marshal(voiceAnnounce{ChannelID: channel, Action: act, Target: "00"})
-		if err := b.ps.Publish(ctx, topic, payload); err != nil {
-			t.Fatal(err)
-		}
-	}
-	waitUntil(t, 20*time.Second, func() bool {
+	// Gossip does not promise to deliver one publish made while the two
+	// nodes are still forming the topic's mesh. In the runs that failed, A
+	// heard every one of B's presence heartbeats, which repeat, and never
+	// the single take and state published once B listed A on the topic. So
+	// this repeats too, a take and then a state, until a state arrives;
+	// every take sent before it had the same chance to get through.
+	stateSeen := func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return state
-	}, "the state announcement after it never arrived")
+	}
+	for deadline := time.Now().Add(20 * time.Second); !stateSeen(); {
+		if time.Now().After(deadline) {
+			t.Fatal("no state announcement ever arrived")
+		}
+		for _, act := range []string{"take", "state"} {
+			payload, _ := json.Marshal(voiceAnnounce{ChannelID: channel, Action: act, Target: "00"})
+			if err := b.ps.Publish(ctx, topic, payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for wait := time.Now().Add(500 * time.Millisecond); time.Now().Before(wait) && !stateSeen(); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
 	time.Sleep(time.Second) // gossip does not promise order
 	mu.Lock()
 	defer mu.Unlock()
