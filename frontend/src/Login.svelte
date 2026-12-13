@@ -17,6 +17,7 @@
   import { pushLayer } from "./lib/navstack.svelte.js";
   import { askIdentity, askFew, wakeableSleep, OFFER_RESTART_AFTER } from "./lib/identityprobe.js";
   import { canRestartApp, restartApp } from "./lib/restartapp.js";
+  import { raiseGate } from "./lib/gateraise.js";
   import EraseConfirm from "./EraseConfirm.svelte";
   import Icon from "./Icon.svelte";
   import PassphraseField from "./PassphraseField.svelte";
@@ -840,6 +841,14 @@
       }
       await enter();
     } catch (err) {
+      // The App Lock gate is shut over an open session (a page that came up
+      // behind it): the passphrase is not what is wrong, the gate is what to
+      // show. App raises it (lib/gateraise.js).
+      if (err?.code === "app-locked") {
+        error = "";
+        raiseGate(window);
+        return;
+      }
       fail(err);
       // The core can't tell a wrong passphrase from a damaged keystore; for
       // somebody sure of theirs, the ways back in are on the link below.

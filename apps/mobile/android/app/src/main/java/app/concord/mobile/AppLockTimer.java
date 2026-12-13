@@ -20,11 +20,13 @@ final class AppLockTimer {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Runnable ENGAGE = AppLockTimer::engage;
     private static boolean registered;
+    private static volatile Context appCtx;
 
     private AppLockTimer() {}
 
     /** Once per process: the screen turning off closes the gate at once. */
     static synchronized void init(Context ctx) {
+        appCtx = ctx.getApplicationContext();
         if (registered) return;
         registered = true;
         BroadcastReceiver off = new BroadcastReceiver() {
@@ -77,6 +79,22 @@ final class AppLockTimer {
      */
     static void engage() {
         PickerPlugin.lockNow();
+        // With App Lock on (the stored copy: no core call), the page is shut
+        // now, not when the queued engage gets the bridge's lock: the core
+        // stops answering it (HoldGate, lock-free) and the page covers what it
+        // shows. A core wedged under its lock still gates. EngageAppLock below
+        // decides, and releases the hold if App Lock does not apply after all.
+        Context c = appCtx;
+        if (c != null && ConcordCorePlugin.appLockStored(c)) {
+            Node held = NodeHolder.get();
+            if (held != null) {
+                try {
+                    held.holdGate();
+                } catch (Exception ignored) {
+                }
+            }
+            ConcordCorePlugin.emitGateCover();
+        }
         CoreCalls.run("applock-engage", () -> {
             Node n = NodeHolder.get();
             if (n == null) return;
@@ -102,6 +120,7 @@ final class AppLockTimer {
         Node n = NodeHolder.get();
         if (n == null) return;
         try {
+            n.holdGate();
             if (!n.engageAppLock() && unlocked(n)) n.dispatchJSON("Logout", "[]");
         } catch (Exception ignored) {
         }

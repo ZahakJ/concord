@@ -50,4 +50,17 @@ public class RendererRecoveryTest {
         assertEquals(RELOAD, r.died(70_000)); // 0 is more than a minute before
         assertEquals(RESTART, r.died(80_000)); // 50, 70, 80 s
     }
+
+    @Test
+    public void deathsOffScreenAreDeferredAndNotCounted() {
+        // Android kills background renderers for memory, and a background app may not start an activity.
+        RendererRecovery r = new RendererRecovery();
+        assertEquals(RendererRecovery.Action.DEFER, r.died(0, false));
+        assertEquals(RendererRecovery.Action.DEFER, r.died(1_000, false));
+        assertEquals(RendererRecovery.Action.DEFER, r.died(2_000, false));
+        assertEquals(RendererRecovery.Action.DEFER, r.died(3_000, false));
+        assertEquals(RELOAD, r.died(4_000, true));
+        assertEquals(RELOAD, r.died(5_000, true));
+        assertEquals(RESTART, r.died(6_000, true));
+    }
 }

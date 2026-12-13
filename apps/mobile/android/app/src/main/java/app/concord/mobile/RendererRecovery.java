@@ -11,12 +11,29 @@ final class RendererRecovery {
     static final int LIMIT = 3;
     static final long WINDOW_MS = 60_000;
 
-    enum Action { RELOAD, RESTART }
+    enum Action {
+        /** Rebuild the page in a fresh WebView now. */
+        RELOAD,
+        /** Restart the process (AppRestart). */
+        RESTART,
+        /**
+         * Concord is off screen: take the dead WebView away and rebuild at the next onStart. Android does not let a
+         * background app start an activity, so a restart from here could leave Concord with no process and no
+         * "Stay connected" service; and Android kills background renderers for memory, which is no sign of a loop.
+         * Not counted.
+         */
+        DEFER
+    }
 
     private final long[] deaths = new long[LIMIT];
     private int count;
 
-    /** A renderer died at {@code now} (ms, monotonic); says what to do about it. */
+    /** A renderer died at {@code now} (ms, monotonic) with Concord on screen or not; says what to do about it. */
+    synchronized Action died(long now, boolean visible) {
+        return visible ? died(now) : Action.DEFER;
+    }
+
+    /** A renderer died at {@code now} (ms, monotonic) with Concord on screen; says what to do about it. */
     synchronized Action died(long now) {
         if (count < LIMIT) {
             deaths[count++] = now;

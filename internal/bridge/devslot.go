@@ -45,11 +45,29 @@ var (
 // an unlocked account.
 // None of these reads anything the gate protects.
 func (b *Bridge) gateAllows(method string) bool {
+	if gateAlwaysAllows(method) {
+		return true
+	}
+	if gateCallMethod(method) {
+		return b.inCall()
+	}
+	return false
+}
+
+// gateAlwaysAllows: the methods that pass the gate whatever the state.
+func gateAlwaysAllows(method string) bool {
 	switch method {
 	case "SessionState", "HasIdentity", "Logout", "LeaveVoice", "UnpeekVoice", "MarkRead", "BootID":
 		return true
+	}
+	return false
+}
+
+// gateCallMethod: a call's methods, which pass only while in a call.
+func gateCallMethod(method string) bool {
+	switch method {
 	case "SignalCall", "RelaySignal", "CallIceServers", "CallRelayFor", "VoiceBeat", "VoiceSeats", "SetVoicePeekState":
-		return b.inCall()
+		return true
 	}
 	return false
 }
@@ -80,8 +98,19 @@ func (b *Bridge) inCall() bool {
 	return svc.InVoice()
 }
 
-// Gated reports whether the App Lock gate is closed.
-func (b *Bridge) Gated() bool { return b.gated.Load() }
+// Gated reports whether the App Lock gate is closed, or being closed
+// (HoldGate). The event stream and the file route read it without mu.
+func (b *Bridge) Gated() bool { return b.gated.Load() || b.held.Load() }
+
+// HoldGate is the phone saying it is about to close the gate (screen off,
+// Concord leaving the screen with App Lock on). It takes no lock, so the
+// phone can call it on its main thread: until EngageAppLock has finished,
+// the page is refused everything the closed gate refuses, the event stream
+// is held back and files are not served. A core wedged under mu therefore
+// still stops answering the page, rather than leaving it live for as long as
+// the wedge lasts. EngageAppLock then decides: it closes the gate if App Lock
+// applies, and releases the hold either way.
+func (b *Bridge) HoldGate() { b.held.Store(true) }
 
 func (b *Bridge) setGate(on bool) {
 	if on {
@@ -105,6 +134,8 @@ func (b *Bridge) setGate(on bool) {
 // It holds b.mu throughout, so it cannot close the gate on a session that a
 // concurrent Logout has just ended: the gate is never closed with no session.
 func (b *Bridge) EngageAppLock() bool {
+	// Released only after the gate is decided (defers run last-in first-out).
+	defer b.held.Store(false)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.appLockAppliesLocked() {

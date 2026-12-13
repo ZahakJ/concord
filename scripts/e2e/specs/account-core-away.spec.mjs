@@ -73,3 +73,27 @@ test("a page loaded behind the App Lock gate shows the gate, not the create scre
   assert.equal(await page.getByRole("heading", { name: "Create your account" }).count(), 0);
   assert.equal(await page.getByRole("heading", { name: "Unlock Concord" }).count(), 0);
 });
+
+test("an unlock refused by the App Lock gate raises the gate, not a wrong-passphrase error", async ({ world, assert, step }) => {
+  const [alice] = await world.peers(1);
+  await alice.stop();
+  await alice.start();
+  const app = await alice.open({ unlock: false });
+  const { page } = app;
+  // The session probe failed for another reason (a timeout), so the login
+  // screen is up; the core, behind its gate, refuses the unlock.
+  await page.route("**/rpc", async (route) => {
+    const body = route.request().postData() || "";
+    if (/"method"\s*:\s*"Login"/.test(body)) {
+      return failWith(200, { error: "bridge: Concord is locked; unlock with your fingerprint", code: "app-locked" })(route);
+    }
+    return route.continue();
+  });
+  await page.goto(`${alice.url}/?t=${alice.token}`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "Unlock Concord" }).waitFor();
+  step("the right passphrase, refused by the gate");
+  await page.locator('input[type="password"]').first().fill(alice.passphrase);
+  await page.getByRole("button", { name: /^Unlock/ }).first().click();
+  await page.getByRole("heading", { name: "Concord is locked" }).waitFor();
+  assert.equal(await page.getByText(/Concord is locked; unlock with your fingerprint/).count(), 0, "the refusal was printed as an error");
+});
