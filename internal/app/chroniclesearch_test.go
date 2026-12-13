@@ -158,3 +158,36 @@ func TestSearchChronicleReportsWhatItCouldNotSee(t *testing.T) {
 		t.Fatal("a 500-message archive should not exhaust the scan budget")
 	}
 }
+
+// The archive finds Arabic however it was spelled, as live search does.
+func TestSearchChronicleFoldsArabicSpelling(t *testing.T) {
+	owner := mustID(t)
+	s := chronicleTestService(t, owner, owner)
+	channels := []chronicleChannel{{ID: "src-general", Name: "general", Type: "text"}}
+	authors := []chronicleAuthor{{Name: "ada"}}
+	byChannel := map[string][]chronicleMessage{"src-general": {
+		{ID: "m1", Author: 0, Nano: 1_300_000_000_000_000_000, Content: "ذهبنا إلى المدرسة مع أحمد"},
+		{ID: "m2", Author: 0, Nano: 1_300_000_001_000_000_000, Content: "قرأنا القُرْآن يوم الأربعاء"},
+	}}
+	raw, chunks, err := s.buildChronicle("g1", "old forum", "", channels, authors, byChannel, 10, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.SaveChronicleManifest(chronicleIDOf(raw), "g1", raw); err != nil {
+		t.Fatal(err)
+	}
+	for id, ct := range chunks {
+		if err := s.store.SaveChronicleChunk(id, ct, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string]int{"احمد": 1, "الى المدرسه": 1, "القران": 1, "سيارة": 0} {
+		res, err := s.SearchChronicle("g1", q, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Hits) != want {
+			t.Errorf("archive search %q: %d hits, want %d", q, len(res.Hits), want)
+		}
+	}
+}
