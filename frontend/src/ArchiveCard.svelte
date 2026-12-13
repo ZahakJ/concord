@@ -16,6 +16,7 @@
   import { untrack } from "svelte";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import Switch from "./Switch.svelte";
   import { S, activeGuild, faceFor, flash, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { cardState, linkLine, lineText, postURL } from "./lib/chronlink.js";
@@ -124,6 +125,41 @@
     S.modal = { kind: "migration", guildId: S.activeGuildId, confirm: { member: q.member, claimId: q.claimId } };
   }
 
+  // 2.10: the member's own choice. Off by default; the owner's switch can
+  // keep the archive's names for everyone, and then it cannot be turned on.
+  const lookChosen = $derived(!!cs.link?.lookChosen);
+  const lookOff = $derived(!!cs.link?.lookOff);
+  async function toggleLook() {
+    if (busy || (lookOff && !lookChosen)) return;
+    busy = true;
+    try {
+      await api.chronicleLinkSetLook(S.activeGuildId, authorIx, !lookChosen);
+      await refreshChronLinks();
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // 2.9: the one Undo, while it is good, for this persona.
+  const canUndo = $derived(!!S.chronUndo && S.chronUndo.guild === S.activeGuildId && S.chronUndo.author === authorIx);
+  function useLook() {
+    S.modal = { kind: "chronLook", guildId: S.activeGuildId, author: authorIx };
+  }
+  async function undoLook() {
+    busy = true;
+    try {
+      await api.chronicleLinkUndoLook();
+      await refreshChronLinks();
+      flash("Put back your name and picture", "success");
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   function openProfile(e) {
     if (cs.link) openProfilePopover(cs.link.member, e.currentTarget);
   }
@@ -154,12 +190,33 @@
       <p class="lk-line" data-testid="arc-link-line">
         {#each line as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
       </p>
+      {#if cs.state === "linkedMe"}
+        <!-- The member's own choices (2.10, 2.9). Neither is ever made for them. -->
+        <button type="button" class="lk-toggle" role="switch" aria-checked={lookChosen} data-testid="arc-look"
+          disabled={busy || (lookOff && !lookChosen)} onclick={toggleLook}>
+          <span class="lk-tw">
+            <span class="lk-tt">Show my current look on my old messages</span>
+            <span class="lk-ts">
+              {#if lookOff}
+                {ownerName} keeps the archive's names on archived messages.
+              {:else}
+                Your name and picture on these rows, with “imported as {name}” beside them.
+              {/if}
+            </span>
+          </span>
+          <Switch on={lookChosen && !lookOff} />
+        </button>
+      {/if}
       <div class="acts">
         <button type="button" class="quiet sm" onclick={openProfile}><Icon name="user" size={12} /> Open profile</button>
         {#if seePost}
           <a class="quiet-link sm" href={seePost} target="_blank" rel="noopener noreferrer"><Icon name="globe" size={12} /> See the post</a>
         {/if}
         {#if cs.state === "linkedMe"}
+          <button type="button" class="quiet sm" disabled={busy} onclick={useLook} data-testid="arc-use-look"><Icon name="user" size={12} /> Use this name and picture</button>
+          {#if canUndo}
+            <button type="button" class="quiet sm" disabled={busy} onclick={undoLook} data-testid="arc-undo-look">Undo</button>
+          {/if}
           <button type="button" class="ghost danger sm" disabled={busy} onclick={() => withdraw(cs.link.evidence, true)}>Leave this persona</button>
         {/if}
         {#if isOwner}
@@ -379,6 +436,47 @@
   }
   .lk-line strong {
     color: var(--text);
+  }
+  .lk-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .lk-toggle:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+  .lk-toggle:disabled {
+    cursor: default;
+    opacity: 0.75;
+  }
+  .lk-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .lk-tw {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+  }
+  .lk-tt {
+    font-size: var(--fs-ui);
+    font-weight: 600;
+  }
+  .lk-ts {
+    font-size: var(--fs-small);
+    line-height: 1.4;
+    color: var(--text-muted);
   }
   /* The claimant's waiting state: the code is the thing they came for. */
   .pending {

@@ -127,6 +127,10 @@ type syncDigest struct {
 	// cost more than the records it saves.
 	BridgePolicies []string          `json:"bpol,omitempty"`
 	BridgePersonas map[string]string `json:"bper,omitempty"`
+	// LinkLooks inventories the members' look records the same way, with
+	// the same bound and buckets.
+	LinkLooks       []string `json:"lnkL,omitempty"`
+	LinkLookBuckets []string `json:"lnkLB,omitempty"`
 }
 
 // maxDigestOps bounds the op inventory. Past it the oldest ops are left out and
@@ -333,6 +337,7 @@ func sourceDigest(src syncSource) *syncDigest {
 		BridgePolicies: digestChronicles(src.bridgePolicies),
 	}
 	d.LinkUnlinks, d.LinkUnlinkBuckets = digestLinkUnlinks(src.linkUnlinks)
+	d.LinkLooks, d.LinkLookBuckets = digestLinkUnlinks(src.linkLooks)
 	return d
 }
 
@@ -367,7 +372,7 @@ func (s *Service) syncSourceFor(guildID string, guild domain.Guild, nowUnix int6
 	if evs, err := s.store.Events(guildID); err == nil {
 		src.events = evs
 	}
-	src.linkTable, src.linkClaims, src.linkUnlinks = s.linkRecordsForSync(guildID)
+	src.linkTable, src.linkClaims, src.linkUnlinks, src.linkLooks = s.linkRecordsForSync(guildID)
 	return src
 }
 
@@ -495,6 +500,7 @@ type syncSource struct {
 	// buckets the requester lacks.
 	bridgePolicies []json.RawMessage
 	bridgePersonas []json.RawMessage
+	linkLooks      []json.RawMessage
 	channels       []syncChannelRows
 	// selfFpr is the responder's own account fingerprint, reqFpr the
 	// certificate-authenticated fingerprint of whoever asked.
@@ -631,13 +637,19 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 			out.LinkTable = src.linkTable
 		}
 	}
+	var unlinkBuckets, lookBuckets, looksHave []string
+	if have != nil {
+		unlinkBuckets, lookBuckets, looksHave = have.LinkUnlinkBuckets, have.LinkLookBuckets, have.LinkLooks
+	}
 	for _, set := range []struct {
-		raws []json.RawMessage
-		have []string
-		dst  *[]json.RawMessage
+		raws    []json.RawMessage
+		have    []string
+		buckets []string
+		dst     *[]json.RawMessage
 	}{
-		{src.linkUnlinks, haveList(have, true), &out.LinkUnlinks},
-		{src.linkClaims, haveList(have, false), &out.LinkClaims},
+		{src.linkUnlinks, haveList(have, true), unlinkBuckets, &out.LinkUnlinks},
+		{src.linkLooks, looksHave, lookBuckets, &out.LinkLooks},
+		{src.linkClaims, haveList(have, false), nil, &out.LinkClaims},
 	} {
 		held := make(map[string]bool, len(set.have))
 		for _, h := range set.have {
@@ -646,8 +658,8 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 		// A requester past the unlink inventory's bound sent bucket digests:
 		// an unlink is sent when its bucket differs from ours.
 		var theirs, ours []string
-		if set.dst == &out.LinkUnlinks && have != nil && len(have.LinkUnlinkBuckets) == linkUnlinkBuckets {
-			theirs, ours = have.LinkUnlinkBuckets, unlinkBucketDigests(set.raws)
+		if len(set.buckets) == linkUnlinkBuckets {
+			theirs, ours = set.buckets, unlinkBucketDigests(set.raws)
 		}
 		for _, raw := range set.raws {
 			d := digestRaw(raw)

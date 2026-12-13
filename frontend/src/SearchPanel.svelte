@@ -14,6 +14,7 @@
     flash,
     clockOpts,
     setPref,
+    archiveFace,
   } from "./lib/state.svelte.js";
   import { removeChip, closeSearch, insertFilter, FILTERS } from "./lib/search.js";
   import { plainSnippet } from "./lib/snippet.js";
@@ -310,11 +311,13 @@
             </p>
           {/if}
           {#each arcHits as h, i (h.channelId + ":" + h.nano + ":" + i)}
+            {@const hf = archiveFace(h.authorIx ?? -1, h.author, h.avatar)}
             <button class="sp-hit sp-arc-hit" onclick={() => openArchiveHit(h)} title="Open the archive here">
-              <Avatar name={h.author || "?"} image={h.avatar} size={30} />
+              <Avatar name={hf.name || "?"} image={hf.image} color={hf.color} size={30} />
               <span class="sp-body">
                 <span class="sp-meta">
-                  <strong>{h.author || "Unknown"}</strong>
+                  <strong>{hf.name || "Unknown"}</strong>
+                  {#if hf.importedAs}<span class="sp-where">imported as {hf.importedAs}</span>{/if}
                   <span class="sp-where"><Icon name="clock" size={10} />{h.channelName || "archive"}</span>
                   <span class="sp-time">{fmtNano(h.nano)}</span>
                 </span>

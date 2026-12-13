@@ -184,6 +184,8 @@ type syncPayload struct {
 	// reason Chronicles is. Older builds ignore both.
 	BridgePolicies []json.RawMessage `json:"bpol,omitempty"`
 	BridgePersonas []json.RawMessage `json:"bper,omitempty"`
+	// LinkLooks are members' look records (chronlink_look.go), raw.
+	LinkLooks []json.RawMessage `json:"linkLooks,omitempty"`
 	// Space names the responder's change numbering, and Through says, per
 	// channel, how far through it this payload reached (see syncMarks). Sent
 	// only to a requester that keeps marks; absent from older responders.
@@ -1308,7 +1310,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	// Nothing here is taken on the responder's word — see applySyncedChronicles.
 	s.applySyncedChronicles(guildID, payload.Chronicles)
 	// Archive links after the archive they point into, for the same reason.
-	s.applySyncedLinks(guildID, payload.LinkTable, payload.LinkClaims, payload.LinkUnlinks)
+	s.applySyncedLinks(guildID, payload.LinkTable, payload.LinkClaims, payload.LinkUnlinks, payload.LinkLooks)
 
 	// The bridge policy after the governance ops for the chronicle's reason
 	// (it is the effective owner's), and its personas after it, since they are

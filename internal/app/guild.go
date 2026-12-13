@@ -2869,7 +2869,7 @@ type guildMeta struct {
 	// record nobody could re-verify.
 	Chronicle json.RawMessage `json:"chronicle,omitempty"`
 	// LinkRecord carries an archive-link record verbatim (chronlink.go): the
-	// owner's link_table, a member's link_claim or link_unlink. Raw for the
+	// owner's link_table, a member's link_claim, link_unlink or link_look. Raw for the
 	// same reason as Chronicle; each proves itself, so any member may relay.
 	LinkRecord json.RawMessage `json:"linkRecord,omitempty"`
 	// BridgePolicy carries the owner-signed bridge policy (bridgepolicy.go),
@@ -3003,6 +3003,9 @@ func profileFromFrame(m guildMeta) Profile {
 
 // announceProfileAll broadcasts this peer's display name to every guild it is in.
 func (s *Service) announceProfileAll() {
+	if s.host == nil {
+		return // no network (unit tests), as tellOwnDevices
+	}
 	s.mu.RLock()
 	ids := make([]string, 0, len(s.guilds))
 	for id := range s.guilds {
@@ -3932,6 +3935,9 @@ func (s *Service) publishMeta(groupID []byte, meta guildMeta) {
 			}
 		}
 	}
+	if s.mls == nil || s.ps == nil {
+		return // a Service without its network (unit tests)
+	}
 	payload, _ := json.Marshal(meta)
 	if ct, err := s.mls.Encrypt(s.ctx, groupID, payload); err == nil {
 		_ = s.ps.Publish(s.ctx, domain.GuildMetaTopicID(groupID), ct)
@@ -4529,7 +4535,7 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// archive reachable once the machine that imported it is gone. The owner
 		// check itself lives in ingestChronicle, shared with the sync path.
 		s.applyChronicleMeta(guildID, m)
-	case "link_table", "link_claim", "link_unlink":
+	case "link_table", "link_claim", "link_unlink", "link_look":
 		// Archive links. Like a chronicle, each record carries the signature
 		// that authorizes it, so the relaying sender is not consulted; every
 		// check lives in the ingest funnels of chronlink.go, shared with sync.

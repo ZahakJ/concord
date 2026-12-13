@@ -29,11 +29,12 @@ func chronicleTestService(t *testing.T, id *identity.Identity, owner *identity.I
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return &Service{
-		store:    st,
-		id:       id,
-		guilds:   map[string]*domain.Guild{"g1": {ID: "g1", OwnerID: owner.PublicKey()}},
-		govOps:   map[string][]govOp{},
-		govState: map[string]GuildState{},
+		store:     st,
+		id:        id,
+		guilds:    map[string]*domain.Guild{"g1": {ID: "g1", OwnerID: owner.PublicKey()}},
+		govOps:    map[string][]govOp{},
+		govState:  map[string]GuildState{},
+		govHashes: map[string]map[string]bool{},
 	}
 }
 

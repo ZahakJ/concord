@@ -41,6 +41,7 @@ import { micReason } from "./devices.js";
 import { PERM, has } from "./perms.js";
 import { plur } from "./plural.js";
 import { fmtCount } from "./chronicle.js";
+import { rowName } from "./chronlink.js";
 import { hash32 } from "./hash32.js";
 import { raisedFor } from "./syncflag.js";
 import { keepStable } from "./stable.js";
@@ -269,6 +270,8 @@ export const S = $state({
   chronMine: [],
   chronQueue: [],
   chronExpired: [],
+  // The one Undo of Use this name and picture: { available, guild, author }.
+  chronUndo: null,
   // How many archive cards are open inline in the feed. While any is, the
   // feed does not re-pin itself to the newest message: a card opened near the
   // bottom grows its row, and the re-pin would push the card's top out of view.
@@ -2119,10 +2122,11 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
     return;
   }
   const isOwner = !!S.guilds.find((g) => g.id === guildID)?.isOwner;
-  const [links, mine, queue] = await Promise.all([
+  const [links, mine, queue, undo] = await Promise.all([
     api.chronicleLinks(guildID).catch(() => []),
     api.chronicleLinkMine(guildID).catch(() => []),
     isOwner ? api.chronicleLinkQueue(guildID).catch(() => []) : Promise.resolve([]),
+    api.chronicleLinkLookUndoable().catch(() => null),
   ]);
   if (S.activeGuildId !== guildID) return;
   const byAuthor = {};
@@ -2133,6 +2137,24 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   // come flagged, shown apart for a few days and counted nowhere.
   S.chronQueue = (queue || []).filter((q) => !q.expired);
   S.chronExpired = (queue || []).filter((q) => q.expired);
+  S.chronUndo = undo?.available ? undo : null;
+}
+
+// archiveFace is the face an archived row draws for its author (2.10): the
+// archive's own, or, when the persona's member chose their current look and
+// every client rule holds (the core's link.look), the member's current name in
+// this guild (the nickname where one is set) and picture, with the archive's
+// name kept beside it. Read live from S.chronLinks, so a change of name or a
+// member leaving redraws every row at once.
+export function archiveFace(authorIx, name, avatar) {
+  const link = authorIx >= 0 ? S.chronLinks?.[authorIx] || null : null;
+  if (link?.look) {
+    const mem = memberByFpr(link.member);
+    const f = faceFor(link.member);
+    const r = rowName(link, name, mem?.name || f.name);
+    if (r.importedAs) return { name: r.name, image: mem?.avatar || f.image || "", color: mem?.color || f.color, importedAs: r.importedAs };
+  }
+  return { name: name || "unknown", image: avatar || "", color: tintFor(name || "?"), importedAs: "" };
 }
 
 // archiveChannel is the archived channel whose history sits above the one on

@@ -23,6 +23,7 @@
     archiveChannel,
     tintFor,
     flash,
+    archiveFace,
   } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { PERM, has } from "./lib/perms.js";
@@ -133,11 +134,12 @@
       {#if arcPins.length}
         <div class="arc-pins-head">Pinned in the imported archive</div>
         {#each arcPins as m, i (m.id || i)}
+          {@const pf = archiveFace(m.authorIx ?? -1, m.author, m.avatar)}
           <div class="row arc-pin-row">
             <button type="button" class="row-main" onclick={() => jumpToArchived(m.id)}>
-              <Avatar name={m.author || "?"} image={m.avatar || ""} color={tintFor(m.author || "?")} size={28} />
+              <Avatar name={pf.name || "?"} image={pf.image} color={pf.color} size={28} />
               <span class="row-text">
-                <span class="row-title"><span style:color={/^#[0-9a-f]{6}$/i.test(m.roleColor || "") ? m.roleColor : null}>{m.author || "unknown"}</span> <span class="row-meta">{arcDate(m.nano)}</span></span>
+                <span class="row-title"><span style:color={/^#[0-9a-f]{6}$/i.test(m.roleColor || "") ? m.roleColor : null}>{pf.name}</span>{#if pf.importedAs} <span class="row-meta">imported as {pf.importedAs}</span>{/if} <span class="row-meta">{arcDate(m.nano)}</span></span>
                 <span class="row-sub">{plainSnippet(m.content, 160) || "Attachment"}</span>
               </span>
             </button>

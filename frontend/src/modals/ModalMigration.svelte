@@ -17,6 +17,7 @@
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
   import Segmented from "../Segmented.svelte";
+  import Switch from "../Switch.svelte";
   import { S, activeGuild, faceFor, flash, refreshChronLinks, refreshChronicle, tintFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { codeMatch, confirmReady, lineText, linkLine, parseMessageLink } from "../lib/chronlink.js";
@@ -68,6 +69,36 @@
   const queue = $derived(S.chronQueue || []);
   const expired = $derived(S.chronExpired || []);
   const links = $derived(Object.values(S.chronLinks || {}));
+  // The guild-wide switch (2.10): on leaves each member's choice to them;
+  // off keeps the archive's names for everyone. Nothing turns it on for a
+  // member who has not chosen it.
+  const lookOff = $derived(links.some((l) => l.lookOff));
+  const noPicture = $derived(links.filter((l) => !l.picture).length);
+  let policyBusy = $state(false);
+  async function setLookPolicy() {
+    policyBusy = true;
+    try {
+      await api.chronicleLinkLookPolicy(S.activeGuildId, !lookOff);
+      await refreshChronLinks();
+    } catch (e) {
+      flash(e);
+    } finally {
+      policyBusy = false;
+    }
+  }
+  let attaching = $state(false);
+  async function attachPictures() {
+    attaching = true;
+    try {
+      const n = await api.chronicleLinkAttachPictures(S.activeGuildId);
+      await refreshChronLinks();
+      flash(n ? `Attached ${plural(n, "full-size picture")}` : "The export holds no picture for the links left", n ? "success" : "info");
+    } catch (e) {
+      flash(e);
+    } finally {
+      attaching = false;
+    }
+  }
   const req = $derived(confirming ? queue.find((q) => q.claimId === confirming.claimId && q.member === confirming.member) || null : null);
   const ready = $derived(
     req
@@ -319,6 +350,26 @@
             </div>
           {/each}
         </div>
+        <button type="button" class="policy" role="switch" aria-checked={!lookOff} disabled={policyBusy}
+          onclick={setLookPolicy} data-testid="look-policy">
+          <span class="pw">
+            <span class="pt">Members may show their current look on their old messages</span>
+            <span class="ps">
+              {lookOff
+                ? "Off: every archived message shows the archive's name and picture, whatever members chose."
+                : "Each linked member decides for their own messages; the archive's name always stays on the row. You can only turn this off for everyone, never on for anyone."}
+            </span>
+          </span>
+          <Switch on={!lookOff} />
+        </button>
+        {#if located && noPicture}
+          <div class="pic-row">
+            <span class="sm-faint">{plural(noPicture, "link")} without the full-size picture. Members may use it as their profile picture if they choose.</span>
+            <button type="button" class="quiet sm" disabled={attaching} onclick={attachPictures} data-testid="attach-pictures">
+              {attaching ? "Attaching…" : "Attach full-size pictures"}
+            </button>
+          </div>
+        {/if}
       </section>
     {/if}
 
@@ -513,6 +564,51 @@
   .sm {
     padding: 4px 10px;
     font-size: var(--fs-small);
+  }
+  .policy {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    margin-top: var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .policy:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+  .policy:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .pw {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+  }
+  .pt {
+    font-size: var(--fs-ui);
+    font-weight: 600;
+  }
+  .ps {
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  .pic-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-top: var(--sp-2);
   }
   .located {
     margin: 0;

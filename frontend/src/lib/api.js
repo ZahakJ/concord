@@ -977,6 +977,16 @@ export const api = {
     call("ChronicleLinkConfirm", guildID, member, claimID, basis, pastedText, messageLink),
   chronicleLinkDecline: (guildID, member, claimID) => call("ChronicleLinkDecline", guildID, member, claimID),
   chronicleLinkRemove: (guildID, author) => call("ChronicleLinkRemove", guildID, author),
+  // Slice 2: the member's current look on their archived rows, and the
+  // owner's guild-wide switch, which can only keep the archive's names.
+  chronicleLinkSetLook: (guildID, author, on) => call("ChronicleLinkSetLook", guildID, author, on),
+  chronicleLinkLookPolicy: (guildID, archiveOnly) => call("ChronicleLinkLookPolicy", guildID, archiveOnly),
+  // Slice 3: Use this name and picture, with one Undo.
+  chronicleLinkAttachPictures: (guildID) => call("ChronicleLinkAttachPictures", guildID),
+  chronicleLinkLookPreview: (guildID, author) => call("ChronicleLinkLookPreview", guildID, author),
+  chronicleLinkUseLook: (guildID, author, where, picture) => call("ChronicleLinkUseLook", guildID, author, where, picture),
+  chronicleLinkLookUndoable: () => call("ChronicleLinkLookUndoable"),
+  chronicleLinkUndoLook: () => call("ChronicleLinkUndoLook"),
   chronicleLocateExport: (guildID, dir) => call("ChronicleLocateExport", guildID, dir),
   chronicleLocatedExport: (guildID) => call("ChronicleLocatedExport", guildID),
 };

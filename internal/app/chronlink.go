@@ -353,6 +353,10 @@ type linkEntry struct {
 	Key       []byte         `json:"key"`
 	Evidence  []linkEvidence `json:"evidence"`
 	Roles     []linkRole     `json:"roles,omitempty"`
+	// Picture is the full-size picture the owner attached (2.9 source 1):
+	// an attachment token. The member's client checks what it fetches as it
+	// would any picture a peer handed it.
+	Picture string `json:"picture,omitempty"`
 }
 
 // linkTable is the decoded view of the owner's signed table. The record is
@@ -927,6 +931,8 @@ func (s *Service) ingestLinkUnlink(guildID string, raw []byte) bool {
 			_ = s.spendClaim(guildID, fpr, u.Evidence, "withdrawn")
 		}
 	}
+	// Withdrawn evidence is dead for good, and so is any choice about it.
+	_ = s.store.DropLinkLook(guildID, fpr, u.Kind, u.Evidence)
 	_ = s.store.NoteLinkKey(guildID, fpr)
 	s.bumpLinkVersion()
 	return true
@@ -1076,7 +1082,7 @@ func (s *Service) linkCommitments(guildID, fpr string) int {
 
 // linkRecordsForSync is what a responder serves: the table, every unlink and
 // every stored claim, raw.
-func (s *Service) linkRecordsForSync(guildID string) (table json.RawMessage, claims, unlinks []json.RawMessage) {
+func (s *Service) linkRecordsForSync(guildID string) (table json.RawMessage, claims, unlinks, looks []json.RawMessage) {
 	if row, ok, _ := s.store.LinkTable(guildID); ok {
 		table = json.RawMessage(row.Raw)
 	}
@@ -1094,13 +1100,18 @@ func (s *Service) linkRecordsForSync(guildID string) (table json.RawMessage, cla
 			unlinks = append(unlinks, json.RawMessage(r.Raw))
 		}
 	}
+	if rows, err := s.store.LinkLooks(guildID); err == nil {
+		for _, r := range rows {
+			looks = append(looks, json.RawMessage(r.Raw))
+		}
+	}
 	return
 }
 
 // applySyncedLinks folds a sync payload's link records in. The table first,
 // then unlinks, then claims, so a claim already withdrawn is refused rather
 // than stored and dropped. The responder attests nothing.
-func (s *Service) applySyncedLinks(guildID string, table json.RawMessage, claims, unlinks []json.RawMessage) {
+func (s *Service) applySyncedLinks(guildID string, table json.RawMessage, claims, unlinks, looks []json.RawMessage) {
 	changed := false
 	if len(table) > 0 && s.ingestLinkTable(guildID, table) {
 		changed = true
@@ -1122,6 +1133,16 @@ func (s *Service) applySyncedLinks(guildID string, table json.RawMessage, claims
 			changed = true
 		}
 	}
+	// Looks after the table and the unlinks: each must name evidence the
+	// table holds under its key and the key has not withdrawn.
+	for i, raw := range looks {
+		if i >= maxLinkLooksPerGuild {
+			break
+		}
+		if s.ingestLinkLook(guildID, raw) {
+			changed = true
+		}
+	}
 	if changed {
 		s.emitGuildUpdate()
 	}
@@ -1138,6 +1159,8 @@ func (s *Service) applyLinkMeta(guildID string, m guildMeta) {
 		ok = len(m.LinkRecord) > 0 && s.ingestLinkClaim(guildID, m.LinkRecord)
 	case "link_unlink":
 		ok = len(m.LinkRecord) > 0 && s.ingestLinkUnlink(guildID, m.LinkRecord)
+	case "link_look":
+		ok = len(m.LinkRecord) > 0 && s.ingestLinkLook(guildID, m.LinkRecord)
 	}
 	if ok {
 		s.emitGuildUpdate()
@@ -1186,18 +1209,34 @@ type ChronicleLinkView struct {
 	// Evidence is the claim id the link rests on; only its member uses it,
 	// to leave the persona.
 	Evidence string `json:"evidence"`
+	// Look: the persona's archived rows are drawn with the member's current
+	// name and picture (2.10, all five rules hold). The archive's name stays
+	// on the row.
+	Look bool `json:"look,omitempty"`
+	// LookChosen is the member's own choice, sent to that member only.
+	LookChosen bool `json:"lookChosen,omitempty"`
+	// LookOff: the owner has set the guild to keep the archive's names.
+	LookOff bool `json:"lookOff,omitempty"`
+	// Picture: the owner attached the full-size picture to this link (2.9).
+	Picture bool `json:"picture,omitempty"`
 }
 
-func (s *Service) linkViewFor(guildID string, m chronicleManifest, l resolvedLink) *ChronicleLinkView {
+func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l resolvedLink, looks lookIndex) *ChronicleLinkView {
 	name := ""
 	if l.Author < len(m.Authors) {
 		name = m.Authors[l.Author].Name
 	}
-	return &ChronicleLinkView{
+	out := &ChronicleLinkView{
 		Author: l.Author, Name: name, Member: l.KeyFpr,
 		Basis: l.Evidence.Basis, Confirmed: l.Evidence.Confirmed, Post: l.Evidence.Post,
 		Seated: s.linkSeated(guildID, l.KeyFpr), Evidence: l.Evidence.ID,
+		Look: s.lookDrawn(guildID, v, l, looks), LookOff: v.Table.lookArchive(),
+		Picture: linkPictureRe.MatchString(l.Entry.Picture),
 	}
+	if l.KeyFpr == s.id.Fingerprint() {
+		out.LookChosen = looks[l.KeyFpr+"|"+l.Evidence.Kind+"|"+l.Evidence.ID]
+	}
+	return out
 }
 
 // ChronicleAuthors lists the archive's authors whose name holds query,
@@ -1213,6 +1252,7 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	v := s.guildLinkView(guildID)
+	looks := s.guildLooks(guildID)
 	idx := make([]int, 0, len(m.Authors))
 	for i, a := range m.Authors {
 		if q == "" || strings.Contains(strings.ToLower(a.Name), q) {
@@ -1229,7 +1269,7 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 		a := m.Authors[i]
 		av := ChronicleAuthorView{Index: i, Name: a.Name, Avatar: a.Avatar, Conflict: v.Conflicts[i]}
 		if l, ok := v.Links[i]; ok {
-			av.Link = s.linkViewFor(guildID, m, l)
+			av.Link = s.linkViewFor(guildID, m, v, l, looks)
 		}
 		out = append(out, av)
 	}
@@ -1246,8 +1286,9 @@ func (s *Service) ChronicleLinks(guildID string) ([]ChronicleLinkView, error) {
 		return out, nil
 	}
 	v := s.guildLinkView(guildID)
+	looks := s.guildLooks(guildID)
 	for _, l := range v.Links {
-		out = append(out, *s.linkViewFor(guildID, m, l))
+		out = append(out, *s.linkViewFor(guildID, m, v, l, looks))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Author < out[j].Author })
 	return out, nil
@@ -1677,7 +1718,10 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 		Kind: evHand, ID: c.Claim.ID, Accept: c.Claim.Sig, DiscordTyped: c.Claim.Discord,
 		At: c.Claim.At, Confirmed: time.Now().Unix(), ConfirmedBy: "owner", Basis: basis, Post: post,
 	}
-	return s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
+	// The full-size picture, when the export is located and still holds it
+	// (2.9 source 1). Made only here, for the persona being linked.
+	picture := s.ownerLinkPicture(guildID, amap, c.Claim.Author)
+	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
 		for i := range t.Links {
 			e := &t.Links[i]
 			if e.Author == c.Claim.Author && bytes.Equal(e.Key, c.Claim.Key) {
@@ -1685,10 +1729,13 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 					return fmt.Errorf("app: that link already rests on %d pieces of evidence", maxLinkEvidence)
 				}
 				e.Evidence = append(e.Evidence, ev)
+				if e.Picture == "" {
+					e.Picture = picture
+				}
 				return nil
 			}
 		}
-		e := linkEntry{Author: c.Claim.Author, Key: c.Claim.Key, Evidence: []linkEvidence{ev}}
+		e := linkEntry{Author: c.Claim.Author, Key: c.Claim.Key, Evidence: []linkEvidence{ev}, Picture: picture}
 		if amap != nil {
 			if ma, ok := amap.author(c.Claim.Author); ok && ma.discordID() != "" {
 				e.DiscordID = ma.discordID()
@@ -1700,6 +1747,11 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 		t.Links = append(t.Links, e)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.logLinkOp(guildID, "link_add", member, c.Claim.Name)
+	return nil
 }
 
 // findPending is the pending claim member holds with that id, or nil.
@@ -1753,22 +1805,35 @@ func (s *Service) ChronicleLinkRemove(guildID string, author int) error {
 	if err := s.requireOwner(guildID); err != nil {
 		return err
 	}
-	return s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
+	var members []string
+	persona := ""
+	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
 		kept := t.Links[:0]
-		removed := false
 		for _, e := range t.Links {
 			if e.Author == author {
-				removed = true
+				if len(e.Key) == 32 {
+					members = append(members, identity.FingerprintOf(e.Key))
+				}
 				continue
 			}
 			kept = append(kept, e)
 		}
-		if !removed {
+		if len(members) == 0 {
 			return fmt.Errorf("app: that archived author has no link")
+		}
+		if author >= 0 && author < len(m.Authors) {
+			persona = m.Authors[author].Name
 		}
 		t.Links = kept
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, fpr := range members {
+		s.logLinkOp(guildID, "link_remove", fpr, persona)
+	}
+	return nil
 }
 
 // publishNextTable builds the next edition from the current one, lets edit
@@ -1848,9 +1913,10 @@ func (s *Service) archiveLinks(guildID string, m chronicleManifest) map[int]*Chr
 		return nil
 	}
 	out := make(map[int]*ChronicleLinkView, len(v.Links))
+	looks := s.guildLooks(guildID)
 	for ix, l := range v.Links {
 		if ix < len(m.Authors) {
-			out[ix] = s.linkViewFor(guildID, m, l)
+			out[ix] = s.linkViewFor(guildID, m, v, l, looks)
 		}
 	}
 	return out
