@@ -57,7 +57,10 @@ test("phone: the Attach panel fits, Formatting is one row, and Layout is not off
   step("Appearance has no Layout choice on a phone");
   await a.close();
   const p = await alice.open({ viewport: "phone" });
-  await p.page.getByRole("button", { name: /^You/ }).tap();
+  // A phone reopens the last conversation, where the tab bar is hidden:
+  // step back out to it first.
+  await p.phoneHome();
+  await p.page.locator('nav[aria-label="Sections"]').getByRole("button", { name: /^You/ }).tap();
   await p.page.getByRole("button", { name: /^Appearance/ }).first().tap();
   await p.page.getByRole("radiogroup", { name: "Theme" }).first().waitFor({ state: "visible" });
   assert.equal(await p.page.getByRole("radiogroup", { name: "Layout" }).count(), 0, "Layout offered on a phone");
