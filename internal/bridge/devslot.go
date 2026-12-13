@@ -134,14 +134,24 @@ func (b *Bridge) setGate(on bool) {
 // It holds b.mu throughout, so it cannot close the gate on a session that a
 // concurrent Logout has just ended: the gate is never closed with no session.
 func (b *Bridge) EngageAppLock() bool {
-	// Released only after the gate is decided (defers run last-in first-out).
-	defer b.held.Store(false)
+	closed := false
+	// Released only after the gate is decided and mu is free (defers run
+	// last-in first-out). A hold released without closing the gate (App Lock
+	// did not apply: the phone's stored copy was stale) is said, so a page
+	// that covered itself, or was told "gated" by SessionState meanwhile,
+	// lowers its cover.
+	defer func() {
+		if b.held.Swap(false) && !closed && !b.gated.Load() && b.OnAppLock != nil {
+			b.OnAppLock(false)
+		}
+	}()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.appLockAppliesLocked() {
 		return false
 	}
 	b.setGate(true)
+	closed = true
 	return true
 }
 

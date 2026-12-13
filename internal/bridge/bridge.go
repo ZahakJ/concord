@@ -4764,6 +4764,13 @@ func messageView(m domain.Message) MessageView {
 func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 	// The App Lock gate: while it is closed the page may only ask whether it
 	// is. Only the phone's fingerprint call opens it (devslot.go).
+	// A gate the phone is closing (HoldGate) refuses on entry without
+	// waiting for mu: the core may be busy under it, and the page must stop
+	// being answered now. Only the entry: the check after the call, and a
+	// call's methods, take mu and read the session count for real.
+	if b.held.Load() && !gateAlwaysAllows(method) && !gateCallMethod(method) {
+		return nil, ErrAppLocked
+	}
 	shut, starts := b.gateShutsAt(method)
 	if shut {
 		return nil, ErrAppLocked
@@ -4787,14 +4794,10 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 // while a session is starting waits for the start, and sees the gate as the
 // start left it.
 func (b *Bridge) gateShutsAt(method string) (bool, uint64) {
-	// A gate the phone is closing refuses without waiting for mu: the core
-	// may be busy under it, and the page must stop being answered now. What
-	// passes the gate is still decided below (a call's methods need mu).
-	if b.held.Load() && !gateAlwaysAllows(method) && !gateCallMethod(method) {
-		return true, 0
-	}
+	// A gate being closed (HoldGate) counts as shut, read under mu with the
+	// session count, so the count is real.
 	b.mu.Lock()
-	gated := b.gated.Load()
+	gated := b.gated.Load() || b.held.Load()
 	starts := b.starts
 	b.mu.Unlock()
 	return gated && !b.gateAllows(method), starts
