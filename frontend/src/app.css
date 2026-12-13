@@ -3345,3 +3345,53 @@ textarea {
 :root[data-shell="desktop"] .strip .tile:hover {
   filter: none !important;
 }
+
+/* ---- the speaking ring on a round face ----
+   The sidebar's voice list, the channel's face strip, the floating call dock
+   and your own card wear the same ring as the call tiles, driven by the same
+   envelope: --lvl, 0..1, eased on animation frames and written straight onto
+   the element by the speakLevel action (lib/speaklevel.js). Two static
+   layers, so the voice only ever changes opacity and transform: a ring that
+   is whole from a normal voice up, and a soft glow that swells with
+   loudness. .speaking (the gate) decides whether either is drawn at all.
+   Reduced motion: the ring appears and stays; nothing follows the voice. */
+.speak-ring {
+  --lvl: 0;
+  --speak: var(--presence-on); /* the call tiles' green (VoicePanel) */
+  position: relative;
+  border-radius: 50%;
+  /* The ring goes under the face's own marks (the presence dot, a mute
+     badge), not across them. */
+  isolation: isolate;
+}
+.speak-ring::before,
+.speak-ring::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--ring-gap, 2px));
+  border-radius: 50%;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  will-change: opacity, transform;
+}
+.speak-ring::before {
+  box-shadow: 0 0 6px 2px color-mix(in srgb, var(--speak) 55%, transparent);
+}
+.speak-ring::after {
+  box-shadow: 0 0 0 2px var(--speak);
+}
+.speak-ring.speaking::before {
+  opacity: calc(0.9 * var(--lvl));
+  transform: scale(calc(1 + 0.18 * var(--lvl)));
+}
+.speak-ring.speaking::after {
+  opacity: min(1, calc(var(--lvl) * 4));
+}
+:root[data-motion="reduced"] .speak-ring.speaking::before {
+  opacity: 0;
+  transform: none;
+}
+:root[data-motion="reduced"] .speak-ring.speaking::after {
+  opacity: 1;
+}

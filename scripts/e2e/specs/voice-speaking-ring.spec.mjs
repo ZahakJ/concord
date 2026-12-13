@@ -116,9 +116,10 @@ test("the speaking ring is whole in the full call view, and the mic-off badge is
     let s = await a.page.evaluate(ringState, sel);
     assertRing(assert, s, `${tag} grid tile`);
     if (!reducedMotion) {
-      await waitFor(async () => ((await a.page.evaluate(ringState, sel))?.lvl || 0) > 0.05, { message: "a level on the tile" });
+      // The glow is the level (lib/speaklevel.js), not a floor plus a share.
+      await waitFor(async () => ((await a.page.evaluate(ringState, sel))?.lvl || 0) > 0.3, { message: "a level on the tile" });
       s = await a.page.evaluate(ringState, sel);
-      assert.ok(s.glow > 0.3, `${tag}: the glow is ${s.glow}`);
+      assert.ok(Math.abs(s.glow - 0.85 * s.lvl) < 0.05, `${tag}: the glow is ${s.glow} at level ${s.lvl}`);
     } else {
       assert.equal(s.glow, 0.6, `${tag}: under reduced motion the glow is fixed`);
       const tr = await bTile.locator(".ring").evaluate((e) => getComputedStyle(e).transitionDuration);
