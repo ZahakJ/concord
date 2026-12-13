@@ -11,7 +11,14 @@
 //   <!-- tagline: … -->          optional: the opening slide's one line
 //
 //   ## A feature
-//   <!-- hero: attach -->        optional: which drawing the deck shows
+//   <!-- shot: attach-tray -->   the real picture the deck shows: the files
+//                                public/releases/<version>/attach-tray-
+//                                {light,dark}.webp, made by
+//                                scripts/release-shots.mjs. "+phone" after
+//                                the name says there is also a -phone- pair
+//                                for narrow screens. Required from
+//                                SHOTS_SINCE on (docs/RELEASING.md).
+//   <!-- hero: attach -->        the drawing, when there is no shot
 //   <!-- headline: Your recent photos, one tap away -->
 //   <!-- tagline: One sentence, twenty words at most, that says why. -->
 //                                optional: the slide's words. Without them
@@ -36,6 +43,17 @@ const FINE = [
 
 // The drawings the deck has (ReleaseHero.svelte). A hint naming anything else
 // falls back to the keywords, then to the generic one.
+// Every feature section of the notes from this version on carries a shot.
+export const SHOTS_SINCE = "0.69.8";
+
+// The WebP files a shot names, relative to public/: light and dark, and the
+// phone pair when the notes declare one.
+export function shotFiles(version, shot) {
+  if (!shot?.name) return [];
+  const at = (k) => `releases/${version}/${shot.name}${k}`;
+  return [at("-light.webp"), at("-dark.webp"), ...(shot.phone ? [at("-phone-light.webp"), at("-phone-dark.webp")] : [])];
+}
+
 export const HEROES = ["rejoin", "profile", "attach", "desktop", "call", "search", "bell", "shield", "spark"];
 
 // Keyword fallback, first match wins, read against the heading then the
@@ -89,6 +107,11 @@ export function parseNotes(md, version = "") {
       if (sec) sec.hint = hint[1].toLowerCase();
       continue;
     }
+    const shot = /^\s*<!--\s*shot:\s*([a-z0-9][a-z0-9-]*)(\s+\+phone)?\s*-->\s*$/i.exec(line);
+    if (shot) {
+      if (sec) sec.shot = { name: shot[1].toLowerCase(), phone: !!shot[2] };
+      continue;
+    }
     const field = /^\s*<!--\s*(headline|tagline):\s*([\s\S]*?)\s*-->\s*$/i.exec(line);
     if (field) {
       if (sec) sec[field[1].toLowerCase()] = field[2];
@@ -99,7 +122,7 @@ export function parseNotes(md, version = "") {
     const h2 = /^##\s+(.+?)\s*#*$/.exec(line);
     if (h2) {
       close();
-      sec = { title: h2[1].trim(), hint: "", headline: "", tagline: "", items: [] };
+      sec = { title: h2[1].trim(), hint: "", shot: null, headline: "", tagline: "", items: [] };
       sections.push(sec);
       continue;
     }
@@ -131,6 +154,7 @@ export function parseNotes(md, version = "") {
       items: s.items,
       fine,
       hero: fine ? "" : heroFor(s.title, s.hint, text),
+      shot: fine ? null : s.shot,
       headline: s.headline || s.title,
       tagline: s.tagline || firstSentence(s.items[0]?.text || ""),
     };

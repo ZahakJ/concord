@@ -161,6 +161,38 @@ any shipped notes that lack them. A
 patch release without notes of its own shows nothing new on devices that
 already saw the previous notes.
 
+**Every feature section needs a real picture of the feature.** The deck shows
+a screenshot of the thing itself, in the theme the app is wearing, not a
+drawing. Name it on the line under the heading, `<!-- shot: settings-search -->`,
+or `<!-- shot: settings-search +phone -->` when the feature looks different on
+a narrow screen. The files are
+`frontend/public/releases/<version>/<name>-{light,dark}.webp`, plus
+`<name>-phone-{light,dark}.webp` for `+phone`, and they are made, not drawn
+by hand:
+
+```sh
+npm --prefix frontend run build            # the scenes drive this build
+node scripts/release-shots.mjs 0.9.0       # every scene for 0.9.0
+node scripts/release-shots.mjs 0.9.0 --only settings-search
+```
+
+Each shot is a scene in `scripts/release-shots/scenes.mjs`: it starts real
+peers through the e2e harness (so `PLAYWRIGHT_CORE` and `E2E_BASE_PORT` apply,
+as in `scripts/e2e/README.md`), gives them the invented cast in
+`scripts/release-shots/kit.mjs` (names, portraits drawn by `avatars.mjs`,
+believable conversations, never anyone's real data), drives the real UI to
+the feature in the light and dark themes at twice the pixels, and crops to it.
+The script encodes each capture to WebP at quality 80 and steps the quality,
+then the size, down until the file is at most 120 KB; every shot ships inside
+every build, so keep scenes tight on the feature. Add the release's scenes to
+the registry in the same commit as the notes, and look at every picture before
+committing it: a shot is only worth having if it shows the feature plainly.
+
+`npm test` fails when a feature section in notes from 0.69.8 on has only a
+`hero:` drawing, or names a shot whose files are missing, too large or not
+WebP. `<!-- hero: … -->` stays as the fallback the deck draws if a shot fails
+to load.
+
 The project's own releases build its rendezvous in. Export it before publishing
 (and pass the same value to `make android-app`):
 

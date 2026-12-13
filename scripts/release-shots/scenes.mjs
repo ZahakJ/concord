@@ -1,0 +1,333 @@
+// The registry of release shots: one scene per picture the What's new deck
+// shows. A release adds its own entries; `version` is the notes file's
+// version and `name` is what the notes name in <!-- shot: name -->. A scene
+// sets up the people it needs once, then for each theme opens its pages and
+// captures the feature. `phone: true` says the scene also writes a phone
+// variant (<name>-phone-<theme>), which the notes declare as
+// <!-- shot: name +phone -->.
+import fs from "node:fs";
+import path from "node:path";
+import { quietMic, speakingMic } from "./kit.mjs";
+import { avatarURI } from "./avatars.mjs";
+
+const room = (app, name) => app.page.locator(".channel", { hasText: name }).first();
+
+async function joinVoice(app, guild, channel) {
+  await app.openChannel("general", guild);
+  await room(app, channel).click();
+}
+
+export const SCENES = [
+  // ---- 0.69.8 ---------------------------------------------------------------
+  {
+    version: "0.69.8",
+    name: "iphone-calls",
+    phone: true,
+    async run(k) {
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina], channels: [{ name: "Standup", type: "voice" }] });
+      const t = await tomas.open({ viewport: "laptop", watchMedia: true, init: speakingMic });
+      const l = await lina.open({ viewport: "laptop", watchMedia: true, init: quietMic });
+      await joinVoice(t, "Northwind", "Standup");
+      await joinVoice(l, "Northwind", "Standup");
+      for (const theme of k.THEMES) {
+        for (const phone of [false, true]) {
+          const m = await k.open(maya, { theme, viewport: phone ? "phone" : { width: 960, height: 640 }, watchMedia: true, init: quietMic, quiet: [g.id] });
+          if (phone) {
+            await m.page.locator(".channel", { hasText: "Standup" }).first().click().catch(async () => {
+              await m.openGuild("Northwind");
+              await room(m, "Standup").click();
+            });
+          } else await joinVoice(m, "Northwind", "Standup");
+          await m.waitForMedia("audio");
+          if (phone) {
+            // The call strip over the tabs opens the call.
+            await m.page.getByText("Voice connected").first().click();
+            await m.page.waitForTimeout(800);
+          } else {
+            await m.page.locator(".dock").getByRole("button", { name: "Return to call" }).click();
+          }
+          const stage = m.page.locator(".voice-panel").first();
+          await k.waitFor(async () => (await stage.locator(".tile").count()) >= 3, { timeout: 45000, message: "three tiles" });
+          const tt = stage.locator(".tile", { hasText: "Tomás" }).first();
+          await k.waitFor(async () => (await tt.getAttribute("class")).includes("speaking"), { timeout: 30000, message: "Tomás speaking" });
+          await k.capture(m, "iphone-calls", phone ? { x: 0, y: 0, width: 390, height: 844 } : stage, { phone, settle: 900 });
+          await m.close();
+        }
+      }
+    },
+  },
+  {
+    version: "0.69.8",
+    name: "device-switch",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas] });
+      const phone = await k.world.linkDevice(maya, { name: "Maya phone" });
+      await k.world.settleGuild({ id: g.id, name: g.name }, [maya, phone]);
+      const dm = await k.world.dm(tomas, maya);
+      await k.waitFor(async () => (await phone.guilds()).some((x) => x.id === dm.id), { timeout: 60000, message: "the phone to have the DM" });
+      await tomas.send(dm.channelId, "Got a minute? The mix is back from mastering.");
+      const t = await tomas.open({ viewport: "laptop", watchMedia: true, init: speakingMic });
+      const m = await maya.open({ viewport: "laptop", watchMedia: true, init: quietMic });
+      await t.openDM("Maya");
+      await t.page.getByRole("button", { name: "Start a call" }).click();
+      const ring = m.page.locator(".ring-card:not(.invite)");
+      await ring.waitFor({ timeout: 45000 });
+      await ring.getByRole("button", { name: "Answer" }).click();
+      await m.waitForMedia("audio");
+      for (const theme of k.THEMES) {
+        const p = await k.open(phone, { theme, viewport: "phone", watchMedia: true, init: quietMic, quiet: [g.id] });
+        const card = p.page.locator(".ring-card.own-device-call");
+        await card.waitFor({ timeout: 30000 });
+        await k.waitFor(async () => !/your other device/.test(await card.innerText()), { timeout: 40000, message: "the device's name on the card" });
+        await p.page.locator('nav[aria-label="Sections"]').getByRole("button", { name: /^Messages/ }).click();
+        await p.page.locator(".dm-item").first().waitFor();
+        await k.capture(p, "device-switch", { x: 0, y: 0, width: 390, height: 600 }, { settle: 900 });
+        await p.close();
+      }
+    },
+  },
+  {
+    version: "0.69.8",
+    name: "channel-access",
+    async run(k) {
+      const [maya, tomas, lina, jonas, ledger] = await k.cast(["maya", "tomas", "lina", "jonas", "ledger"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina, jonas, ledger], channels: ["mixing", "scripts"] });
+      const editors = await maya.rpc("UpsertRole", g.id, "", "Editors", "#5b8def", 0, 2);
+      const guests = await maya.rpc("UpsertRole", g.id, "", "Guests", "#e0a030", 0, 1);
+      await maya.rpc("AssignRole", g.id, tomas.fingerprint, editors, true);
+      await maya.rpc("AssignRole", g.id, lina.fingerprint, editors, true);
+      await maya.rpc("AssignRole", g.id, jonas.fingerprint, guests, true);
+      await maya.rpc("MarkBot", g.id, ledger.fingerprint, true);
+      await k.waitFor(async () => (await maya.rpc("Members", g.id)).find((x) => x.fingerprint === ledger.fingerprint)?.bot === true, { message: "Ledger marked" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("mixing", "Northwind");
+        const row = m.page.locator(".channel").filter({ hasText: /^\s*#?\s*mixing(\s|$)/ }).first();
+        await row.click({ button: "right" });
+        await m.page.locator(".cm[role=menu]").getByText("Who can see this…", { exact: true }).click();
+        const dlg = m.dialog();
+        await dlg.waitFor({ state: "visible" });
+        const modes = dlg.getByRole("radiogroup", { name: "Who can read" });
+        await modes.getByRole("radio", { name: "Everyone except…" }).click();
+        const keepOut = dlg.getByRole("group", { name: "Keep out" });
+        await keepOut.locator(".token.bots").waitFor();
+        await keepOut.locator(".offers").getByRole("button", { name: "Guests" }).click();
+        const summary = dlg.locator(".summary");
+        await k.waitFor(async () => /Would lose access/.test(await summary.innerText()), { message: "the summary to name who loses access" });
+        await k.capture(m, "channel-access", dlg, { settle: 700 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.8",
+    name: "video-player",
+    async run(k) {
+      const [maya, lina] = await k.cast(["maya", "lina"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, lina], channels: ["dailies"] });
+      const l = await lina.open({ viewport: "laptop" });
+      const clip = await k.paintClip(l, k.world.dir);
+      await l.openChannel("dailies", "Northwind");
+      await l.attach(clip);
+      await l.composer().fill("Dusk pass, one take. Sound is from the shore mic.");
+      await l.composer().press("Enter");
+      await k.waitFor(async () => (await lina.messages(g.channels.dailies)).some((x) => x.content.includes("concord://file/v1/")), {
+        timeout: 90000,
+        message: "the clip sent",
+      });
+      await maya.send(g.channels.dailies, "That light. Can we use it for the opening?");
+      await l.close();
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id], prefs: { memberPanel: false } });
+        await m.openChannel("dailies", "Northwind");
+        const vp = m.page.getByTestId("video-player").first();
+        await vp.waitFor({ timeout: 60000 });
+        // The poster: an <img> before anything is fetched, or the poster of
+        // a <video> this device already holds.
+        await k.waitFor(
+          () =>
+            vp.evaluate((root) => {
+              const img = root.querySelector(".vp-poster");
+              const v = root.querySelector("video");
+              return (img && img.naturalWidth > 0) || (v && v.readyState >= 2);
+            }),
+          { timeout: 60000, message: "the poster" },
+        );
+        const mb = await m.page.locator(".msg-main", { has: vp }).first().boundingBox();
+        const vb = await vp.boundingBox();
+        await k.capture(m, "video-player", { x: mb.x - 64, y: mb.y - 14, width: vb.x + vb.width - mb.x + 64 + 48, height: mb.height + 28 }, { settle: 600 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.8",
+    name: "discord-import",
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya] });
+      const dir = path.join(k.world.dir, "export");
+      writeExport(dir);
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { includeReactions: true, includeEmoji: true, includeImages: true });
+      await k.waitFor(async () => {
+        const s = await maya.rpc("ChronicleImportStatus", job);
+        if (s.error) throw Object.assign(new Error(s.error), { fatal: true });
+        return !s.running && s.phase !== "scanning";
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 1100 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        const quote = m.page.locator(".msg.arc .arc-reply").first();
+        await quote.waitFor({ timeout: 60000 });
+        // From the head of a message to the archive's foot, so no row is cut.
+        const feed = await m.page.locator(".feed, .messages, [data-feed]").first().boundingBox();
+        const first = await m.page.locator(".msg.arc", { hasText: "best thing I've read" }).first().locator(".msg-main").boundingBox();
+        const foot = await m.page.getByText("imported archive", { exact: false }).last().boundingBox();
+        const y = first.y - 22;
+        await k.capture(m, "discord-import", { x: feed.x, y, width: feed.width, height: foot.y + foot.height + 14 - y }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+
+  // ---- 0.69.9 (in main, notes still to be written) --------------------------
+  {
+    version: "0.69.9",
+    name: "settings-search",
+    phone: true,
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      for (const theme of k.THEMES) {
+        for (const phone of [false, true]) {
+          const m = await k.open(maya, { theme, viewport: phone ? "phone" : { width: 1280, height: 820 } });
+          const dlg = await m.openSettings();
+          const box = dlg.getByRole("combobox", { name: "Search settings" });
+          await box.fill("notif");
+          await dlg.getByRole("option").first().waitFor();
+          // The field's own focus ring doubles the box in a still picture.
+          await box.evaluate((e) => e.blur());
+          if (!(await dlg.getByRole("option").count())) await box.focus();
+          await k.capture(m, "settings-search", phone ? { x: 0, y: 0, width: 390, height: 844 } : dlg, { phone, settle: 600 });
+          await m.close();
+        }
+      }
+    },
+  },
+  {
+    version: "0.69.9",
+    name: "smaller-images",
+    async run(k) {
+      const [maya, priya] = await k.cast(["maya", "priya"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, priya], channels: ["location-scout"] });
+      await priya.send(g.channels["location-scout"], "Any shots from the ridge? We need options for the poster.");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+        const file = await k.paintPhoto(m, path.join(k.world.dir, "Ridge.jpg"));
+        await m.openChannel("location-scout", "Northwind");
+        await m.attach(file);
+        await k.waitFor(async () => /2048×1536/.test(await m.page.getByTestId("att-size").innerText()), { message: "the size line" });
+        await m.page.getByTestId("att-original").hover();
+        await m.page.waitForTimeout(900);
+        const tray = m.page.locator(".attach-tray").first();
+        const comp = m.page.locator(".composer, form.composer, .compose").first();
+        const tb = await tray.boundingBox();
+        const cb = (await comp.boundingBox().catch(() => null)) || tb;
+        const top = Math.min(tb.y, cb.y) - 150;
+        const box = { x: Math.min(tb.x, cb.x) - 16, y: top, width: Math.max(tb.width, cb.width) + 32, height: cb.y + cb.height - top + 12 };
+        await k.capture(m, "smaller-images", box, { settle: 300, keepMouse: true });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.9",
+    name: "speaking-highlight",
+    async run(k) {
+      const [maya, tomas, lina, jonas] = await k.cast(["maya", "tomas", "lina", "jonas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina, jonas], channels: ["scripts", { name: "Writers room", type: "voice" }] });
+      const t = await tomas.open({ viewport: "laptop", watchMedia: true, init: speakingMic });
+      const l = await lina.open({ viewport: "laptop", watchMedia: true, init: quietMic });
+      const j = await jonas.open({ viewport: "laptop", watchMedia: true, init: quietMic });
+      for (const a of [t, l, j]) await joinVoice(a, "Northwind", "Writers room");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, watchMedia: true, init: quietMic, quiet: [g.id] });
+        await joinVoice(m, "Northwind", "Writers room");
+        await m.waitForMedia("audio");
+        const side = m.page.locator(".vc-member", { hasText: "Tomás" }).first();
+        await side.waitFor({ timeout: 45000 });
+        await k.waitFor(async () => /speaking/.test((await side.getAttribute("class")) || "") || (await side.locator(".speaking, .speak-ring").count()) > 0, {
+          timeout: 30000,
+          message: "Tomás lit in the sidebar",
+        });
+        const lb = await side.boundingBox();
+        await k.capture(m, "speaking-highlight", { x: 0, y: 0, width: lb.x + lb.width + 24, height: 800 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+];
+
+// ---- the Discord export for discord-import ---------------------------------
+
+// A small book club's server in DiscordChatExporter's layout: two channels,
+// replies, a pin, an edit, a bot's embed, reactions and portraits.
+function writeExport(dir) {
+  fs.mkdirSync(path.join(dir, "assets"), { recursive: true });
+  const guild = { id: "900", name: "Night Owls", iconUrl: "" };
+  const face = (who, look) => {
+    fs.writeFileSync(path.join(dir, "assets", `${who}.webp`), Buffer.from(avatarURI(look, 128).split(",")[1], "base64"));
+    return `assets/${who}.webp`;
+  };
+  const people = {
+    ines: { id: "11", name: "ines", nickname: "Inés", isBot: false, avatarUrl: face("ines", "lina") },
+    kofi: { id: "12", name: "kofi", nickname: "Kofi", isBot: false, avatarUrl: face("kofi", "tomas") },
+    sam: { id: "13", name: "sam.w", nickname: "Sam", isBot: false, avatarUrl: face("sam", "jonas") },
+    hana: { id: "14", name: "hana", nickname: "Hana", isBot: false, avatarUrl: face("hana", "priya") },
+    bot: { id: "15", name: "Shelfbot", nickname: "Shelfbot", isBot: true, avatarUrl: face("bot", "ledger") },
+  };
+  const base = Date.UTC(2023, 9, 14, 19, 2);
+  let n = 0;
+  const msg = (who, content, extra = {}) => {
+    n++;
+    return {
+      id: String(5000 + n),
+      type: "Default",
+      timestamp: new Date(base + n * 4 * 60000).toISOString(),
+      timestampEdited: null,
+      content,
+      author: people[who],
+      attachments: [],
+      reactions: [],
+      embeds: [],
+      stickers: [],
+      ...extra,
+    };
+  };
+  const general = [
+    msg("ines", "Okay, who actually finished Piranesi this week?"),
+    msg("kofi", "Finished it on the train. I had to sit there for a minute afterwards."),
+    msg("sam", "Halfway. No spoilers past the drowned halls please"),
+    msg("hana", "The statues chapter is the best thing I've read this year", { reactions: [{ emoji: { id: "", name: "💯", code: "100" }, count: 4 }] }),
+  ];
+  general.push(msg("ines", "Agreed. The quiet is the point, it never explains itself.", { reference: { messageId: general[3].id } }));
+  general.push(msg("kofi", "Next month: The Left Hand of Darkness? I can bring my copy for whoever wants it.", { isPinned: true, reactions: [{ emoji: { id: "", name: "👍", code: "thumbsup" }, count: 5 }] }));
+  general.push(msg("sam", "Yes! Been meaning to read it for years.", { reference: { messageId: general[5].id } }));
+  general.push(
+    msg("bot", "", {
+      embeds: [{ title: "Meeting on Thursday, 19:30", description: "The Left Hand of Darkness, chapters 1 to 7. Back room at Ferro's.", fields: [] }],
+    }),
+  );
+  general.push(msg("hana", "I'll book the back room again. Same time works for everyone?", { timestampEdited: new Date(base + 40 * 60000).toISOString() }));
+  general.push(msg("ines", "Works for me. Bringing the good biscuits this time.", { reference: { messageId: general[8].id } }));
+  const write = (file, channel, messages) =>
+    fs.writeFileSync(path.join(dir, file), JSON.stringify({ guild, channel, messages, exportedAt: "2024-02-01T10:00:00Z" }, null, 1));
+  write("general.json", { id: "901", type: "GuildTextChat", categoryId: "800", category: "Text Channels", name: "general", topic: "Books, mostly", position: 0 }, general);
+  n = 40;
+  write(
+    "reading-list.json",
+    { id: "902", type: "GuildTextChat", categoryId: "800", category: "Text Channels", name: "reading-list", topic: "One title per message", position: 1 },
+    [msg("kofi", "The Dispossessed"), msg("hana", "A Psalm for the Wild-Built"), msg("sam", "Station Eleven")],
+  );
+}

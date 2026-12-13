@@ -24,6 +24,7 @@
   // those operations exist for something that was written elsewhere and signed
   // as a block. Copy Text is the one thing that still means something.
   import Avatar from "./Avatar.svelte";
+  import BotBadge from "./BotBadge.svelte";
   import Icon from "./Icon.svelte";
   import Attachment from "./Attachment.svelte";
   import FileAttachment from "./FileAttachment.svelte";
@@ -170,7 +171,7 @@
       <div class="msg-head">
         <button type="button" class="sender arc-sender" style:color={nameColor || null}
           aria-expanded={card} onclick={() => (card = !card)}>{m.author || "unknown"}</button>
-        {#if m.bot}<span class="arc-bot" title="A bot or webhook in the source community">BOT</span>{/if}
+        {#if m.bot}<BotBadge title="A bot or webhook in the source community" />{/if}
         <!-- No per-row ARCHIVE chip. The import produces one divider that says
              the whole thing once — "imported archive · Jan 2019 – Dec 2021" —
              and the day dividers under it carry pre-2022 dates, so repeating
@@ -478,16 +479,6 @@
     margin-left: auto;
     font-size: var(--fs-tiny);
     font-style: italic;
-  }
-  .arc-bot {
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    color: var(--accent-hover);
-    border: 1px solid color-mix(in srgb, var(--accent-hover) 45%, transparent);
-    border-radius: var(--radius-sm);
-    padding: 0 4px;
-    line-height: 15px;
   }
   /* The quote of what a reply answers: the live reply's shape, one step
      quieter, under the name. */
