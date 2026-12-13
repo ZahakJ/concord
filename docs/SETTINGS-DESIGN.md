@@ -28,6 +28,17 @@ was inside the panes and in finding things.
 
 ## The target
 
+**The overview.** Settings opens on an overview, on the desktop and the
+phone alike: a search box, the account as a card with your name on it, and a
+tile for every other page with its colour, glyph and one sentence about what
+is in it. The arrow keys walk the tiles and Enter opens one. On the desktop
+the overview is the railed box with no rail in it, so opening a page changes
+the contents and not the size; the rail's account header ("All settings")
+goes back. On the phone a tile opens its page under a back bar. Each page
+keeps its colour in the rail, in search results and beside its purpose line.
+Privacy & safety opens with a drawing of where a message goes, and
+Notifications with the notification this device would show now.
+
 **Navigation.** The desktop rail keeps its place and its groups. It gains a
 search box under the account name, and each entry gets an icon tile; the
 current page's tile is filled with the accent. ↑/↓, Home and End walk the
@@ -95,5 +106,6 @@ phone list and search pick it up from there.
 
 ## Not changed
 
-No security or privacy behaviour and no default. The order of the rail, the
-landing page and the two confirmation dialogs are as they were.
+No security or privacy behaviour and no default. The order of the rail and the
+two confirmation dialogs are as they were. The Account page is its own modal
+kind (`account`); `settings` is the overview.

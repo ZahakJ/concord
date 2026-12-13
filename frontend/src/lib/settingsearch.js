@@ -19,11 +19,11 @@ import { settingsItem } from "./settingsnav.js";
 
 export const SETTINGS_INDEX = [
   // ---- Account ----
-  { kind: "settings", title: "Backup & restore", keys: "export import copy history save" },
-  { kind: "settings", title: "Recovery phrase", keys: "mnemonic seed 24 words secret restore" },
-  { kind: "settings", title: "Passphrase", keys: "password change unlock" },
-  { kind: "settings", title: "About & updates", keys: "version update upgrade install release built-in rendezvous" },
-  { kind: "settings", title: "Sign out", keys: "log out logout lock leave" },
+  { kind: "account", title: "Backup & restore", keys: "export import copy history save" },
+  { kind: "account", title: "Recovery phrase", keys: "mnemonic seed 24 words secret restore" },
+  { kind: "account", title: "Passphrase", keys: "password change unlock" },
+  { kind: "account", title: "About & updates", keys: "version update upgrade install release built-in rendezvous" },
+  { kind: "account", title: "Sign out", keys: "log out logout lock leave" },
 
   // ---- Your profile ----
   { kind: "profile", title: "Display name", keys: "name nickname username" },
@@ -137,7 +137,7 @@ export function searchSettings(query, { limit = 12, has = () => true } = {}) {
     else if (title.includes(q)) score = 60;
     else if (words.every((w) => title.includes(w))) score = 50;
     else if (words.every((w) => norm(e.keys).includes(w))) score = 30;
-    out.push({ ...e, page: page?.title || "", icon: page?.icon || "settings", score, i });
+    out.push({ ...e, page: page?.title || "", icon: page?.icon || "gear", hue: page?.hue || "", score, i });
   });
   out.sort((a, b) => b.score - a.score || a.i - b.i);
   return out.slice(0, limit);

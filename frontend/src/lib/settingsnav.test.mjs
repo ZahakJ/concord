@@ -32,6 +32,8 @@ for (const g of SETTINGS_GROUPS) {
     if (!it.title) fail(`${it.kind} has no title`);
     if (!it.icon) fail(`${it.kind} has no icon`);
     if (!it.sub) fail(`${it.kind} has no sub`);
+    // The colour its tile wears on the overview, in the rail and in search.
+    if (!/^#[0-9a-f]{6}$/i.test(it.hue || "")) fail(`${it.kind} has no hue (#rrggbb)`);
     // The sub is the phone list's second line and the rail's tooltip. A sub
     // that merely repeats the title tells nobody anything.
     if (it.sub && it.title && it.sub.toLowerCase() === it.title.toLowerCase()) {
@@ -76,7 +78,9 @@ for (const g of SETTINGS_GROUPS) {
 // ---- the lookups ----------------------------------------------------------
 check("settingsItem finds a known kind", settingsItem("appearance")?.title === "Appearance");
 check("settingsItem returns null for a stranger", settingsItem("emoji") === null);
-check("inSettings knows the account page is one of ours", inSettings("settings"));
+check("inSettings knows the overview is one of ours", inSettings("settings"));
+check("inSettings knows the account page is one of ours", inSettings("account"));
+check("the overview is not a page in the table", !settingsItem("settings"));
 check("inSettings says no to a dialog that is not", !inSettings("poll"));
 
 // ---- the rail follows the trail, not the dialog ---------------------------

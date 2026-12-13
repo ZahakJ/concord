@@ -78,8 +78,7 @@ test("the Category picker in Create channel opens instead of creating the channe
 test("device pickers in Settings draw above the settings dialog", async ({ world, assert, step, waitFor }) => {
   const [alice] = await world.peers(1);
   const a = await alice.open();
-  const dlg = await a.openSettings();
-  await dlg.locator("[data-nav-rail]").getByText("Voice & video").click();
+  await a.openSettings("Voice & video");
   const mic = a.page.getByRole("button", { name: /^Microphone/ });
   await mic.waitFor({ state: "visible" });
 

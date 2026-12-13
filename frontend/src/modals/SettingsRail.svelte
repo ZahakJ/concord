@@ -52,24 +52,6 @@
   let searchEl = $state(null);
   let nav = $state(null);
 
-  // "/" from anywhere in Settings, and Ctrl/⌘+F (which outside a dialog is
-  // message search, and is refused while one covers the app), put the caret in
-  // the box. "/" only when nothing is being typed into.
-  function onWindowKey(e) {
-    if (collapsed || !searchEl) return;
-    const t = e.target;
-    const typing = t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
-    const mod = e.ctrlKey || e.metaKey;
-    if ((e.key === "/" && !typing && !mod && !e.altKey) || (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f")) {
-      // Only the topmost dialog's rail answers.
-      const dialogs = document.querySelectorAll('[data-modal-overlay] [role="dialog"]');
-      if (!nav || dialogs[dialogs.length - 1] !== nav.closest('[role="dialog"]')) return;
-      e.preventDefault();
-      searchEl.focus();
-      searchEl.select();
-    }
-  }
-
   // ↑/↓ (and Home/End) walk the sections; Enter and Space are the buttons'
   // own. Tab still steps through them one at a time, as before.
   function onNavKey(e) {
@@ -84,8 +66,6 @@
   }
 </script>
 
-<svelte:window onkeydown={onWindowKey} />
-
 <!-- Plain buttons, one tab stop each: this is a list of links, not a toolbar.
      ↑/↓ also walk it. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -93,7 +73,9 @@
   <!-- Whose settings these are. Not decoration: the account is the thing every
        one of these pages is about, and on a device with several linked it is
        the only place that says which one you are looking at. -->
-  <div class="who">
+  <!-- The way back to the overview: whose settings these are, and a press
+       on it returns to every page at once. -->
+  <button class="who" aria-label="All settings" onclick={() => switchPanel("settings")}>
     <Avatar
       name={S.displayName || S.identity.displayName || "You"}
       emoji={S.identity.emoji}
@@ -103,12 +85,12 @@
     />
     <span class="who-text">
       <span class="who-name">{S.displayName || S.identity.displayName || "Your account"}</span>
-      <span class="who-sub">Settings</span>
+      <span class="who-sub"><Icon name="apps" size={11} /> All settings</span>
     </span>
-  </div>
+  </button>
 
   {#if !collapsed}
-    <SettingsSearch bind:query bind:input={searchEl} />
+    <SettingsSearch bind:query bind:input={searchEl} shortcut />
   {/if}
 
   {#if !query}
@@ -124,7 +106,7 @@
             use:tooltip={collapsed ? railTip : undefined}
             onclick={() => switchPanel(it.kind)}
           >
-            <span class="tile" aria-hidden="true"><Icon name={it.icon} size={15} /></span>
+            <span class="tile" style:--hue={it.hue} aria-hidden="true"><Icon name={it.icon} size={15} /></span>
             <span class="r-title">{it.title}</span>
           </button>
         {/each}
@@ -151,9 +133,28 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 0 var(--sp-1);
+    width: 100%;
+    padding: var(--sp-1);
+    margin: calc(-1 * var(--sp-1)) 0 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text);
+    text-align: start;
     min-width: 0;
     flex: none;
+    transition: background var(--dur-quick) ease;
+  }
+  @media (pointer: fine) {
+    .who:hover {
+      background: color-mix(in srgb, var(--bg-3) 70%, transparent);
+    }
+    .who:hover .who-sub {
+      color: var(--text);
+    }
+  }
+  .who:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: -2px;
   }
   .who-text {
     display: flex;
@@ -170,8 +171,12 @@
     text-overflow: ellipsis;
   }
   .who-sub {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
     font-size: var(--fs-small);
     color: var(--text-muted);
+    transition: color var(--dur-quick) ease;
   }
 
   .grp {
@@ -210,12 +215,12 @@
     place-items: center;
     width: 26px;
     height: 26px;
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--text) 7%, transparent);
-    color: var(--text-muted);
-    transition:
-      background var(--dur-quick) ease,
-      color var(--dur-quick) ease;
+    border-radius: 7px;
+    /* Each page wears its own colour, as on the overview: nine grey squares
+       had to be read, nine coloured ones can be found. */
+    background: linear-gradient(160deg, color-mix(in srgb, var(--hue) 78%, #fff), var(--hue));
+    color: #fff;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, #000 8%, transparent);
   }
   .r-title {
     min-width: 0;
@@ -228,24 +233,18 @@
       background: color-mix(in srgb, var(--bg-3) 70%, transparent);
       color: var(--text);
     }
-    .r-item:hover .tile {
-      color: var(--text);
-    }
   }
   .r-item:focus-visible {
     outline: var(--focus-ring);
     outline-offset: -2px;
   }
-  /* Where you are: the row filled, full ink, and the tile in the accent. */
+  /* Where you are: the row filled and in full ink. */
   .r-item.here {
     background: var(--bg-3);
     color: var(--text);
     font-weight: 550;
   }
-  .r-item.here .tile {
-    background: var(--accent);
-    color: var(--accent-fg);
-  }
+
 
   /* Narrow windows: the rail keeps its tiles and drops its words, and the
      tooltip is what identifies a glyph then. A guard more than a layout — a

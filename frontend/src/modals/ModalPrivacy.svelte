@@ -9,6 +9,7 @@
   import { peekAllowChanged } from "../lib/peekroom.js";
   import { NOTIFY_MODES, normalizeNotifyMode } from "../lib/notifprivacy.js";
   import { LINK_CARDS, sendingCards, cardChoiceNote, CARD_PREF, cardChoice } from "../lib/linkcard.js";
+  import PrivacyDiagram from "./PrivacyDiagram.svelte";
   import RailShell from "./RailShell.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import ModalWipeDevice from "./ModalWipeDevice.svelte";
@@ -258,6 +259,7 @@
 </script>
 
 <RailShell title="Privacy &amp; safety" here="privacy" {onClose}>
+  <PrivacyDiagram />
   <SettingsSection
     label="What leaves this device"
     desc="What the people you talk to can see about you."

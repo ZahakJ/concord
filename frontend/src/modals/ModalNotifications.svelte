@@ -2,6 +2,7 @@
   // Everything that makes noise or lights up. Split out of Settings so the
   // top level can stay a short list of places to go.
   import RailShell from "./RailShell.svelte";
+  import NotifySample from "./NotifySample.svelte";
   import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import Icon from "../Icon.svelte";
@@ -198,6 +199,7 @@
        and the alert-word validation line is always in the layout. A panel that
        grows a row under the control you just touched moves everything you were
        about to touch next. -->
+  <NotifySample {dnd} />
   <SettingsSection
     label="Pings"
     info="Every guild and channel has its own level — all messages, only @mentions, or nothing — on its {S.isMobile

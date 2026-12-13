@@ -717,26 +717,32 @@ export class App {
     return this.dialog();
   }
 
-  // Desktop: a section in the settings rail. Phone: there is no rail; the
-  // settings sheet lists the sections as rows, each opening a panel with a
-  // Back button, so this goes back to that list first.
+  // Settings opens on the overview: a search box, the account card and a
+  // tile per page, each marked [data-settings-door]. Desktop: from the
+  // overview a door opens the page; once on a page, the rail switches. Phone:
+  // there is no rail, so this goes Back to the overview first and takes the
+  // door from there; the page opens with a Back button.
   async settingsSection(title) {
+    const dlg = this.dialog();
     if (this.isPhone) {
-      const dlg = this.dialog();
       const back = dlg.getByRole("button", { name: "Back", exact: true });
       for (let i = 0; i < 4 && (await back.isVisible().catch(() => false)); i++) {
         await back.click();
         await sleep(200);
       }
-      const row = this.#phoneSectionRows().filter({ hasText: title }).first();
-      await row.click();
+      await this.#door(title).click();
       await back.waitFor({ state: "visible" });
       return this.dialog();
     }
     const rail = this.page.locator('nav[aria-label="Settings sections"]');
+    await waitFor(async () => (await rail.count()) || (await this.#doors().count()), {
+      timeout: 15000,
+      message: "the settings overview or rail",
+    });
+    if (!(await rail.count())) await this.#door(title).click();
     await rail.waitFor({ state: "visible" });
     const item = rail.locator("button.r-item").filter({ hasText: title }).first();
-    await item.click();
+    if ((await item.getAttribute("aria-current")) !== "page") await item.click();
     await waitFor(async () => (await item.getAttribute("aria-current")) === "page", {
       timeout: 15000,
       message: `settings section "${title}" to open`,
@@ -744,23 +750,42 @@ export class App {
     return this.dialog();
   }
 
-  // The section rows of the phone settings sheet are its navigable rows (the
-  // ones with a chevron) outside the account page's own body (.desk-cols).
-  #phoneSectionRows() {
-    return this.dialog().locator(".row:has(.chev):not(.desk-cols .row)");
+  // The overview's doors: the account card and the page tiles.
+  #doors() {
+    return this.dialog().locator("[data-settings-door]");
+  }
+  #door(title) {
+    return this.#doors().filter({ hasText: title }).first();
   }
 
-  // The titles of every settings section, in order (the rail on desktop, the
-  // section rows on a phone).
-  async settingsSections() {
+  // Back to the overview: the rail's "All settings" on a desktop, Back on a
+  // phone.
+  async settingsHome() {
+    const dlg = this.dialog();
     if (this.isPhone) {
-      const rows = this.#phoneSectionRows();
-      await rows.first().waitFor({ state: "visible" });
-      return rows.evaluateAll((els) => els.map((e) => e.querySelector(".title")?.textContent.trim()));
+      const back = dlg.getByRole("button", { name: "Back", exact: true });
+      for (let i = 0; i < 4 && (await back.isVisible().catch(() => false)); i++) {
+        await back.click();
+        await sleep(200);
+      }
+    } else if (await this.page.locator('nav[aria-label="Settings sections"]').count()) {
+      await dlg.getByRole("button", { name: "All settings" }).click();
     }
+    await this.#doors().first().waitFor({ state: "visible" });
+    return this.dialog();
+  }
+
+  // The titles of every settings section, in order: the rail on a desktop
+  // page, the overview's doors otherwise.
+  async settingsSections() {
     const items = this.page.locator('nav[aria-label="Settings sections"] button.r-item');
-    await items.first().waitFor({ state: "visible" });
-    return items.evaluateAll((els) => els.map((e) => (e.querySelector(".r-title")?.textContent || e.textContent).trim()));
+    if (!this.isPhone && (await items.count())) {
+      return items.evaluateAll((els) => els.map((e) => (e.querySelector(".r-title")?.textContent || e.textContent).trim()));
+    }
+    if (this.isPhone) await this.settingsHome();
+    const doors = this.#doors();
+    await doors.first().waitFor({ state: "visible" });
+    return doors.evaluateAll((els) => els.map((e) => e.getAttribute("data-settings-door")));
   }
 
   // Messages → the direct-message list → the conversation with this name (the
