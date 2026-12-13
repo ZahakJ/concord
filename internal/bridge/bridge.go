@@ -5220,7 +5220,7 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "ChooseImportPath":
 		return b.ChooseImportPath(argBool(args, 0), argStr(args, 1))
 	case "BrowseDir":
-		return b.BrowseDir(argStr(args, 0))
+		return b.BrowseDir(argStr(args, 0), argBool(args, 1))
 	case "CanChooseFolder":
 		return b.CanChooseFolder(), nil
 	case "ChooseFolder":

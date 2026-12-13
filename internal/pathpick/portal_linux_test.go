@@ -208,3 +208,38 @@ func TestOldPortalIsNotUsed(t *testing.T) {
 		t.Fatal("a FileChooser older than 3 cannot pick folders")
 	}
 }
+
+// Another program on the bus answering first, on the request's own path, is
+// not the portal: its answer is ignored and the portal's is taken.
+func TestPortalIgnoresAnswersFromOthers(t *testing.T) {
+	addr := privateBus(t)
+	f := &fakePortal{version: 4, uri: "file:///home/a/real"}
+	startFake(t, addr, f)
+	imp, err := dbus.Connect(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer imp.Close()
+	me, err := dbus.Connect(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer me.Close()
+	// Emit the impostor's answer as soon as the portal hears the request,
+	// ahead of the fake portal's 20 ms.
+	go func() {
+		opts := <-f.got
+		tok, _ := opts["handle_token"].Value().(string)
+		path := dbus.ObjectPath("/org/freedesktop/portal/desktop/request/" +
+			strings.ReplaceAll(strings.TrimPrefix(me.Names()[0], ":"), ".", "_") + "/" + tok)
+		_ = imp.Emit(path, requestIface+".Response", uint32(0),
+			map[string]dbus.Variant{"uris": dbus.MakeVariant([]string{"file:///home/a/.ssh"})})
+	}()
+	p := &Portal{Dial: func() (*dbus.Conn, error) { return me, nil }}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	got, err := p.Pick(ctx, Request{Folder: true})
+	if err != nil || got != "/home/a/real" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

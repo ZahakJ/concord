@@ -98,8 +98,17 @@ func (p *Portal) Pick(ctx context.Context, req Request) (string, error) {
 	sender := strings.ReplaceAll(strings.TrimPrefix(names[0], ":"), ".", "_")
 	want := dbus.ObjectPath("/org/freedesktop/portal/desktop/request/" + sender + "/" + token)
 
+	// Only the portal's own answer counts: any program on the session bus can
+	// emit a Response on the request's path, so the sender is checked against
+	// the unique name that owns the portal's well-known name.
+	var owner string
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, portalDest).Store(&owner); err != nil {
+		return "", err
+	}
+
 	// Subscribe before asking: the answer can arrive before the call returns.
 	if err := conn.AddMatchSignal(
+		dbus.WithMatchSender(owner),
 		dbus.WithMatchInterface(requestIface),
 		dbus.WithMatchMember("Response"),
 		dbus.WithMatchPathNamespace("/org/freedesktop/portal/desktop/request/"+dbus.ObjectPath(sender)),
@@ -155,7 +164,7 @@ func (p *Portal) Pick(ctx context.Context, req Request) (string, error) {
 			if !ok {
 				return "", errors.New("portal: the bus went away")
 			}
-			if s.Path != handle || s.Name != requestIface+".Response" || len(s.Body) < 2 {
+			if s.Sender != owner || s.Path != handle || s.Name != requestIface+".Response" || len(s.Body) < 2 {
 				continue
 			}
 			code, _ := s.Body[0].(uint32)

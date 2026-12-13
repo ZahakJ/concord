@@ -31,6 +31,10 @@ import (
 // ErrOutside is returned for a path that resolves outside every root.
 var ErrOutside = errors.New("that folder is outside the places Concord can browse")
 
+// ErrHidden refuses a listing inside a hidden folder (.ssh, .config) while
+// hidden folders are not being shown.
+var ErrHidden = errors.New("that folder is hidden; turn on Show hidden to look inside")
+
 // Entry is one row of a listing.
 type Entry struct {
 	Name   string `json:"name"`
@@ -80,83 +84,78 @@ const (
 
 // Rules holds the roots a listing may reach. The zero value is useless; use
 // Default or NewRules.
+//
+// The roots are worked out again on every call (a few stats), so a disk
+// mounted after the core started, or the first one under /run/media/$USER,
+// appears without a restart.
 type Rules struct {
-	roots []string // resolved, cleaned, existing
-	home  string   // resolved
+	home  string          // as given
+	extra func() []string // as given
+}
+
+// roots is one call's view of the rules.
+type roots struct {
+	real []string // resolved, cleaned, existing; home first when it exists
+	lex  []string // the same, plus each root as it was named before resolving
+	home string   // resolved, or ""
 }
 
 // NewRules builds rules over the given roots. Roots that do not exist are
 // dropped; every root is resolved through its symlinks first, so a home that
 // is itself a link is compared by where it really is.
 func NewRules(home string, extra ...string) *Rules {
-	r := &Rules{}
-	add := func(p string) string {
-		if p == "" || !filepath.IsAbs(p) {
-			return ""
-		}
-		real, err := filepath.EvalSymlinks(filepath.Clean(p))
-		if err != nil {
-			return ""
-		}
-		if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
-			return ""
-		}
-		for _, have := range r.roots {
-			if have == real {
-				return real
-			}
-		}
-		r.roots = append(r.roots, real)
-		return real
-	}
-	r.home = add(home)
-	for _, p := range extra {
-		add(p)
-	}
-	return r
+	return &Rules{home: home, extra: func() []string { return extra }}
 }
 
 // Default is the rules for this machine: the home, and where data disks are
 // mounted on it.
 func Default() *Rules {
 	home, _ := os.UserHomeDir()
-	return NewRules(home, mountRoots()...)
+	return &Rules{home: home, extra: mountRoots}
 }
 
-func mountRoots() []string {
-	switch runtime.GOOS {
-	case "linux", "freebsd", "openbsd", "netbsd":
-		out := []string{"/mnt", "/media"}
-		if u := os.Getenv("USER"); u != "" && !strings.ContainsAny(u, `/\`) {
-			out = append(out, filepath.Join("/run/media", u))
+func (r *Rules) now() *roots {
+	s := &roots{}
+	add := func(p string) string {
+		if p == "" || !filepath.IsAbs(p) {
+			return ""
 		}
-		return out
-	case "darwin":
-		return []string{"/Volumes"}
-	case "windows":
-		var out []string
-		sys := strings.ToUpper(strings.TrimSuffix(os.Getenv("SystemDrive"), `\`))
-		for c := 'A'; c <= 'Z'; c++ {
-			d := string(c) + ":"
-			if d == sys {
-				continue // the system drive: the home on it is the root
+		clean := filepath.Clean(p)
+		real, err := filepath.EvalSymlinks(clean)
+		if err != nil {
+			return ""
+		}
+		if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+			return ""
+		}
+		s.lex = append(s.lex, clean)
+		for _, have := range s.real {
+			if have == real {
+				return real
 			}
-			out = append(out, d+`\`)
 		}
-		return out
+		s.real = append(s.real, real)
+		s.lex = append(s.lex, real)
+		return real
 	}
-	return nil
+	s.home = add(r.home)
+	if r.extra != nil {
+		for _, p := range r.extra() {
+			add(p)
+		}
+	}
+	return s
 }
 
 // Roots are the resolved roots, home first.
-func (r *Rules) Roots() []string { return append([]string(nil), r.roots...) }
+func (r *Rules) Roots() []string { return r.now().real }
 
 // Home is the resolved home, or "".
-func (r *Rules) Home() string { return r.home }
+func (r *Rules) Home() string { return r.now().home }
 
 // within reports whether a resolved path is a root or under one.
-func (r *Rules) within(real string) bool {
-	for _, root := range r.roots {
+func (s *roots) within(real string) bool {
+	for _, root := range s.real {
 		if under(root, real) {
 			return true
 		}
@@ -164,21 +163,32 @@ func (r *Rules) within(real string) bool {
 	return false
 }
 
+// named reports whether a cleaned path, as written and before anything on
+// disk is touched, is a root or under one by name.
+func (s *roots) named(clean string) bool {
+	for _, root := range s.lex {
+		if under(root, clean) {
+			return true
+		}
+	}
+	return false
+}
+
 func under(root, p string) bool {
-	rel, err := filepath.Rel(root, p)
-	if err != nil {
+	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.VolumeName(root), filepath.VolumeName(p)) {
 		return false
 	}
-	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.VolumeName(root), filepath.VolumeName(p)) {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
 // rootOf is the root a resolved path is under (the longest), or "".
-func (r *Rules) rootOf(real string) string {
+func (s *roots) rootOf(real string) string {
 	best := ""
-	for _, root := range r.roots {
+	for _, root := range s.real {
 		if under(root, real) && len(root) > len(best) {
 			best = root
 		}
@@ -190,32 +200,52 @@ func (r *Rules) rootOf(real string) string {
 // anything relative, anything that does not exist, and anything that resolves
 // outside the roots.
 func (r *Rules) Resolve(p string) (string, error) {
+	return r.now().resolve(p)
+}
+
+// resolve checks the path by name first, and only a path that is under a root
+// by name is looked at on disk: everything else gets the one answer
+// (ErrOutside) without a stat, so the page cannot ask whether a path exists
+// elsewhere, and a UNC path never opens a network connection. Then the real
+// path, every link resolved, is checked again.
+func (s *roots) resolve(p string) (string, error) {
 	p = strings.TrimSpace(p)
-	if strings.HasPrefix(p, "~") && r.home != "" && (len(p) == 1 || p[1] == '/' || p[1] == '\\') {
-		p = r.home + p[1:]
+	if strings.HasPrefix(p, "~") && s.home != "" && (len(p) == 1 || p[1] == '/' || p[1] == '\\') {
+		p = s.home + p[1:]
 	}
 	if p == "" || !filepath.IsAbs(p) || strings.ContainsRune(p, 0) {
 		return "", errors.New("give a full path, starting from the top of the disk")
 	}
-	real, err := filepath.EvalSymlinks(filepath.Clean(p))
+	clean := filepath.Clean(p)
+	if !s.named(clean) {
+		return "", ErrOutside
+	}
+	real, err := filepath.EvalSymlinks(clean)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", errors.New("there is nothing at that path")
 		}
 		return "", errors.New("that path can't be read")
 	}
-	if !r.within(real) {
+	if !s.within(real) {
 		return "", ErrOutside
 	}
 	return real, nil
 }
 
-// List lists one folder.
-func (r *Rules) List(p string) (*Listing, error) {
+// List lists one folder. Unless hidden is set, names that begin with a dot
+// are left out of the listing and a folder below one is refused: .ssh and
+// .config are not shown to the page by default.
+//
+// The folder is read through an os.Root opened on the root it is under, so a
+// directory swapped for a link between the check and the read cannot carry
+// the listing outside that root.
+func (r *Rules) List(p string, hidden bool) (*Listing, error) {
+	s := r.now()
 	if p == "" {
-		p = r.home
+		p = s.home
 	}
-	real, err := r.Resolve(p)
+	real, err := s.resolve(p)
 	if err != nil {
 		return nil, err
 	}
@@ -226,16 +256,39 @@ func (r *Rules) List(p string) (*Listing, error) {
 	if !fi.IsDir() {
 		// A file: list the folder it is in. The page asked for "where this is".
 		real = filepath.Dir(real)
-		if !r.within(real) {
+		if !s.within(real) {
 			return nil, ErrOutside
 		}
 	}
-	ents, err := os.ReadDir(real)
+	root := s.rootOf(real)
+	rel, err := filepath.Rel(root, real)
+	if root == "" || err != nil {
+		return nil, ErrOutside
+	}
+	if !hidden && rel != "." {
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			if strings.HasPrefix(part, ".") {
+				return nil, ErrHidden
+			}
+		}
+	}
+	rt, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, errors.New("that folder can't be opened")
 	}
-	out := &Listing{Path: real, Crumbs: r.crumbs(real)}
-	if root := r.rootOf(real); root != "" && root != real {
+	defer rt.Close()
+	dir, err := rt.Open(rel)
+	if err != nil {
+		return nil, errors.New("that folder can't be opened")
+	}
+	ents, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
+		return nil, errors.New("that folder can't be opened")
+	}
+	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+	out := &Listing{Path: real, Crumbs: s.crumbs(real)}
+	if root != real {
 		out.Parent = filepath.Dir(real)
 	}
 	names := make([]string, 0, len(ents))
@@ -249,6 +302,9 @@ func (r *Rules) List(p string) (*Listing, error) {
 			out.Truncated = true
 			break
 		}
+		if !hidden && strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
 		full := filepath.Join(real, e.Name())
 		info, err := e.Info()
 		if err != nil {
@@ -258,7 +314,7 @@ func (r *Rules) List(p string) (*Listing, error) {
 			// Followed only to where the rules allow; a link out is not shown
 			// at all, so the page never learns what is behind it.
 			target, err := filepath.EvalSymlinks(full)
-			if err != nil || !r.within(target) {
+			if err != nil || !s.within(target) {
 				continue
 			}
 			if info, err = os.Stat(target); err != nil {
@@ -278,7 +334,7 @@ func (r *Rules) List(p string) (*Listing, error) {
 		if en.Dir {
 			if probed < maxProbe && !en.Hidden {
 				probed++
-				en.Items, en.More, en.JSON, en.Export = probe(full)
+				en.Items, en.More, en.JSON, en.Export = probe(rt, filepath.Join(rel, e.Name()))
 			}
 		} else {
 			en.Size = info.Size()
@@ -298,8 +354,8 @@ func (r *Rules) List(p string) (*Listing, error) {
 
 // probe reads up to probeNames names in a folder: how many there are, how
 // many are .json, and whether they look like an export. Names only.
-func probe(dir string) (items int, more bool, jsonN int, export bool) {
-	f, err := os.Open(dir)
+func probe(rt *os.Root, rel string) (items int, more bool, jsonN int, export bool) {
+	f, err := rt.Open(rel)
 	if err != nil {
 		return 0, false, 0, false
 	}
@@ -331,13 +387,13 @@ func looksLikeExport(names []string) bool {
 
 // crumbs are the steps from the path's root down to it. Above the root is
 // not shown: the browser cannot go there.
-func (r *Rules) crumbs(real string) []Crumb {
-	root := r.rootOf(real)
+func (s *roots) crumbs(real string) []Crumb {
+	root := s.rootOf(real)
 	if root == "" {
 		return nil
 	}
 	name := filepath.Base(root)
-	if root == r.home {
+	if root == s.home {
 		name = "Home"
 	}
 	out := []Crumb{{Name: name, Path: root}}
@@ -356,10 +412,11 @@ func (r *Rules) crumbs(real string) []Crumb {
 // Places are the quick jumps: home, its usual folders, and each mounted data
 // disk. Only those that exist and are inside the roots.
 func (r *Rules) Places() []Place {
+	s := r.now()
 	var out []Place
 	seen := map[string]bool{}
 	add := func(name, p, kind string) {
-		real, err := r.Resolve(p)
+		real, err := s.resolve(p)
 		if err != nil || seen[real] {
 			return
 		}
@@ -369,8 +426,8 @@ func (r *Rules) Places() []Place {
 		seen[real] = true
 		out = append(out, Place{Name: name, Path: real, Kind: kind})
 	}
-	if r.home != "" {
-		add("Home", r.home, "home")
+	if s.home != "" {
+		add("Home", s.home, "home")
 		for _, d := range []struct{ key, name, kind string }{
 			{"DOWNLOAD", "Downloads", "downloads"},
 			{"DOCUMENTS", "Documents", "documents"},
@@ -382,12 +439,12 @@ func (r *Rules) Places() []Place {
 				add(d.name, x, d.kind)
 			}
 			if len(out) == n {
-				add(d.name, filepath.Join(r.home, d.name), d.kind)
+				add(d.name, filepath.Join(s.home, d.name), d.kind)
 			}
 		}
 	}
-	for _, root := range r.roots {
-		if root == r.home {
+	for _, root := range s.real {
+		if root == s.home {
 			continue
 		}
 		// A mount directory is a place only through what is mounted in it.

@@ -433,6 +433,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 	// One file on its own is one channel: the guild sidecar that may sit
 	// beside it describes the whole export, and is not read for it.
 	root, single := ExportRoot(dir), IsSingleFile(dir)
+	assets := AssetRoot(dir)
 	var sidecar *Sidecar
 	var scErr error
 	if !single {
@@ -541,7 +542,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				cur.Reactions++
 				ms.Reactions++
 				if r.Emoji.Custom() {
-					tallyEmoji(emoji, root, r.Emoji, int64(max64(int64(r.Count), 1)))
+					tallyEmoji(emoji, assets, r.Emoji, int64(max64(int64(r.Count), 1)))
 				}
 			}
 
@@ -553,7 +554,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				// Resolved once per author, never per message: a portrait lookup
 				// stats a file, and doing it a million times for four faces is
 				// how a scan becomes an hour.
-				if p, ok := localAssetPath(root, a.AvatarURL); ok {
+				if p, ok := localAssetPath(assets, a.AvatarURL); ok {
 					if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
 						as.HasAvatar = true
 						as.AvatarBytes = manifestAvatarCost(fi.Size())
@@ -567,7 +568,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				at := m.Attachments[i]
 				size := at.FileSizeBytes
 				kind := KindOf(at)
-				p, local := localAssetPath(root, at.URL)
+				p, local := localAssetPath(assets, at.URL)
 				if local {
 					// The recorded size can disagree with the file (a tool that
 					// re-encoded, a truncated download). The file on disk is what

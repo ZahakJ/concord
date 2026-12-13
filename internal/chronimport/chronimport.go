@@ -650,6 +650,31 @@ func ExportRoot(path string) string {
 	return path
 }
 
+// AssetRoot is the folder an export's attachments, avatars and emoji may be
+// read from. For a folder export it is the folder. For one channel's file it
+// is only the media folder DiscordChatExporter writes beside that file,
+// "<file name>_Files", and never the rest of the folder the file was saved
+// in: a channel file in Downloads or the home must not be able to name
+// .ssh/id_ed25519 as an attachment. No such folder, no local assets.
+func AssetRoot(path string) string {
+	if !IsSingleFile(path) {
+		return path
+	}
+	dir, base := filepath.Split(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	for _, name := range []string{base + mediaSuffix, stem + mediaSuffix} {
+		p := filepath.Join(dir, name)
+		if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
+			return p
+		}
+	}
+	return filepath.Join(dir, base+mediaSuffix)
+}
+
+// mediaSuffix ends the name of the media folder DiscordChatExporter writes
+// beside a single exported file.
+const mediaSuffix = "_Files"
+
 // isRemoteURL reports whether an attachment URL points somewhere on the network
 // rather than at a file the export brought with it.
 func isRemoteURL(u string) bool {
@@ -757,6 +782,15 @@ func assetCandidates(root, raw string) (string, []string) {
 		c = filepath.Clean(c)
 		if c == "." || c == ".." || strings.HasPrefix(c, ".."+string(filepath.Separator)) {
 			continue
+		}
+		// A single file's media folder is the root (AssetRoot), and the file
+		// names its assets from the folder above, as "<file>_Files/x.png".
+		// That first component is the root itself; whatever else the path
+		// names is looked for beneath the media folder and nowhere else.
+		if base := filepath.Base(rootReal); strings.HasSuffix(base, mediaSuffix) {
+			if rest, ok := strings.CutPrefix(c, base+string(filepath.Separator)); ok && rest != "" {
+				rels = append(rels, rest)
+			}
 		}
 		rels = append(rels, c)
 	}

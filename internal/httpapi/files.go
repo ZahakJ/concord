@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net"
 	"net/http"
 )
@@ -44,6 +45,28 @@ func loopbackHost(host string) bool {
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
 }
+
+// sameMachine reports a request from a page on the machine the core runs on:
+// it came from a loopback address, to a loopback name, and not through a
+// proxy. A dialog the core opens appears on this machine's screen, so only
+// such a page is offered one; a page reached through CONCORD_WEB_HOSTS or a
+// proxy may be on another machine, where nobody would see it, and gets the
+// in-app browser instead.
+func sameMachine(r *http.Request) bool {
+	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip"} {
+		if r.Header.Get(h) != "" {
+			return false
+		}
+	}
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
+	addr := net.ParseIP(ip)
+	return addr != nil && addr.IsLoopback() && loopbackHost(r.Host)
+}
+
+var errNotThisMachine = errors.New("the system file chooser opens only on the machine Concord runs on; browse here instead")
 
 // fileGuard runs the checks every file request passes; false means it has
 // answered.

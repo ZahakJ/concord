@@ -81,7 +81,7 @@ func runImportOffline(t *testing.T, s *Service, dir string, policy chronimport.P
 	}
 	policy = chronimport.NormalizePolicy(policy)
 	acc := &importAccumulator{
-		dir: dir, policy: policy, plan: testPlan(stats, policy),
+		dir: dir, assets: dir, policy: policy, plan: testPlan(stats, policy),
 		seen: map[string]int{}, imported: map[string]bool{},
 		byChannel: map[string][]chronicleMessage{},
 	}

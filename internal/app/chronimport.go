@@ -379,6 +379,9 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	// Where the export's relative paths resolve: the folder, or the folder a
 	// single exported file sits in.
 	root := chronimport.ExportRoot(dir)
+	// Where its attachments, avatars and emoji may be read: for a single file
+	// only its own media folder (chronimport.AssetRoot).
+	assets := chronimport.AssetRoot(dir)
 
 	s.setPhase(job, PhaseScanning, "", 0, 0)
 	stats, err := s.ScanChatExport(dir)
@@ -423,7 +426,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	if stats.Sidecar != nil {
 		clone = &cloneState{sc: stats.Sidecar}
 		s.setPhase(job, PhaseStructure, "", 0, int64(len(stats.Channels)))
-		s.importGuildArt(guildID, root, clone)
+		s.importGuildArt(guildID, assets, clone)
 		s.importRoles(guildID, clone)
 	}
 
@@ -440,16 +443,17 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		s.setPhase(job, PhaseEmoji, "", 0, int64(len(stats.Emoji)))
 		var pack map[string]bool
 		if clone != nil {
-			s.importEmojiPack(guildID, root, clone)
-			s.importStickerPack(guildID, root, clone)
+			s.importEmojiPack(guildID, assets, clone)
+			s.importStickerPack(guildID, assets, clone)
 			pack = clone.emojiNames
 		}
-		emojiIn, emojiSkip = s.importCustomEmoji(guildID, root, stats, job, pack)
+		emojiIn, emojiSkip = s.importCustomEmoji(guildID, assets, stats, job, pack)
 	}
 
 	// ---- reading ----
 	acc := &importAccumulator{
 		dir:      root,
+		assets:   assets,
 		policy:   policy,
 		plan:     plan,
 		guildID:  guildID,
@@ -931,7 +935,8 @@ func imageSubtypeOf(path string) string {
 // and size rules live, and splitting them to save memory nobody has run out of
 // would be trading a real invariant for a hypothetical one.
 type importAccumulator struct {
-	dir    string
+	dir    string // where the channel files are
+	assets string // where their attachments, avatars and stickers may be read
 	policy chronimport.Policy
 	plan   *importPlan
 	// guildID is the guild the archive is imported into, recorded with each
@@ -1098,7 +1103,7 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 
 	cm := chronicleMessage{
 		ID:      m.ID,
-		Author:  acc.authorIndex(m.Author, func() string { return s.importedAvatar(acc.dir, m.Author) }),
+		Author:  acc.authorIndex(m.Author, func() string { return s.importedAvatar(acc.assets, m.Author) }),
 		Nano:    nano,
 		Content: content,
 		Attach:  tokens,
@@ -1165,7 +1170,7 @@ func (s *Service) importSticker(acc *importAccumulator, st chronimport.StickerRe
 		acc.stickerTokens = map[string]string{}
 	}
 	acc.stickerTokens[key] = ""
-	a, err := chronimport.ReadImageAsset(acc.dir, st.SourceURL, chronimport.MaxArtBytes, chronimport.MaxArtSide)
+	a, err := chronimport.ReadImageAsset(acc.assets, st.SourceURL, chronimport.MaxArtBytes, chronimport.MaxArtSide)
 	if err != nil || len(a.Raw) > maxAttachmentPlain {
 		return "", false
 	}
@@ -1281,7 +1286,7 @@ func (s *Service) importAttachments(acc *importAccumulator, m *chronimport.Messa
 	for i := range m.Attachments {
 		at := m.Attachments[i]
 		kind := chronimport.KindOf(at)
-		f, local := chronimport.OpenLocalAttachment(acc.dir, at)
+		f, local := chronimport.OpenLocalAttachment(acc.assets, at)
 		size := at.FileSizeBytes
 		if local {
 			if fi, err := f.Stat(); err == nil {

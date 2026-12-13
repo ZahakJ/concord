@@ -98,6 +98,6 @@ func (b *Bridge) ChooseImportPath(folder bool, start string) (string, error) {
 }
 
 // BrowseDir lists one folder for the in-app browser.
-func (b *Bridge) BrowseDir(path string) (*pathpick.Listing, error) {
-	return b.rules().List(path)
+func (b *Bridge) BrowseDir(path string, hidden bool) (*pathpick.Listing, error) {
+	return b.rules().List(path, hidden)
 }
