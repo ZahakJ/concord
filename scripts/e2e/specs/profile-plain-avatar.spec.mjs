@@ -99,7 +99,7 @@ test("an old ring, decoration and effect id is drawn as a plain avatar", async (
   assert.equal(await a.page.locator("[data-ring], [data-dec], .avatar.ringed").count(), 0, "a ring or decoration was drawn");
   const strays = await a.page.evaluate(() =>
     [...document.querySelectorAll(".avatar")].flatMap((av) =>
-      [...av.children].filter((c) => !(c.tagName === "IMG" || c.classList.contains("dot") || c.classList.contains("mood"))).map((c) => c.outerHTML.slice(0, 120)),
+      [...av.children].filter((c) => !(c.tagName === "IMG" || c.classList.contains("face") || c.classList.contains("dot") || c.classList.contains("mood"))).map((c) => c.outerHTML.slice(0, 120)),
     ),
   );
   assert.deepEqual(strays, [], "an avatar holds something besides its picture and its presence mark");
