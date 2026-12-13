@@ -25,7 +25,7 @@
   import { markOpen, markClosed } from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import ReleaseHero from "./ReleaseHero.svelte";
-  import { parseNotes, chooseNotes, versionOfPath, inlineRuns, plainText } from "../lib/releasenotes.js";
+  import { parseNotes, chooseNotes, versionOfPath, inlineRuns, plainText, firstSentence } from "../lib/releasenotes.js";
 
   let { version = "", seen = "", onClose } = $props();
 
@@ -43,13 +43,24 @@
   // keeps its full number. The kicker always says exactly which notes these are.
   const short = chosen.endsWith(".0") ? chosen.slice(0, -2) : chosen;
 
+  // The small fixes ("Also") are the last page's list, shown whole: a person
+  // who reads only the deck still sees every one of them.
+  const also = notes?.fine.find((s) => s.fine === "also") || null;
+  const alsoCount = also ? also.items.length : 0;
   const slides = notes
     ? [
         { kind: "open", title: `Concord ${short}` },
         ...notes.features.map((f, i) => ({ kind: "feature", title: plainText(f.title), f, n: i + 1 })),
-        ...(notes.fine.length ? [{ kind: "fine", title: "The fine print" }] : []),
+        ...(notes.fine.length ? [{ kind: "fine", title: also ? "Smaller changes" : "The fine print" }] : []),
       ]
     : [];
+  // A fix's first sentence is its name, set in the ink; the rest follows
+  // muted. Only when the sentence carries no markup a split could break.
+  function splitFix(text) {
+    const head = firstSentence(text, 24);
+    if (!head || /[*`_]/.test(head) || head.length >= text.length - 1) return { head: "", rest: text };
+    return { head, rest: text.slice(head.length).trim() };
+  }
   // The shots: the app's ground decides light or dark, and follows a theme
   // change made while the deck is open. A shot that fails to load gives its
   // slide back to the drawing.
@@ -70,6 +81,29 @@
     void index;
     shotLoaded = false;
     shotCap = 0;
+  });
+  // A wide shot (a desktop window) gets the stage to itself with the words
+  // under it; a tall one (a phone, a panel) stands beside them. The shape is
+  // learnt before the page is shown, by fetching the page's picture and the
+  // next one's ahead of time, so the layout never changes under the reader.
+  // Lazy all the same: nothing past the next page is asked for.
+  let aspect = $state({});
+  $effect(() => {
+    for (const i of [index, index + 1]) {
+      const sh = slides[i]?.f?.shot;
+      if (!sh) continue;
+      const url = shotURL(sh, false);
+      if (url in aspect) continue;
+      aspect = { ...aspect, [url]: 0 };
+      const im = new Image();
+      im.decoding = "async";
+      im.onload = () => (aspect = { ...aspect, [url]: im.naturalWidth / (im.naturalHeight || 1) });
+      im.src = url;
+    }
+  });
+  const wide = $derived.by(() => {
+    const sh = slide?.kind === "feature" && slide.f.shot && !shotFailed[slide.f.shot.name] ? slide.f.shot : null;
+    return !!sh && (aspect[shotURL(sh, false)] || 0) >= 1.3;
   });
   onMount(() => {
     const mo = new MutationObserver(() => (ground = groundNow()));
@@ -238,8 +272,8 @@
       <header class="top">
         <span class="kicker">What's new<span class="sep" aria-hidden="true">·</span><span class="ver">{chosen}</span></span>
         <span class="topacts">
-          {#if view === "deck"}
-            <button class="textbtn" onclick={() => openNotes()}>Full notes</button>
+          {#if view === "deck" && slide.kind !== "fine"}
+            <button class="textbtn" onclick={() => openNotes()}>See all changes</button>
           {/if}
           <button class="iconbtn x" onclick={onClose} aria-label="Close" title="Close · Esc">
             <Icon name="close" size={18} />
@@ -252,6 +286,7 @@
           {#key index}
             <section
               class="slide {slide.kind}"
+              class:wide
               data-dir={dir}
               role="group"
               aria-roledescription="slide"
@@ -263,12 +298,19 @@
                   Concord <span class="glow">{short}</span>
                 </h2>
                 {#if notes.tagline}<p class="summary rv" style="--i: 2">{@render runs(notes.tagline)}</p>{/if}
-                <ol class="toc rv" style="--i: 3" aria-label="In this release">
+                <p class="meta rv" style="--i: 3">
+                  {notes.features.length} {notes.features.length === 1 ? "highlight" : "highlights"}{#if alsoCount}<span class="sep" aria-hidden="true">·</span>{alsoCount} smaller {alsoCount === 1 ? "change" : "changes"}{/if}
+                </p>
+                <!-- One card per highlight: its number, its headline and its
+                     one sentence. A card is the way straight to its page. -->
+                <ol class="toc rv" class:few={notes.features.length < 3} style="--i: 4" aria-label="In this release">
                   {#each notes.features as f, i (i)}
                     <li>
                       <button class="chip" onclick={() => go(i + 1)}>
                         <span class="num" aria-hidden="true">{String(i + 1).padStart(2, "0")}</span>
                         <span class="cname">{plainText(f.headline)}</span>
+                        {#if f.tagline}<span class="ctag">{plainText(f.tagline)}</span>{/if}
+                        <span class="cgo" aria-hidden="true"><Icon name="chevron" size={14} /></span>
                       </button>
                     </li>
                   {/each}
@@ -314,12 +356,26 @@
               {:else}
                 <div class="finehead">
                   <p class="fkicker rv" style="--i: 0">Also in {chosen}</p>
-                  <h2 class="headline rv" style="--i: 1">The fine print</h2>
+                  <h2 class="headline rv" style="--i: 1">{slide.title}</h2>
                   <p class="finelede rv" style="--i: 2">
-                    What this release fixes quietly, what it does not do yet, and what to know before going back. Every word is in the full notes.
+                    {#if also}The fixes and small improvements in this release, every one of them.{:else}What this release does not do yet, and what to know before going back.{/if}
                   </p>
+                  <button class="allbtn rv" style="--i: 3" onclick={() => openNotes()}>
+                    See all changes<Icon name="chevron" size={16} />
+                  </button>
                 </div>
                 <div class="finebody">
+                  {#if also}
+                    <ul class="fixes rv" style="--i: 3" aria-label="Smaller changes">
+                      {#each also.items as it, i (i)}
+                        {@const fx = splitFix(it.text)}
+                        <li>
+                          <span class="tick" aria-hidden="true"><Icon name="check" size={12} /></span>
+                          <span class="fx">{#if fx.head}<strong>{@render runs(fx.head)}</strong>{" "}{/if}{@render runs(fx.rest)}</span>
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
                   {#if limits}
                     <!-- Known limits keep the chrome's ink, weight and size:
                          never softened into stage type. -->
@@ -328,8 +384,9 @@
                       <ul>{@render items(limits.items)}</ul>
                     </section>
                   {/if}
+                  {#if otherFine.some((x) => x !== also)}
                   <ul class="rows rv" style="--i: 4">
-                    {#each otherFine as s (s.title)}
+                    {#each otherFine.filter((x) => x !== also) as s (s.title)}
                       <li>
                         <button class="row" onclick={() => openNotes(notes.sections.indexOf(s))}>
                           <span class="rtitle">{plainText(s.title)}</span>
@@ -339,6 +396,7 @@
                       </li>
                     {/each}
                   </ul>
+                  {/if}
                 </div>
               {/if}
             </section>
@@ -411,10 +469,10 @@
   .wn {
     position: relative;
     isolation: isolate;
-    width: min(1040px, calc(100vw - var(--sp-7)));
+    width: min(1160px, calc(100vw - var(--sp-7)));
     /* A fixed size, not a maximum: a deck that resized on every slide moved
        Next out from under the pointer. The copy scrolls when it is longer. */
-    height: min(660px, calc(100dvh - var(--sp-7)));
+    height: min(740px, calc(100dvh - var(--sp-7)));
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
     background: var(--stage-ground);
@@ -712,9 +770,9 @@
     overflow-y: auto;
   }
   .emblem {
-    width: 168px;
-    height: 168px;
-    margin-bottom: var(--sp-4);
+    width: 132px;
+    height: 132px;
+    margin-bottom: var(--sp-3);
   }
   .emblem.rv {
     animation-name: wn-emblem;
@@ -749,41 +807,106 @@
     color: var(--stage-ink-muted);
     text-wrap: pretty;
   }
+  .meta {
+    margin: var(--sp-3) 0 0;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--stage-ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .meta .sep {
+    margin-inline: var(--sp-2);
+  }
+  /* The highlights as cards: three across at most, centred when fewer. */
   .toc {
     list-style: none;
-    margin: var(--sp-6) 0 0;
+    margin: var(--sp-5) 0 0;
     padding: 0;
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 280px));
+  }
+  .toc.few {
+    grid-template-columns: repeat(auto-fit, minmax(240px, 380px));
     justify-content: center;
-    gap: var(--sp-2);
-    max-width: 820px;
+    gap: var(--sp-3);
+    width: 100%;
+    max-width: 900px;
+  }
+  .toc > li {
+    display: flex;
   }
   .chip {
-    display: inline-flex;
-    align-items: baseline;
-    gap: var(--sp-2);
-    padding: var(--sp-2) 14px var(--sp-2) var(--sp-3);
-    border-radius: 999px;
-    font-size: var(--fs-ui);
-    text-wrap: balance;
+    position: relative;
+    flex: 1;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-content: start;
+    column-gap: var(--sp-2);
+    row-gap: 6px;
+    padding: var(--sp-4) var(--sp-5) var(--sp-4) var(--sp-4);
+    border-radius: var(--radius-lg);
+    text-align: start;
     color: var(--stage-ink);
-    background: color-mix(in srgb, var(--stage-ground) 55%, transparent);
-    border: 1px solid color-mix(in srgb, var(--stage-ink-muted) 45%, transparent);
+    background: color-mix(in srgb, var(--stage-ground) 62%, transparent);
+    border: 1px solid color-mix(in srgb, var(--stage-ink) 12%, transparent);
+    box-shadow: 0 12px 30px -20px color-mix(in srgb, #000 50%, transparent);
+    backdrop-filter: blur(8px);
     transition:
       background var(--dur-quick) ease,
+      border-color var(--dur-quick) ease,
       transform var(--dur-quick) var(--ease-out);
   }
   .chip:hover {
-    background: color-mix(in srgb, var(--aurora-1) 16%, var(--stage-ground));
-    transform: translateY(-1px);
+    background: color-mix(in srgb, var(--aurora-1) 12%, var(--stage-ground));
+    border-color: color-mix(in srgb, var(--aurora-1) 40%, transparent);
+    transform: translateY(-2px);
+  }
+  .chip:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
   }
   .num {
     font-family: var(--display-font);
     font-size: var(--fs-small);
     font-weight: 700;
+    line-height: 1.5;
     color: var(--accent-hover);
     font-variant-numeric: tabular-nums;
+  }
+  .cname {
+    font-size: var(--fs-body);
+    font-weight: 650;
+    line-height: 1.3;
+    text-wrap: balance;
+  }
+  .ctag {
+    grid-column: 2;
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--stage-ink-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .cgo {
+    position: absolute;
+    inset-inline-end: var(--sp-3);
+    top: var(--sp-4);
+    display: grid;
+    color: var(--stage-ink-muted);
+    opacity: 0;
+    transition: opacity var(--dur-quick) ease;
+  }
+  .chip:hover .cgo,
+  .chip:focus-visible .cgo {
+    opacity: 1;
+  }
+  :global([dir="rtl"]) .cgo :global(svg) {
+    transform: scaleX(-1);
   }
 
   /* A feature: the drawing is the hero. It is drawn larger than its column
@@ -897,6 +1020,44 @@
     opacity: 1;
     transform: none;
   }
+  /* A wide shot takes the stage, the words under it in one row: the headline
+     on the leading side, its sentence and the way to the details beside it. */
+  @media (min-width: 769px) {
+    .slide.feature.wide {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) auto;
+      align-items: stretch;
+      gap: var(--sp-4);
+      padding: 0 var(--sp-7) var(--sp-2);
+    }
+    .slide.feature.wide .art.has-shot {
+      padding: var(--sp-3) 0 0;
+    }
+    .slide.feature.wide .art.has-shot .pool {
+      inset: 0 12%;
+    }
+    .slide.feature.wide .copy {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+      grid-template-rows: auto auto;
+      align-items: center;
+      column-gap: var(--sp-6);
+      row-gap: var(--sp-1);
+    }
+    .slide.feature.wide .copy .headline {
+      grid-row: 1 / span 2;
+      align-self: center;
+      font-size: var(--fs-headline);
+      line-height: 1.08;
+    }
+    .slide.feature.wide .tagline {
+      max-width: 46ch;
+    }
+    .slide.feature.wide .more {
+      margin-top: 0;
+      justify-self: start;
+    }
+  }
   .copy {
     position: relative;
     display: flex;
@@ -974,7 +1135,8 @@
     min-height: 0;
   }
   .finehead {
-    align-self: center;
+    align-self: start;
+    padding-top: var(--sp-5);
   }
   .finelede {
     margin: 0;
@@ -982,6 +1144,63 @@
     line-height: 1.55;
     color: var(--stage-ink-muted);
     max-width: 42ch;
+  }
+  .allbtn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin-top: var(--sp-5);
+    padding: var(--sp-2) var(--sp-4);
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--stage-ink) 16%, transparent);
+    background: color-mix(in srgb, var(--stage-ground) 60%, transparent);
+    color: var(--stage-ink);
+    font-size: var(--fs-ui);
+    font-weight: 600;
+  }
+  .allbtn:hover {
+    background: color-mix(in srgb, var(--stage-ink) 8%, var(--stage-ground));
+  }
+  :global([dir="rtl"]) .allbtn :global(svg) {
+    transform: scaleX(-1);
+  }
+  /* The small fixes, whole: a tick, the fix's name in the ink, the rest of
+     its sentence muted. One card, hairlines between, chrome ink on an opaque
+     ground, so it reads as a list and not as stage type. */
+  .fixes {
+    list-style: none;
+    margin: 0;
+    padding: var(--sp-1) var(--sp-5);
+    border-radius: var(--radius-lg);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+  }
+  .fixes li {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-3);
+    padding: var(--sp-3) 0;
+    font-size: var(--fs-ui);
+    line-height: 1.55;
+    color: var(--text-muted);
+  }
+  .fixes li + li {
+    border-top: 1px solid var(--hairline);
+  }
+  .fixes strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .tick {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    margin-top: 2px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ok, var(--accent)) 18%, transparent);
+    color: var(--ok-text, var(--accent-hover));
   }
   .finebody {
     min-height: 0;
@@ -1177,13 +1396,27 @@
     .summary {
       font-size: var(--fs-body);
     }
-    .toc {
-      margin-top: var(--sp-5);
+    .toc,
+    .toc.few {
+      margin-top: var(--sp-4);
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--sp-2);
     }
-    /* A long headline takes two lines here: a rounded card, not a stadium. */
     .chip {
-      font-size: var(--fs-compact);
-      border-radius: var(--radius-lg);
+      padding: var(--sp-3) var(--sp-4);
+    }
+    .cname {
+      font-size: var(--fs-ui);
+    }
+    .emblem {
+      width: 104px;
+      height: 104px;
+    }
+    .allbtn {
+      margin-top: var(--sp-3);
+    }
+    .fixes {
+      padding: 0 var(--sp-4);
     }
     .slide.feature {
       grid-template-columns: minmax(0, 1fr);

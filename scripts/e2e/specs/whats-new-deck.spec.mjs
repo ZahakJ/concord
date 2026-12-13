@@ -62,3 +62,62 @@ test("right to left: forward points left, and the left arrow turns forward", asy
   await sleep(300);
   assert.equal(await flip(".wn .go svg"), "none", "left to right, Next's chevron is drawn as it is");
 });
+
+test("desktop: the arrow keys page through, Home and End jump, and the last page lists every smaller change", async ({ world, assert, step }) => {
+  const [alice] = await world.peers(1, { names: ["Alice"] });
+  const app = await openDeck(alice, { width: 1280, height: 800 });
+  const { page } = app;
+  const n = await page.locator(".wn .dots .dot").count();
+  step("the opening page: the version, a card per highlight");
+  assert.ok((await page.locator(".wn .slide.open .toc .chip").count()) >= 1, "a card per highlight");
+  step("→ turns forward, ← back");
+  await page.keyboard.press("ArrowRight");
+  await sleep(300);
+  assert.equal(await current(page), 1);
+  await page.keyboard.press("ArrowLeft");
+  await sleep(300);
+  assert.equal(await current(page), 0);
+  step("End is the last page: the smaller changes, whole, and Done");
+  await page.keyboard.press("End");
+  await sleep(400);
+  assert.equal(await current(page), n - 1);
+  const fixes = page.locator(".wn .slide.fine .fixes li");
+  if (await fixes.count()) {
+    const text = (await fixes.first().textContent()).trim();
+    assert.ok(text.length > 20, `a whole fix is listed: ${text}`);
+    assert.doesNotMatch(text, /\.[A-Z]/, "a space after the fix's first sentence");
+  }
+  assert.equal((await page.locator(".wn .go").textContent()).trim(), "Done");
+  step("See all changes opens every section word for word");
+  await page.locator(".wn").getByRole("button", { name: "See all changes" }).first().click();
+  await page.locator(".wn .fullnotes .fnsec").first().waitFor();
+  step("Home goes back to the opening page");
+  await page.locator(".wn").getByRole("button", { name: "Highlights" }).click();
+  await page.keyboard.press("Home");
+  await sleep(300);
+  assert.equal(await current(page), 0);
+  assert.equal(app.errors.length, 0, `page errors: ${app.errors.join(" | ")}`);
+});
+
+test("phone: a swipe turns the page, and a swipe back returns", async ({ world, assert }) => {
+  const [alice] = await world.peers(1, { names: ["Alice"] });
+  const app = await openDeck(alice, "phone");
+  const { page } = app;
+  const swipe = (dx) =>
+    page.evaluate((dx) => {
+      const el = document.querySelector(".wn .body");
+      const r = el.getBoundingClientRect();
+      const y = r.top + r.height / 2;
+      const x0 = r.left + r.width / 2 - dx / 2;
+      const t = (x) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
+      el.dispatchEvent(new TouchEvent("touchstart", { touches: [t(x0)], changedTouches: [t(x0)], bubbles: true }));
+      el.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [t(x0 + dx)], bubbles: true }));
+    }, dx);
+  await swipe(-160);
+  await sleep(300);
+  assert.equal(await current(page), 1, "a leftward swipe turns forward");
+  await swipe(160);
+  await sleep(300);
+  assert.equal(await current(page), 0, "a rightward swipe turns back");
+  assert.equal(app.errors.length, 0, `page errors: ${app.errors.join(" | ")}`);
+});
