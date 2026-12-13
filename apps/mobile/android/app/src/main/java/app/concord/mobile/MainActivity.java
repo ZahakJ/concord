@@ -33,6 +33,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // A new activity builds a new WebView: a rebuild owed to a renderer that died off screen is paid.
+        rebuildPending = false;
         // Before anything builds the bridge: no WEB_MESSAGE_LISTENER, no bridge (security review).
         webViewTooOld = WebViewGate.refuse();
         // A conversation link from outside Concord loses its data before the
@@ -117,6 +119,13 @@ public class MainActivity extends BridgeActivity {
         return visible;
     }
 
+    // The renderer died while Concord was off screen (FrameGuard): the page is rebuilt here, at the next start.
+    private static volatile boolean rebuildPending = false;
+
+    static void rebuildOnStart() {
+        rebuildPending = true;
+    }
+
     // BridgeActivity.onCreate ends in load(), which builds the bridge and loads the page: not on an older WebView.
     @Override
     protected void load() {
@@ -145,6 +154,13 @@ public class MainActivity extends BridgeActivity {
     public void onStart() {
         super.onStart();
         visible = true;
+        if (rebuildPending) {
+            rebuildPending = false;
+            // After onStart returns: recreate() from inside a lifecycle callback is not safe.
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                if (!isFinishing() && !isDestroyed()) recreate();
+            });
+        }
         NativeRing.onVisible();
         ConcordCorePlugin.setForeground(true);
         AppLockTimer.started(this);

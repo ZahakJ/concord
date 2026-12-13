@@ -94,7 +94,7 @@ func (b *Bridge) SessionState() SessionView {
 			reason = LockUnlinkedNotErased
 		}
 	}
-	v := SessionView{Unlocked: unlocked, Gated: unlocked && b.gated.Load()}
+	v := SessionView{Unlocked: unlocked, Gated: unlocked && b.Gated()}
 	if has, err := b.HasIdentity(); err == nil {
 		v.HasIdentity = has
 	}

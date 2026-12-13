@@ -448,6 +448,12 @@ public class ConcordCorePlugin extends Plugin {
      * Recents, or leaving Concord with background calls off), "callmute" (the
      * notification's Mute) and "opencall" (the notification's tap).
      */
+    /** Tells the page to cover itself with the App Lock gate now (AppLockTimer.engage). */
+    static void emitGateCover() {
+        ConcordCorePlugin p = instance;
+        if (p != null) p.notifyListeners("gateCover", new JSObject());
+    }
+
     static void emitCallEvent(String name) {
         emitCallEvent(name, null);
     }
@@ -803,6 +809,11 @@ public class ConcordCorePlugin extends Plugin {
     // restart there is no page to ask.
     private static final String PREFS = "concord_native";
     private static final String PREF_APP_LOCK = "appLock";
+
+    /** The stored copy of App Lock (kept by appLockOn and setSecure): no core call, safe on the main thread. */
+    static boolean appLockStored(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_APP_LOCK, false);
+    }
 
     // "Notification shows": "nothing" (default) | "name" | "full". Persisted for
     // the same reason as App Lock; anything unrecognised reads as "nothing".

@@ -48,6 +48,10 @@ type Bridge struct {
 	wrapperID    []byte
 	wrapperKnown bool
 	gated        atomic.Bool
+	// held: the phone has said it is about to close the gate (HoldGate)
+	// and EngageAppLock has not finished yet. Set and read without mu, so a
+	// core busy, or wedged, under mu still stops serving the page at once.
+	held atomic.Bool
 	// heldLinkCode: a device-link code from a deep link, waiting for the
 	// login screen (pagevalues.go). Guarded by mu.
 	heldLinkCode string
@@ -4783,6 +4787,12 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 // while a session is starting waits for the start, and sees the gate as the
 // start left it.
 func (b *Bridge) gateShutsAt(method string) (bool, uint64) {
+	// A gate the phone is closing refuses without waiting for mu: the core
+	// may be busy under it, and the page must stop being answered now. What
+	// passes the gate is still decided below (a call's methods need mu).
+	if b.held.Load() && !gateAlwaysAllows(method) && !gateCallMethod(method) {
+		return true, 0
+	}
 	b.mu.Lock()
 	gated := b.gated.Load()
 	starts := b.starts
@@ -4932,7 +4942,7 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.Guilds()
 	case "MarkRead":
 		v, err := b.MarkRead(argStr(args, 0), argInt64(args, 1))
-		if b.gated.Load() {
+		if b.Gated() {
 			// From the tray behind the gate: it runs, and answers nothing.
 			return nil, err
 		}

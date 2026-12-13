@@ -95,6 +95,7 @@
 
   import { guildAccent } from "./lib/guildaccent.js";
   import { bioMessage, unlockWithBiometric } from "./lib/biometric.js";
+  import { onRaiseGate } from "./lib/gateraise.js";
   import { fingerprintUsed } from "./lib/passnudge.js";
   import PassNudge from "./PassNudge.svelte";
   import { initDeepLinks, consumePendingChannel } from "./lib/deeplink.js";
@@ -950,6 +951,12 @@
   registerMeetingJoiner((channelId) => joinVoice(channelId));
 
   onMount(async () => {
+    // Login asks for the gate when the core refuses its unlock with
+    // "app-locked": a session is open behind it (lib/gateraise.js).
+    onRaiseGate(window, () => {
+      appLocked = true;
+      tryBioGate();
+    });
     noteBoot(); // which run of the core this page started on (lib/state.svelte.js)
     // Skip the self-update check on mobile — the app stores own updates there.
     if (!window.Capacitor) checkForUpdate(); // fire-and-forget; works on the login screen too
@@ -1203,9 +1210,13 @@
     if (!appLocked) return;
     appLocked = false;
     // Locked before this page ever started (it loaded behind the gate): there
-    // is nothing to catch up, the whole start is still to do.
+    // is nothing to catch up, the whole start is still to do, if there is a
+    // session to start (a cover raised over the login screen has none).
     if (!S.ready) {
-      start().catch(flash);
+      api
+        .session()
+        .then((open) => open && start())
+        .catch(() => {});
       return;
     }
     catchUpAfterGap();
@@ -1213,7 +1224,7 @@
     refreshAppLock();
   }
   async function syncGate() {
-    if (!S.isMobile) return;
+    if (!S.isMobile && !window.Capacitor) return;
     try {
       const st = await api.sessionState();
       if (st?.gated) {
@@ -1507,8 +1518,16 @@
         flash(LEFT_CALL_NOTE);
       }
       // The core closed its gate when the phone left the app; the event may
-      // not have reached a page the phone had frozen.
-      if (S.ready) syncGate();
+      // not have reached a page the phone had frozen. A gate already up (the
+      // shell's cover, or a page loaded behind it) is checked too: it comes
+      // down only on the core's word.
+      if (S.ready || appLocked) syncGate();
+    });
+    // The shell, the moment Concord leaves the screen with App Lock on: cover
+    // now, before the core's gate has closed (it may be busy, or stuck, under
+    // its lock). No fingerprint prompt from the background; resume asks.
+    core?.addListener?.("gateCover", () => {
+      appLocked = true;
     });
     // The gate moving, from the core. Settings changing App Lock, from the
     // privacy modal.

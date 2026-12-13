@@ -135,11 +135,16 @@ final class FrameGuard extends BridgeWebViewClient {
     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
         super.onRenderProcessGone(view, detail);
         boolean crashed = detail != null && detail.didCrash();
-        RendererRecovery.Action next = RECOVERY.died(SystemClock.elapsedRealtime());
+        RendererRecovery.Action next = RECOVERY.died(SystemClock.elapsedRealtime(), MainActivity.isVisible());
         Log.w("ConcordRenderer", "renderer gone (" + (crashed ? "crashed" : "killed") + "); " + next);
         Activity a = bridge.getActivity();
         if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
         if (a == null || a.isFinishing() || a.isDestroyed()) return true;
+        if (next == RendererRecovery.Action.DEFER) {
+            // The core and the connection service carry on; the page is rebuilt when Concord is next on screen.
+            MainActivity.rebuildOnStart();
+            return true;
+        }
         if (next == RendererRecovery.Action.RESTART && AppRestart.restart(a)) return true;
         a.recreate();
         return true;

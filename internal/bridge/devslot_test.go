@@ -518,3 +518,65 @@ func TestAPageReloadedBehindTheGateStillSeesTheAccount(t *testing.T) {
 		t.Fatalf("Session behind the gate: %v; want the app-locked code", err)
 	}
 }
+
+// Review 11, G1. A core busy (or wedged) under its lock still stops serving
+// the page the moment the phone says the gate is closing: HoldGate takes no
+// lock, the event stream and file route (Gated) see it at once, and every
+// call the gate refuses is refused without waiting for the lock.
+func TestHoldGateShutsThePageWithoutTheBridgeLock(t *testing.T) {
+	b := slotBridge(t)
+	slotID, u := newSecret()
+	if err := b.EnrolDeviceSecret(slotID, clone(u), ""); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock() // a core busy under its lock
+	held := make(chan struct{})
+	go func() { b.HoldGate(); close(held) }()
+	select {
+	case <-held:
+	case <-time.After(2 * time.Second):
+		b.mu.Unlock()
+		t.Fatal("HoldGate waited for the bridge's lock")
+	}
+	if !b.Gated() {
+		b.mu.Unlock()
+		t.Fatal("the stream and file route are not told while the lock is held")
+	}
+	refused := make(chan error, 1)
+	go func() { _, err := b.Dispatch("Identity", nil); refused <- err }()
+	select {
+	case err := <-refused:
+		if !errors.Is(err, ErrAppLocked) {
+			b.mu.Unlock()
+			t.Fatalf("Identity during the hold: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		b.mu.Unlock()
+		t.Fatal("a refused call waited for the bridge's lock")
+	}
+	engaged := make(chan bool, 1)
+	go func() { engaged <- b.EngageAppLock() }()
+	b.mu.Unlock()
+	if !<-engaged || !b.Gated() || !b.SessionState().Gated {
+		t.Fatal("the gate did not close once the lock was free")
+	}
+}
+
+// The hold is released by EngageAppLock when App Lock does not apply, so a
+// phone whose stored preference was stale does not leave the page shut.
+func TestHoldGateIsReleasedWhenAppLockDoesNotApply(t *testing.T) {
+	b := slotBridge(t) // a session, but no fingerprint enrolment
+	b.HoldGate()
+	if !b.Gated() {
+		t.Fatal("not held")
+	}
+	if b.EngageAppLock() {
+		t.Fatal("the gate closed without fingerprint unlock")
+	}
+	if b.Gated() {
+		t.Fatal("the hold outlived EngageAppLock")
+	}
+	if _, err := b.Dispatch("Identity", nil); errors.Is(err, ErrAppLocked) {
+		t.Fatalf("Identity after the hold: %v", err)
+	}
+}

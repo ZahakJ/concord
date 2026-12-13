@@ -241,6 +241,11 @@ func (n *Node) SetDeviceWrapper(slotID []byte) { n.srv.Bridge().SetDeviceWrapper
 // are on. The phone calls it when the app goes to the background.
 func (n *Node) EngageAppLock() bool { return n.srv.Bridge().EngageAppLock() }
 
+// HoldGate stops the page being served at once, before EngageAppLock has
+// run (Bridge.HoldGate). It takes no lock: safe on the phone's main thread,
+// whatever the core is doing.
+func (n *Node) HoldGate() { n.srv.Bridge().HoldGate() }
+
 // LeaveAllVoice leaves every voice room (Bridge.LeaveAllVoice). The shell
 // calls it when a call ends without the page: Recents, the activity
 // finishing, a fresh page after a reload.
