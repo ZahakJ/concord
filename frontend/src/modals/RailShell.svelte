@@ -24,11 +24,11 @@
   import Modal from "./Modal.svelte";
   import SettingsRail from "./SettingsRail.svelte";
   import HubRail from "./HubRail.svelte";
-  import { S } from "../lib/state.svelte.js";
+  import { S, activeGuild } from "../lib/state.svelte.js";
   import { railFor, settingsItem } from "../lib/settingsnav.js";
   import { takeJump, runJump, topSettingsRoot } from "../lib/settingsearch.js";
   import { onMount } from "svelte";
-  import { guildRailFor, onGuildTrail } from "../lib/guildnav.js";
+  import { guildItem, guildRailFor, onGuildTrail } from "../lib/guildnav.js";
 
   let { title, onClose, here = null, wide = false, size = "", children } = $props();
 
@@ -48,7 +48,16 @@
   // phone list and the rail's tooltip use, so nobody has to open a page to
   // learn whether it is the one they wanted. Only a page that names itself:
   // a dialog hanging off one (Blocked users) has its own title to explain.
-  const lead = !hub && here && !(S.isMobile && here === "settings") ? settingsItem(here)?.sub || "" : "";
+  // A guild hub page does the same, with the line its rail entry carries
+  // (lib/guildnav.js), so the two settings surfaces read as one system.
+  // Only on the hub page itself: a dialog hanging off it (a channel's editor
+  // under Channels) keeps the rail lit but has its own title to explain.
+  const hubSub = hub && hubAt && S.modal?.kind === hubAt ? guildItem(hubAt)?.sub : null;
+  const lead = hub
+    ? (typeof hubSub === "function" ? hubSub(activeGuild()) : hubSub) || ""
+    : here && !(S.isMobile && here === "settings")
+      ? settingsItem(here)?.sub || ""
+      : "";
 
   // Arriving from settings search: the wish was parked before this page
   // existed (lib/settingsearch.js). Collect it and land on the row.
