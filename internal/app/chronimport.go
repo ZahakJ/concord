@@ -692,13 +692,22 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 		var mapped string
 		if clone != nil && chronimport.IsThread(d.src.Type) {
 			if parent, ok := mappedOf[d.src.CategoryID]; ok && (parent.ctype == "forum" || parent.ctype == "text") {
-				srcCh, _ := clone.sc.ChannelByID(d.src.ID)
-				ch, err := s.CreateThread(guildID, parent.mapped, d.name, "", clone.postTags(srcCh))
-				if err != nil {
-					return nil, res, fmt.Errorf("app: could not create the thread %q: %w", d.name, err)
+				// Importing the same server again reuses the thread it made
+				// the first time, found by name under the same parent,
+				// rather than making a second.
+				id := s.threadNamed(guildID, parent.mapped, d.name)
+				if id != "" {
+					res.reused++
+				} else {
+					srcCh, _ := clone.sc.ChannelByID(d.src.ID)
+					ch, err := s.CreateThread(guildID, parent.mapped, d.name, "", clone.postTags(srcCh))
+					if err != nil {
+						return nil, res, fmt.Errorf("app: could not create the thread %q: %w", d.name, err)
+					}
+					id = ch.ID
+					res.created++
 				}
-				res.created++
-				pc := plannedChannel{source: d.src, ctype: "thread", mapped: ch.ID, history: true}
+				pc := plannedChannel{source: d.src, ctype: "thread", mapped: id, history: true}
 				plan.channels = append(plan.channels, pc)
 				s.setPhase(job, PhaseStructure, d.name, int64(i+1), int64(len(included)))
 				continue
@@ -720,6 +729,9 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 			// is the import's to place: an exact clone puts the source's
 			// #general there. Anything the owner has touched is theirs.
 			created = clone != nil && s.pristineChannel(guildID, d.match)
+			if !created {
+				s.repairCutTopic(guildID, d.match, d.topic)
+			}
 		} else {
 			created = true
 			catName := d.catRaw
@@ -741,7 +753,7 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 			res.created++
 			// The topic the source channel had. Best effort: a channel
 			// without its topic is still the right channel.
-			if topic := chronimport.SanitizeName(d.topic); topic != "" {
+			if topic := chronimport.SanitizeTopic(d.topic); topic != "" {
 				_ = s.SetChannelMeta(guildID, ch.ID, ch.Type, ch.Category, ch.Position, topic)
 			}
 		}
@@ -755,7 +767,7 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 			if err != nil {
 				return nil, res, err
 			}
-			topic := chronimport.SanitizeName(d.topic)
+			topic := chronimport.SanitizeTopic(d.topic)
 			_ = s.SetChannelMeta(guildID, mapped, d.ctype, catID, i, topic)
 			if src, ok := clone.sc.ChannelByID(d.src.ID); ok {
 				s.cloneChannelSettings(guildID, mapped, src, clone)
@@ -968,7 +980,7 @@ func (a *importAccumulator) manifestChannels() []chronicleChannel {
 			ID:     ch.source.ID,
 			Name:   chronimport.SanitizeName(ch.source.Name),
 			Type:   ch.ctype,
-			Topic:  chronimport.SanitizeName(ch.source.Topic),
+			Topic:  chronimport.ManifestTopic(ch.source.Topic),
 			Mapped: ch.mapped,
 		})
 	}
@@ -1296,6 +1308,50 @@ func (s *Service) importAttachments(acc *importAccumulator, m *chronimport.Messa
 		notes = append(notes, placeholderLine(at, size))
 	}
 	return tokens, notes
+}
+
+// threadNamed is the thread named name under parent, or "".
+func (s *Service) threadNamed(guildID, parent, name string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.guilds[guildID]
+	if !ok {
+		return ""
+	}
+	for _, c := range g.Channels {
+		if c.Parent == parent && foldName(c.Name) == foldName(name) {
+			return c.ID
+		}
+	}
+	return ""
+}
+
+// repairCutTopic gives a channel the whole of its source topic when the topic
+// it has is exactly what an import before 0.69.12 left of it: the first 100
+// characters. Such a topic was written by that import, not by the owner, so
+// restoring it moves nothing the owner chose. Any other topic is left alone;
+// the channel's type, category and place are kept.
+func (s *Service) repairCutTopic(guildID, channelID, source string) {
+	full, cut := chronimport.SanitizeTopic(source), chronimport.SanitizeName(source)
+	if full == cut || cut == "" {
+		return
+	}
+	s.mu.RLock()
+	var ch domain.Channel
+	found := false
+	if g, ok := s.guilds[guildID]; ok {
+		for _, c := range g.Channels {
+			if c.ID == channelID {
+				ch, found = c, true
+				break
+			}
+		}
+	}
+	s.mu.RUnlock()
+	if !found || ch.Topic != cut {
+		return
+	}
+	_ = s.SetChannelMeta(guildID, ch.ID, ch.ChannelType(), ch.Category, ch.Position, full)
 }
 
 // tokenBlobID is the blob id in a concord://attach or concord://file token.

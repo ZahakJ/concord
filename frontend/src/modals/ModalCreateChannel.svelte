@@ -107,7 +107,7 @@
            interactions. -->
       <label class="cat-label">
         <span class="muted">Topic <span class="opt">optional</span></span>
-        <input bind:value={topic} maxlength="180" placeholder="What this channel is for" />
+        <input bind:value={topic} maxlength="1024" placeholder="What this channel is for" />
       </label>
     {/if}
     <p class="muted hint">{TYPES.find((t) => t.id === type)?.hint}</p>

@@ -388,6 +388,14 @@ func (s *Service) importEmojiPack(guildID, dir string, c *cloneState) {
 // which is the picker a member sends a picture from. Lottie stickers have no
 // picture to carry and are counted.
 func (s *Service) importStickerPack(guildID, dir string, c *cloneState) {
+	// A sticker the pack already has by name (an earlier import of the same
+	// server) is not added twice.
+	have := map[string]bool{}
+	if gifs, err := s.GuildGifs(guildID); err == nil {
+		for _, g := range gifs {
+			have[foldName(g.Name)] = true
+		}
+	}
 	for _, st := range c.sc.Stickers {
 		ref := chronimport.StickerRef{Format: st.Format}
 		if !ref.Raster() {
@@ -403,6 +411,11 @@ func (s *Service) importStickerPack(guildID, dir string, c *cloneState) {
 		if name == "" {
 			name = "sticker"
 		}
+		if have[foldName(name)] {
+			c.stickerSkipped++
+			continue
+		}
+		have[foldName(name)] = true
 		uri := "data:image/" + a.Subtype + ";base64," + base64.StdEncoding.EncodeToString(a.Raw)
 		if _, err := s.AddGuildGif(guildID, name, stickerTags(st.Tags), uri, a.W, a.H); err != nil {
 			c.stickerSkipped++

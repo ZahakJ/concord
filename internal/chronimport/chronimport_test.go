@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func buildFixture(t *testing.T) (string, TestExportFacts) {
@@ -557,6 +558,28 @@ func TestSanitizeEmojiName(t *testing.T) {
 				t.Errorf("SanitizeEmojiName(%q) = %q, which is not the guild charset", in, got)
 			}
 		}
+	}
+}
+
+// A topic keeps Discord's 1,024 characters; a name keeps 100. A Benzene topic
+// of 1,008 characters was cut to 100 when topics went through SanitizeName.
+func TestSanitizeTopicKeepsDiscordsLength(t *testing.T) {
+	long := strings.Repeat("diagnosis ", 101)[:1008]
+	if got := SanitizeTopic(long); got != strings.TrimSpace(long) {
+		t.Fatalf("a 1,008-character topic came out %d characters", len([]rune(got)))
+	}
+	if got := SanitizeTopic(strings.Repeat("y", 3000)); len([]rune(got)) != MaxTopicRunes {
+		t.Fatalf("a 3,000-character topic came out %d, want %d", len([]rune(got)), MaxTopicRunes)
+	}
+	emoji := SanitizeTopic(strings.Repeat("\U0001F600", 2000))
+	if len(emoji) > MaxTopicBytes || !utf8.ValidString(emoji) {
+		t.Fatalf("an emoji topic came out %d bytes (valid %v)", len(emoji), utf8.ValidString(emoji))
+	}
+	if m := ManifestTopic(strings.Repeat("\U0001F600", 1000)); len(m) > ManifestTopicBytes || !utf8.ValidString(m) {
+		t.Fatalf("a manifest topic came out %d bytes", len(m))
+	}
+	if got := SanitizeTopic("a\u202Eb @everyone"); strings.Contains(got, "\u202E") || got == "a\u202Eb @everyone" {
+		t.Fatalf("a topic is not defused like a name: %q", got)
 	}
 }
 

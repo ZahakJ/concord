@@ -300,6 +300,35 @@ const (
 // and the result is bounded. Returns "" when nothing is left, which every
 // caller turns into a generated fallback rather than a nameless row.
 func SanitizeName(s string) string {
+	return sanitizeLine(s, maxImportedNameRunes, maxImportedNameBytes)
+}
+
+// MaxTopicRunes is Discord's own limit on a channel topic; an imported topic
+// keeps up to that much. MaxTopicBytes bounds the same topic in bytes, so a
+// topic of emoji stays a sane size on the wire. The archive's channel table
+// carries the topic too and validates it at maxChronicleDescLen (2000 bytes),
+// which ManifestTopic respects.
+const (
+	MaxTopicRunes = 1024
+	MaxTopicBytes = 4096
+	// ManifestTopicBytes is the archive manifest's bound on a channel topic.
+	ManifestTopicBytes = 2000
+)
+
+// SanitizeTopic cleans a channel topic as SanitizeName cleans a name, to
+// Discord's 1,024 characters rather than a name's 100. A topic is shown on
+// one line (the channel header cuts it and keeps the whole in its title), so
+// line breaks fold to spaces as in a name.
+func SanitizeTopic(s string) string {
+	return sanitizeLine(s, MaxTopicRunes, MaxTopicBytes)
+}
+
+// ManifestTopic is a topic held to the archive manifest's byte bound.
+func ManifestTopic(s string) string {
+	return sanitizeLine(s, MaxTopicRunes, ManifestTopicBytes)
+}
+
+func sanitizeLine(s string, maxRunes, maxBytes int) string {
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
@@ -319,7 +348,7 @@ func SanitizeName(s string) string {
 	// SanitizeContent gives. Converges in two rounds; a name that has not by
 	// the bound is dropped rather than returned over its size or live.
 	for i := 0; ; i++ {
-		s = boundName(s)
+		s = boundRunes(s, maxRunes, maxBytes)
 		d := defuse(s)
 		if d == s {
 			break
@@ -332,14 +361,14 @@ func SanitizeName(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// boundName cuts a name to maxImportedNameRunes and maxImportedNameBytes,
-// whole runes only: half a codepoint is a name that renders as a replacement
-// character on every member's screen.
-func boundName(s string) string {
-	if utf8.RuneCountInString(s) > maxImportedNameRunes {
-		s = string([]rune(s)[:maxImportedNameRunes])
+// boundRunes cuts s to maxRunes and maxBytes, whole runes only: half a
+// codepoint is a name that renders as a replacement character on every
+// member's screen.
+func boundRunes(s string, maxRunes, maxBytes int) string {
+	if utf8.RuneCountInString(s) > maxRunes {
+		s = string([]rune(s)[:maxRunes])
 	}
-	for len(s) > maxImportedNameBytes {
+	for len(s) > maxBytes {
 		r := []rune(s)
 		s = string(r[:len(r)-1])
 	}
