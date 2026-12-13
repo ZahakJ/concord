@@ -44,7 +44,7 @@
     sending = true;
     err = "";
     try {
-      await api.chronicleLinkUseLook(S.activeGuildId, author, takeName ? where : "", takePicture && !!pv.picture);
+      await api.chronicleLinkUseLook(S.activeGuildId, author, takeName ? where : "", takePicture && !!pv.picture, pv.pictureHash);
       await refreshChronLinks();
       onClose();
       flash(`You now use ${pv.name}'s ${takeName && takePicture ? "name and picture" : takeName ? "name" : "picture"}`, "success", { label: "Undo", run: undo });

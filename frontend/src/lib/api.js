@@ -984,7 +984,9 @@ export const api = {
   // Slice 3: Use this name and picture, with one Undo.
   chronicleLinkAttachPictures: (guildID) => call("ChronicleLinkAttachPictures", guildID),
   chronicleLinkLookPreview: (guildID, author) => call("ChronicleLinkLookPreview", guildID, author),
-  chronicleLinkUseLook: (guildID, author, where, picture) => call("ChronicleLinkUseLook", guildID, author, where, picture),
+  // pictureHash is the preview's: the core refuses a picture other than the one shown.
+  chronicleLinkUseLook: (guildID, author, where, picture, pictureHash) =>
+    call("ChronicleLinkUseLook", guildID, author, where, picture, pictureHash || ""),
   chronicleLinkLookUndoable: () => call("ChronicleLinkLookUndoable"),
   chronicleLinkUndoLook: () => call("ChronicleLinkUndoLook"),
   chronicleLocateExport: (guildID, dir) => call("ChronicleLocateExport", guildID, dir),

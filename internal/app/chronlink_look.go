@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/store"
@@ -21,8 +23,10 @@ import (
 const (
 	linkLookDomain   = "concord-archive-link-look/v1"
 	maxLinkLookBytes = 1024
-	// One record per key and evidence. An account holds evidence only for
-	// links it made, and those are bounded by the reserve of 2.2 check 8.
+	// One record per key and evidence, kept only while the held table
+	// carries that evidence under that key (pruneLinkLooks): what an account
+	// holds is bounded by its living links, which the reserve of 2.2 check 8
+	// keeps under 16.
 	maxLinkLooksPerAccount = maxLinkUnlinksPerAccount
 	maxLinkLooksPerGuild   = maxLinkUnlinksPerGuild
 	// The table's look policy: "archive" makes every client draw archive
@@ -70,7 +74,7 @@ func decodeLinkLook(raw []byte) (linkLook, error) {
 		return l, fmt.Errorf("app: look record is not readable: %w", err)
 	}
 	if l.V != linkVersion || !validGuildIDField(l.Guild) || len(l.Key) != 32 || len(l.Sig) != 64 ||
-		l.N == 0 || evidenceBytes(l.Kind, l.Evidence) == nil {
+		l.N == 0 || l.N > math.MaxInt64 || evidenceBytes(l.Kind, l.Evidence) == nil {
 		return linkLook{}, errors.New("app: look record failed validation")
 	}
 	if !identity.Verify(l.Key, l.signingBytes(), l.Sig) {
@@ -115,8 +119,49 @@ func (s *Service) ingestLinkLook(guildID string, raw []byte) bool {
 	if err != nil || !ok {
 		return false
 	}
+	if fpr == s.id.Fingerprint() {
+		s.noteLookN(guildID, l.N)
+	}
 	s.bumpLinkVersion()
 	return true
+}
+
+// pruneLinkLooks drops the look records whose evidence the held table no
+// longer carries under their key (the owner removed the link, or the member
+// withdrew it). If the owner later restores the link, the member's look
+// starts off again: the safe direction.
+func (s *Service) pruneLinkLooks(guildID string) {
+	rows, err := s.store.LinkLooks(guildID)
+	if err != nil {
+		return
+	}
+	dropped := false
+	for _, r := range rows {
+		if !s.evidenceHeld(guildID, r.KeyFpr, r.Kind, r.Evidence) {
+			_ = s.store.DropLinkLook(guildID, r.KeyFpr, r.Kind, r.Evidence)
+			dropped = true
+		}
+	}
+	if dropped {
+		s.bumpLinkVersion()
+	}
+}
+
+// The member's own counter for n, per guild, raised past every record of
+// theirs this device has seen and never lowered, so a record written after
+// a prune still beats one a device that missed the prune may keep.
+func lookNKey(guildID string) string { return "chronlink_look_n/" + guildID }
+
+func (s *Service) lookN(guildID string) uint64 {
+	v, _ := s.store.GetSetting(lookNKey(guildID))
+	n, _ := strconv.ParseUint(v, 10, 63)
+	return n
+}
+
+func (s *Service) noteLookN(guildID string, n uint64) {
+	if n > s.lookN(guildID) {
+		_ = s.store.SetSetting(lookNKey(guildID), strconv.FormatUint(n, 10))
+	}
 }
 
 // lookIndex is the guild's look records by "fpr|kind|evidence".
@@ -192,10 +237,14 @@ func (s *Service) ChronicleLinkSetLook(guildID string, author int, on bool) erro
 	if on && v.Table.lookArchive() {
 		return fmt.Errorf("app: the guild's owner has set archived messages to keep the archive's names")
 	}
-	n := uint64(1)
-	if cur, ok := s.store.LinkLook(guildID, self, l.Evidence.Kind, l.Evidence.ID); ok {
-		n = cur.N + 1
+	n := s.lookN(guildID)
+	if cur, ok := s.store.LinkLook(guildID, self, l.Evidence.Kind, l.Evidence.ID); ok && cur.N > n {
+		n = cur.N
 	}
+	if n >= math.MaxInt64 {
+		return fmt.Errorf("app: the choice cannot be counted further")
+	}
+	n++
 	rec := linkLook{V: linkVersion, Guild: guildID, Key: s.id.PublicKey(), Kind: l.Evidence.Kind, Evidence: l.Evidence.ID, Look: on, N: n}
 	rec.Sig = s.id.Sign(rec.signingBytes())
 	raw, err := json.Marshal(rec)

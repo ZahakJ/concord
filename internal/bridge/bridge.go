@@ -3366,12 +3366,12 @@ func (b *Bridge) ChronicleLinkLookPreview(guildID string, author int) (appsvc.Li
 }
 
 // ChronicleLinkUseLook applies the persona's name and/or picture.
-func (b *Bridge) ChronicleLinkUseLook(guildID string, author int, where string, picture bool) error {
+func (b *Bridge) ChronicleLinkUseLook(guildID string, author int, where string, picture bool, pictureHash string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.ChronicleLinkUseLook(guildID, author, where, picture)
+	return svc.ChronicleLinkUseLook(guildID, author, where, picture, pictureHash)
 }
 
 // ChronicleLinkLookUndoable reports the one Undo, if still good.
@@ -5462,7 +5462,7 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "ChronicleLinkLookPreview":
 		return b.ChronicleLinkLookPreview(argStr(args, 0), argInt(args, 1))
 	case "ChronicleLinkUseLook":
-		return nil, b.ChronicleLinkUseLook(argStr(args, 0), argInt(args, 1), argStr(args, 2), argBool(args, 3))
+		return nil, b.ChronicleLinkUseLook(argStr(args, 0), argInt(args, 1), argStr(args, 2), argBool(args, 3), argStr(args, 4))
 	case "ChronicleLinkLookUndoable":
 		return b.ChronicleLinkLookUndoable()
 	case "ChronicleLinkUndoLook":

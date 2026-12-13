@@ -499,12 +499,15 @@ the profile card as it will look, with two ticks.
   preview says so: *"This changes your picture in every guild and
   conversation."*
 
-**Apply** makes an ordinary profile change, signed and announced like any
-other, and it is not a link to the archive: later edits to the archive or to
+**Apply** takes the picture only if it is the one the preview showed: the
+page sends back the preview's hash, and Apply refuses when the picture it
+reads then differs (a new edition may name another). It makes an ordinary
+profile change, signed and announced like any other, and it is not a link to the archive: later edits to the archive or to
 the link do not follow into the profile, and unlinking does not undo it. The
 previous name and picture are kept locally for one **Undo** until the next
 profile edit (any change of the profile's edit stamp, or, for the nickname,
-any change of the nickname, ends it). Banner, bio, colours and frame are never touched; a Discord
+any change of the nickname, ends it). Undo restores before it clears: a part
+it cannot put back (the guild was left) keeps its Undo. Banner, bio, colours and frame are never touched; a Discord
 export carries no bio, so there is none to offer.
 
 Which picture. The archive carries a portrait redrawn to at most 64 pixels
@@ -532,8 +535,11 @@ and 2 KiB, which is soft at card size. Three sources, best first:
    The preview shows it at full card size so the member sees what they get.
 3. **None.** The member uploads a picture as anyone does.
 
-The member's client treats the attached picture as untrusted input from
-another machine: fetched by token, capped at 64 KiB, validated exactly as a
+The token and its key are in the table, so **every member can fetch the
+attached full-size portrait**, as they can the archive's small one. The
+member's client treats the attached picture as untrusted input from another
+machine: fetched by token, the download itself stopped at 64 KiB (the profile
+picture's limit), validated exactly as a
 profile picture it was handed by any peer, stripped again, and only then
 offered in the preview.
 
@@ -566,11 +572,14 @@ record per key and evidence id, the one with the highest `n`; on equal `n`,
 key holds in the current table and has not withdrawn. Gossiped as `link_look`
 and carried in sync as a set of its own beside the unlinks (`linkLooks`, with
 the unlinks' inventory: one digest each up to 256, then 64 buckets). At most
-16 records per account and 8,192 per guild; a record is dropped when its key's
-unlink names its evidence, which can then never be drawn again. A record for
-evidence the owner removed is kept, so restoring the link restores the
-member's choice and a client that kept a higher `n` is never outrun by one
-that forgot it. No date anywhere.
+16 records per account and 8,192 per guild. A record lives only while the
+held table carries its evidence under its key: it is dropped when a new
+edition no longer does (the owner removed the link) and when the key's unlink
+names the evidence. If the owner restores the link, the look starts off again.
+`n` is at most 2^63 - 1; the member's client keeps its own counter per guild,
+raised past every record of theirs it sees and never lowered, so a record
+written after a drop still beats one a device that missed the drop may keep.
+No date anywhere.
 
 A row is drawn with the current look only if **all** of these hold, checked
 by the reading client each time:
