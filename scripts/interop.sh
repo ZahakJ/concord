@@ -133,7 +133,7 @@ note "bootstrap: $BOOTSTRAP"
 export CONCORD_BOOTSTRAP="$BOOTSTRAP"
 # Every build since the RPC surface took a bearer token refuses a request
 # without one, so the run pins its own and both peers and interop.mjs use it.
-export CONCORD_API_TOKEN="${CONCORD_API_TOKEN:-interop-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')}"
+export CONCORD_API_TOKEN="${CONCORD_API_TOKEN:-interop-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')}"
 
 # --- peers ---------------------------------------------------------------------
 # start_peer <label> <binary> <web-port>

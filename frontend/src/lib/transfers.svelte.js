@@ -2,7 +2,7 @@
 // transfers strip. One poll of the core (LargeTransfers) feeds everything on
 // screen: quick while something moves, slow while nothing does, and off
 // while no card or strip is mounted.
-import { api, fileIngestURL, fileAuthHeaders } from "./api.js";
+import { api, fileIngestURL, keyHeaders } from "./api.js";
 import { rateMeter } from "./largefile.js";
 
 const CHUNK = 1024 * 1024;
@@ -92,10 +92,12 @@ export function stageLarge(file, name) {
   rec.done = (async () => {
     const ticket = await api.beginFileIngest(file.size, file.type || "application/octet-stream", name);
     if (aborted) throw new Error("cancelled");
+    const auth = await keyHeaders(); // waits while the key is held (api.js)
+    if (aborted) throw new Error("cancelled");
     const res = await new Promise((resolve, reject) => {
       xhr = new XMLHttpRequest();
       xhr.open("POST", fileIngestURL(ticket));
-      for (const [k, v] of Object.entries(fileAuthHeaders())) xhr.setRequestHeader(k, v);
+      for (const [k, v] of Object.entries(auth)) xhr.setRequestHeader(k, v);
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable && e.total > 0) rec.pct = Math.min(99, (100 * e.loaded) / e.total);
