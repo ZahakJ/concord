@@ -386,3 +386,25 @@ func hitWith(body string, reply bool) store.InboxHit {
 	h.Content = body
 	return h
 }
+
+// A row a bridge mirrored mentions nobody here, by name, role or broadcast
+// (review 21, E5): its @words were written on Discord.
+func TestMirroredRowMentionsNobody(t *testing.T) {
+	s := &Service{}
+	for _, body := range []string{"hey @ada", "@everyone look", "@here", "calling @Moderator"} {
+		h := hitWith(body, false)
+		if r, _ := s.inboxReason(h, "ada", []string{"Moderator"}, nil); r != InboxMention {
+			t.Fatalf("setup: %q from a member is not a mention", body)
+		}
+		h.Mirrored = true
+		if r, _ := s.inboxReason(h, "ada", []string{"Moderator"}, nil); r == InboxMention {
+			t.Fatalf("mirrored %q is a mention", body)
+		}
+	}
+	// A reply to you is still a reply, and your alert words still count.
+	h := hitWith("about the release", true)
+	h.Mirrored = true
+	if r, _ := s.inboxReason(h, "ada", nil, nil); r != InboxReply {
+		t.Fatalf("a mirrored reply is %q", r)
+	}
+}

@@ -387,3 +387,7 @@ func snowflakeTime(id string) time.Time {
 	}
 	return time.UnixMilli(int64(n>>22) + 1420070400000)
 }
+
+// Redact replaces anything of a token's shape in s (discord.Redact). The
+// bridge command runs every log line through it.
+func Redact(s string) string { return discord.Redact(s) }

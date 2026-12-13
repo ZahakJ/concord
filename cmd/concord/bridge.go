@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -26,7 +29,9 @@ func runBridge(args []string) error {
 	if len(args) > 1 || (len(args) == 1 && args[0] != "setup") {
 		return fmt.Errorf("usage: concord --bridge [setup]")
 	}
-	log.SetOutput(os.Stderr)
+	// Every log line of this process passes the redactor: whatever prints,
+	// nothing of a token's shape reaches the log (1.4).
+	log.SetOutput(redactWriter{os.Stderr})
 	dataDir, err := app.DataDir()
 	if err != nil {
 		return err
@@ -41,6 +46,13 @@ func runBridge(args []string) error {
 	if len(args) == 1 {
 		return bridgeSetup(ctx, dataDir, pass)
 	}
+	// One bridge process per directory on this machine, and none in a copy
+	// of the directory while the original runs (review 21, E2).
+	release, err := mirror.LockDir(dataDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	cfg := serviceConfig(dataDir, pass)
 	cfg.Bot = true // a bridge is a bot (1.1); the owner's client marks it
 	svc, err := app.Start(ctx, cfg)
@@ -92,15 +104,28 @@ func runBridge(args []string) error {
 	return err
 }
 
-// waitForPolicy waits until some guild's policy names this account as its
-// bridge: the owner signs it, and it reaches this device by sync.
+// waitForPolicy waits until a guild's policy names this account as its
+// bridge: the owner signs it, and it reaches this device by sync. One
+// bridge serves one guild (1.1): if more than one names it, it says so and
+// stops rather than pick.
 func waitForPolicy(ctx context.Context, svc *app.Service) (string, *app.BridgePolicy, error) {
 	said := false
 	for {
+		var found []string
+		var pol *app.BridgePolicy
 		for _, g := range svc.Guilds() {
 			if p := svc.MirrorPolicy(g.ID, "discord"); p != nil && p.Space != "" {
-				return g.ID, p, nil
+				found = append(found, g.ID)
+				pol = p
 			}
+		}
+		switch len(found) {
+		case 1:
+			return found[0], pol, nil
+		case 0:
+		default:
+			slices.Sort(found)
+			return "", nil, fmt.Errorf("%d guilds name this account as their bridge (%s); one bridge serves one guild: make a profile for each", len(found), strings.Join(found, ", "))
 		}
 		if !said {
 			log.Printf("bridge: no guild names this account as its bridge yet; waiting (fingerprint %s)", svc.Fingerprint())
@@ -139,6 +164,11 @@ func bridgeSetup(ctx context.Context, dataDir, pass string) error {
 	if err != nil {
 		return err
 	}
+	release, err := mirror.LockDir(dataDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	cfg := serviceConfig(dataDir, pass)
 	cfg.Bot = true
 	svc, err := app.Start(ctx, cfg)
@@ -151,4 +181,14 @@ func bridgeSetup(ctx context.Context, dataDir, pass string) error {
 	}
 	fmt.Fprintf(os.Stderr, "Stored the token of bot %q (ending %s). This bridge's fingerprint is %s.\n", name, tok.Last4(), svc.Fingerprint())
 	return nil
+}
+
+// redactWriter runs everything written through the token redactor.
+type redactWriter struct{ w io.Writer }
+
+func (r redactWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(r.w, discordnet.Redact(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }

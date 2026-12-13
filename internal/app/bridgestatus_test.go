@@ -92,3 +92,28 @@ func TestStatusOnlyFromBridge(t *testing.T) {
 }
 
 func jsonInt(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+// Review 21, E3: a bridge whose clock ran ahead once holds its own future
+// status; once the clock is right it must still be able to publish.
+func TestReview21AStatusFromAFastClockDoesNotSilenceTheBridge(t *testing.T) {
+	w := newMirrorWorld(t)
+	w.install(t, 1)
+	w.s.id = w.bridge // this device is the bridge
+	ahead := time.Now().Add(6 * time.Hour)
+	st := BridgeStatus{V: 1, Guild: mgGuild, Instance: "0011223344556677", At: ahead.Unix(), State: "live"}
+	if ok, err := w.s.ingestBridgeStatus(mgGuild, signedStatus(t, w.bridge, st), ahead); !ok {
+		t.Fatalf("setup: %v", err)
+	}
+	st.Instance, st.At = "8899aabbccddeeff", time.Now().Unix()
+	if err := w.s.PublishBridgeStatus(st); err != nil {
+		t.Fatalf("the bridge cannot publish after its clock was put right: %v", err)
+	}
+	if held, _ := w.s.BridgeStatusFor(mgGuild); held.Instance != "8899aabbccddeeff" {
+		t.Fatalf("held %+v", held)
+	}
+	// An ordinary older status is still refused.
+	st.Instance, st.At = "0011223344556677", time.Now().Add(-time.Minute).Unix()
+	if _, err := w.s.ingestBridgeStatus(mgGuild, signedStatus(t, w.bridge, st), time.Now()); err == nil {
+		t.Fatal("an older status replaced a newer one")
+	}
+}

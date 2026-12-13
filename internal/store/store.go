@@ -2386,6 +2386,9 @@ func (s *Store) BookmarkedMessages() ([]domain.Message, error) {
 type InboxHit struct {
 	domain.Message
 	RepliesToYou bool
+	// Mirrored: the row carries a bridge's origin (message_origins). Its
+	// @words were written on another network and address nobody here.
+	Mirrored bool
 }
 
 // newestFirstPage is the keyset condition for one page of a newest-first walk
@@ -2462,7 +2465,8 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 		q := `SELECT m.id, m.channel_id, m.sender, m.name, m.kind, m.reply_to, m.dir,
 		             m.deleted, m.edited, m.pinned, m.content_enc, m.nonce, m.sent,
 		             (m.reply_to <> '' AND EXISTS(
-		                 SELECT 1 FROM messages p WHERE p.id = m.reply_to AND p.sender = ?))
+		                 SELECT 1 FROM messages p WHERE p.id = m.reply_to AND p.sender = ?)),
+		             EXISTS(SELECT 1 FROM message_origins o WHERE o.id = m.id)
 		 FROM messages m WHERE ` + where
 		pageArgs := append([]any{self}, args...)
 		clause, cargs := newestFirstPage("m.", curSent, curID)
@@ -2481,9 +2485,9 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 			var m domain.Message
 			var enc, nonceB []byte
 			var sent int64
-			var deleted, edited, pinned, replied int
+			var deleted, edited, pinned, replied, mirrored int
 			if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir,
-				&deleted, &edited, &pinned, &enc, &nonceB, &sent, &replied); err != nil {
+				&deleted, &edited, &pinned, &enc, &nonceB, &sent, &replied, &mirrored); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -2510,7 +2514,7 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 			m.Edited = edited != 0
 			m.Pinned = pinned != 0
 			m.Sent = time.Unix(0, sent).UTC()
-			out = append(out, InboxHit{Message: m, RepliesToYou: replied != 0})
+			out = append(out, InboxHit{Message: m, RepliesToYou: replied != 0, Mirrored: mirrored != 0})
 		}
 		err = rows.Err()
 		rows.Close()

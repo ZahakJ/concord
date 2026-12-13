@@ -2312,6 +2312,10 @@ export async function jumpToArchived(channelId, archiveId, nano) {
 // an @everyone you typed yourself.
 export function isMentionOfSelf(m) {
   if (m.kind !== "" && m.kind !== "guest") return false;
+  // A row a bridge mirrored mentions nobody here: its @words were written on
+  // Discord, to Discord's members (DISCORD-BRIDGE 6.1). The core's inbox scan
+  // says the same (app/inbox.go). Any origin counts, honoured or not.
+  if (m.origin || m.mirror) return false;
   // @everyone / @here ping every member — but ONLY a real member may wield them.
   // A guest is chat-scoped; their message is relayed under the host's key, so
   // without this guard a guest typing "@everyone" would ping the whole guild.

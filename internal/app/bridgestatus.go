@@ -41,7 +41,7 @@ var (
 		"no-access": true, "no-webhook-perm": true, "old-members": true, "out-blocked": true,
 		"out-rate": true, "out-refused": true, "out-too-large": true, "pool-full": true,
 		"rate-limited": true, "removed": true, "second-instance": true, "token-invalid": true,
-		"webhook-missing": true,
+		"webhook-missing": true, "passed-over": true,
 	}
 	instanceRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
 )
@@ -71,6 +71,13 @@ type bridgeStatusRecord struct {
 	By     []byte          `json:"by"`
 	Sig    []byte          `json:"sig"`
 }
+
+// ErrTargetNotHeld: an edit, delete or other action names a message this
+// device does not hold in that channel. Receivers would refuse it, so it is
+// not sent. The bridge runner takes it as "done": the target was never
+// mirrored (it is older than the mirror, was passed over, or was removed on
+// Concord's side).
+var ErrTargetNotHeld = errors.New("app: that message is not in this channel")
 
 var (
 	errStatusShape     = errors.New("app: bridge status failed validation")
@@ -161,8 +168,11 @@ func (s *Service) ingestBridgeStatus(guildID string, raw []byte, now time.Time) 
 	if time.Unix(st.At, 0).After(now.Add(bridgeStatusSkew)) {
 		return false, errStatusShape
 	}
+	// A held status dated past now (a clock that ran fast once) is no bar:
+	// otherwise the bridge would be silenced until real time caught up
+	// with it (review 21, E3).
 	held, ok := s.BridgeStatusFor(guildID)
-	if ok && st.At <= held.At {
+	if ok && st.At <= held.At && !time.Unix(held.At, 0).After(now.Add(bridgeStatusSkew)) {
 		return false, errStatusStale
 	}
 	if err := s.store.SaveBridgeStatus(store.BridgeStatusRow{GuildID: guildID, At: st.At, Raw: raw}); err != nil {
@@ -280,7 +290,19 @@ func (s *Service) OnceMessageID(channelID, sendID string) (string, error) {
 	return onceMessageID(key, s.PublicKey(), channelID, sendID), nil
 }
 
-// BridgeState is the store the bridge runner keeps its own state in (its
-// secrets, cursors and sent rows: store/bridge.go). Only the bridge process
-// calls it; it is the same sealed store the account's data is in.
-func (s *Service) BridgeState() *store.Store { return s.store }
+// MirrorState is the part of the store the bridge runner keeps its own
+// state in: its secrets, cursors and sent rows (store/bridge.go), and
+// nothing else of the account's.
+type MirrorState interface {
+	MirrorSecret(name string) ([]byte, bool, error)
+	SetMirrorSecret(name string, v []byte) error
+	MirrorCursor(guild, net, room string) (string, error)
+	SetMirrorCursor(guild, net, room, cursor string) error
+	MirrorSent(guild, net, mid string) (store.MirrorSentRow, bool, error)
+	MirrorCommit(r store.MirrorSentRow, cursor string) error
+	PruneMirrorSent(cutoff int64) error
+}
+
+// BridgeState is the bridge runner's state, in this account's sealed store.
+// Only the bridge process calls it.
+func (s *Service) BridgeState() MirrorState { return s.store }

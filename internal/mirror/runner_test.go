@@ -308,7 +308,7 @@ func start(t *testing.T, r *Runner) (stop func() error) {
 
 func (w *world) cursor(t *testing.T) string {
 	t.Helper()
-	c, err := w.st.MirrorCursor("discord", string(tRemote))
+	c, err := w.st.MirrorCursor(tGuild, "discord", string(tRemote))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestCrashBeforeCursorNoDuplicate(t *testing.T) {
 	for i := 1; i <= n; i++ {
 		w.net.post(msg(i, fmt.Sprintf("message %d", i)))
 	}
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(0)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
 	for k := 1; k <= n; k++ {
@@ -412,7 +412,7 @@ func TestCrashBeforeCursorNoDuplicate(t *testing.T) {
 // catch-up already applied are skipped, and nothing between is lost.
 func TestCatchUpThenLiveNoGapNoDup(t *testing.T) {
 	w := newWorld(t)
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(0)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 250; i++ {
@@ -442,7 +442,7 @@ func TestCatchUpThenLiveNoGapNoDup(t *testing.T) {
 
 func TestBufferedEventsSkipAtOrBeforeCursor(t *testing.T) {
 	w := newWorld(t)
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(3)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(3)); err != nil {
 		t.Fatal(err)
 	}
 	start(t, w.runner(t))
@@ -458,7 +458,7 @@ func TestBufferedEventsSkipAtOrBeforeCursor(t *testing.T) {
 
 func TestOrderWithinRoom(t *testing.T) {
 	w := newWorld(t)
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(0)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
 	start(t, w.runner(t))
@@ -474,7 +474,7 @@ func TestOrderWithinRoom(t *testing.T) {
 
 func TestEditOnlyIfNewer(t *testing.T) {
 	w := newWorld(t)
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(0)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
 	start(t, w.runner(t))
@@ -500,7 +500,7 @@ func TestEditOnlyIfNewer(t *testing.T) {
 		t.Fatalf("edits applied %q, content %q; want second then third", m.edits, m.content)
 	}
 	// And after a restart the edit time is remembered.
-	row, ok, err := w.st.MirrorSent("discord", mid(1))
+	row, ok, err := w.st.MirrorSent(tGuild, "discord", mid(1))
 	if err != nil || !ok || row.Edited != 1797120600000 {
 		t.Fatalf("sent row %+v %v %v", row, ok, err)
 	}
@@ -511,7 +511,7 @@ func TestEditOnlyIfNewer(t *testing.T) {
 // buffered delete.
 func TestDeleteDuringCatchUpNeverFetched(t *testing.T) {
 	w := newWorld(t)
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(0)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 3; i++ {
@@ -533,7 +533,7 @@ func TestDeleteDuringCatchUpNeverFetched(t *testing.T) {
 	}
 	start(t, w.runner(t))
 	eventually(t, "the buffered events", func() bool {
-		row, ok, _ := w.st.MirrorSent("discord", mid(10))
+		row, ok, _ := w.st.MirrorSent(tGuild, "discord", mid(10))
 		return ok && row.Deleted
 	})
 	w.net.post(msg(11, "marker"))
@@ -547,7 +547,7 @@ func TestDeleteDuringCatchUpNeverFetched(t *testing.T) {
 // A delete of a message that was sent deletes it.
 func TestDeleteOfSentMessage(t *testing.T) {
 	w := newWorld(t)
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(0)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
 	start(t, w.runner(t))
@@ -584,7 +584,7 @@ func TestSanitiserOnMirroredBody(t *testing.T) {
 		"＠everyone",
 	}
 	w := newWorld(t)
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(0)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
 	start(t, w.runner(t))
@@ -662,7 +662,7 @@ func TestSecondInstanceRefuses(t *testing.T) {
 // Paused, nothing is sent; on resume the room catches up.
 func TestPauseResumeCatchesUp(t *testing.T) {
 	w := newWorld(t)
-	if err := w.st.SetMirrorCursor("discord", string(tRemote), mid(0)); err != nil {
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
 	w.core.policy.State = "paused"

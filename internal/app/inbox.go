@@ -295,18 +295,25 @@ func (s *Service) inboxReason(h store.InboxHit, selfName string, myRoles []strin
 	// a word would be a broadcast nobody authorised. Guests never reach here
 	// anyway (the scan is kind = ''), but the rule is written down because the
 	// frontend's isMentionOfSelf states it and the two must agree.
-	if mentionsWord(body, "everyone") || mentionsWord(body, "here") {
-		return InboxMention, ""
-	}
-	if selfName != "" && mentionsWord(body, selfName) {
-		return InboxMention, ""
-	}
-	// A role you hold, in the guild this message landed in. A role name is not
-	// portable: holding "Moderator" in one guild must not light up a message
-	// addressed to a different guild's moderators.
-	for _, r := range myRoles {
-		if r != "" && mentionsWord(body, r) {
-			return InboxMention, r
+	//
+	// A mirrored row mentions nobody: its @words were written on Discord to
+	// Discord's members, and a name or role that happens to match one here
+	// is a coincidence a Discord user could aim (DISCORD-BRIDGE 6.1). Mapping
+	// a Discord mention of a linked member to a real one is a later slice.
+	if !h.Mirrored {
+		if mentionsWord(body, "everyone") || mentionsWord(body, "here") {
+			return InboxMention, ""
+		}
+		if selfName != "" && mentionsWord(body, selfName) {
+			return InboxMention, ""
+		}
+		// A role you hold, in the guild this message landed in. A role name is
+		// not portable: holding "Moderator" in one guild must not light up a
+		// message addressed to a different guild's moderators.
+		for _, r := range myRoles {
+			if r != "" && mentionsWord(body, r) {
+				return InboxMention, r
+			}
 		}
 	}
 	if h.RepliesToYou {
