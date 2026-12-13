@@ -979,7 +979,19 @@
     setTimeout(() => (flyIn = false), 1500);
   }
 
+  let starting = false;
   async function start(fromLogin = false) {
+    // Once: the unlock screen's own submit and its watch for an unlock made
+    // elsewhere (Login.svelte) can both arrive.
+    if (starting || S.ready) return;
+    starting = true;
+    try {
+      await startInner(fromLogin);
+    } finally {
+      starting = false;
+    }
+  }
+  async function startInner(fromLogin) {
     if (fromLogin) playFlyIn();
     await onLogin();
     // Desktop and the browser ask now, as they always have — a dismissed
