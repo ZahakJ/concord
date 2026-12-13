@@ -60,9 +60,8 @@ export const MIGRATED = "concord.pageStore";
 // may take. Everything here is per device and readable before unlock.
 export const DEVICE_LOCAL = {
   [MIGRATED]: word("1"),
-  // The browser build's key to the core (main.js). Only ever sent back to the
-  // core as a header; a bearer token, not a value the page interprets.
-  "concord.apiToken": (v) => /^[A-Za-z0-9._~-]{1,256}$/.test(v),
+  // The browser build's key to the core is added by lib/api.js, the one module
+  // that may name it (keydoor.test.mjs): allowDeviceKey below.
   // The login screen's look, before an account's settings are open
   // (state.svelte.js rememberLook), and the splash colours (boot-paint.js).
   "concord.look.theme": word("dark", "light", "system"),
@@ -101,6 +100,13 @@ export const DEVICE_LOCAL = {
   "concord.viewerInfo": word("0", "1"),
   "concord.mycal.view": word("month", "agenda"),
 };
+
+// allowDeviceKey puts one more key on the localStorage allowlist, for a module
+// that alone may name it (the core's key, lib/api.js). It must run before the
+// sweep: lib/pagesweep.js imports that module first.
+export function allowDeviceKey(k, rule) {
+  if (typeof rule === "function" && !Object.hasOwn(DEVICE_LOCAL, k)) DEVICE_LOCAL[k] = rule;
+}
 
 // sessionStorage keys this page may keep: why the last session ended, to be
 // said once on the login screen (api.js sessionEnded, Login.svelte).
@@ -394,6 +400,11 @@ export async function openAccountStore(io) {
   if (dirty.size) await flushAccountStore().catch(() => {});
   if (!hideHooked && typeof addEventListener === "function") {
     hideHooked = true;
+    // beforeunload as well as pagehide: a navigation away can drop the event
+    // stream before pagehide runs, and api.js then holds the key until the
+    // core proves itself again, which a page on its way out cannot wait for.
+    // beforeunload comes first, while the key may still go.
+    addEventListener("beforeunload", flushOnHide);
     addEventListener("pagehide", flushOnHide);
     addEventListener("visibilitychange", () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") flushOnHide();

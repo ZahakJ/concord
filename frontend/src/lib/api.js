@@ -12,6 +12,7 @@
 
 import { setLazyGate } from "./lazygate.js";
 import { showKeyChanged } from "./launch.js";
+import { allowDeviceKey } from "./pagestore.js";
 
 // Mobile transport configuration. Empty base/token means the desktop behavior
 // (relative URLs, no auth) — the webview origin IS the API origin there.
@@ -328,16 +329,15 @@ export function setSendStamp(fn) {
 
 // callBeforeUnload sends one call that must outlive the page (a reload, a
 // closed tab): keepalive lets the browser finish it after the page is gone.
-// Nothing waits for the answer.
+// Nothing waits for the answer, and while the key may not go nothing is sent
+// (keyFetch).
 function callBeforeUnload(name, ...args) {
-  const b = wailsBindings();
-  if (b && typeof b[name] === "function") {
-    b[name](...args);
-    return;
-  }
-  const headers = { "Content-Type": "application/json" };
-  if (apiToken) headers["Authorization"] = `Bearer ${apiToken}`;
-  fetch(`${apiBase}/rpc`, { method: "POST", headers, keepalive: true, body: JSON.stringify({ method: name, args }) }).catch(() => {});
+  keyFetch("/rpc", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    keepalive: true,
+    body: JSON.stringify({ method: name, args }),
+  }).catch(() => {});
 }
 
 export const api = {
@@ -1243,6 +1243,9 @@ export function on(event, handler) {
 // gates the page's lazy code (lib/lazygate.js): a chunk fetched from
 // whatever holds the port would run inside this page, next to the key.
 const KEY_STORE = "concord.apiToken";
+// The stored key is on page storage's device allowlist (lib/pagestore.js):
+// a bearer token the page only ever sends back to the core, never interprets.
+allowDeviceKey(KEY_STORE, (v) => /^[A-Za-z0-9._~-]{1,256}$/.test(v));
 
 function keyRefusedError() {
   const err = offlineError();
