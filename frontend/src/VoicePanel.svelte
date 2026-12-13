@@ -1342,6 +1342,23 @@
               <Icon name="close" size={12} />
             </button>
           {/if}
+          <!-- The face in the middle of the tile opens their profile now
+               (lib/profilelink.js), so full view has its own control: shown
+               on hover or keyboard focus, top-right beside the local mute, on a pointer that can
+               hover. On touch the tile's body is still the tap for full view
+               and the face the tap for the profile. -->
+          <button
+            class="full-view"
+            class:alone={t.self}
+            use:tooltip={{ text: focusedKey === pid ? "Exit full view" : "Full view" }}
+            aria-label={focusedKey === pid ? `Exit full view of ${t.self ? "yourself" : t.name}` : `Full view of ${t.self ? "yourself" : t.name}`}
+            onclick={(e) => {
+              e.stopPropagation();
+              toggleFocus(pid);
+            }}
+          >
+            <Icon name="resize" size={12} />
+          </button>
           {#if !t.self}
             <!-- Silence this participant for YOU only (local). Stops the tile-focus
                  click from also firing. -->
@@ -2204,6 +2221,40 @@
      phone UI already lives. */
   @media (max-width: 768px) {
     .evict {
+      display: none;
+    }
+  }
+  /* Full view: the same small round control as the local mute, just left of
+     it (alone in the corner on your own tile), revealed on hover or focus.
+     Touch has the tile body for it instead. */
+  .full-view {
+    position: absolute;
+    top: 8px;
+    right: 40px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    transition: opacity var(--dur-quick) ease, background var(--dur-quick) ease;
+  }
+  .full-view.alone {
+    right: 8px;
+  }
+  .tile:hover .full-view,
+  .tile:focus-within .full-view,
+  .full-view:focus-visible {
+    opacity: 1;
+  }
+  .full-view:hover {
+    background: rgba(0, 0, 0, 0.72);
+  }
+  @media (pointer: coarse), (max-width: 768px) {
+    .full-view {
       display: none;
     }
   }
