@@ -1585,27 +1585,29 @@ to its unlocked session (`PageKey`).
 The one value of an account's left in page storage is the web build's
 per-start API key, which the page needs to reach the core at all (sections 4
 and 8 of the review).
-Old values are carried at every unlock, not once: a key that is not on the
-allowlist is merged into the sealed store (field by field for JSON objects,
-by id for lists of entries) and deleted from page storage only after the core
-has accepted the write; until then, and before any unlock, it is never
-deleted. The first time on a device a stamped entry that is newer wins a
-conflict; after that (an older build ran in between and wrote page storage
-again) the sealed side wins. A plain value such as a draft carries no stamp,
-so on a conflict the sealed one is kept.
-This carry is safe while a device holds one account. Once there are several,
-page storage written in one account's session would be carried into the next
-one unlocked; the carry must then be limited to the device's single
-pre-multi-account owner, or end (S12).
+Old values are carried at the first unlock on a device: a key that is not
+on the allowlist is merged into the sealed store (field by field for JSON
+objects, a newer stamped entry winning; by id for lists of entries) and
+deleted from page storage only after the core has accepted the write; until
+then, and before any unlock, it is never deleted. Once the device is marked,
+page storage is whatever anyone who could open the page before unlock wrote
+there, so only a draft (`concord.draft.*`, `concord.compose.*`) is carried, as
+plain text and only where the core has none, and every other key is deleted
+unread: a draft only fills a composer the person can see. Settings changed
+while running an older build therefore do not come back (release notes). A
+value over the core's bound is neither carried nor deleted.
 The core names a value past its bound, and the page sets that one aside
 (with a toast for a draft) and saves the rest; the page counts bytes as the
-core does. A hidden page saves with an ordinary request; only a page going
+core does. A batch refused for the table's totals is said once in a toast
+and not retried until the next change. A hidden page saves with an ordinary request; only a page going
 away uses keepalive, for batches under 60 KiB, and puts the batch back if the
 request is refused. Each accepted write is announced on the event stream to
 the account's other open pages, which take it into their copy (merged field
 by field with anything they have not yet saved); the outbox's send claims
 are kept in the core and taken atomically (`ClaimSends`). A held device-link
-code expires after ten minutes. `/rpc` bodies are capped at 48 MiB.
+code expires after ten minutes. `/rpc` bodies are capped at 48 MiB. The
+`page-values` announcement goes to every page connected to the core, which is
+one account today; at S12 it must be scoped to the account.
 *Tests:* headless browser: after typing a draft and reloading, the draft is
 restored and no page-storage value contains its text; a build containing a
 service-worker registration fails; existing drafts are carried over and then
@@ -1988,9 +1990,10 @@ port's page is also served before unlock, and its storage is as readable.
    number or one of a fixed set of words and never used as markup, style, a
    URL or code. A session in account A therefore cannot plant something that
    runs in B's. Anything else found there is deleted at load. (As built in
-   S1: anything else is carried into the unlocked account's sealed store and
-   deleted then; nothing reads it from page storage before. The web build's
-   per-start API key is on the allowlist.)
+   S1: anything else waits for the next unlock, which deletes it, carrying
+   it into the sealed store only on the device's first migration, or if it
+   is a draft the account has none of; nothing reads it from page storage
+   before. The web build's per-start API key is on the allowlist.)
 3. **No service worker, ever, on this origin.** None is registered today; the
    page's CSP gains `worker-src 'none'`, and a test fails the build if a
    registration call appears. A service worker would outlive a switch and sit

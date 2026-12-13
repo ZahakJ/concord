@@ -18,6 +18,7 @@ import {
   pageCryptoKey,
   flushOnHide,
   onRefused,
+  onStoreFull,
   applyRemoteValues,
   onAccountChange,
   mergeLegacy,
@@ -156,15 +157,62 @@ await t("old values are deleted only once the core has them; after a downgrade t
   assert.equal(core["concord.draft.c1"], "unsent");
   assert.deepEqual([...local.m.keys()], [MIGRATED]);
   await closeAccountStore();
-  // An older build ran and wrote page storage again; the core's side wins a
-  // conflict, the rest is carried.
+  // An older build ran and wrote page storage again, or somebody wrote it
+  // before unlock: only a draft the core has none of is carried; everything
+  // else is deleted unread.
   core["concord.prefs"] = '{"theme":"dark"}';
+  core["concord.draft.c1"] = "the sealed one";
   local.setItem("concord.prefs", '{"theme":"light","density":"compact"}');
+  local.setItem("concord.mutes", '{"g1":true}');
+  local.setItem("concord.draft.c1", "planted over a draft");
   local.setItem("concord.draft.c7", "typed in the older build");
+  local.setItem("concord.compose.c8", "half a post");
   await openAccountStore(io);
-  assert.deepEqual(JSON.parse(core["concord.prefs"]), { theme: "dark", density: "compact" });
+  assert.equal(core["concord.prefs"], '{"theme":"dark"}');
+  assert.equal(core["concord.mutes"], undefined);
+  assert.equal(core["concord.draft.c1"], "the sealed one");
   assert.equal(core["concord.draft.c7"], "typed in the older build");
+  assert.equal(core["concord.compose.c8"], "half a post");
   assert.deepEqual([...local.m.keys()], [MIGRATED]);
+  await closeAccountStore();
+});
+
+await t("a draft too large for the core stays in page storage, and the person is told", async () => {
+  const local = new FakeStorage({ [MIGRATED]: "1", "concord.draft.big": "x".repeat(VALUE_MAX_BYTES + 1), "concord.draft.ok": "fine" });
+  globalThis.localStorage = local;
+  const core = {};
+  const told = [];
+  const off = onRefused((k) => told.push(k));
+  await openAccountStore({ read: async () => ({}), write: async (set) => void Object.assign(core, set), writeNow: () => {} });
+  assert.deepEqual(Object.keys(core), ["concord.draft.ok"]);
+  assert.ok(local.getItem("concord.draft.big"), "kept");
+  assert.equal(local.getItem("concord.draft.ok"), null);
+  assert.deepEqual(told, ["concord.draft.big"]);
+  off();
+  await closeAccountStore();
+});
+
+await t("a store at its totals is said once, and not retried until the next change", async () => {
+  let writes = 0;
+  let fullTold = 0;
+  const off = onStoreFull(() => fullTold++);
+  await openAccountStore({
+    read: async () => ({}),
+    write: async () => {
+      writes++;
+      throw Object.assign(new Error("bounds"), { code: "page-value-bounds", detail: { key: "" } });
+    },
+    writeNow: () => {},
+  });
+  acct.setItem("concord.draft.c1", "one");
+  await flushAccountStore().catch(() => {});
+  await sleep(2500);
+  assert.equal(writes, 1, "no retry on its own");
+  acct.setItem("concord.draft.c1", "one more");
+  await flushAccountStore().catch(() => {});
+  assert.equal(writes, 2);
+  assert.equal(fullTold, 1, "told once");
+  off();
   await closeAccountStore();
 });
 
