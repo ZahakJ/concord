@@ -319,3 +319,35 @@ func TestBotArgsNamed(t *testing.T) {
 		t.Fatalf("positional: %d", len(pos))
 	}
 }
+
+// docs/BOTS-PARITY.md has a row for every method, and says "human only"
+// exactly for the methods closed to bots.
+func TestBotParityDocMatches(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "BOTS-PARITY.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, _ := dispatchMethods(t)
+	rows := map[string]string{}
+	for _, l := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(l, "| `") {
+			continue
+		}
+		cells := strings.Split(l, " | ")
+		if len(cells) < 2 {
+			continue
+		}
+		rows[strings.Trim(cells[0], "| `")] = cells[1]
+	}
+	for _, m := range names {
+		bot, ok := rows[m]
+		switch {
+		case !ok:
+			t.Errorf("BOTS-PARITY.md has no row for %s", m)
+		case strings.HasPrefix(bot, "human only") != (humanOnly[m] != "") && !strings.HasPrefix(bot, "`"):
+			t.Errorf("BOTS-PARITY.md: %s says %q", m, bot)
+		case strings.HasPrefix(bot, "not yet"):
+			t.Errorf("BOTS-PARITY.md: %s is still not yet", m)
+		}
+	}
+}
