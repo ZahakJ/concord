@@ -83,9 +83,11 @@ test("Appearance: one theme picker, previews still until hovered", async ({ worl
   const a = await alice.open({ viewport: "desktop" });
   const dlg = await a.openSettings("Appearance");
 
-  step("nine packs, no galleries, no filter");
+  step("twelve packs, grouped Light, Dark and Live, no filter");
   const packs = dlg.getByRole("radiogroup", { name: "Theme pack" }).getByRole("radio");
-  assert.equal(await packs.count(), 9);
+  assert.equal(await packs.count(), 12);
+  const groups = await dlg.getByRole("radiogroup", { name: "Theme pack" }).locator(".group-label").allTextContents();
+  assert.deepEqual(groups.map((g) => g.trim()), ["Light", "Dark", "Live"]);
   assert.equal(await dlg.locator('input[type="search"]').count(), 0, "no filter box");
 
   step("picking Aurora: the card's sweep holds still until the pointer is on it");

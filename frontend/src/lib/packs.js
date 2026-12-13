@@ -25,11 +25,14 @@ const MONO = '"JetBrains Mono", ui-monospace, Menlo, monospace';
 
 export const PACKS = [
   { id: "midnight", label: "Midnight", bg: "#111527", hi: "#222946", ac: "#6f7cff", font: INTER, r: 8, av: "50%", note: "Deep blue, Inter" },
-  { id: "abyss", label: "Abyss", bg: "#060608", hi: "#14151a", ac: "#22d3ee", font: INTER, r: 1, av: "3px", rule: true, note: "True black" },
+  { id: "ink", label: "Ink", bg: "#0b1220", hi: "#18243a", ac: "#e3b964", font: INTER, r: 8, av: "50%", note: "Deep ink blue, gold nib" },
+  { id: "graphite", label: "Graphite", bg: "#181716", hi: "#292623", ac: "#9cc5a1", font: INTER, r: 6, av: "50%", note: "Warm graphite, sage" },
+  { id: "abyss", label: "Abyss", bg: "#060608", hi: "#14151a", ac: "#22d3ee", font: INTER, r: 1, av: "3px", rule: true, note: "True black, for OLED" },
   { id: "nord", label: "Nord", bg: "#373e4b", hi: "#434c5e", ac: "#88c0d0", font: INTER, r: 3, av: "7px", rule: true, note: "Cool grey-blue" },
   { id: "dracula", label: "Dracula", bg: "#282a36", hi: "#424456", ac: "#bd93f9", font: MONO, r: 3, av: "5px", note: "Purple, monospaced" },
   { id: "gruvbox", label: "Gruvbox", bg: "#282828", hi: "#3c3836", ac: "#fabd2f", font: MONO, r: 0, av: "2px", note: "Warm, terminal" },
   { id: "rose", label: "Rosé", bg: "#1f1d2e", hi: "#2f2b45", ac: "#ebbcba", font: SERIF, r: 10, av: "50%", card: true, note: "Rose, serif cards" },
+  { id: "linen", label: "Linen", bg: "#f6f2ea", hi: "#ece5d8", ac: "#2d5b9a", font: INTER, r: 8, av: "50%", day: true, note: "Off-white stock, ink" },
   { id: "paper", label: "Paper", bg: "#f0eadc", hi: "#e9e2d1", ac: "#9c4a2c", font: SERIF, r: 5, av: "5px", rule: true, day: true, note: "Warm paper, serif" },
   { id: "solarized", label: "Solarized", bg: "#f3ebd3", hi: "#eee8d5", ac: "#268bd2", font: MONO, r: 3, av: "3px", day: true, note: "Light, monospaced" },
   {

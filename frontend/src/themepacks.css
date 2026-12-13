@@ -41,6 +41,42 @@
   --bg-elevated: var(--bg-3);
   color-scheme: dark;
 }
+/* Ink: the blue-black of a fountain-pen bottle, warm paper-white text on it,
+   and a gold nib for the accent. Deep without being navy-saturated. */
+:root[data-theme-pack="ink"] {
+  --bg-0: #070b14;
+  --bg-1: #0b1220;
+  --bg-2: #101a2c;
+  --bg-3: #18243a;
+  --presence-on: #3FB46A; /* the online dot */
+  --border: #24324d;
+  --text: #ebe6da;
+  --text-muted: #a0aac0;
+  --text-faint: #96a0b6;
+  --border-strong: #64728e;
+  --accent: #e3b964;
+  --accent-hover: color-mix(in srgb, var(--accent) 76%, white);
+  --bg-elevated: var(--bg-3);
+  color-scheme: dark;
+}
+/* Graphite: a warm pencil-lead grey, never blue, with a quiet sage accent.
+   The dark theme for people who find black too hard and blue too cold. */
+:root[data-theme-pack="graphite"] {
+  --bg-0: #121110;
+  --bg-1: #181716;
+  --bg-2: #1e1c1a;
+  --bg-3: #292623;
+  --presence-on: #3FB46A; /* the online dot */
+  --border: #37332e;
+  --text: #ede7dd;
+  --text-muted: #aaa196;
+  --text-faint: #a0978c;
+  --border-strong: #736b61;
+  --accent: #9cc5a1;
+  --accent-hover: color-mix(in srgb, var(--accent) 76%, white);
+  --bg-elevated: var(--bg-3);
+  color-scheme: dark;
+}
 :root[data-theme-pack="abyss"] {
   --bg-0: #000000;
   --bg-1: #070709;
@@ -265,6 +301,23 @@
   --accent-glow: none;
   color-scheme: light;
 }
+/* Linen: bright off-white stock with blue-black ink and an ink-blue accent —
+   a clean light theme that is warm rather than clinical. The grain is a
+   static tile laid over the window once (below); nothing about it moves. */
+:root[data-theme-pack="linen"] {
+  --bg-0: #ebe5d9;
+  --bg-1: #f6f2ea;
+  --bg-2: #fbf8f2;
+  --bg-3: #ece5d8;
+  --presence-on: #1E7A3F; /* the online dot */
+  --border: #d6cdbd;
+  --text: #1d2330;
+  --text-muted: #4c5260;
+  --text-faint: #575d6a;
+  --border-strong: #80858f;
+  --accent: #2d5b9a;
+  --bg-elevated: #fdfbf7;
+}
 /* Paper: a reading room at noon — warm off-white stock, dark umber ink, a
    leather-red accent. The serif + hairline personality lives with the other
    personality blocks below. */
@@ -460,6 +513,57 @@
   --msg-pad-y: 1px;
   --msg-gap: 8px;
   --feed-pad: 13px;
+}
+
+:root[data-theme-pack="ink"] {
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --ui-font: "Inter", "Noto Sans Arabic", system-ui, sans-serif;
+  --shadow-pop:
+    0 2px 6px rgba(0, 0, 0, 0.4),
+    0 14px 40px rgba(0, 0, 0, 0.55);
+  --accent-glow: none;
+  --msg-gap: 12px;
+  --feed-pad: 18px;
+}
+:root[data-theme-pack="graphite"] {
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --ui-font: "Inter", "Noto Sans Arabic", system-ui, sans-serif;
+  --shadow-pop:
+    0 1px 3px rgba(0, 0, 0, 0.35),
+    0 10px 30px rgba(0, 0, 0, 0.45);
+  --accent-glow: none;
+  --msg-gap: 12px;
+  --feed-pad: 18px;
+}
+:root[data-theme-pack="linen"] {
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --ui-font: "Inter", "Noto Sans Arabic", system-ui, sans-serif;
+  --shadow-pop: 0 1px 2px rgba(40, 34, 24, 0.12), 0 8px 24px rgba(40, 34, 24, 0.12);
+  --accent-glow: none;
+  --msg-gap: 13px;
+  --feed-pad: 18px;
+}
+/* Linen's grain: a 200px tile of fractal noise, multiplied over the window at
+   4%. It is a still image the compositor lays down once and never repaints —
+   no animation, no blur, no per-frame cost — and at this strength it reads
+   as stock under the ink rather than as dirt on it. Below the effect layer
+   and everything you must read on top (toasts, lock) is above both. */
+:root[data-theme-pack="linen"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 419;
+  pointer-events: none;
+  opacity: 0.045;
+  mix-blend-mode: multiply;
+  background-size: 200px 200px;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.2  0 0 0 0 0.16  0 0 0 0 0.1  0 0 0 1 0'/></filter><rect width='200' height='200' filter='url(%23n)'/></svg>");
 }
 
 /* ── Counts that never read as an alarm ────────────────────────────────────
