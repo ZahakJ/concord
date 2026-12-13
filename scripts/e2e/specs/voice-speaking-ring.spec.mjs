@@ -89,11 +89,7 @@ test("the speaking ring is whole in the full call view, and the mic-off badge is
     step(`${tag}: both join; Alice mutes and opens the call`);
     const a = await alice.open({ viewport: "desktop", colorScheme: theme, reducedMotion, watchMedia: true });
     const b = await bashir.open({ viewport: "desktop", watchMedia: true, init: steadyMic });
-    await a.page.evaluate((t) => {
-      const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-      p.theme = t;
-      localStorage.setItem("concord.prefs", JSON.stringify(p));
-    }, theme);
+    await a.prefs({ theme });
     await a.reload();
     for (const app of [a, b]) {
       await app.openChannel("general", "Studio");

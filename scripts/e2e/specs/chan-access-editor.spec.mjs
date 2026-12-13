@@ -17,13 +17,7 @@
 //     editor: name, topic, order, category, access, delete.
 import { test } from "../harness.mjs";
 
-const setTheme = (page, theme) =>
-  page.evaluate((t) => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    p.theme = t;
-    p.memberPanel = true;
-    localStorage.setItem("concord.prefs", JSON.stringify(p));
-  }, theme);
+const setTheme = (app, theme) => app.prefs({ theme, memberPanel: true });
 
 test("who can see a channel: one clear editor, the header says it, the member list follows it, Guild settings reaches it", async ({
   world,
@@ -47,7 +41,7 @@ test("who can see a channel: one clear editor, the header says it, the member li
 
   const a = await alice.open({ viewport: "desktop", colorScheme: "dark" });
   const { page } = a;
-  await setTheme(page, "dark");
+  await setTheme(a, "dark");
   await a.reload();
   await a.openChannel("general", "Workshop");
   await a.settled();
@@ -193,7 +187,7 @@ test("who can see a channel: one clear editor, the header says it, the member li
 
   step("light: the same screens");
   const l = await alice.open({ viewport: "desktop", colorScheme: "light" });
-  await setTheme(l.page, "light");
+  await setTheme(l, "light");
   await l.reload();
   await l.openChannel("general", "Workshop");
   await l.settled();

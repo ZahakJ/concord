@@ -32,9 +32,6 @@ globalThis.window = {
 
 const bio = await import("./biometric.js");
 
-// The 0.63 flag is gone on load.
-assert.equal(store.has("concord.bioEnrolled"), false);
-
 assert.deepEqual(await bio.bioState(), { available: true, enrolled: false });
 
 // Right after a passphrase unlock the page sends no passphrase at all.

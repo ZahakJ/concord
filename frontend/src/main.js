@@ -1,3 +1,6 @@
+// First: page storage is swept to its allowlist before any other module runs
+// (lib/pagesweep.js).
+import "./lib/pagesweep.js";
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";

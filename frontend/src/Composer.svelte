@@ -1,4 +1,5 @@
 <script>
+  import { acct } from "./lib/pagestore.js";
   // The message composer: draft, :emoji: / @mention / @role / #channel /
   // slash-command
   // autocomplete, emoji picker, image attach (button/paste/drop via parent),
@@ -504,15 +505,15 @@
     // disagree about whether there is anything unsent.
     noteDraft(id, text);
     try {
-      if (text) localStorage.setItem(draftKey(id), text);
-      else localStorage.removeItem(draftKey(id));
+      if (text) acct.setItem(draftKey(id), text);
+      else acct.removeItem(draftKey(id));
     } catch {
       /* storage blocked */
     }
   }
   function loadDraft(id) {
     try {
-      return (id && localStorage.getItem(draftKey(id))) || "";
+      return (id && acct.getItem(draftKey(id))) || "";
     } catch {
       return "";
     }

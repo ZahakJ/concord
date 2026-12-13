@@ -15,11 +15,7 @@ const CLIP = path.join(FIX, "clip.mp4");
 const TUNE = path.join(FIX, "tune.m4a");
 
 const setTheme = async (a, theme) => {
-  await a.page.evaluate((t) => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    p.theme = t;
-    localStorage.setItem("concord.prefs", JSON.stringify(p));
-  }, theme);
+  await a.prefs({ theme });
   await a.reload();
 };
 

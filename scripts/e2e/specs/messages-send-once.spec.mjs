@@ -15,10 +15,7 @@ test("a link whose card hangs and whose send is slow to answer is one message, r
   const general = g.allChannels.find((c) => c.name === "general") || g.allChannels[0];
   const app = await alice.open();
   const { page } = app;
-  await page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    localStorage.setItem("concord.prefs", JSON.stringify({ ...p, sendLinkCards: true }));
-  });
+  await app.prefs({ sendLinkCards: true });
   await app.reload();
   await app.openChannel("general", "Clips");
 

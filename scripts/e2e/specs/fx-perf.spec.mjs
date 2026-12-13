@@ -63,7 +63,7 @@ for (const vp of ["desktop", "phone"]) {
     for (const id of FX) {
       const app = await alice.open({
         viewport: vp,
-        init: new Function(`try{const p=JSON.parse(localStorage.getItem('concord.prefs')||'{}');p.themeFx='${id}';localStorage.setItem('concord.prefs',JSON.stringify(p));}catch(e){}`),
+        prefs: { themeFx: id },
       });
       await app.page.locator(".fx-overlay").first().waitFor({ state: "attached" });
       // A paused effect costs nothing and would pass for the wrong reason: the

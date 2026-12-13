@@ -41,12 +41,7 @@ test("the bot badge is one pill in every place a bot is named", async ({ world, 
     step(theme);
     const a = await alice.open({ viewport: "desktop", colorScheme: theme });
     const { page } = a;
-    await page.evaluate((t) => {
-      const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-      p.theme = t;
-      p.memberPanel = true;
-      localStorage.setItem("concord.prefs", JSON.stringify(p));
-    }, theme);
+    await a.prefs({ theme, memberPanel: true });
     await a.reload();
     await a.openChannel("general", "Workshop");
     await a.waitForMessage("build 412 is green");

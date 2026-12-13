@@ -43,19 +43,6 @@ async function audit(app, sel, min, what, assert) {
   assert.ok(!r.wide, `${what}: the page scrolls sideways`);
 }
 
-function setTheme(t) {
-  try {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    if (p.theme !== t) {
-      p.theme = t;
-      localStorage.setItem("concord.prefs", JSON.stringify(p));
-    }
-  } catch {
-    /* storage not ready on about:blank */
-  }
-}
-const lightTheme = new Function(`(${setTheme})("light")`);
-const darkTheme = new Function(`(${setTheme})("dark")`);
 
 for (const [width, height, scheme, reduced] of [
   [390, 844, "dark", false],
@@ -66,8 +53,7 @@ for (const [width, height, scheme, reduced] of [
     await world.guild({ name: "Calls", members: [alice, bashir], channels: [{ name: "Lounge", type: "voice" }] });
     await world.dm(alice, bashir);
     // The theme is a pref; set it before the app reads it.
-    const init = scheme === "light" ? lightTheme : darkTheme;
-    const o = { viewport: { width, height }, mobile: true, watchMedia: true, colorScheme: scheme, reducedMotion: reduced, init };
+    const o = { viewport: { width, height }, mobile: true, watchMedia: true, colorScheme: scheme, reducedMotion: reduced, prefs: { theme: scheme } };
     const a = await alice.open(o);
     const b = await bashir.open(o);
     const tag = `${width}`;

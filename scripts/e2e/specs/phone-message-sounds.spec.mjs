@@ -87,10 +87,7 @@ test("phone: send is silent; a message elsewhere or in the background sounds, th
   step("the channel on screen sounds once the app is in the background, once");
   // With "Blip on every message" on, too: the background sound replaces the
   // blip rather than playing beside it.
-  await a.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    localStorage.setItem("concord.prefs", JSON.stringify({ ...p, soundOnArrive: true }));
-  });
+  await a.prefs({ soundOnArrive: true });
   await a.reload();
   await a.composer().waitFor();
   await a.composer().tap(); // the gesture that lets the page's audio start

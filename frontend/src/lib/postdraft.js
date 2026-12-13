@@ -20,6 +20,8 @@
 //
 // Deliberately DOM-free so node can test it.
 
+import { acct } from "./pagestore.js";
+
 // ---- units ----------------------------------------------------------------
 
 // runeLen counts code points, the way a person counts characters (and the way
@@ -358,8 +360,8 @@ export function saveDraft(scope, draft) {
   if (!scope) return;
   const d = normalizeDraft({ ...draft, at: Date.now() });
   try {
-    if (draftEmpty(d)) localStorage.removeItem(draftKey(scope));
-    else localStorage.setItem(draftKey(scope), JSON.stringify(d));
+    if (draftEmpty(d)) acct.removeItem(draftKey(scope));
+    else acct.setItem(draftKey(scope), JSON.stringify(d));
   } catch {
     // Storage blocked or full: the draft just doesn't survive a reload. Never a
     // reason to interrupt someone mid-sentence.
@@ -369,7 +371,7 @@ export function saveDraft(scope, draft) {
 export function loadDraft(scope) {
   if (!scope) return null;
   try {
-    const raw = JSON.parse(localStorage.getItem(draftKey(scope)) || "null");
+    const raw = JSON.parse(acct.getItem(draftKey(scope)) || "null");
     // A draft from a future/older shape is dropped rather than half-restored:
     // a title that used to be a body is worse than a blank form.
     if (!raw || raw.v !== DRAFT_VERSION) return null;
@@ -383,7 +385,7 @@ export function loadDraft(scope) {
 export function clearDraft(scope) {
   if (!scope) return;
   try {
-    localStorage.removeItem(draftKey(scope));
+    acct.removeItem(draftKey(scope));
   } catch {
     /* nothing to clear if there's no storage */
   }

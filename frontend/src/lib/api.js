@@ -326,7 +326,30 @@ export function setSendStamp(fn) {
   stampFor = fn;
 }
 
+// callBeforeUnload sends one call that must outlive the page (a reload, a
+// closed tab): keepalive lets the browser finish it after the page is gone.
+// Nothing waits for the answer.
+function callBeforeUnload(name, ...args) {
+  const b = wailsBindings();
+  if (b && typeof b[name] === "function") {
+    b[name](...args);
+    return;
+  }
+  const headers = { "Content-Type": "application/json" };
+  if (apiToken) headers["Authorization"] = `Bearer ${apiToken}`;
+  fetch(`${apiBase}/rpc`, { method: "POST", headers, keepalive: true, body: JSON.stringify({ method: name, args }) }).catch(() => {});
+}
+
 export const api = {
+  // The account's page values, sealed in the core (lib/pagestore.js).
+  pageValues: () => call("PageValues"),
+  writePageValues: (set, del) => call("WritePageValues", set, del),
+  writePageValuesNow: (set, del) => callBeforeUnload("WritePageValues", set, del),
+  pageKey: () => call("PageKey"),
+  // A device-link code from a deep link, held in the core's memory until the
+  // login screen takes it (lib/deeplink.js).
+  holdLinkCode: (code) => call("HoldLinkCode", code),
+  takeLinkCode: () => call("TakeLinkCode"),
   getBootstrap: () => call("GetBootstrap"),
   setBootstrap: (addrs) => call("SetBootstrap", addrs),
   setBootstrapLive: (addrs) => call("SetBootstrapLive", addrs),

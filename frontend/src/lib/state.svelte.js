@@ -101,11 +101,38 @@ import {
   syncPeekState,
 } from "./peekroom.js";
 import { ANIMATED_PACKS, groundOf, migratePrefs, packIdOrDefault } from "./packs.js";
+import { acct, onAccountOpen, openAccountStore, closeAccountStore, DEVICE_LOCAL } from "./pagestore.js";
 
-// The saved prefs, brought up to this build before anything reads them: a
-// removed theme pack becomes the kept one closest to it, and so on (see
-// lib/packs.js). Saved back below, once S exists, if anything changed.
-const BOOT_PREFS = migratePrefs(loadJSON("concord.prefs", {}));
+// The account's prefs are sealed in the core and arrive at unlock
+// (adoptAccountValues below). Until then the page wears the look the last
+// session left on this device (rememberLook): theme, pack, density, motion,
+// shape, font and scale, each one of a fixed set of words or a number.
+const LOOK = { theme: "theme", themePack: "pack", density: "density", motion: "motion", shape: "shape", font: "font", uiScale: "scale" };
+function deviceLook() {
+  const out = {};
+  for (const [pref, k] of Object.entries(LOOK)) {
+    try {
+      const v = localStorage.getItem(`concord.look.${k}`);
+      if (v != null && DEVICE_LOCAL[`concord.look.${k}`](v)) out[pref] = pref === "uiScale" ? Number(v) : v;
+    } catch {
+      /* storage blocked: the default look */
+    }
+  }
+  return out;
+}
+function rememberLook() {
+  for (const [pref, k] of Object.entries(LOOK)) {
+    const key = `concord.look.${k}`;
+    const v = S.prefs[pref];
+    try {
+      if (v != null && v !== "" && DEVICE_LOCAL[key](String(v))) localStorage.setItem(`concord.look.${k}`, String(v));
+      else localStorage.removeItem(`concord.look.${k}`);
+    } catch {
+      /* storage blocked: the login screen keeps the default look */
+    }
+  }
+}
+const BOOT_PREFS = migratePrefs(deviceLook());
 
 export const S = $state({
   ready: false,
@@ -409,7 +436,6 @@ export const S = $state({
     // the box stays one quiet line until someone asks for every mark in view,
     // and then it stays that way on this device.
     formatBar: false,
-    ...BOOT_PREFS.prefs,
   },
 
   typingList: [], // [{ from, label, timer }]
@@ -554,9 +580,6 @@ export const S = $state({
   pendingLinkCode: "",
 });
 
-// Persist the migration, so the next build and any older one read the same
-// thing this one does.
-if (BOOT_PREFS.changed) saveJSON("concord.prefs", S.prefs);
 
 // The guild on screen. Asked by every row of the feed, several times each,
 // so the answer is kept until the guild list or the selection changes rather
@@ -920,21 +943,17 @@ export function backPanel() {
   }
 }
 
-// ---- persistence helpers (device-local UI state) ----
+// ---- persistence helpers (the account's values, sealed in the core) ----
 
 function loadJSON(key, fallback) {
   try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+    return JSON.parse(acct.getItem(key)) ?? fallback;
   } catch {
     return fallback;
   }
 }
 function saveJSON(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* storage full/blocked: unread state just won't survive refresh */
-  }
+  acct.setItem(key, JSON.stringify(value));
 }
 
 const lastRead = loadJSON("concord.lastRead", {}); // channelId -> ISO time
@@ -948,6 +967,39 @@ S.hiddenMessages = loadJSON("concord.hiddenMessages", []);
 // account state, and the phone shouldn't jump because the desktop moved.
 const lastPlace = loadJSON("concord.lastPlace", { guildId: "", channels: {} });
 if (!lastPlace.channels) lastPlace.channels = {}; // tolerate an older/partial value
+
+// The settings an account starts with; before unlock, worn under the device's
+// look.
+const PREF_DEFAULTS = { ...S.prefs };
+S.prefs = { ...PREF_DEFAULTS, ...BOOT_PREFS.prefs };
+
+// adoptAccountValues takes up the unlocked account's values (lib/pagestore.js):
+// everything above that was read at import, when there was no account yet.
+function adoptAccountValues() {
+  const p = migratePrefs(loadJSON("concord.prefs", {}));
+  // The account's own settings over the defaults: the device's look was only
+  // for the login screen, and is not carried into an account that never
+  // chose it.
+  S.prefs = { ...PREF_DEFAULTS, ...p.prefs };
+  // Persist the migration, so the next build and any older one read the same
+  // thing this one does.
+  if (p.changed) saveJSON("concord.prefs", S.prefs);
+  S.notifs = migrateMutes(normalizeNotifs(loadJSON("concord.notifs", null)), loadJSON("concord.mutes", {}));
+  S.alertWords = normalizeAlertWords(loadJSON("concord.alertWords", []));
+  S.rail = loadJSON("concord.rail", []);
+  S.recentChannels = loadJSON("concord.mru", []);
+  S.hiddenMessages = loadJSON("concord.hiddenMessages", []);
+  for (const k of Object.keys(lastRead)) delete lastRead[k];
+  Object.assign(lastRead, loadJSON("concord.lastRead", {}));
+  const place = loadJSON("concord.lastPlace", { guildId: "", channels: {} });
+  lastPlace.guildId = place.guildId || "";
+  lastPlace.dm = place.dm;
+  lastPlace.channels = place.channels && typeof place.channels === "object" ? place.channels : {};
+  restoreLocks();
+  rememberLook();
+  applyAppearance();
+}
+onAccountOpen(adoptAccountValues);
 
 function rememberPlace(guildId, channelId) {
   if (!guildId || !channelId) return;
@@ -1514,6 +1566,7 @@ export function commitRail(items) {
 export function setPref(key, value) {
   S.prefs = { ...S.prefs, [key]: value };
   saveJSON("concord.prefs", S.prefs);
+  if (Object.hasOwn(LOOK, key)) rememberLook();
 }
 
 // refreshOffDeviceSearch pulls both backend-held search switches. Failures are
@@ -2854,6 +2907,14 @@ export function themePacksReady() {
   return packsCSS;
 }
 
+// hexColour turns a computed opaque rgb() into #rrggbb, the one shape the
+// splash accepts from page storage; "" for anything else.
+function hexColour(css) {
+  const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(String(css).trim());
+  if (!m || (m[4] !== undefined && Number(m[4]) < 1)) return "";
+  return "#" + [m[1], m[2], m[3]].map((n) => Math.min(255, Number(n)).toString(16).padStart(2, "0")).join("");
+}
+
 // rememberBootPaint records the colours the app is painted in, for the boot
 // splash in index.html to use on the next load before any of this has run. Not
 // while a theme pack's stylesheet is still on its way: the default palette on
@@ -2862,9 +2923,17 @@ function rememberBootPaint() {
   if (packIdOrDefault(S.prefs.themePack) && !packsLoaded) return;
   requestAnimationFrame(() => {
     try {
-      const bg = getComputedStyle(document.body).backgroundColor;
-      const fg = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
-      if (bg) localStorage.setItem("concord.bootPaint", JSON.stringify({ bg, fg }));
+      // Kept as #rrggbb only: a colour the splash can use, and nothing else.
+      const bg = hexColour(getComputedStyle(document.body).backgroundColor);
+      const probe = document.createElement("i");
+      probe.style.color = "var(--accent)";
+      document.body.append(probe);
+      const fg = hexColour(getComputedStyle(probe).color);
+      probe.remove();
+      if (bg) localStorage.setItem("concord.bootBg", bg);
+      else localStorage.removeItem("concord.bootBg");
+      if (fg) localStorage.setItem("concord.bootFg", fg);
+      else localStorage.removeItem("concord.bootFg");
     } catch {
       /* storage full or blocked: the splash falls back to the theme choice */
     }
@@ -2979,6 +3048,9 @@ applyAppearance();
 // ---- session / navigation ----
 
 export async function onLogin() {
+  // The account's drafts, failed sends and settings, sealed in the core: open
+  // them before anything reads them (lib/pagestore.js).
+  await openAccountStore({ read: api.pageValues, write: api.writePageValues, writeNow: api.writePageValuesNow, key: api.pageKey });
   S.identity = await api.identity();
   S.displayName = S.identity.displayName || "";
   applyAppearance(); // the profile colour matters only if the accent follows it
@@ -3326,11 +3398,8 @@ export function browsingGuild() {
 // carryDraft writes a draft into another conversation's slot (the composer's
 // storage key and the sidebar's index), reporting whether it took.
 function carryDraft(channelId, text) {
-  try {
-    localStorage.setItem(`concord.draft.${channelId}`, text);
-  } catch {
-    return false;
-  }
+  if (!acct.ready) return false;
+  acct.setItem(`concord.draft.${channelId}`, text);
   noteDraft(channelId, text);
   return true;
 }
@@ -5753,15 +5822,15 @@ function persistLocks() {
       if (!own(S.callLocks, ch)) continue;
       out[ch] = { by: own(S.callLockBy, ch) || "", admitted: own(S.callAdmitted, ch) || [] };
     }
-    if (Object.keys(out).length) localStorage.setItem(LOCK_KEY, JSON.stringify(out));
-    else localStorage.removeItem(LOCK_KEY);
+    if (Object.keys(out).length) acct.setItem(LOCK_KEY, JSON.stringify(out));
+    else acct.removeItem(LOCK_KEY);
   } catch {
     /* storage blocked: the lock still holds for this session */
   }
 }
 function restoreLocks() {
   try {
-    const raw = JSON.parse(localStorage.getItem(LOCK_KEY) || "{}");
+    const raw = JSON.parse(acct.getItem(LOCK_KEY) || "{}");
     const locks = {}, by = {}, adm = {};
     for (const [ch, v] of Object.entries(raw)) {
       if (!ch || !v) continue;
@@ -5776,7 +5845,7 @@ function restoreLocks() {
     /* nothing stored, or unreadable */
   }
 }
-restoreLocks();
+// Restored when the account's values arrive (adoptAccountValues).
 
 // A restored lock describes a call that may well be over. The invariant
 // forgetLock exists for — a lock with nobody inside is a door that can never
@@ -6346,4 +6415,11 @@ export function voiceMembersFor(channelId) {
     }
   }
   return out.filter((m) => m.self || !keep[m.fingerprint] || keep[m.fingerprint].peerId === m.peerId);
+}
+
+// signOut ends the session: what the account has pending goes to its sealed
+// store first, and nothing of it stays in this page.
+export async function signOut() {
+  await closeAccountStore();
+  await api.logout();
 }

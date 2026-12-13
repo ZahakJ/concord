@@ -3,8 +3,6 @@
 // motion, and the Appearance preview cards hold still until pointed at.
 import { test } from "../harness.mjs";
 
-const withFx = (id, extra = "") =>
-  new Function(`const p=JSON.parse(localStorage.getItem('concord.prefs')||'{}');p.themeFx='${id}';${extra}localStorage.setItem('concord.prefs',JSON.stringify(p));`);
 const snap = (page, sel = ".fx-overlay canvas") => page.locator(sel).first().evaluate((c) => c.toDataURL());
 const moving = async (page, sel) => {
   const a = await snap(page, sel);
@@ -14,7 +12,7 @@ const moving = async (page, sel) => {
 
 test("petals animate in front, stop when hidden or unfocused", async ({ world, assert, step }) => {
   const [alice] = await world.peers(1);
-  const app = await alice.open({ viewport: "desktop", init: withFx("petals") });
+  const app = await alice.open({ viewport: "desktop", prefs: { themeFx: "petals" } });
   const { page } = app;
   await page.locator(".fx-overlay.fxo-petals canvas").waitFor({ state: "attached" });
   step("running in front");
@@ -53,7 +51,7 @@ test("petals animate in front, stop when hidden or unfocused", async ({ world, a
 
 test("reduced motion: no effect at all", async ({ world, assert }) => {
   const [alice] = await world.peers(1);
-  const app = await alice.open({ viewport: "desktop", reducedMotion: true, init: withFx("leaves") });
+  const app = await alice.open({ viewport: "desktop", reducedMotion: true, prefs: { themeFx: "leaves" } });
   await app.page.waitForTimeout(800);
   const shown = await app.page.locator(".fx-overlay").evaluateAll((els) => els.filter((e) => getComputedStyle(e).display !== "none").length);
   assert.equal(shown, 0, "the effect layer is hidden");

@@ -17,6 +17,7 @@ import {
   dissolveFolder,
   DEFAULT_FOLDER_COLOR,
 } from "./rail.js";
+import { acct, onAccountOpen } from "./pagestore.js";
 
 // ---- pins ----
 
@@ -44,10 +45,11 @@ export function pinAt(id, index) {
 
 const OPENED_KEY = "concord.guildOpened";
 let opened = null;
+onAccountOpen(() => (opened = null));
 function loadOpened() {
   if (opened) return opened;
   try {
-    const raw = JSON.parse(localStorage.getItem(OPENED_KEY) || "{}");
+    const raw = JSON.parse(acct.getItem(OPENED_KEY) || "{}");
     opened = new Map(Object.entries(raw && typeof raw === "object" ? raw : {}).filter(([, t]) => Number.isFinite(t)));
   } catch {
     opened = new Map();
@@ -62,7 +64,7 @@ export function noteOpened(id, at = Date.now()) {
   const m = loadOpened();
   m.set(id, at);
   try {
-    localStorage.setItem(OPENED_KEY, JSON.stringify(Object.fromEntries(m)));
+    acct.setItem(OPENED_KEY, JSON.stringify(Object.fromEntries(m)));
   } catch {
     /* storage full or blocked: the strip just forgets recency */
   }

@@ -50,16 +50,8 @@ const leave = async (app) => {
 async function studio(world, prefs) {
   const [alice, bashir] = await world.peers(2);
   await world.guild({ name: "Studio", members: [alice, bashir], channels: [{ name: "Lounge", type: "voice" }] });
-  const a = await alice.open({ viewport: "laptop", watchMedia: true, unlock: false });
-  if (prefs) {
-    await a.ctx.addInitScript((p) => {
-      try {
-        const cur = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-        localStorage.setItem("concord.prefs", JSON.stringify({ ...cur, ...p }));
-      } catch {}
-    }, prefs);
-  }
-  await a.unlock();
+  if (prefs) await alice.patchPrefs(prefs);
+  const a = await alice.open({ viewport: "laptop", watchMedia: true });
   const b = await bashir.open({ viewport: "laptop", watchMedia: true });
   return { alice, bashir, a, b };
 }

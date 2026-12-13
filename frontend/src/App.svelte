@@ -88,8 +88,10 @@
     toggleDeafen,
     setPref,
     refreshChannelSeers,
+    signOut,
   } from "./lib/state.svelte.js";
   import { keepsCallsInBackground, backAtRoot, LEFT_CALL_NOTE } from "./lib/callbg.js";
+  import { acct, flushOnHide } from "./lib/pagestore.js";
 
   import { guildAccent } from "./lib/guildaccent.js";
   import { bioMessage, unlockWithBiometric } from "./lib/biometric.js";
@@ -864,8 +866,8 @@
     rejoinChecked = true;
     let left = null;
     try {
-      left = JSON.parse(sessionStorage.getItem("concord.leftCall") || "null");
-      sessionStorage.removeItem("concord.leftCall");
+      left = JSON.parse(acct.getItem("concord.leftCall") || "null");
+      acct.removeItem("concord.leftCall");
     } catch {
       left = null;
     }
@@ -969,20 +971,18 @@
     //
     // A reload is a leave too, and it used to be a silent one: the page came
     // back on #general with nothing to say you were in a call a second ago.
-    // sessionStorage survives a reload and dies with the tab, which is exactly
-    // the line between "offer to put you back" and "you closed it".
-    // The note is written whenever this page leaves a call by going away,
-    // even when the goodbye could not be sent (the key held while the core
-    // was unreachable): the reloaded page offers Rejoin either way.
+    // The note is the account's (which call), so it goes to the sealed store
+    // with whatever else is pending, not to the tab's storage; the two-minute
+    // window below is the line between "offer to put you back" and "you
+    // closed it". It is written whenever this page leaves a call by going
+    // away, even when the goodbye could not be sent (the key held while the
+    // core was unreachable): the reloaded page offers Rejoin either way.
     addEventListener("pagehide", () => {
       const ch = S.voice?.channelId || "";
       if (!ch || !pageLeavesCalls()) return;
       leaveVoiceOnUnload(ch);
-      try {
-        sessionStorage.setItem("concord.leftCall", JSON.stringify({ channelId: ch, at: Date.now() }));
-      } catch {
-        /* private mode: the leave still happened, it just goes unannounced */
-      }
+      acct.setItem("concord.leftCall", JSON.stringify({ channelId: ch, at: Date.now() }));
+      flushOnHide();
     });
     // Settle exactly once, whatever happens: session restored, no session, or
     // a core that never answers. The deadline is the safety net — a wedged
@@ -2883,7 +2883,7 @@
         <button
           class="lock-alt"
           onclick={async () => {
-            await api.logout();
+            await signOut();
             location.reload();
           }}
         >

@@ -160,10 +160,7 @@ async function noCardCall(asked, sleep, assert, what) {
 }
 
 async function cardsOn(app) {
-  await app.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    localStorage.setItem("concord.prefs", JSON.stringify({ ...p, sendLinkCards: true }));
-  });
+  await app.prefs({ sendLinkCards: true });
   await app.reload();
 }
 
@@ -176,14 +173,14 @@ const NOTE = {
   on: "On: Concord looks up a link's title and picture, from your device, when you send it",
   off: "Off: links you send go out as you typed them. You can turn this on here at any time.",
 };
-const storedChoice = (app) =>
-  app.page.evaluate(() => JSON.parse(localStorage.getItem("concord.prefs") || "{}").sendLinkCards ?? null);
+const storedChoice = async (app) => (await app.savedPrefs()).sendLinkCards ?? null;
 
 // The Privacy section's link card row: its switch and the line under it.
 // Opened with the gear (desktop) or the You tab (phone) directly: the
 // question above the composer is itself role=dialog, which openSettings would
 // take for an open settings window.
 async function privacyCardRow(app) {
+  await app.phoneHome();
   const btn = app.isPhone
     ? app.page.getByRole("button", { name: "You — profile and settings" })
     : app.page.locator('button[aria-label="Settings"]').last();
@@ -432,10 +429,7 @@ test("phone: No thanks keeps links bare and is not asked again", async ({ world,
   };
 
   step("a false stored under the old key is not an answer");
-  await a.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    localStorage.setItem("concord.prefs", JSON.stringify({ ...p, sendLinkPreviews: false }));
-  });
+  await a.prefs({ sendLinkPreviews: false });
   await a.reload();
   await a.composer().waitFor({ timeout: 15000 });
   assert.equal(await storedChoice(a), null, "undecided");

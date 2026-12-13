@@ -48,6 +48,9 @@ type Bridge struct {
 	wrapperID    []byte
 	wrapperKnown bool
 	gated        atomic.Bool
+	// heldLinkCode: a device-link code from a deep link, waiting for the
+	// login screen (pagevalues.go). Guarded by mu.
+	heldLinkCode string
 	// starts counts sessions started (under mu): Dispatch withholds an answer
 	// only when a session started behind the gate while the call ran.
 	starts uint64
@@ -4788,6 +4791,17 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetAppLock(argBool(args, 0))
 	case "GetBootstrap":
 		return b.GetBootstrap()
+	case "PageValues":
+		return b.PageValues()
+	case "WritePageValues":
+		return nil, b.WritePageValues(argStrMap(args, 0), argStrs(args, 1))
+	case "PageKey":
+		return b.PageKey()
+	case "HoldLinkCode":
+		b.HoldLinkCode(argStr(args, 0))
+		return nil, nil
+	case "TakeLinkCode":
+		return b.TakeLinkCode(), nil
 	case "SetBootstrap":
 		return nil, b.SetBootstrap(argStr(args, 0))
 	case "SetBootstrapLive":

@@ -10,12 +10,14 @@ const root = (a) =>
     const d = document.documentElement.dataset;
     return { theme: d.theme, pack: d.themePack || "", ground: d.ground, shine: d.themeShine || "" };
   });
-const seed = (a, prefs) =>
-  a.page.evaluate((prefs) => {
-    localStorage.setItem("concord.prefs", JSON.stringify(prefs));
-    localStorage.removeItem("concord.bootPaint");
-  }, prefs);
-const saved = (a) => a.page.evaluate(() => JSON.parse(localStorage.getItem("concord.prefs") || "{}"));
+const seed = async (a, prefs) => {
+  await a.prefs(prefs, { replace: true });
+  await a.page.evaluate(() => {
+    localStorage.removeItem("concord.bootBg");
+    localStorage.removeItem("concord.bootFg");
+  });
+};
+const saved = (a) => a.savedPrefs();
 
 test("a removed theme pack opens as the kept one closest to it", async ({ world, assert, step, waitFor, shot }) => {
   const [alice] = await world.peers(1);

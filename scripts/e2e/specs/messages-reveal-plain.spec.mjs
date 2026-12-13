@@ -10,10 +10,7 @@ test("a revealed deleted message shows its original text with no intermediate st
   const a = await alice.open();
 
   step("Show deleted messages, so the deleted marker stays in the feed");
-  await a.page.evaluate(() => {
-    const prefs = JSON.parse(localStorage.getItem("concord.prefs") || "{}") || {};
-    localStorage.setItem("concord.prefs", JSON.stringify({ ...prefs, showDeleted: true }));
-  });
+  await a.prefs({ showDeleted: true });
   await a.reload();
   await a.openChannel(ch.name, "Reveal");
 

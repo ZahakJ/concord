@@ -74,11 +74,7 @@ test("a verified contact's new device is a mark on the contact, not a chat line"
   const [alice, bashir] = await world.peers(2);
   const g = await world.guild({ name: "Marks", members: [alice, bashir] });
   const a = await alice.open({ viewport: { width: 1440, height: 900 } });
-  await a.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    p.memberPanel = true;
-    localStorage.setItem("concord.prefs", JSON.stringify(p));
-  });
+  await a.prefs({ memberPanel: true });
   await a.page.route("**/rpc", async (route) => {
     let req = null;
     try {

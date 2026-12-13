@@ -110,12 +110,9 @@ test("layout: nothing touches an edge, overlaps or overflows", async ({ world, s
       log(`unreached ${name} ${tag}: ${String(e.message || e).split("\n")[0]}`);
     }
   }
-  const setTheme = (page, t) =>
-    page.evaluate((t) => {
-      const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-      p.theme = t;
-      localStorage.setItem("concord.prefs", JSON.stringify(p));
-    }, t);
+  // The login screen wears the device's look (lib/pagestore.js); an open
+  // account wears its own settings.
+  const setLoginTheme = (page, t) => page.evaluate((t) => localStorage.setItem("concord.look.theme", t), t);
 
   for (const theme of ["dark", "light"]) {
     for (const vp of WIDTHS) {
@@ -123,7 +120,7 @@ test("layout: nothing touches an edge, overlaps or overflows", async ({ world, s
       step(tag);
       const phone = vp.w <= 768;
       const app = await alice.open({ viewport: { width: vp.w, height: vp.h }, mobile: vp.mobile, colorScheme: theme });
-      await setTheme(app.page, theme);
+      await app.prefs({ theme });
       await app.reload();
       const { page } = app;
       page.setDefaultTimeout(10000);
@@ -214,7 +211,7 @@ test("layout: nothing touches an edge, overlaps or overflows", async ({ world, s
       await screen("login", tag, async () => {
         const l = await locked.open({ viewport: { width: vp.w, height: vp.h }, mobile: vp.mobile, colorScheme: theme, unlock: false });
         await l.page.goto(`${locked.url}/?t=${locked.token}`, { waitUntil: "domcontentloaded" });
-        await setTheme(l.page, theme);
+        await setLoginTheme(l.page, theme);
         await l.page.goto(`${locked.url}/?t=${locked.token}`, { waitUntil: "domcontentloaded" });
         await l.page.locator('input[aria-label="Passphrase"]').waitFor({ timeout: 20000 });
         await sleep(900);

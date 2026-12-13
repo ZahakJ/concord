@@ -19,6 +19,7 @@
 </script>
 
 <script>
+  import { acct } from "./lib/pagestore.js";
   // The sidebar (§2.3): the place header, the shortcut strip, the jump row,
   // the one nudge, the place's list (channels by category, or your
   // conversations), the unread-messages block, the call dock and you.
@@ -276,10 +277,10 @@
   // main screen, in the one place that is meant to be only the roster. It is a
   // nudge row now, in its turn. Dismissal is per guild and local (the same key
   // the card used, so a dismissal made there still holds).
-  let heirNudgeDismissed = $state(JSON.parse(localStorage.getItem("heirNudgeDismissed") || "{}"));
+  let heirNudgeDismissed = $state(JSON.parse(acct.getItem("heirNudgeDismissed") || "{}"));
   function dismissHeirNudge() {
     heirNudgeDismissed = { ...heirNudgeDismissed, [S.activeGuildId]: true };
-    localStorage.setItem("heirNudgeDismissed", JSON.stringify(heirNudgeDismissed));
+    acct.setItem("heirNudgeDismissed", JSON.stringify(heirNudgeDismissed));
   }
   const soleAdmin = $derived(
     !!g &&
@@ -1589,7 +1590,7 @@
           onAction={() => confirmClaimOwnership()}
           onDismiss={() => {
             heirNudgeDismissed = { ...heirNudgeDismissed, [`heir:${S.activeGuildId}`]: true };
-            localStorage.setItem("heirNudgeDismissed", JSON.stringify(heirNudgeDismissed));
+            acct.setItem("heirNudgeDismissed", JSON.stringify(heirNudgeDismissed));
           }}
         >
           <strong>You're this guild's heir.</strong>

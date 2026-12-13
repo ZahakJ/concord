@@ -34,10 +34,7 @@ test("an Instagram reel loads nothing from Meta until it is tapped, then plays i
   const ch = g.allChannels.find((c) => c.name === "general") || g.allChannels[0];
   const a = await alice.open();
   // Cards on: the sender would fetch a page for any other link.
-  await a.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    localStorage.setItem("concord.prefs", JSON.stringify({ ...p, sendLinkCards: true }));
-  });
+  await a.prefs({ sendLinkCards: true });
   await a.reload();
   await a.openChannel(ch.name, "Reels");
   const b = await bashir.open();

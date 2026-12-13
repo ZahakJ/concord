@@ -2,6 +2,7 @@
 // :colon: autocompletion in the composer, the emoji picker, and reactions.
 
 import { own } from "./lookup.js";
+import { acct } from "./pagestore.js";
 
 export const EMOJI = {
   // smileys
@@ -139,7 +140,7 @@ export function applyTone(char, tone) {
 const TONE_KEY = "concord.emojiTone";
 export function emojiTone() {
   try {
-    const t = localStorage.getItem(TONE_KEY) || "";
+    const t = acct.getItem(TONE_KEY) || "";
     return SKIN_TONES.some((s) => s.key === t) ? t : "";
   } catch {
     return "";
@@ -147,7 +148,7 @@ export function emojiTone() {
 }
 export function setEmojiTone(tone) {
   try {
-    localStorage.setItem(TONE_KEY, tone);
+    acct.setItem(TONE_KEY, tone);
   } catch {
     /* storage blocked */
   }
@@ -179,7 +180,7 @@ export const CATEGORIES = [
 const RECENT_KEY = "concord.emojiRecent";
 export function recentEmoji() {
   try {
-    return JSON.parse(localStorage.getItem(RECENT_KEY)) || [];
+    return JSON.parse(acct.getItem(RECENT_KEY)) || [];
   } catch {
     return [];
   }
@@ -188,7 +189,7 @@ export function pushRecentEmoji(e) {
   if (!e) return;
   try {
     const next = [e, ...recentEmoji().filter((x) => x !== e)].slice(0, 24);
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    acct.setItem(RECENT_KEY, JSON.stringify(next));
   } catch {
     /* storage blocked */
   }

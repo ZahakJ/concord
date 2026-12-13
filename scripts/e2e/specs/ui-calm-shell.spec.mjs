@@ -71,10 +71,7 @@ test("a grouped row's hover time hangs into the gutter, never into the text", as
   const [alice] = await world.peers(1);
   const g = await world.guild({ name: "Clock", members: [alice] });
   const a = await alice.open();
-  await a.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    localStorage.setItem("concord.prefs", JSON.stringify({ ...p, clock: "12" }));
-  });
+  await a.prefs({ clock: "12" });
   await a.reload();
   await a.openChannel(g.allChannels[0].name, "Clock");
   await a.send("first of two");
@@ -210,12 +207,7 @@ test("the guild and channel names share a baseline clear of the window's top edg
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }, { width: 820, height: 1180 }]) {
     for (const layout of ["sidebar", "rail"]) {
       const a = await alice.open({ viewport });
-      await a.page.evaluate((layout) => {
-        const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-        p.navModel = layout;
-        p.memberPanel = true;
-        localStorage.setItem("concord.prefs", JSON.stringify(p));
-      }, layout);
+      await a.prefs({ navModel: layout, memberPanel: true });
       await a.reload();
       await a.openChannel("general", "Workshop");
       const m = await measure(a.page);

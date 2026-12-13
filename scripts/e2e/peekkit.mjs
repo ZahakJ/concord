@@ -21,17 +21,15 @@ function countMic() {
 // "Monitor of <output>" fallback, so a share really does carry audio here.
 export async function withPeek(app, { shareAudio = false } = {}) {
   await app.ctx.addInitScript(countMic);
-  await app.page.evaluate(async (shareAudio) => {
+  const mic = await app.page.evaluate(async (shareAudio) => {
     localStorage.setItem("concord.peek", "1");
     localStorage.setItem("concord.peek.debug", "1");
-    if (shareAudio) {
-      const devs = await navigator.mediaDevices.enumerateDevices();
-      const mic = devs.find((d) => d.kind === "audioinput");
-      const prefs = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-      prefs.shareAudioId = mic?.deviceId || "default";
-      localStorage.setItem("concord.prefs", JSON.stringify(prefs));
-    }
+    if (!shareAudio) return "";
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    return devs.find((d) => d.kind === "audioinput")?.deviceId || "default";
   }, shareAudio);
+  // The share's sound is an account setting, sealed in the core.
+  if (mic) await app.prefs({ shareAudioId: mic });
   await app.unlock();
   await app.page.waitForFunction(() => !!window.__concordPeek, null, { timeout: 30000 });
 }

@@ -64,6 +64,7 @@ import { makeCardGate } from "./cardgate.js";
 import { CARD_WAIT_MS, cardLink, bodyLink, wantsThumb, withCard, sendingCards, cardChoice, placeLinkFirst } from "./linkcard.js";
 import { youtubeID, instagramID } from "./embeds.js";
 import { heldRow, fileSendOp } from "./mediastrip.js";
+import { acct, onAccountOpen } from "./pagestore.js";
 
 let seq = 0;
 
@@ -93,7 +94,7 @@ const CLAIMS_KEY = "concord.outbox.claims";
 // same browser, which reads the same storage, does not send it too (LC2-05).
 function readClaims() {
   try {
-    const c = JSON.parse(localStorage.getItem(CLAIMS_KEY) || "{}");
+    const c = JSON.parse(acct.getItem(CLAIMS_KEY) || "{}");
     return c && typeof c === "object" ? c : {};
   } catch {
     return {};
@@ -101,8 +102,8 @@ function readClaims() {
 }
 function writeClaims(c) {
   try {
-    if (Object.keys(c).length) localStorage.setItem(CLAIMS_KEY, JSON.stringify(c));
-    else localStorage.removeItem(CLAIMS_KEY);
+    if (Object.keys(c).length) acct.setItem(CLAIMS_KEY, JSON.stringify(c));
+    else acct.removeItem(CLAIMS_KEY);
   } catch {
     /* private mode / quota */
   }
@@ -132,7 +133,7 @@ export function newSendId() {
 
 function readStored() {
   try {
-    return JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
+    return JSON.parse(acct.getItem(STORE_KEY) || "[]");
   } catch {
     return [];
   }
@@ -141,20 +142,20 @@ function readStored() {
 function persist() {
   try {
     const keep = toStore(toPersist(S.outbox), readStored(), readClaims(), clientID);
-    if (keep.length) localStorage.setItem(STORE_KEY, JSON.stringify(keep));
-    else localStorage.removeItem(STORE_KEY);
+    if (keep.length) acct.setItem(STORE_KEY, JSON.stringify(keep));
+    else acct.removeItem(STORE_KEY);
   } catch {
     /* private mode / quota: the row is still on screen, it just won't survive */
   }
 }
 
-// rehydrate runs once, at import, before the first render — so a reload that
+// rehydrate runs when the account's values arrive, before the first render — so a reload that
 // followed a failed send shows the row and its Retry rather than a feed with a
 // hole where the message was.
 function rehydrate() {
   let rows = [];
   try {
-    rows = JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
+    rows = JSON.parse(acct.getItem(STORE_KEY) || "[]");
   } catch {
     return;
   }
@@ -168,7 +169,7 @@ function rehydrate() {
     if (Number.isFinite(n) && n > seq) seq = n;
   }
 }
-rehydrate();
+onAccountOpen(rehydrate);
 
 // The unload guard. Not "are there failed rows" but "is anything unsettled":
 // a send still in flight is also something a reload would throw away, and it is
