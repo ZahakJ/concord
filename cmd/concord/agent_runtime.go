@@ -22,9 +22,11 @@ import (
 //   - The message is data. It goes to a command on standard input and to a
 //     server in a request body. It is never an argument and never passes
 //     through a shell, so nothing in it can become a flag or a command.
-//   - The command is started bare: in an empty directory of the agent's own,
-//     and with every CONCORD_ variable (the agent's passphrase among them)
-//     taken out of its environment.
+//   - The command is started bare: in an empty directory of its own outside
+//     the agent's directory (so the agent's keystore and passphrase are not
+//     a "../" away), and with an environment built from a short allowlist
+//     (runtimeEnv): nothing of Concord's, and none of the operator's other
+//     secrets.
 //   - The presets turn the runtime's own tools off. An agent here answers in
 //     text. It has nothing to run a command or read a file with, so a chat
 //     message that asks for either asks in vain.
@@ -80,7 +82,7 @@ func newRuntime(rc runtimeConfig, scratch string) (agentRuntime, error) {
 	}
 	switch rc.Kind {
 	case "claude":
-		return &commandRuntime{argv: claudeArgv(rc.Model), dir: scratch, systemInArgv: true}, nil
+		return &commandRuntime{argv: claudeArgv(rc.Model), dir: scratch, systemInArgv: true, env: claudeEnv}, nil
 	case "command":
 		return &commandRuntime{argv: rc.Argv, dir: scratch}, nil
 	default: // "local"
@@ -94,12 +96,16 @@ func newRuntime(rc runtimeConfig, scratch string) (agentRuntime, error) {
 
 // claudeArgv is Claude Code as a plain question-answerer: print mode, no
 // tools at all, no MCP servers, no skills or commands, no settings files, no
-// saved session. The system prompt is the one argument that is not a flag,
-// and it is fixed text: the chat message arrives on standard input.
+// CLAUDE.md or other customization (--safe-mode), no saved session. The
+// system prompt is the one argument that is not a flag, and it is fixed
+// text: the chat message arrives on standard input.
+//
+// That no CLAUDE.md and no "@file" in a message reaches the model is proven
+// against the real binary, not read off its help (TestClaudePresetIsBare).
 func claudeArgv(model string) []string {
 	argv := []string{
 		"claude", "--print",
-		"--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+		"--restricted", "--safe-mode", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
 		"--no-session-persistence",
 		"--system-prompt", agentSystemPrompt,
 	}
@@ -109,6 +115,15 @@ func claudeArgv(model string) []string {
 	return argv
 }
 
+// claudeEnv is set for the Claude Code preset on top of runtimeEnv: the
+// switches that turn off CLAUDE.md loading and "@path" attachments, and the
+// traffic a question-answerer has no need of.
+var claudeEnv = []string{
+	"CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+	"CLAUDE_CODE_DISABLE_ATTACHMENTS=1",
+	"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+}
+
 // commandRuntime runs a command per message. Its standard input is the
 // system text and the message (the message alone when the command takes the
 // system text as an argument), and its standard output is the reply.
@@ -116,6 +131,7 @@ type commandRuntime struct {
 	argv         []string
 	dir          string
 	systemInArgv bool
+	env          []string // set on top of runtimeEnv
 }
 
 func (r *commandRuntime) answer(ctx context.Context, system, message string) (string, error) {
@@ -125,7 +141,7 @@ func (r *commandRuntime) answer(ctx context.Context, system, message string) (st
 	}
 	cmd := exec.CommandContext(ctx, r.argv[0], r.argv[1:]...)
 	cmd.Dir = r.dir
-	cmd.Env = runtimeEnv(os.Environ())
+	cmd.Env = append(runtimeEnv(os.Environ()), r.env...)
 	cmd.Stdin = strings.NewReader(in)
 	var out, errOut capped
 	out.max, errOut.max = runtimeOutputMax, 2048
@@ -140,16 +156,54 @@ func (r *commandRuntime) answer(ctx context.Context, system, message string) (st
 	return out.String(), nil
 }
 
-// runtimeEnv is the environment a runtime command gets: ours, without
-// anything of Concord's. The agent's passphrase lives there.
+// runtimeEnv is the environment a runtime command gets: an allowlist, not
+// ours less Concord's. The operator's shell may hold any secret (cloud keys,
+// tokens), and a runtime that hands a chat message to a model needs none of
+// them. What passes: what a program needs to run at all, the network
+// settings a proxied machine needs to reach a model, and the credentials of
+// the runtimes this file knows: ANTHROPIC_* and OPENAI_* and OLLAMA_*, and
+// Claude Code's config directory and login token by name. Not CLAUDE_* at
+// large: an agent started from inside a Claude Code session would hand on
+// that session's own tokens. CONCORD_* never passes. A
+// command that needs another variable reads it itself, from a file its
+// operator keeps.
 func runtimeEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		if !strings.HasPrefix(strings.ToUpper(kv), "CONCORD_") {
+		name, _, ok := strings.Cut(kv, "=")
+		if ok && runtimeEnvAllowed(name) {
 			out = append(out, kv)
 		}
 	}
 	return out
+}
+
+var runtimeEnvNames = map[string]bool{
+	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true,
+	"LANG": true, "LANGUAGE": true, "TZ": true, "TMPDIR": true, "TERM": true,
+	"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_RUNTIME_DIR": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true,
+	"http_proxy": true, "https_proxy": true, "no_proxy": true,
+	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "NODE_EXTRA_CA_CERTS": true,
+	"SYSTEMROOT": true, "APPDATA": true, "LOCALAPPDATA": true, "USERPROFILE": true, // Windows
+	"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_OAUTH_TOKEN": true,
+}
+
+var runtimeEnvPrefixes = []string{"LC_", "ANTHROPIC_", "OPENAI_", "OLLAMA_"}
+
+func runtimeEnvAllowed(name string) bool {
+	if strings.HasPrefix(strings.ToUpper(name), "CONCORD_") {
+		return false
+	}
+	if runtimeEnvNames[name] {
+		return true
+	}
+	for _, p := range runtimeEnvPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // capped keeps the first max bytes written to it and counts the rest as

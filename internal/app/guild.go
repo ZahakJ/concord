@@ -3059,6 +3059,9 @@ type guildMeta struct {
 	// neither send nor read them.
 	Agent      *AgentGrant `json:"agent,omitempty"`
 	AgentEpoch *AgentEpoch `json:"agentEpoch,omitempty"`
+	// AgentEpochs: other owners' stamps this member passes on, so a revoked
+	// tag dies where its owner is absent. Each carries its own signature.
+	AgentEpochs []AgentEpoch `json:"agentEpochs,omitempty"`
 }
 
 // applyProfileMeta is the receive half of a gossiped profile announce. Its own
@@ -3088,7 +3091,7 @@ func (s *Service) applyProfileMeta(guildID, actor string, m guildMeta) {
 		s.noteDeclaredBot(actor)
 		s.autoMarkBot(guildID, actor, false)
 	}
-	if s.learnAgentLink(actor, m.Bot, m.Agent, m.AgentEpoch) {
+	if s.learnAgentLink(actor, m.Bot, m.Agent, m.AgentEpoch, m.AgentEpochs) {
 		s.emitGuildUpdate() // the member list shows whose agent it is
 	}
 	s.keepProfileRecord(actor, profileFromFrame(m), m.ProfileSeal)
@@ -3216,6 +3219,7 @@ func (s *Service) publishProfile(guildID string, force bool) bool {
 	// Part of the payload, so a new grant or stamp counts as a change below
 	// and is announced once.
 	meta.Agent, meta.AgentEpoch = s.ownAgentLink()
+	meta.AgentEpochs = s.relayedAgentEpochs()
 	payload, _ := json.Marshal(meta)
 	// The nickname rides along, so it is part of what "unchanged" means.
 	nick := s.NickOf(guildID, s.id.Fingerprint())
@@ -4267,6 +4271,9 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		return
 	}
 	switch m.Type {
+	case "agent_seal":
+		s.learnAgentSeal(guildID, actor, m.Fingerprint)
+		return
 	case "member_left":
 		// A member left a group DM and said so on the way out. MLS
 		// authenticates the sender, so only the leaver can announce their own
