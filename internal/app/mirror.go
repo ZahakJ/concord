@@ -177,17 +177,75 @@ var originOversize = json.RawMessage(`{"oversize":true}`)
 var refusedOrigins refusalLog
 
 // isGuildBridge reports whether key is the bridge some policy of the guild
-// names, and whether the guild has a policy at all.
+// names, or a former bridge it still believes for past rows, and whether the
+// guild has a policy at all.
 func (s *Service) isGuildBridge(guildID string, key []byte) (bridge, anyPolicy bool) {
 	for net := range bridgeNets {
 		if p := s.bridgePolicy(guildID, net); p != nil {
 			anyPolicy = true
-			if bytes.Equal(p.Bridge, key) {
+			if ok, _ := bridgeKey(p, key); ok {
 				return true, true
 			}
 		}
 	}
 	return false, anyPolicy
+}
+
+// bridgeKey reports whether key is the policy's bridge or one of its former
+// bridges, and for a former one the last unix second its origins may name.
+// until is 0 for the bridge in force.
+func bridgeKey(p *BridgePolicy, key []byte) (ok bool, until int64) {
+	if bytes.Equal(p.Bridge, key) {
+		return true, 0
+	}
+	for _, f := range p.Former {
+		if bytes.Equal(f.Key, key) {
+			return true, f.Until
+		}
+	}
+	return false, 0
+}
+
+// roomOf is the policy's room for channelID: the room itself or the one a
+// thread was made under. ThreadOf, not a channel record's Parent: the thread
+// id itself proves its parent, and no unsigned record can move it.
+func roomOf(p *BridgePolicy, channelID string) *BridgeRoom {
+	for i := range p.Rooms {
+		r := &p.Rooms[i]
+		if r.Channel == channelID || domain.ThreadOf(channelID, r.Channel) {
+			return r
+		}
+	}
+	return nil
+}
+
+// atOrBefore reports whether t (unix milliseconds) falls at or before the
+// unix second sec.
+func atOrBefore(t, sec int64) bool { return t < (sec+1)*1000 }
+
+// originInForce reports whether an origin from sender, checked, is honoured
+// under p in room: only from the bridge in force, or from a former bridge for
+// what it dates at or before it was replaced; in an ended room only for what
+// it dates at or before the room's end; under a policy that is off only for
+// what it dates at or before it was turned off. Past rows stay mirrored; a
+// bridge that goes on after it was stopped is drawn as itself. The bridge
+// dates its own rows, so this is the owner's word kept, not a defence against
+// a hostile bridge: that one is named away or removed.
+func originInForce(p *BridgePolicy, sender []byte, room *BridgeRoom, o Origin) bool {
+	ok, until := bridgeKey(p, sender)
+	if !ok || room == nil {
+		return false
+	}
+	if until > 0 && !atOrBefore(o.T, until) {
+		return false
+	}
+	if room.Mode == "ended" && !atOrBefore(o.T, room.Until) {
+		return false
+	}
+	if p.State == "off" && !atOrBefore(o.T, p.OffAt) {
+		return false
+	}
+	return true
 }
 
 // screenOrigin decides what of a message's origin is kept, on receipt. live
@@ -225,15 +283,9 @@ func (s *Service) screenOrigin(guildID string, m *domain.Message, live bool) {
 }
 
 // inBridgeRooms reports whether channelID is one of the policy's rooms or a
-// thread made under one. ThreadOf, not a channel record's Parent: the thread
-// id itself proves its parent, and no unsigned record can move it.
+// thread made under one.
 func inBridgeRooms(p *BridgePolicy, channelID string) bool {
-	for _, r := range p.Rooms {
-		if r.Channel == channelID || domain.ThreadOf(channelID, r.Channel) {
-			return true
-		}
-	}
-	return false
+	return roomOf(p, channelID) != nil
 }
 
 // MirrorView is what a client draws for a mirrored row.
@@ -247,8 +299,11 @@ type MirrorView struct {
 	Space  string       `json:"space,omitempty"`
 	Roles  []MirrorRole `json:"roles,omitempty"`
 	Gone   bool         `json:"gone,omitempty"`
-	// Unattributed: the bridge sent this with an origin that failed a check.
-	// Drawn as the bridge's own message, with a mark saying so (3.1 rule 2).
+	// Unattributed: the bridge sent this with an origin that failed a check,
+	// or one the policy no longer honours for its time, or with none at all
+	// in a room it mirrors (a relay on the sync lane can strip an origin
+	// unseen). Drawn as the bridge's own message, with a mark saying so (3.1
+	// rule 2).
 	Unattributed bool `json:"unattributed,omitempty"`
 }
 
@@ -301,7 +356,7 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 			pols[g] = ps
 		}
 		for _, p := range ps {
-			if bytes.Equal(p.Bridge, m.Sender) && inBridgeRooms(p, m.ChannelID) {
+			if ok, _ := bridgeKey(p, m.Sender); ok && inBridgeRooms(p, m.ChannelID) {
 				cands = append(cands, cand{m: m, guildID: g, pol: ps})
 				break
 			}
@@ -333,14 +388,29 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 			raw = stored[c.m.ID]
 		}
 		if len(raw) == 0 {
-			continue // the bridge speaking for itself
+			// No origin. From the bridge in force, in a room it mirrors and
+			// since the room was named, that is a row whose author is unknown,
+			// not the bridge's own words: an origin can be stripped on the
+			// sync lane without a trace (it is outside the message's
+			// signature). A former bridge's rows, and the bridge's from before
+			// the room was named, are its own.
+			for _, p := range c.pol {
+				if !bytes.Equal(p.Bridge, c.m.Sender) {
+					continue
+				}
+				if r := roomOf(p, c.m.ChannelID); r != nil && c.m.Sent.Unix() >= r.Since {
+					out[c.m.ID] = &MirrorView{Net: p.Net, Unattributed: true}
+					break
+				}
+			}
+			continue
 		}
 		o, err := checkOrigin(c.m, raw, now)
 		var p *BridgePolicy
 		if err == nil {
 			p = c.pol[o.Net]
 		}
-		if p == nil || !bytes.Equal(p.Bridge, c.m.Sender) || !inBridgeRooms(p, c.m.ChannelID) {
+		if p == nil || !originInForce(p, c.m.Sender, roomOf(p, c.m.ChannelID), o) {
 			out[c.m.ID] = &MirrorView{Net: "discord", Unattributed: true}
 			continue
 		}
@@ -348,7 +418,7 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 		key := c.guildID + "\x00" + o.Net + "\x00" + o.Pid
 		per, seen := personas[key]
 		if !seen {
-			per = s.personaFor(c.guildID, o.Net, o.Pid, p.Bridge)
+			per = s.personaFor(c.guildID, o.Net, o.Pid, c.m.Sender)
 			personas[key] = per
 		}
 		if per != nil {
@@ -445,8 +515,15 @@ func (s *Service) SendMirrored(channelID, content, sendID string, in MirrorInput
 	if p == nil || !bytes.Equal(p.Bridge, s.PublicKey()) {
 		return domain.Message{}, fmt.Errorf("app: this account is not the guild's bridge")
 	}
-	if !inBridgeRooms(p, channelID) {
+	room := roomOf(p, channelID)
+	if room == nil {
 		return domain.Message{}, fmt.Errorf("app: that channel is not mirrored")
+	}
+	// The bridge's own client keeps the owner's word too: nothing dated after
+	// the room ended or the bridge was turned off, which no member would
+	// draw as mirrored anyway.
+	if !originInForce(p, s.PublicKey(), room, Origin{T: in.T}) {
+		return domain.Message{}, fmt.Errorf("app: the owner has stopped mirroring that channel")
 	}
 	return s.sendWithOrigin(channelID, content, sendID, in)
 }
@@ -569,7 +646,7 @@ func decodePersona(guildID string, raw []byte) (Persona, []byte, error) {
 }
 
 // ingestPersona takes one persona record from any lane. Only from the bridge
-// the policy in force names; at most maxPersonas per guild; and an update to
+// the policy in force names, or a former bridge it lists; at most maxPersonas per guild; and an update to
 // a persona held from the same bridge is taken at most once per ten minutes,
 // so a remote user cycling names costs the guild nothing (3.2). A refused
 // update is offered again by the next sync, and taken once the time is up.
@@ -579,12 +656,22 @@ func (s *Service) ingestPersona(guildID string, raw []byte, now time.Time) (bool
 		return false, err
 	}
 	pol := s.bridgePolicy(guildID, p.Net)
-	if pol == nil || !bytes.Equal(pol.Bridge, by) {
+	if pol == nil {
 		return false, errPersonaNotBridge
 	}
+	isBridge, until := bridgeKey(pol, by)
+	if !isBridge {
+		return false, errPersonaNotBridge
+	}
+	former := until > 0
 	cur, held, err := s.store.BridgePersona(guildID, p.Net, p.Pid)
 	if err != nil {
 		return false, err
+	}
+	// A former bridge's records still travel, for the rows it wrote, but
+	// never displace a record somebody else signed.
+	if former && held && !bytes.Equal(cur.Signer, by) {
+		return false, errPersonaNotBridge
 	}
 	if held && bytes.Equal(cur.Signer, by) {
 		if p.Seq <= cur.Seq {
@@ -600,7 +687,16 @@ func (s *Service) ingestPersona(guildID string, raw []byte, now time.Time) (bool
 			return false, err
 		}
 		if n >= maxPersonas {
-			return false, errPersonaCap
+			// The bridge in force makes room by dropping the oldest record
+			// another key signed: a replaced bridge that had filled the cap
+			// must not leave the new one unable to add any. A former bridge
+			// makes no room.
+			if former {
+				return false, errPersonaCap
+			}
+			if ok, err := s.store.EvictBridgePersonaNotBy(guildID, [][]byte{by}); err != nil || !ok {
+				return false, errPersonaCap
+			}
 		}
 	}
 	return s.store.SaveBridgePersona(store.BridgePersonaRow{

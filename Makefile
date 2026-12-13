@@ -256,6 +256,11 @@ release: frontend
 	go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0 -64 $(WIN_STAMP) -o resource_windows_amd64.syso build/versioninfo.json
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)" -o dist-release/concord-windows-$(VERSION).exe .
 	@rm -f resource_windows_amd64.syso
+	@# The e2e suite's test methods (internal/bridge/mirror_e2e.go, build tag
+	@# e2ehooks) can send forged Discord origins. A release never carries them.
+	@if grep -l -a -F E2EForgeMirrored dist-release/*; then \
+		echo "error: a release binary was built with the e2ehooks test methods" >&2; exit 1; \
+	fi
 	@echo && echo "Release binaries in dist-release/:" && ls -lh dist-release/
 	@echo "built-in rendezvous: $(if $(RENDEZVOUS),$(RENDEZVOUS),none)"
 

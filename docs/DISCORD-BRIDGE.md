@@ -125,11 +125,26 @@ bytes, newest `seq` wins:
   "signer": "…", "signerKey": "…", "sig": "…" }
 ```
 
-`state` is `on`, `paused` or `off`. A room's `mode` is `mirror` or `twoway`,
-or `ended` with an `until` time once it has been stopped (9.6). `local` says
+`state` is `on`, `paused` or `off`; `off` carries `offAt`, the time the owner
+turned the bridge off. A room's `mode` is `mirror` or `twoway`, or `ended`
+with an `until` time once it has been stopped (9.6). `local` says
 whether members may post in a mirror-only channel (7.4). `auto` says what
 happens to a channel created on Discord later: `ask`, `public` or `never`. At
 most one policy per network per guild, at most 512 rooms.
+
+`former` lists up to 16 bridges the owner replaced, each with the `until`
+time it was replaced; their origins dated at or before it are still honoured,
+so a room's history keeps its Discord authors when the bridge account
+changes. The owner's client fills it in when he names another bridge.
+
+Which edition is in force: one signed by the owner now replaces one signed by
+anyone else (a former owner's), whatever the two `seq`s; between two of the
+owner's, the higher `seq` wins, and equal `seq`s are settled by the greater
+SHA-256 of the record, so every member settles them alike. The owner's client
+numbers an edition past the highest `seq` it has seen from its own key, never
+from someone else's. `seq` is capped at 2^53; at the cap the client signs at
+the cap again, varying a `nonce` until the record's hash beats the one held,
+so the owner is never locked out of his own policy.
 
 Every client reads it, and four things follow from it and from nothing else:
 which sender's `origin` fields are honoured, which channels carry the
@@ -230,7 +245,10 @@ section 14 decided to make that automatic with S11.
 ### 3.1 The origin field
 
 A mirrored message is a `domain.Message` sent by the bridge with one more
-field, inside the same signed, MLS-encrypted body as the rest:
+field, inside the same MLS-encrypted body as the rest. The field carries its
+own signature by the sender, over the message's id, channel, sender and time
+and the field itself, and is outside the message's signature, so a build
+that predates it still verifies the message:
 
 ```json
 "origin": { "net": "discord", "mid": "<discord message id>", "pid": "<persona id>",
@@ -253,13 +271,23 @@ field, inside the same signed, MLS-encrypted body as the rest:
 The rules every client applies:
 
 1. `origin` is honoured only when the sender's account key is the `bridge` of
-   the guild's current policy, the policy names this `net`, and the channel
-   is one of its rooms or a thread under one. From anyone else the field is
-   ignored and the message is drawn as that sender's own.
+   the guild's current policy (or one of its `former` bridges, for what it
+   dates at or before its `until`), the policy names this `net`, and the
+   channel is one of its rooms or a thread under one. In an `ended` room it is
+   honoured only when `t` is at or before the room's `until`, and under a
+   policy that is `off` only when `t` is at or before `offAt`: past rows stay
+   mirrored, and a bridge that goes on after it was stopped is drawn as
+   itself. From anyone else the field is ignored and the message is drawn as
+   that sender's own.
 2. `name` passes the validation and length cap of an archive author's name.
    `mid` and `pid` are held to fixed shapes. A message whose origin fails any
-   check is drawn as the bridge's own message with a mark that it could not
-   be attributed.
+   check, or that rule 1 does not honour for its time, is drawn as the
+   bridge's own message with a mark that it could not be attributed. So is a
+   message from the bridge in force in one of its rooms, since the room was
+   named, that carries no origin at all: a relay on the sync lane can strip
+   the field unseen, because it is outside the message's signature, and the
+   row would otherwise read as the bridge's own words. A later version of the
+   message signature can cover a flag saying the message has an origin.
 3. A mirrored row always carries the Discord mark. No setting and no link
    removes it. The row is not editable or deletable by anyone but the bridge
    and those who may manage messages, as for any member's message.
@@ -283,11 +311,13 @@ record per author on the meta topic, and again when it changes:
   "bot": false, "roles": ["<concord role id>"], "gone": false }
 ```
 
-It is accepted only from the policy's bridge. The portrait is a small raster
+It is accepted only from the policy's bridge, or from a former bridge it
+lists, which never replaces a record another key signed. The portrait is a small raster
 data URI under the 8 KiB cap of an archive portrait, redrawn by the bridge
 from the Discord avatar and validated by every client as a profile picture
 is. Roles are display only, as in the archive. A guild holds at most 8,192
-personas. The bridge sends at most one update per persona per ten minutes, so
+personas; a former bridge's records stay, for its past rows, but the bridge
+in force makes room by dropping the oldest of them when the cap is reached. The bridge sends at most one update per persona per ten minutes, so
 a Discord user cycling nicknames costs the guild nothing.
 
 `pid` is not the Discord user id. It is

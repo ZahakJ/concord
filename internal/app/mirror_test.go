@@ -456,9 +456,10 @@ func TestOldBuildIgnoresOrigin(t *testing.T) {
 		t.Fatal("an old build would refuse a mirrored message: the origin broke the message signature")
 	}
 	// And when such a build relays it on, the row without its origin is the
-	// bridge's own message, not a forgery and not mirrored.
+	// bridge's own message, marked as unattributed: its Discord author is
+	// unknown, and its words are not the bridge's.
 	seen = w.receive(t, seen)
-	if v := w.drawn(t, seen.ID); v != nil {
+	if v := w.drawn(t, seen.ID); v == nil || !v.Unattributed || v.Name != "" {
 		t.Fatalf("a row without its origin was drawn as %+v", v)
 	}
 	// The origin arrives later from a copy that carries it, and is taken.
