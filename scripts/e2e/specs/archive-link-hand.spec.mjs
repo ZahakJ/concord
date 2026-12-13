@@ -18,18 +18,38 @@ import { fileURLToPath } from "node:url";
 import { test } from "../harness.mjs";
 
 // openCard opens an archived author's card from their name on a row, unless
-// it is open already (the name toggles it).
-async function openCard(app, name) {
+// it is open already (the name toggles it), and checks that the whole card is
+// on screen without the reader scrolling: inside the feed's visible box and
+// the window. Grace is the archive's last row, right above the newest
+// messages, which is where the feed's own pinning used to push a card's top
+// out of view.
+async function openCard(app, name, assert) {
   const card = app.page.locator(".arc-card", { has: app.page.locator(".pname", { hasText: name }) });
   if (await card.count()) return card.first();
   await app.page.locator(".arc-sender", { hasText: name }).first().click();
   await card.first().waitFor();
-  // The feed keeps to its newest message; scroll up as a reader would, so the
-  // whole card is on screen for the shots.
-  await card.first().hover();
-  await app.page.mouse.wheel(0, -300);
-  await app.page.waitForTimeout(250);
+  if (assert) await cardInView(app, card.first(), assert);
   return card.first();
+}
+
+async function cardInView(app, card, assert) {
+  let last = null;
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    last = await card.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const f = el.closest(".feed")?.getBoundingClientRect() || { top: 0, bottom: innerHeight };
+      return { top: r.top, bottom: r.bottom, ftop: f.top, fbottom: f.bottom, vh: innerHeight };
+    });
+    if (last.top >= last.ftop - 0.5 && last.bottom <= last.fbottom + 0.5 && last.top >= 0 && last.bottom <= last.vh) break;
+    await app.page.waitForTimeout(100);
+  }
+  assert.ok(last.top >= last.ftop - 0.5 && last.bottom <= last.fbottom + 0.5 && last.top >= 0 && last.bottom <= last.vh,
+    `the whole card is on screen without scrolling: ${JSON.stringify(last)}`);
+  // And it stays there: nothing re-pins the feed under it a moment later.
+  await app.page.waitForTimeout(600);
+  const again = await card.evaluate((el) => el.getBoundingClientRect().top);
+  assert.ok(Math.abs(again - last.top) < 1, `the card stays put (${last.top} then ${again})`);
 }
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -72,7 +92,7 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   const b = await bashir.open({ viewport: "desktop" });
   await b.openChannel("general", "Benzene");
   await b.page.locator(".arc-sender", { hasText: "Grace" }).first().waitFor({ timeout: 30000 });
-  const bcard = await openCard(b, "Grace");
+  const bcard = await openCard(b, "Grace", assert);
   await shot(b, "unclaimed archive card dark");
   await bcard.getByTestId("arc-claim").click();
   const consent = b.page.getByTestId("claim-consent");
@@ -161,7 +181,7 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await c.openChannel("general", "Benzene");
   const mark = c.page.locator(".arc-linkmark").first();
   await mark.waitFor({ timeout: 30000 });
-  await openCard(c, "Grace");
+  await openCard(c, "Grace", assert);
   const lineEl = c.page.getByTestId("arc-link-line").first();
   await lineEl.waitFor();
   await lineEl.scrollIntoViewIfNeeded();
@@ -180,7 +200,7 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   step("phone: the card and the Link requests view");
   const cp = await chen.open({ viewport: "phone", prefs: { theme: "dark" } });
   await cp.openChannel("general", "Benzene");
-  await openCard(cp, "Grace");
+  await openCard(cp, "Grace", assert);
   await cp.page.getByTestId("arc-link-line").first().waitFor();
   await shot(cp, "linked archive card dark phone");
   await cp.prefs({ theme: "light" });
@@ -189,7 +209,7 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await cp.close();
 
   step("Bashir leaves Grace; everyone sees her unclaimed");
-  await openCard(b, "Grace");
+  await openCard(b, "Grace", assert);
   await b.page.getByRole("button", { name: "Leave this persona" }).click();
   await b.dialog().getByRole("button", { name: "Leave persona" }).click();
   for (const p of [alice, bashir, chen]) {
