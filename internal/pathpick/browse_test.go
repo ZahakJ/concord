@@ -152,6 +152,11 @@ func TestLinkedHome(t *testing.T) {
 		t.Skip("symlinks need privileges on Windows")
 	}
 	base, _ := tree(t)
+	// The temp dir may itself sit under a link; "the real path" means real.
+	base, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	alias := filepath.Join(t.TempDir(), "h")
 	if err := os.Symlink(filepath.Join(base, "home"), alias); err != nil {
 		t.Fatal(err)
