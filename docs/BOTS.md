@@ -328,7 +328,9 @@ model. After the first time, `concord agent` starts it again; keep it running.
 
 A code is good for one agent. Once you approve, the pairing chat admits
 nobody else, for good: revoking the agent does not reopen it, and every device
-of your account holds that seal. Closing the dialog without approving seals the
+of your account holds that seal (it is told live, and again whenever your
+devices greet each other, so one that was off or takes the chat later has it
+too). Closing the dialog without approving seals the
 chat to everyone and drops it, so the code is dead and an account you turned
 down is not left in a chat with you. A pairing you did not approve can be run
 again in the same directory with a new code; an approved one cannot: revoke it
@@ -439,7 +441,8 @@ The owner's app signs a statement that voids its earlier grants, so the
 owner's name comes off the agent for everyone, gives the agents it keeps a
 fresh grant, deletes the `join` lines (each held an invite) and tells the
 agent, which leaves its guilds and will not start again in that directory.
-Then the app drops the pairing chat. Members pass the statement on in their
+Then the app hides the pairing chat but keeps it, so an agent whose machine
+was off still reads the revoke line when it comes back. Members pass the statement on in their
 own announces, so it reaches rooms the owner is not in.
 
 What an agent never has: its owner's keys or account (nothing of the owner's
@@ -451,8 +454,9 @@ Limits worth knowing:
 - The agent's process can read every channel it holds a key for. The channel
   settings above limit what reaches the model. To keep a bot out of a channel
   for certain, restrict the channel.
-- Revoke cannot remove a member. An agent whose machine is off, or one that was
-  tampered with, loses its owner's name everywhere but stays in a guild until
+- Revoke cannot remove a member. An agent whose machine is off stops when it
+  is back and reads the revoke line. One that was tampered with loses its
+  owner's name everywhere but stays in a guild until
   someone who may kick it does.
 - A member who was offline learns of a revoke the next time the owner's app,
   or a member who heard it, announces itself to them.
