@@ -400,6 +400,18 @@
         <span class="live-dot"></span>
         <span class="n">{callState.live ? `Return to call${clock ? ` · ${clock}` : ""}` : callState.label}</span>
       </button>
+    {:else if S.voice && ch && g?.kind === "dm" && !isNotesLike(g) && !g?.evicted}
+      <!-- In a call somewhere else, looking at a person: calling them is one
+           click, and it says what it costs. joinVoice leaves the room we are
+           in cleanly before it rings. -->
+      <button
+        class="ghost iconbtn"
+        aria-label={`Leave ${callLabel || "your call"} and call ${g.name}`}
+        use:tooltip={{ text: `Leave ${callLabel || "your call"} and call ${g.name}` }}
+        onclick={() => onJoinVoice()}
+      >
+        <Icon name="speaker" />
+      </button>
     {:else if S.voice}
       <!-- In a call somewhere else: the sidebar's call line and the floating
            window say which and take you back. A "Start a call" here would

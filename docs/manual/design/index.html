@@ -1383,7 +1383,7 @@ comparing peer IDs, so exactly one side is &quot;polite&quot; and rolls its offe
 A <em>first</em> offer must never be rolled back, though: in WebKit and Chromium alike
 the remote track on that transceiver then never unmutes (WebKit bug 329796),
 and in Safari that is silence. So the polite side holds its first offer to a
-peer for 1.75 s and answers the impolite side's instead. When a first offer was
+peer for 0.95 s and answers the impolite side's instead. When a first offer was
 rolled back anyway, by a client that does not hold, the side whose offer won
 moves its voice to a fresh m-line, which arrives unmuted; a side that had to
 roll back asks the other to do the same. A peer that refuses to yield at all
@@ -1885,6 +1885,27 @@ and TIFF, raw, JPEG XL and JPEG 2000 pictures are held for the person's choice
 (documents, other audio, unknown bytes) is sent as it is; the composer asks
 the core (<code>FileGoesAsIs</code>, from the file's first 64 KiB) and shows a line
 saying so before the send.</p>
+<p><strong>A video carries its own poster.</strong> While a video waits in the composer, the
+renderer draws a poster from its first good frame (<code>frontend/src/lib/poster.js</code>:
+a few moments in the first seconds are tried and the first that is neither
+near-black nor flat wins), at most 960 pixels on its long edge, and measures
+the clip's size and length. <code>SendVideo</code> cleans the poster like any picture,
+holds it to 512 KiB and 1920 pixels a side from its header alone (it is never
+decoded in the core), seals it as a blob of its own and names it in a rider
+right after the unchanged file token (<code>internal/app/poster.go</code>):</p>
+<pre><code>[file](concord://file/v1/...)[lp](concord://lp/v1/&lt;base64url JSON&gt;)
+JSON: [{&quot;po&quot;:&quot;&lt;video blob id&gt;&quot;,&quot;i&quot;:{&quot;b&quot;:&quot;&lt;poster blob id&gt;&quot;,&quot;k&quot;:&quot;&lt;keys&gt;&quot;,&quot;t&quot;:&quot;jpeg&quot;},&quot;w&quot;:640,&quot;h&quot;:360,&quot;d&quot;:6041}]</code></pre>
+<p>The <code>[lp]</code> rider is the retired link-preview form: every release since v0.61
+removes it wherever a body is shown and draws nothing from it, and those
+releases' stores already read <code>i.b</code> out of it as a blob the message names
+(<code>store.BlobIDsIn</code>), so an older member keeps and serves the poster while
+showing the video as it always did. A video sent before the poster was ready,
+or by an older build, has none, and the player shows the clip's own first
+frame. With a poster the player fetches nothing until the video is played.
+The players themselves (<code>VideoAttachment.svelte</code>, <code>AudioAttachment.svelte</code>)
+paint playback position from a requestAnimationFrame loop that runs only
+while something plays, straight into a CSS variable, with no per-frame
+component state.</p>
 <hr>
 <h2 id="12-assets-why-nothing-is-fetched-at-runtime"><a class="anchor" href="#12-assets-why-nothing-is-fetched-at-runtime" aria-hidden="true">#</a>12. Assets: why nothing is fetched at runtime</h2>
 <p>Concord bundles a lot: 3,720 Twemoji SVGs, 143 animated emoji, 101 meme

@@ -12,7 +12,6 @@ import {
   expectBar,
   expectHeard,
   expectRooms,
-  fixme,
   hangUp,
   joinBanner,
   noTwoCalls,
@@ -63,7 +62,7 @@ test("1a: Alice calls Bashir in their DM and he answers", async ({ world, assert
 // The owner's rule (2026-12-12): a decline does not end the caller's room.
 // Alice stays in it, told she is waiting for Bashir; Bashir is offered the
 // call back as a "Join call" banner, and joining from it rings nobody.
-fixme("1b: Bashir declines Alice's DM call; her room stays, and he can join it without a ring", async ({ world, step }) => {
+test("1b: Bashir declines Alice's DM call; her room stays, and he can join it without a ring", async ({ world, step }) => {
   const { peers, dm } = await setup(world);
   const [a, b] = await Promise.all(peers.map((p) => open(p)));
 
@@ -86,7 +85,7 @@ fixme("1b: Bashir declines Alice's DM call; her room stays, and he can join it w
   await expectHeard(b, ["Alice"]);
   await stayQuiet([a, b], 6000);
   await teardown([a, b], peers);
-}, {}, "decline ends the caller's room; reported to the voice builder");
+});
 
 test("1b': a declined DM call is not joined by the decline, and leaves no audio", async ({ world, step }) => {
   const { peers } = await setup(world);
@@ -106,7 +105,7 @@ test("1b': a declined DM call is not joined by the decline, and leaves no audio"
 // The owner's rule (2026-12-12): leaving a DM call does not end it for the
 // other. Bashir, still in it, sees "Waiting for Alice"; Alice gets a "Join
 // call" banner, and going back through it rings nobody.
-fixme("1e: Alice leaves the DM call; Bashir waits for her and she rejoins from the banner without a ring", async ({ world, step }) => {
+test("1e: Alice leaves the DM call; Bashir waits for her and she rejoins from the banner without a ring", async ({ world, step }) => {
   const { peers, dm } = await setup(world);
   const [a, b] = await Promise.all(peers.map((p) => open(p)));
   await startDMCall(a, "Bashir");
@@ -129,7 +128,7 @@ fixme("1e: Alice leaves the DM call; Bashir waits for her and she rejoins from t
   await expectHeard(b, ["Alice"]);
   await expectBar(b, /Voice connected/);
   await teardown([a, b], peers);
-}, {}, "Waiting for / Join call banner not on main yet; reported to the voice builder");
+});
 
 test("1c: Bashir ignores Alice's DM call until it rings out", async ({ world, assert, step }) => {
   const { peers } = await setup(world);
@@ -226,7 +225,7 @@ test("2b: crossing calls — Bashir is being rung and calls Alice back from the 
 // turns round and rings the caller, is not.
 // Fails on main 2026-12-12: Bashir's answer becomes a new call that rings
 // Alice back; reported to the voice builder (agent a9fd3670248afe5ff).
-fixme("9: Alice hangs up while Bashir is answering", async ({ world, step, sleep, waitFor, log }) => {
+test("9: Alice hangs up while Bashir is answering", async ({ world, step, sleep, waitFor, log }) => {
   const { peers } = await setup(world);
   const [a, b] = await Promise.all(peers.map((p) => open(p)));
 
@@ -250,7 +249,7 @@ fixme("9: Alice hangs up while Bashir is answering", async ({ world, step, sleep
   });
   log("Bashir's call ended after the race");
   await teardown([a, b], peers);
-}, {}, "the answer rings the caller back; reported to the voice builder");
+});
 
 // Case 11: the callee's whole app (core and page) restarts mid-call. The caller
 // holds the call behind Reconnecting…; the callee comes back and rejoins from

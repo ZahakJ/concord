@@ -1615,7 +1615,7 @@ comparing peer IDs, so exactly one side is "polite" and rolls its offer back.
 A *first* offer must never be rolled back, though: in WebKit and Chromium alike
 the remote track on that transceiver then never unmutes (WebKit bug 329796),
 and in Safari that is silence. So the polite side holds its first offer to a
-peer for 1.75 s and answers the impolite side's instead. When a first offer was
+peer for 0.95 s and answers the impolite side's instead. When a first offer was
 rolled back anyway, by a client that does not hold, the side whose offer won
 moves its voice to a fresh m-line, which arrives unmuted; a side that had to
 roll back asks the other to do the same. A peer that refuses to yield at all

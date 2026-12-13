@@ -48,7 +48,7 @@ function opensWithAnOffer() {
   };
   const st = window.setTimeout;
   window.setTimeout = function (fn, ms, ...rest) {
-    return st.call(this, fn, ms === 1750 ? 0 : ms, ...rest); // INITIAL_HOLD_MS
+    return st.call(this, fn, ms === 950 ? 0 : ms, ...rest); // INITIAL_HOLD_MS
   };
   const srd = RTCPeerConnection.prototype.setRemoteDescription;
   RTCPeerConnection.prototype.setRemoteDescription = async function (desc) {

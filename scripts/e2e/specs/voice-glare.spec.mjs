@@ -38,7 +38,7 @@ function keepsItsOwnOffer() {
   // It does not hold its first offer back either (INITIAL_HOLD_MS).
   const st = window.setTimeout;
   window.setTimeout = function (fn, ms, ...rest) {
-    return st.call(this, fn, ms === 1750 ? 0 : ms, ...rest);
+    return st.call(this, fn, ms === 950 ? 0 : ms, ...rest);
   };
   for (const m of ["setLocalDescription", "setRemoteDescription"]) {
     const orig = RTCPeerConnection.prototype[m];

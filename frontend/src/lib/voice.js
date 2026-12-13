@@ -39,12 +39,17 @@ const TALK_TAIL_MS = 150;
 // slow-but-alive answer isn't stepped on; short enough that a person doesn't
 // finish saying hello into a dead call.
 const OFFER_TIMEOUT_MS = 3000;
+// How long a connection may sit "disconnected" before we restart ICE. A blip
+// heals inside it; a path that is gone (wifi to cellular) does not, and every
+// second past this is silence. Our side restarts whichever role it holds: a
+// peer that never offers (Pocket) cannot do it for us.
+const DISCONNECT_GRACE_MS = 2000;
 // How long the polite side holds its first offer to a peer, waiting for the
 // impolite side's. Rolling back a first offer breaks the transceiver for good
 // in WebKit and Chromium alike (WebKit bug 329796: the remote track never
 // unmutes, and in Safari that is silence), so the two sides must not both
 // open with an offer. If theirs has not come by then, ours goes.
-const INITIAL_HOLD_MS = 1750;
+const INITIAL_HOLD_MS = 950;
 // How much "Copy call diagnostics" keeps per connection, in memory only.
 const DIAG_SDPS = 10;
 const DIAG_EVENTS = 60;
@@ -847,7 +852,7 @@ export class VoiceMesh {
       // blip that heals itself, so give it a few seconds before spending an
       // attempt; "failed" never heals without an ICE restart.
       const broken =
-        cs === "failed" || (cs === "disconnected" && now - (peer.stateSince || now) > 4000);
+        cs === "failed" || (cs === "disconnected" && now - (peer.stateSince || now) > DISCONNECT_GRACE_MS);
       // Our offer went unanswered while we sat on one of theirs: the far side
       // kept its own offer rather than yielding. Yield instead; one of the
       // two has to, and waiting for it to change its mind wedges the call.

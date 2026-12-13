@@ -104,6 +104,12 @@ export const LOST_MS = 60000;
 // a path that heals inside the minute is a call worth having waited for.
 export const CONNECT_MS = 60000;
 
+// How long one person may sit alone in a DM call's room before it ends on its
+// own. A DM call is a room that lasts while anyone is in it, so the one who
+// left can come back; this is what keeps a forgotten call from holding the
+// microphone open all evening.
+export const SOLO_MS = 5 * 60 * 1000;
+
 // Content of the shared "call-missed" line for a decline. Anything else is the
 // historical "Missed call".
 export const DECLINED = "Declined";
@@ -174,7 +180,7 @@ export function step(st, ev) {
         return { st: { ...back, phase: "active" }, fx: [] };
       }
       if (isRinging(st) && !st.seenAt) return { st: { ...st, seenAt: ev.now }, fx: [] };
-      if (st.phase === "active" && st.aloneSince !== undefined) return { st: together(st), fx: [] };
+      if (st.phase === "active" && st.aloneSince !== undefined && !st.unreachable) return { st: together(st), fx: [] };
       return same;
     case "arrive":
       // A media connection to another account's device is up.
@@ -182,7 +188,12 @@ export function step(st, ev) {
         const { lostAt: _lost, grace: _grace, away: _away, unreachable: _unreach, ...back } = st;
         return { st: { ...back, phase: "active" }, fx: [] };
       }
-      if (st.phase === "active" && st.aloneSince !== undefined) return { st: together(st), fx: [] };
+      if (st.phase === "active" && st.aloneSince !== undefined) {
+        // Somebody came (back). A call that had never been answered (they
+        // declined, then came after all) starts its clock now.
+        if (st.answeredAt === undefined) return { st: { ...together(st), answeredAt: ev.now }, fx: [{ clock: "start" }] };
+        return { st: together(st), fx: [] };
+      }
       if (!isRinging(st) && st.phase !== "joining") return same;
       return { st: { ...st, phase: "active", answeredAt: ev.now }, fx: [{ clock: "start" }] };
     case "declined": {
@@ -191,9 +202,12 @@ export function step(st, ev) {
       // In a group one "no" is not the end of the call: the others may still
       // pick up. It ends when everyone who could answer has said no.
       if (st.group && !ev.everyone) return { st: { ...st, declinedBy }, fx: [{ say: "declined" }] };
+      // Declining is not leaving, and it does not end the call for the one
+      // who placed it: the caller stays in the room, waiting, and either side
+      // can still come to the other. The decline is recorded all the same.
       return {
-        st: { ...st, phase: "ended", outcome: "declined", declinedBy },
-        fx: [{ leave: true }, { wire: DECLINED }, { say: "declined" }],
+        st: { ...st, phase: "active", declinedBy, declined: true, aloneSince: ev.now ?? st.since },
+        fx: [{ wire: DECLINED }, { say: "declined" }],
       };
     }
     case "tick":
@@ -212,9 +226,22 @@ export function step(st, ev) {
         return { st: { ...back, phase: "active", aloneSince: lostAt }, fx: [{ say: "left" }] };
       }
       if (st.phase === "reconnecting" && ev.now - st.lostAt >= (st.grace || GRACE_MS)) {
+        // They never came back from going quiet. That ends nothing for us:
+        // the room stays ours, waiting for them, as it does when they press
+        // End call, until they return or SOLO_MS of being alone runs out.
+        // One we could not reach stays marked: its heartbeat must not count
+        // as them being back (see "present"), or the solo clock never runs.
+        const { lostAt, grace: _grace, away: _away, ...back } = st;
+        return { st: { ...back, phase: "active", aloneSince: lostAt }, fx: [{ say: "left" }] };
+      }
+      if (st.phase === "active" && st.aloneSince !== undefined && ev.now - st.aloneSince >= SOLO_MS) {
         return {
           st: { ...st, phase: "ended", outcome: "ended" },
-          fx: [{ leave: true }, { local: ended(st.lostAt - st.answeredAt) }, { say: "ended" }],
+          fx: [
+            { leave: true },
+            ...(st.answeredAt !== undefined ? [{ local: ended(st.aloneSince - st.answeredAt) }] : []),
+            { say: "alone" },
+          ],
         };
       }
       if (st.phase === "joining" && ev.now - st.since >= CONNECT_MS) {
@@ -231,9 +258,10 @@ export function step(st, ev) {
       if (st.phase === "active" || st.phase === "reconnecting") {
         // Left alone in the room and nobody came back: the call we record is
         // the part somebody else was in.
+        // A call that was declined and never answered records nothing more.
         return {
           st: { ...st, phase: "ended", outcome: "ended" },
-          fx: [{ local: ended((st.aloneSince ?? ev.now) - st.answeredAt) }],
+          fx: st.answeredAt !== undefined ? [{ local: ended((st.aloneSince ?? ev.now) - st.answeredAt) }] : [],
         };
       }
       if (st.phase === "joining") return { st: { ...st, phase: "ended", outcome: "cancelled" }, fx: [] };
@@ -322,7 +350,7 @@ export function step(st, ev) {
 // says it.
 // The other person is back in a call we were alone in.
 function together(st) {
-  const { aloneSince: _alone, ...back } = st;
+  const { aloneSince: _alone, unreachable: _unreach, ...back } = st;
   return back;
 }
 
@@ -547,4 +575,28 @@ export function signalIsFor(verified, blobChannel, ownChannel) {
   if (typeof verified !== "string" || !verified || !ownChannel) return false;
   if (verified !== ownChannel) return false;
   return blobChannel === verified;
+}
+
+// ownDevicePlacedCall: one of OUR devices was in a DM's room first and the
+// other side came in while it was still ringing out, so this is our own
+// outgoing call, whether or not it has connected. A device of ours never
+// rings for it: the owner's desktop said "Avicenna is calling you" for the
+// call his phone placed, once the phone had gone longer without a connection
+// than ownDeviceHolds believes a device with none. A device of ours that sat
+// in the room for longer than a ring before anyone came is not a caller (it
+// is the ghost ownDeviceHolds is about), and the call rings as before.
+//   entries  the room's roster entries { fingerprint, since, ts }
+export function ownDevicePlacedCall(entries, self) {
+  const at = (i) => i.since ?? i.ts ?? 0;
+  const others = entries.filter((i) => i.fingerprint !== self);
+  if (!others.length) return false;
+  const otherSince = Math.min(...others.map(at));
+  return entries.some((i) => i.fingerprint === self && at(i) <= otherSince && otherSince - at(i) < RING_MS);
+}
+
+// callerOf: who a ring names. The first in the room of another account; never
+// ourselves, whose devices may well have been there first.
+export function callerOf(entries, self) {
+  const at = (i) => i.since ?? i.ts ?? 0;
+  return [...entries].filter((i) => i.fingerprint !== self).sort((a, b) => at(a) - at(b))[0]?.fingerprint || "";
 }

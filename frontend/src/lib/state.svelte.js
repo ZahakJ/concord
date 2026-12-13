@@ -68,6 +68,8 @@ import {
   sharersOf,
   ghostsToReap,
   ownDeviceHolds,
+  ownDevicePlacedCall,
+  callerOf,
   oneDevicePerPerson,
   lingeringDevices,
   FAILED_DROP_MS,
@@ -4849,68 +4851,7 @@ function initEvents() {
     }
 
     // Additionally drive the WebRTC mesh + sounds for the room we're actually in.
-    if (S.voice && v.channelId === S.voice.channelId) {
-      // Another device of ours in the same room is the call moving between
-      // them, never someone to connect to: the two would play each other's
-      // microphones into one room.
-      if (v.action === "join" && v.fingerprint && v.fingerprint === S.identity?.fingerprint) return;
-      if (v.action === "join") {
-        // THE DOOR. We are inside a locked room and somebody has announced
-        // themselves who is not on the admitted set — a walk-in. Their client
-        // may have skipped the knock for any reason, honest or not; it does not
-        // matter, because the thing they came for is on this side of the
-        // refusal. We do not create a peer connection for them, we put them on
-        // the door card so somebody can let them in, and we tell them once that
-        // that is what happened.
-        if (
-          isCallLocked(v.channelId) &&
-          v.fingerprint &&
-          v.fingerprint !== S.identity.fingerprint &&
-          !isAdmitted(v.channelId, v.fingerprint) &&
-          // Not somebody we are already connected to. Presence is a HEARTBEAT:
-          // everyone in the room re-announces "join" every few seconds, so
-          // without this the gate would turn on the people already inside and
-          // the room would throw itself out one beat at a time.
-          !S.voicePeerFpr[v.from] &&
-          // And not while we are the new arrival ourselves. A peer that has
-          // just walked into a room is in no position to police its door: its
-          // roster is seconds old, and every established peer's next heartbeat
-          // would look to it like a walk-in. See noteCallJoined.
-          isDoorkeeper()
-        ) {
-          noteKnock(v.channelId, v.fingerprint);
-          // Not for a browser guest: a guest's socket is held by ONE node and
-          // that node's own guest door (voice.go noteGuestDoor / decideGuest)
-          // is what admits or refuses them. Telling them twice, through two
-          // mechanisms, is how they end up refused by one and let in by the
-          // other. The mesh refusal above still applies to them.
-          if (!isGuestFpr(v.fingerprint) && !refusedRecently(v.channelId, v.fingerprint)) {
-            api.signalCall(v.channelId, "door", v.fingerprint).catch(() => {});
-          }
-          return;
-        }
-        // A chime per ARRIVAL, not per person present. Presence is a heartbeat:
-        // walking into a room of five means five "join" announcements land in
-        // the first second, and each one was a fresh fingerprint, so the fifth
-        // person in heard five chimes and the ruder the room the ruder the
-        // entrance. The first roster is a baseline. `callSettled()` is the same
-        // grace the door already stands down for — everyone visible in those
-        // four seconds was there before we were.
-        // A peer every offer to failed is off the stage for a while (see the
-        // roster ticker below); its heartbeat alone does not bring it back.
-        if (shunned[v.from] && Date.now() < shunned[v.from].until) return;
-        // …and none for a person already here on another device: that is
-        // their call moving to this one, not an arrival.
-        const sameAccount = Object.values(S.voicePeerFpr).includes(v.fingerprint);
-        if (!S.voicePeerFpr[v.from] && callSettled() && !sameAccount) playVoiceJoin();
-        S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: v.fingerprint };
-        refreshParticipants();
-        replayHeldSignals(v.from);
-        S.voice.mesh.handlePresence(v.from, v.action);
-      } else {
-        dropVoicePeer(v.from);
-      }
-    }
+    if (S.voice && v.channelId === S.voice.channelId) meshPresence(v);
   });
   // A verified contact is offering to add us to their guild. We show it; we
   // never join on their say-so.
@@ -5434,7 +5375,15 @@ export function callHealth() {
   }
   const others = S.voiceParticipants;
   // Alone in the room is not a fault. The mesh is up; there is nobody on it.
-  if (!others.length) return { state: "connected", ...CALL_STATE.connected, live: true };
+  // In a DM's room that is somebody to wait for, and the bar says who.
+  if (!others.length) {
+    const g = dmOf(S.voice.channelId);
+    if (g) {
+      const label = isGroupDM(g) ? "Waiting for the others…" : `Waiting for ${g.name || "them"}…`;
+      return { state: "connected", label, tone: "ok", live: true, waiting: true };
+    }
+    return { state: "connected", ...CALL_STATE.connected, live: true };
+  }
   const st = (p) => S.voicePeerStatus[p]?.state;
   if (others.some((p) => st(p) === "connected")) {
     return { state: "connected", ...CALL_STATE.connected, live: true };
@@ -5558,6 +5507,84 @@ export async function copyCallDiagnostics() {
     flash("Call diagnostics copied", "success");
   } catch {
     flash("Couldn't copy the call diagnostics", "error");
+  }
+}
+
+// meshPresence drives the WebRTC mesh and its sounds from one presence event
+// of the room we are in.
+function meshPresence(v) {
+  // Another device of ours in the same room is the call moving between
+  // them, never someone to connect to: the two would play each other's
+  // microphones into one room.
+  if (v.action === "join" && v.fingerprint && v.fingerprint === S.identity?.fingerprint) return;
+  if (v.action === "join") {
+    // THE DOOR. We are inside a locked room and somebody has announced
+    // themselves who is not on the admitted set — a walk-in. Their client
+    // may have skipped the knock for any reason, honest or not; it does not
+    // matter, because the thing they came for is on this side of the
+    // refusal. We do not create a peer connection for them, we put them on
+    // the door card so somebody can let them in, and we tell them once that
+    // that is what happened.
+    if (
+      isCallLocked(v.channelId) &&
+      v.fingerprint &&
+      v.fingerprint !== S.identity.fingerprint &&
+      !isAdmitted(v.channelId, v.fingerprint) &&
+      // Not somebody we are already connected to. Presence is a HEARTBEAT:
+      // everyone in the room re-announces "join" every few seconds, so
+      // without this the gate would turn on the people already inside and
+      // the room would throw itself out one beat at a time.
+      !S.voicePeerFpr[v.from] &&
+      // And not while we are the new arrival ourselves. A peer that has
+      // just walked into a room is in no position to police its door: its
+      // roster is seconds old, and every established peer's next heartbeat
+      // would look to it like a walk-in. See noteCallJoined.
+      isDoorkeeper()
+    ) {
+      noteKnock(v.channelId, v.fingerprint);
+      // Not for a browser guest: a guest's socket is held by ONE node and
+      // that node's own guest door (voice.go noteGuestDoor / decideGuest)
+      // is what admits or refuses them. Telling them twice, through two
+      // mechanisms, is how they end up refused by one and let in by the
+      // other. The mesh refusal above still applies to them.
+      if (!isGuestFpr(v.fingerprint) && !refusedRecently(v.channelId, v.fingerprint)) {
+        api.signalCall(v.channelId, "door", v.fingerprint).catch(() => {});
+      }
+      return;
+    }
+    // A chime per ARRIVAL, not per person present. Presence is a heartbeat:
+    // walking into a room of five means five "join" announcements land in
+    // the first second, and each one was a fresh fingerprint, so the fifth
+    // person in heard five chimes and the ruder the room the ruder the
+    // entrance. The first roster is a baseline. `callSettled()` is the same
+    // grace the door already stands down for — everyone visible in those
+    // four seconds was there before we were.
+    // A peer every offer to failed is off the stage for a while (see the
+    // roster ticker below); its heartbeat alone does not bring it back.
+    if (shunned[v.from] && Date.now() < shunned[v.from].until) return;
+    // …and none for a person already here on another device: that is
+    // their call moving to this one, not an arrival.
+    const sameAccount = Object.values(S.voicePeerFpr).includes(v.fingerprint);
+    if (!S.voicePeerFpr[v.from] && callSettled() && !sameAccount) playVoiceJoin();
+    S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: v.fingerprint };
+    refreshParticipants();
+    replayHeldSignals(v.from);
+    S.voice.mesh.handlePresence(v.from, v.action);
+  } else {
+    dropVoicePeer(v.from);
+  }
+}
+
+// meetRoster connects, at once, to everyone the roster already shows in the
+// room we have just joined, instead of waiting for each one's next heartbeat
+// (or its reaction to ours): the side whose turn it is to offer can then offer
+// in the first moment, which is most of a call's time to first audio. The same
+// gates apply as for a heartbeat (meshPresence).
+export function meetRoster(channelId) {
+  if (!S.voice || S.voice.channelId !== channelId) return;
+  for (const [pid, info] of Object.entries(own(S.voiceRosters, channelId) || {})) {
+    if (pid === S.identity?.peerId || S.voice.mesh.peers?.has(pid)) continue;
+    meshPresence({ channelId, from: pid, fingerprint: info.fingerprint, action: "join" });
   }
 }
 
@@ -5986,6 +6013,7 @@ function sayCallOutcome(channelId, what, by) {
   else if (what === "unreachable") flash(`${who} is offline — they'll see a missed call`, "info");
   else if (what === "ended") flash(`${who} ended the call`, "info");
   else if (what === "left") flash(`${who} left the call`, "info");
+  else if (what === "alone") flash("Call ended — nobody came back", "info");
   else if (what === "failed") flash(`Couldn't connect the call with ${g?.name || "them"}`, "info");
 }
 
@@ -6033,10 +6061,12 @@ function dmRosterChanged(channelId, v = null) {
   const self = S.identity?.fingerprint;
   const otherSince = Math.min(...entries.filter((i) => i.fingerprint !== self).map((i) => i.since || i.ts));
   const selfIn = entries.some((i) => i.fingerprint === self && ownDeviceHolds(i, otherSince, now));
+  // Our own outgoing call, placed from another device: never a ring here.
+  const ourCall = ownDevicePlacedCall(entries, self);
   const st = own(S.calls, channelId);
   // Answered on another of our devices, or in another window of this node:
   // stop ringing here now, not when the ring times out.
-  if ((selfIn || heldOnOtherPage(channelId)) && st?.phase === "incoming") {
+  if ((selfIn || ourCall || heldOnOtherPage(channelId)) && st?.phase === "incoming") {
     callEvent(channelId, { type: "reset" });
     return;
   }
@@ -6046,19 +6076,19 @@ function dmRosterChanged(channelId, v = null) {
   if (selfIn && others.size && entries.some((i) => i.fingerprint === self && (i.links === undefined || i.links > 0))) {
     oursAlready[channelId] = true;
   }
-  if (selfIn || heldOnOtherPage(channelId) || !others.size) return;
+  if (selfIn || ourCall || heldOnOtherPage(channelId) || !others.size) return;
   // A 1:1 stays up for the person still in it when the other leaves. That is
   // a call to go back to (the header's "Live · Join"), not one to ring for:
   // one of our devices has already been in it.
   if (own(oursAlready, channelId)) return;
   if (!st || st.phase === "idle") {
-    // The caller is whoever was in the room first, as far as we heard it.
-    const first = Object.values(roster).sort((a, b) => (a.since || a.ts) - (b.since || b.ts))[0];
+    // The caller is whoever of the others was in the room first, as far as
+    // we heard it: never ourselves.
     callEvent(channelId, {
       type: "ring",
       now,
       group: isGroupDM(g),
-      caller: first?.fingerprint || [...others][0],
+      caller: callerOf(entries, self) || [...others][0],
       answeredElsewhere: others.size > 1,
     });
   } else if (others.size > 1) {
@@ -6114,8 +6144,17 @@ export function joinedDMCall(channelId) {
   if (!g) return false;
   oursAlready[channelId] = true;
   const now = Date.now();
+  const answered = now - (answering[channelId] || 0) < 15000;
+  delete answering[channelId];
   if (otherAccounts(channelId).size) {
     callEvent(channelId, { type: "join-existing", now, group: isGroupDM(g) });
+  } else if (answered) {
+    // We pressed Answer as they hung up: the room is empty. That is a missed
+    // call, and walking into the room must not ring them back as a new one.
+    callEvent(channelId, { type: "reset" });
+    flash(`${isGroupDM(g) ? "They" : g.name || "They"} hung up`, "info");
+    S.callEnd = channelId;
+    return "gone";
   } else {
     const reachable = isGroupDM(g) || !g.dmPeer ? true : !!g.dmPeerOnline;
     // A fresh dial: a previous call in this DM that ended is history.
@@ -6144,8 +6183,12 @@ export function declineCall(channelId) {
   callEvent(channelId, { type: "decline" });
 }
 export function acceptingCall(channelId) {
+  answering[channelId] = Date.now();
   callEvent(channelId, { type: "accept" });
 }
+// When each DM call was answered here, so joining a room the caller has just
+// left reads as the missed call it is, not as us placing a new one.
+const answering = {};
 
 // The DM call our own side is ringing out on, if any — for the stage's pill.
 export function outgoingRing() {
