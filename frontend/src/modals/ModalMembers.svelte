@@ -25,6 +25,8 @@
   import { api } from "../lib/api.js";
   import { PERM, PERM_LIST, has } from "../lib/perms.js";
   import { moderationItems } from "../lib/moderation.svelte.js";
+  import { longpress, haptic } from "../lib/touch.js";
+  import { syncLayer } from "../lib/navstack.svelte.js";
 
   let { onClose } = $props();
 
@@ -112,6 +114,52 @@
     else flash(`${add ? "Gave" : "Took"} ${roleName(roleID)} ${add ? "to" : "from"} ${ok} member${ok === 1 ? "" : "s"}`, "success");
   }
 
+  // ---- the phone's list ----
+  // A phone gets a native list, not the table: one row per member, roles on
+  // the secondary line, filter chips for the common filters. Selecting is a
+  // mode, entered by a long-press, with an action bar in place of the search;
+  // outside it a tap opens the member's actions and no checkbox is drawn.
+  const phone = $derived(S.isMobile);
+  const selecting = $derived(phone && picked.size > 0);
+  syncLayer("members-select", () => selecting, () => (picked = new Set()));
+  let pressedAt = 0;
+  function longRow(m, el) {
+    if (!canAssign) return rowMenu(el, m);
+    pressedAt = Date.now();
+    haptic("medium");
+    toggle(m.fingerprint);
+  }
+  function tapRow(m, el) {
+    // The click a lifted long-press synthesizes is not a second tap.
+    if (Date.now() - pressedAt < 600) return;
+    if (selecting) toggle(m.fingerprint);
+    else rowMenu(el, m);
+  }
+  function roleMenu(el, add) {
+    openContextMenu(
+      { preventDefault() {}, stopPropagation() {} },
+      roles.map((r) => ({ label: r.name, onClick: () => bulkRole(r.id, add) })),
+      { title: add ? "Give role" : "Take role", anchorEl: el },
+    );
+  }
+  const standing = (m) =>
+    [
+      m.isOwner && "Owner",
+      m.isHeir && "Heir",
+      m.pending && "Invited",
+      m.mutedUntil > Date.now() / 1000 && "Muted",
+    ].filter(Boolean);
+  const secondLine = (m) => {
+    const rs = (m.roleIds || []).map(roleName).filter(Boolean);
+    if (rs.length) return rs.join(", ");
+    return m.username && m.username !== m.name ? m.username : "";
+  };
+  const chips = $derived([
+    { value: "", label: "Everyone", n: S.members.length },
+    { value: "none", label: "No role" },
+    ...roles.map((r) => ({ value: r.id, label: r.name, color: r.color })),
+  ]);
+
   function rowMenu(el, m) {
     const items = moderationItems(m);
     const extra = [
@@ -141,6 +189,23 @@
 </script>
 
 <RailShell title="Members" wide {onClose}>
+  {#if selecting}
+    <!-- The contextual action bar: it stands where the search was. -->
+    <div class="cab" role="toolbar" aria-label="Selection">
+      <button class="cab-x" aria-label="Leave select mode" onclick={() => (picked = new Set())}>
+        <Icon name="close" size={18} />
+      </button>
+      <strong class="cab-n">{picked.size} selected</strong>
+      <button class="cab-b" onclick={toggleAll}>{picked.size === rows.length ? "None" : "All"}</button>
+      <button class="cab-b" disabled={busy || !roles.length} onclick={(e) => roleMenu(e.currentTarget, true)}>Give role</button>
+      <button class="cab-b" disabled={busy || !roles.length} onclick={(e) => roleMenu(e.currentTarget, false)}>Take role</button>
+    </div>
+  {:else if phone}
+    <label class="search">
+      <Icon name="search" size={16} />
+      <input bind:value={q} placeholder="Search members" aria-label="Search members" data-no-initial-focus />
+    </label>
+  {:else}
   <div class="bar">
     <label class="search">
       <Icon name="search" size={14} />
@@ -166,7 +231,20 @@
     </div>
   </div>
 
-  {#if canAssign && picked.size > 0}
+  {/if}
+  {#if phone}
+  <!-- Kept under the action bar too, so the sheet does not jump. -->
+    <div class="chips" role="radiogroup" aria-label="Filter members">
+      {#each chips as c (c.value)}
+        <button class="chip" role="radio" aria-checked={roleFilter === c.value} onclick={() => (roleFilter = c.value)}>
+          {#if c.color}<span class="chip-dot" style="--rc:{c.color}"></span>{/if}
+          {c.label}{#if c.n != null}<span class="chip-n">{c.n}</span>{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if canAssign && picked.size > 0 && !phone}
     <!-- The bulk bar only exists while a selection does; a permanently parked
          row of disabled controls reads as broken. -->
     <div class="bulk" role="group" aria-label="Bulk role actions">
@@ -192,6 +270,37 @@
     <p class="muted empty">
       {q.trim() || roleFilter ? "Nobody here matches that." : "Nobody else is in this guild yet."}
     </p>
+  {:else if phone}
+    <div class="m-list" role="list">
+      {#each rows as m (m.fingerprint)}
+        {@const two = secondLine(m)}
+        {@const tags = standing(m)}
+        <div
+          class="m-row"
+          class:sel={picked.has(m.fingerprint)}
+          role="listitem"
+          data-menu-row
+          use:longpress={{ handler: (e) => longRow(m, e?.target?.closest?.(".m-row")) }}
+          onclick={(e) => tapRow(m, e.currentTarget)}
+          onkeydown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), tapRow(m, e.currentTarget))}
+          tabindex="0"
+        >
+          {#if selecting}
+            <span class="m-check" role="checkbox" aria-checked={picked.has(m.fingerprint)} aria-label={`Select ${m.name || "member"}`}>
+              {#if picked.has(m.fingerprint)}<Icon name="check" size={16} />{/if}
+            </span>
+          {:else}
+            <Avatar name={m.name || m.fingerprint} image={m.avatar} emoji={m.emoji} color={m.color} size={40} />
+          {/if}
+          <span class="m-txt">
+            <span class="m-1">{m.name || "Unknown"}</span>
+            {#if two}<span class="m-2">{two}</span>{/if}
+          </span>
+          {#if tags.length}<span class="m-meta" title={tags.includes("Muted") ? mutedTitle(m.mutedUntil) : undefined}>{tags.join(" · ")}</span>{/if}
+        </div>
+      {/each}
+    </div>
+    {#if rows.length !== S.members.length}<p class="muted foot">{rows.length} of {S.members.length}</p>{/if}
   {:else}
     <div class="tbl-wrap">
       <table class="tbl">
@@ -282,12 +391,7 @@
         </tbody>
       </table>
     </div>
-    <!-- Stated rather than faked: nothing in MLS records WHEN a member joined,
-         so a "Joined" column would have to be invented. -->
-    <p class="muted foot">
-      {rows.length} of {S.members.length} shown. Concord keeps no join dates — the group's
-      membership is a live fact, not a ledger of arrivals.
-    </p>
+    {#if rows.length !== S.members.length}<p class="muted foot">{rows.length} of {S.members.length} shown</p>{/if}
   {/if}
 </RailShell>
 
@@ -631,5 +735,152 @@
   .empty {
     text-align: center;
     padding: var(--sp-5) 0;
+  }
+
+  /* ---- the phone's list (S.isMobile only) ---- */
+  .chips {
+    display: flex;
+    gap: var(--sp-2);
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 calc(-1 * var(--sp-1));
+    padding: 0 var(--sp-1);
+  }
+  .chips::-webkit-scrollbar {
+    display: none;
+  }
+  .chip {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 var(--sp-3);
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid var(--border-strong);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--fs-compact);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .chip[aria-checked="true"] {
+    border-color: transparent;
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+  }
+  .chip-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--rc);
+  }
+  .chip-n {
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .chip[aria-checked="true"] .chip-n {
+    color: inherit;
+  }
+  .m-list {
+    display: flex;
+    flex-direction: column;
+    margin: 0 calc(-1 * var(--sp-3));
+  }
+  .m-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    min-height: 56px;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background var(--dur-quick) ease;
+  }
+  .m-row:active,
+  .m-row:global(.lp-press) {
+    background: var(--bg-hover);
+  }
+  .m-row.sel {
+    background: var(--accent-soft);
+  }
+  .m-check {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 2px solid var(--border-strong);
+    color: var(--accent-fg);
+  }
+  .m-row.sel .m-check {
+    border-color: transparent;
+    background: var(--accent);
+  }
+  .m-txt {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .m-1 {
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .m-2 {
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .m-meta {
+    flex: none;
+    font-size: var(--fs-small);
+    color: var(--text-faint);
+  }
+  .cab {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 48px;
+    margin: 0 calc(-1 * var(--sp-2));
+    padding: 0 var(--sp-1);
+    border-radius: var(--radius-md);
+    background: var(--accent-soft);
+  }
+  .cab-x {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    background: none;
+    border: 0;
+    color: var(--text);
+  }
+  .cab-n {
+    flex: 1;
+    font-size: var(--fs-ui);
+    font-weight: 600;
+  }
+  .cab-b {
+    min-height: 40px;
+    padding: 0 var(--sp-2);
+    background: none;
+    border: 0;
+    color: var(--accent-hover);
+    font-weight: 600;
+    font-size: var(--fs-compact);
+  }
+  .cab-b:disabled {
+    color: var(--text-faint);
   }
 </style>
