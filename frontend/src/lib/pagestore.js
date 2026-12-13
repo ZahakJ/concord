@@ -11,10 +11,9 @@
 //     ALLOWLIST (DEVICE_LOCAL, DEVICE_SESSION below), each value a number or
 //     one of a fixed set of words, never used as markup, style, a URL or code.
 //     An allowlisted key holding anything but its one shape is deleted when
-//     the page loads (sweepPageStorage). Any other key is the account's, left
-//     by an older build (or by this one, downgraded and upgraded again): it is
-//     carried into the sealed store at the next unlock and deleted then, never
-//     before. Nothing reads such a key from page storage in the meantime.
+//     the page loads (sweepPageStorage). Any other key is left for the next
+//     unlock, which carries it (the first time on a device; after that only a
+//     draft) and deletes it; nothing reads it from page storage before.
 //     The one value of an account's on the allowlist is the web build's
 //     per-start key to the core (lib/api.js), which the page needs to reach
 //     the core at all.
@@ -27,11 +26,12 @@
 //     typing costs a Map write and nothing else.
 //
 // Values from page storage written by older builds are carried into the
-// sealed store at unlock and deleted once the core has them (migrateLegacy,
-// openAccountStore). The first time on a device (no MIGRATED marker) a value
-// the core already holds under the same name is merged with it field by
-// field, the newer of two stamped entries winning; after that (an older build
-// ran in between) the core's side wins every conflict.
+// sealed store at the first unlock and deleted once the core has them
+// (migrateLegacy, openAccountStore); a value the core already holds under the
+// same name is merged with it field by field, the newer of two stamped
+// entries winning. After that only drafts are carried, where the core has
+// none: page storage is writable by anyone who can open the page before
+// unlock, and a draft is the one value that can do nothing unseen.
 //
 // Plain JS, no Svelte: the node tests import it.
 
@@ -263,6 +263,16 @@ function refuse(k) {
   }
 }
 
+let full = false;
+const fullHooks = new Set();
+// onStoreFull runs fn when the core refuses a batch for its totals (no one
+// value at fault): nothing more is saved until something is deleted. Told
+// once until a batch lands again. Returns an unsubscribe.
+export function onStoreFull(fn) {
+  fullHooks.add(fn);
+  return () => fullHooks.delete(fn);
+}
+
 // onRefused runs fn(key) the first time a value cannot be kept, until it
 // changes into one that can. Returns an unsubscribe.
 export function onRefused(fn) {
@@ -275,6 +285,7 @@ export function onRefused(fn) {
 // without it. Resolves to what did not land (empty when all did), with the
 // error that stopped it.
 async function sendBatch(write, set, del) {
+  const dropped = [];
   const pieces = [];
   let cur = { set: {}, del: [] };
   let size = 0;
@@ -304,6 +315,7 @@ async function sendBatch(write, set, del) {
           delete piece.set[k];
           piece.del = piece.del.filter((x) => x !== k);
           inflight.delete(k);
+          dropped.push(k);
           refuse(k);
           if (!Object.keys(piece.set).length && !piece.del.length) break;
           continue;
@@ -313,11 +325,11 @@ async function sendBatch(write, set, del) {
           Object.assign(rest.set, p.set);
           rest.del.push(...p.del);
         }
-        return { rest, error: e };
+        return { rest, error: e, dropped };
       }
     }
   }
-  return { rest: null, error: null };
+  return { rest: null, error: null, dropped };
 }
 
 // flushAccountStore sends what has changed. What the core refuses or never
@@ -336,11 +348,27 @@ export function flushAccountStore() {
     const { rest, error } = await sendBatch(writer.write, batch.set, batch.del);
     if (!rest) {
       failures = 0;
+      full = false;
       return;
+    }
+    putBack(rest);
+    if (error?.code === "page-value-bounds") {
+      // The table's totals: sending the same again cannot help. Kept, said
+      // once, and tried again with the next change.
+      if (!full) {
+        full = true;
+        for (const fn of fullHooks) {
+          try {
+            fn();
+          } catch (e) {
+            console.error("page store: full hook", e);
+          }
+        }
+      }
+      throw error;
     }
     // Kept, and tried again later: sooner after one failure, at most every
     // half minute while the core keeps refusing (the App Lock gate is shut).
-    putBack(rest);
     failures++;
     if (opened) retry(Math.min(30000, FLUSH_MAX_MS * 2 ** (failures - 1)));
     throw error;
@@ -502,11 +530,26 @@ export function mergeLegacy(core, legacy, useStamps) {
   return core;
 }
 
+// DRAFT_PREFIXES: what is still carried once a device has migrated. A draft
+// only fills a composer the person can see, so a value planted in page
+// storage before unlock can do nothing there unseen.
+const DRAFT_PREFIXES = ["concord.draft.", "concord.compose."];
+
 // migrateLegacy works out what older builds left in page storage, as values
-// to write to the core: every localStorage key that is not on the device
-// allowlist, merged with what the core holds under the same name. It deletes
-// nothing: the caller deletes the keys once the core has the values.
-// Returns { set: {key: value}, carried: [keys to delete then] }.
+// to write to the core. It deletes nothing: the caller deletes the keys once
+// the core has the values. Returns { set: {key: value}, carried: [keys to
+// delete then] }.
+//
+// The first time on a device (no MIGRATED marker) every localStorage key not
+// on the device allowlist is carried, merged with what the core holds under
+// the same name (mergeLegacy, stamps compared). After that, page storage is
+// whatever anyone who could open the page before unlock wrote there: only a
+// draft is carried, as plain text, and only where the core has none; every
+// other key is deleted unread. (A setting changed while an older build ran
+// is lost: said in the release notes.)
+//
+// A value over the core's bound is neither carried nor deleted: it stays in
+// page storage, and onRefused is told.
 export function migrateLegacy(values, local = globalThis.localStorage, session = globalThis.sessionStorage) {
   const set = {};
   const carried = [];
@@ -514,11 +557,20 @@ export function migrateLegacy(values, local = globalThis.localStorage, session =
     const first = local?.getItem(MIGRATED) !== "1";
     for (const k of keysOf(local || { length: 0 })) {
       if (Object.hasOwn(DEVICE_LOCAL, k)) continue;
-      carried.push(k);
       const v = local.getItem(k);
-      if (v == null || !/^[\x21-\x7e]{1,200}$/.test(k)) continue; // a name the core cannot keep
-      const merged = mergeLegacy(values.get(k), v, first);
-      if (merged !== values.get(k)) set[k] = merged;
+      const keepable = v != null && /^[\x21-\x7e]{1,200}$/.test(k);
+      if (keepable && !fits(v) && (first || DRAFT_PREFIXES.some((p) => k.startsWith(p)))) {
+        refuse(k);
+        continue;
+      }
+      carried.push(k);
+      if (!keepable) continue; // a name the core cannot keep
+      if (first) {
+        const merged = mergeLegacy(values.get(k), v, true);
+        if (merged !== values.get(k)) set[k] = merged;
+      } else if (DRAFT_PREFIXES.some((p) => k.startsWith(p)) && !values.has(k) && v) {
+        set[k] = v;
+      }
     }
   } catch {
     /* storage blocked: nothing to carry */
@@ -536,12 +588,13 @@ export function migrateLegacy(values, local = globalThis.localStorage, session =
 
 // carryLegacy writes what migrateLegacy found to the core and, only once it
 // has all of it, deletes the old keys and marks the device. If the write
-// fails, page storage is left as it was for the next unlock.
+// fails, page storage is left as it was for the next unlock. A value the core
+// names as out of bounds stays in page storage too.
 async function carryLegacy(io, set, carried, local = globalThis.localStorage) {
-  const { rest } = await sendBatch(io.write, set, []);
+  const { rest, dropped } = await sendBatch(io.write, set, []);
   if (rest) return false;
   try {
-    for (const k of carried) local.removeItem(k);
+    for (const k of carried) if (!dropped.includes(k)) local.removeItem(k);
     local.setItem(MIGRATED, "1");
   } catch {
     /* storage blocked */
@@ -692,4 +745,5 @@ export async function closeAccountStore() {
   dirty.clear();
   inflight.clear();
   refused.clear();
+  full = false;
 }

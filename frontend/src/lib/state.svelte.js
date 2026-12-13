@@ -106,6 +106,7 @@ import {
   onAccountOpen,
   onAccountChange,
   onRefused,
+  onStoreFull,
   openAccountStore,
   closeAccountStore,
   applyRemoteValues,
@@ -1039,6 +1040,12 @@ const ADOPT = {
 ADOPT["concord.mutes"] = ADOPT["concord.notifs"];
 onAccountChange((keys) => {
   for (const fn of new Set(keys.map((k) => ADOPT[k]).filter(Boolean))) fn();
+});
+
+// The account's saved values are at the core's totals: nothing more is kept
+// until something goes. Said once, until a save lands again.
+onStoreFull(() => {
+  flash("Drafts and settings can't be saved: this account's store is full. Send or delete some long drafts.", "error");
 });
 
 // A value the core cannot keep (over its bound): said once, for a draft, so
