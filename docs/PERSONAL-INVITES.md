@@ -1582,11 +1582,36 @@ worker's script (`main_web.go` `noServiceWorker`), and a frontend test fails
 on any registration call. IndexedDB keeps only the meme recipes, sealed with
 AES-GCM under a key the core derives from the account's data key and releases
 to its unlocked session (`PageKey`).
+The one value of an account's left in page storage is the web build's
+per-start API key, which the page needs to reach the core at all (sections 4
+and 8 of the review).
+Old values are carried at every unlock, not once: a key that is not on the
+allowlist is merged into the sealed store (field by field for JSON objects,
+by id for lists of entries) and deleted from page storage only after the core
+has accepted the write; until then, and before any unlock, it is never
+deleted. The first time on a device a stamped entry that is newer wins a
+conflict; after that (an older build ran in between and wrote page storage
+again) the sealed side wins. A plain value such as a draft carries no stamp,
+so on a conflict the sealed one is kept.
+This carry is safe while a device holds one account. Once there are several,
+page storage written in one account's session would be carried into the next
+one unlocked; the carry must then be limited to the device's single
+pre-multi-account owner, or end (S12).
+The core names a value past its bound, and the page sets that one aside
+(with a toast for a draft) and saves the rest; the page counts bytes as the
+core does. A hidden page saves with an ordinary request; only a page going
+away uses keepalive, for batches under 60 KiB, and puts the batch back if the
+request is refused. Each accepted write is announced on the event stream to
+the account's other open pages, which take it into their copy (merged field
+by field with anything they have not yet saved); the outbox's send claims
+are kept in the core and taken atomically (`ClaimSends`). A held device-link
+code expires after ten minutes. `/rpc` bodies are capped at 48 MiB.
 *Tests:* headless browser: after typing a draft and reloading, the draft is
-restored and no page-storage value contains its text; a planted
-non-allowlisted key is deleted at load; a build containing a service-worker
-registration fails; existing drafts are migrated once and then removed from
-page storage.
+restored and no page-storage value contains its text; a build containing a
+service-worker registration fails; existing drafts are carried over and then
+removed from page storage. Node: a refused first write leaves page storage
+as it was; one oversize value does not stop the rest saving; a hide flush
+keeps what it could not send; another page's change is merged.
 
 **S2. Importer.** The owner-local author map (6.1); real picture dimensions;
 the import report prints text, page and media sizes; `plan` flags authors who
@@ -1962,7 +1987,10 @@ port's page is also served before unlock, and its storage is as readable.
    values (zoom, window state, the picker's last choice), each parsed as a
    number or one of a fixed set of words and never used as markup, style, a
    URL or code. A session in account A therefore cannot plant something that
-   runs in B's. Anything else found there is deleted at load.
+   runs in B's. Anything else found there is deleted at load. (As built in
+   S1: anything else is carried into the unlocked account's sealed store and
+   deleted then; nothing reads it from page storage before. The web build's
+   per-start API key is on the allowlist.)
 3. **No service worker, ever, on this origin.** None is registered today; the
    page's CSP gains `worker-src 'none'`, and a test fails the build if a
    registration call appears. A service worker would outlive a switch and sit

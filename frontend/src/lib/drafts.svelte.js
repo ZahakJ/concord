@@ -12,7 +12,7 @@
 // account's values arrive so a reload shows the marks immediately.
 
 import { own } from "./lookup.js";
-import { acct, onAccountOpen } from "./pagestore.js";
+import { acct, onAccountOpen, onAccountChange } from "./pagestore.js";
 
 const PREFIX = "concord.draft.";
 
@@ -30,6 +30,15 @@ function seed() {
   }
 }
 onAccountOpen(seed);
+// Another page of the account wrote or cleared drafts: the marks follow.
+onAccountChange((keys) => {
+  for (const k of keys) {
+    if (!k.startsWith(PREFIX)) continue;
+    const v = acct.getItem(k);
+    if (v) index.map[k.slice(PREFIX.length)] = v;
+    else delete index.map[k.slice(PREFIX.length)];
+  }
+});
 
 // noteDraft mirrors one save. Called by the composer's own saveDraft, so the
 // index cannot drift from the storage it describes.

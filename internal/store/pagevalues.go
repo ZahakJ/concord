@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sort"
 )
 
 // Bounds on what the page may keep. A draft is a message, and a message is
@@ -31,6 +32,19 @@ const (
 )
 
 var ErrPageValue = errors.New("store: page value out of bounds")
+
+// PageValueError is ErrPageValue naming the one value at fault, so the page
+// can set that value aside and still save the rest of its batch. Key is empty
+// when the batch as a whole is at fault (the table's totals).
+type PageValueError struct{ Key string }
+
+func (e *PageValueError) Error() string {
+	if e.Key == "" {
+		return ErrPageValue.Error()
+	}
+	return fmt.Sprintf("%v: %q", ErrPageValue, e.Key)
+}
+func (e *PageValueError) Unwrap() error { return ErrPageValue }
 
 func validPageKey(k string) bool {
 	if k == "" || len(k) > PageValueMaxKey {
@@ -89,14 +103,19 @@ func (s *Store) PageValues() (map[string]string, error) {
 // transaction. A batch that would take a name or a value past its bound, or
 // the table past its totals, is refused whole.
 func (s *Store) WritePageValues(set map[string]string, del []string) error {
-	for k, v := range set {
-		if !validPageKey(k) || len(v) > PageValueMaxValue {
-			return ErrPageValue
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // the same value is named every time
+	for _, k := range keys {
+		if !validPageKey(k) || len(set[k]) > PageValueMaxValue {
+			return &PageValueError{Key: k}
 		}
 	}
 	for _, k := range del {
 		if !validPageKey(k) {
-			return ErrPageValue
+			return &PageValueError{Key: k}
 		}
 	}
 	if len(set) == 0 && len(del) == 0 {
@@ -127,7 +146,7 @@ func (s *Store) WritePageValues(set map[string]string, del []string) error {
 		return err
 	}
 	if n > PageValuesMaxRows || size > PageValuesMaxSize {
-		return ErrPageValue
+		return &PageValueError{}
 	}
 	return tx.Commit()
 }

@@ -30,3 +30,22 @@ func TestRPCErrorCarriesCode(t *testing.T) {
 		t.Fatalf("locked call: %+v", resp)
 	}
 }
+
+// A request body past maxRPCBody is refused before it is dispatched.
+func TestRPCBodyIsCapped(t *testing.T) {
+	t.Setenv("CONCORD_HOME", t.TempDir())
+	s := NewWith(bridge.New(context.Background()), true)
+	called := false
+	s.dispatch = func(string, []json.RawMessage) (any, error) { called = true; return nil, nil }
+	big := `{"method":"Guilds","args":["` + strings.Repeat("x", maxRPCBody) + `"]}`
+	w := httptest.NewRecorder()
+	s.HandleRPC(w, httptest.NewRequest(http.MethodPost, "/rpc", strings.NewReader(big)))
+	if called || !strings.Contains(w.Body.String(), "bad request") {
+		t.Fatalf("oversize body dispatched (called %v): %.80s", called, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	s.HandleRPC(w, httptest.NewRequest(http.MethodPost, "/rpc", strings.NewReader(`{"method":"Guilds","args":[]}`)))
+	if !called {
+		t.Fatal("a small body was not dispatched")
+	}
+}

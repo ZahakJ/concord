@@ -88,39 +88,52 @@ if (typeof document !== "undefined") {
 }
 
 const STORE_KEY = "concord.outbox";
-const CLAIMS_KEY = "concord.outbox.claims";
+const CLAIMS_KEY = "concord.outbox.claims"; // where older builds kept them
 
-// Claims: which open tab is sending which waiting row, so a second tab of the
-// same browser, which reads the same storage, does not send it too (LC2-05).
+// Claims: which open page is sending which waiting row, so a second page of
+// the same account does not send it too (LC2-05). They are kept in the core
+// (bridge ClaimSends), the one place every open page asks, so taking one is
+// atomic; `claims` is the last table the core gave this page.
+let claims = {};
+const adoptClaims = (t) => {
+  if (t && typeof t === "object") claims = t;
+  return claims;
+};
 function readClaims() {
-  try {
-    const c = JSON.parse(acct.getItem(CLAIMS_KEY) || "{}");
-    return c && typeof c === "object" ? c : {};
-  } catch {
-    return {};
-  }
+  return claims;
 }
-function writeClaims(c) {
-  try {
-    if (Object.keys(c).length) acct.setItem(CLAIMS_KEY, JSON.stringify(c));
-    else acct.removeItem(CLAIMS_KEY);
-  } catch {
-    /* private mode / quota */
-  }
-}
+// claim: a row this page just made, which no other page can know yet.
 function claim(sendId) {
-  if (sendId) writeClaims({ ...readClaims(), [sendId]: { tab: clientID, at: Date.now() } });
+  if (!sendId) return;
+  claims = { ...claims, [sendId]: { tab: clientID, at: Date.now() } };
+  api
+    .claimSends([sendId])
+    .then(adoptClaims)
+    .catch(() => {});
+}
+// claimNow: a row another page may also be about to send. True only if the
+// core gave it to this page.
+async function claimNow(sendId) {
+  if (!sendId) return true;
+  try {
+    adoptClaims(await api.claimSends([sendId]));
+  } catch {
+    return false;
+  }
+  return claims[sendId]?.tab === clientID;
 }
 function unclaim(sendId) {
-  const c = readClaims();
-  if (!sendId || !c[sendId]) return;
-  delete c[sendId];
-  writeClaims(c);
+  if (!sendId) return;
+  const { [sendId]: _gone, ...rest } = claims;
+  claims = rest;
+  api
+    .claimSends([], [sendId])
+    .then(adoptClaims)
+    .catch(() => {});
 }
 function dropClaims() {
-  const c = readClaims();
-  for (const [k, v] of Object.entries(c)) if (v?.tab === clientID) delete c[k];
-  writeClaims(c);
+  claims = {};
+  api.claimSendsNow([], true).catch(() => {});
 }
 // newSendId names one message across every attempt at it. Outside a secure
 // context randomUUID is missing, and getRandomValues is not: never Math.random,
@@ -149,9 +162,9 @@ function persist() {
   }
 }
 
-// rehydrate runs when the account's values arrive, before the first render — so a reload that
-// followed a failed send shows the row and its Retry rather than a feed with a
-// hole where the message was.
+// rehydrate runs when the account's values and the core's send claims have
+// arrived — so a reload that followed a failed send shows the row and its
+// Retry rather than a feed with a hole where the message was.
 function rehydrate() {
   let rows = [];
   try {
@@ -169,7 +182,15 @@ function rehydrate() {
     if (Number.isFinite(n) && n > seq) seq = n;
   }
 }
-onAccountOpen(rehydrate);
+// The claims first: a row another open page is sending stays that page's.
+onAccountOpen(() => {
+  acct.removeItem(CLAIMS_KEY);
+  api
+    .claimSends()
+    .then(adoptClaims)
+    .catch(() => {})
+    .finally(rehydrate);
+});
 
 // The unload guard. Not "are there failed rows" but "is anything unsettled":
 // a send still in flight is also something a reload would throw away, and it is
@@ -485,7 +506,8 @@ export async function flushOutbox() {
         // attempt's now, and this one stands down.
         if (!S.outbox.some((x) => x.id === e.id && x.state === "failed")) continue;
       }
-      claim(e.sendId);
+      // Another open page may be flushing the same row: the core decides.
+      if (!(await claimNow(e.sendId))) continue;
       patch(e.id, { state: "sending", error: "" });
       if (!(await run({ ...e, state: "sending" }))) break;
     }

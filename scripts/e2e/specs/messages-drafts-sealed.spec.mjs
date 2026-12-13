@@ -54,7 +54,7 @@ test("a draft survives a reload and a restart, and is never in page storage", as
   assert.equal((await alice.rpc("PageValues"))[`concord.draft.${ch}`], undefined);
 });
 
-test("an older build's drafts are carried over once, and a planted key is deleted", async ({ world, assert, step }) => {
+test("an older build's drafts are carried over, and page storage is left with its allowlist", async ({ world, assert, step }) => {
   const [bashir] = await world.peers(1, { names: ["Bashir"] });
   const g = await world.guild({ name: "Upgrade", members: [bashir] });
   const ch = g.channels.general;
@@ -70,7 +70,7 @@ test("an older build's drafts are carried over once, and a planted key is delete
     sessionStorage.setItem("concord.pendingLink", "CL1-planted");
   }, ch);
 
-  step("the next load moves the account's values into the sealed store and deletes the rest");
+  step("the next unlock moves the account's values into the sealed store and deletes them from page storage");
   await b.reload();
   await b.openChannel("general", "Upgrade");
   assert.equal(await b.composer().inputValue(), "written by the old build");
@@ -87,11 +87,46 @@ test("an older build's drafts are carried over once, and a planted key is delete
   assert.ok(left.keys.includes("concord.pageStore"));
   assert.deepEqual(left.session, []);
 
-  step("once: a draft planted later is deleted at load, not carried into the account");
+  step("a draft written to page storage later (an older build again) is carried, the sealed one winning, and deleted");
   await b.page.evaluate((ch) => localStorage.setItem(`concord.draft.${ch}`, "planted later"), ch);
   await b.reload();
   await b.openChannel("general", "Upgrade");
   assert.equal(await b.composer().inputValue(), "written by the old build");
   assert.equal(await b.page.evaluate((ch) => localStorage.getItem(`concord.draft.${ch}`), ch), null);
   assert.equal((await bashir.rpc("PageValues"))[`concord.draft.${ch}`], "written by the old build");
+});
+
+test("two open pages of one account see each other's changes, and a setting each changed keeps both", async ({ world, assert, step, waitFor }) => {
+  const [alice] = await world.peers(1, { names: ["Alice"] });
+  const g = await world.guild({ name: "Tabs", members: [alice] });
+  const ch = g.channels.general;
+  const a = await alice.open({ viewport: "laptop" });
+  const b = await alice.open({ viewport: "laptop" });
+  const get = (app, k) => app.page.evaluate((k) => window.__concordPageStore.get(k), k);
+  const prefs = async (app) => JSON.parse((await get(app, "concord.prefs")) || "{}");
+
+  step("a draft typed in one page reaches the other's copy");
+  await a.openChannel("general", "Tabs");
+  await a.composer().click();
+  await a.composer().pressSequentially("from the first page", { delay: 5 });
+  await waitFor(async () => (await get(b, `concord.draft.${ch}`)) === "from the first page", { message: "draft announced" });
+
+  step("each page changes a different setting");
+  // Through the page's own settings: the theme in one, the visual effect in the other.
+  const da = await a.openSettings("Appearance");
+  await da.getByRole("radiogroup", { name: "Theme", exact: true }).getByRole("radio", { name: "Light", exact: true }).click();
+  const db = await b.openSettings("Appearance");
+  await db.getByRole("radiogroup", { name: "Visual effect" }).getByRole("radio", { name: /Seasonal/ }).click();
+  await waitFor(
+    async () => {
+      const [pa, pb] = [await prefs(a), await prefs(b)];
+      return pa.theme === "light" && pb.theme === "light" && pa.themeFx === "seasonal" && pb.themeFx === "seasonal";
+    },
+    { message: "both changes in both pages" },
+  );
+  await a.page.evaluate(() => window.__concordPageStore.flush());
+  await b.page.evaluate(() => window.__concordPageStore.flush());
+  const saved = JSON.parse((await alice.rpc("PageValues"))["concord.prefs"]);
+  assert.equal(saved.theme, "light");
+  assert.equal(saved.themeFx, "seasonal");
 });
