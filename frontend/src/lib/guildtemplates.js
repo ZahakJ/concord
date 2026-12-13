@@ -92,6 +92,40 @@ export function templateById(id) {
   return GUILD_TEMPLATES.find((t) => t.id === id) || GUILD_TEMPLATES[0];
 }
 
+// scaffoldTemplate plays a starter layout back through the ORDINARY creation
+// calls: the same CreateCategory / CreateChannel the sidebar's "+" makes, in
+// order, so a templated guild is byte-for-byte a hand-built one. Used at
+// creation and from the setup card. A failed row is reported through onError
+// and the rest carry on: an uncategorised channel beats no channel. Returns a
+// sentence for the toast, or "" when nothing was scaffolded.
+export async function scaffoldTemplate(api, guildID, templateID, onError = () => {}) {
+  const plan = templateById(templateID)?.plan || [];
+  if (!plan.length) return "";
+  let cats = 0;
+  let chans = 0;
+  for (const group of plan) {
+    let categoryID = "";
+    try {
+      // The bridge hands the CategoryView back precisely so the channels can
+      // be placed without a refresh-and-match-by-name round trip.
+      categoryID = (await api.createCategory(guildID, group.category))?.id || "";
+      cats++;
+    } catch (err) {
+      onError(err);
+    }
+    for (const ch of group.channels) {
+      try {
+        const name = ch.type === "voice" ? ch.name : slugChannelName(ch.name);
+        await api.createChannel(guildID, name, ch.type, categoryID);
+        chans++;
+      } catch (err) {
+        onError(err);
+      }
+    }
+  }
+  return `${chans} channel${chans === 1 ? "" : "s"} in ${cats} categor${cats === 1 ? "y" : "ies"}`;
+}
+
 // channelCount is what the tile prints under its name, so the choice can be
 // made without reading a plan.
 export function templateChannelCount(t) {

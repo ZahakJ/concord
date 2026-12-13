@@ -163,6 +163,7 @@ export const S = $state({
   // is a real stored message with a real id. See lib/outbox.svelte.js.
   outbox: [],
   members: [],
+  membersFor: "", // the guild S.members was fetched for: it lags a guild switch
   // Who may read the active channel, when it is restricted:
   // { channelId, fprs: Set } from api.channelMembers, else null (everyone in
   // the guild). channelMembers() below is what a member list reads.
@@ -4162,9 +4163,11 @@ export async function refreshRightPanel() {
       const members = (await api.members(forGuild)) || [];
       if (S.activeGuildId !== forGuild) return; // moved on: this answer is stale
       S.members = members;
+      S.membersFor = forGuild;
     } catch {
       if (S.activeGuildId !== forGuild) return;
       S.members = [];
+      S.membersFor = forGuild;
     }
     const g = activeGuild();
     if (g && g.kind !== "dm") {
