@@ -215,9 +215,12 @@ test("phone: the + sheet's Recent row stages several picks, and both go out seal
   await a.settled();
   const page = a.page;
 
-  step("tap +: the sheet opens with Recent above the tiles");
-  await page.getByRole("button", { name: "Attach a file, GIF, poll, or more" }).tap();
-  await page.locator(".sheet-grid").waitFor();
+  // + opens the dock's Attach panel (8fcba4fc); Recent heads its More page.
+  const morePage = page.getByRole("group", { name: "More to add" });
+  step("tap + › More: the page opens with Recent above the tiles");
+  await page.getByRole("button", { name: "Add photos and more" }).tap();
+  await page.getByRole("button", { name: "More to add" }).tap();
+  await morePage.waitFor();
   await page.waitForTimeout(700);
   await capture(a, "phone-sheet");
   const tiles = page.locator(".recent .recent-tile");
@@ -236,13 +239,14 @@ test("phone: the + sheet's Recent row stages several picks, and both go out seal
   await tiles.nth(0).tap();
   await tiles.nth(1).tap();
   await waitFor(async () => (await page.locator(".recent-tile.added").count()) === 2, { message: "both tiles ticked" });
-  assert.ok(await page.locator(".sheet-grid").isVisible(), "the sheet is still open");
+  assert.ok(await morePage.isVisible(), "the panel is still open");
   await capture(a, "phone-sheet-picked");
 
   step("close the sheet: both are in the tray; send");
   await page.keyboard.press("Escape");
-  await page.locator(".sheet-grid").waitFor({ state: "detached" });
-  await waitFor(async () => (await page.locator(".attach-tray .att-chip").count()) === 2, { message: "two staged chips" });
+  await morePage.waitFor({ state: "detached" });
+  // A phone stages chips in its ChipStrip (ad754007).
+  await waitFor(async () => (await page.locator(".chips .chip").count()) === 2, { message: "two staged chips" });
   await capture(a, "phone-staged");
   await a.send("both again");
 
