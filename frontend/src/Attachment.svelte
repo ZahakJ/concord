@@ -153,12 +153,12 @@
     state = "loading";
     sharp = false;
     fullP = null;
-    const have = cachedAttachment(tok.blobId, true);
+    const have = cachedAttachment(tok.blobId);
     try {
       if (!have && tok.preview) {
         try {
           src = await loadAttachment(channelId, tok.preview);
-          notePreview(tok.blobId, src);
+          notePreview(tok.preview.blobId, src);
           state = "done";
           return;
         } catch {

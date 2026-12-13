@@ -19,11 +19,28 @@
   import { saveText } from "../lib/savefile.js";
   import { buildReport, reportFilename } from "../lib/report.js";
   import { haptic } from "../lib/touch.js";
+  import { parseAttachTokens, loadAttachment } from "../lib/attachments.js";
 
   let { message, onClose } = $props();
 
   const who = $derived(message?.senderName || nameFor(message?.sender) || "this member");
   let busy = $state(false);
+
+  // The pictures being reported, always the full files. A picture's preview
+  // (internal/app/imagescale.go) is chosen by the sender alone and can show
+  // something else, so what someone reports, and what the evidence names, is
+  // the picture itself, fetched here even where the feed drew only the preview.
+  const pics = $derived(parseAttachTokens(String(message?.content ?? "")).filter((t) => !t.card).slice(0, 4));
+  let full = $state({});
+  $effect(() => {
+    const ch = message?.channelId;
+    if (!ch) return;
+    for (const t of pics)
+      loadAttachment(ch, { blobId: t.blobId, keys: t.keys, subtype: t.subtype }).then(
+        (src) => (full = { ...full, [t.blobId]: src }),
+        () => {},
+      );
+  });
 
   function hide() {
     haptic("light");
@@ -71,6 +88,17 @@
     file and nobody to receive it — this message reached you directly from
     {who}, encrypted, and no copy exists anywhere else.
   </p>
+  {#if pics.length}
+    <div class="pics" data-testid="report-pictures">
+      {#each pics as t (t.blobId)}
+        {#if full[t.blobId]}
+          <img src={full[t.blobId]} alt="The reported picture, at full size" />
+        {:else}
+          <span class="pic-wait" aria-label="Loading the full picture"></span>
+        {/if}
+      {/each}
+    </div>
+  {/if}
   <p>Here is what you can actually do about it.</p>
 
   <div class="opts">
@@ -126,6 +154,19 @@
   }
   .lede {
     color: var(--text);
+  }
+  .pics {
+    display: flex;
+    gap: var(--sp-2);
+    margin: 0 0 10px;
+  }
+  .pics img,
+  .pic-wait {
+    width: 96px;
+    height: 72px;
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+    background: var(--bg-2);
   }
   .foot {
     font-size: var(--fs-compact);

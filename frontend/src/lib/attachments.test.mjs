@@ -24,6 +24,8 @@ import {
   forgetAttachments,
   attachmentCached,
   cachedAttachment,
+  cachedPicture,
+  notePreview,
   primeAttachmentCache,
 } from "./attachments.js";
 
@@ -241,6 +243,27 @@ eq(placeholderName({ name: "" }), "", "a v1 token has no name and gets no line")
   eq(parsePreviews(`${token}[lp](concord://lp/v1/%%%)`).size, 0, "garbage is no preview");
   // A link-preview rider from the retired form (an array of embeds) names no picture of ours.
   eq(parsePreviews(rider([{ u: "https://example.com", i: { b: pvId } }])).size, 0, "a retired link preview is not a picture preview");
+}
+
+// ---- a preview belongs to the message that names it ----
+// Mallory posts Alice's picture F under a rider naming her own preview P.
+// Drawing Mallory's message caches P (Attachment.svelte notePreview with the
+// preview's own id); Alice's message, quoted or in the gallery, must still
+// answer only with F or with a preview Alice's own token names.
+{
+  const F = "e".repeat(64);
+  const P = "f".repeat(64);
+  const keys = "A".repeat(75);
+  const alice = `![image](concord://attach/v1/${F}/${keys}/jpeg/800x600)`;
+  const rider = Buffer.from(JSON.stringify([{ pv: F, i: { b: P, k: keys, t: "jpeg" } }])).toString("base64url");
+  const mt = parseAttachTokens(`${alice}[lp](concord://lp/v1/${rider})`)[0];
+  notePreview(mt.preview.blobId, "data:image/jpeg;base64,MALLORY");
+  const at = parseAttachTokens(alice)[0];
+  eq(cachedAttachment(F), "", "the full id never answers with a preview someone named for it");
+  eq(cachedPicture(at), "", "Alice's token, naming no preview, gets none");
+  eq(cachedPicture(mt), "data:image/jpeg;base64,MALLORY", "Mallory's own message still draws its preview");
+  forgetAttachments(`${alice}[lp](concord://lp/v1/${rider})`);
+  eq(cachedPicture(mt), "", "deleting the message drops the preview it named");
 }
 
 if (failures) {

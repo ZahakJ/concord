@@ -10,6 +10,8 @@
 // Kept out of the Svelte component so it can be tested, and so its shape is
 // pinned by something other than a screenshot.
 
+import { parseAttachTokens } from "./attachments.js";
+
 export const REPORT_VERSION = 1;
 
 // A display name is self-asserted — anyone can call themselves anything — so
@@ -35,6 +37,12 @@ export function buildReport({ message, reporter = "", guildId = "", guildName = 
       senderFingerprint: message.sender || "",
       senderDisplayName: message.senderName || "",
       content: message.content ?? "",
+      // The pictures by the blob ids of the full files. A smaller preview a
+      // picture may carry is named by the sender alone and need not show the
+      // same thing, so it is listed apart and is never the evidence.
+      pictures: parseAttachTokens(String(message.content ?? ""))
+        .filter((t) => !t.card)
+        .map((t) => ({ blobId: t.blobId, subtype: t.subtype, senderPreviewBlobId: t.preview?.blobId || "" })),
     },
   };
 }

@@ -169,6 +169,40 @@ func TestDecompressionBombRefusedFromHeader(t *testing.T) {
 	}
 }
 
+// Inside the pixel cap, a header whose colour model makes the decoded buffer
+// too large is refused as well: 7000×7000 is 49 MP, under MaxPixels, but at
+// 16-bit RGBA it is 392 MB; the same size at 8-bit gray is 49 MB and allowed
+// past the header.
+func TestDecodeBytesCapFromHeader(t *testing.T) {
+	png := func(w, h int, depth, ctype byte) []byte {
+		ihdr := binary.BigEndian.AppendUint32(nil, uint32(w))
+		ihdr = binary.BigEndian.AppendUint32(ihdr, uint32(h))
+		ihdr = append(ihdr, depth, ctype, 0, 0, 0)
+		in := append([]byte("\x89PNG\r\n\x1a\n"), pngChunk("IHDR", ihdr)...)
+		in = append(in, pngChunk("IDAT", []byte{0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01})...)
+		return append(in, pngChunk("IEND", nil)...)
+	}
+	start := time.Now()
+	if _, err := Process(context.Background(), png(7000, 7000, 16, 6), Default); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("16-bit RGBA at 49 MP: err %v, want ErrTooLarge", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("refusal took %v: it must come from the header", time.Since(start))
+	}
+	if _, err := Process(context.Background(), png(7000, 7000, 8, 0), Default); errors.Is(err, ErrTooLarge) {
+		t.Fatalf("8-bit gray at 49 MP refused by the byte cap")
+	}
+	cfg := image.Config{ColorModel: color.YCbCrModel, Width: 4000, Height: 3000}
+	base := imgfixture.PhotoJPEG(64, 40, 90)
+	if got := decodeBytes(cfg, base, "jpeg"); got != 4000*3000*3 {
+		t.Fatalf("baseline JPEG estimate %d", got)
+	}
+	prog := bytes.Replace(base, []byte{0xFF, 0xC0}, []byte{0xFF, 0xC2}, 1)
+	if got := decodeBytes(cfg, prog, "jpeg"); got != 4000*3000*9 {
+		t.Fatalf("progressive JPEG estimate %d", got)
+	}
+}
+
 // A decode that does not finish in time is given up on, and the caller gets
 // the input back with ErrTimeout.
 func TestDeadline(t *testing.T) {

@@ -10,7 +10,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import { plainSnippet } from "./lib/snippet.js";
-  import { parseAttachTokens, cachedAttachment, onAttachmentCached } from "./lib/attachments.js";
+  import { parseAttachTokens, cachedPicture, onAttachmentCached } from "./lib/attachments.js";
   import { S, memberByFpr, nameFor, nameColorFor } from "./lib/state.svelte.js";
 
   let { ref = null, kind = "ok", note = "", face = 16 } = $props();
@@ -32,11 +32,12 @@
   );
   let thumb = $state("");
   $effect(() => {
-    const id = pic?.blobId;
-    thumb = id ? cachedAttachment(id) : "";
-    if (!id || thumb) return;
+    // The quoted message's own token, and the preview its own rider names.
+    const p = pic;
+    thumb = cachedPicture(p);
+    if (!p || thumb) return;
     return onAttachmentCached((b) => {
-      if (b === id) thumb = cachedAttachment(id);
+      if (b === p.blobId || b === p.preview?.blobId) thumb = cachedPicture(p);
     });
   });
 

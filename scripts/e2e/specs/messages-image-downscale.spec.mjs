@@ -105,6 +105,15 @@ test("a 4000px photo arrives at 2048 without EXIF; Send original keeps its size"
   await waitFor(async () => (await img.count()) === 1 && (await img.evaluate((e) => e.naturalWidth)) > 0, { message: "the picture in Bashir's feed" });
   await shot(b, "received");
 
+  step("reporting it shows the full picture, never the sender's preview");
+  await b.page.locator(`[data-msg-id="${m1.id}"]`).click({ button: "right", position: { x: 8, y: 8 } });
+  await b.page.getByRole("menuitem", { name: /^Report message/ }).click();
+  const rep = b.page.getByTestId("report-pictures").locator("img");
+  await waitFor(async () => (await rep.count()) === 1 && (await rep.evaluate((e) => e.naturalWidth)) > 0, { message: "the reported picture" });
+  assert.equal(await rep.evaluate((e) => e.naturalWidth), 2048, "the report dialog loads the full picture");
+  await shot(b, "report-full-picture");
+  await b.page.keyboard.press("Escape");
+
   step("Send original keeps 4000×3000, still without EXIF");
   await a.attach(file);
   await waitFor(async () => (await chip.count()) === 1, { message: "the photo to be staged again" });
