@@ -931,6 +931,7 @@ let eventSource = null;
 let streamOpens = 0;
 const streamListeners = new Map(); // event name -> Set of listeners
 const reopenWatchers = new Set();
+const firstOpenWatchers = new Set();
 
 function sse() {
   if (!eventSource) {
@@ -955,6 +956,9 @@ function sse() {
       // the backend does not replay what it said meanwhile: whatever arrived
       // in that gap reached this page only if someone fetches it.
       if (streamOpens++ > 0) for (const cb of [...reopenWatchers]) cb();
+      // The first open has a gap of its own: the page fetched what it shows
+      // before it dialled the stream (onStreamFirstOpen).
+      else for (const cb of [...firstOpenWatchers]) cb();
     });
     // EventSource redials on its own schedule; `error` fires on every failed
     // attempt, so this is also the heartbeat that keeps the bar up while the
@@ -1156,6 +1160,15 @@ function redialSoon() {
 export function onStreamReopen(cb) {
   reopenWatchers.add(cb);
   return () => reopenWatchers.delete(cb);
+}
+
+// onStreamFirstOpen calls cb when this page's event stream opens for the
+// first time. A page loads what it shows (the open channel, the rail) and only
+// then subscribes, which dials the stream; whatever happened between the two
+// fetches and the open was said to no stream at all.
+export function onStreamFirstOpen(cb) {
+  firstOpenWatchers.add(cb);
+  return () => firstOpenWatchers.delete(cb);
 }
 
 // reopenEvents drops the event stream and dials a fresh one, whatever state

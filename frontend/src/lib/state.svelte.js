@@ -4,7 +4,7 @@
 import { tick, untrack } from "svelte";
 import { closeGuildSwitcher } from "./guildswitch.svelte.js";
 import { MOM } from "./momentsunseen.svelte.js";
-import { api, on, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
+import { api, on, onStreamFirstOpen, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
 import { notify, retract, wantsPermissionPrompt, trayPosts, asksLazily, sendNativePolicy } from "./notify.js";
 import { createPolicySync } from "./nativepolicy.js";
 import { draftIn, noteDraft } from "./drafts.svelte.js";
@@ -3067,6 +3067,11 @@ export function catchUpAfterGap() {
   refreshNetStatus();
 }
 onStreamReopen(catchUpAfterGap);
+// And the gap between loading the page and its stream's first open: a message
+// that landed in it was in neither. After a core restart that is the common
+// case, not a corner one: the page reloads onto the new run just as the core
+// meets the network again and the messages sent meanwhile pour in.
+onStreamFirstOpen(catchUpAfterGap);
 
 // The core this page is talking to, by run (api.bootId). A self-update
 // restarts the core in place — same address, same PID, the open page's token
