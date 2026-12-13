@@ -80,6 +80,9 @@ type voiceAnnounce struct {
 	// ringing them, until the TTL ran out. A receiver drops a presence older
 	// than the last one it took from the same node in the same room. Absent
 	// from an older node, whose presence is taken as it always was.
+	// A call control carries one too (callControlKey): it is published more
+	// than once, and the number is how a receiver keeps only the first copy,
+	// and never an older control over a newer one about the same thing.
 	Seq int64 `json:"seq,omitempty"`
 }
 
@@ -164,6 +167,11 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 			// An older word from this node, overtaken in gossip by a newer
 			// one, is dropped: above all a "join" landing after its "leave".
 			if (a.Action == "join" || a.Action == "leave") && s.staleVoicePresence(from, channelID, a.Seq) {
+				return
+			}
+			// A call control's repeats, and one overtaken by a newer control
+			// about the same thing (callControlRepeats), go no further.
+			if k := callControlKey(a.Action, a.Target); k != "" && s.staleVoicePresence(from, controlSeenKey(channelID, k), a.Seq) {
 				return
 			}
 			dest := a.Dest
@@ -688,31 +696,92 @@ func (s *Service) nextVoiceSeqLocked() int64 {
 // staleVoicePresence reports whether a join or leave is older than the last
 // presence taken from the same node in the same room, and otherwise records
 // it as the last. A presence without a number (an older node) is never stale.
-func (s *Service) staleVoicePresence(from peer.ID, channelID string, seq int64) bool {
+// A call control is checked the same way under its own key (callControlKey),
+// which also drops the repeats of one already taken.
+func (s *Service) staleVoicePresence(from peer.ID, key string, seq int64) bool {
 	if seq <= 0 {
 		return false
 	}
 	s.voiceMu.Lock()
 	defer s.voiceMu.Unlock()
-	room := s.voiceSeen[channelID]
+	room := s.voiceSeen[key]
 	if room[from] >= seq {
 		return true
 	}
-	// One number per node per room; a room with more senders than any
-	// real call starts over rather than grow without bound.
+	// One number per node per room (and per control); more senders than any
+	// real call, or more keys than any real guild, start over rather than
+	// grow without bound.
 	if room == nil || len(room) >= voiceSeenMax {
 		room = map[peer.ID]int64{}
-		if s.voiceSeen == nil {
+		if s.voiceSeen == nil || len(s.voiceSeen) >= voiceSeenKeys {
 			s.voiceSeen = map[string]map[peer.ID]int64{}
 		}
-		s.voiceSeen[channelID] = room
+		s.voiceSeen[key] = room
 	}
 	room[from] = seq
 	return false
 }
 
-// voiceSeenMax bounds the senders remembered per room (staleVoicePresence).
-const voiceSeenMax = 256
+// voiceSeenMax bounds the senders remembered per room, voiceSeenKeys the rooms
+// and controls (staleVoicePresence).
+const (
+	voiceSeenMax  = 256
+	voiceSeenKeys = 4096
+)
+
+// Call controls are said once, by one press, on a topic whose gossip does not
+// promise to deliver a single publish: one made while two nodes are still
+// forming the topic's mesh was lost (TestCallControlSurvivesTheMeshForming),
+// and a knock lost that way left somebody outside a locked call with nobody
+// inside told. So a control is published again at each of these delays, the
+// same bytes under the same number, unless a newer control with the same key
+// has been said since. A receiver takes the first copy that reaches it and
+// drops the rest, and anything older than what it already took.
+var callControlRepeats = []time.Duration{1500 * time.Millisecond, 4 * time.Second}
+
+// callControlKey names what a control is about, so a newer one supersedes it:
+// an unlock the lock, an admit the door shut on the same person. "" for a
+// verb that is not repeated: a sound effect played late is worse than one
+// missed, and lock is also re-announced every few seconds by the page.
+func callControlKey(action, target string) string {
+	switch action {
+	case "lock", "unlock":
+		return "lock"
+	case "knock":
+		return "knock"
+	case "state":
+		return "state"
+	case "admit", "door":
+		return "door:" + target
+	case "disconnect", "move":
+		return "mod:" + target
+	case "invite":
+		return "invite:" + target
+	}
+	return ""
+}
+
+// controlSeenKey is the staleVoicePresence key of one control in one room.
+func controlSeenKey(channelID, key string) string { return channelID + "\x00" + key }
+
+// repeatCallControl publishes a control again on callControlRepeats, until a
+// newer control with the same key replaces it.
+func (s *Service) repeatCallControl(topic, seenKey string, seq int64, payload []byte) {
+	for _, d := range callControlRepeats {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(d):
+		}
+		s.voiceSayMu.Lock()
+		current := s.voiceCtl[seenKey] == seq
+		s.voiceSayMu.Unlock()
+		if !current {
+			return
+		}
+		_ = s.ps.Publish(s.ctx, topic, payload)
+	}
+}
 
 // SetVoiceLinks records how many media connections the page holding a room's
 // call has, for the presence heartbeat to carry. A change is announced at
@@ -799,12 +868,31 @@ func (s *Service) PublishCallControl(channelID, action, target, dest string) err
 		return err
 	}
 	s.watchVoice(groupID, channelID) // ensure we're subscribed so we can publish
-	payload, _ := json.Marshal(voiceAnnounce{ChannelID: channelID, Action: action, Target: target, Dest: dest})
+	a := voiceAnnounce{ChannelID: channelID, Action: action, Target: target, Dest: dest}
+	key := callControlKey(action, target)
+	seenKey := controlSeenKey(channelID, key)
+	if key != "" {
+		s.voiceSayMu.Lock()
+		a.Seq = s.nextVoiceSeqLocked()
+		if s.voiceCtl == nil {
+			s.voiceCtl = map[string]int64{}
+		}
+		s.voiceCtl[seenKey] = a.Seq
+		s.voiceSayMu.Unlock()
+	}
+	payload, _ := json.Marshal(a)
 	payload, ok := s.sealSide(channelID, payload)
 	if !ok {
 		return errCannotSeeHere
 	}
-	return s.ps.Publish(s.ctx, domain.VoiceTopicID(groupID, channelID), payload)
+	topic := domain.VoiceTopicID(groupID, channelID)
+	if err := s.ps.Publish(s.ctx, topic, payload); err != nil {
+		return err
+	}
+	if key != "" {
+		go s.repeatCallControl(topic, seenKey, a.Seq, payload)
+	}
+	return nil
 }
 
 func (s *Service) groupForChannel(channelID string) ([]byte, error) {
