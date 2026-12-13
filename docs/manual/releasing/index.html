@@ -151,6 +151,32 @@ falls back to the heading and a short first sentence, and <code>npm test</code> 
 any shipped notes that lack them. A
 patch release without notes of its own shows nothing new on devices that
 already saw the previous notes.</p>
+<p><strong>Every feature section needs a real picture of the feature.</strong> The deck shows
+a screenshot of the thing itself, in the theme the app is wearing, not a
+drawing. Name it on the line under the heading, <code>&lt;!-- shot: settings-search --&gt;</code>,
+or <code>&lt;!-- shot: settings-search +phone --&gt;</code> when the feature looks different on
+a narrow screen. The files are
+<code>frontend/public/releases/&lt;version&gt;/&lt;name&gt;-{light,dark}.webp</code>, plus
+<code>&lt;name&gt;-phone-{light,dark}.webp</code> for <code>+phone</code>, and they are made, not drawn
+by hand:</p>
+<pre data-lang="sh"><code class="language-sh">npm --prefix frontend run build            # the scenes drive this build
+node scripts/release-shots.mjs 0.9.0       # every scene for 0.9.0
+node scripts/release-shots.mjs 0.9.0 --only settings-search</code></pre>
+<p>Each shot is a scene in <code>scripts/release-shots/scenes.mjs</code>: it starts real
+peers through the e2e harness (so <code>PLAYWRIGHT_CORE</code> and <code>E2E_BASE_PORT</code> apply,
+as in <code>scripts/e2e/README.md</code>), gives them the invented cast in
+<code>scripts/release-shots/kit.mjs</code> (names, portraits drawn by <code>avatars.mjs</code>,
+believable conversations, never anyone's real data), drives the real UI to
+the feature in the light and dark themes at twice the pixels, and crops to it.
+The script encodes each capture to WebP at quality 80 and steps the quality,
+then the size, down until the file is at most 120 KB; every shot ships inside
+every build, so keep scenes tight on the feature. Add the release's scenes to
+the registry in the same commit as the notes, and look at every picture before
+committing it: a shot is only worth having if it shows the feature plainly.</p>
+<p><code>npm test</code> fails when a feature section in notes from 0.69.8 on has only a
+<code>hero:</code> drawing, or names a shot whose files are missing, too large or not
+WebP. <code>&lt;!-- hero: … --&gt;</code> stays as the fallback the deck draws if a shot fails
+to load.</p>
 <p>The project's own releases build its rendezvous in. Export it before publishing
 (and pass the same value to <code>make android-app</code>):</p>
 <pre data-lang="sh"><code class="language-sh">export RENDEZVOUS=/dns4/concord-rdv-zahak.fly.dev/tcp/4001/p2p/12D3KooWCzonwxmETSLwgDY9JAe9WczUHssnYTrSpCqkp6UXZg1q</code></pre>

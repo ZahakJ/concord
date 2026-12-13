@@ -9,7 +9,7 @@
     var fg = localStorage.getItem("concord.bootFg") || "";
     if (!hex.test(bg)) {
       bg = "";
-      var t = localStorage.getItem("concord.look.theme") || "dark";
+      var t = localStorage.getItem("concord.look.theme") || "system";
       var light = t === "light" || (t === "system" && matchMedia("(prefers-color-scheme: light)").matches);
       if (light) {
         bg = "#f5f3ee";
@@ -19,6 +19,6 @@
     if (bg) boot.style.background = bg;
     if (hex.test(fg)) boot.querySelector("svg").style.color = fg;
   } catch (e) {
-    /* storage blocked: the dark splash it always was */
+    /* storage blocked: the dark splash */
   }
 })();

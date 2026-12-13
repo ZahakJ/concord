@@ -1567,6 +1567,22 @@ rendezvous's small machine is not asked to carry video calls. The client gives
 hole punching a second before it commits a tunnel to a circuit, since a stream
 stays on the connection it was opened on. libp2p prefers QUIC where both ends
 listen on it, and the tunnel does not force a transport.</p>
+<p>The caps are for the rendezvous's sake, so they apply only to a circuit
+through a rendezvous (a hop this node bootstraps through, or one it cannot
+read; <code>SharedCircuit</code> in <code>internal/mediarelay</code>). A circuit through a member's
+machine, or a relay that is the user's own desktop on a direct connection,
+carries video uncapped.</p>
+<p><strong>Screen shares.</strong> A share asks for at most 1920x1080 at 30 fps and goes out
+at up to 2.5 Mbit/s with the &quot;balanced&quot; degradation preference, so a starved
+encoder gives up size before smoothness (<code>_capVideo</code> in <code>lib/voice.js</code>).
+Chromium treats a screen capture as detail content and, left alone, holds its
+resolution and drops frames: on a 300 kbit/s circuit a 1080p share with a video
+playing in it went out at 4.9 fps (voice-share-framerate spec), which is what
+a phone watching a desktop's share over the rendezvous saw. On a capped circuit
+a share now goes out at most 540 lines high, at 15 fps, with
+&quot;maintain-framerate&quot;: 15 fps at 960x540 in the same spec. &quot;Copy call
+diagnostics&quot; lists each video stream's codec, size, frame rate, encoder or
+decoder, and quality limit, and whether a circuit cap is on.</p>
 <p><strong>What it costs in delay.</strong> A libp2p stream is reliable and ordered, so a lost
 packet on the tunnel's path stalls the stream for one retransmission rather
 than costing one audio frame. Measured with Chromium, relay-only ICE, the
@@ -1885,6 +1901,67 @@ and TIFF, raw, JPEG XL and JPEG 2000 pictures are held for the person's choice
 (documents, other audio, unknown bytes) is sent as it is; the composer asks
 the core (<code>FileGoesAsIs</code>, from the file's first 64 KiB) and shows a line
 saying so before the send.</p>
+<p><strong>Pictures are made smaller, then previewed.</strong> Right after cleaning, a chat
+picture goes through <code>internal/imgscale</code> (<code>internal/app/imagescale.go</code>). A JPEG
+or PNG longer than 2048 pixels on its long edge is scaled down to 2048 by
+averaging the area each output pixel covers, in linear light with
+premultiplied alpha, and encoded again: JPEG at quality 85, PNG for a PNG (a
+screenshot keeps its edges and its transparency). A JPEG inside the limit but
+over 1 MiB is re-encoded at quality 85 and kept only if that made it smaller.
+The colour profile and the orientation tag are copied across from the
+cleaned header, so the picture looks and stands as it did; nothing else
+survives, because the output is encoded from pixels, and the stripper runs
+over it again regardless. GIF, WebP and APNG go as they are: an animation
+stays one, and the standard library has no WebP encoder, so JPEG is what
+every target decodes. A photo may come in at up to 25 MiB to be scaled; what
+is sealed is held to the 5 MiB inline cap. &quot;Send original&quot; in the composer
+(<code>SendOriginalAttachment</code>) skips the scaling and the re-encode for that one
+picture, and its metadata is removed all the same.</p>
+<p>Decoding is the part that reads hostile bytes, so it is bounded before it
+starts and while it runs. The header is read first, and a picture over 16384
+pixels on a side or 50 megapixels in all is never decoded: a few kilobytes of
+PNG can claim a picture that takes gigabytes. One decode runs at a time in the
+process, so a burst of sends costs one picture's memory, not many. Each call
+has a 20-second deadline, past which its result is dropped. A decoder panic
+is recovered. Whatever goes wrong, the cleaned picture is sent as it would
+have been before this existed.</p>
+<p>A picture that is still well over the preview's size (its long edge over 720
+pixels, and over 96 KiB unless it was just scaled) gets a preview 480 pixels
+on its long edge, a JPEG at quality 72 (PNG when it has transparency), sealed
+as a blob of its own. The image token is not changed, so every build shows
+the full picture. The preview is named in a rider right after the token:</p>
+<pre><code>![image](concord://attach/v1/...)[lp](concord://lp/v1/&lt;base64url JSON&gt;)
+JSON: [{&quot;pv&quot;:&quot;&lt;full blob id&gt;&quot;,&quot;i&quot;:{&quot;b&quot;:&quot;&lt;preview blob id&gt;&quot;,&quot;k&quot;:&quot;&lt;keys&gt;&quot;,&quot;t&quot;:&quot;jpeg&quot;}}]</code></pre>
+<p>The <code>[lp]</code> rider is the retired link-preview form. Every release since v0.61
+removes it wherever a body is shown and draws nothing from it, and those
+releases' stores already read <code>i.b</code> out of it as a blob the message names
+(<code>store.BlobIDsIn</code>), so an older member keeps and serves the preview blob like
+any other while showing only the full picture. Builds before v0.61 print the
+rider as text under the picture. It is inside the same signed, MLS-encrypted
+message as the token, and the preview is content-addressed like any blob, so
+it is as authentic as the picture it stands for. Receivers
+(<code>frontend/src/Attachment.svelte</code>) draw the preview first, and fetch the full
+picture when it is opened, saved or copied, or when at least half of it is on
+screen and the frame is wider in device pixels than the preview: a fast scroll
+past a channel of photos costs only their previews. A rider whose fields do
+not have a token's shapes is no preview.</p>
+<p>Which preview stands for a picture is a claim of the message that carries
+it, and nothing else: anyone in the channel can post the same picture's
+token with a rider naming a preview of their own. So the renderer caches a
+preview under its own blob id, never under the full picture's
+(<code>cachedPicture</code> in <code>frontend/src/lib/attachments.js</code>), and a reply quote
+draws the preview only its quoted message's own token names; the media
+gallery and the composer's recent pictures draw full pictures only. A
+sender can also make a preview that shows something other than the
+picture, so reporting never relies on one: the report dialog fetches and
+shows each picture's full file, and the evidence it exports names pictures
+by their full blob ids, listing any preview apart as the sender's claim.
+The lightbox, save and copy always use the full picture.</p>
+<p>Before decoding, <code>imgscale</code> bounds memory from the header three ways: each
+side at most 16384 pixels, at most 50 million pixels, and at most 256 MiB
+for the decoded buffers, estimated from the header's colour model (16-bit
+RGBA is eight bytes a pixel) plus, for a progressive JPEG, the coefficient
+buffers the decoder holds until its last scan.</p>
 <p><strong>A video carries its own poster.</strong> While a video waits in the composer, the
 renderer draws a poster from its first good frame (<code>frontend/src/lib/poster.js</code>:
 a few moments in the first seconds are tried and the first that is neither

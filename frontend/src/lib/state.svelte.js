@@ -398,7 +398,10 @@ export const S = $state({
     peekScreen: true, // members outside a call may peek at our screen share
     peekCamera: false, // ...and at our camera (off by default)
     peekHover: true, // resting on a live voice channel opens its preview card
-    theme: "dark",
+    // A device and an account that never chose follow the system's light or
+    // dark. Settings saved before this default changed kept "dark" with them
+    // (accountPrefs below), so nobody's look flips under them.
+    theme: "system",
     accent: "",
     // A soft blip when a message lands in the channel already on screen. OFF:
     // a chime for something you are looking at is a notification nobody asked
@@ -1006,8 +1009,16 @@ S.prefs = { ...PREF_DEFAULTS, ...BOOT_PREFS.prefs };
 
 // adoptAccountValues takes up the unlocked account's values (lib/pagestore.js):
 // everything above that was read at import, when there was no account yet.
+// The account's stored prefs. Every save writes the whole object, so one with
+// keys but no theme predates the theme setting, when the look was dark; it
+// stays dark rather than following the new "system" default.
+function accountPrefs() {
+  const raw = loadJSON("concord.prefs", {});
+  if (raw && typeof raw === "object" && Object.keys(raw).length && !("theme" in raw)) raw.theme = "dark";
+  return migratePrefs(raw);
+}
 function adoptAccountValues() {
-  const p = migratePrefs(loadJSON("concord.prefs", {}));
+  const p = accountPrefs();
   // The account's own settings over the defaults: the device's look was only
   // for the login screen, and is not carried into an account that never
   // chose it.
@@ -1037,7 +1048,7 @@ onAccountOpen(adoptAccountValues);
 // same way the unlock did.
 const ADOPT = {
   "concord.prefs": () => {
-    S.prefs = { ...PREF_DEFAULTS, ...migratePrefs(loadJSON("concord.prefs", {})).prefs };
+    S.prefs = { ...PREF_DEFAULTS, ...accountPrefs().prefs };
     rememberLook();
     applyAppearance();
   },
