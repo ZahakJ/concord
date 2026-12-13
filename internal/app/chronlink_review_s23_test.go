@@ -19,23 +19,21 @@ func TestReview19RemovedLinksKeepTheirLooks(t *testing.T) {
 			t.Fatalf("round %d confirm: %v", i, err)
 		}
 		relayTable(t, c)
-		err := c.a.ChronicleLinkSetLook("g1", 0, true)
-		rows, _ := c.a.store.LinkLooks("g1")
-		if err != nil {
-			t.Logf("reproduced: after %d links the owner removed, Alice holds %d look records, none of them living, and cannot choose her look: %v", i, len(rows), err)
-			return
+		if err := c.a.ChronicleLinkSetLook("g1", 0, true); err != nil {
+			rows, _ := c.a.store.LinkLooks("g1")
+			t.Fatalf("round %d: after %d links the owner removed, Alice holds %d look records and cannot choose her look: %v", i, i, len(rows), err)
 		}
 		relayLooks(c.a, c.b, c.o)
 		if err := c.o.ChronicleLinkRemove("g1", 0); err != nil {
 			t.Fatalf("round %d remove: %v", i, err)
 		}
 		relayTable(t, c)
-		if i == 0 {
-			rb, _ := c.b.store.LinkLooks("g1")
-			t.Logf("after one removed link: Alice holds %d look records, Bob %d", len(rows), len(rb))
+		for name, s := range map[string]*Service{"Alice": c.a, "Bob": c.b} {
+			if rows, _ := s.store.LinkLooks("g1"); len(rows) != 0 {
+				t.Fatalf("round %d: %s still holds %d look records for a removed link", i, name, len(rows))
+			}
 		}
 	}
-	t.Skip("fixed: look records for removed links do not hold the account under its cap")
 }
 
 // L2. The owner swaps the attached picture between the preview and Apply;
@@ -70,25 +68,25 @@ func TestReview19ThePictureAppliedIsNotThePicturePreviewed(t *testing.T) {
 	ct, _, _ := c.o.store.GetAttachment(blobID)
 	_ = c.a.store.SaveAttachment(blobID, ct)
 	relayTable(t, c)
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, seen.PictureHash); err != nil {
-		t.Skipf("fixed: Apply refused a picture other than the one previewed: %v", err)
+	before := c.a.selfProfileFields().Avatar
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, seen.PictureHash); err == nil {
+		t.Fatal("Apply took a picture other than the one previewed")
 	}
-	got := c.a.selfProfileFields().Avatar
-	if got == seen.Picture {
-		t.Skip("fixed: Apply set the picture that was previewed")
+	if got := c.a.selfProfileFields().Avatar; got != before {
+		t.Fatalf("a refused Apply changed the picture (%d bytes, was %d)", len(got), len(before))
 	}
-	t.Logf("reproduced: Apply set a picture (%d bytes) that is not the one previewed (%d bytes)", len(got), len(seen.Picture))
 }
 
 // L3. n is a uint64 on the wire and a signed integer in the table.
 func TestReview19ALookCountedPastTheSignedRange(t *testing.T) {
 	c, claimID := lookCast(t)
-	if !c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 1<<63)) {
-		t.Skip("fixed: n past the signed range is refused")
+	if c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 1<<63)) {
+		t.Fatal("a look record with n = 2^63 was stored")
+	}
+	if !c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 1<<63-1)) {
+		t.Fatal("a look record with n = 2^63-1 was refused")
 	}
 	if c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, false, 1)) {
-		t.Log("reproduced: after n = 2^63, a record with n = 1 replaced it")
-	} else {
-		t.Log("n = 2^63 was taken and n = 1 did not replace it")
+		t.Fatal("after n = 2^63-1, a record with n = 1 replaced it")
 	}
 }

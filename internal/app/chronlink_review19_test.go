@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/store"
 )
 
@@ -35,25 +34,20 @@ func TestReview15AClaimIDCanBeSquatted(t *testing.T) {
 	if !c.o.ingestLinkClaim("g1", mraw) {
 		t.Fatal("Mallory's claim was refused")
 	}
-	if c.o.ingestLinkClaim("g1", alices) {
-		t.Skip("fixed: two keys may hold claims with one id")
+	if !c.o.ingestLinkClaim("g1", alices) {
+		t.Fatal("Alice's claim was refused because Mallory's holds the same id")
 	}
-	q, _ := c.o.ChronicleLinkQueue("g1")
-	if len(q) != 1 || q[0].Member != c.mallory.Fingerprint() {
-		t.Fatalf("queue: %+v", q)
-	}
-	// Mallory withdraws his: the id is spent, and Alice's can never be stored.
+	// Mallory withdraws his; Alice's must stay in the queue.
 	u := linkUnlink{V: 1, Guild: "g1", Key: c.mallory.PublicKey(), Kind: evHand, Evidence: res.ClaimID}
 	u.Sig = c.mallory.Sign(u.signingBytes())
 	uraw, _ := json.Marshal(u)
 	if !c.o.ingestLinkUnlink("g1", uraw) {
 		t.Fatal("Mallory's unlink was refused")
 	}
-	if c.o.ingestLinkClaim("g1", alices) {
-		t.Fatal("unexpected: Alice's claim stored after the squat was withdrawn")
+	q, _ := c.o.ChronicleLinkQueue("g1")
+	if len(q) != 1 || q[0].Member != c.alice.Fingerprint() {
+		t.Fatalf("after Mallory's withdrawal the queue should hold Alice's claim alone: %+v", q)
 	}
-	q, _ = c.o.ChronicleLinkQueue("g1")
-	t.Logf("Q1 reproduced: the owner's queue holds %d claims; Alice's claim %s is refused for good", len(q), res.ClaimID)
 }
 
 // Review 15, Q2, as decided in review 16: the owner's unlink lasts until he
@@ -114,20 +108,18 @@ func TestReview15AFullUnlinkTableBlocksALeave(t *testing.T) {
 			}
 		}
 	}
-	err := c.a.ChronicleLinkWithdraw("g1", r.ClaimID)
-	if err == nil {
-		t.Skip("fixed: a withdrawal of living evidence is stored whatever the cap")
+	if err := c.a.ChronicleLinkWithdraw("g1", r.ClaimID); err != nil {
+		t.Fatalf("Alice's withdrawal was refused with the unlink table full: %v", err)
 	}
 	u := linkUnlink{V: 1, Guild: "g1", Key: c.alice.PublicKey(), Kind: evHand, Evidence: r.ClaimID}
 	u.Sig = c.alice.Sign(u.signingBytes())
 	uraw, _ := json.Marshal(u)
-	if c.b.ingestLinkUnlink("g1", uraw) {
-		t.Fatal("unexpected: Bob stored it")
+	if !c.b.ingestLinkUnlink("g1", uraw) {
+		t.Fatal("Bob refused Alice's withdrawal with the unlink table full")
 	}
-	if linkedTo(c.b, 0) != identity.FingerprintOf(c.alice.PublicKey()) {
-		t.Fatal("unexpected: link gone")
+	if got := linkedTo(c.b, 0); got != "" {
+		t.Fatalf("Bob still shows the persona linked to %s", got)
 	}
-	t.Logf("Q3 reproduced: Alice's withdrawal fails (%v) and Bob still shows her linked", err)
 }
 
 // Review 15, Q4. Ownership goes A, B, A. A device holding B's table takes any
@@ -161,11 +153,10 @@ func TestReview15AnOldEditionReturnsAfterOwnershipComesBack(t *testing.T) {
 		t.Fatal("the new owner's table was refused")
 	}
 	setOwner(c.owner.Fingerprint()) // and hands it back
-	if !c.b.ingestLinkTable("g1", old) {
-		t.Skip("fixed: an edition older than one already seen from that owner is refused")
+	if c.b.ingestLinkTable("g1", old) {
+		t.Fatal("an edition older than one already seen from that owner was stored")
 	}
-	if linkedTo(c.b, 0) != c.alice.Fingerprint() {
-		t.Fatal("unexpected: replay stored but no link")
+	if got := linkedTo(c.b, 0); got != "" {
+		t.Fatalf("the replayed edition linked %s again", got)
 	}
-	t.Log("Q4 reproduced: A's edition 1, replayed by anyone, links Alice again after A had unlinked her")
 }
