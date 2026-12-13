@@ -79,8 +79,9 @@ const (
 // decodeBytes is an upper estimate of the memory the standard decoders
 // allocate for a picture with this header: the pixel buffer of the image type
 // they return for its colour model and, for a progressive JPEG, the
-// coefficient buffers they hold until the last scan (two bytes per sample per
-// component, over the whole picture).
+// coefficient buffers they hold until the last scan (image/jpeg keeps each
+// coefficient as an int32: four bytes per sample per component, over the
+// whole picture, at full resolution as a 4:4:4 file has it).
 func decodeBytes(cfg image.Config, in []byte, format string) int64 {
 	var bpp int64
 	switch cfg.ColorModel {
@@ -108,9 +109,13 @@ func decodeBytes(cfg image.Config, in []byte, format string) int64 {
 		} else if cfg.ColorModel == color.CMYKModel {
 			comps = 4
 		}
-		bpp += 2 * comps
+		bpp += 4 * comps
 	}
-	return int64(cfg.Width) * int64(cfg.Height) * bpp
+	// Decoders work in whole blocks (a JPEG's MCU is up to 16 pixels a side)
+	// and keep tables and row buffers besides: round up, and allow 1 MiB.
+	w := (int64(cfg.Width) + 15) &^ 15
+	h := (int64(cfg.Height) + 15) &^ 15
+	return w*h*bpp + 1<<20
 }
 
 // progressiveJPEG reports whether the first frame header before the scan

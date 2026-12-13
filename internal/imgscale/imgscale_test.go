@@ -9,6 +9,8 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -194,12 +196,43 @@ func TestDecodeBytesCapFromHeader(t *testing.T) {
 	}
 	cfg := image.Config{ColorModel: color.YCbCrModel, Width: 4000, Height: 3000}
 	base := imgfixture.PhotoJPEG(64, 40, 90)
-	if got := decodeBytes(cfg, base, "jpeg"); got != 4000*3000*3 {
+	if got := decodeBytes(cfg, base, "jpeg"); got != 4000*3008*3+1<<20 {
 		t.Fatalf("baseline JPEG estimate %d", got)
 	}
 	prog := bytes.Replace(base, []byte{0xFF, 0xC0}, []byte{0xFF, 0xC2}, 1)
-	if got := decodeBytes(cfg, prog, "jpeg"); got != 4000*3000*9 {
+	if got := decodeBytes(cfg, prog, "jpeg"); got != 4000*3008*15+1<<20 {
 		t.Fatalf("progressive JPEG estimate %d", got)
+	}
+}
+
+// The estimate must cover what the decoder really allocates, measured on a
+// progressive 4:4:4 JPEG, the costliest kind (testdata/prog444.jpg, made
+// with cjpeg -progressive -sample 1x1). image/jpeg keeps a progressive
+// file's coefficients as int32 until its last scan.
+func TestDecodeBytesCoversProgressiveDecode(t *testing.T) {
+	in, err := os.ReadFile("testdata/prog444.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !progressiveJPEG(in) {
+		t.Fatal("fixture not seen as progressive")
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	est := decodeBytes(cfg, in, "jpeg")
+	var a, b runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&a)
+	if _, err := jpeg.Decode(bytes.NewReader(in)); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&b)
+	got := int64(b.TotalAlloc - a.TotalAlloc)
+	t.Logf("%dx%d: estimate %d KiB, decoder allocated %d KiB", cfg.Width, cfg.Height, est>>10, got>>10)
+	if got > est {
+		t.Fatalf("decoder allocated %d bytes, more than the %d estimated", got, est)
 	}
 }
 
