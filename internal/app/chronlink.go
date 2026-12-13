@@ -808,6 +808,8 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	for _, l := range v.Links {
 		_ = s.store.NoteLinkKey(guildID, l.KeyFpr)
 	}
+	// Look records live only as long as their evidence is in the table.
+	s.pruneLinkLooks(guildID)
 	return true
 }
 

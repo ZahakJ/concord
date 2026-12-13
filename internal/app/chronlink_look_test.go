@@ -583,7 +583,7 @@ func TestChronLinkUseLookIsAnOrdinaryProfileChange(t *testing.T) {
 	m, _, _ := c.a.guildChronicle("g1")
 	persona := m.Authors[0].Name
 
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "profile", true); err != nil {
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "profile", true, pvHash(t, c.a)); err != nil {
 		t.Fatal(err)
 	}
 	after := c.a.SelfProfile()
@@ -634,7 +634,7 @@ func TestChronLinkUseLookNicknameOnly(t *testing.T) {
 	_ = c.a.setOwnNameAvatar(ptr("Alice"), nil)
 	before, _ := json.Marshal(c.a.SelfProfile())
 	m, _, _ := c.a.guildChronicle("g1")
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "guild", false); err != nil {
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "guild", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := json.Marshal(c.a.SelfProfile())
@@ -653,13 +653,13 @@ func TestChronLinkUseLookNicknameOnly(t *testing.T) {
 		t.Fatal("undo after an edit")
 	}
 	// Refusals: not linked, nothing chosen, no picture.
-	if err := c.b.ChronicleLinkUseLook("g1", 0, "profile", false); err == nil {
+	if err := c.b.ChronicleLinkUseLook("g1", 0, "profile", false, ""); err == nil {
 		t.Fatal("another member took Alice's persona")
 	}
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "", false); err == nil {
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "", false, ""); err == nil {
 		t.Fatal("nothing chosen")
 	}
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "elsewhere", false); err == nil {
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "elsewhere", false, ""); err == nil {
 		t.Fatal("a bad place")
 	}
 }
@@ -727,5 +727,101 @@ func TestChronLinkWebPOriginalFallsBackToTheArchivePortrait(t *testing.T) {
 	}
 	if n, err := c.o.ChronicleLinkAttachPictures("g1"); err != nil || n != 0 {
 		t.Fatalf("attach: %d %v", n, err)
+	}
+}
+
+// pvHash is the preview's picture hash, as the page sends it back.
+func pvHash(t *testing.T, s *Service) string {
+	t.Helper()
+	pv, err := s.ChronicleLinkLookPreview("g1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pv.PictureHash
+}
+
+// Apply refuses a picture whose hash is not the preview's.
+func TestChronLinkUseLookNeedsThePreviewedPicture(t *testing.T) {
+	c, _ := pictureCast(t)
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, ""); err == nil {
+		t.Fatal("Apply took a picture with no preview hash")
+	}
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, strings.Repeat("0", 64)); err == nil {
+		t.Fatal("Apply took a picture with another hash")
+	}
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, pvHash(t, c.a)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Undo restores before it clears, and keeps what it could not restore.
+func TestChronLinkUndoKeepsWhatFailed(t *testing.T) {
+	c, _ := pictureCast(t)
+	_ = c.a.setOwnNameAvatar(ptr("Alice"), nil)
+	before := c.a.selfProfileFields().Avatar
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "guild", true, pvHash(t, c.a)); err != nil {
+		t.Fatal(err)
+	}
+	// The guild goes away under the nickname: its part cannot be put back.
+	g := c.a.guilds["g1"]
+	delete(c.a.guilds, "g1")
+	if err := c.a.ChronicleLinkUndoLook(); err == nil {
+		t.Fatal("a partial Undo reported success")
+	}
+	if c.a.selfProfileFields().Avatar != before {
+		t.Fatal("the picture was not put back")
+	}
+	if u := c.a.ChronicleLinkLookUndoable(); !u.Available {
+		t.Fatal("the Undo for the nickname was lost")
+	}
+	c.a.guilds["g1"] = g
+	if err := c.a.ChronicleLinkUndoLook(); err != nil {
+		t.Fatal(err)
+	}
+	if c.a.NickOf("g1", c.alice.Fingerprint()) != "" || c.a.ChronicleLinkLookUndoable().Available {
+		t.Fatal("the rest was not undone")
+	}
+}
+
+// The member's client reads at most a profile picture's worth of blob.
+func TestChronLinkPictureFetchIsCapped(t *testing.T) {
+	c, _ := pictureCast(t)
+	id := strings.Repeat("ab", 32)
+	if err := c.a.store.SaveAttachment(id, make([]byte, maxAvatarBytes+64)); err != nil {
+		t.Fatal(err)
+	}
+	keys := base64.RawURLEncoding.EncodeToString(make([]byte, 56))
+	if _, err := c.a.fetchLinkPictureBlob("g1", id, keys); err == nil {
+		t.Fatal("an oversized blob was read as a picture")
+	}
+}
+
+// n past the signed range is refused; the member's counter survives a prune.
+func TestChronLinkLookCounter(t *testing.T) {
+	c, claimID := lookCast(t)
+	if c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 1<<63)) {
+		t.Fatal("n = 2^63 was taken")
+	}
+	if err := c.a.ChronicleLinkSetLook("g1", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	relayLooks(c.a, c.b)
+	if err := c.o.ChronicleLinkRemove("g1", 0); err != nil {
+		t.Fatal(err)
+	}
+	tb := tableRaw(t, c.o)
+	c.a.ingestLinkTable("g1", tb) // Bob misses this edition and keeps n=1
+	if rows, _ := c.a.store.LinkLooks("g1"); len(rows) != 0 {
+		t.Fatalf("a removed link's look was kept: %d", len(rows))
+	}
+	r := c.claim(t, c.a, 0, "")
+	_ = c.o.ChronicleLinkConfirm("g1", c.alice.Fingerprint(), r.ClaimID, basisWord, "", "")
+	relayTable(t, c)
+	if err := c.a.ChronicleLinkSetLook("g1", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := c.a.store.LinkLook("g1", c.alice.Fingerprint(), evHand, r.ClaimID)
+	if row.N <= 1 {
+		t.Fatalf("the counter restarted after a prune: n=%d", row.N)
 	}
 }
