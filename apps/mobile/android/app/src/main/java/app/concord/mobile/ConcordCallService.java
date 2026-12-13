@@ -5,6 +5,8 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
+import android.graphics.drawable.Icon;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -191,10 +193,28 @@ public class ConcordCallService extends Service {
             .setContentText(CallPolicy.text(muted))
             .setSmallIcon(R.drawable.ic_stat_concord)
             .setColor(ConcordCorePlugin.BRAND_TEAL)
-            .setContentIntent(open)
-            .addAction(new Notification.Action.Builder(null, CallPolicy.muteLabel(muted), mutePi).build())
-            .addAction(new Notification.Action.Builder(null, "Hang up", hangupPi).build())
-            .setOngoing(true)
+            .setContentIntent(open);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Android 12 and up draw a call as a call: the system's own call
+            // chip in the status bar, a red Hang up that is always the last
+            // button, and the call kept at the top of the shade. The person is
+            // the call itself, not who is in it (CallPolicy: nothing private on
+            // the lock screen).
+            Person who = new Person.Builder()
+                .setName(CallPolicy.title())
+                .setIcon(Icon.createWithResource(this, R.drawable.ic_stat_concord))
+                .setImportant(true)
+                .build();
+            b.setStyle(Notification.CallStyle.forOngoingCall(who, hangupPi))
+                .addAction(new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stat_concord),
+                    CallPolicy.muteLabel(muted), mutePi).build())
+                .setColorized(true);
+        } else {
+            b.addAction(new Notification.Action.Builder(null, CallPolicy.muteLabel(muted), mutePi).build())
+                .addAction(new Notification.Action.Builder(null, "Hang up", hangupPi).build());
+        }
+        b.setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(true)
             .setUsesChronometer(true)
