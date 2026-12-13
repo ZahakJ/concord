@@ -366,7 +366,7 @@ func TestImportedPortraitsAndEmojiAreSharedWithoutMetadata(t *testing.T) {
 			Bytes: int64(len(f.Bytes)), ImageURL: name,
 		})
 	}
-	in, skipped := svc.importCustomEmoji(gid, dir, &stats, &chatImportJob{id: "pictures", guildID: gid})
+	in, skipped := svc.importCustomEmoji(gid, dir, &stats, &chatImportJob{id: "pictures", guildID: gid}, nil)
 	if in != len(imgfixture.All()) || skipped != 0 {
 		t.Fatalf("emoji imported %d, skipped %d", in, skipped)
 	}

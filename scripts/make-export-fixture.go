@@ -25,13 +25,24 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: go run scripts/make-export-fixture.go <dir>")
+		fmt.Fprintln(os.Stderr, "usage: go run scripts/make-export-fixture.go [-clone] <dir>")
 		os.Exit(2)
 	}
-	dir := os.Args[1]
+	// -clone writes the server export with a guild sidecar instead
+	// (chronimport.BuildCloneTestExport): roles, emoji, stickers, a forum.
+	clone := os.Args[1] == "-clone"
+	dir := os.Args[len(os.Args)-1]
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "concord:", err)
 		os.Exit(1)
+	}
+	if clone {
+		if err := chronimport.BuildCloneTestExport(dir); err != nil {
+			fmt.Fprintln(os.Stderr, "concord:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%s: server export with guild.json\n", dir)
+		return
 	}
 	f, err := chronimport.BuildTestExport(dir)
 	if err != nil {

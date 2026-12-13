@@ -387,6 +387,12 @@ type Stats struct {
 	// of a very large export is a wait somebody should be told about, and
 	// because it is the honest input to "this import will take a while".
 	Elapsed int64 `json:"elapsedMs"`
+
+	// Clone is what the export's guild sidecar describes beyond its messages,
+	// for the import's dry run, or nil when the export has no sidecar.
+	Clone *CloneSummary `json:"clone,omitempty"`
+	// Sidecar is the decoded sidecar itself, for the importer. Not on the wire.
+	Sidecar *Sidecar `json:"-"`
 }
 
 // ChannelByID finds a channel's stats.
@@ -424,6 +430,11 @@ func ScanChatExport(dir string) (*Stats, error) {
 	}
 
 	st := &Stats{Dir: dir, Key: key, Files: len(files)}
+	sidecar, scErr := LoadSidecar(dir)
+	if scErr != nil {
+		st.FileErrors = append(st.FileErrors, FileError{File: SidecarName, Reason: scErr.Error()})
+	}
+	st.Sidecar = sidecar
 
 	// Channels keyed by the export's own channel id, falling back to the name
 	// when a tool wrote none — two files of the same nameless channel must still
@@ -623,7 +634,9 @@ func ScanChatExport(dir string) (*Stats, error) {
 		}
 	}
 
+	st.Channels = overlaySidecar(st.Channels, sidecar)
 	st.Channels = orderChannels(st.Channels)
+	st.Clone = summarizeSidecar(dir, sidecar, st.Channels)
 
 	st.Authors = len(authors)
 	st.TopAuthors = topAuthors(authors)
@@ -769,6 +782,10 @@ func dirKey(dir string, files []string) (string, error) {
 			return "", err
 		}
 		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", filepath.Base(f), fi.Size(), fi.ModTime().UnixNano())
+	}
+	// The sidecar is not a channel file but changes what an import makes.
+	if fi, err := os.Lstat(filepath.Join(dir, SidecarName)); err == nil {
+		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", SidecarName, fi.Size(), fi.ModTime().UnixNano())
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

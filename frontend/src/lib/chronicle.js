@@ -422,8 +422,54 @@ export function resultLines(res) {
   if (res.skippedMalformed > 0) out.push(`${fmtCount(res.skippedMalformed)} unreadable entries skipped`);
   if (res.skippedDuplicates > 0)
     out.push(`${fmtCount(res.skippedDuplicates)} repeated in more than one file, imported once`);
+  const c = res.clone;
+  if (c) {
+    if (c.roles > 0) out.push(`${fmtCount(c.roles)} roles, with their colours and order, and no permissions`);
+    if (c.emojis > 0) out.push(`${fmtCount(c.emojis)} emoji in the guild's pack`);
+    if (c.stickers > 0) out.push(`${fmtCount(c.stickers)} stickers in the guild's GIF pack`);
+    if (c.forumTags > 0) out.push(`${fmtCount(c.forumTags)} forum tags`);
+    if (c.slowMode > 0) out.push(`slow mode on ${plural(c.slowMode, "channel")}`);
+    if (c.art > 0) out.push("the guild's icon, banner and description");
+    for (const n of c.notes || []) out.push(n);
+  }
   out.push(`${fmtCount(res.chunks)} pages · ${fmtBytes(res.chunkBytes + res.manifestBytes)} on every member's device`);
   return out;
+}
+
+function plural(n, word) {
+  const many = word === "emoji" ? word : /[^aeiou]y$/.test(word) ? word.slice(0, -1) + "ies" : /(ss|sh|ch|x)$/.test(word) ? word + "es" : word + "s";
+  return `${fmtCount(n)} ${n === 1 ? word : many}`;
+}
+
+// clonePlan turns a scan's clone summary (the export's guild sidecar) into the
+// dry run the wizard shows: what will be made, by kind, and what cannot come.
+export function clonePlan(clone) {
+  if (!clone) return null;
+  const chans = clone.channels || [];
+  const count = (t) => chans.filter((c) => c.type === t).length;
+  const made = [];
+  const add = (n, word) => n > 0 && made.push(plural(n, word));
+  add((clone.categories || []).length, "category");
+  add(count("text"), "text channel");
+  add(count("announcement"), "announcement channel");
+  add(count("forum"), "forum");
+  add(count("voice"), "voice room");
+  const posts = chans.filter((c) => c.type === "thread" && c.parent).length;
+  if (posts) made.push(posts === 1 ? "1 thread or forum post" : `${fmtCount(posts)} threads and forum posts`);
+  add((clone.roles || []).length, "role");
+  add(clone.emojis || 0, "emoji");
+  add(clone.stickers || 0, "sticker");
+  const art = [clone.icon && "icon", clone.banner && "banner", clone.description && "description"].filter(Boolean);
+  const behind = [];
+  if (clone.splash) behind.push("the invite splash (Concord has none)");
+  const nsfw = chans.filter((c) => c.nsfw).length;
+  if (nsfw) behind.push(`the age-restricted mark on ${plural(nsfw, "channel")} (Concord has none)`);
+  const icons = (clone.roles || []).filter((r) => r.icon).length;
+  if (icons) behind.push(`${plural(icons, "role icon")} (Concord roles have a name and a colour)`);
+  if (clone.stickersUnsupported) behind.push(`${plural(clone.stickersUnsupported, "animated vector sticker")}`);
+  if (clone.emojisMissing) behind.push(`${plural(clone.emojisMissing, "emoji")} with no usable picture in the folder`);
+  if (clone.dropped) behind.push(`${plural(clone.dropped, "unreadable entry")} in guild.json`);
+  return { made, art, behind, roles: clone.roles || [], members: clone.members || 0, slow: chans.filter((c) => c.slowmode > 0).length };
 }
 
 // archiveRunStarts reports whether an archived row starts a new run: the face,
@@ -437,4 +483,14 @@ export function archiveRunStarts(prev, m, windowMs) {
   if (prev.author !== m.author || !!prev.bot !== !!m.bot) return true;
   if (m.replyTo) return true;
   return m.nano - prev.nano > windowMs * 1e6;
+}
+
+// archiveToken wraps one archived attachment token the way a live message
+// carries it, so the attachment parsers read it. Already-wrapped tokens and
+// anything else pass through unchanged.
+export function archiveToken(tok) {
+  const t = String(tok || "");
+  if (t.startsWith("concord://attach/")) return `![image](${t})`;
+  if (t.startsWith("concord://file/")) return `[file](${t})`;
+  return t;
 }

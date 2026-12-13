@@ -24,7 +24,10 @@ import {
   channelTypeOf,
   landingFor,
   archiveRunStarts,
+  clonePlan,
+  archiveToken,
 } from "./chronicle.js";
+import { parseAttachTokens } from "./attachments.js";
 
 let fails = 0;
 const ok = (cond, msg) => {
@@ -287,5 +290,43 @@ ok(
   ok(archiveRunStarts(a, { author: "Ada", nano: t + 1e9, bot: true }, W), "a bot of the same name is not the same speaker");
 }
 
+// clonePlan: the dry run of the server a guild.json describes.
+{
+  const plan = clonePlan({
+    guildName: "Benzene", icon: true, banner: true, splash: true, description: true,
+    categories: ["Info", "Chat", "Empty"],
+    channels: [
+      { type: "text", name: "general", slowmode: 10 },
+      { type: "text", name: "memes", nsfw: true },
+      { type: "voice", name: "Lounge" },
+      { type: "forum", name: "help" },
+      { type: "thread", name: "Crash", parent: "help" },
+      { type: "announcement", name: "news" },
+    ],
+    roles: [{ name: "Admin", color: "#e91e63", icon: true }, { name: "Mod" }],
+    emojis: 2, emojisMissing: 1, stickers: 1, stickersUnsupported: 1, members: 2,
+  });
+  ok(plan.made.join("|") === "3 categories|2 text channels|1 announcement channel|1 forum|1 voice room|1 thread or forum post|2 roles|2 emoji|1 sticker",
+    "clonePlan lists what will be made: " + plan.made.join("|"));
+  ok(plan.art.join(",") === "icon,banner,description", "clonePlan names the guild art");
+  ok(plan.slow === 1, "clonePlan counts slow mode");
+  ok(plan.behind.length === 5 && /splash/.test(plan.behind[0]) && /age-restricted mark on 1 channel/.test(plan.behind[1]),
+    "clonePlan says what cannot come: " + plan.behind.join(";"));
+  ok(clonePlan(null) === null, "no sidecar, no plan");
+  const lines = resultLines({ imported: 5, channels: 1, channelsCreated: 1, chunks: 1, chunkBytes: 10, manifestBytes: 10,
+    clone: { roles: 3, emojis: 1, stickers: 1, forumTags: 2, slowMode: 1, art: 1, notes: ["The invite splash was not carried: Concord has no invite splash."] } });
+  ok(lines.some((l) => /^3 roles/.test(l)) && lines.some((l) => /splash/.test(l)), "resultLines reports the clone");
+}
+
+// archiveToken: a chunk's bare token must parse as the picture it is.
+{
+  const bare = `concord://attach/v1/${"ab".repeat(32)}/${"k".repeat(75)}/png/160x160`;
+  ok(parseAttachTokens(bare).length === 0, "a bare token is not markdown");
+  ok(parseAttachTokens(archiveToken(bare)).length === 1, "archiveToken makes a bare picture token parse");
+  ok(archiveToken(`![image](${bare})`) === `![image](${bare})`, "a wrapped token is left alone");
+  ok(archiveToken("concord://file/v1/x").startsWith("[file]("), "a file token is wrapped as a file");
+}
+
 console.log(fails ? `chronicle.js: ${fails} FAILED` : "chronicle.js: all tests passed");
 process.exit(fails ? 1 : 0);
+

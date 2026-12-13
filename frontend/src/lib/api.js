@@ -891,6 +891,8 @@ export const api = {
     call("SearchMessages", query, from, inChannel),
   // The archive is a separate store and a separate pass — see SearchChronicle.
   searchChronicle: (guildID, query) => call("SearchChronicle", guildID, query),
+  // The archived messages the source had pinned in this channel, newest first.
+  chroniclePins: (guildID, channelID) => call("ChroniclePins", guildID, channelID),
 };
 
 // Shared SSE connection for the browser transport. EventSource can't set

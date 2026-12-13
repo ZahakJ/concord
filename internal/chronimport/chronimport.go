@@ -605,6 +605,9 @@ func ExportFiles(dir string) ([]string, error) {
 		if !strings.EqualFold(filepath.Ext(e.Name()), ".json") {
 			continue
 		}
+		if strings.EqualFold(e.Name(), SidecarName) {
+			continue // the guild sidecar, not a channel (sidecar.go)
+		}
 		out = append(out, filepath.Join(dir, e.Name()))
 	}
 	// os.ReadDir already sorts by filename; being explicit about relying on it.
