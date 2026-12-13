@@ -44,6 +44,18 @@ final class ImportPick {
         return new File(ctx.getFilesDir(), "import");
     }
 
+    private static final java.util.concurrent.atomic.AtomicBoolean STARTED = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * True once per process, for the start-up clear. The plugin loads again
+     * when the page's renderer dies and the bridge is rebuilt, and by then an
+     * import of this process may be reading the copy: only the first load
+     * clears leftovers, and those can only be a dead process's.
+     */
+    static boolean firstStart() {
+        return STARTED.compareAndSet(false, true);
+    }
+
     /** Deletes the copy, if there is one. */
     static void release(Context ctx) {
         synchronized (LOCK) {
