@@ -51,6 +51,13 @@ type Bridge struct {
 	// heldLinkCode: a device-link code from a deep link, waiting for the
 	// login screen (pagevalues.go). Guarded by mu.
 	heldLinkCode string
+	heldLinkAt   time.Time
+	// sendClaims: which open page is sending which waiting message
+	// (pagevalues.go ClaimSends). Memory only.
+	sendClaims map[string]SendClaim
+	// OnPageValues is told of each batch of page values the core accepted,
+	// so the account's other open pages can take the change.
+	OnPageValues func(PageValuesChange)
 	// starts counts sessions started (under mu): Dispatch withholds an answer
 	// only when a session started behind the gate while the call ran.
 	starts uint64
@@ -4794,7 +4801,9 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "PageValues":
 		return b.PageValues()
 	case "WritePageValues":
-		return nil, b.WritePageValues(argStrMap(args, 0), argStrs(args, 1))
+		return nil, b.WritePageValues(argStrMap(args, 0), argStrs(args, 1), argStr(args, 2))
+	case "ClaimSends":
+		return b.ClaimSends(argStr(args, 0), argStrs(args, 1), argStrs(args, 2), argBool(args, 3))
 	case "PageKey":
 		return b.PageKey()
 	case "HoldLinkCode":

@@ -16,6 +16,12 @@ import {
   acct,
   pageStoreStats,
   pageCryptoKey,
+  flushOnHide,
+  onRefused,
+  applyRemoteValues,
+  onAccountChange,
+  mergeLegacy,
+  VALUE_MAX_BYTES,
 } from "./pagestore.js";
 import { sealRecord, openRecord } from "./memerecipe.js";
 
@@ -75,60 +81,91 @@ await t("no allowlisted value can carry markup, style, a URL or code", () => {
   assert.ok(!DEVICE_LOCAL["concord.look.pack"]("nord\" onload=\""));
 });
 
-await t("the sweep deletes what is not on the allowlist, and bad shapes of what is", () => {
+await t("the sweep deletes bad shapes of allowlisted keys, and the tab's other values", () => {
   const local = new FakeStorage({
     [MIGRATED]: "1",
     "concord.sounds": "off",
     "concord.soundVolume": "0.4",
     "concord.dockPos": '{"x":4,"y":5}',
-    "concord.planted": "<script>alert(1)</script>",
     "concord.ringtone": "<b>",
-    "concord.draft.c1": "left over after the migration",
-    "concord.bioEnrolled": "1",
-    "concord.bootPaint": '{"bg":"red","fg":"url(x)"}',
+    "concord.draft.c1": "written by an older build after the migration",
     random: "x",
   });
   const session = new FakeStorage({ "concord.sessionEnded": "signed-out", "concord.pendingLink": "CL1-xyz", "concord.leftCall": "{}" });
   const gone = sweepPageStorage(local, session).sort();
-  assert.deepEqual(gone, [
-    "concord.bioEnrolled",
-    "concord.bootPaint",
-    "concord.draft.c1",
-    "concord.leftCall",
-    "concord.pendingLink",
-    "concord.planted",
-    "concord.ringtone",
-    "random",
-  ]);
-  assert.deepEqual([...local.m.keys()].sort(), [MIGRATED, "concord.dockPos", "concord.soundVolume", "concord.sounds"].sort());
+  assert.deepEqual(gone, ["concord.leftCall", "concord.pendingLink", "concord.ringtone"]);
+  // Not on the allowlist is the account's: it waits for the unlock, which
+  // carries it, and is never deleted before.
+  assert.deepEqual(
+    [...local.m.keys()].sort(),
+    [MIGRATED, "concord.dockPos", "concord.draft.c1", "concord.soundVolume", "concord.sounds", "random"].sort(),
+  );
   assert.deepEqual([...session.m.keys()], ["concord.sessionEnded"]);
 });
 
-await t("before the first unlock, an older build's account values wait for it", () => {
-  const local = new FakeStorage({ "concord.draft.c1": "half a thought", "concord.prefs": "{}", "concord.planted": "x" });
-  sweepPageStorage(local, new FakeStorage());
-  assert.deepEqual([...local.m.keys()].sort(), ["concord.draft.c1", "concord.prefs"]);
-});
-
-await t("the migration carries old values over once, and the sealed copy wins", () => {
+await t("the migration finds old values and deletes nothing itself", () => {
   const local = new FakeStorage({
     "concord.draft.c1": "from the old build",
     "concord.draft.c2": "older than the sealed one",
     "concord.outbox": "[]",
     "setup:g1": "{}",
     "concord.sounds": "on",
+    "has space": "a name the core cannot keep",
   });
   const session = new FakeStorage({ "concord.pendingLink": "CL1-abc" });
   const sealed = new Map([["concord.draft.c2", "the sealed one"]]);
-  const moved = migrateLegacy(sealed, local, session);
-  assert.deepEqual(moved, { "concord.draft.c1": "from the old build", "concord.outbox": "[]", "setup:g1": "{}" });
-  assert.deepEqual([...local.m.keys()].sort(), [MIGRATED, "concord.sounds"].sort());
+  const { set, carried } = migrateLegacy(sealed, local, session);
+  assert.deepEqual(set, { "concord.draft.c1": "from the old build", "concord.outbox": "[]", "setup:g1": "{}" });
+  assert.deepEqual(carried.sort(), ["concord.draft.c1", "concord.draft.c2", "concord.outbox", "has space", "setup:g1"]);
+  assert.equal(local.m.size, 6, "page storage untouched");
   assert.equal(session.getItem("concord.pendingLink"), null);
-  // Once: a value planted after the migration is not carried into anyone's store.
-  local.setItem("concord.draft.c9", "planted later");
-  assert.deepEqual(migrateLegacy(new Map(), local, session), {});
-  sweepPageStorage(local, session);
-  assert.equal(local.getItem("concord.draft.c9"), null);
+});
+
+await t("merging: field by field; stamps on the first migration, the core's side after", () => {
+  const core = JSON.stringify({ theme: "dark", a: { at: 10, v: 1 } });
+  const old = JSON.stringify({ theme: "light", density: "compact", a: { at: 20, v: 2 } });
+  assert.deepEqual(JSON.parse(mergeLegacy(core, old, true)), { theme: "dark", density: "compact", a: { at: 20, v: 2 } });
+  assert.deepEqual(JSON.parse(mergeLegacy(core, old, false)), { theme: "dark", density: "compact", a: { at: 10, v: 1 } });
+  const rows = (ids) => JSON.stringify(ids.map((sendId) => ({ sendId, body: sendId })));
+  assert.deepEqual(JSON.parse(mergeLegacy(rows(["s1"]), rows(["s1", "s2"]), true)).map((r) => r.sendId), ["s1", "s2"]);
+  assert.equal(mergeLegacy("the sealed draft", "the old draft", true), "the sealed draft");
+  assert.equal(mergeLegacy(undefined, "the old draft", false), "the old draft");
+});
+
+await t("old values are deleted only once the core has them; after a downgrade they are carried again", async () => {
+  const local = new FakeStorage({ "concord.draft.c1": "unsent", "concord.prefs": '{"theme":"light"}' });
+  globalThis.localStorage = local;
+  globalThis.sessionStorage = new FakeStorage();
+  let core = {};
+  let refuse = true;
+  const io = {
+    read: async () => ({ ...core }),
+    write: async (set) => {
+      if (refuse) throw new Error("gate shut");
+      Object.assign(core, set);
+    },
+    writeNow: () => {},
+  };
+  await openAccountStore(io);
+  assert.equal(acct.getItem("concord.draft.c1"), "unsent", "this session sees it");
+  assert.equal(local.getItem("concord.draft.c1"), "unsent", "and page storage keeps it");
+  assert.equal(local.getItem(MIGRATED), null);
+  await closeAccountStore();
+  refuse = false;
+  await openAccountStore(io);
+  assert.equal(core["concord.draft.c1"], "unsent");
+  assert.deepEqual([...local.m.keys()], [MIGRATED]);
+  await closeAccountStore();
+  // An older build ran and wrote page storage again; the core's side wins a
+  // conflict, the rest is carried.
+  core["concord.prefs"] = '{"theme":"dark"}';
+  local.setItem("concord.prefs", '{"theme":"light","density":"compact"}');
+  local.setItem("concord.draft.c7", "typed in the older build");
+  await openAccountStore(io);
+  assert.deepEqual(JSON.parse(core["concord.prefs"]), { theme: "dark", density: "compact" });
+  assert.equal(core["concord.draft.c7"], "typed in the older build");
+  assert.deepEqual([...local.m.keys()], [MIGRATED]);
+  await closeAccountStore();
 });
 
 await t("the account store: nothing before unlock, batched writes after", async () => {
@@ -191,6 +228,87 @@ await t("closing sends what is pending and forgets the account", async () => {
   assert.equal(acct.getItem("concord.prefs"), null);
   assert.equal(acct.ready, false);
   assert.equal(pageCryptoKey(), null);
+});
+
+await t("one value over the core's bound is set aside, and the rest still saves", async () => {
+  const core = {};
+  const told = [];
+  const off = onRefused((k) => told.push(k));
+  await openAccountStore({
+    read: async () => ({}),
+    write: async (set) => {
+      for (const [k, v] of Object.entries(set)) if (k.includes(" ")) throw Object.assign(new Error("bounds"), { code: "page-value-bounds", detail: { key: k } });
+      Object.assign(core, set);
+    },
+    writeNow: () => {},
+  });
+  // Counted in bytes, as the core counts: 400 Ki of a three-byte character is
+  // over a MiB, though it is far fewer UTF-16 units.
+  const big = "€".repeat(400 << 10);
+  assert.ok(big.length < VALUE_MAX_BYTES);
+  assert.equal(acct.setItem("concord.draft.big", big), false);
+  assert.equal(acct.getItem("concord.draft.big"), big, "this page still holds it");
+  acct.setItem("concord.draft.big", big + "!");
+  assert.deepEqual(told, ["concord.draft.big"], "told once");
+  // A value the core names is set aside the same way.
+  acct.setItem("bad key", "x");
+  acct.setItem("concord.prefs", '{"theme":"dark"}');
+  await flushAccountStore();
+  assert.deepEqual(Object.keys(core), ["concord.prefs"]);
+  assert.deepEqual(told, ["concord.draft.big", "bad key"]);
+  off();
+  await closeAccountStore();
+});
+
+await t("going away: a small batch rides keepalive and comes back if refused; a large one goes the ordinary way", async () => {
+  const core = {};
+  let refuseNow = true;
+  const now = [];
+  await openAccountStore({
+    read: async () => ({}),
+    write: async (set) => void Object.assign(core, set),
+    writeNow: (set) => {
+      now.push(Object.keys(set));
+      return refuseNow ? Promise.reject(new Error("key held")) : Promise.resolve(Object.assign(core, set));
+    },
+  });
+  acct.setItem("concord.draft.s", "short");
+  flushOnHide();
+  await sleep(0);
+  assert.deepEqual(now, [["concord.draft.s"]]);
+  assert.equal(core["concord.draft.s"], undefined);
+  await flushAccountStore();
+  assert.equal(core["concord.draft.s"], "short", "put back, then saved");
+  acct.setItem("concord.draft.l", "y".repeat(100 << 10));
+  flushOnHide();
+  await flushAccountStore();
+  assert.equal(now.length, 1, "no keepalive for 100 KiB");
+  assert.equal(core["concord.draft.l"].length, 100 << 10);
+  await closeAccountStore();
+});
+
+await t("another page's change: taken when untouched here, merged field by field when not", async () => {
+  const writes = [];
+  await openAccountStore({
+    read: async () => ({ "concord.prefs": '{"theme":"dark","density":"cozy"}', "concord.draft.c1": "old" }),
+    write: async (set) => void writes.push(set),
+    writeNow: () => {},
+  });
+  const seen = [];
+  const off = onAccountChange((keys) => seen.push(...keys));
+  // This page changes density and has not saved it; the other changed theme.
+  acct.setItem("concord.prefs", '{"theme":"dark","density":"compact"}');
+  applyRemoteValues({ origin: "tab-b", set: { "concord.prefs": '{"theme":"light","density":"cozy"}', "concord.draft.c1": "new" }, del: [] }, "tab-a");
+  assert.deepEqual(JSON.parse(acct.getItem("concord.prefs")), { theme: "light", density: "compact" });
+  assert.equal(acct.getItem("concord.draft.c1"), "new");
+  assert.deepEqual(seen.sort(), ["concord.draft.c1", "concord.prefs"]);
+  await flushAccountStore();
+  assert.deepEqual(JSON.parse(writes.at(-1)["concord.prefs"]), { theme: "light", density: "compact" });
+  // Its own change, announced back, is left alone.
+  applyRemoteValues({ origin: "tab-a", set: { "concord.draft.c1": "stale echo" }, del: [] }, "tab-a");
+  assert.equal(acct.getItem("concord.draft.c1"), "new");
+  off();
+  await closeAccountStore();
 });
 
 await t("a meme recipe is sealed under the page key, bound to its blob id", async () => {

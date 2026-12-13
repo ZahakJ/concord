@@ -1,9 +1,30 @@
 package bridge
 
 // The page's storage, moved behind the bridge (docs/PERSONAL-INVITES.md 12.5,
-// stage S1). Nothing of an account's lives in the browser's storage any more:
-// drafts, failed sends and settings are read from and written to the
-// account's sealed store, and only an unlocked session can reach them.
+// stage S1). Drafts, failed sends and settings are read from and written to
+// the account's sealed store, and only an unlocked session can reach them.
+// The one thing of an account's left in the browser's storage is the web
+// build's per-start API key, which the page needs to reach the core at all.
+
+import (
+	"errors"
+	"time"
+
+	"github.com/ZahakJ/concord/internal/store"
+)
+
+// CodePageValue: a page value out of bounds. Detail names it
+// ({"key": name}), or names nothing when the batch as a whole is at fault.
+const CodePageValue = "page-value-bounds"
+
+// PageValuesChange is one accepted batch, as the account's other open pages
+// are told of it. Origin is the id of the page that wrote it, so that page
+// can leave its own change alone.
+type PageValuesChange struct {
+	Origin string            `json:"origin"`
+	Set    map[string]string `json:"set"`
+	Del    []string          `json:"del"`
+}
 
 // PageValues returns every value the page keeps for the unlocked account.
 func (b *Bridge) PageValues() (map[string]string, error) {
@@ -14,13 +35,102 @@ func (b *Bridge) PageValues() (map[string]string, error) {
 	return svc.PageValues()
 }
 
-// WritePageValues sets and deletes page values in one batch.
-func (b *Bridge) WritePageValues(set map[string]string, del []string) error {
+// WritePageValues sets and deletes page values in one batch, and tells the
+// account's other open pages what changed. origin is the writing page's id.
+func (b *Bridge) WritePageValues(set map[string]string, del []string, origin string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.WritePageValues(set, del)
+	if err := svc.WritePageValues(set, del); err != nil {
+		var pe *store.PageValueError
+		if errors.As(err, &pe) {
+			return &CodedError{Code: CodePageValue, Msg: err.Error(), Detail: map[string]string{"key": pe.Key}}
+		}
+		return err
+	}
+	if fn := b.OnPageValues; fn != nil && (len(set) > 0 || len(del) > 0) {
+		if len(origin) > maxClientIDLen {
+			origin = ""
+		}
+		if set == nil {
+			set = map[string]string{}
+		}
+		if del == nil {
+			del = []string{}
+		}
+		fn(PageValuesChange{Origin: origin, Set: set, Del: del})
+	}
+	return nil
+}
+
+// SendClaim: the page sending a waiting message, and since when (Unix ms).
+type SendClaim struct {
+	Tab string `json:"tab"`
+	At  int64  `json:"at"`
+}
+
+// Bounds on the send claims: a claim lapses after sendClaimTTL (the page
+// renews it while it sends), and the table and one call are capped.
+const (
+	sendClaimTTL       = 45 * time.Second
+	maxSendClaims      = 4096
+	maxSendClaimID     = 128
+	maxSendClaimsBatch = 256
+)
+
+// ClaimSends is the one place the account's open pages agree on who sends a
+// message waiting in an outbox they share (lib/outbox.svelte.js). Under one
+// lock it releases the ids in release that tab holds (all it holds, with
+// all), claims the ids in claim that no other tab holds, and returns the
+// whole table: a page reads its grants there. A claim older than
+// sendClaimTTL is nobody's.
+func (b *Bridge) ClaimSends(tab string, claim, release []string, all bool) (map[string]SendClaim, error) {
+	if _, err := b.service(); err != nil {
+		return nil, err
+	}
+	if tab == "" || len(tab) > maxClientIDLen || len(claim) > maxSendClaimsBatch || len(release) > maxSendClaimsBatch {
+		return nil, errors.New("bridge: bad send claim")
+	}
+	now := time.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sendClaims == nil {
+		b.sendClaims = map[string]SendClaim{}
+	}
+	for id, c := range b.sendClaims {
+		if now.Sub(time.UnixMilli(c.At)) >= sendClaimTTL {
+			delete(b.sendClaims, id)
+		}
+	}
+	for id, c := range b.sendClaims {
+		if all && c.Tab == tab {
+			delete(b.sendClaims, id)
+		}
+	}
+	for _, id := range release {
+		if c, ok := b.sendClaims[id]; ok && c.Tab == tab {
+			delete(b.sendClaims, id)
+		}
+	}
+	for _, id := range claim {
+		if id == "" || len(id) > maxSendClaimID {
+			continue
+		}
+		c, held := b.sendClaims[id]
+		if held && c.Tab != tab {
+			continue
+		}
+		if !held && len(b.sendClaims) >= maxSendClaims {
+			continue
+		}
+		b.sendClaims[id] = SendClaim{Tab: tab, At: now.UnixMilli()}
+	}
+	out := make(map[string]SendClaim, len(b.sendClaims))
+	for id, c := range b.sendClaims {
+		out[id] = c
+	}
+	return out, nil
 }
 
 // PageKey returns the key the page seals its IndexedDB records under.
@@ -32,24 +142,32 @@ func (b *Bridge) PageKey() ([]byte, error) {
 	return svc.PageKey()
 }
 
+// linkCodeTTL: how long a held device-link code waits for the login screen.
+var linkCodeTTL = 10 * time.Minute
+
 // HoldLinkCode keeps a device-link code that arrived by deep link before the
 // login screen could take it (lib/deeplink.js). It lives in this process's
-// memory only: never in the page's storage, never on disk. An empty code
-// clears it.
+// memory only, never in the page's storage, never on disk, and for
+// linkCodeTTL at most. An empty code clears it.
 func (b *Bridge) HoldLinkCode(code string) {
 	if len(code) > 4096 {
 		return
 	}
 	b.mu.Lock()
 	b.heldLinkCode = code
+	b.heldLinkAt = time.Now()
 	b.mu.Unlock()
 }
 
 // TakeLinkCode hands the held device-link code over once, and forgets it.
+// One held longer than linkCodeTTL is forgotten unread.
 func (b *Bridge) TakeLinkCode() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c := b.heldLinkCode
+	if time.Since(b.heldLinkAt) > linkCodeTTL {
+		c = ""
+	}
 	b.heldLinkCode = ""
 	return c
 }

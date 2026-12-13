@@ -131,7 +131,15 @@ func (s *Server) WireSSE() {
 	s.b.OnStory = func(u bridge.StoryUpdate) { s.broadcast(sseEvent{"story", u}) }
 	s.b.OnChronicleImport = func(p appsvc.ChatImportProgress) { s.broadcast(sseEvent{"chronicle-import", p}) }
 	s.b.OnAppLock = func(gated bool) { s.broadcast(sseEvent{"applock", map[string]bool{"gated": gated}}) }
+	// Page values another page of this account wrote (lib/pagestore.js): each
+	// open page takes the change into its own copy.
+	s.b.OnPageValues = func(c bridge.PageValuesChange) { s.broadcast(sseEvent{"page-values", c}) }
 }
+
+// maxRPCBody caps one /rpc request. The largest legal call is a file at the
+// core's 25 MiB bound as a base64 data URL (about 34 MiB) with a poster
+// beside it; a batch of page values is split by the page well below this.
+const maxRPCBody = 48 << 20
 
 // rpcRequest/rpcResponse are the POST /rpc envelope. args are decoded per method.
 type rpcRequest struct {
@@ -224,7 +232,7 @@ func (s *Server) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req rpcRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRPCBody)).Decode(&req); err != nil {
 		writeJSON(w, rpcResponse{Error: "bad request"})
 		return
 	}

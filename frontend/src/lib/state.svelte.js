@@ -4,7 +4,7 @@
 import { tick, untrack } from "svelte";
 import { closeGuildSwitcher } from "./guildswitch.svelte.js";
 import { MOM } from "./momentsunseen.svelte.js";
-import { api, on, onStreamFirstOpen, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
+import { api, clientID, on, onStreamFirstOpen, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
 import { notify, retract, wantsPermissionPrompt, trayPosts, asksLazily, sendNativePolicy } from "./notify.js";
 import { createPolicySync } from "./nativepolicy.js";
 import { draftIn, noteDraft } from "./drafts.svelte.js";
@@ -101,7 +101,17 @@ import {
   syncPeekState,
 } from "./peekroom.js";
 import { ANIMATED_PACKS, groundOf, migratePrefs, packIdOrDefault } from "./packs.js";
-import { acct, onAccountOpen, openAccountStore, closeAccountStore, DEVICE_LOCAL } from "./pagestore.js";
+import {
+  acct,
+  onAccountOpen,
+  onAccountChange,
+  onRefused,
+  openAccountStore,
+  closeAccountStore,
+  applyRemoteValues,
+  applyRemoteSnapshot,
+  DEVICE_LOCAL,
+} from "./pagestore.js";
 
 // The account's prefs are sealed in the core and arrive at unlock
 // (adoptAccountValues below). Until then the page wears the look the last
@@ -1000,6 +1010,42 @@ function adoptAccountValues() {
   applyAppearance();
 }
 onAccountOpen(adoptAccountValues);
+
+// Another page of this account changed some of these values (the core's
+// "page-values" announcement, merged in lib/pagestore.js): take them up the
+// same way the unlock did.
+const ADOPT = {
+  "concord.prefs": () => {
+    S.prefs = { ...PREF_DEFAULTS, ...migratePrefs(loadJSON("concord.prefs", {})).prefs };
+    rememberLook();
+    applyAppearance();
+  },
+  "concord.notifs": () => {
+    S.notifs = migrateMutes(normalizeNotifs(loadJSON("concord.notifs", null)), loadJSON("concord.mutes", {}));
+  },
+  "concord.alertWords": () => {
+    S.alertWords = normalizeAlertWords(loadJSON("concord.alertWords", []));
+  },
+  "concord.rail": () => {
+    S.rail = loadJSON("concord.rail", []);
+  },
+  "concord.hiddenMessages": () => {
+    S.hiddenMessages = loadJSON("concord.hiddenMessages", []);
+  },
+  "concord.lastRead": () => {
+    Object.assign(lastRead, loadJSON("concord.lastRead", {}));
+  },
+};
+ADOPT["concord.mutes"] = ADOPT["concord.notifs"];
+onAccountChange((keys) => {
+  for (const fn of new Set(keys.map((k) => ADOPT[k]).filter(Boolean))) fn();
+});
+
+// A value the core cannot keep (over its bound): said once, for a draft, so
+// nobody trusts a reload with it.
+onRefused((k) => {
+  if (k.startsWith("concord.draft.")) flash("This draft is too long to keep: it will be lost if the page reloads. Send it in parts, or attach it as a file.", "error");
+});
 
 function rememberPlace(guildId, channelId) {
   if (!guildId || !channelId) return;
@@ -4464,6 +4510,19 @@ let eventsWired = false;
 function initEvents() {
   if (eventsWired) return;
   eventsWired = true;
+
+  // The account's values another open page wrote (lib/pagestore.js).
+  on("page-values", (c) => applyRemoteValues(c, clientID));
+  // What was written between the unlock's read and the stream opening, or
+  // while it was down, came with no announcement this page heard.
+  const rereadValues = () => {
+    api
+      .pageValues()
+      .then(applyRemoteSnapshot)
+      .catch(() => {});
+  };
+  onStreamFirstOpen(rereadValues);
+  onStreamReopen(rereadValues);
 
   // Coming back to a hidden window, or bringing a desktop window to the front,
   // is an edge that makes the open channel read again (lib/readstate.js).

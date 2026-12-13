@@ -107,12 +107,22 @@ func TestPageValuesBounds(t *testing.T) {
 		{"concord.big": strings.Repeat("v", PageValueMaxValue+1)},
 	}
 	for _, set := range bad {
-		if err := s.WritePageValues(set, nil); err != ErrPageValue {
+		err := s.WritePageValues(set, nil)
+		var pe *PageValueError
+		if !errors.Is(err, ErrPageValue) || !errors.As(err, &pe) {
 			t.Fatalf("%.40q: err %v", set, err)
 		}
+		for k := range set {
+			if pe.Key != k {
+				t.Fatalf("named %.40q, want %.40q", pe.Key, k)
+			}
+		}
 	}
-	// A refused batch changes nothing, the good half included.
-	if err := s.WritePageValues(map[string]string{"ok": "1", "bad key": "2"}, nil); err != ErrPageValue {
+	// A refused batch changes nothing, the good half included, and the error
+	// names the value at fault so the page can send the rest without it.
+	err := s.WritePageValues(map[string]string{"ok": "1", "bad key": "2"}, nil)
+	var pe *PageValueError
+	if !errors.As(err, &pe) || pe.Key != "bad key" {
 		t.Fatal(err)
 	}
 	if m, _ := s.PageValues(); len(m) != 0 {
@@ -127,7 +137,8 @@ func TestPageValuesTotalBound(t *testing.T) {
 	for i := 0; i < PageValuesMaxSize/PageValueMaxValue+2 && err == nil; i++ {
 		err = s.WritePageValues(map[string]string{"k" + strconv.Itoa(i): v}, nil)
 	}
-	if err != ErrPageValue {
+	var pe *PageValueError
+	if !errors.As(err, &pe) || pe.Key != "" {
 		t.Fatalf("total bound not enforced: %v", err)
 	}
 }

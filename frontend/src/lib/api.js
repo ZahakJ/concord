@@ -329,22 +329,36 @@ export function setSendStamp(fn) {
 
 // callBeforeUnload sends one call that must outlive the page (a reload, a
 // closed tab): keepalive lets the browser finish it after the page is gone.
-// Nothing waits for the answer, and while the key may not go nothing is sent
-// (keyFetch).
+// It resolves when the core took it and rejects when it did not, was not
+// sent (the key may not go, keyFetch) or never arrived, so the caller can
+// keep what it carried. In the desktop shell the page is not going anywhere
+// the core is not, and the call is an ordinary one.
 function callBeforeUnload(name, ...args) {
-  keyFetch("/rpc", {
+  if (wailsBindings()) return call(name, ...args);
+  return keyFetch("/rpc", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     keepalive: true,
     body: JSON.stringify({ method: name, args }),
-  }).catch(() => {});
+  })
+    .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+    .then((body) => {
+      if (body?.error) throw new Error(body.error);
+      return body?.result;
+    });
 }
 
 export const api = {
   // The account's page values, sealed in the core (lib/pagestore.js).
   pageValues: () => call("PageValues"),
-  writePageValues: (set, del) => call("WritePageValues", set, del),
-  writePageValuesNow: (set, del) => callBeforeUnload("WritePageValues", set, del),
+  // clientID names the writing page, so the core's announcement of the
+  // change (the "page-values" event) is left alone by this page.
+  writePageValues: (set, del) => call("WritePageValues", set, del, clientID),
+  writePageValuesNow: (set, del) => callBeforeUnload("WritePageValues", set, del, clientID),
+  // Who sends a waiting outbox row: claimed in the core, atomically across
+  // the account's open pages (lib/outbox.svelte.js). Resolves to the table.
+  claimSends: (claim = [], release = [], all = false) => call("ClaimSends", clientID, claim, release, all),
+  claimSendsNow: (release = [], all = false) => callBeforeUnload("ClaimSends", clientID, [], release, all),
   pageKey: () => call("PageKey"),
   // A device-link code from a deep link, held in the core's memory until the
   // login screen takes it (lib/deeplink.js).
