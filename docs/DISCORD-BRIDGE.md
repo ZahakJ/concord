@@ -223,7 +223,7 @@ archive is a signed snapshot. If someone edits or deletes on Discord a
 message older than the import, the archived row stays as it was until the
 next import. The bridge records such deletes in a local list so the owner
 can see how many there are and apply them by importing again; question 8 in
-section 14 asks whether that should be made automatic.
+section 14 decided to make that automatic with S11.
 
 ## 3. A mirrored message on the wire **[security review]**
 
@@ -842,7 +842,7 @@ because the bridge is the only thing that can post.
 - A member muted in Concord is not relayed.
 - A Discord moderator who wants a Concord member stopped has two means
   today: delete the messages on Discord, and ask the Concord owner. Question
-  6 in section 14 asks whether to give Discord moderators a command.
+  6 in section 14 decided against a command in S9.
 
 ## 9. The interface
 
@@ -1741,57 +1741,59 @@ with nothing to see; S5 is the first day Benzene is live; S6 and S7 make it
 complete one way; S8 makes it something another owner can set up alone; S9
 is the second half of the feature and the one with the most to review.
 
-## 14. For the owner to decide
+## 14. Decisions
 
-Each has our recommendation. None blocks S1 to S4.
+Each question had a recommendation. The owner accepted all eleven on
+13 December 2026; each is recorded below as decided.
 
-1. **Is the mirror's Discord code compiled into Concord?** PERSONAL-INVITES
-   6 kept Discord's API out of this repository and in Binary. The wizard the
-   owner asked for cannot exist that way without a second program to
-   install, which DESIGN rules out. *Recommendation: compile it in, isolated
-   as section 10 describes, in a process that holds no account key.*
+1. **Is the mirror's Discord code compiled into Concord?** PERSONAL-INVITES 6
+   kept Discord's API out of this repository and in Binary. The wizard the
+   owner asked for cannot exist that way without a second program to install,
+   which DESIGN rules out. *Decided (owner, 2026-12-13): compile it in,
+   isolated as section 10 describes, in a process that holds no account key.*
 2. **A new bot application for the bridge, or Binary's?** Binary is already
-   in Benzene and its token would work. *Recommendation: a new application
-   named Concord Bridge. Its token then reads and does only what the bridge
-   needs, resetting it never breaks Binary, and the wizard is the same for
-   every owner.*
+   in Benzene and its token would work. *Decided (owner, 2026-12-13): a new
+   application named Concord Bridge. Its token then reads and does only what
+   the bridge needs, resetting it never breaks Binary, and the wizard is the
+   same for every owner.*
 3. **Where does Benzene's bridge run?** The desktop is simplest and is live
-   only while it is on. *Recommendation: start on the desktop with S5, and
-   move it to the always-on machine once S8 has the move flow, since a
-   community reads the mirror at all hours.*
+   only while it is on. *Decided (owner, 2026-12-13): start on the desktop
+   with S5, and move it to the always-on machine once S8 has the move flow,
+   since a community reads the mirror at all hours.*
 4. **Can members post in a mirror-only channel?** Read-only keeps one
    conversation; posting lets Concord members talk under the mirror where
-   Discord cannot hear. *Recommendation: read-only by default, the owner's
-   switch per channel, and make the channels people should move to two-way
-   as soon as S9 lands.*
-5. **Should every relayed name carry "(Concord)"?** Always marking is
-   simpler to explain; marking only on a collision looks better and Discord
-   already tags every webhook message APP. *Recommendation: only on a
+   Discord cannot hear. *Decided (owner, 2026-12-13): read-only by default,
+   the owner's switch per channel, and make the channels people should move
+   to two-way as soon as S9 lands.*
+5. **Should every relayed name carry "(Concord)"?** Always marking is simpler
+   to explain; marking only on a collision looks better and Discord already
+   tags every webhook message APP. *Decided (owner, 2026-12-13): only on a
    collision with a Discord member the sender is not linked to.*
 6. **Do Discord moderators get a command to stop a Concord member?** Without
    it they can only delete and ask. It means the bot answers commands on
-   Discord, which is more surface. *Recommendation: not in S9. Add
-   `/concord mute` for Discord members with Moderate Members if a second
+   Discord, which is more surface. *Decided (owner, 2026-12-13): not in S9.
+   Add `/concord mute` for Discord members with Moderate Members if a second
    community asks.*
 7. **Must the owner post the notice on Discord before starting?** The design
-   blocks the start until he ticks that members were told. *Recommendation:
-   keep the block. It is one tick, and it is the difference between a mirror
-   and surveillance.*
+   blocks the start until he ticks that members were told.
+   *Decided (owner, 2026-12-13): keep the block. It is one tick, and it is
+   the difference between a mirror and surveillance.*
 8. **Deletes of messages already in the archive.** Today they wait for a
    re-import. An owner-signed list of removed archive rows that every client
    honours would apply them at once, and is a new record to review.
-   *Recommendation: build it with S11, because a member who deletes a
-   message on Discord means all copies.*
+   *Decided (owner, 2026-12-13): build it with S11, because a member who
+   deletes a message on Discord means all copies.*
 9. **Discord user ids.** The design hides them from members behind persona
    ids, at the cost of a key the owner's device and the bridge share.
    Publishing ids would be simpler and would let anyone look an author up.
-   *Recommendation: keep them hidden; it is what the migration design
-   already promised.*
+   *Decided (owner, 2026-12-13): keep them hidden; it is what the migration
+   design already promised.*
 10. **The default file limits:** 25 MB a file, 2 GB a day, 20 GB kept.
-    *Recommendation: these for a new owner; for Benzene raise the kept pool
-    to what its disk allows, since it already holds the 20 GB archive.*
+    *Decided (owner, 2026-12-13): these for a new owner; for Benzene raise
+    the kept pool to what its disk allows, since it already holds the 20 GB
+    archive.*
 11. **When the move is over.** A guild whose members have all arrived will
     want to end the mirror. The design keeps the history and marks channels
-    as ended. *Recommendation: no automatic end and no nagging; add a
-    "Finish the move" flow, with a last notice for Discord, only when
+    as ended. *Decided (owner, 2026-12-13): no automatic end and no nagging;
+    add a "Finish the move" flow, with a last notice for Discord, only when
     Benzene gets there.*
