@@ -130,6 +130,20 @@ func main() {
 			b.PickDirectory = func(title string) (string, error) {
 				return wruntime.OpenDirectoryDialog(ctx, wruntime.OpenDialogOptions{Title: title})
 			}
+			// The import wizard's chooser: a folder (a whole export) or one
+			// exported file.
+			b.PickPath = func(title string, folder bool, start string) (string, error) {
+				if folder {
+					return wruntime.OpenDirectoryDialog(ctx, wruntime.OpenDialogOptions{Title: title, DefaultDirectory: start})
+				}
+				return wruntime.OpenFileDialog(ctx, wruntime.OpenDialogOptions{
+					Title: title, DefaultDirectory: start,
+					Filters: []wruntime.FileFilter{
+						{DisplayName: "Chat exports (*.json)", Pattern: "*.json"},
+						{DisplayName: "All files", Pattern: "*"},
+					},
+				})
+			}
 			// Large files are saved by the core, streamed from its store to
 			// the path chosen here (bridge.SaveLargeFile), rather than through
 			// the webview, which would have to hold the file.

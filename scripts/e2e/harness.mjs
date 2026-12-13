@@ -214,6 +214,13 @@ export class Peer {
         // The peer's launch socket (main_web_listen.go) goes here, never into
         // the real /run/user/<uid> of whoever runs the suite.
         XDG_RUNTIME_DIR: this.runtimeDir(),
+        // No desktop to reach: the import wizard's native chooser
+        // (internal/pathpick) must never open a real dialog on the session
+        // of whoever runs the suite. A bus that is not there and no display
+        // leave the in-app browser, which is what the specs drive.
+        DBUS_SESSION_BUS_ADDRESS: `unix:path=${path.join(this.runtimeDir(), "no-bus")}`,
+        DISPLAY: "",
+        WAYLAND_DISPLAY: "",
         ...this.env,
       },
     });

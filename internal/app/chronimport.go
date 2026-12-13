@@ -214,8 +214,8 @@ func (s *Service) ScanChatExport(dir string) (*chronimport.Stats, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("app: which export directory?")
 	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("app: %s is not a directory this device can read", dir)
+	if fi, err := os.Stat(dir); err != nil || (!fi.IsDir() && !chronimport.IsSingleFile(dir)) {
+		return nil, fmt.Errorf("app: %s is not an export folder or file this device can read", dir)
 	}
 	if st, ok := s.cachedScan(dir); ok {
 		return st, nil
@@ -289,8 +289,8 @@ func (s *Service) ImportChatExport(guildID, dir string, policy chronimport.Polic
 	if !tracked {
 		return "", fmt.Errorf("app: unknown guild %s", guildID)
 	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("app: %s is not a directory this device can read", dir)
+	if fi, err := os.Stat(dir); err != nil || (!fi.IsDir() && !chronimport.IsSingleFile(dir)) {
+		return "", fmt.Errorf("app: %s is not an export folder or file this device can read", dir)
 	}
 	if m, _, ok := s.guildChronicle(guildID); ok && !policy.ReplaceArchive {
 		return "", fmt.Errorf("app: %w: %q, %d messages", ErrArchiveWouldBeReplaced, m.Source, m.Messages)
@@ -376,6 +376,9 @@ func (s *Service) runChatImport(job *chatImportJob, policy chronimport.Policy) {
 
 func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy) (*ChatImportResult, error) {
 	guildID, dir := job.guildID, job.dir
+	// Where the export's relative paths resolve: the folder, or the folder a
+	// single exported file sits in.
+	root := chronimport.ExportRoot(dir)
 
 	s.setPhase(job, PhaseScanning, "", 0, 0)
 	stats, err := s.ScanChatExport(dir)
@@ -420,7 +423,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	if stats.Sidecar != nil {
 		clone = &cloneState{sc: stats.Sidecar}
 		s.setPhase(job, PhaseStructure, "", 0, int64(len(stats.Channels)))
-		s.importGuildArt(guildID, dir, clone)
+		s.importGuildArt(guildID, root, clone)
 		s.importRoles(guildID, clone)
 	}
 
@@ -437,16 +440,16 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		s.setPhase(job, PhaseEmoji, "", 0, int64(len(stats.Emoji)))
 		var pack map[string]bool
 		if clone != nil {
-			s.importEmojiPack(guildID, dir, clone)
-			s.importStickerPack(guildID, dir, clone)
+			s.importEmojiPack(guildID, root, clone)
+			s.importStickerPack(guildID, root, clone)
 			pack = clone.emojiNames
 		}
-		emojiIn, emojiSkip = s.importCustomEmoji(guildID, dir, stats, job, pack)
+		emojiIn, emojiSkip = s.importCustomEmoji(guildID, root, stats, job, pack)
 	}
 
 	// ---- reading ----
 	acc := &importAccumulator{
-		dir:      dir,
+		dir:      root,
 		policy:   policy,
 		plan:     plan,
 		guildID:  guildID,

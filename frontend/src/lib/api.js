@@ -844,6 +844,12 @@ export const api = {
   // canChooseFolder is false on every shell without a native window to hang a
   // dialog on (the browser build, phones), where the wizard asks for a typed
   // path instead. chooseFolder resolves to "" when the dialog was dismissed.
+  // The import wizard's picker (internal/pathpick): what chooser this shell
+  // has, opening it (only ever from a click), and the in-app browser's
+  // listing, which names things and never reads them.
+  importPicker: () => call("ImportPicker"),
+  chooseImportPath: (folder, start = "") => call("ChooseImportPath", !!folder, start || ""),
+  browseDir: (path = "") => call("BrowseDir", path || ""),
   canChooseFolder: () => call("CanChooseFolder"),
   chooseFolder: (title = "") => call("ChooseFolder", title),
   scanChatExport: (dir) => call("ScanChatExport", dir),
