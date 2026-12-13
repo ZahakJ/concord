@@ -97,5 +97,18 @@ const now = new Date("2026-08-25T12:00:00.000Z");
   ok(reportFilename(new Date("2027-01-01T00:00:00Z")) !== name, "two exports do not collide on one name");
 }
 
+// --- a picture is reported by its full file, never by the sender's preview ---
+{
+  const F = "a".repeat(64);
+  const P = "b".repeat(64);
+  const keys = "K".repeat(75);
+  const rider = Buffer.from(JSON.stringify([{ pv: F, i: { b: P, k: keys, t: "jpeg" } }])).toString("base64url");
+  const content = `![image](concord://attach/v1/${F}/${keys}/jpeg/2048x1536)[lp](concord://lp/v1/${rider})`;
+  const r = buildReport({ message: { id: "m-9", sender: "K", content }, now });
+  ok(r.message.pictures.length === 1 && r.message.pictures[0].blobId === F, "the picture is named by its full blob");
+  ok(r.message.pictures[0].senderPreviewBlobId === P, "the preview is listed apart, as the sender's claim");
+  ok(buildReport({ message: { id: "m-10", sender: "K", content: "hi" }, now }).message.pictures.length === 0, "no pictures, none listed");
+}
+
 console.log(fails ? `report.js: ${fails} failure(s)` : "report.js: all tests passed");
 process.exit(fails ? 1 : 0);

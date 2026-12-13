@@ -2241,6 +2241,25 @@ screen and the frame is wider in device pixels than the preview: a fast scroll
 past a channel of photos costs only their previews. A rider whose fields do
 not have a token's shapes is no preview.
 
+Which preview stands for a picture is a claim of the message that carries
+it, and nothing else: anyone in the channel can post the same picture's
+token with a rider naming a preview of their own. So the renderer caches a
+preview under its own blob id, never under the full picture's
+(`cachedPicture` in `frontend/src/lib/attachments.js`), and a reply quote
+draws the preview only its quoted message's own token names; the media
+gallery and the composer's recent pictures draw full pictures only. A
+sender can also make a preview that shows something other than the
+picture, so reporting never relies on one: the report dialog fetches and
+shows each picture's full file, and the evidence it exports names pictures
+by their full blob ids, listing any preview apart as the sender's claim.
+The lightbox, save and copy always use the full picture.
+
+Before decoding, `imgscale` bounds memory from the header three ways: each
+side at most 16384 pixels, at most 50 million pixels, and at most 256 MiB
+for the decoded buffers, estimated from the header's colour model (16-bit
+RGBA is eight bytes a pixel) plus, for a progressive JPEG, the coefficient
+buffers the decoder holds until its last scan.
+
 **A video carries its own poster.** While a video waits in the composer, the
 renderer draws a poster from its first good frame (`frontend/src/lib/poster.js`:
 a few moments in the first seconds are tried and the first that is neither

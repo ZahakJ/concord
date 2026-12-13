@@ -17,8 +17,10 @@
 // bounded three ways before and while it happens:
 //
 //   - the header is read first (image.DecodeConfig), and a picture wider or
-//     taller than MaxSide or larger than MaxPixels is never decoded: a few
-//     kilobytes of PNG can claim a picture that takes gigabytes of memory;
+//     taller than MaxSide, larger than MaxPixels, or whose decoded buffers
+//     would pass MaxDecodeBytes (decodeBytes, from the header's colour model)
+//     is never decoded: a few kilobytes of PNG can claim a picture that takes
+//     gigabytes of memory;
 //   - one decode runs at a time in the process (a semaphore), so the memory a
 //     burst of sends can take is one picture's worth, not N;
 //   - each call has a deadline; a decode that has not finished by then is
@@ -36,6 +38,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"time"
@@ -68,7 +71,82 @@ var Default = Options{
 const (
 	MaxSide   = 16384
 	MaxPixels = 50_000_000
+	// MaxDecodeBytes bounds what a decode may allocate, judged before it
+	// starts: a 16-bit RGBA PNG at MaxPixels would be 400 MB.
+	MaxDecodeBytes = 256 << 20
 )
+
+// decodeBytes is an upper estimate of the memory the standard decoders
+// allocate for a picture with this header: the pixel buffer of the image type
+// they return for its colour model and, for a progressive JPEG, the
+// coefficient buffers they hold until the last scan (two bytes per sample per
+// component, over the whole picture).
+func decodeBytes(cfg image.Config, in []byte, format string) int64 {
+	var bpp int64
+	switch cfg.ColorModel {
+	case color.GrayModel, color.AlphaModel:
+		bpp = 1
+	case color.Gray16Model, color.Alpha16Model:
+		bpp = 2
+	case color.YCbCrModel:
+		bpp = 3 // 4:4:4 at worst
+	case color.RGBAModel, color.NRGBAModel, color.CMYKModel:
+		bpp = 4
+	case color.RGBA64Model, color.NRGBA64Model:
+		bpp = 8
+	default:
+		if _, ok := cfg.ColorModel.(color.Palette); ok {
+			bpp = 1
+		} else {
+			bpp = 8
+		}
+	}
+	if format == "jpeg" && progressiveJPEG(in) {
+		comps := int64(3)
+		if cfg.ColorModel == color.GrayModel {
+			comps = 1
+		} else if cfg.ColorModel == color.CMYKModel {
+			comps = 4
+		}
+		bpp += 2 * comps
+	}
+	return int64(cfg.Width) * int64(cfg.Height) * bpp
+}
+
+// progressiveJPEG reports whether the first frame header before the scan
+// data is a progressive one (SOF2, SOF6, SOF10, SOF14). Anything it cannot
+// walk counts as progressive: the larger estimate.
+func progressiveJPEG(in []byte) bool {
+	i := 2
+	for i+4 <= len(in) {
+		if in[i] != 0xFF {
+			return true
+		}
+		m := in[i+1]
+		if m == 0xFF {
+			i++
+			continue
+		}
+		if m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01 {
+			i += 2
+			continue
+		}
+		switch m {
+		case 0xC2, 0xC6, 0xCA, 0xCE:
+			return true
+		case 0xC0, 0xC1, 0xC3, 0xC5, 0xC7, 0xC9, 0xCB, 0xCD, 0xCF:
+			return false
+		case 0xDA, 0xD9:
+			return true
+		}
+		n := int(in[i+2])<<8 | int(in[i+3])
+		if n < 2 {
+			return true
+		}
+		i += 2 + n
+	}
+	return true
+}
 
 // Result is what to seal. Data is the input itself when nothing was changed.
 type Result struct {
@@ -111,6 +189,9 @@ func Process(ctx context.Context, in []byte, opt Options) (Result, error) {
 	res.W, res.H = cfg.Width, cfg.Height
 	if err := checkCaps(cfg.Width, cfg.Height); err != nil {
 		return res, err
+	}
+	if decodeBytes(cfg, in, res.Format) > MaxDecodeBytes {
+		return res, ErrTooLarge
 	}
 	long := max(cfg.Width, cfg.Height)
 	scale := !opt.Original && long > opt.MaxEdge

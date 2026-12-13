@@ -260,20 +260,32 @@ export function loadAttachment(channelId, tok) {
 // cachedAttachment is the decrypted picture this renderer already holds for a
 // blob, or "". It never fetches: the gallery's tiles draw only what the feed
 // or the viewer has already opened, and a placeholder otherwise.
-// A picture whose preview is all that has been fetched answers with the
-// preview, which is what a gallery tile or a quoted thumbnail needs; full
-// asks for the full picture only.
-export function cachedAttachment(blobId, full = false) {
-  return settled.get(blobId) || (full ? "" : settledPreview.get(blobId)) || "";
+// It answers for that blob only, never with a preview someone named for it:
+// which preview stands for a picture is a claim of the message that carries
+// it, and another member can post the same picture's token with a rider of
+// their own. A preview is cached under its own blob id (notePreview), and a
+// caller holding a token asks for the preview that token names
+// (cachedPicture), so one message's rider never draws another's picture.
+export function cachedAttachment(blobId) {
+  return (blobId && (settled.get(blobId) || settledPreview.get(blobId))) || "";
 }
 
-// notePreview records the preview drawn for a full picture's blob id.
-const settledPreview = new Map(); // full blobId -> preview dataURL
-export function notePreview(fullId, src) {
-  if (!src) return;
-  settledPreview.set(fullId, src);
+// cachedPicture is what this renderer holds for one parsed image token: the
+// full picture, else the preview this token's own rider names.
+export function cachedPicture(tok) {
+  if (!tok) return "";
+  return settled.get(tok.blobId) || (tok.preview ? settledPreview.get(tok.preview.blobId) : "") || "";
+}
+
+// notePreview records a decrypted preview under its own blob id. A blob id
+// names the ciphertext and its keys must open it, so the entry is that blob's
+// content whoever names it.
+const settledPreview = new Map(); // preview blobId -> preview dataURL
+export function notePreview(previewId, src) {
+  if (!previewId || !src) return;
+  settledPreview.set(previewId, src);
   if (settledPreview.size > CACHE_MAX) settledPreview.delete(settledPreview.keys().next().value);
-  for (const fn of cachedListeners) fn(fullId);
+  for (const fn of cachedListeners) fn(previewId);
 }
 
 // onAttachmentCached calls fn(blobId) each time a picture lands in the cache,
@@ -296,7 +308,10 @@ export function forgetAttachments(content) {
     settled.delete(id);
     return cache.delete(id);
   };
-  for (const t of parseAttachTokens(content)) if (drop(t.blobId)) n++;
+  for (const t of parseAttachTokens(content)) {
+    if (drop(t.blobId)) n++;
+    if (t.preview) settledPreview.delete(t.preview.blobId);
+  }
   return n;
 }
 
