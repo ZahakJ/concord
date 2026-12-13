@@ -31,11 +31,13 @@ test("keep bots out of a channel, and read-only members see why", async ({ world
   const dlg = a.dialog();
   await dlg.waitFor({ state: "visible" });
   await dlg.getByRole("radiogroup", { name: "Who can read" }).getByRole("radio", { name: "Everyone except…" }).click();
-  const keep = dlg.getByRole("switch", { name: "Keep bots out" });
-  if ((await keep.getAttribute("aria-checked")) !== "true") await keep.click();
+  // Bots are kept out by default once the rule restricts: the Bots token.
+  const bots = dlg.getByRole("group", { name: "Keep out" }).locator(".token.bots");
+  await bots.waitFor();
+  assert.match(await bots.innerText(), /Bots\s*1 member/);
   await waitFor(async () => /Would lose access: Robo/.test(await dlg.innerText()), { message: "the preview never named Robo" });
+  await dlg.locator(".enforced summary").click();
   const text = await dlg.innerText();
-  assert.match(text, /1 member marked as a bot: Robo/);
   assert.match(text, /What is enforced/);
   assert.match(text, /Members marked as bots are kept out/);
   await shot(a, "keep bots out");

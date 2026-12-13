@@ -114,7 +114,7 @@ Edited messages show **(edited)**. Each device keeps the earlier versions it rec
 
 ## Other guild tools
 
-- **Slow mode**: in a channel's **Channel settings…**, allow one message per member every 5 seconds to 15 minutes. Moderators are exempt.
+- **Slow mode**: in a channel's **Channel settings…** (or **Guild settings → Channels**), allow one message per member every 5 seconds to 15 minutes. Moderators are exempt.
 - **Announcement channels**: create a channel of type **Announce**, and only members with **Manage messages** or **Manage channels** can post in it.
 - **Closing forum posts**: **Close post** stops replies. It needs **Manage messages**. See [Forum boards](forums.md).
 - **Message history**: a guild can agree to keep messages for 24 hours up to a year, guild-wide or per channel. Each member's app deletes its own copy; pinned and saved messages are kept. A modified app could keep everything, so treat it as an agreement, not a guarantee.

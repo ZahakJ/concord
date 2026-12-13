@@ -63,7 +63,7 @@ Click the gear beside the guild's name at the top of the sidebar, right-click th
 
 | Group | Sections |
 |---|---|
-| Identity | **Overview**: name, icon, banner and description (editable with **Manage guild**) |
+| Identity | **Overview**: name, icon, banner and description (editable with **Manage guild**); **Channels** (with **Manage channels**) |
 | People | **Members**, **Roles**, **Banned members**, **Invite people**, **Moderation log** |
 | Expression | **Guild emoji**, **Events & calendar** |
 | Data | **Insights**, **Archive**, **Import a chat archive** (owner only), **Message history**, **Export history** |
@@ -94,8 +94,21 @@ Right-click a channel (long-press on a phone) for:
 
 - **Mark as read**, **Notifications** (per channel, or **Use guild default**), **Disappearing messages…**
 - With **Manage channels**: **Change type to…**, **Move to…** a category, **Rename channel**, **Channel settings…**, **Delete channel**.
+- **Who can see this…**: for the owner, and for anyone in a channel that is already restricted.
 
-Channel names are up to 40 characters. **Channel settings…** holds the channel's **Topic** (up to 300 characters), **Slow mode** and **Message history**. Slow mode limits each member to one message per interval, up to 6 hours; members with **Manage messages** or **Manage channels** are exempt. On a desktop, channels can also be dragged between categories. Each category header has buttons to create a channel in it, rename it or delete it.
+Channel names are up to 40 characters. **Channel settings…** opens the channel editor. Its **General** page holds the channel's **Name**, **Topic** (up to 300 characters), **Category**, **Slow mode** and **Message history**, and **Delete channel**. Slow mode limits each member to one message per interval, up to 6 hours; members with **Manage messages** or **Manage channels** are exempt. On a desktop, channels can also be dragged between categories. Each category header has buttons to create a channel in it, rename it or delete it.
+
+**Guild settings → Channels** lists every channel in sidebar order under its category, with who can see each. A row opens the same editor, moves the channel up or down within its category, or deletes it.
+
+### Who can see a channel
+
+The owner decides who can read a channel and who can post in it, on the editor's **Access** page (**Who can see this…** in the channel's menu, or the lock chip in its header). The page starts with a summary of who can see the channel and how many members that is, worked out by your device the same way it encrypts. Below it:
+
+- **Everyone**, **Everyone except…** or **Only…**.
+- **Keep out** (or **Let in**, for **Only…**): pick **Bots**, any of the guild's roles, or a person. Roles are offered as chips; people are found by name. **Bots** means every member the owner has marked as a bot, and it is chosen for you when a channel first stops being open to everyone.
+- **Who can post**: the same choice for posting, folded under the summary.
+
+**Review…** names who loses or gains access before anything is saved. A restricted channel's messages are encrypted for the members who may read it, and only for them. Its header shows the rule in a chip, such as "Everyone except bots", and its member list, member count and @-mention suggestions show only the members who can read it.
 
 ## Messages
 

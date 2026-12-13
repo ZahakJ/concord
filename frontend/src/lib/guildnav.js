@@ -47,6 +47,20 @@ export const GUILD_GROUPS = [
             ? "Name, icon, banner & description"
             : "The guild's name, icon and banner",
       },
+      {
+        // Every channel, and the same editor its own menu opens: name, topic,
+        // category, order, who can see it, delete. It was reachable only
+        // channel by channel from the sidebar, and an owner looking for it
+        // in Guild settings found nothing.
+        kind: "guildChannels",
+        title: "Channels",
+        icon: "hash",
+        sub: (g) =>
+          g?.channelAccess && g?.isOwner
+            ? "Names, topics, order and who can see each"
+            : "Names, topics, order and categories",
+        gate: (g) => !!g && (g.isOwner || has(g.myPerms || 0, PERM.MANAGE_CHANNELS)),
+      },
     ],
   },
   {

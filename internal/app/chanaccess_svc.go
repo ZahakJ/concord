@@ -485,6 +485,16 @@ func (s *Service) describeChanACL(guildID, raw string, roleNames map[string]stri
 	if !ok {
 		return "an unreadable access record"
 	}
+	out := s.describeRule(guildID, acl.View, "everyone", roleNames)
+	if !acl.Send.isOpen() {
+		out += "; posting: " + s.describeRule(guildID, acl.Send, "everyone who can read", roleNames)
+	}
+	return out
+}
+
+// describeRule is one rule of a record in words: "everyone except bots and
+// Guests", "only Moderators and Sam, never bots". all names the open set.
+func (s *Service) describeRule(guildID string, r AccessRule, all string, roleNames map[string]string) string {
 	names := func(roles, people []string) []string {
 		var out []string
 		for _, r := range roles {
@@ -508,35 +518,78 @@ func (s *Service) describeChanACL(guildID, raw string, roleNames map[string]stri
 		}
 		return strings.Join(xs[:len(xs)-1], ", ") + " and " + xs[len(xs)-1]
 	}
-	rule := func(r AccessRule, all string) string {
-		var deny []string
-		if r.Bots {
-			deny = append(deny, "bots")
-		}
-		deny = append(deny, names(r.DenyRoles, r.DenyPeople)...)
-		switch r.Mode {
-		case accessDeny:
-			if len(deny) == 0 {
-				return all
-			}
-			return all + " except " + list(deny)
-		case accessOnly:
-			allow := names(r.AllowRoles, r.AllowPeople)
-			out := "only " + list(allow)
-			if len(allow) == 0 {
-				out = "only the owner"
-			}
-			if len(deny) > 0 {
-				out += ", never " + list(deny)
-			}
-			return out
-		}
-		return all
+	var deny []string
+	if r.Bots {
+		deny = append(deny, "bots")
 	}
-	out := rule(acl.View, "everyone")
-	if !acl.Send.isOpen() {
-		out += "; posting: " + rule(acl.Send, "everyone who can read")
+	deny = append(deny, names(r.DenyRoles, r.DenyPeople)...)
+	switch r.Mode {
+	case accessDeny:
+		if len(deny) == 0 {
+			return all
+		}
+		return all + " except " + list(deny)
+	case accessOnly:
+		allow := names(r.AllowRoles, r.AllowPeople)
+		out := "only " + list(allow)
+		if len(allow) == 0 {
+			out = "only the owner"
+		}
+		if len(deny) > 0 {
+			out += ", never " + list(deny)
+		}
+		return out
 	}
+	return all
+}
+
+// ChannelAccessSummary is who may read a restricted channel, in a few words
+// for its header: "everyone except bots", "only Moderators and Sam". A thread
+// answers with the record it inherits. "" for a channel anyone can read.
+func (s *Service) ChannelAccessSummary(guildID, channelID string) string {
+	s.mu.RLock()
+	st, ok := s.accessStateLocked(guildID)
+	if !ok {
+		s.mu.RUnlock()
+		return ""
+	}
+	rec := s.recordParentLocked(guildID, channelID)
+	if !st.RestrictedIn(channelID, rec) {
+		s.mu.RUnlock()
+		return ""
+	}
+	acl, held := st.ChannelACL(channelID), st.held(channelID)
+	if acl.View.isOpen() {
+		for _, p := range st.parentsOf(channelID, rec) {
+			if a := st.ChannelACL(p); !a.View.isOpen() {
+				acl, held = a, st.held(p)
+				break
+			}
+		}
+	}
+	roleNames := make(map[string]string, len(st.Roles))
+	for id, r := range st.Roles {
+		roleNames[id] = r.Name
+	}
+	s.mu.RUnlock()
+	if held || acl.View.isOpen() {
+		// Closed to all but the owner until the owner confirms it.
+		return "only the owner, until confirmed"
+	}
+	return s.describeRule(guildID, acl.View, "everyone", roleNames)
+}
+
+// ChannelMembers is who a channel's members are: everyone in the guild who
+// may read it, by the rule its key is wrapped with (the Allowed of
+// ChannelAccess, which is CanSee less the members no sealed key can reach). A
+// channel anyone can read has the guild's members. A member list, a member
+// count or a mention picker for the channel reads this, not the guild roster.
+func (s *Service) ChannelMembers(guildID, channelID string) []string {
+	if s.channelRestricted(guildID, channelID) {
+		return s.ChannelAccess(guildID, channelID, nil).Allowed
+	}
+	out := append([]string{}, s.guildMemberFingerprints(guildID)...)
+	sort.Strings(out)
 	return out
 }
 

@@ -32,6 +32,7 @@
     setChannelNotifs,
     guildNotifLevel,
     callHealth,
+    channelMembers,
   } from "./lib/state.svelte.js";
   import { callClock } from "./lib/calltimer.svelte.js";
   import { LEVELS, levelLabel } from "./lib/notifs.js";
@@ -102,7 +103,11 @@
   // The inspector toggle wears the member count (tabular figures): the people
   // glyph alone said nothing about how many were in here.
   const modLabel = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "⌘" : "Ctrl+";
-  const memberCount = $derived(S.members.length);
+  // The channel's own members: a restricted channel counts who may read it.
+  const memberCount = $derived(channelMembers().length);
+  // Who may read a restricted channel, in the core's words ("everyone except
+  // bots"), as the header's access chip says it.
+  const accessText = $derived(ch?.access ? ch.access[0].toUpperCase() + ch.access.slice(1) : "Restricted");
   const canManageChannels = $derived(!!g && (g.isOwner || has(g.myPerms || 0, PERM.MANAGE_CHANNELS)));
   async function copyChannelLink() {
     try {
@@ -268,13 +273,14 @@
         <!-- A restricted channel says so where you read it; the lock opens
              the record: who holds the key, and what is enforced. -->
         <button
-          class="slow-pill access-pill"
-          use:tooltip={ch.readOnly ? "Restricted channel. You can read but not post here" : "Only some members can see this channel"}
-          aria-label="Who can see this channel"
+          class="access-pill"
+          use:tooltip={`Who can see this: ${ch.access || "some members"}${ch.readOnly ? ". You can read but not post here" : ""}`}
+          aria-label={`Who can see this channel: ${accessText}`}
           onclick={() => (S.modal = { kind: "channelAccess", channel: ch })}
         >
           <Icon name="lock" size={11} />
-          {ch.readOnly ? "Read only" : "Restricted"}
+          <span class="access-text">{accessText}</span>
+          {#if ch.readOnly}<span class="access-ro">Read only</span>{/if}
         </button>
       {:else if ch.readOnly}
         <span class="slow-pill" use:tooltip={"You can read but not post here"} aria-label="You can read but not post here">
@@ -1076,14 +1082,51 @@
     display: inline-flex;
     color: var(--accent-hover);
   }
+  /* Who can see a restricted channel, said once where you read it: a quiet
+     outlined chip (lock and the rule in words) that opens the editor. It
+     never competes with the name: the rule truncates first. */
   .access-pill {
-    border: 0;
-    cursor: pointer;
-    font-family: inherit;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 260px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 9px 0 7px;
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 4%, transparent);
     color: var(--text-muted);
-    background: color-mix(in srgb, var(--text) 9%, transparent);
+    font: inherit;
+    font-size: var(--fs-small);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      color var(--dur-quick) var(--ease-out),
+      border-color var(--dur-quick) var(--ease-out),
+      background-color var(--dur-quick) var(--ease-out);
   }
-  .access-pill:hover {
+  .access-pill:hover,
+  .access-pill:focus-visible {
     color: var(--text);
+    border-color: var(--border-strong);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+  .access-pill :global(svg) {
+    flex: none;
+    color: var(--accent);
+  }
+  .access-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .access-ro {
+    flex: none;
+    padding-left: 6px;
+    border-left: 1px solid var(--hairline);
+    color: var(--warn-text);
   }
 </style>

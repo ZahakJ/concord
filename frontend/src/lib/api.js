@@ -726,6 +726,8 @@ export const api = {
   // adds up to; a preview record (JSON) answers what saving it would do.
   channelAccess: (guildID, channelID, preview = null) =>
     call("ChannelAccess", guildID, channelID, preview ? JSON.stringify(preview) : ""),
+  // Who may read the channel: its member list (the guild's, when open).
+  channelMembers: (guildID, channelID) => call("ChannelMembers", guildID, channelID),
   setChannelAccess: (guildID, channelID, acl) => call("SetChannelAccess", guildID, channelID, JSON.stringify(acl)),
   markBot: (guildID, fingerprint, bot) => call("MarkBot", guildID, fingerprint, bot),
   confirmHeld: (guildID, channelID) => call("ConfirmHeld", guildID, channelID),
