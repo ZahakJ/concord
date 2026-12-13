@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -128,6 +129,12 @@ func TestTakeOffTheVoiceTopicIsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	topic := domain.VoiceTopicID(groupID, channel)
+	// A publish reaches only the peers B already knows are on the topic, and
+	// right after the two joins A's subscription may not have reached B yet:
+	// both announcements were then lost and "state" never came.
+	aID := a.host.PeerID()
+	waitUntil(t, 20*time.Second, func() bool { return slices.Contains(b.ps.TopicPeers(topic), aID) },
+		"B never saw A on the voice topic")
 	for _, act := range []string{"take", "state"} {
 		payload, _ := json.Marshal(voiceAnnounce{ChannelID: channel, Action: act, Target: "00"})
 		if err := b.ps.Publish(ctx, topic, payload); err != nil {
