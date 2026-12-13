@@ -14,6 +14,7 @@
 // nothing on the wire, and needs nobody's permission — so that is what this is.
 
 import { decodeRecipe, encodeRecipe, STARTER_SHELF } from "./sfxrecipe.js";
+import { acct, onAccountOpen } from "./pagestore.js";
 
 const KEY = "concord.soundshelf";
 // Enough for a guild's worth of in-jokes and small enough that the list stays
@@ -23,7 +24,7 @@ export const MAX_SHELF = 32;
 
 function load() {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || "null");
+    const raw = JSON.parse(acct.getItem(KEY) || "null");
     if (Array.isArray(raw)) return raw.filter((p) => typeof p === "string" && decodeRecipe(p)).slice(0, MAX_SHELF);
   } catch {
     /* private mode, or somebody else's JSON */
@@ -35,6 +36,7 @@ function load() {
 
 // One reactive list, shared by the studio and the voice room's soundboard.
 const shelf = $state({ items: load() });
+onAccountOpen(() => (shelf.items = load()));
 
 // Entries come back decoded, so no caller has to remember to validate. A
 // payload that stopped decoding (a build that tightened a bound) simply drops
@@ -49,7 +51,7 @@ export function onShelf(payload) {
 
 function persist() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(shelf.items));
+    acct.setItem(KEY, JSON.stringify(shelf.items));
   } catch {
     /* the in-memory list still holds for this session */
   }

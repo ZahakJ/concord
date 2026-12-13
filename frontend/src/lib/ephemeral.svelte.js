@@ -9,6 +9,7 @@
 import { S } from "./state.svelte.js";
 import { api, setSendStamp } from "./api.js";
 import { own } from "./lookup.js";
+import { acct } from "./pagestore.js";
 
 export const EPH_RE = /\[eph\]\(concord:\/\/eph\/v1\/(\d{9,12})\)/;
 
@@ -38,14 +39,14 @@ export async function setChannelTTL(channelId, secs) {
   S.chatPrefs = (await api.chatPrefs()) || {};
 }
 
-// Older builds kept the timers in this window's localStorage. Once the core
+// Older builds kept the timers in this window's acct. Once the core
 // answers, each is handed to it, unless the core already holds a choice for
 // that chat (made on another device, or since), and the old copy goes.
 const TKEY = "concord.disappear";
 async function adoptLocalTimers() {
   let old;
   try {
-    old = JSON.parse(localStorage.getItem(TKEY) || "null");
+    old = JSON.parse(acct.getItem(TKEY) || "null");
   } catch {
     return;
   }
@@ -56,7 +57,7 @@ async function adoptLocalTimers() {
       if (own(prefs, ch)?.ta) continue;
       await api.setChatTimer(ch, Number(secs) || 0).catch(() => {});
     }
-    localStorage.removeItem(TKEY);
+    acct.removeItem(TKEY);
     S.chatPrefs = (await api.chatPrefs()) || {};
   } catch {
     /* core not answering yet: try again next start */

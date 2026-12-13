@@ -174,7 +174,7 @@ func main() {
 	// Clear the parked binary from a completed self-update, if any.
 	bridge.CleanupOldBinary()
 
-	httpSrv := &http.Server{Handler: mux}
+	httpSrv := &http.Server{Handler: noServiceWorker(mux)}
 	go func() {
 		<-ctx.Done()
 		_ = httpSrv.Close()
@@ -245,12 +245,28 @@ func main() {
 	if !isSock {
 		// DNS rebinding (internal/httpapi/host.go). The port is the one bound,
 		// so CONCORD_WEB_ADDR=127.0.0.1:0 guards the port it was given.
-		httpSrv.Handler = httpapi.HostGuard(ln.Addr().String(), httpapi.ParseHosts(os.Getenv("CONCORD_WEB_HOSTS")), mux)
+		httpSrv.Handler = httpapi.HostGuard(ln.Addr().String(), httpapi.ParseHosts(os.Getenv("CONCORD_WEB_HOSTS")), noServiceWorker(mux))
 	}
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintln(os.Stderr, "concord:", err)
 		os.Exit(1)
 	}
+}
+
+// noServiceWorker refuses any request a browser makes to install a service
+// worker (it sends "Service-Worker: script" on that fetch). Every account's
+// page is served from this one origin, and a service worker would outlive a
+// lock or a switch and sit in front of the next account's page and token
+// (docs/PERSONAL-INVITES.md 12.5). The page's CSP limits workers to this
+// origin; this closes this origin to service workers, whatever the page asks.
+func noServiceWorker(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Service-Worker") != "" {
+			http.Error(w, "no service workers on this origin", http.StatusForbidden)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func staticAssets() http.Handler {

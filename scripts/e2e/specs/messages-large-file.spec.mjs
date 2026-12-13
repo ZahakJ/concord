@@ -86,16 +86,11 @@ test(
     await shot(a, "sender delivered");
 
     step("both themes, desktop and phone");
-    const theme = (page, t) =>
-      page.evaluate((t) => {
-        const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-        p.theme = t;
-        localStorage.setItem("concord.prefs", JSON.stringify(p));
-      }, t);
+    const theme = (app, t) => app.prefs({ theme: t });
     for (const t of ["light", "dark"]) {
       for (const viewport of ["desktop", "phone"]) {
         const app = await bashir.open({ viewport, colorScheme: t });
-        await theme(app.page, t);
+        await theme(app, t);
         await app.reload();
         // A phone reopens the conversation it was in.
         const lf = app.page.locator(".lf").first();

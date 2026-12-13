@@ -45,15 +45,7 @@ test("phone: the bottom bar's current section is one even pill", async ({ world,
     step(tag);
     const a = await alice.open({ viewport: { width: 412, height: 915 }, mobile: true, colorScheme: theme, reducedMotion });
     const { page } = a;
-    await page.evaluate(
-      ([t, rm]) => {
-        const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-        p.theme = t;
-        if (rm) p.motion = "reduced";
-        localStorage.setItem("concord.prefs", JSON.stringify(p));
-      },
-      [theme, reducedMotion],
-    );
+    await a.prefs({ theme, ...(reducedMotion ? { motion: "reduced" } : {}) });
     await a.reload();
     const nav = page.locator('nav[aria-label="Sections"]');
     const back = page.getByRole("button", { name: /^Back to (channels|messages)$/ });

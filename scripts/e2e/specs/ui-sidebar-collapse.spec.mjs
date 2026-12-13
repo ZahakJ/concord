@@ -65,12 +65,7 @@ test("desktop: the sidebar folds away and comes back, and remembers", async ({ w
     step(theme);
     const a = await alice.open({ viewport: "desktop", colorScheme: theme });
     const { page } = a;
-    await page.evaluate((t) => {
-      const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-      p.theme = t;
-      p.sidebarHidden = false;
-      localStorage.setItem("concord.prefs", JSON.stringify(p));
-    }, theme);
+    await a.prefs({ theme, sidebarHidden: false });
     await a.reload();
     await a.openDM("Bashir");
     await a.settled();
@@ -144,7 +139,7 @@ test("desktop: the sidebar folds away and comes back, and remembers", async ({ w
       await page.mouse.move(40, rz.y + 300, { steps: 8 });
       await page.mouse.up();
       await waitFor(async () => (await geo(page)).slot.w <= 0.5, { message: "the drag to fold it" });
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("concord.prefs")).sidebarHidden), true);
+      assert.equal((await a.savedPrefs()).sidebarHidden, true);
       await shot(a, "channel collapsed");
       await page.locator(".chat-head .sb-toggle").click();
       await waitFor(async () => Math.abs((await geo(page)).slot.w - before) <= 1, { message: `back at ${before}` });
@@ -164,11 +159,7 @@ test("desktop: the sidebar folds away and comes back, and remembers", async ({ w
 
   step("reduced motion: the column changes without a transition");
   const r = await alice.open({ viewport: "desktop", reducedMotion: true });
-  await r.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    p.sidebarHidden = false;
-    localStorage.setItem("concord.prefs", JSON.stringify(p));
-  });
+  await r.prefs({ sidebarHidden: false });
   await r.reload();
   await r.openDM("Bashir");
   assert.equal((await geo(r.page)).transition, "none", "the grid still transitions under reduced motion");

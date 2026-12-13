@@ -9,6 +9,7 @@
 import { api } from "./api.js";
 import { redactNotification, getNotifyMode, trackNotification } from "./notifprivacy.js";
 import { S, flash, jumpToChannel, clockOpts } from "./state.svelte.js";
+import { acct, onAccountOpen } from "./pagestore.js";
 
 const SKEY = "concord.scheduled"; // legacy queue — drained into the backend once
 const RKEY = "concord.reminders";
@@ -16,11 +17,12 @@ const RKEY = "concord.reminders";
 // { id, channelId, text, at } — at = epoch ms. Mirror of the backend queue.
 export let scheduled = $state([]);
 // { id, channelId, messageId, preview, at }
-export let reminders = $state(load(RKEY));
+export let reminders = $state([]);
+onAccountOpen(() => reminders.splice(0, reminders.length, ...load(RKEY)));
 
 function load(key) {
   try {
-    const v = JSON.parse(localStorage.getItem(key) || "[]");
+    const v = JSON.parse(acct.getItem(key) || "[]");
     return Array.isArray(v) ? v : [];
   } catch {
     return [];
@@ -28,7 +30,7 @@ function load(key) {
 }
 function persist() {
   try {
-    localStorage.setItem(RKEY, JSON.stringify(reminders));
+    acct.setItem(RKEY, JSON.stringify(reminders));
   } catch {
     /* storage blocked — in-memory only for this session */
   }
@@ -101,8 +103,8 @@ async function migrateLocalScheduled() {
     }
   }
   try {
-    if (kept.length === 0) localStorage.removeItem(SKEY);
-    else localStorage.setItem(SKEY, JSON.stringify(kept));
+    if (kept.length === 0) acct.removeItem(SKEY);
+    else acct.setItem(SKEY, JSON.stringify(kept));
   } catch {
     /* storage blocked — nothing to clean up */
   }

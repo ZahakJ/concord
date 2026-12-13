@@ -28,6 +28,7 @@ import { localNotify } from "./scheduled.svelte.js";
 import { goneLive, liveDestination, unseenCount, snapshot, pruneFired } from "./radar.js";
 import { isNotesLike } from "./notes.js";
 import { own, listFor } from "./lookup.js";
+import { acct, onAccountOpen } from "./pagestore.js";
 
 const FIRED_KEY = "concord.eventRadar.fired"; // occurrence key -> firedAt ms
 const SEEN_KEY = "concord.eventRadar.seen"; // guildId -> { ts, sigs }
@@ -45,7 +46,7 @@ export const RADAR = $state({
 
 function loadJSON(key) {
   try {
-    const v = JSON.parse(localStorage.getItem(key) || "{}");
+    const v = JSON.parse(acct.getItem(key) || "{}");
     return v && typeof v === "object" && !Array.isArray(v) ? v : {};
   } catch {
     return {};
@@ -53,14 +54,18 @@ function loadJSON(key) {
 }
 function save(key, v) {
   try {
-    localStorage.setItem(key, JSON.stringify(v));
+    acct.setItem(key, JSON.stringify(v));
   } catch {
     /* storage blocked — dedupe holds in memory for this session */
   }
 }
 
-let fired = pruneFired(loadJSON(FIRED_KEY), Date.now());
-let seen = loadJSON(SEEN_KEY);
+let fired = {};
+let seen = {};
+onAccountOpen(() => {
+  fired = pruneFired(loadJSON(FIRED_KEY), Date.now());
+  seen = loadJSON(SEEN_KEY);
+});
 
 // DND silences every locally-decided ping app-wide (see lib/presence.js);
 // the radar obeys the same switch. Badges still light — noise, not blindness.

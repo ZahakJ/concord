@@ -293,6 +293,27 @@ export class Peer {
     return j.result;
   }
 
+  // ---- the account's page values (lib/pagestore.js), sealed in the core
+
+  // patchPrefs merges into the account's interface settings ("concord.prefs"),
+  // or replaces them with { replace: true }. A page opened after it, or
+  // reloaded, wears them. App.prefs flushes an open page first.
+  async patchPrefs(patch, { replace = false } = {}) {
+    const v = (await this.rpc("PageValues")) || {};
+    let cur = {};
+    try {
+      cur = replace ? {} : JSON.parse(v["concord.prefs"] || "{}") || {};
+    } catch {
+      cur = {};
+    }
+    await this.rpc("WritePageValues", { "concord.prefs": JSON.stringify({ ...cur, ...patch }) }, []);
+  }
+
+  async pageValue(key) {
+    const v = (await this.rpc("PageValues")) || {};
+    return v[key] ?? null;
+  }
+
   // ---- messaging conveniences (RPC level)
 
   async messages(channelId) {
@@ -383,6 +404,7 @@ export class Peer {
   // ---- browser
 
   async open(opts = {}) {
+    if (opts.prefs) await this.patchPrefs(opts.prefs);
     const app = new App(this, opts);
     await app.launch();
     this.apps.push(app);
@@ -513,6 +535,25 @@ export class App {
     return this.unlock();
   }
 
+  // prefs changes the account's interface settings under an open page: what
+  // the page has pending goes to the core first, so it cannot overwrite the
+  // change. They take effect at the next reload.
+  async prefs(patch, opts) {
+    await this.page.evaluate(() => window.__concordPageStore?.flush?.()).catch(() => {});
+    await this.peer.patchPrefs(patch, opts);
+  }
+
+  // savedPrefs: the account's settings as the open page holds them.
+  async savedPrefs() {
+    return this.page.evaluate(() => {
+      try {
+        return JSON.parse(window.__concordPageStore?.get?.("concord.prefs") || "{}") || {};
+      } catch {
+        return {};
+      }
+    });
+  }
+
   async close() {
     await this.ctx?.close().catch(() => {});
     this.ctx = null;
@@ -608,7 +649,24 @@ export class App {
     await this.dialog().waitFor({ state: "detached" }).catch(() => {});
   }
 
+  // A phone reopens the last conversation this device had open (lastPlace,
+  // kept in the account's sealed store), which hides the guild list and the
+  // tab bar: phoneHome steps back out of it. A no-op elsewhere.
+  async phoneHome() {
+    if (!this.isPhone) return;
+    const page = this.page;
+    const tabs = page.locator('nav[aria-label="Sections"]');
+    const back = page.getByRole("button", { name: /^Back to (channels|messages)$/ });
+    await page.locator('nav[aria-label="Guilds"], nav[aria-label="Sections"]').first().waitFor({ state: "attached" }).catch(() => {});
+    for (let i = 0; i < 4 && !(await tabs.isVisible().catch(() => false)); i++) {
+      if (await back.isVisible().catch(() => false)) await back.click({ timeout: 3000 }).catch(() => {});
+      else if (i > 0) break; // nothing to step out of
+      await page.waitForTimeout(400); // the slide back
+    }
+  }
+
   async openGuild(name) {
+    await this.phoneHome();
     const pill = this.page.locator('nav[aria-label="Guilds"]').getByRole("button", { name, exact: true }).first();
     await pill.click();
     return this;
@@ -648,6 +706,7 @@ export class App {
   // ("Account", "Your profile", "Appearance", "Notifications & sounds", …).
   async openSettings(section) {
     if (!(await this.page.locator(OPEN_DIALOG).count())) {
+      await this.phoneHome();
       const btn = this.isPhone
         ? this.page.getByRole("button", { name: "You — profile and settings" })
         : this.page.locator('button[aria-label="Settings"]').last();

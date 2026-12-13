@@ -8,14 +8,8 @@
 //
 // 0.63 and earlier used capacitor-native-biometric, which stored the
 // passphrase itself where any script in the page could read it. The phone
-// deletes that on the first 0.64 start; the flag it kept here goes too.
-
-const LEGACY_FLAG = "concord.bioEnrolled";
-try {
-  localStorage.removeItem(LEGACY_FLAG);
-} catch {
-  /* storage unavailable: nothing to clear */
-}
+// deletes that on the first 0.64 start; the flag it kept here, not being on
+// the page-storage allowlist, is deleted at every load (lib/pagestore.js).
 
 function core() {
   return (typeof window !== "undefined" && window.Capacitor?.Plugins?.ConcordCore) || null;

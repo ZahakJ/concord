@@ -11,7 +11,7 @@
 // Reached via the Capacitor runtime global (like biometric.js) so the
 // web/desktop bundle carries no Capacitor dependency.
 
-import { S, jumpToChannel } from "./state.svelte.js";
+import { S, jumpToChannel, signOut } from "./state.svelte.js";
 import { api } from "./api.js";
 import { conversationFromURL, isConversationLink } from "./openlink.js";
 
@@ -81,13 +81,12 @@ function handleURL(url) {
       confirmLabel: "Sign out and link",
       onConfirm: async () => {
         S.modal = null;
-        await api.logout();
-        // The code survives the reload in sessionStorage; Login picks it up.
-        try {
-          sessionStorage.setItem("concord.pendingLink", code);
-        } catch {
-          /* private mode — the user can still paste the code by hand */
-        }
+        await signOut();
+        // The code survives the reload in the core's memory, never in page
+        // storage (docs/PERSONAL-INVITES.md 12.5); Login picks it up.
+        await api.holdLinkCode(code).catch(() => {
+          /* the user can still paste the code by hand */
+        });
         location.reload();
       },
     };
@@ -96,15 +95,13 @@ function handleURL(url) {
   S.pendingLinkCode = code;
 }
 
-// Restore a link code stashed across the sign-out reload above.
-function resumeStashedLink() {
+// Restore a link code held across the sign-out reload above.
+async function resumeStashedLink() {
   try {
-    const code = sessionStorage.getItem("concord.pendingLink");
-    if (!code) return;
-    sessionStorage.removeItem("concord.pendingLink");
-    if (!S.ready) S.pendingLinkCode = code;
+    const code = await api.takeLinkCode();
+    if (code && !S.ready) S.pendingLinkCode = code;
   } catch {
-    /* no sessionStorage — nothing to resume */
+    /* the core is not answering yet, or the gate is shut: nothing to resume */
   }
 }
 

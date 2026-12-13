@@ -15,6 +15,8 @@
 // a message THIS account actually wrote, and latches it here — a fact about
 // what you did, not an inference from a total.
 
+import { acct } from "./pagestore.js";
+
 const KEY = (guildID) => `setup:${guildID}`;
 
 // localStorage throws in a private window with site data blocked, and the app
@@ -29,7 +31,7 @@ function safe(fn, fallback) {
 
 function read(guildID) {
   return safe(() => {
-    const raw = localStorage.getItem(KEY(guildID));
+    const raw = acct.getItem(KEY(guildID));
     if (raw === null) return null;
     // "1" is the shape the first version wrote; treat it as an armed record
     // with nothing latched rather than as corruption.
@@ -40,7 +42,7 @@ function read(guildID) {
 }
 
 function write(guildID, rec) {
-  safe(() => localStorage.setItem(KEY(guildID), JSON.stringify(rec)));
+  safe(() => acct.setItem(KEY(guildID), JSON.stringify(rec)));
 }
 
 export function armGuildSetup(guildID) {
@@ -77,5 +79,5 @@ export function markSetupInvite(guildID) {
 
 export function dismissGuildSetup(guildID) {
   if (!guildID) return;
-  safe(() => localStorage.removeItem(KEY(guildID)));
+  safe(() => acct.removeItem(KEY(guildID)));
 }

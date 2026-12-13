@@ -8,6 +8,7 @@
 
 import { confettiBurst, fireworksBurst } from "./burst.js";
 import { own } from "./lookup.js";
+import { acct, onAccountOpen } from "./pagestore.js";
 
 export const FX_RE = /\[fx\]\(concord:\/\/fx\/v1\/([a-z]+)\)/;
 
@@ -71,14 +72,19 @@ const LEDGER_CAP = 300;
 
 function loadLedger() {
   try {
-    const raw = JSON.parse(localStorage.getItem(LEDGER_KEY) || "[]");
+    const raw = JSON.parse(acct.getItem(LEDGER_KEY) || "[]");
     return Array.isArray(raw) ? raw.slice(-LEDGER_CAP) : [];
   } catch {
     return [];
   }
 }
-let ledger = loadLedger();
-const played = new Set(ledger);
+let ledger = [];
+const played = new Set();
+onAccountOpen(() => {
+  ledger = loadLedger();
+  played.clear();
+  for (const id of ledger) played.add(id);
+});
 
 export function playFxOnce(messageId, name, sentAt, host = null) {
   if (!name || played.has(messageId)) return;
@@ -88,7 +94,7 @@ export function playFxOnce(messageId, name, sentAt, host = null) {
   played.add(messageId);
   ledger = [...ledger, messageId].slice(-LEDGER_CAP);
   try {
-    localStorage.setItem(LEDGER_KEY, JSON.stringify(ledger));
+    acct.setItem(LEDGER_KEY, JSON.stringify(ledger));
   } catch {
     /* private mode / quota: the in-memory set still holds for this session */
   }

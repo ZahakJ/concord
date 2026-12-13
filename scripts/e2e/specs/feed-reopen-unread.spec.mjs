@@ -24,7 +24,7 @@ test("reopening a channel right after it lands on unread keeps its rows", async 
   const b = await bashir.open();
   await b.openChannel("quiet", "Reopen");
   // The core's mark has reached the page, so busy will land on its divider.
-  await b.page.waitForFunction((id) => !!JSON.parse(localStorage.getItem("concord.lastRead") || "{}")[id], busy);
+  await b.page.waitForFunction((id) => !!JSON.parse(window.__concordPageStore.get("concord.lastRead") || "{}")[id], busy);
 
   step("opens busy, and opens it again as soon as it has landed and been read");
   // Every history fetch takes a few frames, as it does on a busy device, so
@@ -48,7 +48,7 @@ test("reopening a channel right after it lands on unread keeps its rows", async 
       row().click();
       if (!(await until(() => document.querySelector(".feed .new-divider"), 15000))) return { error: "no NEW divider" };
       const landed = performance.now();
-      const readTo = () => Date.parse(JSON.parse(localStorage.getItem("concord.lastRead") || "{}")[id] || 0);
+      const readTo = () => Date.parse(JSON.parse(window.__concordPageStore.get("concord.lastRead") || "{}")[id] || 0);
       if (!(await until(() => readTo() >= newest, 2000))) return { error: "the landing did not mark busy read" };
       const gap = performance.now() - landed;
       row().click();

@@ -19,7 +19,7 @@
   import Avatar from "../Avatar.svelte";
   import { onMount, onDestroy } from "svelte";
   import { api } from "../lib/api.js";
-  import { S, flash, openPanel, setPref } from "../lib/state.svelte.js";
+  import { S, flash, openPanel, setPref, signOut } from "../lib/state.svelte.js";
   import { SETTINGS_GROUPS } from "../lib/settingsnav.js";
   import { haptic } from "../lib/touch.js";
   import { selfUpdateAllowed } from "../lib/installsource.js";
@@ -506,7 +506,7 @@
       <button
         class="quiet small-btn signout"
         onclick={async () => {
-          await api.logout();
+          await signOut();
           location.reload();
         }}
       >

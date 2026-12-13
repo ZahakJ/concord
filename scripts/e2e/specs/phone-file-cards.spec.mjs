@@ -60,11 +60,7 @@ test("phone: PDF cards fit the screen, staged, replied to and posted", async ({ 
     step(tag);
     const a = await alice.open({ viewport: { width: w, height: 860 }, mobile: true, colorScheme: theme });
     const { page } = a;
-    await page.evaluate((t) => {
-      const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-      p.theme = t;
-      localStorage.setItem("concord.prefs", JSON.stringify(p));
-    }, theme);
+    await a.prefs({ theme });
     await a.reload();
     // A phone reopens the last conversation; the first pass has none.
     const back = page.getByRole("button", { name: /^Back to (channels|messages)$/ });

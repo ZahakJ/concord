@@ -20,7 +20,7 @@ test("settings: nothing touches an edge, overlaps or overflows", async ({ world,
       const app = await alice.open({
         viewport: vp.phone ? "phone" : { width: vp.w, height: vp.h },
         colorScheme: theme,
-        init: new Function(`try{const p=JSON.parse(localStorage.getItem('concord.prefs')||'{}');p.theme='${theme}';localStorage.setItem('concord.prefs',JSON.stringify(p));}catch(e){}`),
+        prefs: { theme },
       });
       await app.openSettings();
       for (const title of await app.settingsSections()) {

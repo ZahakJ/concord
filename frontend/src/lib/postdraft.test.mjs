@@ -8,6 +8,7 @@
 // of a neighbouring pair, a 64-byte title cut through the middle of an emoji —
 // all of them look fine until someone writes a real message.
 import assert from "node:assert/strict";
+import { acct, openAccountStore } from "./pagestore.js";
 import {
   runeLen,
   utf8Bytes,
@@ -50,19 +51,9 @@ function t(name, fn) {
   void name;
 }
 
-// A tiny localStorage, because that's the only browser API this module touches.
-globalThis.localStorage = {
-  map: new Map(),
-  getItem(k) {
-    return this.map.has(k) ? this.map.get(k) : null;
-  },
-  setItem(k, v) {
-    this.map.set(k, String(v));
-  },
-  removeItem(k) {
-    this.map.delete(k);
-  },
-};
+// The account's values (lib/pagestore.js), opened on an empty account whose
+// writes go nowhere: the only storage this module touches.
+await openAccountStore({ read: async () => ({}), write: async () => {}, writeNow() {} });
 
 // ---- units ----------------------------------------------------------------
 
@@ -306,20 +297,20 @@ t("a saved draft round-trips; an emptied one is removed, not stored blank", () =
   assert.ok(got.at > 0, "an age is needed for the restored banner");
   saveDraft("post:f1", { title: "", body: "", tags: [] });
   assert.equal(loadDraft("post:f1"), null);
-  assert.equal(localStorage.getItem(draftKey("post:f1")), null);
+  assert.equal(acct.getItem(draftKey("post:f1")), null);
 });
 
 t("a draft from another shape version is dropped, never half-restored", () => {
-  localStorage.setItem(draftKey("post:f9"), JSON.stringify({ v: 99, body: "from the future" }));
+  acct.setItem(draftKey("post:f9"), JSON.stringify({ v: 99, body: "from the future" }));
   assert.equal(loadDraft("post:f9"), null);
-  localStorage.setItem(draftKey("post:f8"), "{not json");
+  acct.setItem(draftKey("post:f8"), "{not json");
   assert.equal(loadDraft("post:f8"), null);
 });
 
 t("attachments are never written to storage", () => {
   clearDraft("post:f2");
   saveDraft("post:f2", { body: "b", pending: [{ dataUrl: "data:image/png;base64," + "A".repeat(4096) }] });
-  const raw = localStorage.getItem(draftKey("post:f2"));
+  const raw = acct.getItem(draftKey("post:f2"));
   assert.ok(!raw.includes("data:image"), "a base64 image in localStorage is how you break every draft");
   assert.ok(raw.length < 200);
 });

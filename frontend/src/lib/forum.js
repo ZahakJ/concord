@@ -13,6 +13,7 @@ import { ATTACH_RE, FILE_RE, parseAttachTokens } from "./attachments.js";
 import { parsePoll } from "./polls.js";
 import { parseEmbed, EMBED_RE } from "./richembed.js";
 import { hash32 } from "./hash32.js";
+import { acct } from "./pagestore.js";
 
 // ---- board options -------------------------------------------------------
 
@@ -502,7 +503,7 @@ export const BOARD_PREFS_EVENT = "concord:board-prefs";
 
 export function readBoardPrefs(forumId) {
   try {
-    return normalizeBoardPrefs(JSON.parse(localStorage.getItem(boardPrefKey(forumId)) || "null"));
+    return normalizeBoardPrefs(JSON.parse(acct.getItem(boardPrefKey(forumId)) || "null"));
   } catch {
     // No storage (or junk in it) is not an error: fall back to the defaults.
     return normalizeBoardPrefs(null);
@@ -512,7 +513,7 @@ export function readBoardPrefs(forumId) {
 export function writeBoardPrefs(forumId, patch, current = null) {
   const next = normalizeBoardPrefs({ ...(current || readBoardPrefs(forumId)), ...patch });
   try {
-    localStorage.setItem(boardPrefKey(forumId), JSON.stringify(next));
+    acct.setItem(boardPrefKey(forumId), JSON.stringify(next));
   } catch {
     // A full or blocked localStorage must not break the board — the choice just
     // doesn't survive the session.

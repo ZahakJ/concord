@@ -131,11 +131,7 @@ test("a DM row and its rail bubble draw an emoji face, not initials", async ({ w
   const a = await alice.open({ viewport: "laptop" });
   const { page } = a;
   // The owner's layout: the slim guild rail, which is where DM bubbles live.
-  await page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    p.navModel = "rail";
-    localStorage.setItem("concord.prefs", JSON.stringify(p));
-  });
+  await a.prefs({ navModel: "rail" });
   await a.reload();
   await page.locator("nav.rail").getByRole("button", { name: /^(Messages|Direct messages)/ }).first().click();
   const row = page.locator(".dm-item").filter({ has: page.locator(".dm-name", { hasText: /^Bashir$/ }) }).first();

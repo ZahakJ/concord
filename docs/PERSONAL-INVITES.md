@@ -1572,10 +1572,11 @@ homes, and phone tests on the emulator, never the owner's session or phone.
 **S1. Page storage.** Drafts, failed sends and per-account interface settings
 move behind the bridge into the sealed store; what stays in page storage is
 the allowlist of 12.5; CSP gains `worker-src 'none'`.
-*As built:* the CSP is `worker-src 'self'`, not `'none'`. The page runs one
-dedicated worker of its own (`lib/beat.worker.js`, the call seat's beat, which
-a hidden page's throttled timers cannot keep), and `'none'` would stop it.
-Service workers are shut out by the listener instead: it refuses any request
+*As built:* the CSP is `worker-src 'self' blob:`, not `'none'`. The page runs
+one dedicated worker of its own (the call seat's beat, built as a Blob worker,
+which a hidden page's throttled timers cannot keep), and `'none'` would stop
+it. A service worker cannot be registered from a `blob:` URL, so that source
+admits none. Service workers are also shut out by the listener: it refuses any request
 carrying `Service-Worker: script`, which is how a browser fetches a service
 worker's script (`main_web.go` `noServiceWorker`), and a frontend test fails
 on any registration call. IndexedDB keeps only the meme recipes, sealed with

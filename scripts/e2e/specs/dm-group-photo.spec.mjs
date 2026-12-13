@@ -87,11 +87,7 @@ test("a group photo set by one member shows for the others", async ({ world, ass
   await shot(b, "group photo in bashir's list");
 
   step("light theme and the phone layout draw it too");
-  await b.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    p.theme = "light";
-    localStorage.setItem("concord.prefs", JSON.stringify(p));
-  });
+  await b.prefs({ theme: "light" });
   await b.reload();
   await b.openDM("Kiln crew");
   await b.page.locator(".dm-item", { hasText: "Kiln crew" }).first().locator(".collage.photo img").waitFor();

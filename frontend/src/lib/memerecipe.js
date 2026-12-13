@@ -30,6 +30,16 @@
 // of flattening is that recipients need nothing but the picture. So on another
 // device, or after eviction, the entry simply isn't offered — see knownRecipe.
 
+// SEALED. IndexedDB is the origin's, readable by anyone who can open the page
+// before unlock, and a recipe holds the user's own pictures and captions. So
+// a stored record carries only its blob id, its time and its size in the
+// clear; the recipe itself is sealed with AES-GCM under the account's page key
+// (lib/pagestore.js pageCryptoKey), the blob id bound in as associated data.
+// With no account open nothing is saved and nothing opens. Records older
+// builds wrote in the clear are sealed in place when the account opens.
+
+import { onAccountOpen, pageCryptoKey } from "./pagestore.js";
+
 const DB_NAME = "concord-meme-recipes";
 const DB_VERSION = 1;
 const STORE = "recipes";
@@ -159,12 +169,39 @@ export function planEvictions(rows, { maxCount = MAX_RECIPES, maxBytes = MAX_BYT
 // saveRecipe records how `blobId` was built. Resolves either way: failing to
 // remember a recipe must never fail the send that produced it — the picture is
 // already in the channel, and the only loss is that this one can't be reopened.
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+// sealRecord turns a recipe into what is stored: ids and sizes in the clear,
+// the recipe sealed. null when there is no key to seal it with.
+export async function sealRecord(key, rec) {
+  if (!key) return null;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const { blobId, at, bytes, ...body } = rec;
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(blobId) }, key, enc.encode(JSON.stringify(body)));
+  return { blobId, at, bytes, iv, ct: new Uint8Array(ct) };
+}
+
+// openRecord is sealRecord's inverse; null for a record that does not open
+// under this key (another account's, or tampered with).
+export async function openRecord(key, row) {
+  if (!key || !row?.ct || !row.iv) return null;
+  try {
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: row.iv, additionalData: enc.encode(row.blobId) }, key, row.ct);
+    return { ...JSON.parse(dec.decode(pt)), blobId: row.blobId, at: row.at, bytes: row.bytes };
+  } catch {
+    return null;
+  }
+}
+
 export async function saveRecipe(blobId, session) {
   if (!available || !blobId || !session) return false;
   const rec = { ...session, blobId, at: Date.now() };
   rec.bytes = recipeBytes(rec);
   try {
-    await run("readwrite", (os) => os.put(rec));
+    const row = await sealRecord(await pageCryptoKey(), rec);
+    if (!row) return false;
+    await run("readwrite", (os) => os.put(row));
     known.add(blobId);
     await evict();
     return true;
@@ -176,12 +213,13 @@ export async function saveRecipe(blobId, session) {
 export async function loadRecipe(blobId) {
   if (!available || !blobId) return null;
   try {
-    const rec = await run("readonly", (os) => {
+    const row = await run("readonly", (os) => {
       const req = os.get(blobId);
       const box = {};
       req.onsuccess = () => (box.value = req.result || null);
       return box;
     });
+    const rec = row ? await openRecord(await pageCryptoKey(), row) : null;
     // The set is the menu's source of truth, so a miss here has to correct it —
     // otherwise the entry keeps being offered for a recipe that isn't there.
     if (!rec) known.delete(blobId);
@@ -222,3 +260,35 @@ async function evict() {
 // Prime at import, which is app boot: the first right-click on a meme has to be
 // able to answer without waiting for anything.
 primeRecipes();
+
+// sealLegacyRecipes seals, in place, the records older builds kept in the
+// clear. Runs when an account opens; a record it cannot seal is deleted
+// rather than left readable.
+export async function sealLegacyRecipes() {
+  if (!available) return;
+  try {
+    const key = await pageCryptoKey();
+    if (!key && pageCryptoKey() === null) return; // signed out meanwhile
+    const rows = await run("readonly", (os) => {
+      const req = os.getAll();
+      const box = {};
+      req.onsuccess = () => (box.value = (req.result || []).filter((r) => !r.ct));
+      return box;
+    });
+    if (!rows.length) return;
+    const sealed = [];
+    for (const r of rows) sealed.push((await sealRecord(key, r)) || { blobId: r.blobId, drop: true });
+    await run("readwrite", (os) => {
+      for (const r of sealed) {
+        if (r.drop) os.delete(r.blobId);
+        else os.put(r);
+      }
+    });
+    for (const r of sealed) if (r.drop) known.delete(r.blobId);
+  } catch {
+    /* tried again at the next unlock */
+  }
+}
+onAccountOpen(() => {
+  sealLegacyRecipes();
+});

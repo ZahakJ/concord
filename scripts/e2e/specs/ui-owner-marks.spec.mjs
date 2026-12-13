@@ -85,11 +85,7 @@ test("everything you own wears the crown beside its name, and nothing else does"
   await shot(a, "group crown");
 
   step("the Rail layout: a crown in the tile's corner, clear of the unread dot");
-  await a.page.evaluate(() => {
-    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
-    p.navModel = "rail";
-    localStorage.setItem("concord.prefs", JSON.stringify(p));
-  });
+  await a.prefs({ navModel: "rail" });
   await a.reload();
   await a.openGuild(meeting.name);
   await bashir.send(mine.channel("general"), "still here?");

@@ -204,8 +204,9 @@ const EXPECT = {
 
 // ---- 7. an older build reading what this one wrote --------------------------
 //
-// Appearance prefs are device-local (localStorage "concord.prefs"): never in
-// the profile, never in linked-device sync, never in a backup. The only older
+// Appearance prefs are this device's ("concord.prefs", sealed in the account's
+// store on this device, lib/pagestore.js): never in the profile, never in
+// linked-device sync, never in a backup. The only older
 // reader is this same device going back to an earlier build. These are the
 // values v0.60.2 understands (its themefx.js validFx, its layout.js, its pack
 // stylesheet); everything a migration writes must be one of them, or a value
