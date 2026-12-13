@@ -19,22 +19,23 @@ import (
 // sticker). Shared by the Go tests and scripts/make-export-fixture.go, so the
 // end-to-end test drives the wizard against the same thing.
 func BuildCloneTestExport(dir string) error {
-	for _, d := range []string{"assets/guild", "assets/emojis", "assets/stickers", "assets/roles", "assets/avatars"} {
+	for _, d := range []string{"assets/attachments/c_general", "assets/guild", "assets/emojis", "assets/stickers", "assets/roles", "assets/avatars"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			return err
 		}
 	}
 	pics := map[string][]byte{
-		"assets/guild/icon.png":    testPNG(600, 600, color.NRGBA{200, 40, 60, 255}),
-		"assets/guild/banner.png":  testPNG(960, 320, color.NRGBA{30, 90, 200, 255}),
-		"assets/guild/splash.png":  testPNG(64, 64, color.NRGBA{0, 0, 0, 255}),
-		"assets/emojis/e1.png":     testPNG(64, 64, color.NRGBA{250, 200, 0, 255}),
-		"assets/emojis/e2.png":     []byte("this is not a picture"),
-		"assets/stickers/s1.png":   testPNG(160, 160, color.NRGBA{80, 200, 120, 255}),
-		"assets/stickers/s2.json":  []byte(`{"v":"5.5.7"}`),
-		"assets/roles/r_admin.png": testPNG(32, 32, color.NRGBA{255, 0, 0, 255}),
-		"assets/avatars/u1.png":    testPNG(128, 128, color.NRGBA{100, 100, 255, 255}),
-		"assets/avatars/u2.png":    testPNG(128, 128, color.NRGBA{255, 100, 100, 255}),
+		"assets/guild/icon.png":                      testPNG(600, 600, color.NRGBA{200, 40, 60, 255}),
+		"assets/guild/banner.png":                    testPNG(960, 320, color.NRGBA{30, 90, 200, 255}),
+		"assets/guild/splash.png":                    testPNG(64, 64, color.NRGBA{0, 0, 0, 255}),
+		"assets/emojis/e1.png":                       testPNG(64, 64, color.NRGBA{250, 200, 0, 255}),
+		"assets/emojis/e2.png":                       []byte("this is not a picture"),
+		"assets/stickers/s1.png":                     testPNG(160, 160, color.NRGBA{80, 200, 120, 255}),
+		"assets/stickers/s2.json":                    []byte(`{"v":"5.5.7"}`),
+		"assets/roles/r_admin.png":                   testPNG(32, 32, color.NRGBA{255, 0, 0, 255}),
+		"assets/avatars/u1.png":                      testPNG(128, 128, color.NRGBA{100, 100, 255, 255}),
+		"assets/avatars/u2.png":                      testPNG(128, 128, color.NRGBA{255, 100, 100, 255}),
+		"assets/attachments/c_general/a1_beaker.png": testPNG(320, 200, color.NRGBA{240, 120, 20, 255}),
 	}
 	for rel, b := range pics {
 		if err := os.WriteFile(filepath.Join(dir, rel), b, 0o644); err != nil {
@@ -108,6 +109,7 @@ func BuildCloneTestExport(dir string) error {
 	sticker["stickers"] = []m{{"id": "s1", "name": "Wave", "format": "png", "sourceUrl": "assets/stickers/s1.png"}}
 	lottie := msg("1003", "2022-03-01T10:06:00.000+00:00", "", grace)
 	lottie["stickers"] = []m{{"id": "s2", "name": "Dance", "format": "lottie", "sourceUrl": "assets/stickers/s2.json"}}
+	lottie["attachments"] = []m{{"id": "a1", "url": "assets/attachments/c_general/a1_beaker.png", "fileName": "beaker.png", "fileSizeBytes": 1}}
 
 	files := []struct {
 		name string

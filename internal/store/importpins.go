@@ -1,6 +1,10 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 // Import pins: the guild each picture an import sealed on this device belongs
 // to.
@@ -18,7 +22,9 @@ CREATE TABLE IF NOT EXISTS import_pins (
   blob_id  TEXT NOT NULL,
   PRIMARY KEY (guild_id, blob_id)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS idx_import_pins_blob ON import_pins(blob_id)`); err != nil {
+CREATE INDEX IF NOT EXISTS idx_import_pins_blob ON import_pins(blob_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_budget ON attachments(pinned, size, blob_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_lru ON attachments(pinned, last_used)`); err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
 	}
 	return nil
@@ -37,7 +43,12 @@ func (s *Store) PinImportedBlob(guildID, blobID string) error {
 	if err != nil {
 		return fmt.Errorf("store: pin imported blob: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 || guildID == "" {
+	if n, _ := res.RowsAffected(); n == 0 {
+		// The picture is not here to pin: never stored, or already evicted.
+		// Silence here once hid an import losing all but its first gigabyte.
+		return fmt.Errorf("store: pin imported blob: %s is not stored", blobID)
+	}
+	if guildID == "" {
 		return tx.Commit()
 	}
 	if _, err := tx.Exec(`INSERT INTO import_pins (guild_id, blob_id) VALUES (?, ?) ON CONFLICT DO NOTHING`,
@@ -91,4 +102,75 @@ func (s *Store) ScopeImportPins(guildID string, ids []string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// ErrBlobBanned is a blob this device refuses to store (ReleaseBlobs).
+var ErrBlobBanned = fmt.Errorf("store: blob is banned on this device")
+
+// SaveImportedBlob stores a picture an import sealed, pinned and recorded for
+// its guild in one transaction, so it is never for a moment an evictable
+// cache entry. It is not counted against the attachment cache (see
+// evictAttachments) and runs no eviction: an importer's archive is not a
+// cache. Storing a blob already held only pins it.
+func (s *Store) SaveImportedBlob(guildID, blobID string, ct []byte) error {
+	if err := s.failAt(OpSaveAttachment); err != nil {
+		return fmt.Errorf("store: save imported blob: %w", err)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	now := time.Now().UnixNano()
+	res, err := tx.Exec(
+		`INSERT INTO attachments (blob_id, ct, size, created, last_used, pinned)
+		 SELECT ?, ?, ?, ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM banned_blobs WHERE blob_id = ?)
+		 ON CONFLICT(blob_id) DO UPDATE SET pinned = 1`,
+		blobID, ct, len(ct), now, now, blobID)
+	if err != nil {
+		return fmt.Errorf("store: save imported blob: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrBlobBanned
+	}
+	if guildID != "" {
+		if _, err := tx.Exec(`INSERT INTO import_pins (guild_id, blob_id) VALUES (?, ?) ON CONFLICT DO NOTHING`,
+			guildID, blobID); err != nil {
+			return fmt.Errorf("store: save imported blob: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// BlobsStored reports how many of ids are stored on this device. An import
+// checks every picture it sealed against it, so its result says what is
+// actually held rather than what was written.
+func (s *Store) BlobsStored(ids []string) (int, error) {
+	n := 0
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(start+500, len(ids))]
+		q := "SELECT COUNT(*) FROM attachments WHERE blob_id IN (?" + strings.Repeat(",?", len(chunk)-1) + ")"
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		var c int
+		if err := s.rd().QueryRow(q, args...).Scan(&c); err != nil {
+			return 0, err
+		}
+		n += c
+	}
+	return n, nil
+}
+
+// Path is the database file.
+func (s *Store) Path() string { return s.path }
+
+// SetAttachmentCapForTest lowers the attachment cache cap and returns the
+// function that restores it. Tests only: the cap is 1 GiB, which no test can
+// fill.
+func SetAttachmentCapForTest(n int64) (restore func()) {
+	old := maxAttachmentStore
+	maxAttachmentStore = n
+	return func() { maxAttachmentStore = old }
 }

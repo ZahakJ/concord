@@ -74,10 +74,10 @@ test("a server export with guild.json imports as the server", async ({ world, as
   await waitFor(async () => (await app.page.locator('.msg.arc img[alt=":pog:"], .msg.arc img[title=":pog:"], .msg.arc .reaction img').count()) > 0, {
     message: "the :pog: reaction picture",
   });
-  await waitFor(async () => (await app.page.locator('.msg.arc img[src^="blob:"], .msg.arc img[src^="data:"]').count()) >= 2, {
-    message: "the sticker picture",
+  await waitFor(async () => (await app.page.locator('.msg.arc img[src^="blob:"], .msg.arc img[src^="data:"]').count()) >= 4, {
+    message: "the sticker picture and the imported attachment (and the two portraits)",
   });
-  await shot(app, "archived reaction emoji and sticker");
+  await shot(app, "archived reaction emoji, sticker and imported picture");
 
   step("the source's pin is in the Pins tab");
   await app.page.locator(".arc-card-x").click();

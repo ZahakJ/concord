@@ -31,6 +31,16 @@ the bot tag; channel topics; threads placed after their parent channel; and,
 from an export with media, every author's portrait, redrawn small enough to
 travel with the archive. Search reaches the whole archive.
 
+Every picture and file the import seals is stored on the owner's device
+pinned, in the same step, and is never evicted: an archive is not a cache, and
+it does not count against the 1 GiB attachment cache. Before 0.69.11 it did,
+so an import kept only its first gigabyte of files. The wizard shows the room
+an import needs against the disk's free space and will not start one that does
+not fit. When it finishes it looks up every file it wrote and reports any that
+are not held. A file a member cannot fetch shows as a named placeholder with a
+Retry button, not as a broken picture. Importing the same export again replaces
+the archive and stores every file afresh.
+
 What it does not carry, and why:
 
 | Not carried | Why |

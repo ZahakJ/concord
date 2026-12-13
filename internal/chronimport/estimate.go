@@ -228,6 +228,12 @@ type Estimate struct {
 	// TotalBytes is chunks + manifest + sealed attachments: everything the
 	// import writes.
 	TotalBytes int64 `json:"totalBytes"`
+	// DiskNeeded is what the import will write on this device (TotalBytes
+	// with room for the database's own overhead) and DiskFree what the disk
+	// holding Concord's data has left, or -1 when that cannot be told. Set by
+	// the app, which knows where the data lives.
+	DiskNeeded int64 `json:"diskNeeded,omitempty"`
+	DiskFree   int64 `json:"diskFree,omitempty"`
 
 	FirstNano int64 `json:"firstNano,omitempty"`
 	LastNano  int64 `json:"lastNano,omitempty"`

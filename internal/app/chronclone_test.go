@@ -96,6 +96,9 @@ func TestCloneImportMakesTheServer(t *testing.T) {
 	if res == nil || res.Clone == nil {
 		t.Fatalf("no clone report: %+v", res)
 	}
+	if res.AttachmentsMissing != 0 || res.AttachmentsStored != 2 {
+		t.Fatalf("stored %d files, missing %d, sealed %d, placeholders %d; want the sticker and the picture", res.AttachmentsStored, res.AttachmentsMissing, res.AttachmentsSealed, res.Placeholders)
+	}
 
 	// Categories in the source's order, the empty one too.
 	cats, _ := a.Categories(g.ID)
