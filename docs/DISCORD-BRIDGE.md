@@ -135,16 +135,30 @@ most one policy per network per guild, at most 512 rooms.
 `former` lists up to 16 bridges the owner replaced, each with the `until`
 time it was replaced; their origins dated at or before it are still honoured,
 so a room's history keeps its Discord authors when the bridge account
-changes. The owner's client fills it in when he names another bridge.
+changes. The owner's client fills it in when he names another bridge. A
+bridge dates its own rows, so a former bridge can still write into the past
+of a room it mirrored. Replacing a bridge therefore offers two choices: keep
+believing its past rows, or stop believing it altogether (the client's
+`forget`), which leaves it out of `former` and draws none of its rows as
+mirrored. A bridge replaced because it is no longer trusted must be
+forgotten and also removed from the guild: a bridge account removed or banned
+from the guild is believed for nothing, at drawing time, whatever lane its
+rows came by, since history sync does not refuse a removed member's rows.
 
 Which edition is in force: one signed by the owner now replaces one signed by
 anyone else (a former owner's), whatever the two `seq`s; between two of the
 owner's, the higher `seq` wins, and equal `seq`s are settled by the greater
-SHA-256 of the record, so every member settles them alike. The owner's client
-numbers an edition past the highest `seq` it has seen from its own key, never
-from someone else's. `seq` is capped at 2^53; at the cap the client signs at
-the cap again, varying a `nonce` until the record's hash beats the one held,
-so the owner is never locked out of his own policy.
+SHA-256 of the record, so every member settles them alike. Every device
+remembers the highest `seq` it has seen from each signer and refuses an
+edition below it, whatever is held: otherwise, after ownership goes A to B
+and back to A, any old edition of A's would replace B's record, and whoever
+kept one would choose which is in force. The owner's client numbers an
+edition past the highest `seq` it has seen from its own key, never from
+someone else's. `seq` is capped at 2^53. At the cap the client signs at the
+cap again, varying a `nonce` until the record's hash beats the one held; each
+edition must out-hash the last, so a bounded search buys about eleven more
+editions, not an endless supply. No honest client gets there: only the
+owner's own key can sign at the cap.
 
 Every client reads it, and four things follow from it and from nothing else:
 which sender's `origin` fields are honoured, which channels carry the

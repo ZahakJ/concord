@@ -410,7 +410,7 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 		if err == nil {
 			p = c.pol[o.Net]
 		}
-		if p == nil || !originInForce(p, c.m.Sender, roomOf(p, c.m.ChannelID), o) {
+		if p == nil || !originInForce(p, c.m.Sender, roomOf(p, c.m.ChannelID), o) || s.bridgeExpelled(c.guildID, c.m.Sender) {
 			out[c.m.ID] = &MirrorView{Net: "discord", Unattributed: true}
 			continue
 		}
@@ -428,6 +428,21 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 		out[c.m.ID] = v
 	}
 	return out
+}
+
+// bridgeExpelled reports whether a bridge account, in force or former, was
+// removed from the guild or banned. None of its rows is drawn as mirrored
+// then, past or future: a bridge dates its own rows, so one thrown out for
+// being untrusted could otherwise go on writing the room's past, on the sync
+// lane through any member who serves it, where removal does not refuse a
+// row. Decided at drawing time from the guild's governance state, so it
+// holds for rows that arrive by any lane, before or after the removal.
+func (s *Service) bridgeExpelled(guildID string, key []byte) bool {
+	fpr := identity.FingerprintOf(key)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.govState[guildID]
+	return ok && (st.Removed[fpr] || st.Banned[fpr])
 }
 
 // mirrorBackfill reports whether a mirrored message is catch-up rather than

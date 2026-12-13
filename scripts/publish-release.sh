@@ -112,6 +112,20 @@ if grep -l -a -F E2EForgeMirrored dist-release/*; then
   echo "error: a release asset was built with the e2ehooks test methods" >&2
   exit 1
 fi
+# The APK's native libraries are compressed inside it, so a raw grep cannot
+# see them: each one is read out of the archive and checked.
+for apk in dist-release/*.apk; do
+  [[ -f "$apk" ]] || continue
+  command -v unzip >/dev/null || { echo "error: unzip is needed to check $apk for the e2ehooks test methods" >&2; exit 1; }
+  libs=$(unzip -Z1 "$apk" | grep -E '^lib/.*\.so$' || true)
+  [[ -n "$libs" ]] || { echo "error: $apk has no native libraries to check" >&2; exit 1; }
+  while IFS= read -r lib; do
+    if unzip -p "$apk" "$lib" | grep -q -a -F E2EForgeMirrored; then
+      echo "error: $apk ($lib) was built with the e2ehooks test methods" >&2
+      exit 1
+    fi
+  done <<<"$libs"
+done
 cp WINDOWS.md dist-release/
 (cd dist-release && sha256sum $(ls | grep -v '^SHA256SUMS$') > SHA256SUMS)
 
