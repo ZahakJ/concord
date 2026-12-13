@@ -68,6 +68,8 @@ import {
   sharersOf,
   ghostsToReap,
   ownDeviceHolds,
+  oneDevicePerPerson,
+  lingeringDevices,
   FAILED_DROP_MS,
   shunDelay,
 } from "./callflow.js";
@@ -443,7 +445,18 @@ export const S = $state({
   // each client (a disabled track), so the only way anyone else can know is if
   // we say so — see publishVoiceState.
   voiceStates: {},
+  // The mesh's peers (voiceMeshIds) and the ones the stage shows
+  // (voiceParticipants): one device per person (refreshParticipants).
+  voiceMeshIds: [],
   voiceParticipants: [],
+  // Shown peer -> how many devices of that person are in the room, for those
+  // whose second device stayed past a switch (lingeringDevices).
+  voiceDeviceCount: {},
+  // Names of this account's devices by peer id, for "In call on <device>".
+  ownDeviceNames: {},
+  // A call this page held that another of our devices took over ("Switch
+  // here" there): { channelId, by }. App.svelte hands it over.
+  callTaken: null,
   voiceSpeaking: [],
   talking: false, // push-to-talk key is down right now (drives the mic button)
   voicePeerFpr: {},
@@ -4622,6 +4635,13 @@ function initEvents() {
     // Which page of this node holds a call is the seat table's news
     // ("voice-seat"), never a presence: one that claims it came from elsewhere.
     if (v.action === "held" || v.action === "unheld") return;
+    // Another device of this account is taking our call ("Switch here"). The
+    // core raises it only for a request from one of our own devices, over the
+    // account's own sync (app/calltake.go); nothing on the voice topic can.
+    if (v.action === "take") {
+      if (S.voice?.channelId === v.channelId) S.callTaken = { channelId: v.channelId, by: v.from || "" };
+      return;
+    }
     // Somebody outside the room watching what is shared in it (the guild's
     // peek topic, app/voicepeek.go). Never a participant: it returns before
     // the roster and the mesh.
@@ -4731,7 +4751,13 @@ function initEvents() {
       // Someone in a call is asking us to come. Only for us, only from someone
       // we share this guild with (they're on its voice topic, which is proof
       // enough for an invitation — it opens a prompt, it doesn't move anyone).
-      if (v.target === S.identity.fingerprint && !S.voice && v.fingerprint !== S.identity.fingerprint) {
+      // Not for a call one of our devices is already in: that one is ours.
+      if (
+        v.target === S.identity.fingerprint &&
+        !S.voice &&
+        v.fingerprint !== S.identity.fingerprint &&
+        !callOnOwnDevice(v.channelId)
+      ) {
         const guild = S.guilds.find((g) => g.channels?.some((c) => c.id === v.channelId));
         const ch = guild?.channels?.find((c) => c.id === v.channelId);
         if (ch) {
@@ -4788,6 +4814,10 @@ function initEvents() {
 
     // Additionally drive the WebRTC mesh + sounds for the room we're actually in.
     if (S.voice && v.channelId === S.voice.channelId) {
+      // Another device of ours in the same room is the call moving between
+      // them, never someone to connect to: the two would play each other's
+      // microphones into one room.
+      if (v.action === "join" && v.fingerprint && v.fingerprint === S.identity?.fingerprint) return;
       if (v.action === "join") {
         // THE DOOR. We are inside a locked room and somebody has announced
         // themselves who is not on the admitted set — a walk-in. Their client
@@ -4833,8 +4863,12 @@ function initEvents() {
         // A peer every offer to failed is off the stage for a while (see the
         // roster ticker below); its heartbeat alone does not bring it back.
         if (shunned[v.from] && Date.now() < shunned[v.from].until) return;
-        if (!S.voicePeerFpr[v.from] && callSettled()) playVoiceJoin();
+        // …and none for a person already here on another device: that is
+        // their call moving to this one, not an arrival.
+        const sameAccount = Object.values(S.voicePeerFpr).includes(v.fingerprint);
+        if (!S.voicePeerFpr[v.from] && callSettled() && !sameAccount) playVoiceJoin();
         S.voicePeerFpr = { ...S.voicePeerFpr, [v.from]: v.fingerprint };
+        refreshParticipants();
         replayHeldSignals(v.from);
         S.voice.mesh.handlePresence(v.from, v.action);
       } else {
@@ -5088,10 +5122,13 @@ function dropVoicePeer(peerId, { quiet = false } = {}) {
   // expiry and a stray goodbye can both name someone we never had, and a chime
   // for a person who was never on the stage is a noise with no referent.
   const knew = !!own(S.voicePeerFpr, peerId) || S.voice.mesh.peers.has(peerId);
-  if (own(S.voicePeerFpr, peerId)) {
+  const fpr = own(S.voicePeerFpr, peerId);
+  if (fpr) {
     const c = { ...S.voicePeerFpr };
     delete c[peerId];
     S.voicePeerFpr = c;
+    // The person is still here on another device: their call moved.
+    if (Object.values(c).includes(fpr)) quiet = true;
   }
   if (own(S.voicePeerStatus, peerId)) {
     const st = { ...S.voicePeerStatus };
@@ -5377,6 +5414,73 @@ export function callHealth() {
 
 // Everyone on the stage, self first — the ONE list the tiles are drawn from and
 // the one "N in call" counts, so the number and the picture cannot disagree.
+// How long two devices of one person may both be in a room before the others
+// are told (a switch takes a few seconds; this is well past one).
+const LINGER_MS = 15000;
+
+// refreshParticipants recomputes who the stage shows from the mesh's peers:
+// one device per person, the others silenced (lib/callflow.js).
+export function refreshParticipants() {
+  const ids = S.voiceMeshIds || [];
+  const room = own(S.voiceRosters, S.voice?.channelId) || {};
+  const conn = {};
+  const since = {};
+  const fprOf = {};
+  for (const id of ids) {
+    conn[id] = own(S.voicePeerStatus, id)?.state === "connected";
+    since[id] = own(room, id)?.since;
+    fprOf[id] = own(S.voicePeerFpr, id) || "";
+  }
+  const { shown, hidden } = oneDevicePerPerson(ids, fprOf, conn, since);
+  if (shown.join() !== S.voiceParticipants.join()) S.voiceParticipants = shown;
+  const counts = lingeringDevices(shown, ids, fprOf, since, Date.now(), LINGER_MS);
+  if (JSON.stringify(counts) !== JSON.stringify(S.voiceDeviceCount)) S.voiceDeviceCount = counts;
+  const mesh = S.voice?.mesh;
+  if (mesh?.setHidden) for (const id of ids) mesh.setHidden(id, hidden.includes(id));
+}
+
+// callOnOwnDevice is the call one of this account's OTHER devices is in right
+// now, as the rooms' heartbeats say (the same rule that keeps a ring quiet,
+// ownDeviceHolds): { channelId, peerId, name } or null. Not the call this page
+// is in.
+export function callOnOwnDevice(onlyChannel = "") {
+  const self = S.identity?.fingerprint;
+  const me = S.identity?.peerId;
+  if (!self) return null;
+  const now = Date.now();
+  for (const [ch, room] of Object.entries(S.voiceRosters)) {
+    if (ch === S.voice?.channelId || (onlyChannel && ch !== onlyChannel)) continue;
+    const entries = Object.entries(room || {});
+    const others = entries.filter(([, e]) => e.fingerprint !== self).map(([, e]) => e.since || e.ts);
+    const otherSince = others.length ? Math.min(...others) : undefined;
+    for (const [pid, e] of entries) {
+      if (pid === me || e.fingerprint !== self || !ownDeviceHolds(e, otherSince, now)) continue;
+      const name = own(S.ownDeviceNames, pid);
+      if (name === undefined) loadOwnDeviceNames();
+      return { channelId: ch, peerId: pid, name: name || "" };
+    }
+  }
+  return null;
+}
+
+// loadOwnDeviceNames fills S.ownDeviceNames from the core's device list, at
+// most once every half minute.
+let ownNamesAt = 0;
+export async function loadOwnDeviceNames(force = false) {
+  const now = Date.now();
+  if (!force && now - ownNamesAt < 30000) return;
+  ownNamesAt = now;
+  let list;
+  try {
+    list = await api.linkedDevices();
+  } catch {
+    return;
+  }
+  const names = {};
+  for (const d of Array.isArray(list) ? list : []) if (d?.peerId) names[d.peerId] = d.name || "";
+  S.ownDeviceNames = names;
+}
+
 export function callRoster() {
   return ["self", ...S.voiceParticipants];
 }
@@ -5856,7 +5960,7 @@ function dmRosterChanged(channelId, v = null) {
       const remaining = others.has(v.fingerprint) ? 1 : 0;
       // A goodbye from a page that was reloaded or closed says so; a 1:1 holds
       // the call for that one behind "Reconnecting…" (lib/callflow.js).
-      callEvent(channelId, { type: "depart", goodbye: true, unload: v.reason === "unload", remaining, now });
+      callEvent(channelId, { type: "depart", goodbye: true, unload: v.reason === "unload" || v.reason === "moved", remaining, now });
     }
     return;
   }
@@ -6063,5 +6167,19 @@ export function voiceMembersFor(channelId) {
       live: info.live || "",
     });
   }
-  return out;
+  // …but somebody else's two devices are one person: that is their call
+  // moving from one to the other, for the moment both are in the room. In the
+  // room we are in, the one the stage shows (refreshParticipants); elsewhere,
+  // the one that was there first.
+  const keep = {};
+  for (const m of out) {
+    if (m.self || m.fingerprint === S.identity.fingerprint || !m.fingerprint) continue;
+    const cur = keep[m.fingerprint];
+    const shown = S.voice?.channelId === channelId && S.voiceParticipants.includes(m.peerId);
+    const since = own(own(S.voiceRosters, channelId) || {}, m.peerId)?.since ?? 0;
+    if (!cur || (shown && !cur.shown) || (shown === cur.shown && since < cur.since)) {
+      keep[m.fingerprint] = { peerId: m.peerId, shown, since };
+    }
+  }
+  return out.filter((m) => m.self || !keep[m.fingerprint] || keep[m.fingerprint].peerId === m.peerId);
 }

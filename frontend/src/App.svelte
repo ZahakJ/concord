@@ -1,5 +1,6 @@
 <script>
   import { own } from "./lib/lookup.js";
+  import { lingeringOwnDevice } from "./lib/callflow.js";
   import { setNotifyMode } from "./lib/notifprivacy.js";
   import { cycleRegion } from "./lib/regions.js";
   // App.svelte is the shell: login gate, the four-column layout, voice
@@ -73,6 +74,9 @@
     callEvent,
     heldOnOtherPage,
     callOnOtherPage,
+    callOnOwnDevice,
+    loadOwnDeviceNames,
+    refreshParticipants,
     noteBoot,
     refreshSeats,
     publishVoiceState,
@@ -691,6 +695,27 @@
   });
   // The call another page of this node holds, if this one holds none.
   const otherPageCall = $derived(S.voice ? "" : callOnOtherPage());
+  // The call another DEVICE of this account is in, if this page is in none:
+  // "In call on <device> · Switch here".
+  const ownDeviceCall = $derived(S.voice ? null : callOnOwnDevice());
+  // The card can be put away for the call it is about ("Not now"): a phone
+  // would otherwise wear it over its navigation for as long as the desktop
+  // is in the call. A different call brings it back.
+  let ownCardHidden = $state("");
+  const ownDeviceWhere = $derived.by(() => {
+    for (const gg of S.guilds) {
+      const c = gg.channels?.find((x) => x.id === ownDeviceCall?.channelId);
+      if (c) return gg.kind === "dm" ? gg.name : `${c.name} · ${gg.name}`;
+    }
+    return "";
+  });
+  // Another device of ours took this page's call: hand it over.
+  $effect(() => {
+    const t = S.callTaken;
+    if (!t) return;
+    S.callTaken = null;
+    if (S.voice?.channelId === t.channelId) callMovedAway(t.channelId, t.by);
+  });
   const otherPageWhere = $derived.by(() => {
     for (const gg of S.guilds) {
       const c = gg.channels?.find((x) => x.id === otherPageCall);
@@ -1581,6 +1606,8 @@
   // here" on the card that says it is in a call on another device).
   async function joinVoice(channelId = S.activeChannelId, admitted = false, take = false) {
     if (!channelId || joining) return; // re-entrancy guard: no orphan meshes
+    // One of our other devices is in this call: joining here moves it here.
+    const handOff = !!callOnOwnDevice(channelId);
     // Before anything else — before leaving the call we are in, before knocking
     // on a locked one: is there a peer connection to be had at all? On the
     // Linux desktop build the answer can be no — WebKitGTK exposes no
@@ -1731,7 +1758,10 @@
         autoGain: S.prefs.autoGain,
       },
       relay: api.relaySignal,
-      onRoster: (ids) => (S.voiceParticipants = ids),
+      onRoster: (ids) => {
+        S.voiceMeshIds = ids;
+        refreshParticipants();
+      },
       onSpeaking: (keys) => {
         S.voiceSpeaking = keys;
         // Whoever peeks at our share sees who is talking: booleans, never
@@ -1745,6 +1775,8 @@
       onPeerStatus: (peerId, st) => {
         const was = connectedPeers();
         S.voicePeerStatus = { ...S.voicePeerStatus, [peerId]: st };
+        // A second device of somebody's is shown once it connects.
+        refreshParticipants();
         // A connection is what answers a DM call (lib/callflow.js), and the
         // count of them is what this node's heartbeat tells our other devices.
         notePeerStatus(peerId, st);
@@ -1833,10 +1865,66 @@
     playVoiceJoin();
     publishVoiceState();
     haptic("medium"); // the phone is usually at the ear by now — say it connected
+    if (handOff) takeOverWhenConnected(channelId);
     // No toast. The call dock (the call strip on a phone) appears in the same
     // frame saying "Calling…" or "Voice connected", and a toast beside it was
     // the same news twice. Failures still toast, above.
     joining = false;
+  }
+
+  // A switch checks TAKE_CHECK_MS after its ask whether the other device is
+  // still heard in the room more than TAKE_GRACE_MS after it (heartbeats are
+  // three seconds apart).
+  const TAKE_CHECK_MS = 9000;
+  const TAKE_GRACE_MS = 4000;
+
+  // takeOverWhenConnected asks our other device to leave a call this page has
+  // just joined, once this page is connected to someone in it (or at once in a
+  // room with nobody else, or after ten seconds): the call moves without a
+  // moment where nobody of ours is in it. Until then the others show and hear
+  // only the device they already had (lib/callflow.js oneDevicePerPerson).
+  async function takeOverWhenConnected(ch) {
+    const self = S.identity?.fingerprint;
+    const until = Date.now() + 10000;
+    while (S.voice?.channelId === ch && Date.now() < until) {
+      const room = own(S.voiceRosters, ch) || {};
+      const others = Object.values(room).some((e) => e.fingerprint && e.fingerprint !== self);
+      if (!others || connectedPeers() > 0) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (S.voice?.channelId !== ch) return;
+    const askedAt = Date.now();
+    const asked = await api.takeCall(ch).then(
+      () => true,
+      () => false,
+    );
+    // The other device should be gone within a heartbeat or two. Still heard
+    // well after the ask, it did not take it: its clock is too far off ours
+    // for the request to count, or the request never reached it. Say so,
+    // rather than leaving the person in the call twice without knowing.
+    await new Promise((r) => setTimeout(r, TAKE_CHECK_MS));
+    if (S.voice?.channelId !== ch) return;
+    const pid = lingeringOwnDevice(own(S.voiceRosters, ch) || {}, self, S.identity?.peerId, askedAt, TAKE_GRACE_MS);
+    if (!asked || pid) {
+      if (pid && own(S.ownDeviceNames, pid) === undefined) await loadOwnDeviceNames(true);
+      const name = (pid && own(S.ownDeviceNames, pid)) || "your other device";
+      flash(`Couldn't move the call from ${name} — hang up there`, "error");
+    }
+  }
+
+  // callMovedAway: another device of this account took this page's call. The
+  // call is not over, so nothing is recorded and nothing chimes; the goodbye
+  // says "moved", which the others read as the person stepping across, not out.
+  async function callMovedAway(ch, by) {
+    if (S.voice?.channelId !== ch) return;
+    closeCallStage();
+    window.Capacitor?.Plugins?.ConcordCore?.stopCallService?.().catch(() => {});
+    window.Capacitor?.Plugins?.CallAudio?.reset?.().catch(() => {});
+    dropMesh(ch);
+    await api.leaveVoice(ch, "moved").catch(() => {});
+    if (by && own(S.ownDeviceNames, by) === undefined) await loadOwnDeviceNames(true);
+    const name = own(S.ownDeviceNames, by);
+    flash(name ? `Your call moved to ${name}` : "Your call moved to your other device", "info");
   }
 
   async function leaveVoice() {
@@ -1873,6 +1961,7 @@
     S.voice = null;
     stopCallClock();
     S.voiceParticipants = [];
+    S.voiceMeshIds = [];
     S.voiceStates = {};
     S.voiceSpeaking = [];
     S.voicePeerFpr = {};
@@ -1930,6 +2019,12 @@
     } finally {
       retaking = "";
     }
+  }
+
+  // Move the call another device of this account is in to this one.
+  async function switchCallHere(ch) {
+    await jumpToChannel(ch);
+    await joinVoice(ch);
   }
 
   // Take the call another page of this node holds.
@@ -2512,8 +2607,23 @@
     </div>
   {/if}
 
+  <!-- Another device of this account has the call: one tap moves it here,
+       and that device drops out once this one is connected. -->
+  {#if ownDeviceCall && !call && !otherPageCall && ownCardHidden !== ownDeviceCall.channelId}
+    <div class="ring-card invite own-device-call" role="status">
+      <div class="ring-info">
+        <strong>In call on {ownDeviceCall.name || "your other device"}</strong>
+        {#if ownDeviceWhere}<span class="muted">{ownDeviceWhere}</span>{/if}
+      </div>
+      <div class="ring-actions">
+        <button class="ring-btn decline" onclick={() => (ownCardHidden = ownDeviceCall.channelId)}>Not now</button>
+        <button class="ring-btn accept" onclick={() => switchCallHere(ownDeviceCall.channelId)}>Switch here</button>
+      </div>
+    </div>
+  {/if}
+
   <!-- We reloaded out of a call: say so, once, and offer the way back. -->
-  {#if rejoin && rejoinWhere && !S.voice && !call && !S.callInvite && !otherPageCall}
+  {#if rejoin && rejoinWhere && !S.voice && !call && !S.callInvite && !otherPageCall && !ownDeviceCall}
     <div class="ring-card invite" role="status">
       <span class="ring-pulse"></span>
       <div class="ring-info">

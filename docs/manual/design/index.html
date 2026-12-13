@@ -1384,6 +1384,26 @@ signalling message so a page refresh is distinguishable from a heartbeat, which
 is needed because a relayed connection's allocation can outlive the tab and keep
 reporting itself healthy for minutes. A mesh is why voice targets small rooms:
 it is the bandwidth ceiling of pure peer-to-peer.</p>
+<p><strong>A call belongs to the person, not to one device.</strong> Each device of an account
+hears the others in the room's presence like anyone else's, with the count of
+media connections its page reports, so a phone knows its desktop has answered:
+it stops ringing and offers &quot;In call on <em>device</em> · Switch here&quot;. Joining from a
+second device moves the call. The new device joins first; once it is connected
+to somebody, it sends <code>call_take</code> over the Notes group, which only the
+account's own devices belong to. The device in the call then leaves, and its
+goodbye says <code>moved</code>. A device never connects to another device of its own
+account, since the two would play each other's microphones into one room.
+While both are briefly present, everyone else shows one tile for the person
+and plays one of them: the newest device that is connected, or before that
+the device that was already there. A <code>call_take</code> is honoured only if it is
+under 30 seconds old, so a copy that arrives again on catch-up hangs up
+nothing. It must also name a device of the account that this node's own roster
+shows in that call. The voice topic never carries <code>take</code>, because anyone in
+the guild can publish there. If the old device is still heard in the room a
+few seconds after the request (its clock is more than the window off, say),
+the new one says so: &quot;Couldn't move the call from <em>device</em>&quot;. Two devices of
+one person that both stay past a switch keep one tile, which carries a
+&quot;2 devices&quot; mark.</p>
 <p><strong>Quality is tuned, not left to the default.</strong> Browsers negotiate Opus timidly,
 around 32 kbit/s, mono, tuned for a bad phone line. Concord rewrites the Opus
 parameters in every offer and answer: fullband 48 kHz, in-band forward error

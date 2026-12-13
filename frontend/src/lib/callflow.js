@@ -428,6 +428,82 @@ export function ownDeviceHolds(dev, otherSince, now) {
   return placedIt ? age < RING_MS + ANSWERING_MS : age < ANSWERING_MS;
 }
 
+// oneDevicePerPerson: two devices of one account in a room are one
+// participant. That happens for a moment every time a call moves between a
+// person's devices ("Switch here"): the new one joins, and the old one leaves
+// once the new one is connected. The stage shows one tile per account and the
+// room plays one of them, so nobody sees the person twice or hears them echo.
+//   ids        the mesh's peers, in its order
+//   fprOf      peerId -> account fingerprint
+//   connected  peerId -> whether its connection is up
+//   since      peerId -> when it joined the room (ms)
+// Of one account's devices the newest connected one is shown; while none is
+// connected, the one that was there first. Returns { shown, hidden }.
+export function oneDevicePerPerson(ids, fprOf, connected, since) {
+  const pick = {};
+  for (const id of ids) {
+    const f = fprOf[id];
+    if (!f) continue;
+    const cur = pick[f];
+    if (cur === undefined) {
+      pick[f] = id;
+      continue;
+    }
+    const a = !!connected[cur];
+    const b = !!connected[id];
+    const sa = since[cur] ?? 0;
+    const sb = since[id] ?? 0;
+    if (a !== b) {
+      if (b) pick[f] = id;
+    } else if (a ? sb > sa : sb < sa) {
+      pick[f] = id;
+    }
+  }
+  const shown = [];
+  const hidden = [];
+  for (const id of ids) {
+    const f = fprOf[id];
+    if (!f || pick[f] === id) shown.push(id);
+    else hidden.push(id);
+  }
+  return { shown, hidden };
+}
+
+// lingeringDevices: the accounts whose devices have BOTH been in the room for
+// longer than graceMs, which a moving call never takes: one of them did not
+// leave. Somebody in the room twice is told by a mark on their one tile.
+// Returns shown peerId -> how many devices of that account are in the room.
+//   shown      the stage's peers (oneDevicePerPerson's shown)
+//   ids        every peer in the mesh
+export function lingeringDevices(shown, ids, fprOf, since, now, graceMs) {
+  const byFpr = {};
+  for (const id of ids) {
+    const f = fprOf[id];
+    if (f) (byFpr[f] ||= []).push(since[id] ?? now);
+  }
+  const out = {};
+  for (const id of shown) {
+    const all = byFpr[fprOf[id]] || [];
+    if (all.length < 2) continue;
+    const newest = Math.max(...all);
+    if (now - newest > graceMs) out[id] = all.length;
+  }
+  return out;
+}
+
+// lingeringOwnDevice: after this device asked its other devices at takeAt to
+// hand over a call, the one of them still heard in the room more than graceMs
+// later: the request did not reach it, or it refused it (its clock more than
+// the window off ours). Returns its peer id, or "".
+//   room   the room's roster: peerId -> { fingerprint, ts }
+export function lingeringOwnDevice(room, selfFpr, myPeerId, takeAt, graceMs) {
+  for (const [pid, e] of Object.entries(room || {})) {
+    if (pid === myPeerId || e?.fingerprint !== selfFpr) continue;
+    if ((e.ts ?? 0) > takeAt + graceMs) return pid;
+  }
+  return "";
+}
+
 // A peer whose connection the watchdog gave up on ("failed") leaves the stage
 // after FAILED_DROP_MS, and presence does not bring it back for shunDelay(n):
 // a minute the first time, doubling to five. A signalling message from it

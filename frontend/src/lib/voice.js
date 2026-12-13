@@ -149,6 +149,9 @@ export class VoiceMesh {
     // (lib/peekdoor.js): people in the call come first.
     this.onLimited = onLimited || (() => {});
     this.peers = new Map(); // peerId -> { pc, makingOffer, ignoreOffer, audioEl, videoKeys }
+    // Peers kept silent because another device of the same person is the one
+    // the room hears (setHidden; lib/callflow.js oneDevicePerPerson).
+    this.hidden = new Set();
     this.localStream = null;
     // Why there is no microphone, when there isn't one: a getUserMedia error
     // NAME ("NotAllowedError", "NotFoundError", "NotReadableError") or "" when
@@ -1060,6 +1063,16 @@ export class VoiceMesh {
     if (peer) this._applyAudio(peerId, peer);
   }
 
+  // setHidden silences (or restores) everything we play from peerId without
+  // touching its volume setting: a second device of someone already heard.
+  setHidden(peerId, on) {
+    if (on === this.hidden.has(peerId)) return;
+    if (on) this.hidden.add(peerId);
+    else this.hidden.delete(peerId);
+    const peer = this.peers.get(peerId);
+    if (peer) this._applyAudio(peerId, peer);
+  }
+
   // _applyAudio reconciles everything we play from a peer — their voice and any
   // audio riding along with their screen share — against the deafen flag and
   // their per-peer volume. Deafen wins; otherwise volume 0 mutes just them.
@@ -1069,7 +1082,7 @@ export class VoiceMesh {
     const vol = own * this.audio.output; // per-peer trim under the master level
     for (const el of [peer.audioEl, ...peer.auxEls.values()]) {
       if (!el) continue;
-      el.muted = this.deafened || vol === 0;
+      el.muted = this.deafened || vol === 0 || this.hidden.has(peerId);
       el.volume = vol;
     }
   }
@@ -1485,6 +1498,7 @@ export class VoiceMesh {
     // Forget our senders to this peer across all local video sources.
     for (const kind of ["screen", "camera"]) this.videoSources[kind]?.senders.delete(peerId);
     this.peers.delete(peerId);
+    this.hidden.delete(peerId);
     this.emitRoster();
   }
 

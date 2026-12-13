@@ -18,6 +18,9 @@ import {
   ANSWERING_MS,
   FAILED_DROP_MS,
   ownDeviceHolds,
+  oneDevicePerPerson,
+  lingeringDevices,
+  lingeringOwnDevice,
   shunDelay,
   signalIsFor,
 } from "./callflow.js";
@@ -322,6 +325,33 @@ check("a blob that names another room than it was verified for is not", !signalI
 check("a blob that came with no verified channel is not", !signalIsFor(undefined, "room", "room") && !signalIsFor("", "room", "room"));
 check("a blob with no channel of its own is not", !signalIsFor("room", undefined, "room"));
 check("no call of ours, nothing applies", !signalIsFor("room", "room", ""));
+
+{
+  const fpr = { a1: "A", a2: "A", b: "B" };
+  const one = (conn, since) => oneDevicePerPerson(["a1", "b", "a2"], fpr, conn, since);
+  const r1 = one({ a1: true, b: true }, { a1: 1, a2: 5, b: 2 });
+  check("a moving call shows the connected device while the new one connects", r1.shown.join() === "a1,b" && r1.hidden.join() === "a2");
+  const r2 = one({ a1: true, a2: true, b: true }, { a1: 1, a2: 5, b: 2 });
+  check("…and the new one once it is connected", r2.shown.join() === "b,a2" && r2.hidden.join() === "a1");
+  const r3 = one({}, { a1: 1, a2: 5 });
+  check("with neither connected, the one that was there first", r3.shown.join() === "a1,b");
+  const r4 = oneDevicePerPerson(["x", "y"], {}, {}, {});
+  check("peers of unknown account are all shown", r4.shown.join() === "x,y" && !r4.hidden.length);
+}
+
+{
+  const fpr = { a1: "A", a2: "A", b: "B" };
+  const ids = ["a1", "b", "a2"];
+  const since = { a1: 0, b: 0, a2: 10000 };
+  check("no mark while a call is moving", !Object.keys(lingeringDevices(["b", "a2"], ids, fpr, since, 20000, 15000)).length);
+  const m = lingeringDevices(["b", "a2"], ids, fpr, since, 30000, 15000);
+  check("two devices past the switch: a mark on the one tile", m.a2 === 2 && !("b" in m));
+  check("one device, no mark", !Object.keys(lingeringDevices(["b"], ["b"], fpr, since, 99999, 15000)).length);
+  const room = { me: { fingerprint: "A", ts: 9000 }, old: { fingerprint: "A", ts: 4000 }, b: { fingerprint: "B", ts: 9000 } };
+  check("the old device went quiet after the ask: it left", lingeringOwnDevice(room, "A", "me", 2000, 3000) === "");
+  check("the old device still heard after the ask: it stayed", lingeringOwnDevice({ ...room, old: { fingerprint: "A", ts: 8000 } }, "A", "me", 2000, 3000) === "old");
+  check("others in the room are not ours", lingeringOwnDevice({ b: { fingerprint: "B", ts: 9e9 } }, "A", "me", 0, 0) === "");
+}
 
 console.log(failures ? `callflow.test.mjs: ${failures} failure(s)` : "callflow.test.mjs: OK");
 process.exit(failures ? 1 : 0);

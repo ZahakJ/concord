@@ -2868,6 +2868,9 @@ type guildMeta struct {
 	ChannelID string           `json:"channelId,omitempty"`
 	At        int64            `json:"at,omitempty"`
 	Markers   map[string]int64 `json:"markers,omitempty"`
+	// call_take (Notes only): the peer id of the device taking the call in
+	// ChannelID, stamped At (calltake.go).
+	Device string `json:"device,omitempty"`
 	// delivered: ids (in ChannelID) the sender has received and applied.
 	// read_receipt: our messages in ChannelID sent after Since and up to At
 	// (both UnixMilli) have been read. receipts_pref (Notes only): the
@@ -4196,6 +4199,21 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 			return
 		}
 		s.applyRemoteHides(m.Hides)
+		return
+	case "call_take":
+		// Own devices only, over the Notes group, and never our own echo:
+		// the device taking a call must not read its own request as one to
+		// leave it (calltake.go).
+		if !s.fromOwnDevice(msg) {
+			return
+		}
+		if notes, ok := s.findNotesDM(); !ok || notes.ID != guildID {
+			return
+		}
+		if mine, err := s.mls.OwnLeaf(s.ctx, groupID); err != nil || mine == msg.SenderLeaf {
+			return
+		}
+		s.applyCallTake(m.ChannelID, m.Device, m.At)
 		return
 	case "typing_pref":
 		// Own devices only, over the Notes group (typingsync.go).

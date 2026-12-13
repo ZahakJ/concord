@@ -1617,6 +1617,27 @@ is needed because a relayed connection's allocation can outlive the tab and keep
 reporting itself healthy for minutes. A mesh is why voice targets small rooms:
 it is the bandwidth ceiling of pure peer-to-peer.
 
+**A call belongs to the person, not to one device.** Each device of an account
+hears the others in the room's presence like anyone else's, with the count of
+media connections its page reports, so a phone knows its desktop has answered:
+it stops ringing and offers "In call on *device* · Switch here". Joining from a
+second device moves the call. The new device joins first; once it is connected
+to somebody, it sends `call_take` over the Notes group, which only the
+account's own devices belong to. The device in the call then leaves, and its
+goodbye says `moved`. A device never connects to another device of its own
+account, since the two would play each other's microphones into one room.
+While both are briefly present, everyone else shows one tile for the person
+and plays one of them: the newest device that is connected, or before that
+the device that was already there. A `call_take` is honoured only if it is
+under 30 seconds old, so a copy that arrives again on catch-up hangs up
+nothing. It must also name a device of the account that this node's own roster
+shows in that call. The voice topic never carries `take`, because anyone in
+the guild can publish there. If the old device is still heard in the room a
+few seconds after the request (its clock is more than the window off, say),
+the new one says so: "Couldn't move the call from *device*". Two devices of
+one person that both stay past a switch keep one tile, which carries a
+"2 devices" mark.
+
 **Quality is tuned, not left to the default.** Browsers negotiate Opus timidly,
 around 32 kbit/s, mono, tuned for a bad phone line. Concord rewrites the Opus
 parameters in every offer and answer: fullband 48 kHz, in-band forward error

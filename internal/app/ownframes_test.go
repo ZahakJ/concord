@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,6 +84,32 @@ func TestAnUnlinkedDeviceStillSeatedChangesNothing(t *testing.T) {
 	if !pinned("chat-before") {
 		t.Fatal("setup: a pin from a current own device was not taken")
 	}
+	// A take request from a current device moves the desk's call (calltake.go).
+	var takeMu sync.Mutex
+	takes := 0
+	desk.OnVoicePresence(func(from, fingerprint, channelID, action, target, dest string) {
+		if action == "take" {
+			takeMu.Lock()
+			takes++
+			takeMu.Unlock()
+		}
+	})
+	taken := func() int {
+		takeMu.Lock()
+		defer takeMu.Unlock()
+		return takes
+	}
+	if err := desk.JoinVoice(ch); err != nil {
+		t.Fatal(err)
+	}
+	desk.noteVoiceRoom(phone.host.PeerID(), ch, "join") // the taker is in the call
+	take := func() guildMeta {
+		return guildMeta{Type: "call_take", ChannelID: ch, Device: phone.PeerID(), At: time.Now().UnixMilli()}
+	}
+	desk.receiveGuildMeta(notes.id, notes.group, frame(notes.group, take()))
+	if taken() != 1 {
+		t.Fatal("setup: a take from a current own device was not raised")
+	}
 
 	// Unlinked here, its leaf left seated (as where no committer could remove
 	// it): this device holds its revocation, nothing more.
@@ -108,6 +135,7 @@ func TestAnUnlinkedDeviceStillSeatedChangesNothing(t *testing.T) {
 		t.Error("an unlinked device pinned a chat")
 	}
 	desk.receiveGuildMeta(notes.id, notes.group, frame(notes.group, guildMeta{Type: "typing_pref", TypingOn: &on, UpdatedAt: now}))
+	desk.receiveGuildMeta(notes.id, notes.group, frame(notes.group, take()))
 	desk.receiveGuildMeta(notes.id, notes.group, frame(notes.group, guildMeta{Type: "receipts_pref", Receipts: &receiptsPref{On: true, At: now}}))
 	desk.receiveGuildMeta(notes.id, notes.group, frame(notes.group, guildMeta{Type: "read_marker", Markers: map[string]int64{"elsewhere": now}}))
 	sharedGroup := rhGroup(desk, shared)
@@ -119,6 +147,9 @@ func TestAnUnlinkedDeviceStillSeatedChangesNothing(t *testing.T) {
 	}
 	if desk.ReadReceiptsEnabled() {
 		t.Error("an unlinked device turned read receipts on")
+	}
+	if taken() != 1 {
+		t.Error("an unlinked device took this device's call")
 	}
 	if at, _ := desk.store.ReadMark("elsewhere"); at != 0 {
 		t.Error("an unlinked device moved a read mark")
