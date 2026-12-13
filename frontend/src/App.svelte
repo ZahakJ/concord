@@ -1215,7 +1215,9 @@
     if (!S.ready) {
       api
         .session()
-        .then((open) => open && start())
+        .then((open) => {
+          if (open) start().catch(flash);
+        })
         .catch(() => {});
       return;
     }
