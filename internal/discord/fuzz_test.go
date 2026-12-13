@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 )
@@ -51,6 +52,28 @@ func FuzzMessageJSON(f *testing.F) {
 		}
 		if _, err := DecodeMessage(again); err != nil {
 			t.Fatalf("a message that passed fails after a round trip: %v\n%s", err, again)
+		}
+	})
+}
+
+func FuzzSkimFrame(f *testing.F) {
+	for _, s := range []string{
+		`{"t":"GUILD_CREATE","s":7,"op":0,"d":{"id":"1200000000000000001","channels":[]}}`,
+		`{"op":0,"s":9,"t":"MESSAGE_CREATE","d":{"guild_id":"1","content":"a\"b}"}}`,
+		`{"op":11}`, `{`, `{"op":0,"s":1,"t":"X","d":[[[[[[`, `{"d":{"id":"1"}`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		fr, err := skimFrame(bytes.NewReader(b))
+		if err != nil {
+			return
+		}
+		if fr.Op != opDispatch || fr.T == nil || !eventNameRe.MatchString(*fr.T) || fr.S == nil || *fr.S <= 0 || !fr.skipped || fr.D != nil {
+			t.Fatalf("a skim passed what is not a dispatch: %q", b)
+		}
+		if fr.guild != "" && !snowflake(fr.guild) {
+			t.Fatalf("a skim kept a guild that is not an id: %q", fr.guild)
 		}
 	})
 }

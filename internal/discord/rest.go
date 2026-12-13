@@ -163,6 +163,12 @@ func (c *Client) once(ctx context.Context, r req, u string, payload []byte) (int
 				rl.RetryAfter = v
 			}
 		}
+		if !(rl.RetryAfter > 0) {
+			// A 429 that names no wait (or a nonsense one) still waits: the
+			// floor, so a broken or hostile answer cannot spin the client
+			// through its attempts and into the invalid-request cap.
+			rl.RetryAfter = c.rateFloor.Seconds()
+		}
 		global := rl.Global || hdr(resp.Header, "X-RateLimit-Global") == "true" || hdr(resp.Header, "X-RateLimit-Scope") == "global"
 		shared := hdr(resp.Header, "X-RateLimit-Scope") == "shared"
 		c.limits.limited(b, rl.RetryAfter, global, shared)

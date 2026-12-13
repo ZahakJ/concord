@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,6 +39,7 @@ type Client struct {
 	apiBase   string                 // "https://discord.com/api/v10"
 	gwHostOK  func(host string) bool // which gateway hosts may be dialled
 	gwVersion string                 // query suffix for the gateway URL
+	anyPort   bool                   // tests: the fake's port; Discord's is 443
 
 	limits *limiter
 
@@ -49,6 +51,16 @@ type Client struct {
 
 	// minBeatMS is the shortest heartbeat interval taken from a hello.
 	minBeatMS int64
+	// identifyGap is the least time between two identifies (identifySpacing
+	// but for tests). rateFloor, stableAfter and hardFrame are the review 20
+	// limits (gateway.go, rest.go); tests shorten them.
+	identifyGap time.Duration
+	rateFloor   time.Duration
+	stableAfter time.Duration
+	hardFrame   int64
+	// sessionWait is the pause Discord asks for before identifying after an
+	// invalid session: one to five seconds.
+	sessionWait func() time.Duration
 
 	logf func(format string, args ...any)
 
@@ -87,6 +99,11 @@ func newClient(tok Token, apiBase string, gwHostOK func(string) bool, roots *x50
 		backoffMax:  5 * time.Minute,
 		maxAttempts: 8,
 		minBeatMS:   1000,
+		identifyGap: identifySpacing,
+		rateFloor:   time.Second,
+		stableAfter: time.Minute,
+		hardFrame:   maxFrameBytes * 8,
+		sessionWait: func() time.Duration { return time.Second + rand.N(4*time.Second) },
 		logf:        log.Printf,
 	}
 	base, _ := url.Parse(apiBase)
@@ -164,6 +181,9 @@ func (c *Client) Stopped() error {
 func (c *Client) gatewayURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "wss" || u.User != nil || !c.gwHostOK(u.Hostname()) || (u.Path != "" && u.Path != "/") {
+		return "", errHostRefused
+	}
+	if p := u.Port(); p != "" && p != "443" && !c.anyPort {
 		return "", errHostRefused
 	}
 	host := u.Host

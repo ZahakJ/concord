@@ -52,6 +52,9 @@ type Server struct {
 	identifies  int
 	resumes     int
 	frames      []string // every frame the client sent, raw
+	identTimes  []time.Time
+	startLimit  int // session_start_limit.remaining reported
+	startReset  int // its reset_after, ms
 	connected   chan struct{}
 }
 
@@ -104,6 +107,8 @@ func New(token string) *Server {
 		messages:    map[string][]json.RawMessage{},
 		objects:     map[string]json.RawMessage{},
 		heartbeatMS: 41250,
+		startLimit:  999,
+		startReset:  1000,
 		sessions:    map[string]*session{},
 		connected:   make(chan struct{}, 64),
 	}
@@ -284,7 +289,7 @@ func (f *Server) answer(r *http.Request, route string) (int, []byte, map[string]
 		return 200, b, h
 	case "GET /gateway/bot":
 		b, _ := json.Marshal(map[string]any{"url": "wss://" + f.Host(), "shards": 1,
-			"session_start_limit": map[string]int{"total": 1000, "remaining": 999, "reset_after": 1000, "max_concurrency": 1}})
+			"session_start_limit": map[string]int{"total": 1000, "remaining": f.startLimit, "reset_after": f.startReset, "max_concurrency": 1}})
 		return 200, b, h
 	case "GET /channels/{c}/messages":
 		ch := strings.Split(path, "/")[2]
@@ -341,6 +346,20 @@ func (f *Server) Counts() (identifies, resumes int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.identifies, f.resumes
+}
+
+// SetIdentifyLimit sets what /gateway/bot reports of the day's identifies.
+func (f *Server) SetIdentifyLimit(remaining int, resetAfter time.Duration) {
+	f.mu.Lock()
+	f.startLimit, f.startReset = remaining, int(resetAfter/time.Millisecond)
+	f.mu.Unlock()
+}
+
+// IdentifyTimes returns when each identify arrived.
+func (f *Server) IdentifyTimes() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.identTimes...)
 }
 
 // Frames returns every frame the client sent on the gateway, raw.
@@ -411,6 +430,7 @@ func (f *Server) gateway(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			f.identifies++
+			f.identTimes = append(f.identTimes, time.Now())
 			f.nextSession++
 			s := &session{id: fmt.Sprintf("fake-session-%d", f.nextSession)}
 			f.sessions[s.id] = s
