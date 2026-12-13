@@ -22,3 +22,6 @@ func checkRuntimeDir(dir string) error {
 }
 
 func ownedBy(os.FileInfo, int) bool { return true }
+
+// modeChecked: whether a file's mode bits say who may read it.
+const modeChecked = false

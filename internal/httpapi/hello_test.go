@@ -132,7 +132,7 @@ func TestHostGuardAllowList(t *testing.T) {
 // that names the right one. The Origin check narrows to the same origin.
 func TestOriginGuardExactHost(t *testing.T) {
 	const own = "abcdefghijklmnopqrstuvwxya.localhost:8787"
-	h := OriginGuard(own, []string{"mybox.local"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	h := OriginGuard(func() string { return own }, []string{"mybox.local"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	for host, want := range map[string]int{
 		own: 200,
 		"ABCDEFGHIJKLMNOPQRSTUVWXYA.localhost:8787": 200,
@@ -170,6 +170,33 @@ func TestOriginGuardExactHost(t *testing.T) {
 	} {
 		if got := s.originOK(o); got != want {
 			t.Errorf("originOK(%q) = %v", o, got)
+		}
+	}
+}
+
+// A service worker script request is refused and reported, whatever its
+// path; every other request passes.
+func TestServiceWorkerGuard(t *testing.T) {
+	n := 0
+	h := ServiceWorkerGuard(func() { n++ }, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for _, c := range []struct {
+		path, header string
+		want, seen   int
+	}{
+		{"/", "", 200, 0},
+		{"/sw.js", "", 200, 0},
+		{"/sw.js", "script", 403, 1},
+		{"/", "script", 403, 2},
+		{"/assets/x.js", "", 200, 2},
+	} {
+		r := httptest.NewRequest(http.MethodGet, c.path, nil)
+		if c.header != "" {
+			r.Header.Set("Service-Worker", c.header)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != c.want || n != c.seen {
+			t.Errorf("%s (Service-Worker %q): status %d, reported %d times; want %d, %d", c.path, c.header, w.Code, n, c.want, c.seen)
 		}
 	}
 }

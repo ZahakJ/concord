@@ -60,7 +60,7 @@ func (s *Server) fileGuard(w http.ResponseWriter, r *http.Request, wantToken boo
 		return false
 	}
 	if !s.trusted {
-		if s.ownOrigin == "" && !loopbackHost(r.Host) { // with an own origin, OriginGuard checked it
+		if !s.hasOwnOrigin() && !loopbackHost(r.Host) { // with an own origin, OriginGuard checked it
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return false
 		}

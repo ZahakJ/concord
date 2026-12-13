@@ -29,6 +29,9 @@ func checkRuntimeDir(dir string) error {
 	return nil
 }
 
+// modeChecked: whether a file's mode bits say who may read it.
+const modeChecked = true
+
 // ownedBy reports whether fi (from Lstat) belongs to uid.
 func ownedBy(fi os.FileInfo, uid int) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)

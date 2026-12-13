@@ -188,15 +188,16 @@ var (
 // symlink planted there would otherwise have us chmod, and serve from, a
 // directory of someone else's choosing.
 func serveLaunchSocket(runDir, addr string, mint func() string) (path string, stop func(), err error) {
-	return serveLaunchSocketAt(runDir, addr, "http://"+addr, mint)
+	return serveLaunchSocketAt(runDir, addr, func() string { return "http://" + addr }, mint)
 }
 
-// serveLaunchSocketAt is serveLaunchSocket for a page served at base
-// ("http://<label>.localhost:<port>", main_web_origin.go). The socket is still
-// named for the configured addr, so a launcher finds the running copy even
+// serveLaunchSocketAt is serveLaunchSocket for a page served at base()
+// ("http://<label>.localhost:<port>", main_web_origin.go, asked each time:
+// the label can change while running). The socket is still named for the
+// configured addr, so a launcher finds the running copy even
 // when it had to take another port; GET /url answers the whole address to
 // open, base/?c=<code>, since a launcher cannot build it from addr any more.
-func serveLaunchSocketAt(runDir, addr, base string, mint func() string) (path string, stop func(), err error) {
+func serveLaunchSocketAt(runDir, addr string, base func() string, mint func() string) (path string, stop func(), err error) {
 	if err := checkRuntimeDir(runDir); err != nil {
 		return "", nil, err
 	}
@@ -238,7 +239,7 @@ func serveLaunchSocketAt(runDir, addr, base string, mint func() string) (path st
 	})
 	mux.HandleFunc("/url", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = io.WriteString(w, base+"/?c="+mint()+"\n")
+		_, _ = io.WriteString(w, base()+"/?c="+mint()+"\n")
 	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()

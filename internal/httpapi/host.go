@@ -86,14 +86,37 @@ func hostListed(host string, list []string) bool {
 // answered 421 Misdirected Request, without naming the right address: a tab
 // still open on the old http://127.0.0.1:<port> origin reads the status and
 // tells its user to open Concord from the launcher (lib/api.js), and nothing
-// that asks learns the label.
-func OriginGuard(host string, extra []string, next http.Handler) http.Handler {
+// that asks learns the label. host is asked on every request: the label can
+// change while the server runs (ServiceWorkerGuard).
+func OriginGuard(host func() string, extra []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.EqualFold(r.Host, host) && !hostListed(r.Host, extra) {
+		if !strings.EqualFold(r.Host, host()) && !hostListed(r.Host, extra) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusMisdirectedRequest)
 			_, _ = w.Write([]byte("Concord has moved to its own address: open it again from your launcher.\n"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ServiceWorkerGuard refuses every request a browser makes to fetch a
+// service worker script (the Service-Worker: script header), and calls
+// onScript once per such request. The page never registers one
+// (keydoor.test.mjs), so the request means a page that is not Concord's ran
+// on Concord's origin: a process that held the port while Concord was down,
+// and was told the label by a tab or a bookmark. Its worker would outlive it
+// and sit between the browser and the real core; the browser checks the
+// script again from time to time, which is when this sees it. Behind
+// OriginGuard, only a request to the current address arrives here, so a
+// process that does not know the label cannot trigger onScript.
+func ServiceWorkerGuard(onScript func(), next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Service-Worker") != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "Concord serves no service worker", http.StatusForbidden)
+			onScript()
 			return
 		}
 		next.ServeHTTP(w, r)

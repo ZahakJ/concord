@@ -70,7 +70,7 @@ test("a tab on the old 127.0.0.1 address is told Concord moved; a squatter there
   await alice.start();
   await alice.unlock();
   assert.notEqual(alice.url, alice.ipURL);
-  await a.page.getByRole("heading", { name: "Concord has moved to its own address" }).waitFor({ timeout: 30000 });
+  await a.page.getByRole("heading", { name: "Concord has moved to a new address" }).waitFor({ timeout: 30000 });
   const oldStored = await a.page.evaluate(() => localStorage.getItem("concord.apiToken"));
   assert.notEqual(oldStored, alice.token, "the old origin's storage was given the new key");
   const direct = await fetch(`${alice.ipURL}/`);

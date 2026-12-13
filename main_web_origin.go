@@ -9,16 +9,28 @@
 // now serves on http://<label>.localhost:<port>/, where label is 128 random
 // bits. Browsers resolve every *.localhost name to loopback themselves
 // (RFC 6761, the WHATWG URL standard's "potentially trustworthy" rule), so no
-// DNS is involved, and the origin is a secure context like 127.0.0.1 was. A
-// squatter on the port can no longer name the origin in advance, so it can
-// plant nothing on it and reach only tabs of an origin it was told about.
-// HostGuard refuses any other Host, which also ends DNS rebinding.
+// DNS is involved (main_web_resolve.go covers browsers that ask the system
+// anyway), and the origin is a secure context like 127.0.0.1 was. A squatter
+// on the port can no longer name the origin in advance. OriginGuard refuses
+// any other Host, which also ends DNS rebinding.
+//
+// The label is secret only until a request carries it to whatever holds the
+// port. A tab left open while Concord is down asks /hello for about 15
+// seconds and then stops (frontend/src/lib/api.js), but a reload, or a
+// bookmark of the address, while a squatter holds the port tells it the
+// label, and with a label kept per install the squatter can then serve its
+// own page on Concord's origin and register a service worker there that is
+// waiting for the next start. ServiceWorkerGuard (internal/httpapi/host.go)
+// catches the worker when the browser next checks it against the real core,
+// and the label and key are then replaced. "New address every launch" is the
+// complete protection: a label learnt that way dies with its run.
 //
 // The label is kept per install in <data dir>/web-origin.json (0600), so
 // browser state tied to the origin (permissions, settings in localStorage)
 // survives a restart. "New address every launch" (perLaunch) draws a fresh
 // label at each start instead, for machines shared with other users, who can
-// read the browser's command line when the launcher opens it. The port is
+// read the browser's command line when the launcher opens it, and for anyone
+// who wants the label to die with each run. The port is
 // recorded there too: the origin includes it, and when the configured port
 // is held by something else at start, a free one is picked and kept.
 //
@@ -95,11 +107,14 @@ func validLabel(s string) bool {
 // readOrigin reads web-origin.json from dir. A file that is missing, not a
 // regular file this user alone may read and write, or not of the right
 // shape, reads as empty (a fresh label is drawn and the file rewritten): the
-// label is only worth anything while nobody else can read it.
+// label is only worth anything while nobody else can read it. Where mode bits
+// mean nothing (Windows, where Go reports 0666 for every writable file and
+// ownedBy cannot tell), the mode is not checked, or the label would never be
+// kept; the file is in the user's own profile there.
 func readOrigin(dir string) webOrigin {
 	p := filepath.Join(dir, originFile)
 	fi, err := os.Lstat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 || !ownedBy(fi, os.Getuid()) || fi.Size() > 4096 {
+	if err != nil || !fi.Mode().IsRegular() || modeChecked && fi.Mode().Perm()&0o077 != 0 || !ownedBy(fi, os.Getuid()) || fi.Size() > 4096 {
 		return webOrigin{}
 	}
 	b, err := os.ReadFile(p)
@@ -202,12 +217,12 @@ func noIPv6(err error) bool {
 // originRun is this run's origin: where the page is served and how.
 type originRun struct {
 	dir       string
-	label     string
-	hostport  string // <label>.localhost:<port>
 	listeners []net.Listener
 
 	mu        sync.Mutex
-	perLaunch bool // the label is on no disk (a restart carries it)
+	label     string
+	hostport  string // <label>.localhost:<port>
+	perLaunch bool   // the label is on no disk (a restart carries it)
 }
 
 // startOrigin picks the label and port for this run and binds them. The port
@@ -279,6 +294,46 @@ func startOrigin(addr, carriedLabel string, restart bool) (*originRun, error) {
 		listeners: lns,
 		perLaunch: keep.PerLaunch,
 	}, nil
+}
+
+// host is the page's host:port now.
+func (r *originRun) host() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hostport
+}
+
+// carriedLabel is the label a self-update restart must be handed: the
+// current one when no disk holds it (perLaunch), else none.
+func (r *originRun) carriedLabel() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.perLaunch {
+		return r.label
+	}
+	return ""
+}
+
+// rotate draws a new label on the same port and returns the new host:port.
+// Kept per install, the new label replaces the old one on disk.
+func (r *originRun) rotate() (string, error) {
+	label, err := newLabel()
+	if err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, port, _ := net.SplitHostPort(r.hostport)
+	if !r.perLaunch {
+		o := readOrigin(r.dir)
+		o.Label = label
+		if err := writeOrigin(r.dir, o); err != nil {
+			return "", err
+		}
+	}
+	r.label = label
+	r.hostport = label + ".localhost:" + port
+	return r.hostport, nil
 }
 
 // perLaunchSetting reports the "new address every launch" setting.

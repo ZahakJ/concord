@@ -35,6 +35,7 @@ type Server struct {
 	trusted bool
 	// ownOrigin, when set, is the only origin accepted (SetOwnOrigin);
 	// extraHosts are the further names CONCORD_WEB_HOSTS lets in.
+	originMu   sync.RWMutex
 	ownOrigin  string
 	extraHosts []string
 
@@ -366,21 +367,33 @@ func (s *Server) send(ev sseEvent, to []string) {
 // originOK is localOrigin, narrowed to exactly the server's own origin (and
 // the listed extra hosts) once it has one (SetOwnOrigin).
 func (s *Server) originOK(origin string) bool {
-	if s.ownOrigin == "" {
+	s.originMu.RLock()
+	own, extra := s.ownOrigin, s.extraHosts
+	s.originMu.RUnlock()
+	if own == "" {
 		return localOrigin(origin)
 	}
-	if origin == "" || strings.EqualFold(origin, s.ownOrigin) {
+	if origin == "" || strings.EqualFold(origin, own) {
 		return true
 	}
 	u, err := url.Parse(origin)
-	return err == nil && u.Scheme != "" && hostListed(u.Host, s.extraHosts)
+	return err == nil && u.Scheme != "" && hostListed(u.Host, extra)
 }
 
 // SetOwnOrigin narrows the Origin and Host checks to the one origin the page
 // is served at ("http://<label>.localhost:<port>") plus the listed extra
-// hosts (CONCORD_WEB_HOSTS). Call before serving.
+// hosts (CONCORD_WEB_HOSTS). Called before serving, and again when the
+// label changes (ServiceWorkerGuard).
+func (s *Server) hasOwnOrigin() bool {
+	s.originMu.RLock()
+	defer s.originMu.RUnlock()
+	return s.ownOrigin != ""
+}
+
 func (s *Server) SetOwnOrigin(origin string, extra []string) {
+	s.originMu.Lock()
 	s.ownOrigin, s.extraHosts = origin, extra
+	s.originMu.Unlock()
 }
 
 func localOrigin(origin string) bool {

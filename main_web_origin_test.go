@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -50,15 +51,17 @@ func TestOriginFileIsCheckedBeforeUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, originFile)
-	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(p); modeChecked && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %o", fi.Mode().Perm())
 	}
 	if o := readOrigin(dir); o.Label != label || o.Port != 9000 {
 		t.Fatalf("read back %+v", o)
 	}
 	_ = os.Chmod(p, 0o644)
-	if o := readOrigin(dir); o.Label != "" {
+	if o := readOrigin(dir); modeChecked && o.Label != "" {
 		t.Error("a file others can read was trusted")
+	} else if !modeChecked && o.Label != label {
+		t.Error("the label was not kept where the mode means nothing")
 	}
 	_ = os.Chmod(p, 0o600)
 	_ = os.WriteFile(p, []byte(`{"label":"NOT-A-LABEL","port":70000}`), 0o600)
@@ -229,6 +232,73 @@ func TestOriginPerLaunchSetting(t *testing.T) {
 	}
 	if o := readOrigin(home); o.Label != fresh.label || o.PerLaunch {
 		t.Fatalf("off: %+v", o)
+	}
+}
+
+// rotate draws a new label on the same port. Kept per install, the new label
+// is what the next start uses; per launch, nothing reaches the disk and a
+// restart is handed the new one (carriedLabel).
+func TestOriginRotate(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CONCORD_HOME", home)
+	r, err := startOrigin("127.0.0.1:0", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ln := range r.listeners {
+		ln.Close()
+	}
+	old, oldHost := r.label, r.host()
+	_, port, _ := net.SplitHostPort(oldHost)
+	h, err := r.rotate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h == oldHost || h != r.host() || !strings.HasSuffix(h, ".localhost:"+port) || r.label == old || !validLabel(r.label) {
+		t.Fatalf("rotated %s to %s (label %q)", oldHost, h, r.label)
+	}
+	if o := readOrigin(home); o.Label != r.label {
+		t.Errorf("per install, the file kept %q", o.Label)
+	}
+	if r.carriedLabel() != "" {
+		t.Error("per install, a restart was handed the label")
+	}
+	if err := r.setPerLaunch(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rotate(); err != nil {
+		t.Fatal(err)
+	}
+	if o := readOrigin(home); o.Label != "" {
+		t.Errorf("per launch, the rotated label reached the disk: %+v", o)
+	}
+	if r.carriedLabel() != r.label {
+		t.Error("per launch, a restart would not be handed the new label")
+	}
+}
+
+// What the system resolver says about a throwaway *.localhost decides the
+// origin: loopback only keeps the label, any other address gives it up, and
+// no answer keeps it (main_web_resolve.go).
+func TestLocalhostVerdict(t *testing.T) {
+	for _, c := range []struct {
+		addrs    []string
+		err      error
+		labelled bool
+		quiet    bool
+	}{
+		{[]string{"127.0.0.1", "::1"}, nil, true, true},
+		{[]string{"127.0.1.1"}, nil, true, true},
+		{[]string{"::1", "203.0.113.9"}, nil, false, false},
+		{[]string{"192.168.1.5"}, nil, false, false},
+		{[]string{"not-an-ip"}, nil, false, false},
+		{nil, errors.New("no such host"), true, false},
+		{nil, nil, true, false},
+	} {
+		labelled, note := localhostVerdict("x.localhost", c.addrs, c.err)
+		if labelled != c.labelled || (note == "") != c.quiet {
+			t.Errorf("%v %v: labelled %v, note %q", c.addrs, c.err, labelled, note)
+		}
 	}
 }
 

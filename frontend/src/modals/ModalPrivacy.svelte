@@ -504,7 +504,7 @@
       icon="lock"
       title="New address every launch"
       sub={webAddress.perLaunch ? "From the next start, Concord opens at a new address each time" : "Concord keeps one private address on this computer"}
-      info="Concord opens in your browser at an address only it knows, so no other program can pose as it. Kept, that address lets the browser remember Concord's settings and permissions. On a computer other people use, they could read the address when Concord opens it; a new one every launch keeps it from them, at the cost of the browser asking for the microphone, camera and notifications again each time. The change takes effect the next time Concord starts."
+      info="Concord opens in your browser at an address only it knows, so no other program can pose as it. Kept, that address lets the browser remember Concord's settings and permissions, but it can leak: a program that takes Concord's port while Concord is not running learns it if you reload an old tab or open a bookmark of it then, so open Concord from your launcher and do not bookmark the address. A new address every launch closes that, and keeps the address from other people on a shared computer, who could read it when Concord opens the browser. The cost is the browser asking for the microphone, camera and notifications again each time. The change takes effect the next time Concord starts."
       checked={webAddress.perLaunch}
       onclick={togglePerLaunch}
     />

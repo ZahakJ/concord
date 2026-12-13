@@ -11,7 +11,7 @@
 // The rest of the UI is transport-agnostic — it only ever calls api.* and on().
 
 import { setLazyGate } from "./lazygate.js";
-import { showKeyChanged } from "./launch.js";
+import { showKeyChanged, showNotRunning } from "./launch.js";
 
 // Mobile transport configuration. Empty base/token means the desktop behavior
 // (relative URLs, no auth) — the webview origin IS the API origin there.
@@ -1066,6 +1066,13 @@ async function helloAnswer(signal) {
   if (!globalThis.crypto?.subtle) return "other";
   return proof === (await helloProof(nonce)) ? "ours" : "other";
 }
+// Each /hello names the page's address in its Host header, and under a
+// label kept per install (main_web_origin.go) that address is worth keeping
+// from whatever may hold the port while Concord is down. So a tab asks for
+// ASK_FOR and then stops (stopAsking): it waits for a tab the launcher
+// opens, which stores the key and so wakes this one through storage, or for
+// its user to press Try again.
+const ASK_FOR = 15000;
 async function proveCore() {
   let wait = 500;
   for (;;) {
@@ -1074,6 +1081,10 @@ async function proveCore() {
     // "down" and "none" (no proof offered) wait; only a wrong proof is final.
     if (a === "other" || a === "moved") {
       staleKey(a === "moved");
+      return;
+    }
+    if (performance.now() - heldAt >= ASK_FOR) {
+      stopAsking();
       return;
     }
     await new Promise((r) => setTimeout(r, wait));
@@ -1085,6 +1096,23 @@ async function proveCore() {
   provenWaiters = [];
   for (const resolve of w) resolve(true);
   sse(); // its `open` takes the bar away and is a reopen like any other
+}
+
+// stopAsking leaves the key held (nothing goes out with it) and the port
+// alone. A launch elsewhere wakes the tab: the reload finds the core the
+// launched tab has just reached. Try again asks /hello once.
+let asleep = false;
+function stopAsking() {
+  if (asleep || keyGone) return;
+  asleep = true;
+  reportTransport(true); // the screen says it; the bar goes
+  onLaunched(() => location.reload());
+  showNotRunning(document, async () => {
+    const a = await helloAnswer();
+    if (a === "ours") location.reload();
+    else if (a === "other" || a === "moved") staleKey(a === "moved");
+    return a !== "down" && a !== "none";
+  });
 }
 
 // ---- a key that stopped working ----
@@ -1275,9 +1303,21 @@ export function storedKey() {
     return "";
   }
 }
+// LAUNCHED_STORE changes at every launch that stores a key, so the other
+// tabs hear of it even when the key is the same as theirs (a pinned key, or
+// one a self-update carried over), which storing the key alone would not
+// tell them: storage events fire only on a change.
+const LAUNCHED_STORE = "concord.launched";
 export function storeKey(key) {
-  if (key) localStorage.setItem(KEY_STORE, key);
-  else localStorage.removeItem(KEY_STORE);
+  if (key) {
+    localStorage.setItem(KEY_STORE, key);
+    localStorage.setItem(LAUNCHED_STORE, `${Date.now()}.${Math.random()}`);
+  } else localStorage.removeItem(KEY_STORE);
+}
+function onLaunched(cb) {
+  window.addEventListener("storage", (e) => {
+    if ((e.key === KEY_STORE || e.key === LAUNCHED_STORE) && e.newValue) cb();
+  });
 }
 function onNewerKey(cb) {
   window.addEventListener("storage", (e) => {

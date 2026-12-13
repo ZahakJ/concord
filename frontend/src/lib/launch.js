@@ -88,11 +88,53 @@ export const KEY_TEXT =
 // The same screen when the core now serves its own address
 // (http://<label>.localhost:<port>/) and this tab is on the old one: the key
 // does not move, so the way back is the launcher, which opens the new address.
-export const MOVED_TITLE = "Concord has moved to its own address";
+// Also shown when the core changed its address because a page that was not
+// Concord's had been served at the old one (internal/httpapi/host.go).
+export const MOVED_TITLE = "Concord has moved to a new address";
 export const MOVED_TEXT =
   "Concord now opens at an address of its own, which other programs on this " +
-  "computer cannot take over. Open Concord again from your launcher. You can " +
-  "close this tab; nothing was lost.";
+  "computer cannot take over. Open Concord again from your launcher, and " +
+  "do not bookmark the address. You can close this tab; nothing was lost.";
+// The screen a tab shows when it has stopped asking for a core that is not
+// running (lib/api.js stopAsking). retry asks once and resolves true when
+// something answered (the tab then reloads or shows another screen).
+export const DOWN_TITLE = "Concord is not running";
+export const DOWN_TEXT =
+  "This tab has stopped looking for it, so that nothing else on this " +
+  "computer learns its address meanwhile. Open Concord from your launcher " +
+  "and this tab comes back by itself.";
+export function showNotRunning(doc = document, retry = async () => false) {
+  const root = doc.getElementById("app");
+  if (!root) return;
+  const box = doc.createElement("main");
+  box.setAttribute("role", "alert");
+  box.style.cssText =
+    "max-width:34rem;margin:15vh auto 0;padding:0 16px;font:16px/1.5 system-ui,sans-serif;color:#eceeef";
+  const h = doc.createElement("h1");
+  h.style.cssText = "font-size:1.25rem;margin:0 0 0.75rem";
+  h.textContent = DOWN_TITLE;
+  const p = doc.createElement("p");
+  p.style.margin = "0 0 0.75rem";
+  p.textContent = DOWN_TEXT;
+  const b = doc.createElement("button");
+  b.type = "button";
+  b.textContent = "Try again";
+  b.style.cssText =
+    "font:inherit;padding:6px 14px;border-radius:6px;border:1px solid #5a6166;background:#24292c;color:#eceeef;cursor:pointer";
+  const note = doc.createElement("span");
+  note.style.cssText = "margin-left:12px;color:#a7adb1";
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    note.textContent = "";
+    const answered = await retry().catch(() => false);
+    b.disabled = false;
+    if (!answered) note.textContent = "Still not running.";
+  });
+  box.append(h, p, b, note);
+  doc.body.style.background = "#171a1c";
+  root.replaceChildren(box);
+}
+
 export function showKeyChanged(doc = document, moved = false) {
   const root = doc.getElementById("app");
   if (!root) return;

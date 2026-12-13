@@ -196,6 +196,10 @@ func (s *Server) SetLaunchCommand(cmd string) {
 	s.tokenMu.Unlock()
 }
 
+// RotateToken is rotateToken, for a caller that has learned the token may be
+// known to someone else (main_web.go, on a service worker script request).
+func (s *Server) RotateToken() { s.rotateToken() }
+
 // rotateToken replaces the bearer token with a fresh random one, ends every
 // event stream opened under the old one, forgets unspent launch codes, and
 // runs the revoke hooks. Requests made with the old token are refused from

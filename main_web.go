@@ -173,6 +173,14 @@ func main() {
 	// (main_web_origin.go), unless CONCORD_WEB_ORIGIN=ip or the address is not
 	// loopback.
 	labelled := labelledAddr(addr, os.Getenv("CONCORD_WEB_ORIGIN"))
+	if labelled {
+		// A resolver that sends *.localhost elsewhere (main_web_resolve.go).
+		ok, note := localhostResolvesHome()
+		if note != "" {
+			fmt.Fprintln(os.Stderr, "concord:", note)
+		}
+		labelled = ok
+	}
 	var origin *originRun
 	if labelled {
 		o, err := startOrigin(addr, carriedLabel, carried != "")
@@ -183,8 +191,8 @@ func main() {
 		origin = o
 		b.CarryToken = func() string {
 			// The label goes along only when no disk holds it (perLaunch).
-			if origin.perLaunch {
-				return srv.Token() + "\n" + origin.label
+			if l := origin.carriedLabel(); l != "" {
+				return srv.Token() + "\n" + l
 			}
 			return srv.Token()
 		}
@@ -228,6 +236,11 @@ func main() {
 		}
 		lns = []net.Listener{ln}
 	}
+	// The page's address now: under a label it can change while running.
+	pageBase := func() string { return "http://" + hostport }
+	if origin != nil {
+		pageBase = func() string { return "http://" + origin.host() }
+	}
 	if tokenFile != "" {
 		if err := writeTokenFile(tokenFile, token); err != nil {
 			fmt.Fprintln(os.Stderr, "concord: could not write the API token file:", err)
@@ -242,7 +255,7 @@ func main() {
 	// pinned token.
 	launchSock := ""
 	if run := os.Getenv("XDG_RUNTIME_DIR"); run != "" && !isSock {
-		if p, stopLaunch, err := serveLaunchSocketAt(run, addr, "http://"+hostport, srv.MintLaunchCode); err != nil {
+		if p, stopLaunch, err := serveLaunchSocketAt(run, addr, pageBase, srv.MintLaunchCode); err != nil {
 			fmt.Fprintln(os.Stderr, "concord: launch socket:", err)
 		} else {
 			launchSock = p
@@ -285,7 +298,20 @@ func main() {
 		// Only the page's own host:port (internal/httpapi/host.go): no IP
 		// literal, so a tab on the old origin is told Concord moved.
 		srv.SetOwnOrigin("http://"+hostport, extra)
-		httpSrv.Handler = httpapi.OriginGuard(hostport, extra, mux)
+		// A service worker script request means a page that is not Concord's
+		// ran at this address (internal/httpapi/host.go): the address and
+		// the key it may have read are both replaced.
+		rotated := func() {
+			h, err := origin.rotate()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "concord: could not change the page's address:", err)
+			} else {
+				srv.SetOwnOrigin("http://"+h, extra)
+			}
+			srv.RotateToken()
+			fmt.Fprintln(os.Stderr, "concord: a service worker was requested at the page's address, which Concord never registers: something else served a page there while Concord was not running. The address and the access token have been changed; open Concord again from your launcher.")
+		}
+		httpSrv.Handler = httpapi.OriginGuard(origin.host, extra, httpapi.ServiceWorkerGuard(rotated, mux))
 	case !isSock:
 		// DNS rebinding (internal/httpapi/host.go). The port is the one bound,
 		// so CONCORD_WEB_ADDR=127.0.0.1:0 guards the port it was given.
