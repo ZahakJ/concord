@@ -69,6 +69,11 @@ test("a server export with guild.json imports as the server", async ({ world, as
   await card.locator(".arc-role", { hasText: "Admin" }).waitFor();
   await card.locator(".arc-role", { hasText: "Member" }).waitFor();
   await shot(app, "archive profile card");
+  // The face opens the same card as the name.
+  await app.page.locator(".arc-card-x").click();
+  await card.waitFor({ state: "detached" });
+  await app.page.getByRole("button", { name: "Ada in the imported archive" }).first().click();
+  await card.locator(".arc-role", { hasText: "Admin" }).waitFor();
 
   step("the reaction shows the pack emoji and the sticker is a picture");
   await waitFor(async () => (await app.page.locator('.msg.arc img[alt=":pog:"], .msg.arc img[title=":pog:"], .msg.arc .reaction img').count()) > 0, {

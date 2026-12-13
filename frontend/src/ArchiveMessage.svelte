@@ -155,12 +155,17 @@
            picture drew on the same default plate, so BA, AD, GR and LI were
            four different people in four identical discs and three years of
            somebody's history read as one anonymous voice. -->
-      <Avatar
-        name={m.author || "?"}
-        image={m.avatar || ""}
-        color={tintFor(m.author || "?")}
-        size={S.isMobile ? 34 : S.prefs.density === "comfortable" ? 40 : 36}
-      />
+      <!-- The face opens the same card as the name: it is where a click on
+           a person goes everywhere else in the app. -->
+      <button type="button" class="arc-face" aria-label="{m.author || 'unknown'} in the imported archive"
+        aria-expanded={card} onclick={() => (card = !card)}>
+        <Avatar
+          name={m.author || "?"}
+          image={m.avatar || ""}
+          color={tintFor(m.author || "?")}
+          size={S.isMobile ? 34 : S.prefs.density === "comfortable" ? 40 : 36}
+        />
+      </button>
     </span>
   {:else}
     <span class="gutter"></span>
@@ -304,6 +309,18 @@
   .av-slot {
     flex-shrink: 0;
     opacity: 0.75;
+  }
+  .arc-face {
+    display: block;
+    background: none;
+    border: 0;
+    padding: 0;
+    border-radius: 50%;
+    cursor: pointer;
+  }
+  .arc-face:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   /* Keeps a grouped row's text aligned under the author's name. Empty on
      purpose: there is no hover timestamp to reveal, because the row above
