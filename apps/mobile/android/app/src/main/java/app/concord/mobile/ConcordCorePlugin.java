@@ -78,10 +78,12 @@ public class ConcordCorePlugin extends Plugin {
         // so it can only ever clear leftovers.
         ShareIntake.clearAll(getContext());
         // A copied chat export a previous run did not get to delete (the app
-        // was killed mid-import). No import runs before this process's page
-        // has started one, so this only ever clears leftovers.
-        final Context ctx0 = getContext();
-        new Thread(() -> ImportPick.release(ctx0), "concord-import-clear").start();
+        // was killed mid-import). Only on this process's first load: a reload
+        // after the renderer died may find an import of ours reading the copy.
+        if (ImportPick.firstStart()) {
+            final Context ctx0 = getContext();
+            new Thread(() -> ImportPick.release(ctx0), "concord-import-clear").start();
+        }
         // A share that arrived before the bridge existed (cold start straight
         // from another app's share sheet) waits here for the first listener.
         java.util.List<JSObject> stashed;

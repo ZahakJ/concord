@@ -655,7 +655,12 @@ func ExportRoot(path string) string {
 // is only the media folder DiscordChatExporter writes beside that file,
 // "<file name>_Files", and never the rest of the folder the file was saved
 // in: a channel file in Downloads or the home must not be able to name
-// .ssh/id_ed25519 as an attachment. No such folder, no local assets.
+// .ssh/id_ed25519 as an attachment.
+//
+// The media folder is not trusted as a root of its own: the lookup
+// (assetCandidates) starts from the folder above it and takes the media
+// folder's name as a required first path component, so the walk that refuses
+// links refuses a linked media folder too. No real folder there, no assets.
 func AssetRoot(path string) string {
 	if !IsSingleFile(path) {
 		return path
@@ -663,12 +668,28 @@ func AssetRoot(path string) string {
 	dir, base := filepath.Split(path)
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
 	for _, name := range []string{base + mediaSuffix, stem + mediaSuffix} {
-		p := filepath.Join(dir, name)
-		if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
-			return p
+		if fi, err := os.Lstat(filepath.Join(dir, name)); err == nil && fi.IsDir() {
+			return filepath.Join(dir, name)
 		}
 	}
 	return filepath.Join(dir, base+mediaSuffix)
+}
+
+// mediaFolder reports whether root is the media folder beside a single
+// exported file ("x.json_Files" or "x_Files" next to "x.json"), and if so
+// the folder it sits in and its name.
+func mediaFolder(root string) (parent, name string, ok bool) {
+	parent, name = filepath.Split(filepath.Clean(root))
+	stem, cut := strings.CutSuffix(name, mediaSuffix)
+	if !cut || stem == "" {
+		return "", "", false
+	}
+	for _, f := range []string{stem, stem + ".json"} {
+		if IsSingleFile(filepath.Join(parent, f)) {
+			return filepath.Clean(parent), name, true
+		}
+	}
+	return "", "", false
 }
 
 // mediaSuffix ends the name of the media folder DiscordChatExporter writes
@@ -754,6 +775,15 @@ func assetCandidates(root, raw string) (string, []string) {
 	if raw == "" || isRemoteURL(raw) {
 		return "", nil
 	}
+	if root == "" {
+		return "", nil
+	}
+	// A single file's media folder: the walk starts above it, and every
+	// candidate must begin with its name (AssetRoot).
+	media := ""
+	if parent, name, ok := mediaFolder(root); ok {
+		root, media = parent, name
+	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
 		return "", nil
@@ -783,14 +813,14 @@ func assetCandidates(root, raw string) (string, []string) {
 		if c == "." || c == ".." || strings.HasPrefix(c, ".."+string(filepath.Separator)) {
 			continue
 		}
-		// A single file's media folder is the root (AssetRoot), and the file
-		// names its assets from the folder above, as "<file>_Files/x.png".
-		// That first component is the root itself; whatever else the path
-		// names is looked for beneath the media folder and nowhere else.
-		if base := filepath.Base(rootReal); strings.HasSuffix(base, mediaSuffix) {
-			if rest, ok := strings.CutPrefix(c, base+string(filepath.Separator)); ok && rest != "" {
-				rels = append(rels, rest)
+		if media != "" {
+			// The file names its assets from its own folder, as
+			// "<file>_Files/x.png"; a bare "x.png" means the same file. Either
+			// way the candidate starts with the media folder's name.
+			if rest, ok := strings.CutPrefix(c, media+string(filepath.Separator)); ok && rest != "" {
+				c = rest
 			}
+			c = filepath.Join(media, c)
 		}
 		rels = append(rels, c)
 	}

@@ -29,4 +29,14 @@ public class ImportPickTest {
         assertEquals(gb - ImportPick.RESERVE, ImportPick.copyCap(4 * gb, gb));
         assertEquals(0, ImportPick.copyCap(5, 1));
     }
+
+    @Test
+    public void onlyTheFirstLoadOfAProcessClearsTheCopy() {
+        // The first call in this JVM claims the start-up clear; a rebuilt
+        // bridge (a second load) does not get it.
+        boolean first = ImportPick.firstStart();
+        assertEquals(false, ImportPick.firstStart());
+        assertEquals(false, ImportPick.firstStart());
+        assertEquals(true, first);
+    }
 }

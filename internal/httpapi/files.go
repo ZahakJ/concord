@@ -52,6 +52,10 @@ func loopbackHost(host string) bool {
 // such a page is offered one; a page reached through CONCORD_WEB_HOSTS or a
 // proxy may be on another machine, where nobody would see it, and gets the
 // in-app browser instead.
+//
+// TODO(labelled-origin): when pages are served from "<label>.localhost",
+// count that Host as loopback here too (loopbackHost knows only "localhost"
+// and IP literals), or the desktop page loses its system chooser.
 func sameMachine(r *http.Request) bool {
 	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip"} {
 		if r.Header.Get(h) != "" {
