@@ -134,7 +134,12 @@ public class PickerPlugin extends Plugin {
 
     // Main thread only.
     private SurfaceView view;
-    private EmbeddedPhotoPickerSession session;
+    // Not private: the client class below writes it, and a private field
+    // makes the compiler add accessors to this class whose signatures name
+    // an Android 16 type. Capacitor lists this class's methods at startup,
+    // and on Android 15 and older resolving those signatures threw
+    // NoClassDefFoundError: the app closed at launch. (PickerOnOldAndroidTest)
+    EmbeddedPhotoPickerSession session;
     private boolean opening;
     private int sessionNight = -1;
     private boolean pickerVisible;
