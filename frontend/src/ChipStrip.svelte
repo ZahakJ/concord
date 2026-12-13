@@ -119,9 +119,12 @@
   .chips {
     display: flex;
     align-items: center;
-    height: 80px;
+    /* 12 above the chips (room for the cross's target) and 8 below: the
+       64 px chips kept 4 off the strip's foot, closer than any control may
+       sit to its panel's edge. */
+    height: 84px;
     box-sizing: border-box;
-    padding: var(--sp-3) var(--sp-3) var(--sp-1);
+    padding: var(--sp-3) var(--sp-3) var(--sp-2);
     gap: var(--sp-4);
     /* Edge to edge: the composer's form pads its sides by --sp-3, and the
        strip's own 12 leading padding is measured from the screen. */
