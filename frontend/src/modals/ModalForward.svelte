@@ -48,6 +48,9 @@
           guild: g,
           // Same face the DM list shows, so the picker rows match it.
           avatar: g.dmPeerAvatar || g.dmFaces?.[0]?.avatar || g.icon || "",
+          // A face that is an emoji on a colour, not a picture, is still a face.
+          emoji: (g.dmMembers ?? 2) > 2 ? "" : g.dmFaces?.[0]?.emoji || "",
+          color: (g.dmMembers ?? 2) > 2 ? "" : g.dmFaces?.[0]?.color || "",
         });
       } else {
         for (const c of g.channels) {
@@ -87,7 +90,7 @@
     {#each destinations as d (d.id)}
       <button class="dest" disabled={busy} onclick={() => send(d)}>
         {#if d.dm}
-          <Avatar name={d.label} image={d.avatar || ""} size={22} />
+          <Avatar name={d.label} image={d.avatar || ""} emoji={d.emoji || ""} color={d.color || ""} size={22} />
         {:else}
           <span class="hashicon"><Icon name="hash" size={13} /></span>
         {/if}
