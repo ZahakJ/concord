@@ -122,23 +122,30 @@ func TestReviewUnknownHeadHoldsBack(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Turned down before the nodes start, so the setup runs under it too.
+	prevWait := headWait.set(int64(2 * time.Second))
+	prevSend := headWaitSend.set(int64(200 * time.Millisecond))
+	t.Cleanup(func() { headWait.set(prevWait); headWaitSend.set(prevSend) })
 	owner, member, _, guildID, ch := restrictedTrio(t, ctx)
-	prevWait, prevSend := headWait, headWaitSend
-	headWait, headWaitSend = 2*time.Second, 200*time.Millisecond
-	t.Cleanup(func() { headWait, headWaitSend = prevWait, prevSend })
 	fake := func(i int) []byte {
 		_, raw := mintFor(t, member, guildID, ch, "", time.Now().Unix(), fmt.Sprintf("%064x", i))
 		return raw
 	}
-	// The owner's own key: sending is never held back.
-	if mode, _, err := owner.channelSeal(guildID, ch); err != nil || mode != sealWith {
+	// The owner's own key: sending is never held back. The owner must hold
+	// one, and a plain channelSeal does not promise that: it takes the
+	// member's key when one is already there (the member seals for the
+	// channel too, a delivery receipt for instance, and when the setup is
+	// slow its grant reaches the owner first). The fake grant's id then
+	// sorts below it half the time, and the owner rightly waits on a key
+	// that is not its own.
+	if mode, _, err := owner.channelSealAs(guildID, ch, true); err != nil || mode != sealWith {
 		t.Fatalf("setup: %v", err)
 	}
 	if id, _ := owner.acceptGrant(guildID, fake(1), member.id.Fingerprint()); id == (chanseal.ID{}) {
 		t.Fatal("setup: grant refused")
 	}
 	if mode, _, err := owner.channelSeal(guildID, ch); err != nil || mode != sealWith {
-		t.Fatalf("a head held back sending under the node's own key: %v", err)
+		t.Fatalf("a head held back sending under the node's own key: %v\n%s", err, sealState(owner, guildID, ch))
 	}
 	// Without a key of its own, the node waits for the op, then refuses.
 	owner.forgetChannelSecrets(ch)
@@ -235,15 +242,15 @@ func TestReviewGrantFloodEvicts(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Turned up before the nodes start, so the setup runs under it too.
+	prev := grantBurst.set(1 << 20)
+	t.Cleanup(func() { grantBurst.set(prev) })
 	owner, member, _, guildID, ch := restrictedTrio(t, ctx)
 	mf := member.id.Fingerprint()
 	_, ownKey, err := owner.channelSeal(guildID, ch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev := grantBurst
-	grantBurst = 1 << 20
-	t.Cleanup(func() { grantBurst = prev })
 	for i := 0; i < maxKeysPerGuild+8; i++ {
 		_, raw := mintFor(t, member, guildID, ch, "", time.Now().Unix(), "")
 		owner.acceptGrant(guildID, raw, mf)
@@ -266,19 +273,19 @@ func TestReviewGrantFloodEvicts(t *testing.T) {
 		t.Fatalf("the store kept %d keys", len(rows))
 	}
 	// Default rate: a fresh flood from the same minter stops at the burst.
-	grantBurst = prev
+	grantBurst.set(prev)
 	owner.chanKeys.mu.Lock()
 	owner.chanKeysLocked().grantRate = map[string]*bucket{}
 	owner.chanKeys.mu.Unlock()
 	stored := 0
-	for i := 0; i < grantBurst*3; i++ {
+	for i := 0; i < int(grantBurst.get())*3; i++ {
 		_, raw := mintFor(t, member, guildID, ch, "", time.Now().Unix(), "")
 		if id, _ := owner.acceptGrant(guildID, raw, mf); id != (chanseal.ID{}) {
 			stored++
 		}
 	}
-	if stored > grantBurst+2 {
-		t.Fatalf("one minter stored %d grants in a burst of %d", stored, grantBurst)
+	if stored > int(grantBurst.get())+2 {
+		t.Fatalf("one minter stored %d grants in a burst of %d", stored, grantBurst.get())
 	}
 }
 
@@ -292,9 +299,8 @@ func TestReviewComplaintsBoundedAndStored(t *testing.T) {
 	defer cancel()
 	owner, member, _, guildID, ch := restrictedTrio(t, ctx)
 	mf := member.id.Fingerprint()
-	prev := grantBurst
-	grantBurst = 1 << 20
-	t.Cleanup(func() { grantBurst = prev })
+	prev := grantBurst.set(1 << 20)
+	t.Cleanup(func() { grantBurst.set(prev) })
 	var ids []chanseal.ID
 	for i := 0; i < complaintBurst*3; i++ {
 		k, raw := mintFor(t, member, guildID, ch, "", time.Now().Unix(), "")
@@ -314,4 +320,19 @@ func TestReviewComplaintsBoundedAndStored(t *testing.T) {
 	if err != nil || len(stored[ch]) != n {
 		t.Fatalf("taints stored: %d of %d (%v)", len(stored[ch]), n, err)
 	}
+}
+
+// sealState describes the grants a node holds for a channel against its
+// allowed set, for a failure to say why a key was or was not chosen.
+func sealState(s *Service, guildID, ch string) string {
+	allowed, _, err := s.allowedNow(guildID, ch)
+	out := fmt.Sprintf("allowed %v (err %v)", allowed, err)
+	s.chanKeys.mu.Lock()
+	defer s.chanKeys.mu.Unlock()
+	c := s.chanKeysLocked()
+	for id, gr := range c.grants[ch] {
+		out += fmt.Sprintf("\n  grant %x own=%v recipients=%v key=%v tainted=%v", id[:4],
+			fingerprintOfKey(gr.g.Minter) == s.id.Fingerprint(), gr.g.Recipients, c.keys[ch][id] != nil, c.tainted[ch][id])
+	}
+	return out
 }
