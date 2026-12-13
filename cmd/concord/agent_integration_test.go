@@ -77,7 +77,7 @@ func TestAgentEndToEnd(t *testing.T) {
 	if c.Owner != owner.Fingerprint() {
 		t.Fatalf("the agent took %q for its owner, want %q", c.Owner, owner.Fingerprint())
 	}
-	home := t.TempDir()
+	home := privateDir(t)
 	rt := &echoRuntime{}
 	a := newAgent(agentSvc, home, c, rt)
 	done := make(chan error, 1)
@@ -146,7 +146,7 @@ func TestAgentEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually("the agent to be allowed the channel", 90*time.Second, func() bool {
-		return policy().Channels[general.ID] == "anyone"
+		return policy().Channels[policyKey(g.ID, general.ID)] == "anyone"
 	})
 	var reply domain.Message
 	eventually("the friend to be answered", 90*time.Second, func() bool {
