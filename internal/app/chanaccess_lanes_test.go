@@ -60,6 +60,7 @@ var metaLanes = map[string]laneClass{
 	"gif_removed":      lanePublic,
 	"guild_renamed":    lanePublic,
 	"meeting_life":     laneNone,
+	"agent_seal":       laneNone, // pairing DMs only
 	"guild_icon":       lanePublic,
 	"guild_profile":    lanePublic,
 	"profile":          lanePublic,

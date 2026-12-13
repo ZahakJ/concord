@@ -112,6 +112,11 @@ type helloFrame struct {
 	// read neither, and behave as before: leaving stays per device.
 	Left    map[string]int64 `json:"left,omitempty"`
 	Arrived map[string]int64 `json:"arrived,omitempty"`
+	// AgentSeals is the account's sealed pairing DMs (guild -> the agent each
+	// admits, "" for none), ONLY to and from a proven device of our own
+	// account. A device that was off when a pairing was approved or
+	// cancelled, or that takes the DM later, holds the seal all the same.
+	AgentSeals map[string]string `json:"agentSeals,omitempty"`
 	// ReadMarks is the account's read state (channel → read through,
 	// UnixMilli), ONLY to and from a proven device of our own account; read
 	// receipts never leave the account. Markers otherwise travel only as a live
@@ -232,6 +237,7 @@ func (s *Service) greet(p peer.ID) {
 		Profile:      s.profileForDevice(p),
 		Left:         s.leftGuildsFor(p),
 		Arrived:      s.arrivalsFor(p),
+		AgentSeals:   s.agentSealsFor(p),
 		ReadMarks:    s.readMarksFor(p),
 		Receipts:     s.receiptsPrefFor(p),
 		HideReq:      s.hideReqFor(p),
@@ -352,6 +358,7 @@ func (s *Service) handleHello(_ context.Context, from peer.ID, req []byte) ([]by
 	out.Profile = s.profileForDevice(from)
 	out.Left = s.leftGuildsFor(from)
 	out.Arrived = s.arrivalsFor(from)
+	out.AgentSeals = s.agentSealsFor(from)
 	out.ReadMarks = s.readMarksFor(from)
 	out.Receipts = s.receiptsPrefFor(from)
 	out.ChatPrefs = s.chatPrefsFor(from)
@@ -541,7 +548,9 @@ func (s *Service) ingestHelloFrom(from peer.ID, raw []byte, asked bool) {
 		s.adoptPeerRevocations(from, f.AccountRevoked)
 		go func() {
 			// Leaves first: an offer for a guild the user has left elsewhere
-			// must not race the leave that should take it away.
+			// must not race the leave that should take it away. Seals before
+			// offers: a pairing DM taken from them is closed from the start.
+			s.adoptAgentSeals(from, f.AgentSeals)
 			s.followSiblingLeaves(from, f.Left)
 			s.redeemOfferedInvites(from, f.GuildInvites, f.Arrived)
 		}()

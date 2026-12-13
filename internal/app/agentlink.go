@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 // An agent is a bot with an owner: an account that declares itself a bot and
@@ -641,46 +642,75 @@ var errNotOurAgent = errors.New("app: not an agent of this account's")
 // terminal's history. The seal outlives a revoke, so a revoked agent's code
 // does not open its old DM again.
 //
-// A device of the account that missed the seal (it was offline) still knows
-// a pairing DM by what is in it: a DM the account founded, holding an account
-// the account signed a grant for, is that agent's pairing DM.
+// Every device of the account holds the seals: a live agent_seal frame
+// tells the ones listening, and the own-device hello (agentSealsFor) tells
+// the ones that were off or take the DM later. There is no guess from who
+// is in a DM: a group DM with one's own agent in it is not a pairing.
 func (s *Service) pairingClosedTo(guildID, fingerprint string) bool {
 	self := s.id.Fingerprint()
 	if fingerprint != "" && fingerprint == self {
 		return false
 	}
 	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
 	a := s.agentsLocked()
 	if agent, ok := a.sealed[guildID]; ok {
-		s.agentMu.Unlock()
 		return agent == "" || fingerprint != agent
 	}
 	for _, o := range a.list {
 		if o.Guild == guildID {
-			s.agentMu.Unlock()
 			return fingerprint != o.Fingerprint
 		}
 	}
-	ours := map[string]bool{}
-	for agent, g := range a.grants {
-		if identity.FingerprintOf(g.Owner) == self {
-			ours[agent] = true
-		}
-	}
-	s.agentMu.Unlock()
-	if len(ours) == 0 {
-		return false
-	}
-	_, others, err := s.pairingDM(guildID)
-	if err != nil {
-		return false
-	}
-	for _, f := range others {
-		if ours[f] {
-			return fingerprint != f
-		}
-	}
 	return false
+}
+
+// maxAgentSeals bounds the seals taken from one hello.
+const maxAgentSeals = 4096
+
+// agentSealsFor is the account's seals, for a proven device of our own
+// account only (the hello), so a device that was off when a pairing was
+// approved or cancelled, or that takes the DM later, holds the seal too.
+func (s *Service) agentSealsFor(p peer.ID) map[string]string {
+	if !s.ownDevice(p) {
+		return nil
+	}
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	a := s.agentsLocked()
+	if len(a.sealed) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a.sealed))
+	for g, agent := range a.sealed {
+		out[g] = agent
+	}
+	return out
+}
+
+// adoptAgentSeals takes the seals a proven device of our own account holds.
+// Taken whether or not this device holds the DM yet: it may take it later
+// from that same hello's offers. A seal here is never replaced.
+func (s *Service) adoptAgentSeals(from peer.ID, seals map[string]string) {
+	if len(seals) == 0 || len(seals) > maxAgentSeals || !s.ownDevice(from) {
+		return
+	}
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	a := s.agentsLocked()
+	changed := false
+	for g, agent := range seals {
+		if g == "" || len(g) > 128 || len(agent) > 64 {
+			continue
+		}
+		if _, had := a.sealed[g]; !had {
+			a.sealed[g] = agent
+			changed = true
+		}
+	}
+	if changed {
+		s.saveAgentSetting(agentSealedKey, a.sealed)
+	}
 }
 
 // agentChannel is where an agent of ours takes its orders: its pairing DM.
@@ -799,8 +829,9 @@ func (s *Service) SetAgentChannel(fingerprint, channelID, mode string) error {
 //     gets a fresh grant;
 //   - the join lines in the pairing DM are deleted, and the agent is told,
 //     and a well-behaved one leaves its guilds and will not start again;
-//   - this device drops the pairing DM, which stays sealed on every device
-//     of the account, so its code opens nothing;
+//   - this device hides the pairing DM (kept, so an agent that is off reads
+//     the revoke line from history when it is back); it stays sealed on
+//     every device of the account, so its code opens nothing;
 //   - it leaves this device's list.
 //
 // It cannot remove a member from a guild: an agent that ignores the word
@@ -879,7 +910,10 @@ func (s *Service) RevokeAgent(fingerprint string) error {
 		s.sealAgentPairing(gone.Guild, fingerprint)
 		s.deleteAgentJoinLines(gone.Channel)
 		_, err = s.SendMessage(gone.Channel, AgentControlPrefix+"revoke", "", "")
-		_ = s.deleteGuildLocal(gone.Guild)
+		// Hidden, not dropped: an agent that is off reads the revoke line
+		// from this device's history when it comes back, and the mailbox
+		// alone is not enough. The DM stays sealed, so its code opens nothing.
+		s.hideDM(gone.Guild)
 	}
 	for _, k := range keep {
 		ch := k.channel
