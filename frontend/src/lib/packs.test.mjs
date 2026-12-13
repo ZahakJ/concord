@@ -238,8 +238,8 @@ const EXPECT = {
   for (let m = 0; m < 12; m++) eq(resolveFx("seasonal", at(m)), want[m], `Seasonal in month ${m + 1}`);
   eq(seasonFx(at(5)), "", "June is quiet");
   eq(validFx("seasonal"), "seasonal", "Seasonal is a valid pref");
-  eq(validFx("petals"), "", "petals is not offered on its own");
-  eq(THEME_FX.map((f) => f.id), ["", "snow", "rain", "stars", "embers", "crt", "leaves", "seasonal"], "the effects offered");
+  eq(validFx("petals"), "petals", "petals is offered on its own");
+  eq(THEME_FX.map((f) => f.id), ["", "seasonal", "snow", "rain", "stars", "petals", "leaves", "fireflies", "embers", "crt"], "the effects offered");
 }
 
 if (failures) {

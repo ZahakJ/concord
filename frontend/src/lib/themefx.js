@@ -31,108 +31,115 @@
 // lazily, so it resolves against whatever ground is active.
 const INK = "rgb(var(--fx-ink))";
 
-// `size` is the engine's px range before its own scaling; `drift` is how far a
-// speck wanders sideways over one fall, which is the single biggest reason
-// these do not read as a grid. `glow: 0` everywhere — a blurred shadow on a
-// full-window field is the one thing app.css's FX section says never to do.
+// The near field has two renderers, chosen per effect by what it has to do.
+//
+//   css     one element per speck, each sliding on its own composited CSS
+//           animation (lib/fx.js + FxLayer.svelte). For a dot that only
+//           translates this is nearly free on the main thread — snow, rain
+//           and embers measured 0.3 ms a frame — so dots stay here.
+//   canvas  sprites drawn on one canvas at 30 fps (lib/ambient.js). For a
+//           shape that turns over as it falls, CSS cannot composite the turn
+//           and the emoji leaves it replaced cost 2 ms a frame on a throttled
+//           phone; the canvas draws a shaded petal or a veined leaf with a
+//           real 3D-looking flip for well under half of that.
+//
+// Canvas descriptors:
+//   kind     fall | rise | wander
+//   shape    the sprite: flake, drop, glow, leaf, petal
+//   n        specks on a desktop window (a preview card draws fewer)
+//   size     px range, far → near (depth also sets speed and opacity)
+//   dur      seconds to cross the window, slowest → fastest
+//   drift    px of sideways sway
+//   spin     radians a second a speck turns
+//   flip     how fast it turns over, the narrowing of a petal seen edge-on
+//   pulse    alpha breathes
+// Low density and slow on purpose: these sit over text.
 const PARTICLE = {
-  snow: {
-    kind: "fall",
-    n: 18,
-    colors: [INK],
-    size: [2.5, 5.5],
-    dur: [9, 20],
-    opacity: [0.4, 0.85],
-    drift: 90,
-    glow: 0,
-  },
-  rain: {
-    // "rain" is an engine kind, not just a name: it draws the speck as an
-    // elongated drop instead of a dot.
-    kind: "rain",
-    n: 16,
-    colors: [INK],
-    size: [4, 9],
-    dur: [0.9, 1.9],
-    opacity: [0.3, 0.6],
-    drift: 26,
-    glow: 0,
-  },
+  snow: { engine: "css", kind: "fall", n: 14, colors: [INK], size: [2.5, 5], dur: [11, 22], opacity: [0.35, 0.8], drift: 70, glow: 0 },
+  // "rain" is a css-engine kind: it draws the speck as an elongated drop.
+  rain: { engine: "css", kind: "rain", n: 12, colors: [INK], size: [4, 9], dur: [1, 1.9], opacity: [0.25, 0.5], drift: 22, glow: 0 },
   embers: {
+    engine: "css",
     kind: "rise",
-    n: 14,
+    n: 12,
     // The one field that can't be --fx-ink: a grey ember is not an ember. It
-    // gets its own trio of tokens instead, flipped for the daylight packs the
-    // same way and for the same reason — three near-white oranges over a bright
-    // page were a field of nothing at 1.4:1. See app.css, --fx-ember-*.
+    // gets its own trio of tokens, flipped for the daylight packs (app.css,
+    // --fx-ember-*).
     colors: ["var(--fx-ember-mid)", "var(--fx-ember-low)", "var(--fx-ember-hot)"],
     size: [1.5, 3.5],
-    dur: [7, 16],
+    dur: [8, 17],
     opacity: [0.4, 0.85],
-    drift: 70,
+    drift: 60,
     glow: 0,
   },
   leaves: {
+    engine: "canvas",
     kind: "fall",
-    // Deliberately NOT `tumble: true`. The leaves DO tumble, but app.css folds
-    // the spin into the fall keyframe on the element instead of animating each
-    // speck's ::before — measured, that is the difference between 11% and 36%
-    // of a CPU core at window size. The reasoning is written out beside the
-    // .fx-overlay.fxo-leaves rule.
-    n: 24,
-    glyphs: ["🍂", "🍁"],
-    colors: ["#d97706"],
-    size: [7, 13],
-    dur: [11, 20],
-    opacity: [0.35, 0.7],
-    drift: 40,
-    glow: 0,
+    shape: "leaf",
+    n: 12,
+    colors: ["#c2410c", "#d97706", "#b45309", "#a16207"],
+    size: [18, 30],
+    dur: [13, 23],
+    opacity: [0.6, 0.9],
+    drift: 60,
+    spin: 0.8,
+    flip: 1.1,
   },
-  // Spring's half of Seasonal: the leaves' engine and fall, pink and fewer.
   petals: {
+    engine: "canvas",
     kind: "fall",
-    n: 16,
-    glyphs: ["🌸"],
-    colors: ["#f9a8d4"],
-    size: [6, 11],
-    dur: [12, 21],
-    opacity: [0.35, 0.65],
-    drift: 50,
-    glow: 0,
+    shape: "petal",
+    n: 14,
+    colors: ["#f2a3be", "#f6b9cf", "#e98bae"],
+    size: [14, 22],
+    dur: [14, 25],
+    opacity: [0.65, 0.95],
+    drift: 48,
+    spin: 0.5,
+    flip: 1.5,
+  },
+  fireflies: {
+    engine: "canvas",
+    kind: "wander",
+    shape: "glow",
+    n: 12,
+    colors: ["var(--fx-firefly)"],
+    size: [3.5, 5.5],
+    dur: [20, 30],
+    opacity: [0.6, 1],
+    drift: 34,
+    pulse: true,
   },
 };
 
-// Six, not sixteen. Each one is a different KIND of motion — falling,
-// sheeting, twinkling, rising, rolling, tumbling — so no two of them read as
-// the same idea in a different colour. Picking an effect never changes your
-// pack, and picking a pack never changes your effect.
+// Each one is a different KIND of motion — falling, sheeting, twinkling,
+// rising, rolling, tumbling, fluttering, wandering — so no two read as the
+// same idea in a different colour. `group` is how the Appearance picker sorts
+// them. Picking an effect never changes your pack, and the reverse.
 //
-// Seasonal is the seventh choice and not an effect of its own: it is one of
-// the others, chosen by this device's clock (resolveFx). It used to be a
-// separate switch that drew only on the Rail layout's guild column, so on the
-// default layout and on every phone it did nothing at all.
+// Seasonal is not an effect of its own: it is one of the others, chosen by
+// this device's clock (resolveFx).
 export const THEME_FX = [
-  { id: "", label: "None", note: "No overlay", sheets: 0 },
-  { id: "snow", label: "Snow", note: "Drifting flakes", sheets: 3, particle: PARTICLE.snow },
-  { id: "rain", label: "Rain", note: "Three sheets, falling", sheets: 3, particle: PARTICLE.rain },
-  { id: "stars", label: "Starfield", note: "Slow, faint, twinkling", sheets: 3 },
-  { id: "embers", label: "Embers", note: "Warm motes rising", sheets: 3, particle: PARTICLE.embers },
-  { id: "crt", label: "CRT", note: "Scanlines, roll, flicker", sheets: 2 },
-  // No sheets: a tiled gradient has no per-speck rotation, and a leaf that
-  // does not turn over is confetti.
-  { id: "leaves", label: "Leaves", note: "Tumbling, autumn", sheets: 0, particle: PARTICLE.leaves },
-  { id: "seasonal", label: "Seasonal", note: "Snow, petals or leaves, by month", sheets: 0 },
+  { id: "", label: "None", note: "No overlay", sheets: 0, group: "" },
+  { id: "seasonal", label: "Seasonal", note: "Snow, petals or leaves, by month", sheets: 0, group: "" },
+  { id: "snow", label: "Snow", note: "Drifting flakes", sheets: 3, particle: PARTICLE.snow, group: "Weather" },
+  { id: "rain", label: "Rain", note: "A soft, steady fall", sheets: 3, particle: PARTICLE.rain, group: "Weather" },
+  { id: "stars", label: "Starfield", note: "Slow, faint, twinkling", sheets: 3, group: "Weather" },
+  // No sheets: a tiled gradient has no per-speck turn, and a petal or a leaf
+  // that does not turn over is confetti.
+  { id: "petals", label: "Petals", note: "Cherry blossom, fluttering", sheets: 0, particle: PARTICLE.petals, group: "Nature" },
+  { id: "leaves", label: "Leaves", note: "Tumbling, autumn", sheets: 0, particle: PARTICLE.leaves, group: "Nature" },
+  { id: "fireflies", label: "Fireflies", note: "A few, glowing, wandering", sheets: 0, particle: PARTICLE.fireflies, group: "Nature" },
+  { id: "embers", label: "Embers", note: "Warm motes rising", sheets: 3, particle: PARTICLE.embers, group: "Nature" },
+  { id: "crt", label: "CRT", note: "Scanlines, roll, flicker", sheets: 2, group: "Screen" },
 ];
 
-// Not offered on its own: Seasonal's spring.
-const PETALS = { id: "petals", label: "Petals", note: "", sheets: 0, particle: PARTICLE.petals };
-
-const BY_ID = new Map([...THEME_FX, PETALS].map((f) => [f.id, f]));
+const BY_ID = new Map(THEME_FX.map((f) => [f.id, f]));
 
 // A pref saved by a newer build (or hand-edited) must not paint an unstyled
 // layer, so anything unrecognised reads as off.
 export function validFx(id) {
-  return BY_ID.has(id) && id !== "petals" ? id : "";
+  return BY_ID.has(id) ? id : "";
 }
 
 // What Seasonal is this month, by this device's clock. The same months the
@@ -152,7 +159,7 @@ export function resolveFx(id, date = new Date()) {
   return v === "seasonal" ? seasonFx(date) : v;
 }
 
-// The spec for a pref OR for an already-resolved id ("petals" included).
+// The spec for a pref or an already-resolved id.
 export function fxSpec(id) {
-  return BY_ID.get(id === "petals" ? id : resolveFx(id)) || BY_ID.get("");
+  return BY_ID.get(resolveFx(id)) || BY_ID.get("");
 }
