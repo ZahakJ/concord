@@ -199,17 +199,26 @@ export function fileSub(it) {
 // taps the tile. States: "" not asked, "asking", "local", "metered",
 // "missing" (nobody reachable has it).
 
-// FetchQueue runs `ensure(item, allowMetered)` for queued items one at a
-// time, skipping any that `stillWanted` says have left the screen by the time
-// their turn comes. `onState(key, state)` reports each outcome.
+// FetchQueue runs `ensure(item, allowMetered)` for queued items, `limit` at a
+// time (one by default), skipping any that `stillWanted` says have left the
+// screen by the time their turn comes. Once a blob is on this device,
+// `decode(item)`, when given, draws what its tile shows (a thumbnail): a tile
+// is "local" only once it has something to show. A step that has not
+// finished in `timeoutMs` counts as "missing", which a tap retries, so no
+// tile asks forever. `onState(key, state)` reports each outcome, and
+// `active` is how many items are being worked on now (also published as
+// globalThis.__concordMediaFetches for the end-to-end suite).
 export class FetchQueue {
-  constructor({ ensure, stillWanted, onState }) {
+  constructor({ ensure, decode = null, stillWanted, onState, limit = 1, timeoutMs = 45000 }) {
     this.ensure = ensure;
+    this.decode = decode;
     this.stillWanted = stillWanted;
     this.onState = onState;
+    this.limit = Math.max(1, limit);
+    this.timeoutMs = timeoutMs;
     this.queue = [];
     this.queued = new Set();
-    this.busy = false;
+    this.active = 0;
     this.closed = false;
   }
   push(item, allowMetered = false) {
@@ -225,27 +234,38 @@ export class FetchQueue {
     this.closed = true;
     this.queue = [];
   }
-  async pump() {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      while (this.queue.length && !this.closed) {
-        const { item, allowMetered } = this.queue.shift();
-        const k = itemKey(item);
-        this.queued.delete(k);
-        if (!allowMetered && !this.stillWanted(item)) continue;
-        this.onState(k, "asking");
-        let state;
-        try {
-          const r = await this.ensure(item, allowMetered);
-          state = r === "metered" ? "metered" : "local";
-        } catch {
-          state = "missing";
-        }
-        if (!this.closed) this.onState(k, state);
-      }
-    } finally {
-      this.busy = false;
+  _count(d) {
+    this.active += d;
+    globalThis.__concordMediaFetches = (globalThis.__concordMediaFetches || 0) + d;
+  }
+  _timed(p) {
+    let t;
+    const gone = new Promise((_, rej) => (t = setTimeout(() => rej(new Error("timed out")), this.timeoutMs)));
+    return Promise.race([p, gone]).finally(() => clearTimeout(t));
+  }
+  pump() {
+    while (this.active < this.limit && this.queue.length && !this.closed) {
+      const { item, allowMetered } = this.queue.shift();
+      const k = itemKey(item);
+      this.queued.delete(k);
+      if (!allowMetered && !this.stillWanted(item)) continue;
+      this._count(1);
+      this._run(item, k, allowMetered).finally(() => {
+        this._count(-1);
+        this.pump();
+      });
     }
+  }
+  async _run(item, k, allowMetered) {
+    this.onState(k, "asking");
+    let state;
+    try {
+      const r = await this._timed(Promise.resolve(this.ensure(item, allowMetered)));
+      state = r === "metered" ? "metered" : "local";
+      if (state === "local" && this.decode) await this._timed(Promise.resolve(this.decode(item)));
+    } catch {
+      state = "missing";
+    }
+    if (!this.closed) this.onState(k, state);
   }
 }
