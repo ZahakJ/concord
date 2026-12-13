@@ -44,6 +44,12 @@ async function cameraJpeg(page, file) {
 
 const stagedSrc = (page) => page.locator(".attach-tray .att-chip img").first().getAttribute("src");
 const stagedDims = (page) => page.locator(".attach-tray .am-num").first().innerText();
+// The phone stages a picture as a chip above the field (ChipStrip), not as the
+// desktop's card: the chip is the picture, a tap opens its options, and its
+// size is the picture's own.
+const phoneChip = (page) => page.locator(".composer .chips .chip:not(.busy)").first();
+const phoneSrc = (page) => phoneChip(page).locator("img").getAttribute("src");
+const phoneDims = (page) => phoneChip(page).locator("img").evaluate((img) => `${img.naturalWidth}×${img.naturalHeight}`);
 const decoded = (src) => Buffer.from(String(src).split(",")[1] || "", "base64").toString("binary");
 
 async function audit(page, phone, log) {
@@ -149,11 +155,18 @@ test("phone: the editor fills the screen, turns, and Cancel leaves the picture a
   const file = path.join(world.dir, "camera.jpg");
   await cameraJpeg(page, file);
   await app.attach(file);
-  await page.locator(".attach-tray .att-chip img").first().waitFor({ timeout: 20000 });
-  const src0 = await stagedSrc(page);
+  await phoneChip(page).locator("img").waitFor({ timeout: 20000 });
+  const src0 = await phoneSrc(page);
+  // A tap on the middle of the picture lands on the picture: the cross's
+  // touch target once covered it, and the tap removed the photo instead.
+  const middle = await phoneChip(page).evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+  });
+  assert.ok(middle, "the middle of the chip is the chip, not its Remove cross");
 
-  step("the card's options, then Edit picture");
-  await page.locator(".attach-tray .att-open").first().tap();
+  step("the chip's options, then Edit picture");
+  await phoneChip(page).tap();
   await page.getByRole("button", { name: "Edit picture" }).tap();
   const ed = page.getByTestId("photo-editor");
   await ed.waitFor();
@@ -170,16 +183,16 @@ test("phone: the editor fills the screen, turns, and Cancel leaves the picture a
   step("Cancel: the staged picture is untouched");
   await ed.getByRole("button", { name: "Cancel" }).tap();
   await ed.waitFor({ state: "detached" });
-  assert.equal(await stagedSrc(page), src0, "Cancel kept the original bytes");
+  assert.equal(await phoneSrc(page), src0, "Cancel kept the original bytes");
 
   step("again, Done: the turn is applied");
-  await page.locator(".attach-tray .att-open").first().tap();
+  await phoneChip(page).tap();
   await page.getByRole("button", { name: "Edit picture" }).tap();
   await ed.waitFor();
   await sleep(400);
   await page.getByRole("button", { name: "Turn left" }).tap();
   await ed.getByRole("button", { name: "Done", exact: true }).tap();
   await ed.waitFor({ state: "detached" });
-  await waitFor(async () => /1000×1600/.test(await stagedDims(page)), { message: "the card shows the turned size" });
+  await waitFor(async () => (await phoneDims(page)) === "1000×1600", { message: "the chip holds the turned picture" });
   assert.equal(app.errors.length, 0, `page errors: ${app.errors.join(" | ")}`);
 });

@@ -202,7 +202,8 @@ test("phone: a tapped screenshot opens fitted inside the screen", async ({ world
   const file = path.join(world.dir, "screenshot.png");
   fs.writeFileSync(file, bandsPng(1080, 2400));
   await a.attach(file);
-  await waitFor(async () => (await page.locator(".attach-tray .att-chip").count()) === 1, { message: "the screenshot to be staged" });
+  // A phone stages it as a chip above the field (ChipStrip).
+  await waitFor(async () => (await page.locator(".composer .chips .chip:not(.busy)").count()) === 1, { message: "the screenshot to be staged" });
   await page.getByRole("button", { name: "Send", exact: true }).tap();
   const thumb = page.locator(".msg[data-msg-id] .frame.done img").last();
   await thumb.waitFor({ state: "visible", timeout: 45000 });
