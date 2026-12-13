@@ -1,5 +1,6 @@
 <script module>
   import { own } from "./lib/lookup.js";
+  import { profileLink } from "./lib/profilelink.js";
   // "Later" on the recovery-phrase nudge lasts the session, not the mount: the
   // sidebar remounts on every shell change and the phrase must not nag back
   // the moment you resize a window.
@@ -1677,13 +1678,15 @@
           {:else if (dm.dmMembers ?? 2) > 2}
             <GroupAvatar faces={dm.dmFaces || []} image={dm.icon || ""} size={36} />
           {:else}
-            <Avatar
-              name={dm.name}
-              image={dm.dmPeerAvatar || dm.dmFaces?.[0]?.avatar || dm.icon}
-              size={36}
-              online={dm.dmPeer ? !!dm.dmPeerOnline : null}
-              presence={dm.dmPeerPresence || ""}
-            />
+            <span use:profileLink={{ fpr: dm.dmPeer || "", name: dm.name }}>
+              <Avatar
+                name={dm.name}
+                image={dm.dmPeerAvatar || dm.dmFaces?.[0]?.avatar || dm.icon}
+                size={36}
+                online={dm.dmPeer ? !!dm.dmPeerOnline : null}
+                presence={dm.dmPeerPresence || ""}
+              />
+            </span>
           {/if}
           <span class="dm-col">
             <span class="dm-top">
@@ -2196,7 +2199,12 @@
                 use:tooltip={{ text: vcTip }}
                 aria-label={vcTip}
               >
-                <span class="vc-av speak-ring" class:speaking={vm.speaking} use:speakLevel={levelKey(vm, c.id)}>
+                <span
+                  class="vc-av speak-ring"
+                  class:speaking={vm.speaking}
+                  use:speakLevel={levelKey(vm, c.id)}
+                  use:profileLink={{ fpr: vm.fingerprint, name: nameFor(vm.fingerprint) }}
+                >
                   <Avatar
                     name={nameFor(vm.fingerprint)}
                     image={vmem?.avatar || ""}
@@ -2297,13 +2305,15 @@
           {#if (dm.dmMembers ?? 2) > 2}
             <GroupAvatar faces={dm.dmFaces || []} image={dm.icon || ""} size={20} />
           {:else}
-            <Avatar
-              name={dm.name}
-              image={dm.dmPeerAvatar || dm.dmFaces?.[0]?.avatar || dm.icon}
-              size={20}
-              online={dm.dmPeer ? !!dm.dmPeerOnline : null}
-              presence={dm.dmPeerPresence || ""}
-            />
+            <span use:profileLink={{ fpr: dm.dmPeer || "", name: dm.name }}>
+              <Avatar
+                name={dm.name}
+                image={dm.dmPeerAvatar || dm.dmFaces?.[0]?.avatar || dm.icon}
+                size={20}
+                online={dm.dmPeer ? !!dm.dmPeerOnline : null}
+                presence={dm.dmPeerPresence || ""}
+              />
+            </span>
           {/if}
           <span class="ub-name"><bdi>{dm.name}</bdi></span>
           {#if u.attention}<Badge count={u.attention} label={`${u.attention} unread`} />{:else if u.count}<Badge dot label="Unread" />{/if}
@@ -2354,10 +2364,16 @@
         </span>
       </button>
         {#if roster.length}
-          <div class="vb-faces" aria-label="{roster.length} in this call" role="img">
+          <div class="vb-faces" aria-label="{roster.length} in this call" role="group">
             {#each roster.slice(0, 5) as vm (vm.peerId)}
               {@const vmem = memberByFpr(vm.fingerprint)}
-              <span class="vb-face speak-ring" class:speaking={vm.speaking} use:speakLevel={levelKey(vm, S.voice.channelId)} title={nameFor(vm.fingerprint)}>
+              <span
+                class="vb-face speak-ring"
+                class:speaking={vm.speaking}
+                use:speakLevel={levelKey(vm, S.voice.channelId)}
+                use:profileLink={{ fpr: vm.self ? S.identity.fingerprint : vm.fingerprint, name: nameFor(vm.fingerprint) }}
+                title={nameFor(vm.fingerprint)}
+              >
                 <Avatar
                   name={nameFor(vm.fingerprint)}
                   image={vm.self ? S.identity.avatar : vmem?.avatar || ""}

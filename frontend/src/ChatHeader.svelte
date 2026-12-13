@@ -1,4 +1,5 @@
 <script>
+  import { profileLink } from "./lib/profilelink.js";
   import { own } from "./lib/lookup.js";
   // Chat column header: channel name, search, pins, voice, guild actions.
   import Icon from "./Icon.svelte";
@@ -236,7 +237,11 @@
       <!-- A speech bubble, not a pencil. The pencil reads as "edit this", which
            is what it means everywhere else in this app. -->
       <Icon name="bubble" size={15} />
-      <strong>{g.name}</strong>
+      {#if g.dmPeer && !g.dmNotes}
+        <strong class="dm-name" use:profileLink={{ fpr: g.dmPeer, name: g.name }}>{g.name}</strong>
+      {:else}
+        <strong>{g.name}</strong>
+      {/if}
       {#if ownsPlace(g)}<OwnerMark size={12} label={ownerLabel(g)} />{/if}
     {:else if ch?.parent}
       <!-- A forum post: breadcrumb back to its board. -->

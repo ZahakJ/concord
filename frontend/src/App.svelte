@@ -2644,6 +2644,7 @@
     {@const busy = !!S.voice && S.voice.channelId !== call.channelId}
     <div class="ring-card ring-full" role="dialog" aria-modal="true" aria-label="Incoming call from {call.caller}">
       <CallHero
+        fingerprint={call.callerFpr || ""}
         name={call.caller}
         image={cm?.avatar || ""}
         emoji={cm?.emoji || ""}

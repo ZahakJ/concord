@@ -25,6 +25,7 @@
     S,
     activeGuild,
     memberByFpr,
+    personByFpr,
     holdProfilePopover,
     scheduleCloseProfilePopover,
     closeProfilePopover,
@@ -119,7 +120,8 @@
     }
   }
 
-  const mem = $derived(S.profilePopover ? memberByFpr(S.profilePopover.fingerprint) : null);
+  // Anyone with a face anywhere, not only the open guild's roster.
+  const mem = $derived(S.profilePopover ? personByFpr(S.profilePopover.fingerprint) : null);
   // Clear per-person editor state when the card switches to a different person.
   $effect(() => {
     S.profilePopover?.fingerprint;

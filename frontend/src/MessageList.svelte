@@ -1,5 +1,6 @@
 <script>
   import { edgeFade } from "./lib/edgefade.js";
+  import { cleanCopy } from "./lib/cleancopy.js";
   import { strangerLine } from "./lib/contactdevices.js";
   import { systemNote } from "./lib/systemnote.js";
   // The feed: date dividers, consecutive-sender grouping, drag-and-drop
@@ -1461,6 +1462,22 @@
     pullRefreshing = false;
     pullDist = 0;
   }
+
+  // Copying across messages: the words and who said them when, not the
+  // feed's chrome (lib/cleancopy.js). Inside one message the platform's own
+  // copy already takes just the words.
+  function onFeedCopy(e) {
+    const opts = { dateStyle: "short", timeStyle: "short", ...clockOpts() };
+    cleanCopy(e, {
+      feed: feedEl,
+      messages: S.messages,
+      nameOf: (m) => nameFor(m.sender, m.senderName),
+      timeOf: (t) => {
+        const d = new Date(t);
+        return Number.isNaN(d.getTime()) ? "" : d.toLocaleString([], opts);
+      },
+    });
+  }
 </script>
 
 {#if activeGuild()?.evicted}
@@ -1646,6 +1663,7 @@
   use:feedTabs
   use:edgeFade
   onkeydown={onFeedKeydown}
+  oncopy={onFeedCopy}
   onfocusin={onFeedFocusIn}
   onpointerover={onFeedPointerOver}
   data-bar-src={barSrc}
