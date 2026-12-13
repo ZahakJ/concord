@@ -425,3 +425,16 @@ export function resultLines(res) {
   out.push(`${fmtCount(res.chunks)} pages · ${fmtBytes(res.chunkBytes + res.manifestBytes)} on every member's device`);
   return out;
 }
+
+// archiveRunStarts reports whether an archived row starts a new run: the face,
+// the name and the time are drawn again. A new day, a new author or a long
+// pause starts one, and so does a REPLY, whose quote of what it answers sits
+// above the name the way it does on a live message; folded into the run above
+// it, the quote would hang under a stranger's line.
+export function archiveRunStarts(prev, m, windowMs) {
+  if (!prev) return true;
+  if (new Date(msOf(m.nano)).toDateString() !== new Date(msOf(prev.nano)).toDateString()) return true;
+  if (prev.author !== m.author || !!prev.bot !== !!m.bot) return true;
+  if (m.replyTo) return true;
+  return m.nano - prev.nano > windowMs * 1e6;
+}
