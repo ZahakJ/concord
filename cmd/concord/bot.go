@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/bridge"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/mediatok"
 )
@@ -117,6 +118,11 @@ type botCommand struct {
 	Stop    bool     `json:"stop,omitempty"`
 	Body    string   `json:"body,omitempty"`
 	Minutes int      `json:"minutes,omitempty"`
+
+	// For "call" (botrpc.go): the method's name, as "rpcs" lists it, and its
+	// arguments, a JSON array in order or an object naming them.
+	Method string          `json:"method,omitempty"`
+	Args   json.RawMessage `json:"args,omitempty"`
 }
 
 // parseBotCommand decodes and validates one line. The returned command carries
@@ -204,7 +210,9 @@ func parseBotCommand(line []byte) (botCommand, error) {
 				err = fmt.Errorf("attach: at most %d files at a time", maxAttachFiles)
 			}
 		}
-	case "list", "quit":
+	case "list", "quit", "rpcs":
+	case "call":
+		err = need("method", c.Method)
 	default:
 		var known bool
 		if known, err = parseMore(&c); !known {
@@ -360,6 +368,11 @@ type bot struct {
 	// sends; filesRoot (CONCORD_BOT_FILES) is the one directory "attach" may
 	// read from, and without it "attach" is off. Both are absolute.
 	home, filesRoot string
+
+	// allow is the operator's list of actions (--allow), fixed at start.
+	allow allowlist
+	// rpc answers "call": the bridge over this bot's Service.
+	rpc rpcCaller
 }
 
 // seenCap bounds the message-id memory. It has to outlive the re-emits a
@@ -390,6 +403,7 @@ func newBot(svc botService) *bot {
 		members: map[string]map[string]bool{},
 		names:   map[string]string{},
 		update:  make(chan struct{}, 1),
+		allow:   defaultAllow(),
 	}
 }
 
@@ -566,6 +580,17 @@ func (b *bot) watchMembers(ctx context.Context) {
 
 // handle runs one parsed command and writes its reply.
 func (b *bot) handle(c botCommand) (quit bool) {
+	if !b.allow.permits(c) {
+		what := c.Cmd
+		if c.Cmd == "call" {
+			what = c.Method
+		}
+		b.fail(c.ID, fmt.Errorf("%s is not on this bot's allowlist (the operator's --allow)", what))
+		return false
+	}
+	if b.handleRPC(c) {
+		return false
+	}
 	switch c.Cmd {
 	case "list":
 		b.reply(c.ID, map[string]any{"type": "guilds", "guilds": guildViews(b.guilds())})
@@ -950,7 +975,11 @@ func encodeLine(v any) ([]byte, error) {
 // runBot boots the identity and networking and hands stdin/stdout to the line
 // protocol. stdout is reserved for protocol lines: anything else in the
 // process that prints is pointed at stderr before the Service starts.
-func runBot() error {
+func runBot(allowFlag, allowFile string) error {
+	allow, err := loadAllow(allowFlag, allowFile)
+	if err != nil {
+		return err
+	}
 	proto := os.Stdout
 	os.Stdout = os.Stderr
 	log.SetOutput(os.Stderr)
@@ -975,6 +1004,8 @@ func runBot() error {
 	defer svc.Close()
 	fmt.Fprintf(os.Stderr, "concord bot %s running in %s\n", svc.Fingerprint(), dataDir)
 	b := newBot(svc)
+	b.allow = allow
+	b.rpc = bridge.Attach(ctx, svc)
 	b.fetchDir = filepath.Join(dataDir, "files", "fetched")
 	// Absolute once, here: the checks in openBotFile compare against them,
 	// and a relative path would relate to nothing.
