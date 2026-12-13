@@ -430,7 +430,14 @@ func ScanChatExport(dir string) (*Stats, error) {
 	}
 
 	st := &Stats{Dir: dir, Key: key, Files: len(files)}
-	sidecar, scErr := LoadSidecar(dir)
+	// One file on its own is one channel: the guild sidecar that may sit
+	// beside it describes the whole export, and is not read for it.
+	root, single := ExportRoot(dir), IsSingleFile(dir)
+	var sidecar *Sidecar
+	var scErr error
+	if !single {
+		sidecar, scErr = LoadSidecar(dir)
+	}
 	if scErr != nil {
 		st.FileErrors = append(st.FileErrors, FileError{File: SidecarName, Reason: scErr.Error()})
 	}
@@ -453,7 +460,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 	seenIDs := map[string]map[string]struct{}{}
 
 	for _, path := range files {
-		rel, _ := filepath.Rel(dir, path)
+		rel, _ := filepath.Rel(root, path)
 		var cur *ChannelStats
 		var curMonths map[int64]*MonthStat
 		var curTallies map[int64]map[int64]*AttachTally
@@ -534,7 +541,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				cur.Reactions++
 				ms.Reactions++
 				if r.Emoji.Custom() {
-					tallyEmoji(emoji, dir, r.Emoji, int64(max64(int64(r.Count), 1)))
+					tallyEmoji(emoji, root, r.Emoji, int64(max64(int64(r.Count), 1)))
 				}
 			}
 
@@ -546,7 +553,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				// Resolved once per author, never per message: a portrait lookup
 				// stats a file, and doing it a million times for four faces is
 				// how a scan becomes an hour.
-				if p, ok := localAssetPath(dir, a.AvatarURL); ok {
+				if p, ok := localAssetPath(root, a.AvatarURL); ok {
 					if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
 						as.HasAvatar = true
 						as.AvatarBytes = manifestAvatarCost(fi.Size())
@@ -560,7 +567,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 				at := m.Attachments[i]
 				size := at.FileSizeBytes
 				kind := KindOf(at)
-				p, local := localAssetPath(dir, at.URL)
+				p, local := localAssetPath(root, at.URL)
 				if local {
 					// The recorded size can disagree with the file (a tool that
 					// re-encoded, a truncated download). The file on disk is what
@@ -636,7 +643,7 @@ func ScanChatExport(dir string) (*Stats, error) {
 
 	st.Channels = overlaySidecar(st.Channels, sidecar)
 	st.Channels = orderChannels(st.Channels)
-	st.Clone = summarizeSidecar(dir, sidecar, st.Channels)
+	st.Clone = summarizeSidecar(root, sidecar, st.Channels)
 
 	st.Authors = len(authors)
 	st.TopAuthors = topAuthors(authors)
@@ -649,6 +656,9 @@ func ScanChatExport(dir string) (*Stats, error) {
 	st.Emoji = foldEmoji(emoji)
 	if st.Guild == "" {
 		st.Guild = filepath.Base(strings.TrimRight(dir, string(filepath.Separator)))
+		if single {
+			st.Guild = strings.TrimSuffix(st.Guild, filepath.Ext(st.Guild))
+		}
 	}
 	st.Elapsed = time.Since(started).Milliseconds()
 	return st, nil
@@ -784,6 +794,9 @@ func dirKey(dir string, files []string) (string, error) {
 		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", filepath.Base(f), fi.Size(), fi.ModTime().UnixNano())
 	}
 	// The sidecar is not a channel file but changes what an import makes.
+	if IsSingleFile(dir) {
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
 	if fi, err := os.Lstat(filepath.Join(dir, SidecarName)); err == nil {
 		fmt.Fprintf(h, "%s\x00%d\x00%d\x00", SidecarName, fi.Size(), fi.ModTime().UnixNano())
 	}

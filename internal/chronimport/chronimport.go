@@ -592,7 +592,14 @@ func skipValue(dec *json.Decoder) error {
 // is listed: the asset directories sitting beside the JSON hold thousands of
 // images and walking them would be the slowest part of a scan that never needs
 // to know they exist until an attachment names one.
+//
+// An export can also be one channel's file on its own. Then the list is that
+// file, and its folder is the root its attachments resolve against
+// (ExportRoot).
 func ExportFiles(dir string) ([]string, error) {
+	if single, ok := singleFile(dir); ok {
+		return []string{single}, nil
+	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -612,6 +619,35 @@ func ExportFiles(dir string) ([]string, error) {
 	}
 	// os.ReadDir already sorts by filename; being explicit about relying on it.
 	return out, nil
+}
+
+// singleFile reports whether path names one channel export file rather than a
+// folder of them: a regular .json file that is not the guild sidecar.
+func singleFile(path string) (string, bool) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", false
+	}
+	name := filepath.Base(path)
+	if !strings.EqualFold(filepath.Ext(name), ".json") || strings.EqualFold(name, SidecarName) {
+		return "", false
+	}
+	return path, true
+}
+
+// IsSingleFile reports whether an export path is one channel file.
+func IsSingleFile(path string) bool {
+	_, ok := singleFile(path)
+	return ok
+}
+
+// ExportRoot is the folder an export's relative paths resolve against: the
+// export folder itself, or the folder a single exported file sits in.
+func ExportRoot(path string) string {
+	if IsSingleFile(path) {
+		return filepath.Dir(path)
+	}
+	return path
 }
 
 // isRemoteURL reports whether an attachment URL points somewhere on the network

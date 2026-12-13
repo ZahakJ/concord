@@ -26,6 +26,7 @@ import (
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/memepack"
+	"github.com/ZahakJ/concord/internal/pathpick"
 	"github.com/ZahakJ/concord/internal/store"
 	"github.com/ZahakJ/concord/internal/version"
 )
@@ -170,6 +171,19 @@ type Bridge struct {
 	// name and reports the path chosen, or "" when the person cancelled. A
 	// hook for the same reason as PickDirectory; SaveLargeFile uses it.
 	PickSaveFile func(title, name string) (string, error)
+	// PickPath opens the platform's chooser for a folder or a single file,
+	// starting in start when it is not "". The desktop shell sets it to its
+	// own dialogs; the browser-served core finds one on the machine through
+	// FindChooser instead (pickpath.go).
+	PickPath func(title string, folder bool, start string) (string, error)
+	// FindChooser looks for a chooser this machine has (the desktop portal,
+	// zenity, osascript, PowerShell). Asked lazily and again until it finds
+	// one, since the portal may start after the core does.
+	FindChooser func() pathpick.Chooser
+
+	pickMu    sync.Mutex
+	chooser   pathpick.Chooser
+	pathRules *pathpick.Rules
 }
 
 // StoryUpdate names the guild whose stories changed ("" = several may have).
@@ -5201,6 +5215,12 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChroniclePins(argStr(args, 0), argStr(args, 1))
 	case "SetChroniclePinned":
 		return nil, b.SetChroniclePinned(argStr(args, 0), argBool(args, 1))
+	case "ImportPicker":
+		return b.ImportPicker(), nil
+	case "ChooseImportPath":
+		return b.ChooseImportPath(argBool(args, 0), argStr(args, 1))
+	case "BrowseDir":
+		return b.BrowseDir(argStr(args, 0))
 	case "CanChooseFolder":
 		return b.CanChooseFolder(), nil
 	case "ChooseFolder":

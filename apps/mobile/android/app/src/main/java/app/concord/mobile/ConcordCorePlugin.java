@@ -229,6 +229,57 @@ public class ConcordCorePlugin extends Plugin {
         ShareIntake.takePicked(getContext(), uris, call::resolve);
     }
 
+    // ---- the import wizard's document picker ----
+    //
+    // The Storage Access Framework: a folder (a whole chat export) or one
+    // file, chosen in the system's own picker, read access to exactly that
+    // and nothing else, no storage permission. ImportPick copies it where the
+    // core can read it by path and the call resolves with {path}; "" when
+    // the picker was dismissed.
+
+    @PluginMethod
+    public void pickImport(PluginCall call) {
+        boolean folder = call.getBoolean("folder", true);
+        Intent i;
+        if (folder) {
+            i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        } else {
+            i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/json", "text/plain", "application/octet-stream"});
+        }
+        try {
+            startActivityForResult(call, i, "pickImportResult");
+        } catch (Exception e) {
+            call.reject("this device has no document picker", e);
+        }
+    }
+
+    @ActivityCallback
+    private void pickImportResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Uri uri = result != null && result.getResultCode() == Activity.RESULT_OK && result.getData() != null
+            ? result.getData().getData() : null;
+        if (uri == null) {
+            JSObject none = new JSObject();
+            none.put("path", "");
+            call.resolve(none);
+            return;
+        }
+        final boolean folder = call.getBoolean("folder", true);
+        final Context ctx = getContext();
+        new Thread(() -> {
+            try {
+                JSObject r = new JSObject();
+                r.put("path", ImportPick.copy(ctx, uri, folder));
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "could not copy the export", e);
+            }
+        }, "concord-import-copy").start();
+    }
+
     /** The page has staged (or given up on) these shared copies: delete them. */
     @PluginMethod
     public void releaseShared(PluginCall call) {

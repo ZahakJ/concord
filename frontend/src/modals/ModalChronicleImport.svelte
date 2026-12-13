@@ -18,7 +18,11 @@
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
   import InfoDot from "./InfoDot.svelte";
+  import PathBrowser from "./PathBrowser.svelte";
   import { S, activeGuild, flash, refreshGuilds, refreshChronicle } from "../lib/state.svelte.js";
+  import { acct } from "../lib/pagestore.js";
+  import { readRecent, noteRecent, lastFolder, baseName, homeRel } from "../lib/pathpicker.js";
+  import { hasPhonePicker, phonePick } from "../lib/phonepick.js";
   import { api } from "../lib/api.js";
   import { plural } from "../lib/plural.js";
   import { humanError } from "../lib/errors.js";
@@ -54,7 +58,6 @@
 
   let step = $state("pick"); // pick | bill | policy | run
   let dir = $state("");
-  let canBrowse = $state(false);
   let scanning = $state(false);
   let scanError = $state("");
   let stats = $state(null);
@@ -74,17 +77,56 @@
   // label of the button that also starts an ordinary import.
   let askReplace = $state(false);
 
-  // ---- picking a folder ----
+  // ---- picking the export ----
 
-  // A native folder chooser exists on the desktop shell and nowhere else. Where
-  // there is one, offer it first; where there isn't, the typed path is the only
-  // road and the help text below says where to point it.
+  // Where the shell has a chooser of its own (the desktop app's dialogs, the
+  // desktop portal or zenity behind a browser-served core, Finder, Explorer,
+  // the phone's document picker), the step offers it first. Where it has
+  // none, the step IS the in-app browser. A typed path is kept for whoever
+  // wants it, one click away.
+  let picker = $state(null); // { native, via, home, places }
+  let mode = $state("choose"); // choose | browse | type
+  let recent = $state(readRecent(acct));
+  let chosen = $state(null); // { path, file, export }
+  let opening = $state(""); // "folder" | "file" while a chooser is open
+  const onPhone = hasPhonePicker();
+
   $effect(() => {
     api
-      .canChooseFolder()
-      .then((v) => (canBrowse = !!v))
-      .catch(() => (canBrowse = false));
+      .importPicker()
+      .then((p) => {
+        picker = p;
+        if (!p?.native && !onPhone && mode === "choose") mode = "browse";
+      })
+      .catch(() => {
+        picker = { native: false, places: [] };
+        if (!onPhone && mode === "choose") mode = "browse";
+      });
   });
+
+  const canNative = $derived(onPhone || !!picker?.native);
+
+  async function chooseNative(folder) {
+    if (opening) return;
+    opening = folder ? "folder" : "file";
+    scanError = "";
+    try {
+      const path = onPhone
+        ? await phonePick(folder)
+        : await api.chooseImportPath(folder, lastFolder(recent));
+      if (path) await take({ path, file: !folder });
+    } catch (err) {
+      scanError = humanError(err);
+    } finally {
+      opening = "";
+    }
+  }
+
+  async function take(c) {
+    chosen = c;
+    dir = c.path;
+    await scan();
+  }
 
   // Pick the running job back up. Someone who closed the wizard mid-import and
   // reopened it must land on the progress bar, not on a second Start button —
@@ -105,18 +147,6 @@
       });
   });
 
-  async function browse() {
-    try {
-      const chosen = await api.chooseFolder("Choose the exported chat folder");
-      if (chosen) {
-        dir = chosen;
-        scanError = "";
-      }
-    } catch (err) {
-      flash(err);
-    }
-  }
-
   async function scan() {
     const path = dir.trim();
     if (!path || scanning) return;
@@ -125,6 +155,7 @@
     try {
       const res = await api.scanChatExport(path);
       stats = res;
+      recent = noteRecent(acct, path, chosen?.path === path ? chosen.file : /\.json$/i.test(path));
       ui = { ...DEFAULT_UI, exclude: [], source: res?.guild || "" };
       est = null;
       step = "bill";
@@ -234,54 +265,100 @@
     />
   {:else if step === "pick"}
     <p class="lead">
-      Point this at a folder of exported channel JSON. Concord reads it once, tells you
-      exactly how big it is, and lets you decide what to keep — nothing is written and
-      nothing is fetched until you say so.
+      A DiscordChatExporter folder, or one channel's <code>.json</code> file. Concord reads it
+      once and shows what is in it; nothing is written until you say so.
     </p>
 
-    <label class="fld" for="chron-dir">Folder</label>
-    <div class="pathrow">
-      <!-- svelte-ignore a11y_autofocus -->
-      <input
-        id="chron-dir"
-        type="text"
-        placeholder="The folder your export is in"
-        bind:value={dir}
-        autofocus={!S.isMobile}
-        onkeydown={(e) => e.key === "Enter" && scan()}
+    {#if mode === "browse"}
+      <PathBrowser
+        start={lastFolder(recent)}
+        places={picker?.places || []}
+        {recent}
+        home={picker?.home || ""}
+        onChoose={take}
+        cancelLabel={canNative ? "Back" : "Cancel"}
+        onCancel={() => (canNative ? (mode = "choose") : onClose())}
       />
-      {#if canBrowse}
-        <button class="ghost browse" onclick={browse} use:tooltip aria-label="Choose a folder">
-          <Icon name="folder" size={14} /> Browse…
+    {:else if mode === "type"}
+      <label class="fld" for="chron-dir">Path</label>
+      <div class="pathrow">
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          id="chron-dir"
+          type="text"
+          placeholder="/path/to/export"
+          spellcheck="false"
+          bind:value={dir}
+          autofocus={!S.isMobile}
+          onkeydown={(e) => e.key === "Enter" && ((chosen = null), scan())}
+        />
+        <button class="primary" disabled={!dir.trim() || scanning} onclick={() => ((chosen = null), scan())}>
+          {#if scanning}<span class="spin"></span> Reading…{:else}Read{/if}
         </button>
-      {/if}
-    </div>
-    <p class="hint">
-      The folder should contain one JSON file per channel — several per channel is fine,
-      big channels are usually split by year. An <code>assets</code> folder beside them,
-      if the export made one, carries the pictures.
-    </p>
-    {#if !canBrowse}
-      <!-- The browser cannot hand a PATH to anything: a folder picked through
-           the page yields file handles and a relative name, and the importer
-           reads the filesystem directly on the machine Concord is running on.
-           So say where the path has to point and where the picker lives,
-           rather than leaving a bare field and letting the reader guess. -->
+      </div>
       <p class="hint">
-        This is a path on the machine running Concord — the browser has no way to hand a
-        folder to it. The desktop app has a folder picker here.
+        A path on the machine running Concord, to the export folder or to one exported
+        <code>.json</code> file.
+      </p>
+    {:else}
+      <div class="tiles">
+        <button class="tile" disabled={!!opening || scanning} onclick={() => chooseNative(true)}>
+          <span class="tile-ico"><Icon name="folderOpen" size={22} /></span>
+          <span class="tile-t">{opening === "folder" ? "Choosing…" : "Choose a folder"}</span>
+          <span class="tile-s">A whole export, with its media and <code>guild.json</code></span>
+        </button>
+        <button class="tile" disabled={!!opening || scanning} onclick={() => chooseNative(false)}>
+          <span class="tile-ico"><Icon name="file" size={22} /></span>
+          <span class="tile-t">{opening === "file" ? "Choosing…" : "Choose a file"}</span>
+          <span class="tile-s">One exported channel, a <code>.json</code> file</span>
+        </button>
+      </div>
+    {/if}
+
+    {#if mode !== "browse" && recent.length}
+      <div class="recent">
+        <p class="recent-h">Recent</p>
+        {#each recent as r (r.path)}
+          <button class="recent-row" disabled={scanning} onclick={() => take({ path: r.path, file: r.file })}>
+            <Icon name={r.file ? "file" : "folder"} size={15} />
+            <span class="recent-n">{baseName(r.path)}</span>
+            <span class="recent-p">{homeRel(r.path, picker?.home)}</span>
+            <Icon name="chevron" size={13} />
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if scanning && mode !== "type"}
+      <p class="reading" role="status">
+        <span class="spin"></span> Reading <strong>{baseName(dir)}</strong>…
       </p>
     {/if}
     {#if scanError}
       <p class="err" role="alert"><Icon name="alert" size={13} /> {scanError}</p>
     {/if}
 
-    <div class="actions">
-      <button class="ghost" onclick={onClose}>Cancel</button>
-      <button class="primary" disabled={!dir.trim() || scanning} onclick={scan}>
-        {#if scanning}<span class="spin"></span> Reading…{:else}Read the folder{/if}
-      </button>
+    <div class="alt-links">
+      {#if mode === "type"}
+        <button class="textlink" onclick={() => (mode = canNative ? "choose" : "browse")}>
+          <Icon name="back" size={13} /> {canNative ? "Back to choosing" : "Back to browsing"}
+        </button>
+      {:else}
+        {#if mode === "choose" && !onPhone}
+          <button class="textlink" onclick={() => (mode = "browse")}>
+            <Icon name="search" size={13} /> Browse in Concord
+          </button>
+        {/if}
+        <button class="textlink" onclick={() => (mode = "type")}>
+          <Icon name="textcursor" size={13} /> Enter a path
+        </button>
+      {/if}
     </div>
+    {#if mode !== "browse"}
+      <div class="actions">
+        <button class="ghost" onclick={onClose}>Cancel</button>
+      </div>
+    {/if}
   {:else if step === "bill"}
     {#if !stats?.channels?.length}
       <EmptyState
@@ -656,7 +733,8 @@
     line-height: 1.5;
     color: var(--text-faint);
   }
-  .hint code {
+  .hint code,
+  .lead code {
     font-family: var(--mono-font);
     background: var(--bg-2);
     border-radius: var(--radius-sm);
@@ -722,11 +800,148 @@
     font-family: var(--mono-font);
     font-size: var(--fs-compact);
   }
-  .browse {
-    flex-shrink: 0;
+  .tiles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--sp-3);
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-1);
+    padding: var(--sp-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--bg-1);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    transition:
+      border-color var(--dur-quick) var(--ease-out),
+      background var(--dur-quick) var(--ease-out),
+      transform var(--dur-quick) var(--ease-out);
+  }
+  .tile:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--bg-2);
+  }
+  .tile:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+  .tile:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  .tile-ico {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    margin-bottom: var(--sp-2);
+    border-radius: var(--radius-md);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .tile-t {
+    font-size: var(--fs-ui);
+    font-weight: 600;
+  }
+  .tile-s {
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--text-faint);
+  }
+  .tile-s code,
+  .hint code {
+    font-family: var(--mono-font);
+    font-size: 0.92em;
+  }
+  .recent {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .recent-h {
+    margin: 0 0 4px;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .recent-row {
+    display: grid;
+    grid-template-columns: 16px auto minmax(0, 1fr) 14px;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 7px var(--sp-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-muted);
+    text-align: left;
+    cursor: pointer;
+  }
+  .recent-row:hover:not(:disabled) {
+    background: var(--bg-2);
+    color: var(--text);
+  }
+  .recent-n {
+    font-size: var(--fs-compact);
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .recent-p {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--mono-font);
+    font-size: var(--fs-small);
+    color: var(--text-faint);
+  }
+  .reading {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .alt-links {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-1) var(--sp-4);
+  }
+  .textlink {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: 5px;
+    padding: 4px 2px;
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    cursor: pointer;
+  }
+  .textlink:hover {
+    color: var(--accent);
+  }
+  @media (max-width: 640px) {
+    .tiles {
+      grid-template-columns: 1fr;
+    }
+    .tile {
+      display: grid;
+      grid-template-columns: 40px 1fr;
+      column-gap: var(--sp-3);
+      row-gap: 2px;
+      padding: var(--sp-3);
+    }
+    .tile-ico {
+      grid-row: span 2;
+      margin: 0;
+    }
   }
   .sec-head {
     display: flex;

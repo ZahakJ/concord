@@ -25,8 +25,9 @@ test("a server export with guild.json imports as the server", async ({ world, as
   step("the wizard reads the folder and dry-runs the server");
   await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
   await app.dialog().getByText("Import a chat archive").first().click();
+  await app.dialog().getByRole("button", { name: "Enter a path" }).click();
   await app.page.locator("#chron-dir").fill(dir);
-  await app.page.getByRole("button", { name: "Read the folder" }).click();
+  await app.page.getByRole("button", { name: "Read", exact: true }).click();
   const plan = app.page.locator('[data-testid="clone-plan"]');
   await plan.waitFor({ timeout: 30000 });
   const text = await plan.innerText();

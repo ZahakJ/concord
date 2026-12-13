@@ -27,6 +27,7 @@ import (
 	"github.com/ZahakJ/concord/internal/bridge"
 	"github.com/ZahakJ/concord/internal/cli"
 	"github.com/ZahakJ/concord/internal/httpapi"
+	"github.com/ZahakJ/concord/internal/pathpick"
 )
 
 //go:embed all:frontend/dist
@@ -145,6 +146,11 @@ func main() {
 	// the token file follows the new token. A pinned token comes back at the
 	// next start, so the log says to change the pin.
 	b := bridge.New(ctx)
+	// The core runs on the machine the person is sitting at, so the import
+	// wizard can open that machine's own file chooser (the desktop portal,
+	// zenity, osascript, PowerShell). Found on first use, opened only on a
+	// click; the in-app browser is the fallback (internal/pathpick).
+	b.FindChooser = pathpick.Native
 	srv := httpapi.NewWith(b, false, httpapi.WithAuthToken(token),
 		httpapi.WithRevoke(func() { _ = b.CancelLinkOffer() }),
 		httpapi.WithTokenRotated(func(rotated string) {
