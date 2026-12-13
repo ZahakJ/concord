@@ -55,7 +55,13 @@ for (const how of ["the connection is refused", "something answers the stream wi
 
     step("Bob's next message reaches the open conversation");
     await bob.sendRaw(dm.channelId, "after the restart, from Bob");
-    await a.message("after the restart, from Bob").waitFor({ state: "visible", timeout: 30000 });
+    // First the network: a restarted core finds Bob again in its own time,
+    // and that is not what this test is about. Then the page, promptly.
+    await waitFor(async () => (await alice.messages(dm.channelId)).some((m) => m.content === "after the restart, from Bob"), {
+      timeout: 90000,
+      message: "Alice's restarted core never received Bob's message",
+    });
+    await a.message("after the restart, from Bob").waitFor({ state: "visible", timeout: 10000 });
     await waitFor(() => inView(a, "after the restart, from Bob"), { timeout: 5000, message: "Bob's message is below the fold" });
 
     step("Alice's own message renders within a second, in view");
@@ -78,3 +84,35 @@ for (const how of ["the connection is refused", "something answers the stream wi
     await shot(a, "after restart");
   });
 }
+
+// The core comes back locked, so the page lands on "Unlock Concord", and the
+// account is then unlocked from somewhere else (another tab, the CLI). The
+// page must notice the open session and go on into the app by itself: it
+// used to sit on the passphrase box over an unlocked core until reloaded.
+test("the core restarts locked and is unlocked elsewhere: the page goes on into the app", async ({ world, step, waitFor, shot }) => {
+  const [alice, bob] = await world.peers(2, { names: ["Alice", "Bob"] });
+  await world.guild({ name: "Workshop", members: [alice, bob] });
+  const dm = await world.dm(alice, bob);
+  const a = await alice.open({ viewport: "desktop" });
+  await a.openDM("Bob");
+  await a.waitForMessage(dm.greeting);
+
+  step("restart Alice's core and leave it locked: the page asks to unlock");
+  await killCore(alice);
+  await alice.start();
+  const unlock = a.page.getByRole("heading", { name: "Unlock Concord" });
+  await unlock.waitFor({ state: "visible", timeout: 30000 });
+
+  step("unlock it elsewhere: the page leaves the unlock screen by itself");
+  await alice.unlock();
+  await unlock.waitFor({ state: "detached", timeout: 8000 });
+  await a.openDM("Bob");
+  await bob.sendRaw(dm.channelId, "after the unlock, from Bob");
+  await waitFor(async () => (await alice.messages(dm.channelId)).some((m) => m.content === "after the unlock, from Bob"), {
+    timeout: 90000,
+    message: "Alice's restarted core never received Bob's message",
+  });
+  await a.message("after the unlock, from Bob").waitFor({ state: "visible", timeout: 10000 });
+  await waitFor(() => inView(a, "after the unlock, from Bob"), { timeout: 5000, message: "Bob's message is below the fold" });
+  await shot(a, "after unlock elsewhere");
+});

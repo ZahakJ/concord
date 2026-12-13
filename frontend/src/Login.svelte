@@ -914,6 +914,34 @@
                           ? "Unlock Concord"
                           : "Create your account",
   );
+  // The unlock screen notices an unlock made elsewhere. A core that restarted
+  // locked brings an open page back here ("Concord restarted…"), and the
+  // account is often unlocked from somewhere else: another tab, the CLI, a
+  // passphrase file. The page sat on the passphrase box over an open session
+  // until it was reloaded by hand. On the plain unlock screen only (not in a
+  // create, restore or link flow, which unlock the core themselves and have
+  // more to show after), it asks the core every two seconds and goes on into
+  // the app once a session is open.
+  $effect(() => {
+    if (heading !== "Unlock Concord" || busy || !onLogin) return;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (stopped || busy) return;
+      try {
+        if (!(await api.session())) return;
+      } catch {
+        return; // the core is away; the next tick asks again
+      }
+      if (stopped || busy) return;
+      stopped = true;
+      onLogin();
+    }, 2000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  });
+
   const step = $derived(
     !checked || resumeBackup || stranded
       ? ""
