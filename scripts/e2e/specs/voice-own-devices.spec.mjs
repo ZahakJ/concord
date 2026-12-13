@@ -4,7 +4,8 @@
 // through: no second tile, no second voice.
 import { test } from "../harness.mjs";
 
-const bar = (app) => app.page.locator(".voice-bar, .voice-line");
+// A call in progress: the sidebar bar on a computer, the pill on a phone.
+const bar = (app) => app.page.locator(".voice-bar:visible, .voice-line:visible, .call-pill:visible").first();
 const ringCard = (app) => app.page.locator(".ring-card:not(.invite)");
 const ownCard = (app) => app.page.locator(".ring-card.own-device-call");
 const room = (app, name) => app.page.locator(".channel", { hasText: name }).first();

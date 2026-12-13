@@ -16,11 +16,17 @@
   // call bars. So this is the fifth, at its smallest — the same .callbtn
   // language, the same order, above the scrim.
   import Icon from "./Icon.svelte";
-  import { S } from "./lib/state.svelte.js";
+  import CallPill from "./CallPill.svelte";
+  import { S, openCallStage } from "./lib/state.svelte.js";
   import { tooltip } from "./lib/tooltip.js";
   import { haptic } from "./lib/touch.js";
 
   let { onToggleMute, onLeave, label = "" } = $props();
+
+  function backToCall() {
+    S.modal = null;
+    openCallStage();
+  }
 
   const tap = (fn, style = "light") => () => {
     haptic(style);
@@ -28,6 +34,14 @@
   };
 </script>
 
+{#if S.isMobile}
+  <!-- A phone: a band under the status bar that is one pill, the same pill the
+       call folds into everywhere else. A tap puts the page away and opens the
+       call screen, where mute and end are full size. -->
+  <div class="callmini phone" role="group" aria-label="Call">
+    <CallPill {label} onReturn={backToCall} />
+  </div>
+{:else}
 <div class="callmini" role="group" aria-label="Call controls">
   <span class="cm-live" aria-hidden="true"></span>
   <span class="cm-lbl">{label || "In call"}</span>
@@ -45,6 +59,7 @@
     <Icon name="door" size={14} />
   </button>
 </div>
+{/if}
 
 <style>
   .callmini {
@@ -98,6 +113,16 @@
       border-width: 0 0 1px;
       border-radius: 0;
       box-shadow: none;
+    }
+    .callmini.phone {
+      padding: var(--safe-top) var(--sp-3) 0;
+      background: var(--bg-0);
+      border: none;
+    }
+    .callmini.phone :global(.call-pill) {
+      min-height: var(--tap-min);
+      margin-top: var(--sp-1);
+      padding-block: 0;
     }
     .cm-lbl {
       display: block;

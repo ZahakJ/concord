@@ -1,5 +1,6 @@
 <script>
   import { speakLevel } from "./lib/speaklevel.js";
+  import CallHero from "./CallHero.svelte";
   import { own } from "./lib/lookup.js";
   // The call stage: one big square per participant (avatar, or their live
   // camera), animated speaking rings, plus wide tiles for any screen shares.
@@ -252,6 +253,44 @@
   const waiting = $derived(solo && !ringing && !joining && health.live && !knockers.length);
   const waitText = $derived(
     !isDM ? "Nobody else is here" : dmGroup ? "Everyone else left" : `Waiting for ${dmName}…`,
+  );
+
+  // On a phone, a one-to-one call with nobody else in it yet is not a grid
+  // of one tile: it is the person being called, large (CallHero). Ringing,
+  // connecting, and waiting for them to come back all look like this, until
+  // they are here or a picture is on.
+  const heroPeer = $derived(isDM && !dmGroup ? callGuild?.dmPeer || "" : "");
+  const hero = $derived(
+    S.isMobile &&
+      isDM &&
+      !dmGroup &&
+      !screens.length &&
+      !S.cameraOn &&
+      ((solo && (ringing || waiting || joining)) || !health.live),
+  );
+  const heroInfo = $derived.by(() => {
+    const mem = heroPeer ? memberByFpr(heroPeer) : null;
+    return {
+      name: dmName,
+      image: callGuild?.dmPeerAvatar || mem?.avatar || "",
+      emoji: mem?.emoji || "",
+      color: mem?.color || "",
+    };
+  });
+  const heroStatus = $derived(
+    ringing
+      ? dial?.phase === "unreachable"
+        ? "Offline"
+        : dial?.role === "caller"
+          ? "Ringing…"
+          : "Connecting…"
+      : health.state === "reconnecting"
+        ? "Reconnecting…"
+        : joining
+          ? "Calling…"
+          : !health.live
+            ? "Connecting…"
+            : `Waiting for ${dmName}…`,
   );
 
   function moodOf(status) {
@@ -993,7 +1032,7 @@
 
 <svelte:window onkeydown={sfxKey} />
 
-<div bind:this={panelEl} class="voice-panel" class:theater={inTheater} class:watching={!!focusedScreen} class:on-stage={onStage} style="--cols:{cols}">
+<div bind:this={panelEl} class="voice-panel" class:theater={inTheater} class:watching={!!focusedScreen} class:on-stage={onStage} class:hero style="--cols:{cols}">
   <!-- The stage's own header: which room, how many people, how long, and
        whether the door is locked. None of it existed — a call had no elapsed
        time anywhere in the app, and a locked call (which makes everyone else
@@ -1049,14 +1088,22 @@
     </button>
   </div>
 
-  {#if (ringing || waiting) && !focusedScreen}
+  {#if (ringing || waiting) && !focusedScreen && !hero}
     <div class="ringing">
       <span class="dots"><span></span><span></span><span></span></span>
       {ringing ? ringText : waitText}
     </div>
   {/if}
 
-  {#if inTheater}
+  {#if hero}
+    <CallHero
+      {...heroInfo}
+      status={heroStatus}
+      since={ringing ? dial?.since || 0 : 0}
+      pulse={ringing || joining}
+      sub={dial?.phase === "unreachable" ? "They'll see a missed call" : ""}
+    />
+  {:else if inTheater}
     <!-- The picture is the room. People live in the leftover letterbox as a
          filmstrip, not a second row of boxes competing for the same height. -->
     <div class="cinema">
@@ -1459,16 +1506,30 @@
     >
       <Icon name={S.micError || S.muted ? "micOff" : "mic"} size={18} />
     </button>
-    <button
-      class="ctl callbtn lg cut"
-      class:on={S.deafened}
-      use:tooltip
-      aria-label={S.deafened ? "Undeafen" : "Deafen"}
-      aria-pressed={S.deafened}
-      onclick={withHaptic(onToggleDeafen)}
-    >
-      <Icon name={S.deafened ? "deafened" : "speaker"} size={18} />
-    </button>
+    {#if S.isMobile && canRoute}
+      <!-- On a phone the second button is where the sound goes (earpiece,
+           speaker, headset), the thing a phone call needs mid-sentence;
+           deafen lives in the sheet. -->
+      <button
+        class="ctl callbtn lg"
+        class:on={route !== "earpiece"}
+        aria-label="Audio output: {routeInfo.label}"
+        onclick={withHaptic(cycleRoute)}
+      >
+        <Icon name={routeInfo.icon} size={18} />
+      </button>
+    {:else}
+      <button
+        class="ctl callbtn lg cut"
+        class:on={S.deafened}
+        use:tooltip
+        aria-label={S.deafened ? "Undeafen" : "Deafen"}
+        aria-pressed={S.deafened}
+        onclick={withHaptic(onToggleDeafen)}
+      >
+        <Icon name={S.deafened ? "deafened" : "speaker"} size={18} />
+      </button>
+    {/if}
     <button
       class="ctl callbtn lg"
       class:on={S.cameraOn}
@@ -1486,6 +1547,25 @@
            the four you reach for mid-call, hang-up pinned to its own end of the
            bar, and everything else in the action sheet this app already uses
            for every other set of secondary actions. -->
+      {#if S.cameraOn && cameras > 1}
+        <button
+          class="ctl callbtn lg"
+          aria-label="Switch to the {facing === 'environment' ? 'front' : 'back'} camera"
+          onclick={withHaptic(flipCamera)}
+        >
+          <Icon name="forward" size={18} />
+        </button>
+      {:else if shareable}
+        <button
+          class="ctl callbtn lg"
+          class:on={S.sharing}
+          aria-label={S.sharing ? "Stop sharing" : "Share screen"}
+          aria-pressed={S.sharing}
+          onclick={withHaptic(onToggleShare)}
+        >
+          <Icon name={S.sharing ? "screenOff" : "screen"} size={18} />
+        </button>
+      {/if}
       <button class="ctl callbtn lg" use:tooltip aria-label="More call controls" onclick={moreControls}>
         <Icon name="dots" size={18} />
       </button>
@@ -1568,10 +1648,12 @@
     <button
       class="ctl callbtn lg hang"
       use:tooltip
-      aria-label="Leave call"
+      aria-label={isDM ? "End call" : "Leave call"}
       onclick={withHaptic(onLeaveVoice, "heavy")}
     >
-      <Icon name="door" size={18} />
+      <!-- A one-to-one call ends with the receiver put down; a room is a door
+           you walk out of. -->
+      {#if isDM}<span class="hang-glyph"><Icon name="phone" size={20} /></span>{:else}<Icon name="door" size={18} />{/if}
     </button>
   </div>
 
@@ -2714,6 +2796,15 @@
   /* Still says "wait" — it just holds the wash instead of sweeping it. */
   :global(:root[data-motion="reduced"]) .sfx.cool::after {
     animation: none;
+  }
+  /* The calling screen names the person large; the header does not repeat it. */
+  .voice-panel.hero .sh-room,
+  .voice-panel.hero .sh-count {
+    visibility: hidden;
+  }
+  .hang-glyph {
+    display: grid;
+    rotate: 135deg;
   }
   .controls {
     position: sticky;
