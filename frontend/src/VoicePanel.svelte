@@ -8,6 +8,7 @@
   import { scale } from "svelte/transition";
   import { flip } from "svelte/animate";
   import Avatar from "./Avatar.svelte";
+  import AudioRoutePicker from "./AudioRoutePicker.svelte";
   import Icon from "./Icon.svelte";
   import {
     callMeetingGuild,
@@ -146,6 +147,7 @@
     canRouteAudio,
     currentRoute,
     setAudioRoute,
+    onRouteChange,
     AUDIO_ROUTES,
   } from "./lib/devices.js";
   import { reducedMotion } from "./lib/motion.js";
@@ -886,6 +888,11 @@
       route = r.route;
       routes = r.available;
     });
+    // A headset connecting moves the call natively; keep the label honest.
+    return onRouteChange((e) => {
+      if (e?.route) route = e.route;
+      if (e?.available?.length) routes = e.available;
+    });
   });
   const routeInfo = $derived(AUDIO_ROUTES.find((r) => r.id === route) || AUDIO_ROUTES[0]);
   async function cycleRoute() {
@@ -1510,14 +1517,7 @@
       <!-- On a phone the second button is where the sound goes (earpiece,
            speaker, headset), the thing a phone call needs mid-sentence;
            deafen lives in the sheet. -->
-      <button
-        class="ctl callbtn lg"
-        class:on={route !== "earpiece"}
-        aria-label="Audio output: {routeInfo.label}"
-        onclick={withHaptic(cycleRoute)}
-      >
-        <Icon name={routeInfo.icon} size={18} />
-      </button>
+      <AudioRoutePicker class="ctl callbtn lg" size={18} />
     {:else}
       <button
         class="ctl callbtn lg cut"
@@ -1580,17 +1580,7 @@
       >
         <Icon name="megaphone" size={18} />
       </button>
-      {#if canRoute}
-        <button
-          class="ctl callbtn lg"
-          class:on={route !== "earpiece"}
-          use:tooltip={{ text: `Audio out: ${routeInfo.label} — tap to change` }}
-          aria-label="Audio output: {routeInfo.label}"
-          onclick={cycleRoute}
-        >
-          <Icon name={routeInfo.icon} size={18} />
-        </button>
-      {/if}
+      <AudioRoutePicker class="ctl callbtn lg" size={18} />
       {#if S.cameraOn && cameras > 1}
         <button
           class="ctl callbtn lg"
