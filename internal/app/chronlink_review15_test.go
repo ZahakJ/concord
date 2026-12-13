@@ -299,3 +299,125 @@ func TestChronLinkUnlinkInventoryBounded(t *testing.T) {
 		t.Fatal("a small inventory is per unlink")
 	}
 }
+
+// R1: an account with 8 fresh declines can make no new claim, on any client;
+// a full list's error tells the owner what works.
+func TestChronLinkDeclinesPerAccountCapped(t *testing.T) {
+	c := newLinkCast(t)
+	now := time.Now().Unix()
+	tbl := linkTable{V: 1, Guild: "g1", Chronicle: c.chronID(), Seq: 1,
+		Signer: c.owner.Fingerprint(), SignerKey: c.owner.PublicKey(), Links: []linkEntry{}}
+	for i := 0; i < maxLinkDeclinesPerAccount; i++ {
+		tbl.Declined = append(tbl.Declined, linkDecline{Member: c.mallory.Fingerprint(), ID: fmt.Sprintf("%032x", i+1), At: now})
+	}
+	raw, _ := encodeLinkTable(tbl, c.owner.Sign)
+	if !c.b.ingestLinkTable("g1", raw) {
+		t.Fatal("ingest")
+	}
+	if c.b.ingestLinkClaim("g1", signClaim(t, c, c.mallory, strings.Repeat("cd", 16), 0, now)) {
+		t.Fatal("an account declined 8 times made a new claim")
+	}
+	// Seven fresh and one expired: the expired one does not count.
+	tbl.Declined[0].At = now - maxLinkClaimAge - 60
+	tbl.Seq = 2
+	raw, _ = encodeLinkTable(tbl, c.owner.Sign)
+	if !c.b.ingestLinkTable("g1", raw) || !c.b.ingestLinkClaim("g1", signClaim(t, c, c.mallory, strings.Repeat("cd", 16), 0, now)) {
+		t.Fatal("an expired decline still counted")
+	}
+
+	// The full list: 32 accounts' worth; the error names what works.
+	full := linkTable{V: 1, Guild: "g1", Chronicle: c.chronID(), Seq: 1,
+		Signer: c.owner.Fingerprint(), SignerKey: c.owner.PublicKey(), Links: []linkEntry{}}
+	for i := 0; i < maxLinkDeclined; i++ {
+		full.Declined = append(full.Declined, linkDecline{Member: c.bob.Fingerprint(), ID: fmt.Sprintf("%032x", i+1), At: now})
+	}
+	fraw, _ := encodeLinkTable(full, c.owner.Sign)
+	if !c.o.ingestLinkTable("g1", fraw) {
+		t.Fatal("ingest full")
+	}
+	r := c.claim(t, c.a, 0, "")
+	err := c.o.ChronicleLinkDecline("g1", c.alice.Fingerprint(), r.ClaimID)
+	if err == nil || !strings.Contains(err.Error(), "remove the member") {
+		t.Fatalf("full list error: %v", err)
+	}
+}
+
+// R2: expiry is read from the signed time, never recorded. The claimant is
+// told, the owner's queue shows it for a few days, nothing is spent.
+func TestChronLinkExpiryIsNeverRecorded(t *testing.T) {
+	c := newLinkCast(t)
+	now := time.Now().Unix()
+	seed := func(s *Service, id string, at int64) []byte {
+		raw := signClaim(t, c, c.alice, id, 0, at)
+		if ok, err := s.store.SaveLinkClaim(store.LinkClaimRow{ClaimID: id, GuildID: "g1", KeyFpr: c.alice.Fingerprint(), Raw: raw, Created: at}, 4, 256); err != nil || !ok {
+			t.Fatalf("seed: %v %v", ok, err)
+		}
+		return raw
+	}
+	recent := strings.Repeat("e1", 16)
+	raw := seed(c.a, recent, now-maxLinkClaimAge-3600)
+	_ = c.a.store.KeepOwnLinkClaim("g1", recent, raw, now)
+	seed(c.o, recent, now-maxLinkClaimAge-3600)
+	mine, _ := c.a.ChronicleLinkMine("g1")
+	if len(mine) != 1 || mine[0].State != "expired" {
+		t.Fatalf("Alice's list: %+v", mine)
+	}
+	q, _ := c.o.ChronicleLinkQueue("g1")
+	if len(q) != 1 || !q[0].Expired {
+		t.Fatalf("owner's queue: %+v", q)
+	}
+	if err := c.o.ChronicleLinkConfirm("g1", c.alice.Fingerprint(), recent, basisWord, "", ""); err == nil {
+		t.Fatal("an expired claim was confirmed")
+	}
+	for _, s := range []*Service{c.a, c.o} {
+		if why := s.store.LinkSpent("g1", c.alice.Fingerprint(), recent); why != "" {
+			t.Fatalf("expiry was recorded: %q", why)
+		}
+	}
+	// Asking again works at once: the stale row does not hold a place.
+	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 0, ""); err != nil {
+		t.Fatalf("asking again: %v", err)
+	}
+	// Past the few days shown, the row goes, and nothing is marked.
+	old := strings.Repeat("e2", 16)
+	seed(c.o, old, now-maxLinkClaimAge-linkExpiredShown-3600)
+	if q, _ := c.o.ChronicleLinkQueue("g1"); len(q) != 1 {
+		t.Fatalf("queue after the shown days: %+v", q)
+	}
+	if rows, _ := c.o.store.LinkClaims("g1"); len(rows) != 1 {
+		t.Fatalf("rows: %d", len(rows))
+	}
+	if c.o.store.LinkSpent("g1", c.alice.Fingerprint(), old) != "" {
+		t.Fatal("a dropped stale claim was marked")
+	}
+}
+
+// R3: an account's unlinks, pending claims and living evidence stay within
+// 16, so no account ever holds more than 16 unlinks.
+func TestChronLinkCommitmentsCapped(t *testing.T) {
+	c := newLinkCast(t)
+	for i := 0; i < maxLinkUnlinksPerAccount-1; i++ {
+		ok, err := c.o.store.SaveLinkUnlink(store.LinkUnlinkRow{GuildID: "g1", KeyFpr: c.alice.Fingerprint(),
+			Kind: evHand, Evidence: fmt.Sprintf("%032x", i), Raw: []byte("x")}, maxLinkUnlinksPerAccount, maxLinkUnlinksPerGuild)
+		if err != nil || !ok {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().Unix()
+	if c.o.ingestLinkClaim("g1", signClaim(t, c, c.alice, strings.Repeat("aa", 16), 0, now)) {
+		t.Fatal("15 unlinks and a claim would leave no unlink in reserve")
+	}
+	c2 := newLinkCast(t)
+	for i := 0; i < maxLinkUnlinksPerAccount-3; i++ {
+		_, _ = c2.o.store.SaveLinkUnlink(store.LinkUnlinkRow{GuildID: "g1", KeyFpr: c2.alice.Fingerprint(),
+			Kind: evHand, Evidence: fmt.Sprintf("%032x", i), Raw: []byte("x")}, maxLinkUnlinksPerAccount, maxLinkUnlinksPerGuild)
+	}
+	for i := 0; i < 2; i++ {
+		if !c2.o.ingestLinkClaim("g1", signClaim(t, c2, c2.alice, fmt.Sprintf("%032x", 100+i), i, now)) {
+			t.Fatalf("claim %d with 13 unlinks was refused", i)
+		}
+	}
+	if c2.o.ingestLinkClaim("g1", signClaim(t, c2, c2.alice, fmt.Sprintf("%032x", 200), 2, now)) {
+		t.Fatal("13 unlinks and 3 claims reached 16")
+	}
+}

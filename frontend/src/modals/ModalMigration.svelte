@@ -66,6 +66,7 @@
   });
 
   const queue = $derived(S.chronQueue || []);
+  const expired = $derived(S.chronExpired || []);
   const links = $derived(Object.values(S.chronLinks || {}));
   const req = $derived(confirming ? queue.find((q) => q.claimId === confirming.claimId && q.member === confirming.member) || null : null);
   const ready = $derived(
@@ -290,6 +291,14 @@
           {/each}
         </div>
       {/if}
+      {#if expired.length}
+        <!-- Shown a few days after the 90 days ran out; the member can ask again. -->
+        <div class="expired" data-testid="link-expired">
+          {#each expired as q (q.member + q.claimId)}
+            <p class="sm-faint"><Icon name="info" size={12} /> {q.mine ? "Your" : `${q.memberName}'s`} request for {q.name} expired unanswered after 90 days.</p>
+          {/each}
+        </div>
+      {/if}
     </section>
 
     {#if links.length}
@@ -381,6 +390,12 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+  }
+  .expired {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
   }
   .req {
     display: grid;

@@ -185,7 +185,9 @@
     </div>
   {:else}
     <p class="sub">From the imported archive. Not a member here.</p>
-    {#if cs.note === "declined"}
+    {#if cs.note === "expired"}
+      <p class="note warn" data-testid="arc-expired"><Icon name="info" size={12} /> Not answered in 90 days. Ask again.</p>
+    {:else if cs.note === "declined"}
       <p class="note warn"><Icon name="info" size={12} /> Not confirmed by {ownerName}</p>
     {:else if cs.note === "unlinked"}
       <!-- The owner's unlink lasts until he restores it (2.8). Leaving makes

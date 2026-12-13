@@ -56,12 +56,10 @@ func TestReview15AClaimIDCanBeSquatted(t *testing.T) {
 	t.Logf("Q1 reproduced: the owner's queue holds %d claims; Alice's claim %s is refused for good", len(q), res.ClaimID)
 }
 
-// Review 15, Q2. The owner's unlink is not final: the same acceptance
-// signature goes back into a later edition and every client links the member
-// again, with no new claim. Decided: this is the documented behaviour (the
-// owner's unlink lasts until he restores it, MIGRATION-DISCORD 2.8); a member
-// who wants it ended for good uses Leave this persona, which the next test
-// file checks holds against any edition.
+// Review 15, Q2, as decided in review 16: the owner's unlink lasts until he
+// restores it. The same acceptance signature in a later edition links the
+// member again on every client, with no new claim. A member who wants it
+// ended for good uses Leave this persona (TestChronLinkLeaveAfterOwnerUnlinkIsFinal).
 func TestReview15TheOwnerCanRelinkAfterHisOwnUnlink(t *testing.T) {
 	c := newLinkCast(t)
 	r := c.claim(t, c.a, 0, "")
@@ -87,10 +85,11 @@ func TestReview15TheOwnerCanRelinkAfterHisOwnUnlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.b.ingestLinkTable("g1", raw)
+	// The agreed design (MIGRATION-DISCORD 2.8): the owner's unlink lasts
+	// until he restores it, so this edition links Alice again.
 	if linkedTo(c.b, 0) != c.alice.Fingerprint() {
-		t.Skip("fixed: evidence the owner removed does not link again")
+		t.Fatal("an edition restoring the owner's own unlink did not link Alice again")
 	}
-	t.Log("Q2 reproduced: after the owner's unlink, an edition carrying the old evidence links Alice again on Bob's client")
 }
 
 // Review 15, Q3. Unlinks are capped per guild and never evicted. With the cap

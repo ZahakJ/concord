@@ -81,6 +81,8 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
   ok(dec.state === "unclaimed" && dec.note === "declined" && dec.canClaim, "declined, and may claim again");
   const unl = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "unlinked", claimId: "c1" }], viewer: "ME" });
   ok(unl.note === "unlinked" && unl.noteClaim === "c1", "unlinked by the owner, with the claim to leave for good");
+  const exp = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "expired", claimId: "c2" }], viewer: "ME" });
+  ok(exp.state === "unclaimed" && exp.note === "expired" && exp.canClaim, "expired unanswered, and may ask again");
   ok(cardState({ authorIx: 1, links, mine: [{ author: 1, state: "withdrawn" }], viewer: "ME" }).note === "", "a withdrawal is not a note");
 }
 
