@@ -3117,6 +3117,15 @@ textarea {
   text-align: left;
 }
 
+/* A line of mixed Arabic and English reads the way most of its letters do
+   (lib/bidi.js, lib/markdown.js), not the way its first letter does, which is
+   all `plaintext` above can manage: "ميزان for a scale app is honestly elite"
+   is an English sentence and lays out as one. The renderer puts each such line
+   in an isolate carrying its direction; alignment stays the app's (left). */
+.bidi-ln {
+  unicode-bidi: isolate;
+}
+
 /* Code is left-to-right in every language. Left to the paragraph heuristic an
    Arabic comment or string would flip a whole snippet, moving the punctuation
    that ends each line to the wrong side of it. */

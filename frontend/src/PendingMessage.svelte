@@ -64,7 +64,7 @@
   const shown = $derived(linkOnly ? "" : cardUrl ? restForDisplay(bodyText, cardUrl) : bodyText);
   // Deliberately no mention table and no link previews: a row that is not a
   // message yet must not ping anybody or fetch anything on its behalf.
-  const html = $derived(shown ? renderMarkdown(shown, [], null, null, cardUrl ? { cardUrl } : null) : "");
+  const html = $derived(shown ? renderMarkdown(shown, [], null, null, { cardUrl: cardUrl || "", lineDir: !entry.dir }) : "");
   // The feed draws an emoji-only message jumbo; so does this row, or the
   // emoji would jump in size the moment the message is stored.
   const jumbo = $derived(!!bodyText && emojiOnly(bodyText));
