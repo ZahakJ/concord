@@ -190,6 +190,7 @@
   .box input:focus,
   .box input:focus-visible {
     outline: none;
+    box-shadow: none;
   }
   .box input::placeholder {
     color: var(--text-muted);
@@ -202,8 +203,11 @@
     flex: none;
     display: grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
+    width: 22px;
+    height: 22px;
+    min-width: 22px;
+    min-height: 22px;
+    align-self: center;
     padding: 0;
     border-radius: 999px;
     background: var(--bg-3);
