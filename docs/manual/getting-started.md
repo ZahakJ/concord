@@ -76,17 +76,22 @@ A few things work differently on a phone. Discovery of other devices on the same
 
 ## The single-file build
 
-The single-file build is a local web server with the app built in. When it starts, it listens on `127.0.0.1:8787`, prints the address, and opens your default browser on it. The address includes an access token, new on each launch, that the page stores and then removes from the address bar; other programs on the machine cannot use the app's interface without it.
+The single-file build is a local web server with the app built in. When it starts, it listens on port 8787 of your own machine and opens your default browser on an address of its own, `http://<26 letters and digits>.localhost:8787/`. The browser reaches any `.localhost` name on your own machine without asking a name server. The address includes a one-time code that the page trades for an access key and then removes from the address bar; other programs on the machine cannot use the app's interface without the key.
 
-Three environment variables change this:
+The letters are random and kept in the data directory, readable only by you, so the address stays the same from one start to the next and the browser keeps Concord's settings and permissions. Another program could take port 8787 while Concord is not running, but it cannot know the address, so it cannot pose as Concord in a tab the browser opens later. If port 8787 is already taken when Concord starts, it picks another free port and keeps that one. On a computer other people use, turn on **Settings → Privacy → New address every launch**: other users can read the address when Concord opens the browser, and a new address each launch keeps it from them. The browser then asks again for the microphone, camera and notifications each time.
+
+Chrome, Edge, Brave and Firefox open `.localhost` addresses. Safari has not been checked; if it does not open the page, start Concord with `CONCORD_WEB_ORIGIN=ip` and use `http://127.0.0.1:8787/`, without the protection described above.
+
+These environment variables change this:
 
 | Variable | Effect |
 |---|---|
 | `CONCORD_WEB_ADDR` | Listen on another address and port instead of `127.0.0.1:8787` |
 | `CONCORD_NO_OPEN` | Do not open a browser. The printed address (with its token) is the way in. |
+| `CONCORD_WEB_ORIGIN` | `ip` serves the page at the plain `http://127.0.0.1:8787/` instead of an address of its own: for scripts that talk to the port, or a browser that cannot open `.localhost` names. An address that is not on your own machine is always served this way. |
 | `CONCORD_WEB_HOSTS` | Further host names to accept, separated by commas, for reaching Concord by a LAN or mesh name or through a reverse proxy: `mybox.local` accepts that name on any port, `concord.example.com:443` only on that port. |
 
-Concord answers only requests addressed to an IP address or `localhost`. A web page cannot then point a name of its own at your machine and talk to Concord as if it were Concord's page (DNS rebinding). A name you list in `CONCORD_WEB_HOSTS` is let in the same way, so list only names you control.
+Concord answers only requests addressed to its own address (or, with `CONCORD_WEB_ORIGIN=ip`, to an IP address or `localhost`). A web page cannot then point a name of its own at your machine and talk to Concord as if it were Concord's page (DNS rebinding). A name you list in `CONCORD_WEB_HOSTS` is let in the same way, so list only names you control.
 
 `concord --version` prints the version and which build it is, and `concord --help` lists every variable the build reads. Both exit straight away without opening your profile, and so do the same flags on the desktop app, which does not install itself to answer them.
 

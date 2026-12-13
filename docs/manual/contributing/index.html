@@ -131,8 +131,13 @@ URL as printed rather than retyping the bare host, or you get <code>unauthorized
 small JSON-RPC endpoint, and so can you. <code>make peers</code> pins one token for the
 run and prints it. A standalone binary mints a random token and never prints
 it: it opens the browser with a single-use launch code (<code>?c=</code>), and a launcher
-gets a fresh one from <code>$XDG_RUNTIME_DIR/concord/launch-&lt;addr&gt;.sock</code> (<code>curl --unix-socket &lt;sock&gt; http://launch/code</code>), which answers only its own user and
-which the startup line names. Open <code>http://&lt;addr&gt;/?c=&lt;code&gt;</code> with it.
+gets a fresh address from <code>$XDG_RUNTIME_DIR/concord/launch-&lt;addr&gt;.sock</code>
+(<code>curl --unix-socket &lt;sock&gt; http://launch/url</code>), which answers only its own
+user and which the startup line names. The address is the page's own,
+<code>http://&lt;label&gt;.localhost:&lt;port&gt;/?c=&lt;code&gt;</code> (main_web_origin.go): on a
+loopback address the binary serves nothing else, and answers any other Host,
+127.0.0.1 included, with 421. <code>make peers</code> and the other scripts that curl a
+port set <code>CONCORD_WEB_ORIGIN=ip</code>, which keeps the plain <code>http://&lt;addr&gt;/</code>.
 <code>/launch</code> refuses a request without a loopback <code>Origin</code>, which the page's
 fetch always sends; that stops only clients that send none, since any program
 can set the header. The real check comes after: a code redeemed a second time

@@ -36,6 +36,10 @@
 # configured rendezvous: every peer gets a throwaway CONCORD_HOME and is pinned
 # to the local rendezvous node started here.
 set -uo pipefail
+# These scripts talk to each core at 127.0.0.1:<port> (curl, page.goto), so
+# the cores keep the IP-literal origin rather than their own
+# <label>.localhost address (main_web_origin.go).
+export CONCORD_WEB_ORIGIN=ip
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OLD_BIN="${1:-$REPO/dist-release/concord-linux-amd64-v0.41.0}"

@@ -23,7 +23,8 @@ function mintCode(peer) {
 // POST /launch from outside the browser, with or without an Origin header.
 function redeem(peer, code, origin) {
   return new Promise((resolve, reject) => {
-    const headers = { "Content-Type": "application/json" };
+    // To the port directly, naming the page's own host (main_web_origin.go).
+    const headers = { "Content-Type": "application/json", Host: new URL(peer.url).host };
     if (origin) headers.Origin = origin;
     const req = http.request({ host: "127.0.0.1", port: peer.port, path: "/launch", method: "POST", headers }, (res) => {
       let body = "";

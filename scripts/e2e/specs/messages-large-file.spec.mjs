@@ -73,7 +73,7 @@ test(
     step("the bytes are the sender's");
     const token = sent.content.match(/\[file\]\(concord:\/\/file\/v2\/[^)\s]+\)/)[0];
     const ticket = await bashir.rpc("FileReadTicket", general, token);
-    const res = await fetch(`http://127.0.0.1:${bashir.port}/files/read?t=${ticket}`);
+    const res = await fetch(`${bashir.url}/files/read?t=${ticket}`);
     assert.equal(res.status, 200);
     const h = crypto.createHash("sha256");
     for await (const piece of res.body) h.update(piece);

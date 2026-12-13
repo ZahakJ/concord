@@ -20,7 +20,8 @@
 
   const listId = `set-results-${Math.random().toString(36).slice(2, 8)}`;
   // Rows only some installs draw are offered only where they are drawn.
-  const has = (w) => (w === "mobile" ? S.isMobile : w === "native" ? asksLazily() : true);
+  const has = (w) =>
+    w === "mobile" ? S.isMobile : w === "native" ? asksLazily() : w === "ownaddress" ? location.hostname.endsWith(".localhost") : true;
   const results = $derived(searchSettings(query, { has }));
   let active = $state(0);
   $effect(() => {

@@ -12,6 +12,10 @@
 # Needs the v0.41.0 binaries built beforehand:
 #   OLD_RENDEZVOUS=<path> OLD_APP=<path> scripts/verify-compat.sh
 set -euo pipefail
+# These scripts talk to each core at 127.0.0.1:<port> (curl, page.goto), so
+# the cores keep the IP-literal origin rather than their own
+# <label>.localhost address (main_web_origin.go).
+export CONCORD_WEB_ORIGIN=ip
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 : "${OLD_RENDEZVOUS:?set OLD_RENDEZVOUS to a v0.41.0 rendezvous binary}"

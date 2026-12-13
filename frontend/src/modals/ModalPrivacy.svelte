@@ -123,6 +123,10 @@
   onMount(async () => {
     refreshBio();
     api
+      .webAddressMode()
+      .then((m) => (webAddress = { available: !!m?.available, perLaunch: !!m?.perLaunch }))
+      .catch(() => {});
+    api
       .getMediaRelay()
       .then((r) => (ownRelay = r))
       .catch(() => {});
@@ -157,6 +161,19 @@
       flash(err);
     } finally {
       purging = false;
+    }
+  }
+
+  // The browser build's own address (main_web_origin.go): kept for this
+  // install, or new at every launch for a computer shared with other people.
+  let webAddress = $state({ available: false, perLaunch: false });
+  async function togglePerLaunch() {
+    const on = !webAddress.perLaunch;
+    try {
+      await api.setWebAddressPerLaunch(on);
+      webAddress = { ...webAddress, perLaunch: on };
+    } catch (err) {
+      flash(err);
     }
   }
 
@@ -480,6 +497,19 @@
       {/each}
     {/if}
   </SettingsSection>
+
+  {#if webAddress.available}
+  <SettingsSection label="This computer">
+    <SettingRow
+      icon="lock"
+      title="New address every launch"
+      sub={webAddress.perLaunch ? "From the next start, Concord opens at a new address each time" : "Concord keeps one private address on this computer"}
+      info="Concord opens in your browser at an address only it knows, so no other program can pose as it. Kept, that address lets the browser remember Concord's settings and permissions. On a computer other people use, they could read the address when Concord opens it; a new one every launch keeps it from them, at the cost of the browser asking for the microphone, camera and notifications again each time. The change takes effect the next time Concord starts."
+      checked={webAddress.perLaunch}
+      onclick={togglePerLaunch}
+    />
+  </SettingsSection>
+  {/if}
 
   <SettingsSection label="Deleted messages">
     <SettingRow

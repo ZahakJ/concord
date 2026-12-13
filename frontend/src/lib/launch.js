@@ -85,7 +85,15 @@ export const KEY_TITLE = "Concord restarted with a new key";
 export const KEY_TEXT =
   "This tab's key no longer opens it. Open Concord again from your launcher " +
   "and this tab comes back by itself. Nothing was lost.";
-export function showKeyChanged(doc = document) {
+// The same screen when the core now serves its own address
+// (http://<label>.localhost:<port>/) and this tab is on the old one: the key
+// does not move, so the way back is the launcher, which opens the new address.
+export const MOVED_TITLE = "Concord has moved to its own address";
+export const MOVED_TEXT =
+  "Concord now opens at an address of its own, which other programs on this " +
+  "computer cannot take over. Open Concord again from your launcher. You can " +
+  "close this tab; nothing was lost.";
+export function showKeyChanged(doc = document, moved = false) {
   const root = doc.getElementById("app");
   if (!root) return;
   const box = doc.createElement("main");
@@ -94,10 +102,10 @@ export function showKeyChanged(doc = document) {
     "max-width:34rem;margin:15vh auto 0;padding:0 16px;font:16px/1.5 system-ui,sans-serif;color:#eceeef";
   const h = doc.createElement("h1");
   h.style.cssText = "font-size:1.25rem;margin:0 0 0.75rem";
-  h.textContent = KEY_TITLE;
+  h.textContent = moved ? MOVED_TITLE : KEY_TITLE;
   const p = doc.createElement("p");
   p.style.margin = "0 0 0.75rem";
-  p.textContent = KEY_TEXT;
+  p.textContent = moved ? MOVED_TEXT : KEY_TEXT;
   box.append(h, p);
   doc.body.style.background = "#171a1c";
   root.replaceChildren(box);

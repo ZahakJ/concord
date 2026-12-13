@@ -10,6 +10,10 @@
 #
 # Open the printed URLs in separate browser windows/profiles. Ctrl-C stops all.
 set -euo pipefail
+# These scripts talk to each core at 127.0.0.1:<port> (curl, page.goto), so
+# the cores keep the IP-literal origin rather than their own
+# <label>.localhost address (main_web_origin.go).
+export CONCORD_WEB_ORIGIN=ip
 cd "$(dirname "$0")/.."
 
 N="${1:-2}"

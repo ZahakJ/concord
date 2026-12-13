@@ -16,7 +16,28 @@ import (
 // carriedToken reads the access token a restart handed over on the descriptor
 // bridge.TokenFDEnv names, closes it, and drops the variable so nothing this
 // process starts inherits it. Anything but a plain hex token is ignored.
-func carriedToken() string {
+// After the token, on a line of its own, may come the label of this run's
+// origin (main_web_origin.go): with a new address every launch it is on no
+// disk, and open pages must find the restarted copy at the same address.
+func carriedToken() (token, label string) {
+	t := carriedRaw()
+	tok, lab, _ := strings.Cut(t, "\n")
+	tok = strings.TrimSpace(tok)
+	if len(tok) < 32 {
+		return "", ""
+	}
+	if _, err := hex.DecodeString(tok); err != nil {
+		return "", ""
+	}
+	if lab = strings.TrimSpace(lab); !validLabel(lab) {
+		lab = ""
+	}
+	log.Print("concord: access token adopted from the restart")
+	return tok, lab
+}
+
+// carriedRaw is what the restart wrote to the pipe, or "".
+func carriedRaw() string {
 	v := os.Getenv(bridge.TokenFDEnv)
 	if v == "" {
 		return ""
@@ -47,13 +68,5 @@ func carriedToken() string {
 	if err != nil || k <= 0 {
 		return ""
 	}
-	tok := strings.TrimSpace(string(buf[:k]))
-	if len(tok) < 32 {
-		return ""
-	}
-	if _, err := hex.DecodeString(tok); err != nil {
-		return ""
-	}
-	log.Print("concord: access token adopted from the restart")
-	return tok
+	return string(buf[:k])
 }

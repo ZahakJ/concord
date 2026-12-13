@@ -79,3 +79,23 @@ func hostListed(host string, list []string) bool {
 	}
 	return false
 }
+
+// OriginGuard is HostGuard for a server with an origin of its own
+// (main_web_origin.go): only that exact host:port passes, plus the listed
+// extra hosts. Anything else, IP literals and localhost included, is
+// answered 421 Misdirected Request, without naming the right address: a tab
+// still open on the old http://127.0.0.1:<port> origin reads the status and
+// tells its user to open Concord from the launcher (lib/api.js), and nothing
+// that asks learns the label.
+func OriginGuard(host string, extra []string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Host, host) && !hostListed(r.Host, extra) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			_, _ = w.Write([]byte("Concord has moved to its own address: open it again from your launcher.\n"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

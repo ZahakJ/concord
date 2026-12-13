@@ -139,7 +139,7 @@ export async function probeCore(timeoutMs = 6000) {
     reportTransport(true);
     return true;
   }
-  if (a === "other" || a === "none") {
+  if (a === "other" || a === "none" || a === "moved") {
     // Something answers without proving it holds this page's key. Where the
     // key can go stale, the key is held from here and proveCore decides:
     // a wrong proof is a stale key, while "none" (a 404 from /hello) only
@@ -193,11 +193,12 @@ async function call(name, ...args) {
     throw offlineError();
   }
   reportTransport(true);
-  if (res.status === 401 && keyCanGoStale()) {
-    // The core no longer takes this page's key: it restarted with a new one.
-    // Nothing this call could say is worth a red toast on a screen that is
-    // about to change; leave it pending.
-    staleKey();
+  if ((res.status === 401 || res.status === 421) && keyCanGoStale()) {
+    // The core no longer takes this page's key: it restarted with a new one,
+    // or (421) it now serves its own address and this tab is on the old one
+    // (main_web_origin.go). Nothing this call could say is worth a red toast
+    // on a screen that is about to change; leave it pending.
+    staleKey(res.status === 421);
     return new Promise(() => {});
   }
   if (!res.ok) throw new Error(`rpc ${name}: HTTP ${res.status}`);
@@ -869,6 +870,10 @@ export const api = {
   voiceRosters: () => call("VoiceRosters"),
   // Names this run of the core; it changes when the core restarts in place.
   bootId: () => call("BootID"),
+  // The browser build's "new address every launch" setting: {available,
+  // perLaunch}; available is false where the page has no address of its own.
+  webAddressMode: () => call("WebAddressMode"),
+  setWebAddressPerLaunch: (on) => call("SetWebAddressPerLaunch", on),
   relaySignal: (toPeerID, data) => call("RelaySignal", toPeerID, data),
   // Peeks (lib/peekroom.svelte.js, app/voicepeek.go). peekVoice starts or
   // renews this node's peek at a room and must be called again within five
@@ -1050,6 +1055,7 @@ async function helloAnswer(signal) {
   }
   if (r.status === 502 || r.status === 503 || r.status === 504) return "down"; // a proxy over a core still starting
   if (r.status === 404) return "none";
+  if (r.status === 421) return "moved"; // a core at its own address now, not this tab's
   let proof = "";
   try {
     proof = (await r.json())?.proof || "";
@@ -1066,8 +1072,8 @@ async function proveCore() {
     const a = await helloAnswer();
     if (a === "ours") break;
     // "down" and "none" (no proof offered) wait; only a wrong proof is final.
-    if (a === "other") {
-      staleKey();
+    if (a === "other" || a === "moved") {
+      staleKey(a === "moved");
       return;
     }
     await new Promise((r) => setTimeout(r, wait));
@@ -1096,7 +1102,7 @@ async function proveCore() {
 // their key from the shell, not from storage, and are left alone.
 let keyGone = false;
 const keyCanGoStale = () => !isNativeShell() && !apiBase && typeof window !== "undefined";
-function staleKey() {
+function staleKey(moved = false) {
   if (keyGone) return;
   const newer = storedKey();
   if (newer && !isOurKey(newer)) {
@@ -1115,7 +1121,7 @@ function staleKey() {
   es?.close();
   reportTransport(true); // not a connection problem: the bar goes
   onNewerKey(() => location.reload());
-  showKeyChanged(document); // a static import: lazy code is refused from here on
+  showKeyChanged(document, moved); // a static import: lazy code is refused from here on
 }
 // Whether a closed stream was closed for its key: one cheap call that needs
 // no session, only the key.
@@ -1127,11 +1133,13 @@ async function streamRefused() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ method: "BootID", args: [] }),
     });
-    return r.status === 401;
+    if (r.status === 421) streamMoved = true;
+    return r.status === 401 || r.status === 421;
   } catch {
     return false;
   }
 }
+let streamMoved = false;
 
 let redialTimer = null;
 let redialDelay = 0;
@@ -1141,7 +1149,7 @@ function redialSoon() {
   redialTimer = setTimeout(async () => {
     redialTimer = null;
     if (!eventSource || eventSource.readyState !== 2) return;
-    if (await streamRefused()) return staleKey();
+    if (await streamRefused()) return staleKey(streamMoved);
     if (!eventSource || eventSource.readyState !== 2 || keyGone) return;
     const old = eventSource;
     eventSource = null;

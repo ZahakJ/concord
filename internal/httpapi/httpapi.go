@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
@@ -32,6 +33,10 @@ type sseEvent struct {
 type Server struct {
 	b       *bridge.Bridge
 	trusted bool
+	// ownOrigin, when set, is the only origin accepted (SetOwnOrigin);
+	// extraHosts are the further names CONCORD_WEB_HOSTS lets in.
+	ownOrigin  string
+	extraHosts []string
 
 	// authToken, when non-empty, is required on every request: as an
 	// `Authorization: Bearer <token>` header on /rpc and a `?token=` query
@@ -219,7 +224,7 @@ func (s *Server) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	// trusted (unreachable from other origins), so it skips this. Allowed CORS
 	// origins (the mobile webviews) pass explicitly — they carry a bearer token
 	// besides.
-	if !s.trusted && !localOrigin(r.Header.Get("Origin")) && !s.corsOrigins[r.Header.Get("Origin")] {
+	if !s.trusted && !s.originOK(r.Header.Get("Origin")) && !s.corsOrigins[r.Header.Get("Origin")] {
 		http.Error(w, "cross-origin request forbidden", http.StatusForbidden)
 		return
 	}
@@ -358,6 +363,26 @@ func (s *Server) send(ev sseEvent, to []string) {
 // non-browser client or a same-origin request that sends no Origin) or a
 // loopback host. A page on any real website carries its own Origin and is
 // rejected.
+// originOK is localOrigin, narrowed to exactly the server's own origin (and
+// the listed extra hosts) once it has one (SetOwnOrigin).
+func (s *Server) originOK(origin string) bool {
+	if s.ownOrigin == "" {
+		return localOrigin(origin)
+	}
+	if origin == "" || strings.EqualFold(origin, s.ownOrigin) {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.Scheme != "" && hostListed(u.Host, s.extraHosts)
+}
+
+// SetOwnOrigin narrows the Origin and Host checks to the one origin the page
+// is served at ("http://<label>.localhost:<port>") plus the listed extra
+// hosts (CONCORD_WEB_HOSTS). Call before serving.
+func (s *Server) SetOwnOrigin(origin string, extra []string) {
+	s.ownOrigin, s.extraHosts = origin, extra
+}
+
 func localOrigin(origin string) bool {
 	if origin == "" {
 		return true

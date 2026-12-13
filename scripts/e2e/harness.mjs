@@ -220,12 +220,37 @@ export class Peer {
     await waitFor(
       async () => {
         if (!this.running) throw new Error(`${this} exited during start; see ${this.log}`);
+        const at = this.startedAt();
+        if (!at) return false;
+        this.url = `http://${at}`;
         const r = await fetch(`${this.url}/`, { signal: AbortSignal.timeout(2000) });
         return r.ok;
       },
       { timeout: 30000, message: `${this} to serve HTTP` },
     );
     return this;
+  }
+
+  // The host:port this run serves the page at, from its startup line: its
+  // own <label>.localhost address (main_web_origin.go), or 127.0.0.1 under
+  // CONCORD_WEB_ORIGIN=ip. Node's fetch and Chromium both resolve
+  // *.localhost to loopback.
+  startedAt() {
+    let text = "";
+    try {
+      text = fs.readFileSync(this.log, "utf8");
+    } catch {
+      return "";
+    }
+    const run = text.slice(text.lastIndexOf("\n==== start "));
+    const m = run.match(/Concord is running — http:\/\/([^\s/]+)/);
+    return m ? m[1] : "";
+  }
+
+  // The old, IP-literal address of this peer's port (what a tab opened before
+  // the page had an address of its own is on).
+  get ipURL() {
+    return `http://127.0.0.1:${this.port}`;
   }
 
   // The peer's XDG_RUNTIME_DIR: <home>/run, owner-only. A unix socket path

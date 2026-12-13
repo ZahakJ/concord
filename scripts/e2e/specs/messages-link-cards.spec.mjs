@@ -261,7 +261,7 @@ test("a card arrives whole, and reading it contacts nobody", async ({ world, ass
   await p.keyboard.press("Escape");
 
   step("nothing reached past this device's own core");
-  const outside = [...traffic.hosts].filter((h) => h !== "127.0.0.1" && h !== "localhost");
+  const outside = [...traffic.hosts].filter((h) => h !== "127.0.0.1" && h !== "localhost" && !h.endsWith(".localhost"));
   assert.deepEqual(outside, [], `the reader's page contacted ${outside.join(", ")}`);
   assert.deepEqual(traffic.methods.filter((m) => FETCHES.test(m)), [], "the reader's page asked its core to fetch a link");
 });
@@ -344,7 +344,7 @@ test("phone: holding a card, or its row, offers the link and its domain", async 
   await sheetOffersTheLink("the row's words");
   await p.keyboard.press("Escape");
 
-  const outside = [...traffic.hosts].filter((h) => h !== "127.0.0.1" && h !== "localhost");
+  const outside = [...traffic.hosts].filter((h) => h !== "127.0.0.1" && h !== "localhost" && !h.endsWith(".localhost"));
   assert.deepEqual(outside, [], `the reader's phone page contacted ${outside.join(", ")}`);
 });
 

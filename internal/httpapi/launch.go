@@ -247,7 +247,7 @@ func (s *Server) HandleLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	origin := r.Header.Get("Origin")
-	if s.token() == "" || origin == "" || !localOrigin(origin) {
+	if s.token() == "" || origin == "" || !s.originOK(origin) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

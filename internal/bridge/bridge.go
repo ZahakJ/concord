@@ -57,6 +57,12 @@ type Bridge struct {
 	// self-update restart hands to the new image so open pages keep working
 	// (restart_unix.go).
 	CarryToken func() string
+	// WebAddressPerLaunch and SetWebAddressPerLaunch, set by the browser build
+	// when it serves its own origin (main_web_origin.go), read and change the
+	// "new address every launch" setting. Nil elsewhere: the setting is not
+	// offered.
+	WebAddressPerLaunch    func() bool
+	SetWebAddressPerLaunch func(on bool) error
 	// OnSessionEnd is told whenever the running session ends (Logout,
 	// Close, an unlinked device, a wipe or reset). It is called with mu
 	// held and must not call back into the bridge.
@@ -4810,6 +4816,16 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.AppVersion(), nil
 	case "BootID":
 		return b.BootID(), nil
+	case "WebAddressMode":
+		if b.WebAddressPerLaunch == nil {
+			return map[string]bool{"available": false}, nil
+		}
+		return map[string]bool{"available": true, "perLaunch": b.WebAddressPerLaunch()}, nil
+	case "SetWebAddressPerLaunch":
+		if b.SetWebAddressPerLaunch == nil {
+			return nil, errors.New("this build has no address setting")
+		}
+		return nil, b.SetWebAddressPerLaunch(argBool(args, 0))
 	case "SetGames":
 		var games []appsvc.Game
 		if len(args) > 0 {

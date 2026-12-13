@@ -39,7 +39,7 @@ func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
 	_, _ = w.WriteString(tok)
 	w.Close()
 	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(handOver(t, r)))
-	if got := carriedToken(); got != tok {
+	if got, _ := carriedToken(); got != tok {
 		t.Fatalf("carried token %q", got)
 	}
 	if _, set := os.LookupEnv(bridge.TokenFDEnv); set {
@@ -50,7 +50,7 @@ func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
 	_, _ = w.WriteString("not a token")
 	w.Close()
 	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(handOver(t, r)))
-	if got := carriedToken(); got != "" {
+	if got, _ := carriedToken(); got != "" {
 		t.Errorf("took %q from a descriptor that carried no token", got)
 	}
 
@@ -62,7 +62,7 @@ func TestARestartedCoreTakesTheCarriedToken(t *testing.T) {
 	_, _ = w.WriteString(tok)
 	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(handOver(t, r)))
 	got := make(chan string, 1)
-	go func() { got <- carriedToken() }()
+	go func() { tok, _ := carriedToken(); got <- tok }()
 	select {
 	case g := <-got:
 		if g != tok {
@@ -84,10 +84,27 @@ func TestACarriedDescriptorThatIsNotAPipeIsLeftAlone(t *testing.T) {
 	_, _ = f.WriteString("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	_, _ = f.Seek(0, 0)
 	t.Setenv(bridge.TokenFDEnv, strconv.Itoa(int(f.Fd())))
-	if got := carriedToken(); got != "" {
+	if got, _ := carriedToken(); got != "" {
 		t.Fatal("a token was taken from a regular file")
 	}
 	if _, err := f.Stat(); err != nil {
 		t.Fatalf("the file was closed under its owner: %v", err)
+	}
+}
+
+// With a new address every launch the label is on no disk: the restart hands
+// it over after the token, and a label of the wrong shape is dropped.
+func TestARestartCarriesTheOriginLabel(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	label, _ := newLabel()
+	for in, want := range map[string]string{tok + "\n" + label: label, tok + "\n" + "NOT-A-LABEL": "", tok: ""} {
+		r, w, _ := os.Pipe()
+		_, _ = w.WriteString(in)
+		w.Close()
+		t.Setenv(bridge.TokenFDEnv, strconv.Itoa(handOver(t, r)))
+		got, lab := carriedToken()
+		if got != tok || lab != want {
+			t.Errorf("carried %q, %q; want the token and %q", got, lab, want)
+		}
 	}
 }

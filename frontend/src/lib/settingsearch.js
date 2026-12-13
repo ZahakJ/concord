@@ -13,7 +13,8 @@
 // stops appearing in its page's source. `keys` are the other words somebody
 // might type for the same thing ("dark mode" for Theme). They are search
 // terms, never shown. `when` marks a row only some installs draw ("mobile":
-// a phone; "native": an app with the OS notifier), so a search never offers a
+// a phone; "native": an app with the OS notifier; "ownaddress": the browser
+// build at its own <label>.localhost address), so a search never offers a
 // row the page will not have.
 import { settingsItem } from "./settingsnav.js";
 
@@ -81,6 +82,7 @@ export const SETTINGS_INDEX = [
   { kind: "privacy", title: "Game box art", keys: "steam valve covers" },
   { kind: "privacy", title: "GIF search", keys: "gifs tenor giphy" },
   { kind: "privacy", title: "Require post-quantum delivery", keys: "quantum offline mailbox kem" },
+  { kind: "privacy", title: "New address every launch", keys: "address origin localhost shared computer browser url", when: "ownaddress" },
   { kind: "privacy", title: "Show deleted messages", keys: "deleted trash" },
   { kind: "privacy", title: "Message requests", keys: "requests strangers dm" },
   { kind: "privacy", title: "Blocked users", keys: "block blocked" },

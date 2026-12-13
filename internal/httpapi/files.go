@@ -60,11 +60,11 @@ func (s *Server) fileGuard(w http.ResponseWriter, r *http.Request, wantToken boo
 		return false
 	}
 	if !s.trusted {
-		if !loopbackHost(r.Host) {
+		if s.ownOrigin == "" && !loopbackHost(r.Host) { // with an own origin, OriginGuard checked it
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return false
 		}
-		if o := r.Header.Get("Origin"); !localOrigin(o) && !s.corsOrigins[o] {
+		if o := r.Header.Get("Origin"); !s.originOK(o) && !s.corsOrigins[o] {
 			http.Error(w, "cross-origin request forbidden", http.StatusForbidden)
 			return false
 		}

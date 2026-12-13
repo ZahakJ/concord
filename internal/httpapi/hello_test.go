@@ -126,3 +126,50 @@ func TestHostGuardAllowList(t *testing.T) {
 		}
 	}
 }
+
+// With an origin of its own, only that exact host:port is served; IP
+// literals, localhost and any other label get 421 with nothing in the answer
+// that names the right one. The Origin check narrows to the same origin.
+func TestOriginGuardExactHost(t *testing.T) {
+	const own = "abcdefghijklmnopqrstuvwxya.localhost:8787"
+	h := OriginGuard(own, []string{"mybox.local"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for host, want := range map[string]int{
+		own: 200,
+		"ABCDEFGHIJKLMNOPQRSTUVWXYA.localhost:8787": 200,
+		"mybox.local:8787":                          200,
+		"127.0.0.1:8787":                            421,
+		"localhost:8787":                            421,
+		"[::1]:8787":                                421,
+		"abcdefghijklmnopqrstuvwxya.localhost:8788": 421,
+		"zzzzzzzzzzzzzzzzzzzzzzzzza.localhost:8787": 421,
+		"abcdefghijklmnopqrstuvwxya.localhost":      421,
+		"evil.example:8787":                         421,
+		"":                                          421,
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("Host %q: status %d, want %d", host, w.Code, want)
+		}
+		if w.Code == 421 && strings.Contains(w.Body.String(), "abcdefghij") {
+			t.Errorf("Host %q: the refusal names the label", host)
+		}
+	}
+	s := &Server{}
+	s.SetOwnOrigin("http://"+own, []string{"mybox.local"})
+	for o, want := range map[string]bool{
+		"":                         true,
+		"http://" + own:            true,
+		"http://127.0.0.1:8787":    false,
+		"http://localhost:8787":    false,
+		"http://mybox.local:8787":  true,
+		"http://evil.example:8787": false,
+		"https://" + own:           false,
+	} {
+		if got := s.originOK(o); got != want {
+			t.Errorf("originOK(%q) = %v", o, got)
+		}
+	}
+}

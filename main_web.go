@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -53,16 +54,21 @@ const usage = `Usage: concord [flag]
 Starts Concord and opens it in your web browser. The interface is served on a
 local address that is printed at startup; the access token itself is never
 printed. The browser is opened with a one-time link, and while Concord runs
-  curl --unix-socket $XDG_RUNTIME_DIR/concord/launch-<addr>.sock http://launch/code
-prints a fresh one-time code to open http://<addr>/?c=<code> with (the startup
-line names the socket). Without XDG_RUNTIME_DIR there is no such socket.
+  curl --unix-socket $XDG_RUNTIME_DIR/concord/launch-<addr>.sock http://launch/url
+prints a fresh one-time address to open (http://launch/code prints the code
+alone; the startup line names the socket). Without XDG_RUNTIME_DIR there is
+no such socket.
 
 Flags:
   --version  print the version and exit
   --help     print this help and exit
 
 Environment:
-  CONCORD_WEB_ADDR      address to serve the interface on (default 127.0.0.1:8787)
+  CONCORD_WEB_ADDR      address to serve the interface on (default 127.0.0.1:8787);
+                        on loopback the page is served at its own address,
+                        http://<label>.localhost:<port>/
+  CONCORD_WEB_ORIGIN    "ip" to serve the page at http://<CONCORD_WEB_ADDR>/
+                        instead (scripts, browsers without .localhost)
   CONCORD_NO_OPEN       set to anything to print the address without opening
                         a browser
   CONCORD_API_TOKEN     use this access token instead of a fresh random one;
@@ -122,7 +128,8 @@ func main() {
 	}
 	// A self-update restart (bridge.RestartApp) hands the token the pages
 	// already hold to this image, so they reconnect instead of being refused.
-	if carried := carriedToken(); carried != "" && !pinned {
+	carried, carriedLabel := carriedToken()
+	if carried != "" && !pinned {
 		token = carried
 	}
 	if token == "" {
@@ -162,6 +169,29 @@ func main() {
 	b.CarryToken = srv.Token
 	defer srv.Bridge().Close()
 
+	// The page's own origin, http://<label>.localhost:<port>/
+	// (main_web_origin.go), unless CONCORD_WEB_ORIGIN=ip or the address is not
+	// loopback.
+	labelled := labelledAddr(addr, os.Getenv("CONCORD_WEB_ORIGIN"))
+	var origin *originRun
+	if labelled {
+		o, err := startOrigin(addr, carriedLabel, carried != "")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "concord:", err)
+			os.Exit(1)
+		}
+		origin = o
+		b.CarryToken = func() string {
+			// The label goes along only when no disk holds it (perLaunch).
+			if origin.perLaunch {
+				return srv.Token() + "\n" + origin.label
+			}
+			return srv.Token()
+		}
+		b.WebAddressPerLaunch = origin.perLaunchSetting
+		b.SetWebAddressPerLaunch = origin.setPerLaunch
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rpc", srv.HandleRPC)
 	mux.HandleFunc("/events", srv.HandleEvents)
@@ -186,10 +216,17 @@ func main() {
 	// (frontend/src/main.js). A code is all that reaches the browser's command
 	// line, a terminal or a launcher, and it is spent or dead within minutes.
 	sock, isSock := socketPath(addr)
-	ln, err := listen(addr)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "concord:", err)
-		os.Exit(1)
+	var lns []net.Listener
+	hostport := addr // what the page's address names: host:port
+	if origin != nil {
+		lns, hostport = origin.listeners, origin.hostport
+	} else {
+		ln, err := listen(addr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "concord:", err)
+			os.Exit(1)
+		}
+		lns = []net.Listener{ln}
 	}
 	if tokenFile != "" {
 		if err := writeTokenFile(tokenFile, token); err != nil {
@@ -205,7 +242,7 @@ func main() {
 	// pinned token.
 	launchSock := ""
 	if run := os.Getenv("XDG_RUNTIME_DIR"); run != "" && !isSock {
-		if p, stopLaunch, err := serveLaunchSocket(run, addr, srv.MintLaunchCode); err != nil {
+		if p, stopLaunch, err := serveLaunchSocketAt(run, addr, "http://"+hostport, srv.MintLaunchCode); err != nil {
 			fmt.Fprintln(os.Stderr, "concord: launch socket:", err)
 		} else {
 			launchSock = p
@@ -217,9 +254,9 @@ func main() {
 	case isSock:
 		fmt.Printf("Concord is running — unix socket %s\n", sock)
 	case tokenFile != "":
-		fmt.Printf("Concord is running — http://%s (token in %s)\n", addr, tokenFile)
+		fmt.Printf("Concord is running — http://%s (token in %s)\n", hostport, tokenFile)
 	default:
-		fmt.Println(startupLine(addr, launchSock, stdoutIsTerminal(), srv.MintLaunchCode))
+		fmt.Println(startupLine(hostport, launchSock, stdoutIsTerminal(), srv.MintLaunchCode))
 	}
 	// Unlock from a file when asked: a service then comes up signed in, and
 	// stays signed in across a self-update's re-exec (same environment). Runs
@@ -240,14 +277,29 @@ func main() {
 		}()
 	}
 	if os.Getenv("CONCORD_NO_OPEN") == "" && !isSock {
-		go openBrowser("http://" + addr + "/?c=" + srv.MintLaunchCode())
+		go openBrowser("http://" + hostport + "/?c=" + srv.MintLaunchCode())
 	}
-	if !isSock {
+	extra := httpapi.ParseHosts(os.Getenv("CONCORD_WEB_HOSTS"))
+	switch {
+	case origin != nil:
+		// Only the page's own host:port (internal/httpapi/host.go): no IP
+		// literal, so a tab on the old origin is told Concord moved.
+		srv.SetOwnOrigin("http://"+hostport, extra)
+		httpSrv.Handler = httpapi.OriginGuard(hostport, extra, mux)
+	case !isSock:
 		// DNS rebinding (internal/httpapi/host.go). The port is the one bound,
 		// so CONCORD_WEB_ADDR=127.0.0.1:0 guards the port it was given.
-		httpSrv.Handler = httpapi.HostGuard(ln.Addr().String(), httpapi.ParseHosts(os.Getenv("CONCORD_WEB_HOSTS")), mux)
+		httpSrv.Handler = httpapi.HostGuard(lns[0].Addr().String(), extra, mux)
 	}
-	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+	for _, ln := range lns[1:] {
+		go func() {
+			if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				fmt.Fprintln(os.Stderr, "concord:", err)
+				os.Exit(1)
+			}
+		}()
+	}
+	if err := httpSrv.Serve(lns[0]); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintln(os.Stderr, "concord:", err)
 		os.Exit(1)
 	}

@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -187,6 +188,15 @@ var (
 // symlink planted there would otherwise have us chmod, and serve from, a
 // directory of someone else's choosing.
 func serveLaunchSocket(runDir, addr string, mint func() string) (path string, stop func(), err error) {
+	return serveLaunchSocketAt(runDir, addr, "http://"+addr, mint)
+}
+
+// serveLaunchSocketAt is serveLaunchSocket for a page served at base
+// ("http://<label>.localhost:<port>", main_web_origin.go). The socket is still
+// named for the configured addr, so a launcher finds the running copy even
+// when it had to take another port; GET /url answers the whole address to
+// open, base/?c=<code>, since a launcher cannot build it from addr any more.
+func serveLaunchSocketAt(runDir, addr, base string, mint func() string) (path string, stop func(), err error) {
 	if err := checkRuntimeDir(runDir); err != nil {
 		return "", nil, err
 	}
@@ -226,6 +236,10 @@ func serveLaunchSocket(runDir, addr string, mint func() string) (path string, st
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(w, mint()+"\n")
 	})
+	mux.HandleFunc("/url", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, base+"/?c="+mint()+"\n")
+	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	var once sync.Once
@@ -242,9 +256,11 @@ func serveLaunchSocket(runDir, addr string, mint func() string) (path string, st
 // its launch socket in <runDir>/concord, and returns the address to open with
 // it. False when nothing answers there: no runtime directory, a unix-socket
 // listener, no socket, a stale one, or a directory or socket that is not this
-// user's. The address opened is built from addr, never from the answer, and
-// the answer must look like a code this program mints (32 hex digits), so a
-// socket that is not ours can at worst fail to open anything.
+// user's. The answer to GET /url is opened only if it has exactly the shape
+// this program makes (launchURLOK): http, a <label>.localhost name or addr
+// itself, a port, and ?c= with a 32-hex-digit code; so a socket that is not
+// ours can at worst open a loopback page that is not Concord. A copy too old
+// to answer /url is asked for /code, and the address is built from addr.
 func openRunning(runDir, addr string) (string, bool) {
 	if runDir == "" || strings.HasPrefix(addr, unixPrefix) {
 		return "", false
@@ -271,28 +287,74 @@ func openRunning(runDir, addr string) (string, bool) {
 			},
 		},
 	}
-	resp, err := client.Get("http://launch/code")
-	if err != nil {
+	get := func(path string) (string, int) {
+		resp, err := client.Get("http://launch" + path)
+		if err != nil {
+			return "", 0
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 256))
+		if err != nil {
+			return "", 0
+		}
+		return strings.TrimSpace(string(b)), resp.StatusCode
+	}
+	u, status := get("/url")
+	if status == http.StatusOK {
+		if !launchURLOK(u, addr) {
+			return "", false
+		}
+		return u, true
+	}
+	if status != http.StatusNotFound {
 		return "", false
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	code, status := get("/code")
+	if status != http.StatusOK || !launchCodeOK(code) {
 		return "", false
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 128))
-	if err != nil {
-		return "", false
-	}
-	code := strings.TrimSpace(string(b))
+	return "http://" + addr + "/?c=" + code, true
+}
+
+// launchCodeOK: 32 lowercase hex digits, what MintLaunchCode makes.
+func launchCodeOK(code string) bool {
 	if len(code) != 32 {
-		return "", false
+		return false
 	}
 	for _, c := range code {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return "", false
+			return false
 		}
 	}
-	return "http://" + addr + "/?c=" + code, true
+	return true
+}
+
+// launchURLOK reports whether u is an address the launch socket of a copy
+// configured on addr may hand out: http://<label>.localhost:<port>/?c=<code>,
+// or http://<addr>/?c=<code> for one serving the IP-literal origin.
+func launchURLOK(u, addr string) bool {
+	const scheme = "http://"
+	if !strings.HasPrefix(u, scheme) {
+		return false
+	}
+	rest := u[len(scheme):]
+	host, query, ok := strings.Cut(rest, "/?c=")
+	if !ok || !launchCodeOK(query) {
+		return false
+	}
+	if host == addr {
+		return true
+	}
+	name, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return false
+	}
+	label, ok := strings.CutSuffix(name, ".localhost")
+	if !ok || !validLabel(label) {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n > 0 && n < 65536 && strconv.Itoa(n) == port
 }
 
 // launchAddrName is a listen address as it appears in the launch socket's

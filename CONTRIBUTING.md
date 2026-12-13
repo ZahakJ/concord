@@ -127,9 +127,13 @@ You can also drive a peer without a browser. The UI talks to the core over a
 small JSON-RPC endpoint, and so can you. `make peers` pins one token for the
 run and prints it. A standalone binary mints a random token and never prints
 it: it opens the browser with a single-use launch code (`?c=`), and a launcher
-gets a fresh one from `$XDG_RUNTIME_DIR/concord/launch-<addr>.sock` (`curl
---unix-socket <sock> http://launch/code`), which answers only its own user and
-which the startup line names. Open `http://<addr>/?c=<code>` with it.
+gets a fresh address from `$XDG_RUNTIME_DIR/concord/launch-<addr>.sock`
+(`curl --unix-socket <sock> http://launch/url`), which answers only its own
+user and which the startup line names. The address is the page's own,
+`http://<label>.localhost:<port>/?c=<code>` (main_web_origin.go): on a
+loopback address the binary serves nothing else, and answers any other Host,
+127.0.0.1 included, with 421. `make peers` and the other scripts that curl a
+port set `CONCORD_WEB_ORIGIN=ip`, which keeps the plain `http://<addr>/`.
 `/launch` refuses a request without a loopback `Origin`, which the page's
 fetch always sends; that stops only clients that send none, since any program
 can set the header. The real check comes after: a code redeemed a second time

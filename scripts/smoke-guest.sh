@@ -10,6 +10,10 @@
 # Requirements: node, npm, chromium (CHROMIUM=... to override), and a
 # playwright-core install (PLAYWRIGHT_CORE=<path>, see smoke-guest.mjs).
 set -euo pipefail
+# These scripts talk to each core at 127.0.0.1:<port> (curl, page.goto), so
+# the cores keep the IP-literal origin rather than their own
+# <label>.localhost address (main_web_origin.go).
+export CONCORD_WEB_ORIGIN=ip
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
