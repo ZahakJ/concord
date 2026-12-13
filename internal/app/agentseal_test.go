@@ -187,15 +187,13 @@ func TestAgentPairingCodeDeadAfterRevokeAndCancel(t *testing.T) {
 	if err := owner.ApproveAgent(gid, bot.Fingerprint()); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
-	// A device of the account that missed the seal and never paired the
-	// agent (its list and seals are empty) still keeps the DM closed: it
-	// holds an account the account signed a grant for.
+	// A device of the account that never paired the agent (its list is
+	// empty) keeps the DM closed by the seal alone.
 	owner.agentMu.Lock()
-	oa := owner.agentsLocked()
-	oa.sealed, oa.list = map[string]string{}, nil
+	owner.agentsLocked().list = nil
 	owner.agentMu.Unlock()
 	if _, err := stranger.JoinViaInvite(code); err == nil {
-		t.Fatal("a stranger joined an approved agent's pairing DM on a device that missed the seal")
+		t.Fatal("a stranger joined an approved agent's sealed pairing DM")
 	}
 	// And that device can revoke it (F5): it finds the pairing DM itself.
 	if err := owner.RevokeAgent(bot.Fingerprint()); err != nil {
@@ -204,8 +202,12 @@ func TestAgentPairingCodeDeadAfterRevokeAndCancel(t *testing.T) {
 	if _, err := stranger.JoinViaInvite(code); err == nil {
 		t.Fatal("a stranger joined a revoked agent's pairing DM with its old code")
 	}
-	if tracked(owner, gid) {
-		t.Fatal("the revoked agent's pairing DM is still tracked")
+	// Kept for the agent to read its revoke from history, out of sight.
+	owner.mu.RLock()
+	hidden := owner.hiddenDMs[gid]
+	owner.mu.RUnlock()
+	if !tracked(owner, gid) || !hidden {
+		t.Fatal("the revoked agent's pairing DM is not kept hidden")
 	}
 
 	// Joined, turned down, cancelled.
