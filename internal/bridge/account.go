@@ -37,6 +37,7 @@ const (
 	CodeConfirmStale        = "confirm-stale"         // the start-over confirmation is spent, expired, or for what the device held before; nothing was deleted
 	CodeKeystoreBusy        = "keystore-busy"         // another window or process holds the keystore; nothing was deleted; try again
 	CodeNotesArriving       = "notes-arriving"        // no Notes on this device yet; the account's is expected from another device for a few seconds more
+	CodeAppLocked           = "app-locked"            // the App Lock gate is closed; a session is open behind it
 )
 
 // Why a running core has no session, for a window that had one. A fresh

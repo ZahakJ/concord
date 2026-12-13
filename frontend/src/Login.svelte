@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { api } from "./lib/api.js";
   import { S, flash, humanError, setPref } from "./lib/state.svelte.js";
   import { errorField } from "./lib/errors.js";
@@ -15,6 +15,8 @@
   import { foundName, keepTypedArgs, restoreStep } from "./lib/restoreprofile.js";
   import { eraseWordMatches, replaceEraseLabel, replaceEraseReady } from "./lib/eraseword.js";
   import { pushLayer } from "./lib/navstack.svelte.js";
+  import { askIdentity, askFew, wakeableSleep, OFFER_RESTART_AFTER } from "./lib/identityprobe.js";
+  import { canRestartApp, restartApp } from "./lib/restartapp.js";
   import EraseConfirm from "./EraseConfirm.svelte";
   import Icon from "./Icon.svelte";
   import PassphraseField from "./PassphraseField.svelte";
@@ -41,6 +43,31 @@
   let busy = $state(false);
   let hasIdentity = $state(true); // assume until checked, then correct
   let checked = $state(false);
+  // The core has not answered whether there is an account yet: how many
+  // tries have gone unanswered (0 while the first is out), and the last
+  // reason. Until it answers, the screen says so and offers Retry, never the
+  // create form (lib/identityprobe.js).
+  let coreMisses = $state(0);
+  let coreWhy = $state("");
+  let restarting = $state(false);
+  const retryWait = wakeableSleep();
+  let unmounted = false;
+  onDestroy(() => {
+    unmounted = true;
+    retryWait.wake();
+  });
+  function retryNow() {
+    coreWhy = "";
+    retryWait.wake();
+  }
+  async function restartConcord() {
+    if (restarting) return;
+    restarting = true;
+    if (!(await restartApp(window))) {
+      restarting = false;
+      coreWhy = "Concord couldn't restart itself. Close it from the app switcher and open it again.";
+    }
+  }
 
   // enter() is the ONLY way this screen leaves, and all seven paths out of it
   // go through here.
@@ -713,17 +740,24 @@
   }
 
   onMount(async () => {
-    try {
-      hasIdentity = await api.hasIdentity();
-    } catch {
-      hasIdentity = false;
-    }
+    // An error is never "no account": only the core's own false shows the
+    // create screen. Everything else is retried while the screen says it is
+    // waiting (see the !checked branch below).
+    const has = await askIdentity(() => api.hasIdentity(), {
+      sleep: retryWait.sleep,
+      stopped: () => unmounted,
+      onMiss: (n, err) => {
+        coreMisses = n;
+        coreWhy = err?.timeout ? "" : err?.offline ? "" : humanError(err);
+      },
+    });
+    if (has === null) return;
+    hasIdentity = has;
+    coreMisses = 0;
+    coreWhy = "";
     if (hasIdentity) {
-      try {
-        device = await api.lockedAccount();
-      } catch {
-        device = null;
-      }
+      // Only the account's name on the unlock card: a few tries, then none.
+      device = await askFew(() => api.lockedAccount(), { sleep: retryWait.sleep });
     } else {
       try {
         const v = await api.strandedData();
@@ -1096,7 +1130,20 @@
     {/if}
 
     {#if !checked}
-      <p class="muted">Loading…</p>
+      {#if coreMisses === 0}
+        <p class="muted" role="status">Starting Concord…</p>
+      {:else}
+        <div class="core-away" role="status" data-testid="core-away">
+          <p class="muted">Can't reach Concord's core. Retrying…</p>
+          {#if coreWhy}<p class="muted small">{coreWhy}</p>{/if}
+          <button class="primary" type="button" onclick={retryNow}>Retry</button>
+          {#if coreMisses >= OFFER_RESTART_AFTER && canRestartApp(window)}
+            <button type="button" onclick={restartConcord} disabled={restarting}>
+              {restarting ? "Restarting…" : "Restart Concord"}
+            </button>
+          {/if}
+        </div>
+      {/if}
     {:else if stranded && !confirmingReset}
       <p class="muted">{stranded.body}</p>
       {#if quitAsked}
@@ -1891,6 +1938,11 @@
   }
   .muted {
     color: var(--text-muted);
+  }
+  .core-away {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
   }
   .field-lbl {
     margin: var(--sp-2) 0 -6px;

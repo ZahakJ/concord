@@ -58,27 +58,36 @@ final class AppLockTimer {
         Node n = NodeHolder.get();
         if (n == null) return;
         Context app = ctx.getApplicationContext();
-        new Thread(() -> {
+        // On the core-call thread, behind any engage still queued there, so a
+        // gate closed at screen-off is closed before this opens it.
+        CoreCalls.run("applock-open", () -> {
             try {
                 if (gated(n)) BioUnlock.openSilently(app, n);
             } catch (Exception ignored) {
                 // the page's own unlock covers it
             }
-        }, "concord-applock").start();
+        });
     }
 
-    /** Closes the gate now. */
+    /**
+     * Closes the gate now. Called on the main thread (the screen-off receiver,
+     * the background timer, onStop), so the core is asked on the core-call
+     * thread: EngageAppLock takes the bridge's lock, and a main thread waiting
+     * on a busy core is an ANR (CoreCalls).
+     */
     static void engage() {
         PickerPlugin.lockNow();
-        Node n = NodeHolder.get();
-        if (n == null) return;
-        try {
-            n.engageAppLock();
-        } catch (Exception ignored) {
-        }
-        // Again once the gate is shut: an open that passed the gate check
-        // just before it closed is caught here.
-        PickerPlugin.lockNow();
+        CoreCalls.run("applock-engage", () -> {
+            Node n = NodeHolder.get();
+            if (n == null) return;
+            try {
+                n.engageAppLock();
+            } catch (Exception ignored) {
+            }
+            // Again once the gate is shut: an open that passed the gate check
+            // just before it closed is caught here.
+            PickerPlugin.lockNow();
+        });
     }
 
     /**

@@ -274,6 +274,16 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve();
     }
 
+    /**
+     * Restart Concord in a new process: the page's "Restart Concord", offered when the core has stopped answering.
+     * Resolves just before the process goes (AppRestart).
+     */
+    @PluginMethod
+    public void restartApp(PluginCall call) {
+        if (AppRestart.restart(getActivity())) call.resolve();
+        else call.reject("Concord could not restart itself");
+    }
+
     // App visibility → core cadence. Called from MainActivity.onStart/onStop
     // (NOT from JS: the WebView's own timers are throttled precisely when this
     // matters, so the native lifecycle is the only reliable messenger). Off
@@ -281,8 +291,11 @@ public class ConcordCorePlugin extends Plugin {
     // discovery/sync loops so the radio can sleep; connections and message
     // delivery stay up. See Node.SetForeground.
     static void setForeground(boolean fg) {
-        Node n = NodeHolder.get();
-        if (n != null) n.setForeground(fg);
+        // Off the main thread: it takes the bridge's lock (CoreCalls).
+        CoreCalls.run("setForeground", () -> {
+            Node n = NodeHolder.get();
+            if (n != null) n.setForeground(fg);
+        });
     }
 
     // "Stay connected": run a foreground service so Android keeps this process

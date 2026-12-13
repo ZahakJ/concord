@@ -1,6 +1,11 @@
 package app.concord.mobile;
 
+import android.app.Activity;
 import android.net.Uri;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.ViewGroup;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -113,6 +118,31 @@ final class FrameGuard extends BridgeWebViewClient {
         } catch (IOException e) {
             return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, new ByteArrayInputStream(new byte[0]));
         }
+    }
+
+    // Process-wide: the count must outlive the activity a reload recreates.
+    static final RendererRecovery RECOVERY = new RendererRecovery();
+
+    /**
+     * The renderer died (crashed, or the system killed it for memory). Unhandled, Android kills the whole app with
+     * it, core and call included; and the dead WebView can never draw again. So: say it is handled, take the dead
+     * WebView off the screen, and rebuild the activity, which builds a new WebView and loads the page afresh. The
+     * page's boot asks the plugin for the core (ConcordCorePlugin.start), which returns the running one, and
+     * nothing on the page asks the core anything before that. A renderer that keeps dying restarts the process
+     * instead (RendererRecovery).
+     */
+    @Override
+    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+        super.onRenderProcessGone(view, detail);
+        boolean crashed = detail != null && detail.didCrash();
+        RendererRecovery.Action next = RECOVERY.died(SystemClock.elapsedRealtime());
+        Log.w("ConcordRenderer", "renderer gone (" + (crashed ? "crashed" : "killed") + "); " + next);
+        Activity a = bridge.getActivity();
+        if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+        if (a == null || a.isFinishing() || a.isDestroyed()) return true;
+        if (next == RendererRecovery.Action.RESTART && AppRestart.restart(a)) return true;
+        a.recreate();
+        return true;
     }
 
     @Override

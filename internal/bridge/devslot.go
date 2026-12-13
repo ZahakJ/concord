@@ -24,9 +24,11 @@ const enrolWindow = 60 * time.Second
 
 var (
 	// ErrAppLocked is every RPC but SessionState while the App Lock gate is
-	// closed.
-	ErrAppLocked  = errors.New("bridge: Concord is locked; unlock with your fingerprint")
-	errEnrolProof = errors.New("bridge: enter your passphrase to turn on fingerprint unlock")
+	// closed. It carries a code: a page that reloads behind the gate (the
+	// phone killed its renderer) must tell "locked by App Lock" from "no
+	// account here", and it does that by the code, never by the sentence.
+	ErrAppLocked  error = &CodedError{Code: CodeAppLocked, Msg: "bridge: Concord is locked; unlock with your fingerprint"}
+	errEnrolProof       = errors.New("bridge: enter your passphrase to turn on fingerprint unlock")
 )
 
 // gateAllows reports whether method may run while the gate is closed:
@@ -37,10 +39,14 @@ var (
 // may use those methods to reach a peer.
 // BootID, which names this run of the core and nothing in it, passes too: a
 // page behind the gate still has to learn that the core restarted.
+// HasIdentity passes for the same kind of reason: whether this device holds a
+// keystore is already in SessionState's answer, and a page that reloaded
+// behind the gate and was refused it once showed "Create your account" over
+// an unlocked account.
 // None of these reads anything the gate protects.
 func (b *Bridge) gateAllows(method string) bool {
 	switch method {
-	case "SessionState", "Logout", "LeaveVoice", "UnpeekVoice", "MarkRead", "BootID":
+	case "SessionState", "HasIdentity", "Logout", "LeaveVoice", "UnpeekVoice", "MarkRead", "BootID":
 		return true
 	case "SignalCall", "RelaySignal", "CallIceServers", "CallRelayFor", "VoiceBeat", "VoiceSeats", "SetVoicePeekState":
 		return b.inCall()

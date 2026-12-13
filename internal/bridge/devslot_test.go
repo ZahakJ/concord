@@ -495,3 +495,26 @@ func TestLeavingAllVoiceClosesTheGateBehindTheCall(t *testing.T) {
 	}
 	b.LeaveAllVoice() // nothing left to leave: a no-op
 }
+
+// A page that reloads behind the gate (the phone killed the WebView's renderer
+// while App Lock was closed) asks whether this device has an account before
+// anything else. It used to be refused, and the page read the refusal as "no",
+// showing "Create your account" over an unlocked account. HasIdentity passes
+// the gate, and everything refused carries a code the page can branch on.
+func TestAPageReloadedBehindTheGateStillSeesTheAccount(t *testing.T) {
+	b := slotBridge(t)
+	slotID, u := newSecret()
+	if err := b.EnrolDeviceSecret(slotID, clone(u), ""); err != nil {
+		t.Fatal(err)
+	}
+	b.EngageAppLock()
+	v, err := b.Dispatch("HasIdentity", nil)
+	if err != nil || v != true {
+		t.Fatalf("HasIdentity behind the gate: %v, %v; want true", v, err)
+	}
+	_, err = b.Dispatch("Session", nil)
+	var coded *CodedError
+	if !errors.As(err, &coded) || coded.Code != CodeAppLocked || !errors.Is(err, ErrAppLocked) {
+		t.Fatalf("Session behind the gate: %v; want the app-locked code", err)
+	}
+}
