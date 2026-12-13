@@ -858,6 +858,27 @@
     openCal = cur;
   });
 
+  // While this page holds a call that a reload would end, the sealed store
+  // holds a note of it, freshened every half minute; leaving on purpose
+  // clears it. The note is read once, after the next unlock (below).
+  let notedCall = "";
+  $effect(() => {
+    const ch = S.ready && pageLeavesCalls() ? S.voice?.channelId || "" : "";
+    return untrack(() => {
+      if (ch) {
+        const note = () => acct.setItem("concord.leftCall", JSON.stringify({ channelId: ch, at: Date.now() }));
+        note();
+        notedCall = ch;
+        const t = setInterval(note, 30000);
+        return () => clearInterval(t);
+      }
+      if (notedCall) {
+        acct.removeItem("concord.leftCall");
+        notedCall = "";
+      }
+    });
+  });
+
   // After a reload mid-call: the call we were in, offered back once.
   let rejoin = $state("");
   let rejoinChecked = false;
@@ -971,12 +992,11 @@
     //
     // A reload is a leave too, and it used to be a silent one: the page came
     // back on #general with nothing to say you were in a call a second ago.
-    // The note is the account's (which call), so it goes to the sealed store
-    // with whatever else is pending, not to the tab's storage; the two-minute
-    // window below is the line between "offer to put you back" and "you
-    // closed it". It is written whenever this page leaves a call by going
-    // away, even when the goodbye could not be sent (the key held while the
-    // core was unreachable): the reloaded page offers Rejoin either way.
+    // The note is the account's (which call), so it lives in the sealed store,
+    // not the tab's storage. It is written while the call is up (the effect
+    // below), so a reload does not have to win a race to the core with it;
+    // pagehide only freshens it. The two-minute window above is the line
+    // between "offer to put you back" and "you closed it".
     addEventListener("pagehide", () => {
       const ch = S.voice?.channelId || "";
       if (!ch || !pageLeavesCalls()) return;

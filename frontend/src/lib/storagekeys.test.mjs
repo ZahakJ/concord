@@ -36,7 +36,11 @@ const INDIRECT = {
 // Template keys: the static prefix, and the file that may build it.
 const TEMPLATES = { "src/lib/state.svelte.js": ["concord.look."] };
 
-const allowed = (store, k) => Object.hasOwn(store === "sessionStorage" ? DEVICE_SESSION : DEVICE_LOCAL, k);
+// Keys a module adds to the allowlist itself (allowDeviceKey), resolved from
+// its own constants: the core's key, which only lib/api.js may name.
+const REGISTERED = new Set();
+const REGISTRANTS = {};
+const allowed = (store, k) => (store === "sessionStorage" ? Object.hasOwn(DEVICE_SESSION, k) : Object.hasOwn(DEVICE_LOCAL, k) || REGISTERED.has(k));
 
 const problems = [];
 let calls = 0;
@@ -47,6 +51,12 @@ for (const file of files) {
   const text = readFileSync(file, "utf8").replace(/^\s*\/\/.*$/gm, "");
   const consts = new Map();
   for (const m of text.matchAll(/const\s+([A-Za-z_$][\w$]*)\s*=\s*"([^"]*)"/g)) consts.set(m[1], m[2]);
+  for (const m of text.matchAll(/allowDeviceKey\(\s*([A-Za-z_$][\w$]*)\s*,/g)) {
+    if (consts.has(m[1])) {
+      REGISTERED.add(consts.get(m[1]));
+      (REGISTRANTS[rel] ||= []).push(consts.get(m[1]));
+    }
+  }
 
   for (const m of text.matchAll(/\b(localStorage|sessionStorage)\.(getItem|setItem|removeItem)\(\s*([^,)]+)/g)) {
     calls++;
