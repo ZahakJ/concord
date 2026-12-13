@@ -42,6 +42,7 @@ Commands (concord <command> --help for more):
   send       send a message          reply   reply to a message
   react      react to a message      edit    change one of your messages
   search     search every chat       watch   follow new messages live
+  rpcs       the methods a bot may call  call  call one (docs/BOTS.md)
 
 Flags:
   --status   unlock (or create) the identity, print its fingerprint and exit;
@@ -50,6 +51,9 @@ Flags:
              with a small command prompt on stdin
   --bot      unlock the identity, join the network and speak newline-delimited
              JSON on stdin/stdout (docs/BOTS.md)
+  --allow    with --bot: the actions it may take, as command and method
+             names, or "all"; the default is the typed commands and no call
+  --allow-file  with --bot: read the --allow list from a file
   --bridge   run this profile as a guild's Discord bridge (docs/DISCORD-BRIDGE.md);
              --bridge setup asks for the bot token and keeps it sealed here
   --version  print the version and exit
@@ -65,6 +69,9 @@ Environment:
 `
 
 func main() {
+	if len(os.Args) > 1 && rpcCommands[os.Args[1]] {
+		os.Exit(runRPCCommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && chatCommands[os.Args[1]] {
 		os.Exit(runChatCommand(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
@@ -81,6 +88,8 @@ func main() {
 	serve := fs.Bool("serve", false, "boot identity + networking and run until interrupted (headless)")
 	botMode := fs.Bool("bot", false, "boot identity + networking and speak newline-delimited JSON on stdin/stdout (see docs/BOTS.md)")
 	bridgeMode := fs.Bool("bridge", false, "run this profile as a guild's Discord bridge; `--bridge setup` stores the bot token (see docs/DISCORD-BRIDGE.md)")
+	allowFlag := fs.String("allow", "", "with --bot: the actions this bot may take, comma-separated command and method names, or \"all\" (default: the typed commands; see docs/BOTS.md)")
+	allowFile := fs.String("allow-file", "", "with --bot: read the --allow list from this file")
 	fs.Bool("status", false, "boot identity and print status, then exit (default mode)")
 	if done, code := cli.Parse(fs, os.Args[1:], "headless", usage, os.Stdout, os.Stderr); done {
 		os.Exit(code)
@@ -91,7 +100,7 @@ func main() {
 	case *bridgeMode:
 		err = runBridge(fs.Args())
 	case *botMode:
-		err = runBot()
+		err = runBot(*allowFlag, *allowFile)
 	case *serve:
 		err = runServe()
 	default:
