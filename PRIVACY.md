@@ -262,6 +262,13 @@ display it, which leaves its details behind; when it cannot, it is sent as a
 file and cleaned as below. See [`internal/imgmeta/`](internal/imgmeta/imgmeta.go) and
 [`internal/app/imageclean.go`](internal/app/imageclean.go).
 
+A photo in a chat is also scaled down to 2048 pixels on its long edge and
+encoded again, with a 480-pixel preview sent beside it, unless you choose
+"Send original" for it. The new copy is made from the pixels and carries only
+the colour profile and the orientation tag; "Send original" sends your
+picture's own pixels, cleaned as above. See
+[`internal/imgscale/`](internal/imgscale/imgscale.go).
+
 MP4 and MOV videos, HEIC, HEIF and AVIF pictures sent as files, and M4A audio
 lose their location, camera make and model, dates and other stored details
 before they are sent. A video also loses its tracks that are neither picture

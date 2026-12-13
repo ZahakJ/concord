@@ -41,18 +41,44 @@ function b64urlDecode(s) {
   }
 }
 
+// A picture's preview (internal/app/imagescale.go) rides right after its
+// token as an [lp] rider, the token every release since v0.61 removes from a
+// body and draws nothing from:
+//
+//   [lp](concord://lp/v1/<base64url of [{"pv":"<full id>","i":{"b":"<id>","k":"<keys>","t":"jpeg"}}]>)
+//
+// Older builds show the full picture and nothing else. Here the preview is
+// fetched first (Attachment.svelte). Everything in it is checked to the same
+// shapes a token's fields have; anything else is no preview.
+//
+// parsePreviews maps a full picture's blob id to its preview
+// {blobId, keys, subtype}, from the riders in a body (riderRefs, below).
+export function parsePreviews(content) {
+  const out = new Map();
+  for (const r of riderRefs(content)) {
+    if (!HEX64.test(r.pv || "") || out.has(r.pv)) continue;
+    const b = riderBlob(r.i, ["jpeg", "png"]);
+    if (!b || b.blobId === r.pv) continue;
+    out.set(r.pv, b);
+  }
+  return out;
+}
+
 // parseAttachTokens returns inline IMAGE tokens
-// [{blobId, keys, subtype, w, h, spoiler, name, desc}]. v1 tokens fill the
-// group 1-5 slots and v2 the 6-13 ones, so which alternative matched is simply
-// which half is defined.
+// [{blobId, keys, subtype, w, h, spoiler, name, desc, preview}]. v1 tokens
+// fill the group 1-5 slots and v2 the 6-13 ones, so which alternative matched
+// is simply which half is defined. preview is the picture's preview, or null.
 export function parseAttachTokens(content) {
   const out = [];
+  const previews = content.includes("[lp](") ? parsePreviews(content) : null;
+  const pv = (id) => previews?.get(id) || null;
   for (const m of content.matchAll(ATTACH_RE)) {
     if (m[1]) {
-      out.push({ blobId: m[1], keys: m[2], subtype: m[3], w: +m[4], h: +m[5], spoiler: false, card: false, name: "", desc: "" });
+      out.push({ blobId: m[1], keys: m[2], subtype: m[3], w: +m[4], h: +m[5], spoiler: false, card: false, name: "", desc: "", preview: pv(m[1]) });
     } else {
       const flags = +m[11] || 0;
       out.push({
+        preview: pv(m[6]),
         blobId: m[6],
         keys: m[7],
         subtype: m[8],
@@ -234,8 +260,20 @@ export function loadAttachment(channelId, tok) {
 // cachedAttachment is the decrypted picture this renderer already holds for a
 // blob, or "". It never fetches: the gallery's tiles draw only what the feed
 // or the viewer has already opened, and a placeholder otherwise.
-export function cachedAttachment(blobId) {
-  return settled.get(blobId) || "";
+// A picture whose preview is all that has been fetched answers with the
+// preview, which is what a gallery tile or a quoted thumbnail needs; full
+// asks for the full picture only.
+export function cachedAttachment(blobId, full = false) {
+  return settled.get(blobId) || (full ? "" : settledPreview.get(blobId)) || "";
+}
+
+// notePreview records the preview drawn for a full picture's blob id.
+const settledPreview = new Map(); // full blobId -> preview dataURL
+export function notePreview(fullId, src) {
+  if (!src) return;
+  settledPreview.set(fullId, src);
+  if (settledPreview.size > CACHE_MAX) settledPreview.delete(settledPreview.keys().next().value);
+  for (const fn of cachedListeners) fn(fullId);
 }
 
 // onAttachmentCached calls fn(blobId) each time a picture lands in the cache,

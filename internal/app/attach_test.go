@@ -10,12 +10,15 @@ import (
 	stdimage "image"
 	"image/png"
 	"math"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
 )
+
+var imageTokenOnlyRe = regexp.MustCompile(`!\[image\]\(concord://attach/v[12]/[^)\s]*\)`)
 
 // TestAttachmentSendAndFetch is the attachments acceptance test: A sends an
 // image as an encrypted blob reference; B (who never held the bytes) resolves
@@ -53,15 +56,20 @@ func TestAttachmentSendAndFetch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendAttachment: %v", err)
 	}
-	if len(msg.Content) > 512 || !strings.Contains(msg.Content, "concord://attach/v1/") {
-		t.Fatalf("token not compact: %d bytes: %.120s", len(msg.Content), msg.Content)
+	// The picture's token and, after it, its preview's rider (imagescale.go).
+	token := imageTokenOnlyRe.FindString(msg.Content)
+	if len(token) > 256 || !strings.Contains(token, "concord://attach/v1/") {
+		t.Fatalf("token not compact: %d bytes: %.120s", len(token), msg.Content)
+	}
+	if rider := strings.TrimPrefix(msg.Content, token); len(rider) > 400 {
+		t.Fatalf("preview rider not compact: %d bytes", len(rider))
 	}
 
 	// B receives the tiny token over gossip...
 	waitUntil(t, 20*time.Second, func() bool { return rb.has(msg.Content) }, "B never received the token message")
 
 	// ...and resolves it to the original bytes by fetching the blob from A.
-	parts := strings.Split(strings.TrimSuffix(strings.SplitAfter(msg.Content, "concord://attach/v1/")[1], ")"), "/")
+	parts := strings.Split(strings.TrimSuffix(strings.SplitAfter(token, "concord://attach/v1/")[1], ")"), "/")
 	blobID, keys := parts[0], parts[1]
 	got, err := b.FetchAttachment(channel, blobID, keys, "png")
 	if err != nil {

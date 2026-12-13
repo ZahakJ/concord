@@ -2192,6 +2192,55 @@ and TIFF, raw, JPEG XL and JPEG 2000 pictures are held for the person's choice
 the core (`FileGoesAsIs`, from the file's first 64 KiB) and shows a line
 saying so before the send.
 
+**Pictures are made smaller, then previewed.** Right after cleaning, a chat
+picture goes through `internal/imgscale` (`internal/app/imagescale.go`). A JPEG
+or PNG longer than 2048 pixels on its long edge is scaled down to 2048 by
+averaging the area each output pixel covers, in linear light with
+premultiplied alpha, and encoded again: JPEG at quality 85, PNG for a PNG (a
+screenshot keeps its edges and its transparency). A JPEG inside the limit but
+over 1 MiB is re-encoded at quality 85 and kept only if that made it smaller.
+The colour profile and the orientation tag are copied across from the
+cleaned header, so the picture looks and stands as it did; nothing else
+survives, because the output is encoded from pixels, and the stripper runs
+over it again regardless. GIF, WebP and APNG go as they are: an animation
+stays one, and the standard library has no WebP encoder, so JPEG is what
+every target decodes. A photo may come in at up to 25 MiB to be scaled; what
+is sealed is held to the 5 MiB inline cap. "Send original" in the composer
+(`SendOriginalAttachment`) skips the scaling and the re-encode for that one
+picture, and its metadata is removed all the same.
+
+Decoding is the part that reads hostile bytes, so it is bounded before it
+starts and while it runs. The header is read first, and a picture over 16384
+pixels on a side or 50 megapixels in all is never decoded: a few kilobytes of
+PNG can claim a picture that takes gigabytes. One decode runs at a time in the
+process, so a burst of sends costs one picture's memory, not many. Each call
+has a 20-second deadline, past which its result is dropped. A decoder panic
+is recovered. Whatever goes wrong, the cleaned picture is sent as it would
+have been before this existed.
+
+A picture that is still well over the preview's size (its long edge over 720
+pixels, and over 96 KiB unless it was just scaled) gets a preview 480 pixels
+on its long edge, a JPEG at quality 72 (PNG when it has transparency), sealed
+as a blob of its own. The image token is not changed, so every build shows
+the full picture. The preview is named in a rider right after the token:
+
+    ![image](concord://attach/v1/...)[lp](concord://lp/v1/<base64url JSON>)
+    JSON: [{"pv":"<full blob id>","i":{"b":"<preview blob id>","k":"<keys>","t":"jpeg"}}]
+
+The `[lp]` rider is the retired link-preview form. Every release since v0.61
+removes it wherever a body is shown and draws nothing from it, and those
+releases' stores already read `i.b` out of it as a blob the message names
+(`store.BlobIDsIn`), so an older member keeps and serves the preview blob like
+any other while showing only the full picture. Builds before v0.61 print the
+rider as text under the picture. It is inside the same signed, MLS-encrypted
+message as the token, and the preview is content-addressed like any blob, so
+it is as authentic as the picture it stands for. Receivers
+(`frontend/src/Attachment.svelte`) draw the preview first, and fetch the full
+picture when it is opened, saved or copied, or when at least half of it is on
+screen and the frame is wider in device pixels than the preview: a fast scroll
+past a channel of photos costs only their previews. A rider whose fields do
+not have a token's shapes is no preview.
+
 **A video carries its own poster.** While a video waits in the composer, the
 renderer draws a poster from its first good frame (`frontend/src/lib/poster.js`:
 a few moments in the first seconds are tried and the first that is neither

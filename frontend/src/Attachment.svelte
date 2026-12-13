@@ -10,6 +10,8 @@
   import MediaViewer from "./MediaViewer.svelte";
   import {
     loadAttachment,
+    cachedAttachment,
+    notePreview,
     copyImageToClipboard,
     saveImageSrc,
     unavailableNote,
@@ -59,7 +61,7 @@
         icon: "copy",
         onClick: async () => {
           try {
-            await copyImageToClipboard(src);
+            await copyImageToClipboard(await full().catch(() => src));
             flash("Image copied", "success");
           } catch (err) {
             flash(`Couldn't copy image: ${humanError(err)}`, "error");
@@ -85,7 +87,7 @@
       // itself and never has to know it came from an encrypted attachment.
       // Still offered next to "Edit meme": one fixes this meme, the other
       // starts a fresh one on top of the flattened result.
-      { label: "Make a meme", icon: "spark", onClick: () => (S.modal = { kind: "meme", src }) },
+      { label: "Make a meme", icon: "spark", onClick: async () => (S.modal = { kind: "meme", src: await full().catch(() => src) }) },
     ]);
   }
 
@@ -141,16 +143,85 @@
     return { w: Math.round(tok.w * scale), h: Math.round(tok.h * scale) };
   });
 
+  // Preview first (internal/app/imagescale.go): a picture that carries one
+  // draws its ~480px preview at once, and the full picture is fetched only
+  // when it is opened, saved or copied, or when it is on screen at a size the
+  // preview cannot fill without going soft. `sharp` says src is the full one.
+  let sharp = $state(false);
+  let fullP = null;
   async function fetchNow() {
     state = "loading";
+    sharp = false;
+    fullP = null;
+    const have = cachedAttachment(tok.blobId, true);
     try {
-      src = await loadAttachment(channelId, tok);
+      if (!have && tok.preview) {
+        try {
+          src = await loadAttachment(channelId, tok.preview);
+          notePreview(tok.blobId, src);
+          state = "done";
+          return;
+        } catch {
+          // No member holds the preview (an older build that never indexed
+          // it, say): the full picture is what there is.
+        }
+      }
+      src = have || (await loadAttachment(channelId, tok));
+      sharp = true;
       state = "done";
     } catch (err) {
       errMsg = String(err?.message || err);
       state = "error";
     }
   }
+
+  // full: the full picture, swapped in once it has decoded so the preview
+  // never blinks out. Resolves to its data URL.
+  function full() {
+    if (sharp) return Promise.resolve(src);
+    if (!fullP) {
+      const id = tok.blobId;
+      fullP = loadAttachment(channelId, tok).then(async (u) => {
+        try {
+          const im = new Image();
+          im.src = u;
+          await im.decode();
+        } catch {
+          // Shown anyway; the browser decodes it when it paints.
+        }
+        if (tok.blobId === id) {
+          src = u;
+          sharp = true;
+        }
+        return u;
+      });
+      fullP.catch(() => (fullP = null));
+    }
+    return fullP;
+  }
+
+  // On screen, and wider in device pixels than the preview: fetch the full
+  // picture. Half the frame must be visible, so a fast scroll past a channel
+  // of photos costs previews only.
+  $effect(() => {
+    if (state !== "done" || sharp || hidden || !frameEl || typeof IntersectionObserver === "undefined") return;
+    const el = frameEl;
+    const io = new IntersectionObserver(
+      (es) => {
+        if (!es.some((e) => e.isIntersecting)) return;
+        const img = el.querySelector("img");
+        const need = el.clientWidth * (window.devicePixelRatio || 1);
+        const have = img?.naturalWidth || 0;
+        if (!have || need > have * 1.1) {
+          io.disconnect();
+          full().catch(() => {});
+        }
+      },
+      { threshold: 0.5 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  });
 
   // Refetch only when this is genuinely a different blob.
   //
@@ -213,13 +284,13 @@
   });
 
   async function saveThis() {
-    const how = await saveImageSrc(src, tok.name || `concord-${(tok.blobId || "image").slice(0, 8)}.png`);
+    const how = await saveImageSrc(await full().catch(() => src), tok.name || `concord-${(tok.blobId || "image").slice(0, 8)}.png`);
     if (how === "gallery") flash("Saved to your gallery", "success");
     else if (!how) flash("Couldn't save that image");
   }
   async function copyThis() {
     try {
-      await copyImageToClipboard(src);
+      await copyImageToClipboard(await full().catch(() => src));
       flash("Image copied", "success");
     } catch (err) {
       flash(`Couldn't copy image: ${humanError(err)}`, "error");
@@ -249,6 +320,7 @@
       menu: imageMenu,
       save: saveThis,
       copy: copyThis,
+      load: () => full().catch(() => {}),
     });
   });
   function siblings() {
@@ -260,12 +332,17 @@
   let set = $state([]);
   let at = $state(0);
   function openLightbox() {
+    full().catch(() => {});
     const list = tile ? siblings() : [];
     set = list.length ? list : [frameEl];
     at = Math.max(0, set.indexOf(frameEl));
     lightbox = true;
   }
   const cur = $derived(lightbox ? frameEntry(set[at]) : null);
+  // The picture the viewer is on is shown full, whichever sibling it is.
+  $effect(() => {
+    cur?.load?.();
+  });
   const viewItem = $derived.by(() => {
     const e = cur;
     if (!e) return null;

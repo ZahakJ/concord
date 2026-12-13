@@ -36,8 +36,40 @@ export function stagedImage({ id, dataUrl, w, h, fileName = "" }) {
     name: "",
     origName: fileName,
     desc: "",
+    original: false,
   };
 }
+
+// The core scales a JPEG or PNG down to SEND_EDGE on its long edge before it
+// is sealed (internal/imgscale), unless "Send original" is on. An original is
+// held to the inline cap as it is; a picture to be scaled may come in at up
+// to SCALE_IN_MAX_BYTES. GIF and WebP go as they are.
+export const SEND_EDGE = 2048;
+export const ORIGINAL_MAX_BYTES = 5 * 1024 * 1024;
+export const SCALE_IN_MAX_BYTES = 25 * 1024 * 1024;
+
+const scalable = (a) => /^data:image\/(jpeg|png)[;,]/.test(String(a?.dataUrl || ""));
+
+// sentSize: the size a staged picture will have once sent, {w, h, scaled}.
+export function sentSize(a) {
+  const w = +a?.w || 0;
+  const h = +a?.h || 0;
+  const long = Math.max(w, h);
+  if (a?.original || !scalable(a) || long <= SEND_EDGE) return { w, h, scaled: false };
+  const k = SEND_EDGE / long;
+  return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)), scaled: true };
+}
+
+// canSendOriginal: whether "Send original" is open to this staged picture.
+// It only means something for one the core would scale, and an original over
+// the inline cap would be refused.
+export function canSendOriginal(a) {
+  return scalable(a) && Math.max(+a?.w || 0, +a?.h || 0) > SEND_EDGE && (a?.bytes || 0) <= ORIGINAL_MAX_BYTES;
+}
+
+// sendsOriginal: what the send path is told. A toggle left on for a picture
+// that cannot go as an original is not honoured.
+export const sendsOriginal = (a) => !!a?.original && canSendOriginal(a);
 
 // How many bytes this attachment will actually cost, from the data URL that
 // will be sent — NOT the size of the file that was picked. An image is often
