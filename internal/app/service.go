@@ -603,6 +603,8 @@ type Service struct {
 	// because sharing one keyspace between two content-addressed namespaces is
 	// a collision waiting for somebody to reuse an id.
 	chronicleFlight singleflight.Group
+	// bridgePolicies caches each guild's Discord-bridge policy (bridgepolicy.go).
+	bridgePolicies bridgePolicyCache
 	// chronNamed remembers which guild archive named each picture on the
 	// archive pages read lately, so a picture fetched for one of them can be
 	// pinned (chroniclepins.go). Guarded by chronNamedMu.

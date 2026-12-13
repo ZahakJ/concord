@@ -668,6 +668,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	s.dmInviteMu.Unlock()
 	s.persistDMState()
 	_ = s.store.DeleteGuild(guildID)
+	s.bridgePolicies.drop(guildID)
 	s.reapOrphanFiles()
 	// The arrival floor goes with the history it was floored under. It is
 	// written once per guild, so a stamp that outlived the leave would floor a
@@ -1888,6 +1889,13 @@ func (s *Service) sendScheduled(channelID, content, replyTo string) (domain.Mess
 //
 // msgID, when set, is the message's id (SendMessageOnce); otherwise a fresh one.
 func (s *Service) sendCore(channelID, content, kind, replyTo, guestName, dir string, beforePublish func(domain.Message) error, markRead bool, msgID string) (domain.Message, error) {
+	return s.sendCoreWith(channelID, content, kind, replyTo, guestName, dir, beforePublish, markRead, msgID, nil)
+}
+
+// sendCoreWith is sendCore with prep, which may set what the author signs
+// (a mirrored message's original time and origin, mirror.go) after the row is
+// made and before it is signed.
+func (s *Service) sendCoreWith(channelID, content, kind, replyTo, guestName, dir string, beforePublish func(domain.Message) error, markRead bool, msgID string, prep func(*domain.Message)) (domain.Message, error) {
 	s.mu.RLock()
 	guildID, ok := s.channelToGuild[channelID]
 	var groupID []byte
@@ -1985,6 +1993,9 @@ func (s *Service) sendCore(channelID, content, kind, replyTo, guestName, dir str
 		msg.Dir = domain.EditDirToken(dir)
 	} else {
 		msg.Dir = domain.ValidDir(dir)
+	}
+	if prep != nil {
+		prep(&msg)
 	}
 	// Sign the message as its author, before anything encrypts or stores it.
 	// MLS already proves who sent this frame; the signature is what survives the
@@ -2861,6 +2872,11 @@ type guildMeta struct {
 	// owner's link_table, a member's link_claim or link_unlink. Raw for the
 	// same reason as Chronicle; each proves itself, so any member may relay.
 	LinkRecord json.RawMessage `json:"linkRecord,omitempty"`
+	// BridgePolicy carries the owner-signed bridge policy (bridgepolicy.go),
+	// and Persona a bridge-signed persona record (mirror.go), verbatim for the
+	// reason Chronicle is. An older build ignores both types.
+	BridgePolicy json.RawMessage `json:"bridgePolicy,omitempty"`
+	Persona      json.RawMessage `json:"persona,omitempty"`
 	// guild_profile: icon/banner/description (Name reused from above).
 	GuildIcon        string `json:"gIcon,omitempty"`
 	GuildBanner      string `json:"gBanner,omitempty"`
@@ -4497,6 +4513,14 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		s.applyStoryMeta(guildID, actor, m)
 	case "story_del":
 		s.applyStoryDelMeta(guildID, actor, m)
+	case "bridge_policy":
+		// Owner-signed; any member may relay it. The owner check is in
+		// ingestBridgePolicy, shared with the sync path.
+		s.applyBridgePolicyMeta(guildID, m)
+	case "persona":
+		// Bridge-signed; any member may relay it. Taken only from the key the
+		// policy in force names (ingestPersona).
+		s.applyPersonaMeta(guildID, m)
 	case "chronicle":
 		// A history archive's manifest. The authenticated actor is deliberately
 		// not passed on: unlike a story, which speaks for its author, an archive
@@ -4964,11 +4988,26 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 	if m.Kind == "" {
 		s.learnNameHint(senderFpr, m.Name)
 	}
+	// A Discord origin is the sender's claim to speak for somebody else, and
+	// is kept only from the bridge the owner named (mirror.go).
+	s.screenOrigin(guildID, &m, true)
 	inserted, err := s.store.SaveMessage(m)
 	if err != nil {
 		return
 	}
 	if !inserted {
+		// The row may have reached us first by a relay that dropped its
+		// origin; this frame is the sender's own, so the origin goes on it.
+		if len(m.Origin) > 0 {
+			if _, err := checkOrigin(m, m.Origin, time.Now()); err == nil {
+				if added, _ := s.store.AddMessageOrigin(m); added {
+					if full, ok, err := s.store.MessageByID(m.ID); err == nil && ok {
+						full.Backfill = true
+						s.emitMessage(full)
+					}
+				}
+			}
+		}
 		// Duplicate: gossip re-delivery, or a catch-up that got here first. In
 		// the second case the row may be held marked — relayed and unsigned —
 		// and this frame is the proof it lacked: MLS just authenticated its
@@ -4982,6 +5021,11 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 			}
 		}
 		return // otherwise stay silent
+	}
+	// A mirrored message written on Discord more than two minutes ago is
+	// catch-up: shown, never chimed or counted as news (3.1).
+	if len(m.Origin) > 0 && mirrorBackfill(s.MirrorOf(m), time.Now()) {
+		m.Backfill = true
 	}
 	s.emitMessage(m)
 	s.noteDelivered(m)

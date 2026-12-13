@@ -19,6 +19,17 @@
   // avatar/header, hover timestamp). The action bar is keyboard-reachable
   // (focus-within) with labelled icon buttons.
   import BotBadge from "./BotBadge.svelte";
+  import MirrorMark from "./MirrorMark.svelte";
+  import PersonaCard from "./PersonaCard.svelte";
+  import {
+    isMirrored,
+    isUnattributed,
+    mirrorTip,
+    personaCard,
+    originalTime,
+    UNATTRIBUTED_LABEL,
+    UNATTRIBUTED_TIP,
+  } from "./lib/mirror.js";
   import Icon from "./Icon.svelte";
   import EditHistory from "./EditHistory.svelte";
   import { showUnsignedMark, UNSIGNED_TIP, UNSIGNED_LABEL } from "./lib/unsigned.js";
@@ -107,6 +118,7 @@
     alertWordIn,
     keySurface,
     focusComposer,
+    tintFor,
   } from "./lib/state.svelte.js";
   import { clampToBytes, TITLE_MAX_BYTES } from "./lib/postdraft.js";
   import { humanError } from "./lib/errors.js";
@@ -997,6 +1009,15 @@
   }
 
   const isOwn = $derived(m.sender === S.identity.fingerprint && m.kind !== "guest");
+  // A row the guild's bridge mirrored from Discord (lib/mirror.js): drawn
+  // under the Discord author's name and portrait, at the time it was written
+  // there, always with the Discord mark. The core decided it; a member's
+  // forged origin never gets here as one.
+  const mirror = $derived(isMirrored(m));
+  const unattributed = $derived(isUnattributed(m));
+  const persona = $derived(mirror ? personaCard(m) : null);
+  const mirrorStamp = $derived(mirror ? mirrorTip(m) : "");
+  let personaOpen = $state(false);
   const unsignedMark = $derived(showUnsignedMark(m, S.identity.fingerprint));
 
   // Moderator reveal of a deleted GUILD message (lib/reveal.js): never in a
@@ -1054,7 +1075,7 @@
   }
 
   const menuTitle = $derived(
-    `${guest ? guestName : announce ? announceGuild?.name || "Guild" : nameFor(m.sender, m.senderName)} · ${shortWhen(Date.parse(m.sent), clockOpts())}`,
+    `${guest ? guestName : announce ? announceGuild?.name || "Guild" : mirror ? m.mirror.name : nameFor(m.sender, m.senderName)} · ${shortWhen(Date.parse(m.sent), clockOpts())}`,
   );
 
   // Start a thread from this message: a forum post IS a thread channel under
@@ -1416,6 +1437,19 @@
           size={avSize}
         />
       </span>
+    {:else if mirror}
+      <!-- The Discord author's face, from the persona record the bridge
+           published; the colour comes from the name, as an archived author's
+           does, so two people without a picture are still two people. -->
+      <button
+        class="av-btn"
+        use:tooltip={`${m.mirror.name} on Discord`}
+        aria-label="{m.mirror.name} on Discord"
+        aria-expanded={personaOpen}
+        onclick={() => (personaOpen = !personaOpen)}
+      >
+        <Avatar name={m.mirror.name} image={persona?.avatar || ""} color={tintFor(m.mirror.name)} size={avSize} />
+      </button>
     {:else}
       <button
         class="av-btn"
@@ -1452,6 +1486,14 @@
           >
             <Icon name="megaphone" size={10} /> Announcement
           </span>
+        {:else if mirror}
+          <button
+            class="sender mirror-sender"
+            aria-expanded={personaOpen}
+            onclick={() => (personaOpen = !personaOpen)}>{m.mirror.name}</button
+          >
+          {#if m.mirror.bot}<BotBadge title="A bot on Discord" />{/if}
+          <MirrorMark tip={mirrorStamp} />
         {:else}
           <button
             class="sender"
@@ -1460,6 +1502,13 @@
             >{nameFor(m.sender, m.senderName)}</button
           >
           {#if mem?.bot}<BotBadge />{/if}
+          {#if unattributed}
+            <!-- The bridge said this came from Discord and the claim did not
+                 check out: the bridge's own row, saying so (3.1 rule 2). -->
+            <span class="unattributed-mark" role="img" use:tooltip={UNATTRIBUTED_TIP} aria-label={UNATTRIBUTED_LABEL}
+              ><Icon name="info" size={11} /> {UNATTRIBUTED_LABEL}</span
+            >
+          {/if}
           <!-- The raw fingerprint used to sit on EVERY row (clutter, and
                meaningless on your own messages). Verification lives in the
                profile card now; here we show only a small check for a verified
@@ -1472,7 +1521,7 @@
         {/if}
         <span
           class="muted time"
-          use:tooltip={{ text: new Date(m.sent).toLocaleString() }}>{fmtTime(m.sent)}</span
+          use:tooltip={{ text: mirror ? mirrorStamp : new Date(m.sent).toLocaleString() }}>{fmtTime(mirror ? originalTime(m).toISOString() : m.sent)}</span
         >
         {#if m.pinned}<span class="pin-mark" role="img" use:tooltip={"Pinned"} aria-label="Pinned"
             ><Icon name="pin" size={11} /></span
@@ -1498,6 +1547,10 @@
       <span class="pin-mark inline" role="img" use:tooltip={"Pinned"} aria-label="Pinned"
         ><Icon name="pin" size={11} /></span
       >
+    {/if}
+
+    {#if mirror && personaOpen && persona}
+      <PersonaCard card={persona} onclose={() => (personaOpen = false)} />
     {/if}
 
     {#if m.replyTo && !compact}
@@ -2313,6 +2366,20 @@
      not the problem, the absence of one is") rather than a banner. A backfilled
      channel can be hundreds of rows deep, and a shouting badge on every one of
      them would be read as chrome and stop being read at all. */
+  /* The bridge's own row whose Discord origin did not check out: a quiet
+     warning-tinted note beside the name, worded, since a bare glyph on a row
+     that otherwise looks like the bridge talking would explain nothing. */
+  .unattributed-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    font-size: var(--fs-micro);
+    color: var(--warn-text, var(--text-faint));
+  }
+  .mirror-sender {
+    color: var(--text);
+  }
   .unsigned-mark {
     display: inline-flex;
     align-items: center;

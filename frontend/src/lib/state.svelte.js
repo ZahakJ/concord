@@ -6,6 +6,7 @@ import { tick, untrack } from "svelte";
 import { closeGuildSwitcher } from "./guildswitch.svelte.js";
 import { MOM } from "./momentsunseen.svelte.js";
 import { api, clientID, on, onStreamFirstOpen, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
+import { authorName } from "./mirror.js";
 import { notify, retract, wantsPermissionPrompt, trayPosts, asksLazily, sendNativePolicy } from "./notify.js";
 import { createPolicySync } from "./nativepolicy.js";
 import { draftIn, noteDraft } from "./drafts.svelte.js";
@@ -4542,7 +4543,7 @@ export function sourceLabelFor(channelId) {
 export async function forwardMessage(m, destChannelId) {
   // Name who wrote it, not only where: forwarded on, the words otherwise
   // read as the forwarder's own.
-  const author = m.kind === "guest" ? m.senderName : nameFor(m.sender, m.senderName);
+  const author = m.kind === "guest" ? m.senderName : authorName(m, nameFor);
   const attribution = `↪ Forwarded from ${sourceLabelFor(m.channelId)}${author ? ` · ${author}` : ""}`;
   const body = `> ${attribution}\n${m.content}`;
   await api.sendMessage(destChannelId, body, "");

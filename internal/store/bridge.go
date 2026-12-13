@@ -1,0 +1,322 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/ZahakJ/concord/internal/domain"
+)
+
+// The Discord bridge's records (docs/DISCORD-BRIDGE.md 1.3, 3.1, 3.2).
+//
+// bridge_policies holds, per guild and network, the newest owner-signed policy
+// this device accepted, as the exact bytes that arrived: the signature covers
+// those bytes, and every load verifies them again (app/bridgepolicy.go).
+//
+// bridge_personas holds, per guild, network and persona id, the newest
+// bridge-signed persona record, raw for the same reason. signer is the bridge
+// key that signed it, so a persona outlives nothing: when the policy names a
+// different bridge, the records the old one signed stop being read.
+//
+// message_origins holds a mirrored message's origin field (app/mirror.go) by
+// message id, sealed at rest under the body key like the body itself. It is
+// the claim the sender made, kept as it arrived; whether a client honours it
+// is decided at the moment of drawing, against the policy in force then. A
+// table of its own rather than a column on messages, so the rows of every
+// guild without a bridge are byte for byte what they were (the secure-delete
+// guarantees are measured on those rows), and triggers drop an origin with
+// its message: when the row is deleted, pruned or tombstoned.
+
+// MaxOriginBytes bounds a stored origin. The field is a handful of short
+// strings and a signature; anything larger is not an origin.
+const MaxOriginBytes = 1024
+
+func (s *Store) migrateBridge() error {
+	if _, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS bridge_policies (
+  guild_id  TEXT NOT NULL,
+  net       TEXT NOT NULL,
+  seq       INTEGER NOT NULL,
+  raw       BLOB NOT NULL,
+  PRIMARY KEY (guild_id, net)
+);
+CREATE TABLE IF NOT EXISTS bridge_personas (
+  guild_id  TEXT NOT NULL,
+  net       TEXT NOT NULL,
+  pid       TEXT NOT NULL,
+  seq       INTEGER NOT NULL,
+  signer    BLOB NOT NULL,
+  raw       BLOB NOT NULL,
+  dg        TEXT NOT NULL,
+  at        INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, net, pid)
+);
+CREATE TABLE IF NOT EXISTS message_origins (
+  id   TEXT PRIMARY KEY,
+  enc  BLOB NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS message_origins_on_delete AFTER DELETE ON messages
+BEGIN
+  DELETE FROM message_origins WHERE id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS message_origins_on_tombstone AFTER UPDATE OF deleted ON messages
+WHEN NEW.deleted != 0
+BEGIN
+  DELETE FROM message_origins WHERE id = NEW.id;
+END`); err != nil {
+		return fmt.Errorf("store: migrate bridge: %w", err)
+	}
+	return nil
+}
+
+// writeOrigin stores a new row's origin, sealed. A tombstone keeps none: the
+// claim goes with the words it was about.
+func (s *Store) writeOrigin(q querier, m domain.Message) error {
+	if len(m.Origin) == 0 || m.Deleted || len(m.Origin) > MaxOriginBytes {
+		return nil
+	}
+	enc, err := s.sealBlob(m.Origin)
+	if err != nil {
+		return err
+	}
+	_, err = q.Exec(`INSERT INTO message_origins (id, enc) VALUES (?, ?) ON CONFLICT(id) DO NOTHING`, m.ID, enc)
+	return err
+}
+
+// AddMessageOrigin gives a row we already hold the origin a later copy of it
+// carried, when the row has none. The row must be the same message: same id,
+// channel, sender and timestamp. The caller has checked the origin's signature
+// against that sender; this only refuses to overwrite.
+func (s *Store) AddMessageOrigin(m domain.Message) (bool, error) {
+	if len(m.Origin) == 0 || len(m.Origin) > MaxOriginBytes {
+		return false, nil
+	}
+	enc, err := s.sealBlob(m.Origin)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.db.Exec(`INSERT INTO message_origins (id, enc)
+		SELECT id, ? FROM messages WHERE id = ? AND channel_id = ? AND sender = ? AND sent = ? AND deleted = 0
+		ON CONFLICT(id) DO NOTHING`,
+		enc, m.ID, m.ChannelID, m.Sender, m.Sent.UnixNano())
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// MessageOrigins returns the stored origin of each of ids that has one.
+func (s *Store) MessageOrigins(ids []string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for len(ids) > 0 {
+		n := min(len(ids), 400)
+		batch := ids[:n]
+		ids = ids[n:]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := s.db.Query(`SELECT id, enc FROM message_origins WHERE id IN (?`+
+			strings.Repeat(",?", len(batch)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var enc []byte
+			if err := rows.Scan(&id, &enc); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if raw, err := s.openBlob(enc); err == nil {
+				out[id] = raw
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// BridgePolicyRow is one stored policy.
+type BridgePolicyRow struct {
+	GuildID, Net string
+	Seq          int64
+	Raw          []byte
+}
+
+// BridgePolicy returns the stored policy for a guild and network.
+func (s *Store) BridgePolicy(guildID, net string) (BridgePolicyRow, bool, error) {
+	r := BridgePolicyRow{GuildID: guildID, Net: net}
+	err := s.db.QueryRow(`SELECT seq, raw FROM bridge_policies WHERE guild_id = ? AND net = ?`, guildID, net).Scan(&r.Seq, &r.Raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	if err != nil {
+		return r, false, err
+	}
+	return r, true, nil
+}
+
+// BridgePolicies returns every stored policy of a guild.
+func (s *Store) BridgePolicies(guildID string) ([]BridgePolicyRow, error) {
+	rows, err := s.db.Query(`SELECT net, seq, raw FROM bridge_policies WHERE guild_id = ? ORDER BY net`, guildID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BridgePolicyRow
+	for rows.Next() {
+		r := BridgePolicyRow{GuildID: guildID}
+		if err := rows.Scan(&r.Net, &r.Seq, &r.Raw); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceBridgePolicy stores r if it is what the caller decided should be
+// current: prevSeq and prevRaw name the row it replaces (prevRaw nil: none).
+// Compare-and-swap, so two policies arriving at once on two lanes cannot both
+// win.
+func (s *Store) ReplaceBridgePolicy(r BridgePolicyRow, prevRaw []byte) (bool, error) {
+	var res sql.Result
+	var err error
+	if prevRaw == nil {
+		res, err = s.db.Exec(`INSERT INTO bridge_policies (guild_id, net, seq, raw) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			r.GuildID, r.Net, r.Seq, r.Raw)
+	} else {
+		res, err = s.db.Exec(`UPDATE bridge_policies SET seq = ?, raw = ? WHERE guild_id = ? AND net = ? AND raw = ?`,
+			r.Seq, r.Raw, r.GuildID, r.Net, prevRaw)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// BridgePersonaRow is one stored persona record.
+type BridgePersonaRow struct {
+	GuildID, Net, PID string
+	Seq               int64
+	Signer            []byte
+	Raw               []byte
+	DG                string // the record's sync digest, computed by the caller
+	At                int64  // unix seconds this device stored it
+}
+
+// BridgePersona returns one stored persona.
+func (s *Store) BridgePersona(guildID, net, pid string) (BridgePersonaRow, bool, error) {
+	r := BridgePersonaRow{GuildID: guildID, Net: net, PID: pid}
+	err := s.db.QueryRow(`SELECT seq, signer, raw, at FROM bridge_personas WHERE guild_id = ? AND net = ? AND pid = ?`,
+		guildID, net, pid).Scan(&r.Seq, &r.Signer, &r.Raw, &r.At)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	if err != nil {
+		return r, false, err
+	}
+	return r, true, nil
+}
+
+// BridgePersonas returns a guild's persona records, newest first, at most
+// limit of them (limit <= 0: all).
+func (s *Store) BridgePersonas(guildID string, limit int) ([]BridgePersonaRow, error) {
+	q := `SELECT net, pid, seq, signer, raw, at FROM bridge_personas WHERE guild_id = ? ORDER BY at DESC, pid`
+	args := []any{guildID}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BridgePersonaRow
+	for rows.Next() {
+		r := BridgePersonaRow{GuildID: guildID}
+		if err := rows.Scan(&r.Net, &r.PID, &r.Seq, &r.Signer, &r.Raw, &r.At); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// CountBridgePersonas is how many persona records a guild holds.
+func (s *Store) CountBridgePersonas(guildID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM bridge_personas WHERE guild_id = ?`, guildID).Scan(&n)
+	return n, err
+}
+
+// SaveBridgePersona stores r when it is newer than the record held for the
+// same persona, or when none is held. A record signed by a different key than
+// the one held replaces it whatever its seq: the caller has checked that r's
+// signer is the bridge in force, so the held one is a former bridge's, and a
+// new bridge numbers its records from its own start.
+func (s *Store) SaveBridgePersona(r BridgePersonaRow) (bool, error) {
+	res, err := s.db.Exec(`INSERT INTO bridge_personas (guild_id, net, pid, seq, signer, raw, dg, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(guild_id, net, pid) DO UPDATE SET seq = excluded.seq, signer = excluded.signer, raw = excluded.raw, dg = excluded.dg, at = excluded.at
+		WHERE excluded.seq > bridge_personas.seq OR excluded.signer != bridge_personas.signer`,
+		r.GuildID, r.Net, r.PID, r.Seq, r.Signer, r.Raw, r.DG, r.At)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// PersonaDigest is one persona record's sync digest, without the record.
+type PersonaDigest struct{ PID, DG string }
+
+// BridgePersonaDigests lists the digest of every persona record a guild
+// holds: what a sync request inventories, at a few dozen bytes a persona.
+func (s *Store) BridgePersonaDigests(guildID string) ([]PersonaDigest, error) {
+	rows, err := s.db.Query(`SELECT pid, dg FROM bridge_personas WHERE guild_id = ? ORDER BY pid`, guildID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PersonaDigest
+	for rows.Next() {
+		var d PersonaDigest
+		if err := rows.Scan(&d.PID, &d.DG); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// BridgePersonasWithPrefix returns the raw persona records of a guild whose
+// pid starts with one of prefixes: the sync buckets a requester lacks.
+func (s *Store) BridgePersonasWithPrefix(guildID string, prefixes []string) ([][]byte, error) {
+	var out [][]byte
+	for _, p := range prefixes {
+		rows, err := s.db.Query(`SELECT raw FROM bridge_personas WHERE guild_id = ? AND substr(pid, 1, ?) = ? ORDER BY pid`,
+			guildID, len(p), p)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, raw)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}

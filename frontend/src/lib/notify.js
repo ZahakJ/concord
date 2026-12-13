@@ -11,6 +11,7 @@
 // we stay silent — the unread badges still light up.
 
 import { plainSnippet } from "./snippet.js";
+import { authorName } from "./mirror.js";
 import { shouldNotify, notificationTitle } from "./notifs.js";
 import { redactNotification, getNotifyMode, trackNotification, retractNotification } from "./notifprivacy.js";
 
@@ -153,7 +154,7 @@ export function notify(m, { selfFpr, direct = false, mention = false, where = {}
   if (!shouldNotify({ hidden: document.hidden, focused: document.hasFocus(), mobile, direct })) return;
 
   const full = {
-    title: notificationTitle({ sender: m.senderName || m.sender.slice(0, 9), mention, ...where }),
+    title: notificationTitle({ sender: authorName(m) || m.sender.slice(0, 9), mention, ...where }),
     // plainSnippet, not previewText: this string is read out by the OS and
     // there is no second chance to render it.
     body: plainSnippet(m.content, 120),

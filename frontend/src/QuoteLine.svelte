@@ -11,18 +11,21 @@
   import Icon from "./Icon.svelte";
   import { plainSnippet } from "./lib/snippet.js";
   import { parseAttachTokens, cachedPicture, onAttachmentCached } from "./lib/attachments.js";
-  import { S, memberByFpr, nameFor, nameColorFor } from "./lib/state.svelte.js";
+  import { S, memberByFpr, nameFor, nameColorFor, tintFor } from "./lib/state.svelte.js";
+  import { authorName, isMirrored } from "./lib/mirror.js";
 
   let { ref = null, kind = "ok", note = "", face = 16 } = $props();
 
   const shown = $derived(kind === "ok" && !!ref);
-  const who = $derived(ref ? nameFor(ref.sender, ref.senderName) : "");
-  const mem = $derived(ref ? memberByFpr(ref.sender) : null);
+  // A mirrored row is quoted under its Discord author, never the bridge.
+  const mirrored = $derived(isMirrored(ref));
+  const who = $derived(ref ? authorName(ref, nameFor) : "");
+  const mem = $derived(ref && !mirrored ? memberByFpr(ref.sender) : null);
   // One letter on a face this small: two crowd a 16px disc into a smudge.
   const initial = $derived(Array.from(who.trim())[0] || "?");
   // Their colour only where the feed paints names in colour (the same pref the
   // author line follows), so the quote never outshouts the byline under it.
-  const ink = $derived(ref && S.prefs?.roleNameColors ? nameColorFor(ref.sender) : "");
+  const ink = $derived(ref && !mirrored && S.prefs?.roleNameColors ? nameColorFor(ref.sender) : "");
 
   // The first picture, unless it is a spoiler or a link card's thumbnail.
   // Only what this device has already decrypted is drawn: the quote never
@@ -57,8 +60,8 @@
       ><Avatar
         name={initial}
         emoji={mem?.emoji || ""}
-        color={mem?.color || ""}
-        image={mem?.avatar || ""}
+        color={mirrored ? tintFor(who) : mem?.color || ""}
+        image={mirrored ? ref.mirror.avatar || "" : mem?.avatar || ""}
         size={face}
       /></span
     >

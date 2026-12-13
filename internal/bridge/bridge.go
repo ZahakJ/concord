@@ -507,6 +507,11 @@ type MessageView struct {
 	// is the serving peer's claim, not a proof. Live messages never carry it.
 	Unverified bool   `json:"unverified,omitempty"`
 	Sent       string `json:"sent"`
+	// Mirror is set on a row the guild's bridge mirrored from Discord and every
+	// rule of docs/DISCORD-BRIDGE.md 3.1 honours: the remote author's name,
+	// portrait and original time, drawn with the Discord mark. Decided by the
+	// core when the row is drawn (app.MirrorViews), never taken from the wire.
+	Mirror *appsvc.MirrorView `json:"mirror,omitempty"`
 }
 
 type MemberView struct {
@@ -1122,7 +1127,9 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 			// A re-emit carries the message's reactions, so this is also how a
 			// blocked account's reaction on somebody else's message would
 			// arrive live.
-			b.OnMessage(withoutBlockedReactions(svc, messageView(m)))
+			v := withoutBlockedReactions(svc, messageView(m))
+			v.Mirror = svc.MirrorOf(m)
+			b.OnMessage(v)
 		}
 	})
 	presence := func(appsvc.PeerPresence) {
@@ -4848,13 +4855,29 @@ func withoutBlockedReactions(svc senderBlocker, v MessageView) MessageView {
 // preference that must not be able to alter it.
 func visibleViews(svc senderBlocker, msgs []domain.Message) []MessageView {
 	out := make([]MessageView, 0, len(msgs))
+	mirrors := mirrorViews(svc, msgs)
 	for _, m := range msgs {
 		if svc.SenderBlocked(m.Sender) {
 			continue
 		}
-		out = append(out, withoutBlockedReactions(svc, messageView(m)))
+		v := withoutBlockedReactions(svc, messageView(m))
+		v.Mirror = mirrors[m.ID]
+		out = append(out, v)
 	}
 	return out
+}
+
+// mirrorResolver is the part of the service that decides which rows are drawn
+// as mirrored from Discord.
+type mirrorResolver interface {
+	MirrorViews(msgs []domain.Message) map[string]*appsvc.MirrorView
+}
+
+func mirrorViews(svc any, msgs []domain.Message) map[string]*appsvc.MirrorView {
+	if r, ok := svc.(mirrorResolver); ok {
+		return r.MirrorViews(msgs)
+	}
+	return nil
 }
 
 func messageView(m domain.Message) MessageView {
@@ -5638,7 +5661,16 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.EditMessage(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4))
 	case "ToggleReaction":
 		return nil, b.ToggleReaction(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3))
+	case "BridgePolicy":
+		return b.BridgePolicy(argStr(args, 0), argStr(args, 1))
+	case "SetBridgePolicy":
+		return b.SetBridgePolicy(argStr(args, 0), argStr(args, 1))
 	default:
+		if e2eDispatch != nil {
+			if v, ok, err := e2eDispatch(b, method, args); ok {
+				return v, err
+			}
+		}
 		return nil, fmt.Errorf("unknown method %q", method)
 	}
 }

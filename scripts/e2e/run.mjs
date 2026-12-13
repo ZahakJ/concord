@@ -118,7 +118,8 @@ try {
       console.error("frontend/dist is missing: run `make e2e` or `npm --prefix frontend run build` first");
       process.exit(2);
     }
-    bin = go(["."], path.join(runDir, "concord-web"));
+    // e2ehooks adds the test-only RPC methods some specs drive (internal/bridge/mirror_e2e.go).
+    bin = go(["-tags", "e2ehooks", "."], path.join(runDir, "concord-web"));
   }
   if (!rdvBin) rdvBin = go(["./cmd/rendezvous"], path.join(runDir, "rendezvous"));
   if (!cliBin) cliBin = go(["./cmd/concord"], path.join(runDir, "concord"));

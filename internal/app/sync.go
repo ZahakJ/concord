@@ -179,6 +179,11 @@ type syncPayload struct {
 	LinkTable   json.RawMessage   `json:"linkTable,omitempty"`
 	LinkClaims  []json.RawMessage `json:"linkClaims,omitempty"`
 	LinkUnlinks []json.RawMessage `json:"linkUnlinks,omitempty"`
+	// BridgePolicies (owner-signed) and BridgePersonas (bridge-signed) are the
+	// Discord bridge's records (bridgepolicy.go, mirror.go), raw for the
+	// reason Chronicles is. Older builds ignore both.
+	BridgePolicies []json.RawMessage `json:"bpol,omitempty"`
+	BridgePersonas []json.RawMessage `json:"bper,omitempty"`
 	// Space names the responder's change numbering, and Through says, per
 	// channel, how far through it this payload reached (see syncMarks). Sent
 	// only to a requester that keeps marks; absent from older responders.
@@ -281,6 +286,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	// profile refresh withheld (it still reaches them from the owner, a
 	// SyncHost, or its author), never a wrong write.
 	src.selfTrusted = s.trustedSyncSource(guild.ID, src.selfFpr)
+	src.bridgePersonas = s.personasForSync(guild.ID, req.Have)
 	var space string
 	if req.Marks != nil {
 		space, _ = s.store.SyncSpace()
@@ -302,6 +308,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 			if err != nil || len(msgs) == 0 {
 				continue
 			}
+			s.attachOrigins(msgs)
 			src.channels = append(src.channels, syncChannelRows{id: ch.ID, rows: msgs})
 			continue
 		}
@@ -324,6 +331,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 		if err != nil {
 			continue
 		}
+		s.attachOrigins(page.Msgs)
 		var held map[string]bool
 		if hs := req.Marks.Held[ch.ID]; len(hs) > 0 {
 			held = make(map[string]bool, len(hs))
@@ -1302,6 +1310,12 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	// Archive links after the archive they point into, for the same reason.
 	s.applySyncedLinks(guildID, payload.LinkTable, payload.LinkClaims, payload.LinkUnlinks)
 
+	// The bridge policy after the governance ops for the chronicle's reason
+	// (it is the effective owner's), and its personas after it, since they are
+	// taken only from the bridge it names.
+	s.applySyncedBridgePolicies(guildID, payload.BridgePolicies)
+	s.applySyncedPersonas(guildID, payload.BridgePersonas)
+
 	// Stories: the responder attests NOTHING for these — this payload is just
 	// whatever the serving member's disk says, and "trusted" above only covers
 	// mutating state we already hold. Each record must prove itself: the
@@ -1373,6 +1387,8 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 				refused++
 				continue
 			}
+			// An origin is kept from a relay only when it proves itself.
+			s.screenOrigin(guildID, &m, false)
 			accepted = append(accepted, m)
 		}
 		// Which rows could be news (syncedIsNews), and are new HERE: a row we
@@ -1394,6 +1410,13 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			Trusted:   trusted,
 			NotBefore: s.retentionCutoff(guildID, chID, now),
 		})
+		// A row held without its origin (it reached us first from a build
+		// that drops the field) takes it from a copy that carries one, signed.
+		for _, m := range accepted {
+			if len(m.Origin) > 0 {
+				_, _ = s.store.AddMessageOrigin(m)
+			}
+		}
 		if err != nil {
 			// A batch was lost to its commit: not stored, so not ours to count
 			// as reached. The cursor for this channel stays put and the rows

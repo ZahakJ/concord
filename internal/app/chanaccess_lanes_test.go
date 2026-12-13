@@ -71,13 +71,15 @@ var metaLanes = map[string]laneClass{
 	// Archive links (MIGRATION-DISCORD 2): name an archive author index and a
 	// member, never a Concord channel or its content; the archive itself is
 	// already public to members.
-	"link_table":   lanePublic,
-	"link_claim":   lanePublic,
-	"link_unlink":  lanePublic,
-	"nickname":     lanePublic,
-	"gov_op":       lanePublic, // the ACL itself is visible to the guild (design 4)
-	"chan_key":     lanePublic, // grants: only the wraps are secret
-	"chan_key_bad": lanePublic, // names a key id, nothing it opens
+	"link_table":    lanePublic,
+	"link_claim":    lanePublic,
+	"link_unlink":   lanePublic,
+	"nickname":      lanePublic,
+	"gov_op":        lanePublic, // the ACL itself is visible to the guild (design 4)
+	"chan_key":      lanePublic, // grants: only the wraps are secret
+	"chan_key_bad":  lanePublic, // names a key id, nothing it opens
+	"bridge_policy": lanePublic, // owner-signed; names rooms by id, carries no content (mirrored rows go through sendCore, sealed)
+	"persona":       lanePublic, // a Discord author's display name and portrait, as seen by the whole Discord server
 }
 
 var streamLanes = map[string]laneClass{

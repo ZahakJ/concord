@@ -595,6 +595,9 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 	if err := s.migrateChronLink(); err != nil {
 		return err
 	}
+	if err := s.migrateBridge(); err != nil {
+		return err
+	}
 	// Index on (channel_id, updated) — added after the column exists. Without it,
 	// MAX(updated) per channel is a full-partition scan; LatestTimestamp runs per
 	// channel on every sync and presence refresh.
@@ -1480,6 +1483,14 @@ func (s *Store) DeleteGuild(guildID string) error {
 	if _, err := unpinChronicleTx(tx, `guild_id = ?`, guildID); err != nil {
 		return err
 	}
+	// The Discord bridge's policy and personas (bridge.go). Message origins
+	// went with the messages, by trigger.
+	if _, err := tx.Exec(`DELETE FROM bridge_policies WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bridge_personas WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM guilds WHERE id = ?`, guildID); err != nil {
 		return err
 	}
@@ -1624,6 +1635,9 @@ func (s *Store) SaveMessage(m domain.Message) (bool, error) {
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return false, nil
+	}
+	if err := s.writeOrigin(tx, m); err != nil {
+		return false, fmt.Errorf("store: save message: %w", err)
 	}
 	if err := queueMedia(tx, m); err != nil {
 		return false, fmt.Errorf("store: save message: %w", err)
@@ -3688,6 +3702,9 @@ func (s *Store) upsertSyncedMessage(q querier, m domain.Message, selfFingerprint
 			sealed, nonce[:], m.Sent.UnixNano(), remoteUpdated,
 			nilIfEmpty(m.Sig), boolToInt(m.Unverified), boolToInt(IsQuiet(m.Content)), EphemeralExpiry(m.Content),
 		); err != nil {
+			return false, fmt.Errorf("store: upsert synced message: %w", err)
+		}
+		if err := s.writeOrigin(q, m); err != nil {
 			return false, fmt.Errorf("store: upsert synced message: %w", err)
 		}
 		if err := queueMedia(q, m); err != nil {
