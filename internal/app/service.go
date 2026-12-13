@@ -205,6 +205,10 @@ type Service struct {
 	// voiceSeen: per room, per node, the number on the last presence taken
 	// from it (staleVoicePresence); guarded by voiceMu.
 	voiceSeen map[string]map[peer.ID]int64
+	// voiceCtl: per room and control key, the number on the newest call
+	// control this node said, so an older one's repeats stop
+	// (repeatCallControl); guarded by voiceSayMu.
+	voiceCtl map[string]int64
 	// voiceLinks is, per room we are in, the media-connection count its page
 	// last reported (SetVoiceLinks); guarded by voiceMu like voiceRooms.
 	voiceLinks map[string]int
