@@ -3,6 +3,11 @@
 // profile card) it stays under two fifths of the avatar's width, keeps a
 // coloured disc wide enough to read, and keeps the cut-out ring that parts it
 // from the picture. It was a flat 14px everywhere, half of a 28px member row.
+//
+// The ring is a hole cut in the face around the dot (58ab6655), not a border
+// on the dot: a border painted in --bg-1 showed as a dark band on every other
+// ground. So the ring measured here is the cut's radius beyond the dot's, and
+// the face must actually wear the mask.
 import { test } from "../harness.mjs";
 
 const measure = (page) =>
@@ -11,11 +16,15 @@ const measure = (page) =>
       .filter((d) => d.getBoundingClientRect().width > 0)
       .map((d) => {
         // Layout sizes, not painted ones: the profile card scales in.
-        const av = d.closest(".avatar").offsetWidth;
-        const s = getComputedStyle(d);
-        const w = d.offsetWidth || parseFloat(s.width);
-        const ring = parseFloat(s.borderTopWidth);
-        return { avatar: Math.round(av), dot: w, ring, disc: w - 2 * ring };
+        const avatar = d.closest(".avatar");
+        const av = avatar.offsetWidth;
+        const w = d.offsetWidth || parseFloat(getComputedStyle(d).width);
+        const face = avatar.querySelector(".face");
+        const fs = getComputedStyle(face);
+        const cutR = parseFloat(fs.getPropertyValue("--cut-r"));
+        const masked = (fs.maskImage || fs.webkitMaskImage || "none") !== "none";
+        const ring = masked && cutR ? cutR - w / 2 : 0;
+        return { avatar: Math.round(av), dot: w, ring, disc: w };
       }),
   );
 
