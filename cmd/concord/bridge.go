@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -92,7 +93,13 @@ func runBridge(args []string) error {
 		}
 		log.Printf("bridge: problem: %s", p)
 	}
-	r, err := mirror.New(mirror.Config{Guild: guild, Core: svc, State: st, Adapter: ad, Logf: log.Printf})
+	// Downloads in flight live in the bridge's own directory, under random
+	// names, and nothing there outlives a start (6.2).
+	tmp := filepath.Join(dataDir, "bridge-tmp")
+	_ = os.RemoveAll(tmp)
+	defer os.RemoveAll(tmp)
+	r, err := mirror.New(mirror.Config{Guild: guild, Core: svc, State: st, Adapter: ad, Logf: log.Printf,
+		TempDir: tmp, Limits: mirror.DefaultLimits})
 	if err != nil {
 		return err
 	}

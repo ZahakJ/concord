@@ -31,6 +31,8 @@ type Core interface {
 	PublishPersona(guildID string, in app.PersonaInput) error
 	PublishBridgeStatus(st app.BridgeStatus) error
 	BridgeStatusFor(guildID string) (app.BridgeStatus, bool)
+	SealMirroredFile(guildID, dir, name, display string, poolMax int64) (token string, unpinned int, err error)
+	MessageHeld(id string) bool
 }
 
 // State is the bridge's sealed state (4.1), as Service.BridgeState gives it.
@@ -76,6 +78,10 @@ type Config struct {
 	State   State
 	Adapter Adapter
 	Logf    func(format string, args ...any)
+	// TempDir is the bridge's own directory for downloads in flight.
+	TempDir string
+	// Limits are the file limits; zero fields take DefaultLimits'.
+	Limits Limits
 }
 
 // Runner mirrors one remote space into one guild.
@@ -86,6 +92,9 @@ type Runner struct {
 	ad    Adapter
 	net   string
 	logf  func(string, ...any)
+
+	tmp    string
+	limits Limits
 
 	kID, kPersona []byte
 	instance      string
@@ -121,17 +130,30 @@ type room struct {
 	wake      chan struct{}
 
 	tries map[string]int // failed tries per event; the worker's own
+	ctx   context.Context
 }
 
 // New loads or makes the runner's keys and picks this start's instance id.
 func New(cfg Config) (*Runner, error) {
-	if cfg.Guild == "" || cfg.Core == nil || cfg.State == nil || cfg.Adapter == nil {
+	if cfg.Guild == "" || cfg.Core == nil || cfg.State == nil || cfg.Adapter == nil || cfg.TempDir == "" {
 		return nil, errors.New("mirror: incomplete config")
+	}
+	lim := cfg.Limits
+	if lim.PerFile <= 0 {
+		lim.PerFile = DefaultLimits.PerFile
+	}
+	lim.PerFile = min(lim.PerFile, app.MaxMirroredFile)
+	if lim.Daily <= 0 {
+		lim.Daily = DefaultLimits.Daily
+	}
+	if lim.Pool <= 0 {
+		lim.Pool = DefaultLimits.Pool
 	}
 	r := &Runner{
 		guild: cfg.Guild, core: cfg.Core, st: cfg.State, ad: cfg.Adapter, net: cfg.Adapter.Network(),
 		logf: cfg.Logf, rooms: map[RoomID]*room{}, need: map[Problem]bool{}, personas: map[string]string{},
 		now: time.Now, wait: 5 * time.Second, tick: 15 * time.Second,
+		tmp: cfg.TempDir, limits: lim,
 	}
 	if r.logf == nil {
 		r.logf = func(string, ...any) {}
@@ -347,7 +369,7 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 		}
 		rm.cursor = Cursor(cur)
 		wctx, cancel := context.WithCancel(ctx)
-		rm.cancel = cancel
+		rm.cancel, rm.ctx = cancel, wctx
 		go r.work(wctx, rm)
 	}
 	if resumed {
@@ -638,7 +660,31 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 			return err
 		}
 	}
-	if _, err := r.core.SendMirrored(rm.channel, Shape(e.Text), r.SendID(rm.id, e.ID, 0), in); err != nil {
+	sendID := r.SendID(rm.id, e.ID, 0)
+	body := shapeText(e.Text)
+	if len(e.Files) > 0 {
+		// Files are fetched and sealed only for a message not yet sent: a
+		// replay after a crash finds the message and sends nothing (4.2).
+		id, err := r.core.OnceMessageID(rm.channel, sendID)
+		if err != nil {
+			return err
+		}
+		if !r.core.MessageHeld(id) {
+			ctx := rm.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			lines := r.files(ctx, rm, e)
+			if body != "" {
+				lines = append([]string{body}, lines...)
+			}
+			body = strings.Join(lines, "\n")
+		}
+	}
+	if strings.TrimSpace(body) == "" {
+		body = "*(no text)*"
+	}
+	if _, err := r.core.SendMirrored(rm.channel, body, sendID, in); err != nil {
 		return err
 	}
 	if r.afterSend != nil {
@@ -746,9 +792,17 @@ func authorName(a Author) string {
 // (6.1), so no concord:// token a remote user wrote survives as a token and
 // no @everyone or @here pings anyone.
 func Shape(text string) string {
+	if s := shapeText(text); s != "" {
+		return s
+	}
+	return "*(no text)*"
+}
+
+// shapeText is Shape without the stand-in for an empty body.
+func shapeText(text string) string {
 	s := chronimport.SanitizeContent(text)
 	if strings.TrimSpace(s) == "" {
-		return "*(no text)*"
+		return ""
 	}
 	return s
 }

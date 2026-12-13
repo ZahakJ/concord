@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -39,9 +40,14 @@ type client interface {
 	Stream(ctx context.Context, intents discord.Intents, sink func(discord.Event), gap func()) error
 }
 
+// FileHosts are the hosts Discord serves attachments from (6.2). Files are
+// fetched from these and no others, by a client that holds no token.
+var FileHosts = []string{"cdn.discordapp.com", "media.discordapp.net"}
+
 // Adapter is the Discord network for one Discord server.
 type Adapter struct {
 	c     client
+	files fetcher
 	space string
 	logf  func(string, ...any)
 
@@ -64,7 +70,7 @@ func New(tok discord.Token, space string, logf func(string, ...any)) (*Adapter, 
 }
 
 func newAdapter(c client, space string, logf func(string, ...any)) *Adapter {
-	return &Adapter{c: c, space: space, logf: logf, channels: map[string]string{}}
+	return &Adapter{c: c, files: mirror.NewDownloader(FileHosts), space: space, logf: logf, channels: map[string]string{}}
 }
 
 func (a *Adapter) Network() string { return "discord" }
@@ -239,7 +245,7 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 		}
 		return []mirror.Event{{
 			Kind: mirror.KindEdit, Room: mirror.RoomID(u.ChannelID), ID: u.ID,
-			Text: a.text(*u.Content, u.Mentions, 0), Edited: at,
+			Text: a.text(*u.Content, u.Mentions), Edited: at,
 		}}
 	case "MESSAGE_DELETE", "MESSAGE_DELETE_BULK":
 		d, err := discord.DecodeMessageDelete(e.Data)
@@ -268,8 +274,11 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	e := mirror.Event{
 		Kind: mirror.KindMessage, Room: mirror.RoomID(m.ChannelID), ID: m.ID,
 		Author: mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != ""},
-		Text:   a.text(m.Content, m.Mentions, len(m.Attachments)),
+		Text:   a.text(m.Content, m.Mentions),
 		Sent:   sent,
+	}
+	for _, at := range m.Attachments {
+		e.Files = append(e.Files, mirror.MediaRef{ID: at.ID, Name: at.Filename, Size: at.Size, URL: at.URL})
 	}
 	if m.EditedTimestamp != "" {
 		e.Edited, _ = time.Parse(time.RFC3339Nano, m.EditedTimestamp)
@@ -303,9 +312,8 @@ var (
 
 // text is a Discord body in Concord's terms (6.1): mentions, channel
 // references, custom emoji and timestamps resolved to text. Not sanitised;
-// the runner does that. Files are not carried yet (S4): a line says how
-// many there were.
-func (a *Adapter) text(s string, mentions []discord.User, files int) string {
+// the runner does that.
+func (a *Adapter) text(s string, mentions []discord.User) string {
 	names := make(map[string]string, len(mentions))
 	for _, u := range mentions {
 		n := u.GlobalName
@@ -339,12 +347,6 @@ func (a *Adapter) text(s string, mentions []discord.User, files int) string {
 		}
 		return time.Unix(n, 0).UTC().Format("2 Jan 2006 15:04 UTC")
 	})
-	switch {
-	case files == 1:
-		s = strings.TrimSpace(s + "\n*(a file, not mirrored yet)*")
-	case files > 1:
-		s = strings.TrimSpace(s + "\n*(" + strconv.Itoa(files) + " files, not mirrored yet)*")
-	}
 	return s
 }
 
@@ -391,3 +393,15 @@ func snowflakeTime(id string) time.Time {
 // Redact replaces anything of a token's shape in s (discord.Redact). The
 // bridge command runs every log line through it.
 func Redact(s string) string { return discord.Redact(s) }
+
+// fetcher is the file download: *mirror.Downloader, holding no token.
+type fetcher interface {
+	Get(ctx context.Context, raw string, w io.Writer, max int64) (int64, error)
+}
+
+// Fetch downloads one attachment with the token-free client, from
+// Discord's file hosts only.
+func (a *Adapter) Fetch(ctx context.Context, ref mirror.MediaRef, w io.Writer, max int64) (mirror.MediaInfo, error) {
+	n, err := a.files.Get(ctx, ref.URL, w, max)
+	return mirror.MediaInfo{Size: n}, err
+}

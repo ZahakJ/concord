@@ -639,6 +639,30 @@ status page shows the pool, and warns at 80 per cent. The bridge refuses to
 start a catch-up whose files would not fit in the free space of its disk,
 and says how much it needs.
 
+### 6.4 As built in S4
+
+Files are downloaded by `mirror.Downloader`, a client of its own with no
+credential and no proxy, to `cdn.discordapp.com` and `media.discordapp.net`
+on port 443 only, following at most three redirects and only within that
+list. The cap counts the bytes as they arrive, a download is abandoned
+after thirty seconds without progress and tried once more, and one that
+still fails is listed as skipped (`failed`) with *"`name` was not mirrored
+yet."* in its place. The file lands in `bridge-tmp` in the bridge's data
+directory under a random name, emptied at every start, and the core opens
+it with `OpenLocalAsset`. The core decides the type from the bytes; a
+picture goes inline only when its header's dimensions are within what is
+shown (50 megapixels) and it is under the inline size (5 MiB), and
+otherwise as a file. Pictures and ISO media are cleaned as a member's are;
+a file the cleaners refuse goes as a file, as it is. Blobs are stored
+pinned for the guild and recorded in `mirror_pool`; past the pool limit the
+oldest are unpinned and `pool-full` is reported. A message whose Concord
+copy is already held fetches nothing, so a replay after a crash downloads
+nothing twice.
+
+Not yet: the per-file limit is held at 25 MiB until mirroring uses the
+large-file path; **Fetch skipped files**, the 80 per cent warning and the
+free-space check before a catch-up come with the status page (S5, S8).
+
 ## 7. Privacy and consent
 
 ### 7.1 Who learns what

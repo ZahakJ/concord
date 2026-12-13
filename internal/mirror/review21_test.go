@@ -47,7 +47,7 @@ func TestReview21AnActionOnAnOldMessageDoesNotHoldTheRoom(t *testing.T) {
 		if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(5)); err != nil {
 			t.Fatal(err)
 		}
-		r, err := New(Config{Guild: tGuild, Core: strictCore{w.core}, State: w.st, Adapter: w.net})
+		r, err := New(Config{Guild: tGuild, Core: strictCore{w.core}, State: w.st, Adapter: w.net, TempDir: w.tmp})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestReview21AFailingActionIsPassedOver(t *testing.T) {
 	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
 		t.Fatal(err)
 	}
-	r, err := New(Config{Guild: tGuild, Core: failCore{w.core}, State: w.st, Adapter: w.net})
+	r, err := New(Config{Guild: tGuild, Core: failCore{w.core}, State: w.st, Adapter: w.net, TempDir: w.tmp})
 	if err != nil {
 		t.Fatal(err)
 	}
