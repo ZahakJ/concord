@@ -609,6 +609,7 @@ type Service struct {
 	chronicleFlight singleflight.Group
 	// bridgePolicies caches each guild's Discord-bridge policy (bridgepolicy.go).
 	bridgePolicies bridgePolicyCache
+	bridgeStatuses bridgeStatusCache
 	// chronNamed remembers which guild archive named each picture on the
 	// archive pages read lately, so a picture fetched for one of them can be
 	// pinned (chroniclepins.go). Guarded by chronNamedMu.

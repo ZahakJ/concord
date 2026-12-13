@@ -61,6 +61,30 @@ CREATE TABLE IF NOT EXISTS bridge_policy_seqs (
   seq       INTEGER NOT NULL,
   PRIMARY KEY (guild_id, net, signer)
 );
+CREATE TABLE IF NOT EXISTS mirror_secrets (
+  name    TEXT PRIMARY KEY,
+  sealed  BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mirror_cursor (
+  net     TEXT NOT NULL,
+  room    TEXT NOT NULL,
+  cursor  TEXT NOT NULL,
+  PRIMARY KEY (net, room)
+);
+CREATE TABLE IF NOT EXISTS mirror_sent (
+  net      TEXT NOT NULL,
+  mid      TEXT NOT NULL,
+  room     TEXT NOT NULL,
+  edited   INTEGER NOT NULL DEFAULT 0,
+  deleted  INTEGER NOT NULL DEFAULT 0,
+  at       INTEGER NOT NULL,
+  PRIMARY KEY (net, mid)
+);
+CREATE TABLE IF NOT EXISTS bridge_status (
+  guild_id  TEXT PRIMARY KEY,
+  at        INTEGER NOT NULL,
+  raw       BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS message_origins (
   id   TEXT PRIMARY KEY,
   enc  BLOB NOT NULL
@@ -383,4 +407,154 @@ func (s *Store) BridgePersonasWithPrefix(guildID string, prefixes []string) ([][
 		}
 	}
 	return out, nil
+}
+
+// BridgeStatusRow is the newest bridge status held for a guild, raw.
+type BridgeStatusRow struct {
+	GuildID string
+	At      int64
+	Raw     []byte
+}
+
+// SaveBridgeStatus keeps r in place of the one held. Which is newer, and
+// whose counts, the app decides (app/bridgestatus.go).
+func (s *Store) SaveBridgeStatus(r BridgeStatusRow) error {
+	_, err := s.db.Exec(`INSERT INTO bridge_status (guild_id, at, raw) VALUES (?, ?, ?)
+		ON CONFLICT(guild_id) DO UPDATE SET at = excluded.at, raw = excluded.raw`,
+		r.GuildID, r.At, r.Raw)
+	return err
+}
+
+// BridgeStatus returns the status held for a guild.
+func (s *Store) BridgeStatus(guildID string) (BridgeStatusRow, bool, error) {
+	r := BridgeStatusRow{GuildID: guildID}
+	err := s.db.QueryRow(`SELECT at, raw FROM bridge_status WHERE guild_id = ?`, guildID).Scan(&r.At, &r.Raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	return r, err == nil, err
+}
+
+// ---- the bridge process's own state (docs/DISCORD-BRIDGE.md 4.1) ----
+//
+// Only a bridge's data directory has rows here. mirror_secrets holds the
+// bot token and the bridge's keys, each sealed under the body key and bound
+// to its name, so a sealed value moved under another name does not open.
+// mirror_cursor is, per remote room, the id of the last remote message fully
+// applied; mirror_sent, per remote message, the edit time last applied and
+// whether it was deleted.
+
+// SetMirrorSecret seals v under the store's key and keeps it as name.
+func (s *Store) SetMirrorSecret(name string, v []byte) error {
+	b := make([]byte, 0, len(name)+1+len(v))
+	sealed, err := s.sealBlob(append(append(append(b, name...), 0), v...))
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO mirror_secrets (name, sealed) VALUES (?, ?)
+		ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed`, name, sealed)
+	return err
+}
+
+// MirrorSecret opens the secret kept as name.
+func (s *Store) MirrorSecret(name string) ([]byte, bool, error) {
+	var sealed []byte
+	err := s.db.QueryRow(`SELECT sealed FROM mirror_secrets WHERE name = ?`, name).Scan(&sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	b, err := s.openBlob(sealed)
+	if err != nil {
+		return nil, false, err
+	}
+	n, v, ok := bytes.Cut(b, []byte{0})
+	if !ok || string(n) != name {
+		return nil, false, fmt.Errorf("store: mirror secret %q is sealed under another name", name)
+	}
+	return v, true, nil
+}
+
+// DeleteMirrorSecret erases a secret. Absent is not an error.
+func (s *Store) DeleteMirrorSecret(name string) error {
+	_, err := s.db.Exec(`DELETE FROM mirror_secrets WHERE name = ?`, name)
+	return err
+}
+
+// MirrorCursor is a room's cursor, "" when none is set.
+func (s *Store) MirrorCursor(net, room string) (string, error) {
+	var c string
+	err := s.db.QueryRow(`SELECT cursor FROM mirror_cursor WHERE net = ? AND room = ?`, net, room).Scan(&c)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return c, err
+}
+
+// SetMirrorCursor sets a room's cursor outright: the start of a mirror (4.4).
+func (s *Store) SetMirrorCursor(net, room, cursor string) error {
+	_, err := s.db.Exec(`INSERT INTO mirror_cursor (net, room, cursor) VALUES (?, ?, ?)
+		ON CONFLICT(net, room) DO UPDATE SET cursor = excluded.cursor`, net, room, cursor)
+	return err
+}
+
+// MirrorSentRow is what was last applied for one remote message.
+type MirrorSentRow struct {
+	Net, Mid, Room string
+	Edited         int64 // unix milliseconds of the edit applied; 0 for none
+	Deleted        bool
+	At             int64 // unix seconds the row was written
+}
+
+// MirrorSent returns the row for a remote message.
+func (s *Store) MirrorSent(net, mid string) (MirrorSentRow, bool, error) {
+	r := MirrorSentRow{Net: net, Mid: mid}
+	var del int
+	err := s.db.QueryRow(`SELECT room, edited, deleted, at FROM mirror_sent WHERE net = ? AND mid = ?`, net, mid).
+		Scan(&r.Room, &r.Edited, &del, &r.At)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	r.Deleted = del != 0
+	return r, err == nil, err
+}
+
+// MirrorCommit records r and, when cursor is not "", moves r.Room's cursor
+// to it, in one transaction: the last step of applying a remote event
+// (4.3), so a crash before it replays the event and one after it does not.
+// A row once deleted stays deleted, and an edit time never goes back.
+func (s *Store) MirrorCommit(r MirrorSentRow, cursor string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	del := 0
+	if r.Deleted {
+		del = 1
+	}
+	if _, err := tx.Exec(`INSERT INTO mirror_sent (net, mid, room, edited, deleted, at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(net, mid) DO UPDATE SET
+		  edited = max(mirror_sent.edited, excluded.edited),
+		  deleted = max(mirror_sent.deleted, excluded.deleted),
+		  at = excluded.at`,
+		r.Net, r.Mid, r.Room, r.Edited, del, r.At); err != nil {
+		return err
+	}
+	if cursor != "" {
+		if _, err := tx.Exec(`INSERT INTO mirror_cursor (net, room, cursor) VALUES (?, ?, ?)
+			ON CONFLICT(net, room) DO UPDATE SET cursor = excluded.cursor`, r.Net, r.Room, cursor); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// PruneMirrorSent drops rows written before cutoff (unix seconds): past the
+// re-check window nothing depends on them, ids being derived (4.1).
+func (s *Store) PruneMirrorSent(cutoff int64) error {
+	_, err := s.db.Exec(`DELETE FROM mirror_sent WHERE at < ?`, cutoff)
+	return err
 }

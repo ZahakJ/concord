@@ -184,7 +184,11 @@ drawn.
 
 `instance` is the guard against two copies. A bridge that starts and sees a
 status from another instance less than twelve minutes old refuses to run and
-says where the other one is. Two copies would not duplicate messages (4.2);
+says where the other one is. "Another" means one this data directory did not
+start: the directory keeps the ids of its own last few starts, so a bridge
+restarted within the twelve minutes does not take its own last status for a
+rival's. A running bridge checks again every quarter minute and stops when a
+younger rival appears. Two copies would not duplicate messages (4.2);
 they would spend Discord's rate limits against each other.
 
 ### 1.4 The token
@@ -1511,6 +1515,15 @@ it is the part of the program that parses a third party's bytes with a
 secret in hand. It lives in `internal/discord`, imports nothing of Concord's, and
 a test fails if any package but the bridge's imports it; its tests run
 against `internal/discord/discordfake`.
+
+As built in S3 (`internal/mirror`, the Discord side in
+`internal/mirror/discordnet`), the interface differs from the sketch above
+in three places. `Latest` gives a room's newest cursor, where a mirror that
+wants only what is new starts; `Compare` orders cursors, since the runner
+compares them and they are opaque to it; `Fetch` waits for S4, with files.
+The runner's state lives in the bridge's own store, in tables only a
+bridge's directory fills (`mirror_secrets`, sealed under the store key and
+bound to their names; `mirror_cursor`; `mirror_sent`).
 
 What the runner (S3 and after) owes the client, from its review:
 

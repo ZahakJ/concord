@@ -1,0 +1,286 @@
+package app
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/store"
+)
+
+// The bridge status (docs/DISCORD-BRIDGE.md 1.3): a small record the bridge
+// sends on the meta topic saying whether the mirror works. It is accepted
+// only from the policy's bridge, grants nothing, and decides nothing but
+// what is drawn, and the bridge's own instance guard: a bridge that starts
+// and sees a fresh status from another instance refuses to run.
+
+const (
+	bridgeStatusVersion  = 1
+	bridgeStatusDomain   = "concord-bridge-status/v1\x00"
+	maxBridgeStatusBytes = 64 << 10
+	// BridgeStatusFresh is how long a status counts: older is offline, and
+	// another instance's status younger than this blocks a start.
+	BridgeStatusFresh = 12 * time.Minute
+	// bridgeStatusSkew is how far in the future a status may be dated.
+	bridgeStatusSkew = 5 * time.Minute
+)
+
+// bridgeStates and bridgeNeeds are the closed lists a status may use; the
+// interface maps each to words (9.5). Never free text.
+var (
+	bridgeStates = map[string]bool{"live": true, "waiting": true, "catching-up": true, "paused": true, "stopped": true, "problem": true}
+	bridgeNeeds  = map[string]bool{
+		"became-private": true, "bridge-kicked": true, "discord-down": true, "disk-full": true,
+		"file-too-large": true, "flood": true, "intent-content": true, "intent-members": true,
+		"no-access": true, "no-webhook-perm": true, "old-members": true, "out-blocked": true,
+		"out-rate": true, "out-refused": true, "out-too-large": true, "pool-full": true,
+		"rate-limited": true, "removed": true, "second-instance": true, "token-invalid": true,
+		"webhook-missing": true,
+	}
+	instanceRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
+)
+
+// BridgeRoomStatus is one room's line in a status.
+type BridgeRoomStatus struct {
+	State  string `json:"state"`
+	Last   int64  `json:"last,omitempty"`
+	Behind int    `json:"behind,omitempty"`
+}
+
+// BridgeStatus is the record.
+type BridgeStatus struct {
+	V        int                         `json:"v"`
+	Guild    string                      `json:"guild"`
+	Instance string                      `json:"instance"` // 8 random bytes, hex, per start
+	At       int64                       `json:"at"`       // unix seconds
+	State    string                      `json:"state"`
+	Queue    int                         `json:"queue,omitempty"`
+	Last     int64                       `json:"last,omitempty"`
+	Rooms    map[string]BridgeRoomStatus `json:"rooms,omitempty"`
+	Need     []string                    `json:"need,omitempty"`
+}
+
+type bridgeStatusRecord struct {
+	Status json.RawMessage `json:"status"`
+	By     []byte          `json:"by"`
+	Sig    []byte          `json:"sig"`
+}
+
+var (
+	errStatusShape     = errors.New("app: bridge status failed validation")
+	errStatusSig       = errors.New("app: bridge status signature does not verify")
+	errStatusNotBridge = errors.New("app: bridge status is not from the guild's bridge")
+	errStatusStale     = errors.New("app: bridge status is older than the one held")
+)
+
+func validBridgeStatus(st BridgeStatus, guildID string) bool {
+	if st.V != bridgeStatusVersion || st.Guild != guildID || !instanceRe.MatchString(st.Instance) {
+		return false
+	}
+	if st.At <= 0 || st.At > maxBridgeTime || !bridgeStates[st.State] {
+		return false
+	}
+	if st.Queue < 0 || st.Queue > 1<<30 || st.Last < 0 || st.Last > maxBridgeTime {
+		return false
+	}
+	if len(st.Rooms) > maxBridgeRooms || len(st.Need) > len(bridgeNeeds) {
+		return false
+	}
+	for ch, r := range st.Rooms {
+		if !validEntityID(ch) || !bridgeStates[r.State] || r.Last < 0 || r.Last > maxBridgeTime || r.Behind < 0 || r.Behind > 1<<30 {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for _, n := range st.Need {
+		if !bridgeNeeds[n] || seen[n] {
+			return false
+		}
+		seen[n] = true
+	}
+	return true
+}
+
+func decodeBridgeStatus(guildID string, raw []byte) (BridgeStatus, []byte, error) {
+	var st BridgeStatus
+	if len(raw) == 0 || len(raw) > maxBridgeStatusBytes {
+		return st, nil, errStatusShape
+	}
+	var rec bridgeStatusRecord
+	if err := json.Unmarshal(raw, &rec); err != nil || len(rec.Status) == 0 {
+		return st, nil, errStatusShape
+	}
+	if err := json.Unmarshal(rec.Status, &st); err != nil || !validBridgeStatus(st, guildID) {
+		return BridgeStatus{}, nil, errStatusShape
+	}
+	if len(rec.By) != ed25519.PublicKeySize || len(rec.Sig) != ed25519.SignatureSize ||
+		!identity.Verify(rec.By, append([]byte(bridgeStatusDomain), rec.Status...), rec.Sig) {
+		return BridgeStatus{}, nil, errStatusSig
+	}
+	return st, rec.By, nil
+}
+
+// bridgeStatusCache is the newest status per guild, as decoded, with the
+// key that signed it.
+type bridgeStatusCache struct {
+	mu sync.Mutex
+	by map[string]heldStatus
+}
+
+type heldStatus struct {
+	st  BridgeStatus
+	key []byte
+}
+
+func (c *bridgeStatusCache) put(guildID string, st BridgeStatus, key []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.by == nil {
+		c.by = map[string]heldStatus{}
+	}
+	c.by[guildID] = heldStatus{st, key}
+}
+
+// ingestBridgeStatus takes a status from the meta lane or from this
+// bridge's own publish. Only from the bridge the policy names; only newer
+// than the one held; never dated far ahead.
+func (s *Service) ingestBridgeStatus(guildID string, raw []byte, now time.Time) (bool, error) {
+	st, by, err := decodeBridgeStatus(guildID, raw)
+	if err != nil {
+		return false, err
+	}
+	if pol := s.bridgePolicyByKey(guildID, by); pol == nil {
+		return false, errStatusNotBridge
+	}
+	if time.Unix(st.At, 0).After(now.Add(bridgeStatusSkew)) {
+		return false, errStatusShape
+	}
+	held, ok := s.BridgeStatusFor(guildID)
+	if ok && st.At <= held.At {
+		return false, errStatusStale
+	}
+	if err := s.store.SaveBridgeStatus(store.BridgeStatusRow{GuildID: guildID, At: st.At, Raw: raw}); err != nil {
+		return false, err
+	}
+	s.bridgeStatuses.put(guildID, st, by)
+	return true, nil
+}
+
+// bridgePolicyByKey is the policy whose bridge in force is key: a former
+// bridge sends no status that counts.
+func (s *Service) bridgePolicyByKey(guildID string, key []byte) *BridgePolicy {
+	for net := range bridgeNets {
+		if p := s.bridgePolicy(guildID, net); p != nil && bytes.Equal(p.Bridge, key) {
+			return p
+		}
+	}
+	return nil
+}
+
+// BridgeStatusFor returns the newest status held for a guild, from memory or
+// the store, rechecked against the policy in force each time: a status the
+// bridge it came from no longer stands behind does not count.
+func (s *Service) BridgeStatusFor(guildID string) (BridgeStatus, bool) {
+	s.bridgeStatuses.mu.Lock()
+	h, ok := s.bridgeStatuses.by[guildID]
+	s.bridgeStatuses.mu.Unlock()
+	if !ok {
+		row, held, err := s.store.BridgeStatus(guildID)
+		if err != nil || !held {
+			return BridgeStatus{}, false
+		}
+		if h.st, h.key, err = decodeBridgeStatus(guildID, row.Raw); err != nil {
+			return BridgeStatus{}, false
+		}
+		s.bridgeStatuses.put(guildID, h.st, h.key)
+	}
+	if s.bridgePolicyByKey(guildID, h.key) == nil {
+		return BridgeStatus{}, false
+	}
+	return h.st, true
+}
+
+func (s *Service) applyBridgeStatusMeta(guildID string, m guildMeta) {
+	if len(m.BridgeStatus) == 0 {
+		return
+	}
+	ok, err := s.ingestBridgeStatus(guildID, m.BridgeStatus, time.Now())
+	if err != nil && !errors.Is(err, errStatusStale) {
+		refusedBridge.noteBecause(1, "bridge statuses", guildID, err.Error())
+	}
+	if ok {
+		s.emitGuildUpdate()
+	}
+}
+
+// PublishBridgeStatus signs and sends this bridge's status. Only the
+// guild's bridge may.
+func (s *Service) PublishBridgeStatus(st BridgeStatus) error {
+	if s.bridgePolicyByKey(st.Guild, s.PublicKey()) == nil {
+		return fmt.Errorf("app: this account is not the guild's bridge")
+	}
+	st.V = bridgeStatusVersion
+	if !validBridgeStatus(st, st.Guild) {
+		return errStatusShape
+	}
+	body, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(bridgeStatusRecord{Status: body, By: s.PublicKey(), Sig: s.id.Sign(append([]byte(bridgeStatusDomain), body...))})
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxBridgeStatusBytes {
+		return errStatusShape
+	}
+	if _, err := s.ingestBridgeStatus(st.Guild, raw, time.Now()); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	g, tracked := s.guilds[st.Guild]
+	s.mu.RUnlock()
+	if tracked {
+		s.publishMeta(g.GroupID, guildMeta{Type: "bridge_status", BridgeStatus: raw})
+	}
+	return nil
+}
+
+// MirrorPolicy is the policy in force for this account as a guild's bridge,
+// whole: the runner needs the Discord server id the member view leaves out.
+// nil when this account is not the bridge it names.
+func (s *Service) MirrorPolicy(guildID, net string) *BridgePolicy {
+	p := s.bridgePolicy(guildID, net)
+	if p == nil || !bytes.Equal(p.Bridge, s.PublicKey()) {
+		return nil
+	}
+	cp := *p
+	cp.Rooms = append([]BridgeRoom(nil), p.Rooms...)
+	cp.Former = append([]FormerBridge(nil), p.Former...)
+	return &cp
+}
+
+// OnceMessageID is the id SendMessageOnce and SendMirrored give the message
+// for sendID in channelID, from this account: the runner names a reply's
+// target, or the message an edit or delete is for, without a lookup (4.2).
+func (s *Service) OnceMessageID(channelID, sendID string) (string, error) {
+	if sendID == "" || len(sendID) > 128 {
+		return "", fmt.Errorf("app: bad send id")
+	}
+	key, err := s.sendOnceSecret()
+	if err != nil {
+		return "", err
+	}
+	return onceMessageID(key, s.PublicKey(), channelID, sendID), nil
+}
+
+// BridgeState is the store the bridge runner keeps its own state in (its
+// secrets, cursors and sent rows: store/bridge.go). Only the bridge process
+// calls it; it is the same sealed store the account's data is in.
+func (s *Service) BridgeState() *store.Store { return s.store }
