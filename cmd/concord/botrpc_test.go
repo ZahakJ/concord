@@ -239,7 +239,7 @@ func TestBotCallsChannelAdminEndToEnd(t *testing.T) {
 		return await(id)
 	}
 
-	if r := do("c1", "CreateChannel", fmt.Sprintf(`{"guildID":%q,"name":"bot-room"}`, g.ID)); r["type"] != "error" {
+	if r := do("c1", "CreateChannel", fmt.Sprintf(`{"guildID":%q,"name":"bot-room","ctype":"","category":""}`, g.ID)); r["type"] != "error" {
 		t.Fatalf("without the role: %v", r)
 	}
 	role, err := owner.UpsertRole(g.ID, "", "Channel keeper", "#3366cc", app.PermManageChannels, 3)
@@ -250,7 +250,7 @@ func TestBotCallsChannelAdminEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait("the role reached the bot", func() bool { return botSvc.HasPermission(g.ID, app.PermManageChannels) })
-	r := do("c2", "CreateChannel", fmt.Sprintf(`{"guildID":%q,"name":"bot-room"}`, g.ID))
+	r := do("c2", "CreateChannel", fmt.Sprintf(`{"guildID":%q,"name":"bot-room","ctype":"","category":""}`, g.ID))
 	if r["type"] != "result" {
 		t.Fatalf("with the role: %v", r)
 	}
@@ -286,7 +286,7 @@ func TestBotCallsChannelAdminEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait("the removal reached the bot", func() bool { return !botSvc.HasPermission(g.ID, app.PermManageChannels) })
-	if r := do("c5", "CreateChannel", fmt.Sprintf(`{"guildID":%q,"name":"again"}`, g.ID)); r["type"] != "error" {
+	if r := do("c5", "CreateChannel", fmt.Sprintf(`{"guildID":%q,"name":"again","ctype":"","category":""}`, g.ID)); r["type"] != "error" {
 		t.Fatalf("after the role was removed: %v", r)
 	}
 	// And a human-only method is refused with its reason.

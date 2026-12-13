@@ -2597,13 +2597,23 @@ func (s *Service) ExpireMessage(channelID, messageID string) error {
 func (s *Service) EmptyTrash(guildID string) (int, error) {
 	var channelIDs []string
 	if guildID != "" {
+		// An empty list means every channel to the store, so a guild this
+		// device does not know, or one with no channels left, must stop here
+		// rather than empty the whole device's trash (review 23).
 		s.mu.RLock()
-		if g, ok := s.guilds[guildID]; ok {
+		g, ok := s.guilds[guildID]
+		if ok {
 			for _, c := range g.Channels {
 				channelIDs = append(channelIDs, c.ID)
 			}
 		}
 		s.mu.RUnlock()
+		if !ok {
+			return 0, fmt.Errorf("app: unknown guild %s", guildID)
+		}
+		if len(channelIDs) == 0 {
+			return 0, nil
+		}
 	}
 	withBlobs, err := s.store.DeletedWithBlobs(channelIDs)
 	if err != nil {

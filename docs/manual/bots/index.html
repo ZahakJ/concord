@@ -118,12 +118,16 @@ commands, or says why a bot has none.</p>
 <p>The commands above are shorthands. Everything else a person does in the app, a
 bot does with <code>call</code>, naming the method the app's page calls and its
 arguments:</p>
-<pre data-lang="json"><code class="language-json">{&quot;cmd&quot;:&quot;call&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;CreateChannel&quot;,&quot;args&quot;:{&quot;guildID&quot;:&quot;…&quot;,&quot;name&quot;:&quot;announcements&quot;,&quot;ctype&quot;:&quot;announcement&quot;}}
+<pre data-lang="json"><code class="language-json">{&quot;cmd&quot;:&quot;call&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;CreateChannel&quot;,&quot;args&quot;:{&quot;guildID&quot;:&quot;…&quot;,&quot;name&quot;:&quot;announcements&quot;,&quot;ctype&quot;:&quot;announcement&quot;,&quot;category&quot;:&quot;&quot;}}
 {&quot;cmd&quot;:&quot;call&quot;,&quot;id&quot;:2,&quot;method&quot;:&quot;RenameChannel&quot;,&quot;args&quot;:[&quot;…guild id…&quot;,&quot;…channel id…&quot;,&quot;news&quot;]}
-{&quot;cmd&quot;:&quot;call&quot;,&quot;id&quot;:3,&quot;method&quot;:&quot;UpsertRole&quot;,&quot;args&quot;:{&quot;guildID&quot;:&quot;…&quot;,&quot;name&quot;:&quot;Helpers&quot;,&quot;color&quot;:&quot;#3366cc&quot;,&quot;perms&quot;:4,&quot;position&quot;:2}}</code></pre>
-<p><code>rpcs</code> lists the methods and the name and JSON type of each argument; an
-argument left out is empty. The answer is what the app gets: an id, a
-record, or nothing.</p>
+{&quot;cmd&quot;:&quot;call&quot;,&quot;id&quot;:3,&quot;method&quot;:&quot;UpsertRole&quot;,&quot;args&quot;:{&quot;guildID&quot;:&quot;…&quot;,&quot;roleID&quot;:&quot;&quot;,&quot;name&quot;:&quot;Helpers&quot;,&quot;color&quot;:&quot;#3366cc&quot;,&quot;perms&quot;:4,&quot;position&quot;:2}}</code></pre>
+<p><code>rpcs</code> lists the methods and the name and JSON type of each argument. Every
+argument must be given, with that type (<code>&quot;&quot;</code> for an empty string); a call
+with one missing, extra or of the wrong type is refused before it runs. The
+answer is what the app gets: an id, a record, or nothing.</p>
+<p><code>LinkCard</code>, the link preview, fetches the page from the bot's own host, so
+every site a bot previews learns that host's public IP address, as a
+person's would learn theirs.</p>
 <p>A call goes through the same code as the app's own button, with the same
 checks. A bot can create, rename and delete channels and categories when one
 of its roles has Manage channels; set who may see a channel when it owns the
@@ -135,8 +139,9 @@ every other member's device when it arrives.</p>
 <p>Some methods belong to the person at the device rather than to the account
 in its guilds, and are refused to bots with the reason: the passphrase and
 App Lock, the identity, its recovery phrase and backups, linking and
-unlinking devices, network settings, updates, tokens for the app's shell,
-and files outside the bot's files directory (<code>attach</code> and <code>fetch</code> handle
+unlinking devices, network settings and this device's own settings,
+emptying its trash, updates, tokens for the app's shell, and files outside
+the bot's files directory (<code>attach</code> and <code>fetch</code> handle
 files). Calls and voice need a media stack the headless binary lacks.
 <code>docs/BOTS-PARITY.md</code> lists every method and which it is.</p>
 <h3 id="what-the-operator-allows"><a class="anchor" href="#what-the-operator-allows" aria-hidden="true">#</a>What the operator allows</h3>

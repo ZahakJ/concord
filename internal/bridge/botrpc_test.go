@@ -303,20 +303,61 @@ func TestBotRPCHumanOnlyRefused(t *testing.T) {
 }
 
 func TestBotArgsNamed(t *testing.T) {
-	pos, err := botArgs("CreateChannel", json.RawMessage(`{"guildID":"g","name":"general","category":"c"}`))
+	pos, err := botArgs("CreateChannel", json.RawMessage(`{"guildID":"g","name":"general","ctype":"","category":"c"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, _ := json.Marshal(pos)
-	if string(got) != `["g","general",null,"c"]` {
+	if string(got) != `["g","general","","c"]` {
 		t.Fatalf("named: %s", got)
 	}
-	if _, err := botArgs("CreateChannel", json.RawMessage(`{"guild":"g"}`)); err == nil {
+	if _, err := botArgs("CreateChannel", json.RawMessage(`{"guildID":"g","name":"x","ctype":"","category":"","guild":"g"}`)); err == nil {
 		t.Fatal("an unknown name was taken")
 	}
-	pos, _ = botArgs("CreateChannel", json.RawMessage(`["g","n"]`))
-	if len(pos) != 2 {
-		t.Fatalf("positional: %d", len(pos))
+	if pos, err = botArgs("CreateChannel", json.RawMessage(`["g","n","",""]`)); err != nil || len(pos) != 4 {
+		t.Fatalf("positional: %d %v", len(pos), err)
+	}
+	if _, err := botArgs("Guilds", nil); err != nil {
+		t.Fatalf("no arguments: %v", err)
+	}
+}
+
+// Review 23. A bot's arguments are checked against the types "rpcs" shows:
+// a wrong type, one left out, or one too many is refused before the call,
+// where Dispatch would have read it as the zero value (an empty guild id).
+func TestReview23ArgumentsAreCheckedBeforeTheCall(t *testing.T) {
+	bad := map[string][]string{
+		"RenameGuild": {`{"guildID": 12345, "name": "x"}`, `[{"id":"0123456789abcdef0123456789abcdef"}, "x"]`,
+			`[]`, `{}`, `null`, `["g"]`, `{"name":"x"}`, `["g", "x", "extra"]`, `[null, "x"]`},
+		"SetSlowMode":  {`["g", "c", "10"]`, `["g", "c", 1.5]`},
+		"AssignRole":   {`["g", "f", "r", "true"]`},
+		"SetForumTags": {`["g", "c", "not a list"]`, `["g", "c", ["not an object"]]`},
+	}
+	for method, cases := range bad {
+		if ok, _ := BotRPC(method); !ok {
+			t.Fatalf("%s should be open to bots for this test", method)
+		}
+		for _, raw := range cases {
+			if _, err := botArgs(method, json.RawMessage(raw)); err == nil {
+				t.Errorf("%s %s was taken", method, raw)
+			}
+		}
+	}
+	b := &Bridge{}
+	if _, err := b.DispatchBot("RenameGuild", json.RawMessage(`{"name":"x"}`)); err == nil || !strings.Contains(err.Error(), "missing argument") {
+		t.Fatalf("DispatchBot with no guild id: %v", err)
+	}
+	// What erases this device's data, or sets it, is the operator's.
+	for _, m := range []string{"EmptyTrash", "SweepUnstampedAttachments", "SetGifSearchEnabled", "SetGameSearchEnabled", "SetLargeFileCeiling"} {
+		if _, err := b.DispatchBot(m, json.RawMessage(`["0123456789abcdef0123456789abcdef"]`)); err == nil || !strings.Contains(err.Error(), "not open to bots") {
+			t.Errorf("%s: %v", m, err)
+		}
+	}
+	// Names that are not exactly a method's are closed.
+	for _, m := range []string{"emptytrash", " EmptyTrash", "EmptyTrash ", "renameguild", "Login", "E2EForgeMirrored", ""} {
+		if ok, _ := BotRPC(m); ok {
+			t.Errorf("%q is open to bots", m)
+		}
 	}
 }
 
