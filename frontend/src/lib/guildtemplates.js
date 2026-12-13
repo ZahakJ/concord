@@ -22,7 +22,7 @@ export const GUILD_TEMPLATES = [
     id: EMPTY_TEMPLATE,
     name: "Start empty",
     blurb: "Just #general. Build it yourself.",
-    icon: "hash",
+    icon: "pen",
     plan: [],
   },
   {
@@ -116,6 +116,15 @@ export function templatePreview(t) {
     { category: "", channels: [{ name: "general", type: "text" }] },
     ...(t?.plan || []),
   ];
+}
+
+// templateSummary is the tile's one line: the rooms the template makes, as
+// they will be named in the sidebar (voice rooms without the #). An empty
+// start says what it is rather than leaving the line blank.
+export function templateSummary(t) {
+  const chans = (t?.plan || []).flatMap((c) => c.channels);
+  if (!chans.length) return "Just #general — add the rest as you go";
+  return chans.map((c) => (c.type === "voice" ? c.name : "#" + c.name)).join(", ");
 }
 
 // The glyph a channel row wears, by type. One place, so the preview and the
