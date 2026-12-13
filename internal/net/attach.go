@@ -55,11 +55,22 @@ func (n *Host) HandleAttachments(responder AttachResponder) {
 
 // RequestAttachment asks an already-connected peer for a blob.
 func (n *Host) RequestAttachment(ctx context.Context, to peer.ID, request []byte) ([]byte, error) {
+	return n.RequestAttachmentAbortable(ctx, nil, to, request)
+}
+
+// RequestAttachmentAbortable is RequestAttachment that also stops, at once
+// and mid-transfer, when abort is done: a race between holders cancels the
+// losers this way (ctx only bounds how long the peer may take to start).
+func (n *Host) RequestAttachmentAbortable(ctx, abort context.Context, to peer.ID, request []byte) ([]byte, error) {
 	s, err := n.newStream(ctx, to, attachProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("net: open attach stream: %w", err)
 	}
 	defer s.Close()
+	if abort != nil {
+		stop := context.AfterFunc(abort, func() { _ = s.Reset() })
+		defer stop()
+	}
 	_ = s.SetWriteDeadline(streamDeadline(ctx, streamIdle))
 	if err := sendRequest(s, request, maxAttachRequest); err != nil {
 		return nil, err
