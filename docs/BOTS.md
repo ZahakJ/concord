@@ -138,6 +138,8 @@ bot carries on. Lines over 1 MiB are discarded.
 | `unban`, `unmute` | `guild`, `fingerprint` | `{"type":"ok","cmd":"unban"}`. |
 | `mute` | `guild`, `fingerprint`, `minutes`, `text`? (a reason) | `{"type":"ok","cmd":"mute"}`. Mutes a member for `minutes`, where the bot's role allows it. |
 | `leave` | `guild` | `{"type":"ok","cmd":"leave","guildId"}`. Leaves a guild, as Leave does in the app. A `guild` event with `action: "leave"` follows. |
+| `call` | `method`, `args`? (a JSON array in order, or an object naming them as `rpcs` does) | `{"type":"result","method","result"}`. Calls any method the app calls, by name; see [Calling any method](#calling-any-method). |
+| `rpcs` | — | `{"type":"rpcs","rpcs":[{"name","args":[{"name","type"}]}],"allow"}`. The methods this bot may `call`, with their arguments. |
 | `quit` | — | `{"type":"ok","cmd":"quit"}`, then the bot exits. |
 
 A `channel` is any of:
@@ -153,13 +155,69 @@ channel is an error, not a guess.
 `docs/BOTS-PARITY.md` maps every call the app makes to one of these
 commands, or says why a bot has none.
 
-### Not yet
+### Calling any method
 
-A bot cannot yet join calls or voice channels (designed separately), receive
-large files (`fetch` takes up to 25 MB), administer guilds, channels and roles,
-moderate beyond kick, ban and mute, manage events, guest links, message
-requests, scheduled sends, custom emoji, the GIF shelf, or stories, or read
-receipts and edit history. The parity table lists each.
+The commands above are shorthands. Everything else a person does in the app, a
+bot does with `call`, naming the method the app's page calls and its
+arguments:
+
+```json
+{"cmd":"call","id":1,"method":"CreateChannel","args":{"guildID":"…","name":"announcements","ctype":"announcement"}}
+{"cmd":"call","id":2,"method":"RenameChannel","args":["…guild id…","…channel id…","news"]}
+{"cmd":"call","id":3,"method":"UpsertRole","args":{"guildID":"…","name":"Helpers","color":"#3366cc","perms":4,"position":2}}
+```
+
+`rpcs` lists the methods and the name and JSON type of each argument; an
+argument left out is empty. The answer is what the app gets: an id, a
+record, or nothing.
+
+A call goes through the same code as the app's own button, with the same
+checks. A bot can create, rename and delete channels and categories when one
+of its roles has Manage channels; set who may see a channel when it owns the
+guild; assign roles below its own; and so on, exactly as a person with the
+same roles. It has no power of its own: the guild's owner gives a bot a role
+as they would a person, and taking the role away, or the guild, stops it at
+once. A modified bot that sends what its roles do not allow is refused by
+every other member's device when it arrives.
+
+Some methods belong to the person at the device rather than to the account
+in its guilds, and are refused to bots with the reason: the passphrase and
+App Lock, the identity, its recovery phrase and backups, linking and
+unlinking devices, network settings, updates, tokens for the app's shell,
+and files outside the bot's files directory (`attach` and `fetch` handle
+files). Calls and voice need a media stack the headless binary lacks.
+`docs/BOTS-PARITY.md` lists every method and which it is.
+
+### What the operator allows
+
+Whoever starts a bot decides what it may do, with `--allow`:
+
+```sh
+concord --bot                                        # the commands above; no call
+concord --bot --allow send,react,history             # only these
+concord --bot --allow default,CreateChannel,RenameChannel
+concord --bot --allow all                            # every command and every method open to bots
+concord --bot --allow-file ~/bots/dice/allow         # the same list, from a file
+```
+
+The list holds command names and method names, separated by commas, spaces
+or new lines (in a file, `#` starts a comment). `default` is the commands in
+the table above, and is what a bot gets with no `--allow`, so a bot started
+as before can do what it did before and nothing more. A name that is neither
+a command nor a method open to bots is an error at start.
+
+The list is fixed when the bot starts; nothing it reads or is sent can
+change it. It is checked before the guild's permissions: a command off the
+list is refused even where the bot's roles would allow it. `quit` and `rpcs`
+are always answered.
+
+The list bounds the line protocol. Anything that runs `concord` with the
+bot's `CONCORD_HOME` and passphrase is the operator, and can start it with
+another list.
+
+From a terminal, `concord rpcs` prints the methods open to bots, and
+`concord call --allow LIST METHOD 'ARGS'` makes one call on the profile in
+`CONCORD_HOME` and prints the answer; without `--allow` it refuses.
 
 The bot exits cleanly on `quit`, at the end of stdin, and on SIGINT or SIGTERM.
 
