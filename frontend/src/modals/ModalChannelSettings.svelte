@@ -215,7 +215,7 @@
       {#if !isVoice}
         <label class="fld">
           <span class="lbl">Topic</span>
-          <textarea bind:value={topic} rows="2" maxlength="300" placeholder="What's this channel about?" disabled={!canManage}></textarea>
+          <textarea bind:value={topic} rows="3" maxlength="1024" placeholder="What's this channel about?" disabled={!canManage}></textarea>
           <span class="hint">Shown in the header. Leave blank for none.</span>
         </label>
       {/if}
