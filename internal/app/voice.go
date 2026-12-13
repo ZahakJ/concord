@@ -84,6 +84,10 @@ const linksDest = "links:"
 // LeaveReasonUnload marks a goodbye sent by a page going away.
 const LeaveReasonUnload = "unload"
 
+// LeaveReasonMoved marks a goodbye from a device whose call moved to another
+// device of the same account ("Switch here"): the person is still in the call.
+const LeaveReasonMoved = "moved"
+
 // watchVoice passively subscribes to a voice channel's presence topic so this
 // peer learns who is in the call WITHOUT joining it (guild-wide presence, like
 // the sidebar). Called for every voice channel in every guild we're in;
@@ -139,7 +143,10 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 			// "held" and "unheld" are this node talking to its own pages
 			// (bridge/voicelife.go); they are never sent, so one that arrives
 			// is somebody else's.
-			if a.Action == "held" || a.Action == "unheld" {
+			// "take" is the same: raised by this node for a request from one
+			// of the account's own devices (calltake.go), never off this topic,
+			// where anybody in the guild could use it to hang somebody up.
+			if a.Action == "held" || a.Action == "unheld" || a.Action == "take" {
 				return
 			}
 			// A leave has no destination; its slot carries the leave's reason
@@ -149,8 +156,8 @@ func (s *Service) watchVoice(groupID []byte, channelID string) {
 			switch a.Action {
 			case "leave":
 				dest = ""
-				if a.Reason == LeaveReasonUnload {
-					dest = LeaveReasonUnload
+				if a.Reason == LeaveReasonUnload || a.Reason == LeaveReasonMoved {
+					dest = a.Reason
 				}
 			case "join":
 				// A join has no destination either; its slot carries the

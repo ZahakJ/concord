@@ -806,7 +806,10 @@ export const api = {
   // take moves a call another page of this node holds to this one; without
   // it the core refuses that with the code "held-elsewhere".
   joinVoice: (channelID, take = false) => call("JoinVoice", channelID, seatID(), take),
-  leaveVoice: (channelID) => call("LeaveVoice", channelID, "", seatID()),
+  leaveVoice: (channelID, reason = "") => call("LeaveVoice", channelID, reason, seatID()),
+  // Ask this account's other devices to hand over a call this one is taking
+  // ("Switch here"): the one in it leaves (app/calltake.go).
+  takeCall: (channelID) => call("TakeCall", channelID),
   // The call this node holds for another open window, or "" (voicelife.go).
   voiceHeldElsewhere: () => call("VoiceHeldElsewhere", seatID()),
   // Which page holds each call this node is in: {seats: {channelId: clientId}}.

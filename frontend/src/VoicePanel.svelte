@@ -707,6 +707,9 @@
       // nothing but an open socket and a link.
       guest: isGuestFpr(pid),
       status: connStatus(pid),
+      // In the room on more than one device, past the moment a switch takes:
+      // one tile, and a mark saying so (lib/callflow.js lingeringDevices).
+      devices: own(S.voiceDeviceCount, pid) || 0,
     };
   }
 
@@ -1259,6 +1262,15 @@
             </span>
           {:else if t.muted}
             <span class="mute-badge" use:tooltip aria-label="Muted"><Icon name="micOff" size={14} /></span>
+          {/if}
+          {#if t.devices > 1 && !t.guest}
+            <span
+              class="devices-mark"
+              use:tooltip={`${t.name} is in this call on ${t.devices} devices; you hear one`}
+              aria-label="On {t.devices} devices"
+            >
+              <Icon name="devices" size={10} />{t.devices} devices
+            </span>
           {/if}
           {#if t.guest}
             <!-- Removing a guest acts on the WIRE, unlike the local mute beside
@@ -2059,6 +2071,26 @@
       0 0 0 2px rgba(255, 255, 255, 0.92),
       0 2px 6px rgba(0, 0, 0, 0.45);
     pointer-events: none;
+  }
+  /* Somebody in the call on two devices: a quiet chip top-left, where only a
+     guest's remove button otherwise goes (a member never has one). */
+  .devices-mark {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 2px 7px 2px 6px;
+    border-radius: 999px;
+    font-size: var(--fs-micro);
+    font-weight: 600;
+    line-height: 16px;
+    color: var(--text);
+    background: color-mix(in srgb, var(--bg-elev, #000) 78%, transparent);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(6px);
+    pointer-events: auto;
   }
   /* Remove-guest sits top-LEFT, opposite the local mute, so a destructive
      control is never where a harmless one was a moment ago. */

@@ -2008,10 +2008,20 @@ func (b *Bridge) LeaveVoiceBecause(channelID, reason string) error {
 	if err != nil {
 		return err
 	}
-	if reason != appsvc.LeaveReasonUnload {
+	if reason != appsvc.LeaveReasonUnload && reason != appsvc.LeaveReasonMoved {
 		reason = ""
 	}
 	return svc.LeaveVoiceBecause(channelID, reason)
+}
+
+// TakeCall asks this account's other devices to hand over channelID's call,
+// which this device has joined ("Switch here"): the one in it leaves.
+func (b *Bridge) TakeCall(channelID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.TakeCall(channelID)
 }
 
 // SignalCall broadcasts a soft-lock control action
@@ -5161,6 +5171,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 			links = argInt(args, 1)
 		}
 		return b.VoiceBeat(argStr(args, 0), links), nil
+	case "TakeCall":
+		return nil, b.TakeCall(argStr(args, 0))
 	case "LeaveVoice":
 		// The page's client id, third, keeps a page that no longer holds the
 		// call from taking the node out of it.

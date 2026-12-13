@@ -41,6 +41,7 @@ var metaLanes = map[string]laneClass{
 	"read_marker":      laneOwn,
 	"hide_marker":      laneOwn,
 	"typing_pref":      laneOwn,
+	"call_take":        laneOwn,
 	"channel_added":    lanePublic, // the channel's existence, name and topic are not secret (design 4)
 	"channel_updated":  lanePublic,
 	"category_added":   lanePublic,
