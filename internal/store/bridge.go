@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -52,6 +53,13 @@ CREATE TABLE IF NOT EXISTS bridge_personas (
   dg        TEXT NOT NULL,
   at        INTEGER NOT NULL,
   PRIMARY KEY (guild_id, net, pid)
+);
+CREATE TABLE IF NOT EXISTS bridge_policy_seqs (
+  guild_id  TEXT NOT NULL,
+  net       TEXT NOT NULL,
+  signer    TEXT NOT NULL,
+  seq       INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, net, signer)
 );
 CREATE TABLE IF NOT EXISTS message_origins (
   id   TEXT PRIMARY KEY,
@@ -248,6 +256,62 @@ func (s *Store) BridgePersonas(guildID string, limit int) ([]BridgePersonaRow, e
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// NoteBridgePolicySeq remembers the highest policy seq seen from signer (a
+// fingerprint), whether or not that edition was taken.
+func (s *Store) NoteBridgePolicySeq(guildID, net, signer string, seq int64) error {
+	_, err := s.db.Exec(`INSERT INTO bridge_policy_seqs (guild_id, net, signer, seq) VALUES (?, ?, ?, ?)
+		ON CONFLICT(guild_id, net, signer) DO UPDATE SET seq = excluded.seq WHERE excluded.seq > bridge_policy_seqs.seq`,
+		guildID, net, signer, seq)
+	return err
+}
+
+// BridgePolicySeqSeen is the highest policy seq seen from signer, or 0.
+func (s *Store) BridgePolicySeqSeen(guildID, net, signer string) (int64, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT seq FROM bridge_policy_seqs WHERE guild_id = ? AND net = ? AND signer = ?`, guildID, net, signer).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// EvictBridgePersonaNotBy deletes the oldest persona record of a guild that
+// none of keep signed, and reports whether there was one: room for the bridge
+// in force when a former bridge's records fill the cap.
+func (s *Store) EvictBridgePersonaNotBy(guildID string, keep [][]byte) (bool, error) {
+	q := `SELECT rowid, signer FROM bridge_personas WHERE guild_id = ? ORDER BY at, rowid`
+	rows, err := s.db.Query(q, guildID)
+	if err != nil {
+		return false, err
+	}
+	var victim int64 = -1
+	for rows.Next() {
+		var id int64
+		var signer []byte
+		if err := rows.Scan(&id, &signer); err != nil {
+			rows.Close()
+			return false, err
+		}
+		kept := false
+		for _, k := range keep {
+			if bytes.Equal(k, signer) {
+				kept = true
+				break
+			}
+		}
+		if !kept {
+			victim = id
+			break
+		}
+	}
+	rows.Close()
+	if victim < 0 {
+		return false, rows.Err()
+	}
+	_, err = s.db.Exec(`DELETE FROM bridge_personas WHERE rowid = ?`, victim)
+	return err == nil, err
 }
 
 // CountBridgePersonas is how many persona records a guild holds.

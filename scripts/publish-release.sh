@@ -105,6 +105,13 @@ else
   echo "!!! NO ANDROID APK for $VERSION — run: make android-app VERSION=$VERSION RENDEZVOUS=\"$RENDEZVOUS\" MOBILE_VERSION_CODE=<n>" >&2
 fi
 
+# No asset may carry the e2e suite's test methods (build tag e2ehooks), which
+# can send forged Discord origins; `make release` checks its own binaries, and
+# this checks the desktop builds too.
+if grep -l -a -F E2EForgeMirrored dist-release/*; then
+  echo "error: a release asset was built with the e2ehooks test methods" >&2
+  exit 1
+fi
 cp WINDOWS.md dist-release/
 (cd dist-release && sha256sum $(ls | grep -v '^SHA256SUMS$') > SHA256SUMS)
 

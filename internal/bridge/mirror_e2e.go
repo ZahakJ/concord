@@ -4,6 +4,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"slices"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
 )
@@ -12,8 +13,18 @@ import (
 // builds its binaries that way; a release never is). They let a spec drive a
 // peer as the guild's bridge, and let another peer forge what a bridge sends,
 // without a bridge process: scripts/e2e/specs/bridge-mirrored-row.spec.mjs.
+//
+// e2eHookNames are the methods, kept as plain strings in a variable so they
+// are bytes in every binary built with the tag (a switch on short constants
+// compiles to integer compares): the release targets grep for them and refuse
+// such a binary.
+var e2eHookNames = []string{"E2ESendMirrored", "E2EForgeMirrored", "E2EPublishPersona"}
+
 func init() {
 	e2eDispatch = func(b *Bridge, method string, args []json.RawMessage) (any, bool, error) {
+		if !slices.Contains(e2eHookNames, method) {
+			return nil, false, nil
+		}
 		switch method {
 		case "E2ESendMirrored", "E2EForgeMirrored":
 			svc, err := b.service()

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"sync"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/identity"
@@ -48,6 +49,12 @@ const (
 	maxBridgeSeq = 1 << 53
 	// maxBridgeTime bounds the unix-second times in a room (year 36812).
 	maxBridgeTime = 1 << 40
+	// maxFormerBridges bounds the former bridges a policy keeps believing for
+	// their past rows.
+	maxFormerBridges = 16
+	// maxPolicyNonceTries bounds the search for an edition at the top seq
+	// that wins the hash rule over the one held (see SetBridgePolicy).
+	maxPolicyNonceTries = 1 << 16
 )
 
 // bridgeNets are the networks a policy may name. A closed list: the name is
@@ -68,21 +75,37 @@ type BridgeRoom struct {
 	Until   int64  `json:"until,omitempty"`
 }
 
+// FormerBridge is a bridge the owner replaced. Its origins written at or
+// before Until (unix seconds) are still honoured, so a room's history keeps
+// its Discord authors when the bridge account changes; anything it dates
+// later is drawn as its own.
+type FormerBridge struct {
+	Key   []byte `json:"key"`
+	Until int64  `json:"until"`
+}
+
 // BridgePolicy is the decoded policy. Bridge and SignerKey are account public
 // keys.
 type BridgePolicy struct {
-	V         int          `json:"v"`
-	Guild     string       `json:"guild"`
-	Seq       int64        `json:"seq"`
-	Bridge    []byte       `json:"bridge"`
-	Net       string       `json:"net"`
-	Space     string       `json:"space"`
-	SpaceName string       `json:"spaceName"`
-	State     string       `json:"state"` // on | paused | off
-	Rooms     []BridgeRoom `json:"rooms"`
-	Auto      string       `json:"auto"` // ask | public | never
-	Signer    string       `json:"signer"`
-	SignerKey []byte       `json:"signerKey"`
+	V         int    `json:"v"`
+	Guild     string `json:"guild"`
+	Seq       int64  `json:"seq"`
+	Bridge    []byte `json:"bridge"`
+	Net       string `json:"net"`
+	Space     string `json:"space"`
+	SpaceName string `json:"spaceName"`
+	State     string `json:"state"` // on | paused | off
+	// OffAt is when the owner turned the bridge off (unix seconds), set with
+	// state "off" and only then. Origins dated after it are not honoured.
+	OffAt     int64          `json:"offAt,omitempty"`
+	Rooms     []BridgeRoom   `json:"rooms"`
+	Former    []FormerBridge `json:"former,omitempty"`
+	Auto      string         `json:"auto"` // ask | public | never
+	Signer    string         `json:"signer"`
+	SignerKey []byte         `json:"signerKey"`
+	// Nonce varies an edition's bytes, and so its hash, when the owner signs
+	// at the top seq (SetBridgePolicy). Means nothing else.
+	Nonce uint32 `json:"nonce,omitempty"`
 }
 
 // bridgePolicyRecord is the envelope that travels and is stored.
@@ -130,9 +153,32 @@ func validBridgePolicy(p BridgePolicy, guildID string) bool {
 		return false
 	}
 	switch p.State {
-	case "on", "paused", "off":
+	case "on", "paused":
+		if p.OffAt != 0 {
+			return false
+		}
+	case "off":
+		if p.OffAt <= 0 || p.OffAt > maxBridgeTime {
+			return false
+		}
 	default:
 		return false
+	}
+	if len(p.Former) > maxFormerBridges {
+		return false
+	}
+	for i, f := range p.Former {
+		if len(f.Key) != ed25519.PublicKeySize || bytes.Equal(f.Key, p.Bridge) || bytes.Equal(f.Key, p.SignerKey) {
+			return false
+		}
+		if f.Until <= 0 || f.Until > maxBridgeTime {
+			return false
+		}
+		for _, g := range p.Former[:i] {
+			if bytes.Equal(g.Key, f.Key) {
+				return false
+			}
+		}
 	}
 	switch p.Auto {
 	case "ask", "public", "never":
@@ -289,6 +335,10 @@ func (s *Service) ingestBridgePolicy(guildID string, raw []byte) (bool, error) {
 	if owner == "" || p.Signer != owner {
 		return false, errBridgePolicyNotOwner
 	}
+	// The highest seq seen from each signer, so this device, if it becomes
+	// the owner or is one of the owner's, numbers its next edition past every
+	// one of its own it has seen, held or not.
+	_ = s.store.NoteBridgePolicySeq(guildID, p.Net, p.Signer, p.Seq)
 	cur, held, err := s.store.BridgePolicy(guildID, p.Net)
 	if err != nil {
 		return false, err
@@ -299,10 +349,14 @@ func (s *Service) ingestBridgePolicy(guildID string, raw []byte) (bool, error) {
 			return false, nil // a replay of the record in force
 		}
 		// A held record that no longer decodes (a damaged disk) is replaced
-		// by any valid one; otherwise newest seq wins, and two different
-		// records with one seq (the owner's two devices at once) are settled
-		// by their hashes, so every member settles them the same way.
-		if cp, err := decodeBridgePolicy(guildID, cur.Raw); err == nil {
+		// by any valid one, and so is one signed by anyone but the owner now
+		// (a former owner's), whatever the two seqs: otherwise a former owner
+		// who signed a high seq before a transfer would keep his policy in
+		// force on every device that took it. Between two records of the
+		// owner now, newest seq wins, and two different records with one seq
+		// (the owner's two devices at once, or editions at the top seq) are
+		// settled by their hashes, so every member settles them the same way.
+		if cp, err := decodeBridgePolicy(guildID, cur.Raw); err == nil && cp.Signer == p.Signer {
 			if p.Seq < cp.Seq {
 				return false, errBridgePolicyStale
 			}
@@ -380,37 +434,8 @@ func (s *Service) SetBridgePolicy(guildID string, in BridgePolicyInput) (BridgeP
 	if len(key) != ed25519.PublicKeySize {
 		return BridgePolicy{}, fmt.Errorf("app: the bridge must be a member of the guild")
 	}
-	seq := int64(1)
-	if cur := s.bridgePolicy(guildID, in.Net); cur != nil {
-		seq = cur.Seq + 1
-	} else if row, held, err := s.store.BridgePolicy(guildID, in.Net); err == nil && held && row.Seq >= seq {
-		seq = row.Seq + 1
-	}
-	in.SpaceName = chronimport.SanitizeName(in.SpaceName)
-	rooms := in.Rooms
-	if rooms == nil {
-		rooms = []BridgeRoom{}
-	}
-	p := BridgePolicy{
-		V: bridgePolicyVersion, Guild: guildID, Seq: seq, Bridge: key,
-		Net: in.Net, Space: in.Space, SpaceName: in.SpaceName, State: in.State,
-		Rooms: rooms, Auto: in.Auto, Signer: self, SignerKey: s.id.PublicKey(),
-	}
-	if !validBridgePolicy(p, guildID) {
-		return BridgePolicy{}, errBridgePolicyShape
-	}
-	body, err := json.Marshal(p)
+	p, raw, err := s.signBridgePolicy(guildID, key, in)
 	if err != nil {
-		return BridgePolicy{}, err
-	}
-	raw, err := json.Marshal(bridgePolicyRecord{Policy: body, Sig: s.id.Sign(bridgePolicySigningBytes(body))})
-	if err != nil {
-		return BridgePolicy{}, err
-	}
-	if len(raw) > maxBridgePolicyBytes {
-		return BridgePolicy{}, fmt.Errorf("app: the bridge policy is too large")
-	}
-	if _, err := s.ingestBridgePolicy(guildID, raw); err != nil {
 		return BridgePolicy{}, err
 	}
 	s.emitGuildUpdate()
@@ -423,6 +448,114 @@ func (s *Service) SetBridgePolicy(guildID string, in BridgePolicyInput) (BridgeP
 	return p, nil
 }
 
+// signBridgePolicy builds, signs and takes the next edition, naming key as
+// the bridge. The caller has checked that this account is the owner and that
+// key is a member's.
+func (s *Service) signBridgePolicy(guildID string, key []byte, in BridgePolicyInput) (BridgePolicy, []byte, error) {
+	self := s.id.Fingerprint()
+	// The seq counts from the highest this device has seen from its own key,
+	// never from a record someone else signed: a former owner's high seq is
+	// replaced by ours whatever the numbers (ingestBridgePolicy).
+	seen, err := s.store.BridgePolicySeqSeen(guildID, in.Net, self)
+	if err != nil {
+		return BridgePolicy{}, nil, err
+	}
+	seq := seen + 1
+	atTop := seq > maxBridgeSeq
+	if atTop {
+		seq = maxBridgeSeq
+	}
+	in.SpaceName = chronimport.SanitizeName(in.SpaceName)
+	rooms := in.Rooms
+	if rooms == nil {
+		rooms = []BridgeRoom{}
+	}
+	cur := s.bridgePolicy(guildID, in.Net)
+	now := time.Now().Unix()
+	p := BridgePolicy{
+		V: bridgePolicyVersion, Guild: guildID, Seq: seq, Bridge: key,
+		Net: in.Net, Space: in.Space, SpaceName: in.SpaceName, State: in.State,
+		Rooms: rooms, Former: formerBridges(cur, key, s.id.PublicKey(), now), Auto: in.Auto,
+		Signer: self, SignerKey: s.id.PublicKey(),
+	}
+	if p.State == "off" {
+		// Turned off now, or when the edition in force turned it off.
+		p.OffAt = now
+		if cur != nil && cur.State == "off" && cur.OffAt > 0 {
+			p.OffAt = cur.OffAt
+		}
+	}
+	if !validBridgePolicy(p, guildID) {
+		return BridgePolicy{}, nil, errBridgePolicyShape
+	}
+	// At the top seq the next edition cannot count up, and an edition of
+	// ours with the same seq replaces the one held only if its hash is the
+	// greater (ingestBridgePolicy). The nonce changes the bytes until it is,
+	// so the owner is never locked out of his own policy; past the tries the
+	// call fails rather than publish an edition that would not take.
+	var raw []byte
+	for try := 0; ; try++ {
+		if try >= maxPolicyNonceTries {
+			return BridgePolicy{}, nil, fmt.Errorf("app: could not sign a bridge policy edition that replaces the one in force")
+		}
+		p.Nonce = uint32(try)
+		body, err := json.Marshal(p)
+		if err != nil {
+			return BridgePolicy{}, nil, err
+		}
+		raw, err = json.Marshal(bridgePolicyRecord{Policy: body, Sig: s.id.Sign(bridgePolicySigningBytes(body))})
+		if err != nil {
+			return BridgePolicy{}, nil, err
+		}
+		if len(raw) > maxBridgePolicyBytes {
+			return BridgePolicy{}, nil, fmt.Errorf("app: the bridge policy is too large")
+		}
+		if !atTop {
+			break
+		}
+		if row, held, err := s.store.BridgePolicy(guildID, in.Net); err != nil || !held {
+			break
+		} else {
+			a, b := sha256.Sum256(raw), sha256.Sum256(row.Raw)
+			if bytes.Compare(a[:], b[:]) > 0 {
+				break
+			}
+		}
+	}
+	if ok, err := s.ingestBridgePolicy(guildID, raw); err != nil {
+		return BridgePolicy{}, nil, err
+	} else if !ok {
+		return BridgePolicy{}, nil, errBridgePolicyStale
+	}
+	return p, raw, nil
+}
+
+// formerBridges carries the edition in force's former bridges into the next,
+// and adds its bridge, ended now, when the owner names another. Only an
+// edition the owner signs carries the list: S1 has no other way to keep it. The newest
+// are kept when there are more than maxFormerBridges; a key named as the
+// bridge again leaves the list.
+func formerBridges(cur *BridgePolicy, next, signer []byte, now int64) []FormerBridge {
+	if cur == nil {
+		return nil
+	}
+	var out []FormerBridge
+	for _, f := range cur.Former {
+		if !bytes.Equal(f.Key, next) && !bytes.Equal(f.Key, cur.Bridge) && !bytes.Equal(f.Key, signer) {
+			out = append(out, f)
+		}
+	}
+	// A bridge account that became the owner is not kept: the owner is
+	// never a bridge, former or not.
+	if !bytes.Equal(cur.Bridge, next) && !bytes.Equal(cur.Bridge, signer) {
+		out = append(out, FormerBridge{Key: cur.Bridge, Until: now})
+	}
+	if len(out) > maxFormerBridges {
+		out = out[len(out)-maxFormerBridges:]
+	}
+	return out
+}
+
 // BridgePolicyView is what a client is shown of the policy in force.
 type BridgePolicyView struct {
 	Seq       int64        `json:"seq"`
@@ -430,9 +563,17 @@ type BridgePolicyView struct {
 	Net       string       `json:"net"`
 	SpaceName string       `json:"spaceName"`
 	State     string       `json:"state"`
+	OffAt     int64        `json:"offAt,omitempty"`
 	Rooms     []BridgeRoom `json:"rooms"`
+	Former    []FormerView `json:"former,omitempty"`
 	Auto      string       `json:"auto"`
 	Signer    string       `json:"signer"`
+}
+
+// FormerView is a former bridge, by fingerprint.
+type FormerView struct {
+	Bridge string `json:"bridge"`
+	Until  int64  `json:"until"`
 }
 
 // BridgePolicyFor returns the policy in force for a guild and network, or nil.
@@ -443,10 +584,14 @@ func (s *Service) BridgePolicyFor(guildID, net string) *BridgePolicyView {
 	if p == nil {
 		return nil
 	}
-	return &BridgePolicyView{
+	v := &BridgePolicyView{
 		Seq: p.Seq, Bridge: identity.FingerprintOf(p.Bridge), Net: p.Net, SpaceName: p.SpaceName,
-		State: p.State, Rooms: append([]BridgeRoom(nil), p.Rooms...), Auto: p.Auto, Signer: p.Signer,
+		State: p.State, OffAt: p.OffAt, Rooms: append([]BridgeRoom(nil), p.Rooms...), Auto: p.Auto, Signer: p.Signer,
 	}
+	for _, f := range p.Former {
+		v.Former = append(v.Former, FormerView{Bridge: identity.FingerprintOf(f.Key), Until: f.Until})
+	}
+	return v
 }
 
 var refusedBridge refusalLog

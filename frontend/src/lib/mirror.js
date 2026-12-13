@@ -12,14 +12,16 @@
 //   - m.mirror = { net, name, avatar, bot, pid, t, space, roles, gone }:
 //     drawn under the remote author's name and portrait, at the time it was
 //     written there, ALWAYS with the Discord mark;
-//   - m.mirror = { unattributed: true }: the bridge sent it with an origin
-//     that failed a check. Drawn as the bridge's own message, marked.
+//   - m.mirror = { unattributed: true }: the bridge sent it in a mirrored
+//     room with an origin that failed a check, one dated after the room ended
+//     or the bridge was turned off, or none at all. Drawn as the bridge's own
+//     message, marked.
 
 // The mark's words. Exported so the tests can hold the row to them.
 export const MIRROR_MARK_LABEL = "Mirrored from Discord";
 export const UNATTRIBUTED_LABEL = "Could not be attributed";
 export const UNATTRIBUTED_TIP =
-  "The bridge sent this as a message from Discord, but it did not pass the checks that say who wrote it there. It is shown as the bridge's own message.";
+  "The bridge posted this in a mirrored channel, but without a valid record of who wrote it on Discord, or dated after the owner stopped mirroring. It is shown as the bridge's own message.";
 
 // isMirrored: drawn as the remote author's.
 export function isMirrored(m) {
