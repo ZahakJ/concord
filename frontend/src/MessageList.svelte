@@ -63,7 +63,6 @@
   import { entriesFor } from "./lib/outbox.svelte.js";
   import { untrack, tick } from "svelte";
   import { pointOf } from "./lib/place.js";
-  import { isGuildSetupArmed } from "./lib/setup.js";
   import { continuesGroup } from "./lib/grouping.js";
   import { dayLabel } from "./lib/daylabel.js";
   import { refreshReceipts } from "./lib/receipts.svelte.js";
@@ -404,14 +403,6 @@
   // whole content is the announcement that it exists is empty, so the hero
   // asks whether anyone has SAID anything, not whether the array is empty.
   const noConversation = $derived(rows.every((r) => r.m.kind === "system"));
-  // The setup card replaces this hero while it is alive: two welcome
-  // compositions with a hole between them was the first screen of a new guild.
-  const setupOwnsHero = $derived.by(() => {
-    void S.setupRev;
-    const g = activeGuild();
-    return !!g && g.isOwner && g.kind !== "dm" && isGuildSetupArmed(g.id);
-  });
-
   // …and the thing an owner should do next in a room they just made.
   const canSetTopic = $derived(
     !!activeChannel() &&
@@ -505,11 +496,10 @@
   // the join is indistinguishable from scrolling anywhere else.
   const arcChan = $derived(archiveChannel());
   // The welcome card is the room's introduction while nobody has said anything
-  // yet: not while it loads, not over an archive (where "the start of #plans"
-  // would be false), and not while the setup card has the spot.
-  const showHero = $derived(
-    noConversation && !S.feedLoading && !S.historyError && !arcChan && !setupOwnsHero,
-  );
+  // yet: not while it loads, and not over an archive (where "the start of
+  // #plans" would be false). The setup card lives in the channel list, so a
+  // new guild's first room keeps its welcome.
+  const showHero = $derived(noConversation && !S.feedLoading && !S.historyError && !arcChan);
   const arcRange = $derived(arcChan ? rangeLabel(arcChan.firstNano, arcChan.lastNano) : "");
   const showArchive = $derived(S.feedReachedStart && !!arcChan && !S.feedLoading);
 

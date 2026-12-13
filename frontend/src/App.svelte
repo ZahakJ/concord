@@ -101,7 +101,7 @@
   import { initDeepLinks, consumePendingChannel } from "./lib/deeplink.js";
   import { closeSearch } from "./lib/search.js";
   import { armGuildSetup } from "./lib/setup.js";
-  import { templateById, slugChannelName } from "./lib/guildtemplates.js";
+  import { scaffoldTemplate } from "./lib/guildtemplates.js";
   import { popLayer, navDepth, syncLayer } from "./lib/navstack.svelte.js";
   import { haptic, hapticNotify } from "./lib/touch.js";
   import Icon from "./Icon.svelte";
@@ -2241,43 +2241,11 @@
         flash(err);
       }
     }
-    const made = await scaffoldTemplate(g.id, template);
+    const made = await scaffoldTemplate(api, g.id, template, flash);
     await refreshGuilds();
     armGuildSetup(g.id);
     await selectGuild(g.id);
     flash(made ? `${name.trim()} is ready — ${made}` : `${name.trim()} created`, "success");
-  }
-
-  // Play a starter layout back through the ORDINARY creation calls: the same
-  // CreateCategory / CreateChannel the sidebar's "+" makes, in order, so a
-  // templated guild is byte-for-byte a hand-built one. Returns a sentence for
-  // the toast, or "" when nothing was scaffolded.
-  async function scaffoldTemplate(guildID, templateID) {
-    const plan = templateById(templateID)?.plan || [];
-    if (!plan.length) return "";
-    let cats = 0;
-    let chans = 0;
-    for (const group of plan) {
-      let categoryID = "";
-      try {
-        // The bridge hands the CategoryView back precisely so the channels can
-        // be placed without a refresh-and-match-by-name round trip.
-        categoryID = (await api.createCategory(guildID, group.category))?.id || "";
-        cats++;
-      } catch (err) {
-        flash(err); // keep going: an uncategorised channel beats no channel
-      }
-      for (const ch of group.channels) {
-        try {
-          const name = ch.type === "voice" ? ch.name : slugChannelName(ch.name);
-          await api.createChannel(guildID, name, ch.type, categoryID);
-          chans++;
-        } catch (err) {
-          flash(err);
-        }
-      }
-    }
-    return `${chans} channel${chans === 1 ? "" : "s"} in ${cats} categor${cats === 1 ? "y" : "ies"}`;
   }
 
   async function createChannel({ name, type, category, topic }) {

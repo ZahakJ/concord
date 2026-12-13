@@ -81,3 +81,50 @@ export function dismissGuildSetup(guildID) {
   if (!guildID) return;
   safe(() => acct.removeItem(KEY(guildID)));
 }
+
+// Whether the card's step list is open. Kept in the same record, so it goes
+// when the card does. Open until the owner folds it.
+export function setupOpen(guildID) {
+  const rec = read(guildID);
+  return !!rec && rec.open !== false;
+}
+
+export function setSetupOpen(guildID, open) {
+  const rec = read(guildID);
+  if (!rec) return;
+  write(guildID, { ...rec, open: !!open });
+}
+
+// The steps, as data: what the card lists and what counts. Icon and name,
+// channels, roles and people are the guild; importing from Discord is a way
+// to arrive with a past, offered but not counted, since most guilds start
+// without one.
+//
+//   g        the guild view (icon, channels)
+//   facts    { roles, invited, imported } — the active guild's role count,
+//            the latched invite step, whether an archive is attached
+export function setupSteps(g, facts = {}) {
+  if (!g) return [];
+  const topLevel = (g.channels || []).filter((c) => !c.parent).length;
+  return [
+    { id: "face", label: "Icon and name", sub: "What everyone sees in their rail", icon: "image", done: !!g.icon },
+    { id: "channels", label: "Channels", sub: "Add rooms, or use a template", icon: "hash", done: topLevel > 1 },
+    { id: "roles", label: "Roles", sub: "Who can do what", icon: "spark", done: (facts.roles || 0) > 0 },
+    { id: "invite", label: "Invite people", sub: "Send people a code", icon: "personPlus", done: !!facts.invited },
+    {
+      id: "import",
+      label: "Import from Discord",
+      sub: "Bring a server's history with you",
+      icon: "download",
+      done: !!facts.imported,
+      optional: true,
+    },
+  ];
+}
+
+// progress counts the steps that count: { done, total, frac }.
+export function setupProgress(steps) {
+  const counted = (steps || []).filter((s) => !s.optional);
+  const done = counted.filter((s) => s.done).length;
+  return { done, total: counted.length, frac: counted.length ? done / counted.length : 0 };
+}
