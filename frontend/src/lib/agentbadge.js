@@ -10,7 +10,9 @@ export function agentTag(member) {
   const owner = member.agentOfName || String(member.agentOf).slice(0, 9);
   return {
     label: `BOT · ${owner}`,
-    title: `An agent of ${owner}'s. It is its own account: ${owner} vouches for it, and it cannot act as them.`,
+    // Anyone can take the same display name; the fingerprint is the owner's
+    // own, and is what to compare.
+    title: `An agent of ${owner}'s (fingerprint ${String(member.agentOf)}). It is its own account: ${owner} vouches for it, and it cannot act as them.`,
   };
 }
 
@@ -42,8 +44,11 @@ export function pairReady(runtime, model) {
   return runtime !== "local" || validModel(model);
 }
 
-export function pairCommand(code, runtime, model) {
-  let cmd = `concord agent pair ${code}`;
+// The code is not part of it: `concord agent pair` asks for the code and
+// reads it from standard input, so it never sits in a shell's history or in
+// the process list.
+export function pairCommand(runtime, model) {
+  let cmd = "concord agent pair";
   if (runtime !== "claude" && AGENT_RUNTIMES.some((r) => r.value === runtime)) cmd += ` --runtime ${runtime}`;
   if (validModel(model)) cmd += ` --model ${String(model).trim()}`;
   return cmd;

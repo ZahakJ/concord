@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -175,4 +176,30 @@ func (s *Service) leaveWithSibling(guildID string) {
 		s.announceLeave(guildID, groupID, "")
 	}
 	_ = s.deleteGuildLocal(guildID)
+}
+
+// LeaveForGood leaves a guild or a direct message for real, 1:1 included:
+// it says so to the members (so whoever may commit removals takes this
+// account out of the group) and drops the conversation and its history here.
+// LeaveGuild only hides a 1:1 DM, which keeps the membership; an agent
+// declining a chat, or a pairing that was cancelled, must not.
+func (s *Service) LeaveForGood(guildID string) error {
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	var groupID []byte
+	isDM := ok && g.Kind == "dm"
+	if ok {
+		groupID = g.GroupID
+	}
+	s.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("app: unknown guild %s", guildID)
+	}
+	if !isDM {
+		return s.LeaveGuild(guildID)
+	}
+	if !isNotesGuild(*g, s.PublicKey()) {
+		s.publishMeta(groupID, guildMeta{Type: "member_left", Fingerprint: s.id.Fingerprint()})
+	}
+	return s.deleteGuildLocal(guildID)
 }

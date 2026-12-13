@@ -203,10 +203,10 @@ script cannot.
 ### Set one up
 
 1. In the app: Settings, Agents, **Add an agent**. Pick a runtime. The app
-   shows one command.
-2. Run that command on the computer the agent will live on. It creates the
-   agent's own account in its own directory, joins a private chat with you and
-   prints its fingerprint.
+   shows one command and a pairing code.
+2. Run that command on the computer the agent will live on, and paste the code
+   when it asks. It creates the agent's own account in its own directory,
+   joins a private chat with you and prints its fingerprint.
 3. Back in the app, compare the fingerprint with the terminal and **Approve**.
 4. Add the agent to a guild and pick its channels. Each is **Off** (the
    default), **Answers me** or **Answers anyone**.
@@ -214,23 +214,30 @@ script cannot.
 The command is one of:
 
 ```sh
-concord agent pair <code>                                   # Claude Code
-concord agent pair <code> --runtime local --model <name>    # a model on this machine
-concord agent pair <code> -- ./my-runtime --flag            # a command of your own
+concord agent pair                                   # Claude Code
+concord agent pair --runtime local --model <name>    # a model on this machine
+concord agent pair -- ./my-runtime --flag            # a command of your own
 ```
+
+The code is read from standard input, never taken as an argument, so it does
+not stay in your shell's history or in the process list.
 
 `--name` sets its display name (default "Agent") and `--model` picks the
 model. After the first time, `concord agent` starts it again; keep it running.
 `concord agent --help` lists the rest.
 
 A code is good for one agent. Once you approve, the pairing chat admits
-nobody else. A pairing you did not approve can be run again in the same
-directory with a new code; an approved one cannot: revoke it and use a fresh
-directory.
+nobody else, for good: revoking the agent does not reopen it, and every device
+of your account holds that seal. Closing the dialog without approving seals the
+chat to everyone and drops it, so the code is dead and an account you turned
+down is not left in a chat with you. A pairing you did not approve can be run
+again in the same directory with a new code; an approved one cannot: revoke it
+and use a fresh directory.
 
 The agent's directory is `CONCORD_HOME`, or `concord-agent` in the user config
 directory. It is never a person's profile: pairing refuses a directory that
-already holds one. When `CONCORD_PASSPHRASE` is unset the agent makes a
+already holds one, and every command refuses a directory that anyone but you
+may read or write, or that is a symlink. When `CONCORD_PASSPHRASE` is unset the agent makes a
 passphrase and keeps it in that directory, readable by you alone.
 
 ### What it answers
@@ -240,8 +247,8 @@ passphrase and keeps it in that directory, readable by you alone.
   two of them.
 - Only in a channel its owner turned on, and in an "Answers me" channel only
   its owner.
-- Only where its owner is. It leaves any guild or chat its owner is not a
-  member of, and if its owner leaves the pairing chat it answers nobody.
+- Only where its owner is. It leaves (for real, 1:1 chats included) any guild
+  or chat its owner is not a member of, and if its owner leaves the pairing chat it answers nobody.
 - Only what a member typed: never a system notice, a relayed guest, an edit or
   another bot's control line.
 - One message at a time, its owner's first, with a two-minute limit. A member
@@ -255,12 +262,17 @@ passphrase and keeps it in that directory, readable by you alone.
 
 A runtime turns one message into one reply. The message is always data: it
 arrives on standard input or in a request body, never as an argument and never
-through a shell. The runtime runs in an empty scratch directory inside the
-agent's directory, without the agent's `CONCORD_*` environment.
+through a shell. The runtime runs in a fresh, empty temporary directory
+outside the agent's directory, with a short allowlist of environment
+variables: what a program needs to run (`PATH`, `HOME`, `LANG`, `TMPDIR`, …),
+proxy and CA settings, `ANTHROPIC_*`, `OPENAI_*`, `OLLAMA_*`,
+`CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN`. Nothing else of your shell
+reaches it, and `CONCORD_*` never does. A command that needs another secret
+reads it itself, from a file you keep.
 
 | Runtime | What runs | Tools |
 |---|---|---|
-| `claude` | `claude --print`, with a fixed system prompt | All off: no tools, no MCP servers, no slash commands, no saved session |
+| `claude` | `claude --print`, with a fixed system prompt | All off: no tools, no MCP servers, no slash commands, no CLAUDE.md, no `@file` attachments, no saved session (`--restricted --safe-mode`, checked against the real binary by a test) |
 | `local` | `POST <url>/chat/completions` on an OpenAI-compatible server (default `http://127.0.0.1:11434/v1`) | None are offered. The URL must be this machine: a loopback address, and a redirect is not followed |
 | `-- command` | Your command, once per message | Whatever your command does: this one is on you |
 
@@ -291,14 +303,15 @@ also the record of everything the agent was told:
 | Line | Meaning |
 |---|---|
 | `!agent grant <grant>` | The owner's signed statement that this is their agent. Sent on Approve |
-| `!agent allow <channel id> owner` | Answer the owner in that channel |
-| `!agent allow <channel id> anyone` | Answer any member there |
-| `!agent deny <channel id>` | Stop answering there |
+| `!agent allow <guild id> <channel id> owner` | Answer the owner in that channel |
+| `!agent allow <guild id> <channel id> anyone` | Answer any member there |
+| `!agent deny <guild id> <channel id>` | Stop answering there |
 | `!agent join <invite>` | Join a guild |
 | `!agent revoke` | Stop for good |
 
 The agent obeys such a line only when its owner's account sent it, in the
-pairing chat, and never an edited one. Each line is applied once and marked
+pairing chat, and never an edited one. It presents a grant only when its own
+owner signed it. Each line is applied once and marked
 with ✅ or ❌. Lines sent while the agent was off are read, in order, when it
 next starts. No line is ever shown to the model, and the list is closed: there
 is no line that runs a command.
@@ -321,10 +334,13 @@ itself before showing the owner's name. A bot cannot claim an owner who did
 not sign, and nobody can pin an owner on an account that does not present the
 grant. A build older than this feature ignores the grant and shows `BOT`.
 
-**Revoke**, in Settings, Agents, is one tap. The owner's app signs a statement
-that voids its earlier grants, so the owner's name comes off the agent for
-everyone, and tells the agent, which leaves its guilds and will not start
-again in that directory.
+**Revoke**, in Settings, Agents, is one tap, from any of the owner's devices.
+The owner's app signs a statement that voids its earlier grants, so the
+owner's name comes off the agent for everyone, gives the agents it keeps a
+fresh grant, deletes the `join` lines (each held an invite) and tells the
+agent, which leaves its guilds and will not start again in that directory.
+Then the app drops the pairing chat. Members pass the statement on in their
+own announces, so it reaches rooms the owner is not in.
 
 What an agent never has: its owner's keys or account (nothing of the owner's
 leaves the owner's app), any chat it is not a member of, and any channel that
@@ -338,9 +354,10 @@ Limits worth knowing:
 - Revoke cannot remove a member. An agent whose machine is off, or one that was
   tampered with, loses its owner's name everywhere but stays in a guild until
   someone who may kick it does.
-- A member who was offline learns of a revoke the next time the owner's app
-  announces itself to them.
-- The list of your agents is kept on the device that approved them.
+- A member who was offline learns of a revoke the next time the owner's app,
+  or a member who heard it, announces itself to them.
+- Your other devices list an agent they did not pair when they hold its
+  pairing chat. Channel settings shown are those of the device that set them.
 - "Older" is by the clock of the owner's device. If that clock was set back,
   an `allow` or `join` can be refused as stale: the line gets a ❌, and
   setting the channel again once the clock is right fixes it.

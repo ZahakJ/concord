@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -50,15 +51,17 @@ import (
 //     never as an argument, never through a shell (agent_runtime.go).
 //   - Its reply cannot ping anyone or set off another agent (defuse).
 
-const agentUsage = `Usage: concord agent pair <code> [options] [-- command [args...]]
+const agentUsage = `Usage: concord agent pair [options] [-- command [args...]]
        concord agent [run]
 
 An agent is a bot with an owner: its own account, in its own directory, that
 answers @mentions through an AI runtime in the channels its owner allows.
 Start one from the app: Settings, Agents, Add an agent. See docs/BOTS.md.
 
-  pair <code>   create the agent's identity, join the owner's pairing DM,
-                wait to be approved in the app, then run
+  pair          ask for the pairing code (paste it; it is read from
+                standard input, never taken as an argument), create the
+                agent's identity, join the owner's pairing DM, wait to be
+                approved in the app, then run
   run           run an agent that is already paired (the default)
 
 Options for pair:
@@ -88,9 +91,9 @@ Environment:
 type agentService interface {
 	botService
 	Messages(channelID string, limit int) ([]domain.Message, error)
-	SetAgentGrant(text string) error
+	SetAgentGrant(text, owner string) error
 	ClearAgentGrant()
-	LeaveGuild(guildID string) error
+	LeaveForGood(guildID string) error
 }
 
 const (
@@ -116,8 +119,10 @@ type agentConfig struct {
 	Guild   string        `json:"guild,omitempty"`   // the pairing DM
 	Channel string        `json:"channel,omitempty"` // its channel: where control lines arrive
 	Runtime runtimeConfig `json:"runtime"`
-	// Channels: channel id -> "owner" (answers its owner only) or "anyone".
-	// A channel not named is one it does not answer in.
+	// Channels: "guild id/channel id" -> "owner" (answers its owner only) or
+	// "anyone". A channel not named is one it does not answer in. The guild
+	// is part of the key, so an allow never carries over to a channel of the
+	// same id in another guild.
 	Channels map[string]string `json:"channels,omitempty"`
 	Granted  bool              `json:"granted,omitempty"` // the owner approved it
 	Revoked  bool              `json:"revoked,omitempty"` // the owner ended it: it never starts again
@@ -134,6 +139,14 @@ type agentConfig struct {
 
 func loadAgentConfig(home string) (agentConfig, bool, error) {
 	var c agentConfig
+	if _, err := os.Lstat(home); errors.Is(err, os.ErrNotExist) {
+		return c, false, nil
+	}
+	// Whatever is in it is trusted from here on: the keystore, the
+	// passphrase, and the command agent.json names.
+	if err := checkAgentHome(home); err != nil {
+		return c, false, err
+	}
 	raw, err := os.ReadFile(filepath.Join(home, agentConfigFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return c, false, nil
@@ -154,20 +167,54 @@ func saveAgentConfig(home string, c agentConfig) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(home, agentConfigFile+".tmp")
-	if err := writePrivate(tmp, append(raw, '\n')); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(home, agentConfigFile))
+	return writePrivate(filepath.Join(home, agentConfigFile), append(raw, '\n'))
 }
 
-// writePrivate writes a file only its owner can read. WriteFile alone keeps
-// the mode of a file that was already there.
+// writePrivate writes a file only its owner can read. It writes a new file
+// beside it, which must not exist and is never a symlink followed, and
+// renames that into place: so neither a file left there with looser modes
+// nor a symlink planted at the name decides where the bytes go.
 func writePrivate(path string, data []byte) error {
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	tmp := path + "." + base64.RawURLEncoding.EncodeToString(buf) + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|oNoFollow, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+	}
+	return werr
+}
+
+// checkAgentHome refuses an agent directory that others may write or read:
+// what it holds is the agent's key and passphrase, and agent.json, whose
+// command the agent runs. A symlink is not followed to find it.
+func checkAgentHome(home string) error {
+	fi, err := os.Lstat(home)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory (a symlink is not followed)", home)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s may be read or written by others (mode %v); run `chmod 700 %s`", home, fi.Mode().Perm(), home)
+	}
+	if !ownedByUs(fi) {
+		return fmt.Errorf("%s belongs to another user", home)
+	}
+	return nil
 }
 
 // agentHome is the agent's directory. It is never the default profile
@@ -243,7 +290,7 @@ func claimAgentHome(home string) (agentConfig, error) {
 // dropped first.
 func pairWith(svc agentService, code string, c agentConfig) (agentConfig, error) {
 	if c.Guild != "" {
-		_ = svc.LeaveGuild(c.Guild)
+		_ = svc.LeaveForGood(c.Guild)
 	}
 	c.Owner, c.Guild, c.Channel, c.Handled, c.Newest = "", "", "", nil, 0
 	g, err := svc.JoinViaInvite(strings.TrimSpace(code))
@@ -251,7 +298,7 @@ func pairWith(svc agentService, code string, c agentConfig) (agentConfig, error)
 		return c, fmt.Errorf("could not join with that code: %w", err)
 	}
 	if g.Kind != "dm" || len(g.Channels) == 0 || len(g.OwnerID) != ed25519.PublicKeySize {
-		_ = svc.LeaveGuild(g.ID)
+		_ = svc.LeaveForGood(g.ID)
 		return c, errors.New("that code is not a pairing code: make one in the app, under Settings, Agents")
 	}
 	owner := identity.FingerprintOf(g.OwnerID)
@@ -291,28 +338,36 @@ func runAgentCommand(args []string) int {
 	return 0
 }
 
-// parsePairArgs reads `pair`'s arguments: the code, then options, then an
-// optional command after "--".
-func parsePairArgs(args []string) (code, name string, rc runtimeConfig, err error) {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return "", "", rc, errors.New("pair: missing the pairing code")
+// parsePairArgs reads `pair`'s arguments (options, then an optional command
+// after "--"), and the pairing code from in. The code is never an argument:
+// there it would sit in the shell's history and in the process list for as
+// long as the agent runs.
+func parsePairArgs(args []string, in io.Reader) (code, name string, rc runtimeConfig, err error) {
+	flags, cmd := args, []string(nil)
+	for i, a := range args {
+		if a == "--" {
+			flags, cmd = args[:i], args[i+1:]
+			break
+		}
 	}
-	code = args[0]
 	fs := flag.NewFlagSet("concord agent pair", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	kind := fs.String("runtime", "", "")
 	fs.StringVar(&rc.Model, "model", "", "")
 	fs.StringVar(&rc.URL, "url", "", "")
 	fs.StringVar(&name, "name", "Agent", "")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(flags); err != nil {
 		return "", "", rc, fmt.Errorf("pair: %v", err)
 	}
+	if fs.NArg() > 0 {
+		return "", "", rc, errors.New("pair: the pairing code is not given on the command line, where it would stay in your shell history; run `concord agent pair` and paste it when asked")
+	}
 	rc.Kind = *kind
-	if rest := fs.Args(); len(rest) > 0 {
+	if len(cmd) > 0 {
 		if rc.Kind != "" {
 			return "", "", rc, errors.New("pair: give --runtime or a command after --, not both")
 		}
-		rc.Kind, rc.Argv = "command", rest
+		rc.Kind, rc.Argv = "command", cmd
 	}
 	if rc.Kind == "" {
 		rc.Kind = "claude"
@@ -321,11 +376,24 @@ func parsePairArgs(args []string) (code, name string, rc runtimeConfig, err erro
 	if name == "" {
 		return "", "", rc, errors.New("pair: the name is empty")
 	}
-	return code, name, rc, rc.check()
+	if err := rc.check(); err != nil {
+		return "", "", rc, err
+	}
+	line, err := bufio.NewReaderSize(io.LimitReader(in, 16<<10), 16<<10).ReadString('\n')
+	if code = strings.TrimSpace(line); code == "" {
+		if err != nil && err != io.EOF {
+			return "", "", rc, fmt.Errorf("pair: reading the code: %v", err)
+		}
+		return "", "", rc, errors.New("pair: missing the pairing code")
+	}
+	return code, name, rc, nil
 }
 
 func agentPair(args []string) error {
-	code, name, rc, err := parsePairArgs(args)
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		fmt.Fprint(os.Stderr, "Pairing code (from the app): ")
+	}
+	code, name, rc, err := parsePairArgs(args, os.Stdin)
 	if err != nil {
 		return err
 	}
@@ -368,7 +436,7 @@ func agentRun() error {
 	case c.Revoked:
 		return fmt.Errorf("the agent in %s was revoked by its owner and will not start", home)
 	case !have || c.Owner == "":
-		return fmt.Errorf("no paired agent in %s: make a code in the app (Settings, Agents), then `concord agent pair <code>`", home)
+		return fmt.Errorf("no paired agent in %s: make a code in the app (Settings, Agents), then `concord agent pair`", home)
 	}
 	return agentStart(home, c, nil)
 }
@@ -376,10 +444,13 @@ func agentRun() error {
 // agentStart unlocks the agent's identity, lets setup (pairing) run against
 // the Service, then runs the agent until it is interrupted or revoked.
 func agentStart(home string, c agentConfig, setup func(agentService) (agentConfig, error)) error {
-	scratch := filepath.Join(home, "runtime")
-	if err := os.MkdirAll(scratch, 0o700); err != nil {
+	// The runtime's directory is a fresh one outside the agent's, so the
+	// agent's keystore and passphrase are not "../" from where it starts.
+	scratch, err := os.MkdirTemp("", "concord-agent-runtime-")
+	if err != nil {
 		return err
 	}
+	defer os.RemoveAll(scratch)
 	rt, err := newRuntime(c.Runtime, scratch)
 	if err != nil {
 		return err
@@ -413,6 +484,7 @@ func agentStart(home string, c agentConfig, setup func(agentService) (agentConfi
 // agentEvent is the part of a bot protocol event the agent reads.
 type agentEvent struct {
 	Type       string `json:"type"`
+	GuildID    string `json:"guildId"`
 	Guild      string `json:"guild"`
 	ChannelID  string `json:"channelId"`
 	Channel    string `json:"channel"`
@@ -630,7 +702,7 @@ func (a *agent) keepToOwner() {
 		}
 		if !with && !alone {
 			log.Printf("concord agent: its owner is not in %s; leaving", oneLine(g.Name, 64))
-			_ = a.svc.LeaveGuild(g.ID)
+			_ = a.svc.LeaveForGood(g.ID)
 		}
 	}
 }
@@ -652,7 +724,7 @@ func (a *agent) revoked() bool {
 func (a *agent) wants(ev agentEvent) bool {
 	a.mu.Lock()
 	c := a.cfg
-	mode := c.Channels[ev.ChannelID]
+	mode := c.Channels[policyKey(ev.GuildID, ev.ChannelID)]
 	orphan := a.orphan
 	a.mu.Unlock()
 	if c.Revoked || !c.Granted || orphan || ev.Kind != "" || ev.Sender == "" || ev.MessageID == "" {
@@ -665,6 +737,11 @@ func (a *agent) wants(ev agentEvent) bool {
 		return false
 	}
 	return mentionsName(ev.Content, a.svc.DisplayName())
+}
+
+// policyKey is a channel's key in the policy: its guild and its id.
+func policyKey(guildID, channelID string) string {
+	return guildID + "/" + channelID
 }
 
 // isControlLine reports whether text is addressed to the agent itself
@@ -756,8 +833,8 @@ var agentChannelRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 // closed: a line that is not exactly one of these does nothing.
 //
 //	!agent grant <grant>                  the owner's signed grant, to present
-//	!agent allow <channel> owner|anyone   answer @mentions in a channel
-//	!agent deny <channel>                 stop answering there
+//	!agent allow <guild> <channel> owner|anyone   answer @mentions in a channel
+//	!agent deny <guild> <channel>                 stop answering there
 //	!agent join <invite>                  join a guild
 //	!agent revoke                         leave everything and never start again
 //
@@ -774,27 +851,31 @@ func (a *agent) control(line string, give bool) bool {
 	}
 	verb, args := f[1], f[2:]
 	switch {
-	case verb == "deny" && len(args) == 1 && agentChannelRe.MatchString(args[0]):
-		return a.update(func(c *agentConfig) { delete(c.Channels, args[0]) })
+	case verb == "deny" && len(args) == 2 && agentChannelRe.MatchString(args[0]) && agentChannelRe.MatchString(args[1]):
+		return a.update(func(c *agentConfig) { delete(c.Channels, policyKey(args[0], args[1])) })
 	case verb == "revoke" && len(args) == 0:
 		a.revoke()
 		return true
 	case !give:
 		return false
 	case verb == "grant" && len(args) == 1:
-		if err := a.svc.SetAgentGrant(args[0]); err != nil {
+		// Only its own owner's grant: any account can sign one naming this
+		// agent, and presenting it would hang a stranger's name on it.
+		if err := a.svc.SetAgentGrant(args[0], a.ownerFpr()); err != nil {
 			log.Printf("concord agent: grant refused: %v", err)
 			return false
 		}
 		log.Printf("concord agent: approved by its owner")
 		return a.update(func(c *agentConfig) { c.Granted = true })
-	case verb == "allow" && len(args) == 2 && agentChannelRe.MatchString(args[0]) && (args[1] == "owner" || args[1] == "anyone"):
+	case verb == "allow" && len(args) == 3 && agentChannelRe.MatchString(args[0]) && agentChannelRe.MatchString(args[1]) &&
+		(args[2] == "owner" || args[2] == "anyone"):
+		key := policyKey(args[0], args[1])
 		return a.update(func(c *agentConfig) {
 			if c.Channels == nil {
 				c.Channels = map[string]string{}
 			}
-			if _, had := c.Channels[args[0]]; had || len(c.Channels) < agentChannelMax {
-				c.Channels[args[0]] = args[1]
+			if _, had := c.Channels[key]; had || len(c.Channels) < agentChannelMax {
+				c.Channels[key] = args[2]
 			}
 		})
 	case verb == "join" && len(args) == 1 && len(args[0]) <= 8192:
@@ -802,6 +883,12 @@ func (a *agent) control(line string, give bool) bool {
 		return true
 	}
 	return false
+}
+
+func (a *agent) ownerFpr() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.Owner
 }
 
 // update changes the config and writes it. A change that cannot be written
@@ -834,7 +921,7 @@ func (a *agent) revoke() {
 	a.mu.Unlock()
 	a.svc.ClearAgentGrant()
 	for _, g := range a.svc.Guilds() {
-		if err := a.svc.LeaveGuild(g.ID); err != nil {
+		if err := a.svc.LeaveForGood(g.ID); err != nil {
 			log.Printf("concord agent: could not leave %s: %v", oneLine(g.Name, 64), err)
 		}
 	}
@@ -908,11 +995,17 @@ func agentPrompt(name string, ev agentEvent) string {
 }
 
 // agentReply is the runtime's output made fit to post: bounded, and with
-// every "@" defused so that it mentions nobody. A reply that could ping
+// every "@" defused so that it mentions nobody, and a leading "!" or "/"
+// defused so that it is no other bot's command. A reply that could ping
 // could ping @everyone, or another agent, which would answer, and so on.
 func agentReply(out string) string {
 	out = clip(strings.TrimSpace(strings.ToValidUTF8(out, "")), agentReplyMax)
-	return strings.ReplaceAll(out, "@", "@\u200b")
+	out = strings.ReplaceAll(out, "@", "@\u200b")
+	// Nor may it read as a command to a script bot in the same channel.
+	if strings.HasPrefix(out, "!") || strings.HasPrefix(out, "/") {
+		out = "\u200b" + out
+	}
+	return out
 }
 
 // mentionsName reports whether text @-mentions name, by the rule the app
