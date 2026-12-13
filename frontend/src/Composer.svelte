@@ -1,4 +1,5 @@
 <script>
+  import { insets } from "./lib/kbinset.js";
   import { acct } from "./lib/pagestore.js";
   // The message composer: draft, :emoji: / @mention / @role / #channel /
   // slash-command
@@ -364,7 +365,7 @@
   let pickTall = $state(false);
   const panelOpen = $derived(mobile && isPanel(dock));
   let kbFallback = 0;
-  const kbNow = () => parseFloat(document.documentElement.style.getPropertyValue("--kb")) || 0;
+  const kbNow = () => insets.read("--kb");
   function dockEv(ev) {
     const was = dock;
     const n = dockNext(was, ev, { lastExpress });
@@ -635,17 +636,18 @@
     // the same keyboard again here and adding our own margin reserved it TWICE
     // — on a phone the IME is nearly half the screen, so the feed collapsed to a
     // sliver above a huge grey band. Yield instead.
-    const nativeKb =
-      parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--kb")) || 0;
-    if (nativeKb > 0) {
-      document.documentElement.style.setProperty("--kb-inset", "0px");
+    // Read and written through the one inset writer (lib/kbinset.js): the
+    // latest native value even if it is still pending, and at most one write
+    // per frame however many resize and scroll events a slide fires.
+    if (insets.read("--kb") > 0) {
+      insets.set({ "--kb-inset": "0px" });
       queueAutosize();
       return;
     }
     const covered = window.innerHeight - vv.height - vv.offsetTop;
     // A collapsing browser toolbar moves this by ~50px and is not a keyboard;
     // no IME is under ~150px tall. Anything below the threshold is chrome.
-    document.documentElement.style.setProperty("--kb-inset", (covered > 90 ? Math.round(covered) : 0) + "px");
+    insets.set({ "--kb-inset": (covered > 90 ? Math.round(covered) : 0) + "px" });
     queueAutosize(); // the cap above is a share of the remaining height
   }
   $effect(() => {

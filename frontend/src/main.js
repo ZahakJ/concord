@@ -1,6 +1,9 @@
 // First: page storage is swept to its allowlist before any other module runs
 // (lib/pagesweep.js).
 import "./lib/pagesweep.js";
+// The one writer of --kb and the --sa-* insets, registered before anything can
+// report them (lib/kbinset.js).
+import "./lib/kbinset.js";
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";

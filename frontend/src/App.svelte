@@ -1,4 +1,5 @@
 <script>
+  import { insets } from "./lib/kbinset.js";
   import { own } from "./lib/lookup.js";
   import CallHero from "./CallHero.svelte";
   import { lingeringOwnDevice } from "./lib/callflow.js";
@@ -1603,11 +1604,14 @@
       /* diagnostics only */
     }
     if (r.attached !== false) {
-      st.setProperty("--sa-top", px(r.top));
-      st.setProperty("--sa-bottom", px(r.bottom || 0));
-      st.setProperty("--sa-left", px(r.left || 0));
-      st.setProperty("--sa-right", px(r.right || 0));
-      st.setProperty("--kb", px(r.kb || 0));
+      // Through the one writer (lib/kbinset.js), like the push.
+      insets.set({
+        "--sa-top": px(r.top),
+        "--sa-bottom": px(r.bottom || 0),
+        "--sa-left": px(r.left || 0),
+        "--sa-right": px(r.right || 0),
+        "--kb": px(r.kb || 0),
+      });
     }
     if (r.floor > 0) {
       st.setProperty("--sa-bars-top", px(r.floor));

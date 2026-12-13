@@ -11,6 +11,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
@@ -340,6 +341,10 @@ public class MainActivity extends BridgeActivity {
     //     unpadded status bar again.
 
     private String lastPushed = "";
+    // One keyboard height per IME slide (ImeGate); lastImeRaw is the raw
+    // ime.bottom last published, what the gate holds before the end state.
+    private final ImeGate imeGate = new ImeGate();
+    private int lastImeRaw = 0;
 
     private void installInsetBridge() {
         WebView wv = getBridge() != null ? getBridge().getWebView() : null;
@@ -349,6 +354,9 @@ public class MainActivity extends BridgeActivity {
         // resolve env(safe-area-inset-*) itself. Deliberate: the page must see
         // ONE consistent source of truth (--sa-*), not two racing ones.
         ViewCompat.setOnApplyWindowInsetsListener(wv, (v, insets) -> {
+            // During an IME slide this dispatch carries the END state, once;
+            // the root insets read in pushInsets() are the animating ones.
+            imeGate.endState(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom);
             pushInsets();
             // The view geometry read by pushInsets() can be one layout pass
             // stale during an insets dispatch (padding changes apply on the
@@ -362,6 +370,10 @@ public class MainActivity extends BridgeActivity {
         // callback catches those, plus rotation and the gesture/3-button switch.
         wv.getViewTreeObserver().addOnGlobalLayoutListener(this::pushInsets);
         wv.post(this::pushInsets);
+        installImeAnimationGate();
+        // Plugins load in super.onCreate, but be sure ours is the callback
+        // that stays (a view holds one): set it again once the tree is up.
+        wv.post(this::installImeAnimationGate);
         // Every NAVIGATION wipes the inline --sa-* styles with the old document,
         // but lastPushed still says "already sent" — so every later push was
         // being deduplicated away and the new document rendered with 0 insets.
@@ -383,6 +395,47 @@ public class MainActivity extends BridgeActivity {
                 }
             );
         }
+    }
+
+    // The IME slide, bracketed (ImeGate): from onPrepare to onEnd the bridge
+    // publishes the end state only, so the page re-pads once per slide instead
+    // of once per stray sample of it. On the root view, because that is where
+    // the platform starts dispatching; CONTINUE_ON_SUBTREE so nothing below is
+    // cut off. A view holds one animation callback, so this replaces the one
+    // @capacitor/keyboard installs there; its keyboardWill/Did events are
+    // used nowhere in the page, and its resize path is off (capacitor.config).
+    private void installImeAnimationGate() {
+        View root = getWindow() != null ? getWindow().getDecorView() : null;
+        if (root == null) return;
+        ViewCompat.setWindowInsetsAnimationCallback(
+            root,
+            new WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                private boolean ime(WindowInsetsAnimationCompat a) {
+                    return (a.getTypeMask() & WindowInsetsCompat.Type.ime()) != 0;
+                }
+
+                @Override
+                public void onPrepare(@androidx.annotation.NonNull WindowInsetsAnimationCompat a) {
+                    if (ime(a)) imeGate.prepare();
+                }
+
+                @androidx.annotation.NonNull
+                @Override
+                public WindowInsetsCompat onProgress(
+                    @androidx.annotation.NonNull WindowInsetsCompat insets,
+                    @androidx.annotation.NonNull java.util.List<WindowInsetsAnimationCompat> running
+                ) {
+                    return insets;
+                }
+
+                @Override
+                public void onEnd(@androidx.annotation.NonNull WindowInsetsAnimationCompat a) {
+                    if (!ime(a)) return;
+                    imeGate.end();
+                    pushInsets();
+                }
+            }
+        );
     }
 
     // The status bar's height from every source this process can ask without
@@ -444,6 +497,9 @@ public class MainActivity extends BridgeActivity {
         Insets bars = wi.getInsets(
             WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
         Insets ime = wi.getInsets(WindowInsetsCompat.Type.ime());
+        // Mid-slide the live reading is a sample of the animation; the gate
+        // swaps in the slide's end state (or holds what is on the page).
+        int imeRaw = imeGate.publish(ime.bottom, lastImeRaw);
         float d = getResources().getDisplayMetrics().density;
         if (d <= 0) d = 1f;
 
@@ -467,7 +523,7 @@ public class MainActivity extends BridgeActivity {
 
         int topPx = Math.max(0, bars.top - wvTop);
         int bottomBarsPx = Math.max(0, bars.bottom - Math.max(0, winH - wvBottom));
-        int imePx = Math.max(0, ime.bottom - Math.max(0, winH - wvBottom));
+        int imePx = Math.max(0, imeRaw - Math.max(0, winH - wvBottom));
 
         int top = Math.round(topPx / d);
         // The published bar height is the MAX of every source we have: the live
@@ -494,11 +550,13 @@ public class MainActivity extends BridgeActivity {
         int bottom = Math.max(0, Math.round(bottomBarsPx / d) - kb);
 
         String js =
-            "(function(s){if(!s)return false;s.setProperty('--sa-top','" + top + "px');" +
-            "s.setProperty('--sa-bottom','" + bottom + "px');" +
-            "s.setProperty('--sa-left','" + left + "px');" +
-            "s.setProperty('--sa-right','" + right + "px');" +
-            "s.setProperty('--kb','" + kb + "px');" +
+            // The values go to the page's one inset writer (lib/kbinset.js),
+            // which writes them at most once a frame; before the page has
+            // loaded it, straight onto the style as before.
+            "(function(s){if(!s)return false;" +
+            "var v={'--sa-top':'" + top + "px','--sa-bottom':'" + bottom + "px','--sa-left':'" + left +
+            "px','--sa-right':'" + right + "px','--kb':'" + kb + "px'};" +
+            "if(window.__concordInsets)window.__concordInsets(v);else for(var k in v)s.setProperty(k,v[k]);" +
             "s.setProperty('--sa-bars-top','" + barsTopDp + "px');" +
             // A per-document history of what this bridge pushed, readable from
             // the in-app diagnostics (Settings → Connection → Stats). This is
@@ -534,13 +592,15 @@ public class MainActivity extends BridgeActivity {
         // when something actually moved.
         if (js.equals(lastPushed)) return;
         lastPushed = js;
+        lastImeRaw = imeRaw;
         lastValues = "{\"top\":" + top + ",\"bottom\":" + bottom + ",\"left\":" + left + ",\"right\":" + right +
             ",\"kb\":" + kb + ",\"floor\":" + barsTopDp + ",\"attached\":true}";
         // One line per actual change; readable on a real phone via
         //   adb logcat -s ConcordInsets
         // — the missing eyes every previous round of this bug was fixed without.
         android.util.Log.d("ConcordInsets",
-            "bars=" + bars + " ime.bottom=" + ime.bottom +
+            "bars=" + bars + " ime.bottom=" + ime.bottom + " published=" + imeRaw +
+            (imeGate.animating() ? " (sliding)" : "") +
             " wv=[" + wvTop + "," + wvBottom + "] winH=" + winH +
             " -> top=" + top + " bottom=" + bottom + " kb=" + kb);
         wv.evaluateJavascript(js, landed(js));
