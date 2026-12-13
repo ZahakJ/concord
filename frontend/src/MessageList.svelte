@@ -60,6 +60,7 @@
   import { deviceNote, DEVICE_VERIFY, DEVICE_VERIFIED } from "./lib/devicenote.js";
   import { gameAt, isGameToken } from "./lib/games.js";
   import { msOf, rangeLabel, archiveRunStarts } from "./lib/chronicle.js";
+  import { seamLabel, authorName } from "./lib/mirror.js";
   import { threadsBySource } from "./lib/threadlinks.js";
   import { entriesFor } from "./lib/outbox.svelte.js";
   import { untrack, tick } from "svelte";
@@ -1238,7 +1239,7 @@
         liveAnnounce = "";
         return;
       }
-      const who = last.senderName || nameFor(last.sender);
+      const who = authorName(last) || nameFor(last.sender);
       // plainSnippet: this is spoken aloud, and previewText leaves the rider
       // tokens (a disappearing timer, a send effect, a sealed timestamp) and any
       // card token in the string. A screen reader was reading out
@@ -1882,7 +1883,7 @@
       <!-- The seam itself. Everything above it was imported; everything below
            was said here. -->
       <div class="arc-divider">
-        <span><Icon name="clock" size={10} /> imported archive{arcRange ? ` · ${arcRange}` : ""}</span>
+        <span><Icon name="clock" size={10} /> {seamLabel(rows[0]?.m, arcRange)}</span>
       </div>
     {:else if it.t === "day"}
       <div class="day-divider"><span>{fmtDay(it.day)}</span></div>

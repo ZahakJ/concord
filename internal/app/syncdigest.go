@@ -121,6 +121,12 @@ type syncDigest struct {
 	LinkClaims        []string `json:"lnkC,omitempty"`
 	LinkUnlinks       []string `json:"lnkU,omitempty"`
 	LinkUnlinkBuckets []string `json:"lnkUB,omitempty"`
+	// BridgePolicies is per-record, like Chronicles: a guild holds one policy
+	// per network. BridgePersonas is per bucket of persona ids (mirror.go):
+	// a guild may hold thousands of personas, and an inventory of each would
+	// cost more than the records it saves.
+	BridgePolicies []string          `json:"bpol,omitempty"`
+	BridgePersonas map[string]string `json:"bper,omitempty"`
 }
 
 // maxDigestOps bounds the op inventory. Past it the oldest ops are left out and
@@ -323,6 +329,8 @@ func sourceDigest(src syncSource) *syncDigest {
 		Chronicles:  digestChronicles(src.chronicles),
 		LinkTable:   digestLinkTable(src.linkTable),
 		LinkClaims:  digestChronicles(src.linkClaims),
+		// Same per-record digest as an archive: raw bytes, raw hash.
+		BridgePolicies: digestChronicles(src.bridgePolicies),
 	}
 	d.LinkUnlinks, d.LinkUnlinkBuckets = digestLinkUnlinks(src.linkUnlinks)
 	return d
@@ -342,6 +350,10 @@ func (s *Service) syncSourceFor(guildID string, guild domain.Guild, nowUnix int6
 		storyDels:  s.storyDelsForSync(guildID, nowUnix),
 		chronicles: s.chroniclesForSync(guildID),
 		selfFpr:    s.id.Fingerprint(),
+		// Persona records are not gathered here: the responder picks them by
+		// the requester's buckets (personasForSync), and the requester's own
+		// inventory is read from digests alone (syncDigestFor).
+		bridgePolicies: s.bridgePoliciesForSync(guildID),
 	}
 	if cats, err := s.store.Categories(guildID); err == nil {
 		src.categories = cats
@@ -368,6 +380,7 @@ func (s *Service) syncDigestFor(guildID string, guild domain.Guild, nowUnix int6
 	src.profiles = nil
 	d := sourceDigest(src)
 	d.Profiles = s.profileDigests(guildID)
+	d.BridgePersonas = s.personaBucketDigests(guildID)
 	return d
 }
 
@@ -477,7 +490,12 @@ type syncSource struct {
 	linkTable   json.RawMessage
 	linkClaims  []json.RawMessage
 	linkUnlinks []json.RawMessage
-	channels    []syncChannelRows
+	// bridgePolicies are owner-signed, bridgePersonas bridge-signed
+	// (bridgepolicy.go, mirror.go), raw. bridgePersonas is already only the
+	// buckets the requester lacks.
+	bridgePolicies []json.RawMessage
+	bridgePersonas []json.RawMessage
+	channels       []syncChannelRows
 	// selfFpr is the responder's own account fingerprint, reqFpr the
 	// certificate-authenticated fingerprint of whoever asked.
 	selfFpr string
@@ -645,6 +663,32 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 			}
 			*set.dst = append(*set.dst, raw)
 		}
+	}
+
+	// 3c. The bridge policy, then its personas: a client draws a mirrored
+	//     row from these, and the policy is what says whether to at all.
+	if len(src.bridgePolicies) > 0 {
+		havePol := map[string]bool{}
+		if have != nil {
+			for _, h := range have.BridgePolicies {
+				havePol[h] = true
+			}
+		}
+		for _, raw := range src.bridgePolicies {
+			if havePol[digestRaw(raw)] {
+				continue
+			}
+			if !b.take(jsonCost(raw)) {
+				break
+			}
+			out.BridgePolicies = append(out.BridgePolicies, raw)
+		}
+	}
+	for _, raw := range src.bridgePersonas {
+		if !b.take(jsonCost(raw)) {
+			break
+		}
+		out.BridgePersonas = append(out.BridgePersonas, raw)
 	}
 
 	// 4. Messages, per channel in the guild's own order. A row that doesn't fit

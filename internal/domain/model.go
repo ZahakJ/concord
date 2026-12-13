@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -229,6 +230,16 @@ type Message struct {
 	// and would be refused by the very peers this feature is for. The author is
 	// the only person who can produce it, which is the whole point.
 	RowSig []byte `json:"rowSig,omitempty"`
+
+	// Origin is set on a message a bridge mirrored from another network
+	// (docs/DISCORD-BRIDGE.md 3.1): which remote message and which remote
+	// author it stands for, signed by the sender over this message's identity
+	// (app/mirror.go). Raw, because it is a claim to be checked rather than a
+	// value to be trusted: a malformed one must not make the whole message
+	// unreadable, and a build that predates the field drops it and shows the
+	// message under the bridge's own name. Whether a client honours it is
+	// decided when the row is drawn, against the guild's bridge policy.
+	Origin json.RawMessage `json:"origin,omitempty"`
 
 	// Unverified marks a row that reached us THROUGH A THIRD PARTY with nothing
 	// proving who wrote it — a history-sync backfill of a message carrying no
