@@ -1,5 +1,5 @@
 <script>
-  import { onSpeakLevels, speakLevel } from "./lib/voice.js";
+  import { speakLevel } from "./lib/speaklevel.js";
   import { own } from "./lib/lookup.js";
   // The call stage: one big square per participant (avatar, or their live
   // camera), animated speaking rings, plus wide tiles for any screen shares.
@@ -445,23 +445,10 @@
     if (focusedKey && (screens.some((t) => t.key === focusedKey) || roster.includes(focusedKey))) return;
     focusedKey = screens[0]?.key || null;
   });
-  // How loud a speaker is, as --lvl (0..1) on the element: the speaking glow
-  // and the avatar's halo scale by it. Written straight to the style, outside
-  // Svelte's state, so a level change costs a repaint of the glow's layer,
-  // never a component update or a layout.
-  function level(node, key) {
-    let k = key;
-    const set = () => node.style.setProperty("--lvl", speakLevel(k).toFixed(2));
-    set();
-    const off = onSpeakLevels(set);
-    return {
-      update(nk) {
-        k = nk;
-        set();
-      },
-      destroy: off,
-    };
-  }
+  // How loud a speaker is, as --lvl (0..1) on the element, eased on animation
+  // frames outside Svelte's state (lib/speaklevel.js): the ring, the glow and
+  // the avatar's halo follow it.
+  const level = speakLevel;
 
   function toggleFocus(key) {
     if (focusedKey === key) {
@@ -1970,20 +1957,20 @@
     box-shadow:
       inset 0 0 0 3px var(--speak),
       inset 0 0 0 4.5px rgba(0, 0, 0, 0.42);
-    transition: opacity var(--dur-quick) ease;
   }
   .glow {
     box-shadow: inset 0 0 32px 6px color-mix(in srgb, var(--speak) 70%, transparent);
-    /* Between level updates (150ms apart) the glow eases rather than steps. */
-    transition: opacity var(--dur-standard) linear;
   }
+  /* No transitions: --lvl is already a smooth curve (lib/speaklevel.js). The
+     ring comes up with the first syllable and is whole at a normal voice; the
+     glow keeps rising with loudness. Both fade with the voice's release. */
   .speaking > .ring,
   .focus-frame.speaking .ring {
-    opacity: 1;
+    opacity: min(1, calc(var(--lvl) * 4));
   }
   .speaking > .glow,
   .focus-frame.speaking .glow {
-    opacity: calc(0.3 + 0.7 * var(--lvl));
+    opacity: calc(0.85 * var(--lvl));
   }
   .halo {
     grid-area: 1 / 1;
@@ -1993,9 +1980,6 @@
     background: radial-gradient(closest-side, color-mix(in srgb, var(--speak) 55%, transparent), transparent);
     opacity: 0;
     transform: scale(0.9);
-    transition:
-      opacity var(--dur-quick) ease,
-      transform var(--dur-standard) linear;
     will-change: transform, opacity;
   }
   .face > :global(*:not(.halo)),
@@ -2004,8 +1988,8 @@
   }
   .speaking .halo,
   .focus-frame.speaking .halo {
-    opacity: 1;
-    transform: scale(calc(1 + 0.35 * var(--lvl)));
+    opacity: min(1, calc(var(--lvl) * 3));
+    transform: scale(calc(0.9 + 0.45 * var(--lvl)));
   }
   /* The speaking badge: three bars bouncing while someone talks, labelled
      "Speaking" for the pointer and the screen reader. It was read as an
@@ -3008,12 +2992,17 @@
   :global(:root[data-motion="reduced"]) .halo {
     transition: none;
   }
+  :global(:root[data-motion="reduced"]) .speaking > .ring,
+  :global(:root[data-motion="reduced"]) .focus-frame.speaking .ring {
+    opacity: 1;
+  }
   :global(:root[data-motion="reduced"]) .speaking > .glow,
   :global(:root[data-motion="reduced"]) .focus-frame.speaking .glow {
     opacity: 0.6;
   }
   :global(:root[data-motion="reduced"]) .speaking .halo,
   :global(:root[data-motion="reduced"]) .focus-frame.speaking .halo {
+    opacity: 1;
     transform: none;
   }
   :global(:root[data-motion="reduced"]) .ctl.callbtn:hover,

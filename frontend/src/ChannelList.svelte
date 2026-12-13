@@ -4,6 +4,17 @@
   // sidebar remounts on every shell change and the phrase must not nag back
   // the moment you resize a window.
   const phraseLater = $state({ on: false });
+
+  // Which meter a face in a voice room follows: in the room this device is in,
+  // the speaker's own audio ("self" for ours, never the mixed call); in a room
+  // it only peeks at, none, and the ring holds steady (lib/speaklevel.js).
+  function levelKey(vm, channelId) {
+    if (S.voice?.channelId !== channelId) return "";
+    return vm.self ? "self" : vm.peerId;
+  }
+  // Your own card: the ring while you talk in a call, unless the mic is off,
+  // when the card says that instead.
+  const meSpeaking = $derived(!!S.voice && !S.muted && !S.deafened && S.voiceSpeaking.includes("self"));
 </script>
 
 <script>
@@ -23,6 +34,7 @@
   import GuildRail from "./GuildRail.svelte";
   import SetupCard from "./SetupCard.svelte";
   import Avatar from "./Avatar.svelte";
+  import { speakLevel } from "./lib/speaklevel.js";
   import GroupAvatar from "./GroupAvatar.svelte";
   import Menu from "./Menu.svelte";
   import StatusPopover from "./StatusPopover.svelte";
@@ -2031,7 +2043,7 @@
                 use:tooltip={{ text: vcTip }}
                 aria-label={vcTip}
               >
-                <span class="vc-av" class:speaking={vm.speaking}>
+                <span class="vc-av speak-ring" class:speaking={vm.speaking} use:speakLevel={levelKey(vm, c.id)}>
                   <Avatar
                     name={nameFor(vm.fingerprint)}
                     image={vmem?.avatar || ""}
@@ -2189,7 +2201,7 @@
           <div class="vb-faces" aria-label="{roster.length} in this call" role="img">
             {#each roster.slice(0, 5) as vm (vm.peerId)}
               {@const vmem = memberByFpr(vm.fingerprint)}
-              <span class="vb-face" class:speaking={vm.speaking} title={nameFor(vm.fingerprint)}>
+              <span class="vb-face speak-ring" class:speaking={vm.speaking} use:speakLevel={levelKey(vm, S.voice.channelId)} title={nameFor(vm.fingerprint)}>
                 <Avatar
                   name={nameFor(vm.fingerprint)}
                   image={vm.self ? S.identity.avatar : vmem?.avatar || ""}
@@ -2269,17 +2281,31 @@
       aria-expanded={!!statusPop}
       onclick={toggleStatusPop}
     >
-      <Avatar
-        name={S.displayName}
-        emoji={S.identity.emoji}
-        color={S.identity.color}
-        image={S.identity.avatar}
-        size={32}
-        online={true}
-        presence={S.identity.presence || ""}
-        mood={myStatus.emoji}
-        moodTitle={myStatus.text}
-      />
+      <!-- In a call, your own face here follows your microphone the way your
+           tile does, and says so when it is muted instead. -->
+      <span
+        class="me-av speak-ring"
+        class:speaking={meSpeaking}
+        use:speakLevel={S.voice ? "self" : ""}
+        data-in-call={S.voice ? "" : undefined}
+      >
+        <Avatar
+          name={S.displayName}
+          emoji={S.identity.emoji}
+          color={S.identity.color}
+          image={S.identity.avatar}
+          size={32}
+          online={true}
+          presence={S.identity.presence || ""}
+          mood={myStatus.emoji}
+          moodTitle={myStatus.text}
+        />
+        {#if S.voice && (S.muted || S.deafened)}
+          <span class="me-muted" role="img" aria-label={S.deafened ? "Deafened" : "Muted"}
+            ><Icon name={S.deafened ? "deafened" : "micOff"} size={10} /></span
+          >
+        {/if}
+      </span>
     </button>
     <button
       bind:this={meTrigger}
@@ -2645,21 +2671,23 @@
     line-height: 0;
     overflow: visible;
   }
-  .vc-av.speaking {
-    border-color: var(--ok);
-    animation: speak-ring 1.1s ease-in-out infinite;
+  /* Speaking: the shared ring (app.css .speak-ring), following the voice. */
+  .me-av {
+    display: inline-grid;
+    line-height: 0;
   }
-  @keyframes speak-ring {
-    0%,
-    100% {
-      box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 40%, transparent);
-    }
-    50% {
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
-    }
-  }
-  :global(:root[data-motion="reduced"]) .vc-av.speaking {
-    animation: none;
+  .me-muted {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    display: grid;
+    place-items: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: var(--bg-2);
+    box-shadow: 0 0 0 1.5px var(--bg-1);
+    color: var(--danger);
   }
   .vc-name {
     flex: 1;
@@ -3881,9 +3909,6 @@
     position: relative;
     display: flex;
     border-radius: 50%;
-  }
-  .vb-face.speaking {
-    box-shadow: 0 0 0 2px var(--ok);
   }
   .vb-muted {
     position: absolute;

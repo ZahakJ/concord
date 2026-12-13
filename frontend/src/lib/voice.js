@@ -17,6 +17,7 @@ import { tuneOpus } from "./sdp.js";
 import { signalIsFor } from "./callflow.js";
 import { loadDenoiser, makeDenoiseNode, nrValue } from "./denoise.js";
 import { noteAudioRouteChange } from "./sounds.js";
+import { follower, follow, intensity, setLevels } from "./speaklevel.js";
 
 
 // How long the mic stays open after a push-to-talk key comes up.
@@ -75,34 +76,10 @@ const RELAY_WAIT_MS = 4000;
 // rendezvous is somebody's small shared machine.
 const CIRCUIT_VIDEO_BPS = 300000;
 
-// How loud each speaker is, 0..1, by "self" or peer id: what the call tiles
-// scale their speaking glow by. Refreshed with the speaking set (every 150ms)
-// and kept OUT of reactive state on purpose: a tile reads it through
-// onSpeakLevels and writes one CSS custom property, so a loudness change is a
-// repaint of one composited layer, never a component update or a layout.
-const levels = new Map();
-const levelSubs = new Set();
-export function speakLevel(key) {
-  return levels.get(key) || 0;
-}
-export function onSpeakLevels(fn) {
-  levelSubs.add(fn);
-  return () => levelSubs.delete(fn);
-}
-function publishLevels(next) {
-  let moved = false;
-  for (const k of new Set([...levels.keys(), ...next.keys()])) {
-    const v = next.get(k) || 0;
-    if (Math.abs((levels.get(k) || 0) - v) >= 0.04 || (v === 0) !== !levels.get(k)) moved = true;
-  }
-  if (!moved) return;
-  levels.clear();
-  for (const [k, v] of next) if (v > 0) levels.set(k, v);
-  for (const fn of levelSubs) fn();
-}
-// RMS above the speaking threshold, mapped to 0..1: a normal voice lands near
-// the middle, a raised one near the top.
-const levelOf = (rms) => Math.max(0, Math.min(1, (rms - 0.04) / 0.18));
+// How loud each speaker is, and who counts as speaking, come from one
+// envelope follower per meter (lib/speaklevel.js), sampled here at a steady
+// cadence and drawn there on animation frames.
+const SAMPLE_MS = 50;
 
 export class VoiceMesh {
   // selfPeerId: our libp2p peer id; channelId: the voice room; relay(to, json)
@@ -726,7 +703,8 @@ export class VoiceMesh {
     for (const id of [...this.peers.keys()]) this.removePeer(id);
     if (this._monitor) clearInterval(this._monitor);
     this._monitor = null;
-    publishLevels(new Map());
+    setLevels(new Map());
+    this._env = new Map();
     if (this._watchdog) clearInterval(this._watchdog);
     this._watchdog = null;
     if (this._onVisibility) {
@@ -762,7 +740,9 @@ export class VoiceMesh {
     try {
       const src = this._ac().createMediaStreamSource(stream);
       const analyser = this.audioCtx.createAnalyser();
-      analyser.fftSize = 512;
+      // ~43ms of audio at 48kHz: a whole sampling period, so a sample is a
+      // level over the time since the last one rather than a 10ms slice of it.
+      analyser.fftSize = 2048;
       src.connect(analyser);
       this.analysers.set(key, { src, analyser, data: new Uint8Array(analyser.frequencyBinCount) });
     } catch {
@@ -784,9 +764,14 @@ export class VoiceMesh {
 
   _startMonitor() {
     if (this._monitor) return;
+    this._env = new Map();
+    let last = performance.now();
     this._monitor = setInterval(() => {
+      const now = performance.now();
+      const dt = now - last;
+      last = now;
       const speaking = new Set();
-      const rmsOf = new Map();
+      const levels = new Map();
       let selfLevel = 0;
       for (const [key, { analyser, data }] of this.analysers) {
         analyser.getByteTimeDomainData(data);
@@ -797,20 +782,27 @@ export class VoiceMesh {
         }
         const rms = Math.sqrt(sum / data.length);
         if (key === "self") selfLevel = rms;
-        rmsOf.set(key, rms);
-        if (rms > 0.04) speaking.add(key);
+        if (!this._env.has(key)) this._env.set(key, follower());
+        const st = follow(this._env.get(key), rms, dt);
+        // With a gate on, what lights our own ring is what peers can hear:
+        // room noise the gate holds back is not speaking.
+        const held = key === "self" && this.audio.gate && st.env * this.audio.gain < this.audio.gate;
+        if (st.open && !held) speaking.add(key);
+        // Drawn only while the gate is open: noise just under the threshold
+        // never paints a faint ring. Where the gate shuts, the intensity has
+        // already reached zero (speaklevel.js), so the fade is unbroken.
+        const lvl = st.open && !held ? intensity(st.env) : 0;
+        if (lvl > 0) levels.set(key, lvl);
       }
+      for (const key of this._env.keys()) if (!this.analysers.has(key)) this._env.delete(key);
       this._applyGate(selfLevel);
-      // With a gate on, "speaking" should mean what peers can actually hear —
-      // otherwise the ring lights up on room noise the gate is holding back.
-      if (this.audio.gate && selfLevel * this.audio.gain < this.audio.gate) speaking.delete("self");
-      publishLevels(new Map([...speaking].map((k) => [k, Math.max(0.05, levelOf(rmsOf.get(k)))])));
+      setLevels(levels);
       const sig = [...speaking].sort().join(",");
       if (sig !== this._lastSpeaking) {
         this._lastSpeaking = sig;
         this.onSpeaking([...speaking]);
       }
-    }, 150);
+    }, SAMPLE_MS);
   }
 
   // ---- the negotiation watchdog ----

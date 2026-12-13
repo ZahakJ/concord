@@ -13,6 +13,7 @@
   // until its own Mute/Leave row was below the bottom of the screen.
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import { speakLevel } from "./lib/speaklevel.js";
   import {
     S,
     memberByFpr,
@@ -461,7 +462,7 @@
       {#each roster as pid (pid)}
         {@const p = part(pid)}
         {@const q = quiet[pid]}
-        <div class="face" class:speaking={p.speaking} title={q ? `${p.name} · ${q}` : p.name}>
+        <div class="face speak-ring" class:speaking={p.speaking} use:speakLevel={pid} title={q ? `${p.name} · ${q}` : p.name}>
           <Avatar
             name={p.name}
             emoji={p.emoji}
@@ -885,13 +886,9 @@
     color: var(--text-muted);
     box-shadow: 0 0 0 1px var(--border);
   }
-  .face :global(.avatar) {
-    border: 2px solid transparent;
-    transition: border-color var(--dur-quick) ease;
-  }
-  /* Speaking: a ring, no glow (§8.12). */
-  .face.speaking :global(.avatar) {
-    border-color: var(--ok);
+  /* Speaking: the shared ring (app.css .speak-ring), following the voice. */
+  .face {
+    --ring-gap: 1px;
   }
   .ctl {
     display: flex;
@@ -920,8 +917,7 @@
     transform: rotate(180deg); /* chevron points back at the call, not away */
   }
   :global(:root[data-motion="reduced"]) .dock,
-  :global(:root[data-motion="reduced"]) .live,
-  :global(:root[data-motion="reduced"]) .face.speaking :global(.avatar) {
+  :global(:root[data-motion="reduced"]) .live {
     animation: none;
   }
 
