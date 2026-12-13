@@ -73,10 +73,13 @@ test("a fresh 1:1 answered from the ring connects", async ({ world, assert, wait
   await ringAndAnswer(a, b);
   await connects(a, b, { waitFor, assert });
   await shot(b, "answered and connected");
-  // The liveness beat's worker is a real same-origin file the page's CSP lets
-  // it start, not a blob: it is running on both sides.
+  // The liveness beat runs in a worker on both sides. The worker is built
+  // from a Blob and never fetched from the core's port (1618a9ee, K3), so it
+  // is the page's policy that must let a blob: worker start: if it refused,
+  // the beat would fall back to the page's own timer, which a hidden page
+  // slows to once a minute.
   for (const app of [a, b]) {
-    await waitFor(async () => app.page.workers().some((w) => /\/assets\/beat\.worker-[\w-]+\.js$/.test(w.url())), {
+    await waitFor(async () => app.page.workers().some((w) => w.url().startsWith("blob:")), {
       timeout: 10000,
       message: `${app.peer.name}'s beat worker to be running`,
     });
