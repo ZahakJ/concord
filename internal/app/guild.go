@@ -2877,6 +2877,8 @@ type guildMeta struct {
 	// reason Chronicle is. An older build ignores both types.
 	BridgePolicy json.RawMessage `json:"bridgePolicy,omitempty"`
 	Persona      json.RawMessage `json:"persona,omitempty"`
+	// BridgeStatus carries the bridge's signed status (bridgestatus.go).
+	BridgeStatus json.RawMessage `json:"bridgeStatus,omitempty"`
 	// guild_profile: icon/banner/description (Name reused from above).
 	GuildIcon        string `json:"gIcon,omitempty"`
 	GuildBanner      string `json:"gBanner,omitempty"`
@@ -4523,6 +4525,9 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// Owner-signed; any member may relay it. The owner check is in
 		// ingestBridgePolicy, shared with the sync path.
 		s.applyBridgePolicyMeta(guildID, m)
+	case "bridge_status":
+		// Bridge-signed; taken only from the bridge the policy names.
+		s.applyBridgeStatusMeta(guildID, m)
 	case "persona":
 		// Bridge-signed; any member may relay it. Taken only from the key the
 		// policy in force names (ingestPersona).

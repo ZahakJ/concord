@@ -336,3 +336,77 @@ func DecodeMessage(b []byte) (*Message, error) {
 	}
 	return &m, nil
 }
+
+// MessageUpdate is MESSAGE_UPDATE's data as the mirror reads it. Discord
+// sends a partial message: Content is nil when the update does not touch
+// the text (an embed unfurling), and only an update with an edit time
+// changes what a mirror shows.
+type MessageUpdate struct {
+	ID              string  `json:"id"`
+	ChannelID       string  `json:"channel_id"`
+	GuildID         string  `json:"guild_id"`
+	Content         *string `json:"content"`
+	EditedTimestamp string  `json:"edited_timestamp"`
+	Mentions        []User  `json:"mentions"`
+}
+
+func (u *MessageUpdate) validate() error {
+	if !snowflake(u.ID) || !snowflake(u.ChannelID) || !optSnowflake(u.GuildID) ||
+		(u.Content != nil && !text(*u.Content, maxContent)) || !isoTime(u.EditedTimestamp, false) ||
+		len(u.Mentions) > maxMentions {
+		return shapeErr("message update")
+	}
+	for i := range u.Mentions {
+		if err := u.Mentions[i].validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DecodeMessageUpdate decodes MESSAGE_UPDATE's data, strictly.
+func DecodeMessageUpdate(b []byte) (*MessageUpdate, error) {
+	if len(b) > maxResponseBytes {
+		return nil, shapeErr("message update too large")
+	}
+	var u MessageUpdate
+	if err := decodeStrict(b, &u); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// MessageDelete is MESSAGE_DELETE's data, and MESSAGE_DELETE_BULK's with
+// IDs in place of ID.
+type MessageDelete struct {
+	ID        string   `json:"id"`
+	IDs       []string `json:"ids"`
+	ChannelID string   `json:"channel_id"`
+	GuildID   string   `json:"guild_id"`
+}
+
+func (d *MessageDelete) validate() error {
+	if !optSnowflake(d.ID) || !snowflake(d.ChannelID) || !optSnowflake(d.GuildID) || len(d.IDs) > maxListLen ||
+		(d.ID == "") == (len(d.IDs) == 0) {
+		return shapeErr("message delete")
+	}
+	for _, id := range d.IDs {
+		if !snowflake(id) {
+			return shapeErr("message delete")
+		}
+	}
+	return nil
+}
+
+// DecodeMessageDelete decodes MESSAGE_DELETE's or MESSAGE_DELETE_BULK's
+// data, strictly.
+func DecodeMessageDelete(b []byte) (*MessageDelete, error) {
+	if len(b) > maxResponseBytes {
+		return nil, shapeErr("message delete too large")
+	}
+	var d MessageDelete
+	if err := decodeStrict(b, &d); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}

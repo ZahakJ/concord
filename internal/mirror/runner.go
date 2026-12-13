@@ -1,0 +1,771 @@
+package mirror
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/chronimport"
+	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/store"
+)
+
+// Core is the Concord side, as the bridge's own Service offers it. The
+// runner calls it in process (1.1).
+type Core interface {
+	MirrorPolicy(guildID, net string) *app.BridgePolicy
+	SendMirrored(channelID, content, sendID string, in app.MirrorInput) (domain.Message, error)
+	EditMessage(channelID, targetID, newContent, dir string, sendID ...string) error
+	DeleteMessage(channelID, targetID string) error
+	OnceMessageID(channelID, sendID string) (string, error)
+	PublishPersona(guildID string, in app.PersonaInput) error
+	PublishBridgeStatus(st app.BridgeStatus) error
+	BridgeStatusFor(guildID string) (app.BridgeStatus, bool)
+}
+
+// State is the bridge's sealed state (4.1); *store.Store is one.
+type State interface {
+	MirrorSecret(name string) ([]byte, bool, error)
+	SetMirrorSecret(name string, v []byte) error
+	MirrorCursor(net, room string) (string, error)
+	SetMirrorCursor(net, room, cursor string) error
+	MirrorSent(net, mid string) (store.MirrorSentRow, bool, error)
+	MirrorCommit(r store.MirrorSentRow, cursor string) error
+	PruneMirrorSent(cutoff int64) error
+}
+
+// Secret names in State.
+const (
+	secretIDKey      = "mirror.k_id"
+	secretPersonaKey = "mirror.k_persona"
+	secretInstances  = "mirror.instances"
+	// SecretToken is where the network's credential is kept.
+	SecretToken = "mirror.token"
+)
+
+const (
+	pageSize      = 100
+	maxInbox      = 10000 // per room; past it the inbox is dropped and the room caught up
+	recheckEvery  = 6 * time.Hour
+	statusChanged = time.Minute
+	statusEvery   = 5 * time.Minute
+	sentKeep      = 30 * 24 * time.Hour
+	keptInstances = 8
+)
+
+var (
+	// ErrSecondInstance: another copy of this bridge is running (1.3).
+	ErrSecondInstance = errors.New("mirror: another copy of this bridge is running")
+	// ErrNotBridge: this account is not the guild's bridge, or the policy
+	// names no Discord server.
+	ErrNotBridge = errors.New("mirror: this account is not the guild's bridge")
+)
+
+// Config is what a Runner is made of.
+type Config struct {
+	Guild   string
+	Core    Core
+	State   State
+	Adapter Adapter
+	Logf    func(format string, args ...any)
+}
+
+// Runner mirrors one remote space into one guild.
+type Runner struct {
+	guild string
+	core  Core
+	st    State
+	ad    Adapter
+	net   string
+	logf  func(string, ...any)
+
+	kID, kPersona []byte
+	instance      string
+	issued        []string // instances this data directory started, newest last
+
+	mu       sync.Mutex
+	rooms    map[RoomID]*room
+	space    string
+	state    string // the policy's: on | paused | off
+	need     map[Problem]bool
+	personas map[string]string // pid -> name published this run
+
+	// Test hooks.
+	now       func() time.Time
+	afterSend func(e Event) error // between the send and the commit (TestCrashBeforeCursorNoDuplicate)
+	wait      time.Duration       // retry pause after a failed apply
+	tick      time.Duration
+}
+
+type room struct {
+	id      RoomID
+	channel string
+	cancel  context.CancelFunc
+	done    chan struct{}
+
+	mu        sync.Mutex
+	inbox     []Event
+	needCatch bool
+	catching  bool
+	failed    bool
+	cursor    Cursor
+	last      int64 // unix seconds of the last event applied
+	wake      chan struct{}
+}
+
+// New loads or makes the runner's keys and picks this start's instance id.
+func New(cfg Config) (*Runner, error) {
+	if cfg.Guild == "" || cfg.Core == nil || cfg.State == nil || cfg.Adapter == nil {
+		return nil, errors.New("mirror: incomplete config")
+	}
+	r := &Runner{
+		guild: cfg.Guild, core: cfg.Core, st: cfg.State, ad: cfg.Adapter, net: cfg.Adapter.Network(),
+		logf: cfg.Logf, rooms: map[RoomID]*room{}, need: map[Problem]bool{}, personas: map[string]string{},
+		now: time.Now, wait: 5 * time.Second, tick: 15 * time.Second,
+	}
+	if r.logf == nil {
+		r.logf = func(string, ...any) {}
+	}
+	var err error
+	if r.kID, err = r.key(secretIDKey); err != nil {
+		return nil, err
+	}
+	if r.kPersona, err = r.key(secretPersonaKey); err != nil {
+		return nil, err
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return nil, err
+	}
+	r.instance = hex.EncodeToString(b[:])
+	if v, ok, err := r.st.MirrorSecret(secretInstances); err != nil {
+		return nil, err
+	} else if ok && len(v) > 0 {
+		r.issued = strings.Split(string(v), ",")
+	}
+	return r, nil
+}
+
+// key is a 32-byte secret of the runner's, made on first use.
+func (r *Runner) key(name string) ([]byte, error) {
+	v, ok, err := r.st.MirrorSecret(name)
+	if err != nil {
+		return nil, err
+	}
+	if ok && len(v) == 32 {
+		return v, nil
+	}
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		return nil, err
+	}
+	if err := r.st.SetMirrorSecret(name, k); err != nil {
+		return nil, err
+	}
+	return k, nil
+}
+
+// Instance is this start's instance id.
+func (r *Runner) Instance() string { return r.instance }
+
+// SendID is the send id of part of remote message mid in a room (4.2): the
+// same on every start and every machine that holds this state, and not
+// predictable without k_id.
+func (r *Runner) SendID(room RoomID, mid string, part int) string {
+	return keyed(r.kID, "concord-bridge-msg/v1", r.guild, r.net, string(room), mid, fmt.Sprint(part))
+}
+
+// editSendID makes an edit safe to repeat: one edit time, one edit.
+func (r *Runner) editSendID(room RoomID, mid string, edited int64) string {
+	return keyed(r.kID, "concord-bridge-edit/v1", r.guild, r.net, string(room), mid, fmt.Sprint(edited))
+}
+
+func keyed(key []byte, fields ...string) string {
+	h := hmac.New(sha256.New, key)
+	var n [4]byte
+	for _, f := range fields {
+		binary.BigEndian.PutUint32(n[:], uint32(len(f)))
+		h.Write(n[:])
+		h.Write([]byte(f))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// guard refuses to run beside another copy: a status younger than twelve
+// minutes from an instance this data directory did not start (1.3).
+func (r *Runner) guard() error {
+	st, ok := r.core.BridgeStatusFor(r.guild)
+	if !ok || st.Instance == r.instance || slices.Contains(r.issued, st.Instance) {
+		return nil
+	}
+	if r.now().Sub(time.Unix(st.At, 0)) < app.BridgeStatusFresh {
+		return fmt.Errorf("%w (instance %s, last seen %s)", ErrSecondInstance, st.Instance, time.Unix(st.At, 0).UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// Run mirrors until ctx ends or something stops it for good: another
+// instance, the policy naming another bridge, or the network refusing the
+// credential.
+func (r *Runner) Run(ctx context.Context) error {
+	if err := r.guard(); err != nil {
+		return err
+	}
+	// Record this instance before anything is published under it, so a
+	// restart of this same directory does not take its own status for
+	// another copy's.
+	r.issued = append(r.issued, r.instance)
+	if len(r.issued) > keptInstances {
+		r.issued = r.issued[len(r.issued)-keptInstances:]
+	}
+	if err := r.st.SetMirrorSecret(secretInstances, []byte(strings.Join(r.issued, ","))); err != nil {
+		return err
+	}
+	if err := r.syncPolicy(ctx); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer r.stopRooms()
+
+	streamErr := make(chan error, 1)
+	go func() { streamErr <- r.ad.Stream(ctx, r.sink, r.gap) }()
+
+	tick := time.NewTicker(r.tick)
+	defer tick.Stop()
+	recheck := time.NewTicker(recheckEvery)
+	defer recheck.Stop()
+	var lastPub time.Time
+	var lastSent string
+	pub := func(force bool) {
+		st := r.status()
+		sig := statusSig(st)
+		now := r.now()
+		if force || (sig != lastSent && now.Sub(lastPub) >= statusChanged) || now.Sub(lastPub) >= statusEvery {
+			st.At = now.Unix()
+			if err := r.core.PublishBridgeStatus(st); err != nil {
+				r.logf("mirror: status: %v", err)
+				return
+			}
+			lastPub, lastSent = now, sig
+		}
+	}
+	pub(true)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-streamErr:
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			r.mu.Lock()
+			r.need[problemOf(err)] = true
+			r.mu.Unlock()
+			pub(true)
+			return err
+		case <-recheck.C:
+			r.gap()
+		case <-tick.C:
+			if err := r.guard(); err != nil {
+				return err
+			}
+			if err := r.syncPolicy(ctx); err != nil {
+				return err
+			}
+			_ = r.st.PruneMirrorSent(r.now().Add(-sentKeep).Unix())
+			pub(false)
+		}
+	}
+}
+
+// problemOf names a stream's fatal error in the codes of 9.5.
+func problemOf(err error) Problem {
+	var p interface{ Problem() Problem }
+	if errors.As(err, &p) {
+		return p.Problem()
+	}
+	return "discord-down"
+}
+
+// syncPolicy reads the policy in force and starts or stops room workers to
+// match it.
+func (r *Runner) syncPolicy(ctx context.Context) error {
+	p := r.core.MirrorPolicy(r.guild, r.net)
+	if p == nil || p.Space == "" {
+		return ErrNotBridge
+	}
+	want := map[RoomID]string{}
+	for _, rm := range p.Rooms {
+		if rm.Mode == "mirror" || rm.Mode == "twoway" {
+			want[RoomID(rm.Remote)] = rm.Channel
+		}
+	}
+	r.mu.Lock()
+	resumed := r.state != "" && r.state != "on" && p.State == "on"
+	r.space, r.state = p.Space, p.State
+	var stop []*room
+	for id, rm := range r.rooms {
+		if ch, ok := want[id]; !ok || ch != rm.channel {
+			stop = append(stop, rm)
+			delete(r.rooms, id)
+		}
+	}
+	var start []*room
+	for id, ch := range want {
+		if _, ok := r.rooms[id]; ok {
+			continue
+		}
+		rm := &room{id: id, channel: ch, wake: make(chan struct{}, 1), needCatch: true, done: make(chan struct{})}
+		r.rooms[id] = rm
+		start = append(start, rm)
+	}
+	r.mu.Unlock()
+	for _, rm := range stop {
+		rm.cancel()
+		<-rm.done
+	}
+	for _, rm := range start {
+		cur, err := r.st.MirrorCursor(r.net, string(rm.id))
+		if err != nil {
+			return err
+		}
+		rm.cursor = Cursor(cur)
+		wctx, cancel := context.WithCancel(ctx)
+		rm.cancel = cancel
+		go r.work(wctx, rm)
+	}
+	if resumed {
+		r.gap()
+	}
+	return nil
+}
+
+func (r *Runner) stopRooms() {
+	r.mu.Lock()
+	rooms := make([]*room, 0, len(r.rooms))
+	for _, rm := range r.rooms {
+		rooms = append(rooms, rm)
+	}
+	r.mu.Unlock()
+	for _, rm := range rooms {
+		rm.cancel()
+		<-rm.done
+	}
+}
+
+func (r *Runner) paused() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state != "on"
+}
+
+// sink takes a live event. It never blocks: the event goes on its room's
+// inbox, and an inbox past its cap is dropped and the room caught up from
+// History instead, which loses nothing since the cursor has not moved.
+func (r *Runner) sink(e Event) {
+	r.mu.Lock()
+	rm := r.rooms[e.Room]
+	r.mu.Unlock()
+	if rm == nil {
+		return
+	}
+	rm.mu.Lock()
+	if len(rm.inbox) >= maxInbox {
+		rm.inbox = nil
+		rm.needCatch = true
+	} else {
+		rm.inbox = append(rm.inbox, e)
+	}
+	rm.mu.Unlock()
+	rm.poke()
+}
+
+// gap marks every room for a catch-up (4.4).
+func (r *Runner) gap() {
+	r.mu.Lock()
+	rooms := make([]*room, 0, len(r.rooms))
+	for _, rm := range r.rooms {
+		rooms = append(rooms, rm)
+	}
+	r.mu.Unlock()
+	for _, rm := range rooms {
+		rm.mu.Lock()
+		rm.needCatch = true
+		rm.mu.Unlock()
+		rm.poke()
+	}
+}
+
+func (rm *room) poke() {
+	select {
+	case rm.wake <- struct{}{}:
+	default:
+	}
+}
+
+// work is one room's worker: events of a room are applied by it alone, in
+// order; rooms run side by side (4.3).
+func (r *Runner) work(ctx context.Context, rm *room) {
+	defer close(rm.done)
+	rm.poke()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-rm.wake:
+		}
+		if r.paused() {
+			// Nothing moves while paused; what was missed is caught up on
+			// resume, the cursor not having moved.
+			rm.mu.Lock()
+			rm.inbox, rm.needCatch = nil, true
+			rm.mu.Unlock()
+			continue
+		}
+		if err := r.step(ctx, rm); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			r.logf("mirror: room %s: %v", rm.id, err)
+			rm.mu.Lock()
+			rm.failed, rm.needCatch = true, true
+			rm.mu.Unlock()
+			t := time.NewTimer(r.wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			rm.poke()
+			continue
+		}
+		rm.mu.Lock()
+		rm.failed = false
+		more := len(rm.inbox) > 0 || rm.needCatch
+		rm.mu.Unlock()
+		if more {
+			rm.poke()
+		}
+	}
+}
+
+// step catches the room up when it needs it, then applies what is queued.
+func (r *Runner) step(ctx context.Context, rm *room) error {
+	rm.mu.Lock()
+	catch := rm.needCatch
+	rm.needCatch = false
+	rm.catching = catch
+	rm.mu.Unlock()
+	if catch {
+		err := r.catchUp(ctx, rm)
+		rm.mu.Lock()
+		rm.catching = false
+		rm.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	rm.mu.Lock()
+	batch := rm.inbox
+	rm.inbox = nil
+	rm.mu.Unlock()
+	// A message created and deleted while it waited here is never sent:
+	// its delete is applied first, as a tombstone (4.4).
+	for _, e := range batch {
+		if e.Kind == KindDelete {
+			if err := r.applyDelete(rm, e); err != nil {
+				return r.requeue(rm, batch, err)
+			}
+		}
+	}
+	for i, e := range batch {
+		var err error
+		switch e.Kind {
+		case KindMessage:
+			// Buffered events at or before the cursor were applied by the
+			// catch-up (4.4, step 3).
+			if r.ad.Compare(Cursor(e.ID), rm.cursor) > 0 {
+				err = r.applyMessage(rm, e)
+			}
+		case KindEdit:
+			err = r.applyEdit(rm, e)
+		}
+		if err != nil {
+			return r.requeue(rm, batch[i:], err)
+		}
+	}
+	return nil
+}
+
+// requeue puts what was not applied back in front of the inbox.
+func (r *Runner) requeue(rm *room, rest []Event, err error) error {
+	rm.mu.Lock()
+	rm.inbox = append(slices.Clone(rest), rm.inbox...)
+	rm.mu.Unlock()
+	return err
+}
+
+// catchUp applies every message after the cursor, a page at a time (4.4,
+// step 2). A room with no cursor starts from its newest message: the
+// owner wanted only what is new (S5 sets cursors from an archive).
+func (r *Runner) catchUp(ctx context.Context, rm *room) error {
+	if rm.cursor == "" {
+		c, err := r.ad.Latest(ctx, rm.id)
+		if err != nil {
+			return err
+		}
+		if err := r.st.SetMirrorCursor(r.net, string(rm.id), string(c)); err != nil {
+			return err
+		}
+		rm.cursor = c
+	}
+	for {
+		evs, next, done, err := r.ad.History(ctx, rm.id, rm.cursor, pageSize)
+		if err != nil {
+			return err
+		}
+		for _, e := range evs {
+			if e.Kind != KindMessage || r.ad.Compare(Cursor(e.ID), rm.cursor) <= 0 {
+				continue
+			}
+			if err := r.applyMessage(rm, e); err != nil {
+				return err
+			}
+		}
+		if r.ad.Compare(next, rm.cursor) > 0 {
+			if err := r.st.SetMirrorCursor(r.net, string(rm.id), string(next)); err != nil {
+				return err
+			}
+			rm.cursor = next
+		}
+		if done || len(evs) == 0 {
+			return nil
+		}
+	}
+}
+
+// commit is step 4 of 4.3: the sent row and the cursor, together.
+func (r *Runner) commit(rm *room, e Event, edited int64, deleted, move bool) error {
+	cur := ""
+	if move && r.ad.Compare(Cursor(e.ID), rm.cursor) > 0 {
+		cur = e.ID
+	}
+	if err := r.st.MirrorCommit(store.MirrorSentRow{
+		Net: r.net, Mid: e.ID, Room: string(rm.id), Edited: edited, Deleted: deleted, At: r.now().Unix(),
+	}, cur); err != nil {
+		return err
+	}
+	if cur != "" {
+		rm.cursor = Cursor(cur)
+	}
+	rm.mu.Lock()
+	rm.last = r.now().Unix()
+	rm.mu.Unlock()
+	return nil
+}
+
+func (r *Runner) applyMessage(rm *room, e Event) error {
+	row, held, err := r.st.MirrorSent(r.net, e.ID)
+	if err != nil {
+		return err
+	}
+	if e.Sent.IsZero() {
+		// No time, no origin a client would honour: a message the adapter
+		// could not read whole is passed over, not retried for ever.
+		r.logf("mirror: room %s: message %s has no time; passed over", rm.id, e.ID)
+		e.Skip = true
+	}
+	if e.Skip || (held && row.Deleted) {
+		return r.commit(rm, e, row.Edited, row.Deleted, true)
+	}
+	in := app.MirrorInput{
+		Net: r.net, Mid: e.ID, Pid: r.persona(e.Author), Name: authorName(e.Author),
+		T: e.Sent.UnixMilli(), Bot: e.Author.Bot,
+	}
+	if e.ReplyTo != "" {
+		if in.ReplyTo, err = r.core.OnceMessageID(rm.channel, r.SendID(rm.id, e.ReplyTo, 0)); err != nil {
+			return err
+		}
+	}
+	if _, err := r.core.SendMirrored(rm.channel, Shape(e.Text), r.SendID(rm.id, e.ID, 0), in); err != nil {
+		return err
+	}
+	if r.afterSend != nil {
+		if err := r.afterSend(e); err != nil {
+			return err
+		}
+	}
+	return r.commit(rm, e, editedMS(e), false, true)
+}
+
+// editedMS is the event's edit time in unix milliseconds, 0 for none.
+func editedMS(e Event) int64 {
+	if e.Edited.IsZero() {
+		return 0
+	}
+	return e.Edited.UnixMilli()
+}
+
+// applyEdit applies an edit only when it is newer than the one last
+// applied, so replayed and reordered edits change nothing (3.3).
+func (r *Runner) applyEdit(rm *room, e Event) error {
+	if e.Edited.IsZero() {
+		return nil
+	}
+	row, held, err := r.st.MirrorSent(r.net, e.ID)
+	if err != nil {
+		return err
+	}
+	at := editedMS(e)
+	switch {
+	case held && (row.Deleted || at <= row.Edited):
+		return nil
+	case !held && r.ad.Compare(Cursor(e.ID), rm.cursor) > 0:
+		// Not sent yet: its message will arrive with this text.
+		return nil
+	}
+	target, err := r.core.OnceMessageID(rm.channel, r.SendID(rm.id, e.ID, 0))
+	if err != nil {
+		return err
+	}
+	if err := r.core.EditMessage(rm.channel, target, Shape(e.Text), "", r.editSendID(rm.id, e.ID, at)); err != nil {
+		return err
+	}
+	return r.commit(rm, e, at, false, false)
+}
+
+// applyDelete deletes a message that was sent, and tombstones one that was
+// not yet, so it never is.
+func (r *Runner) applyDelete(rm *room, e Event) error {
+	row, held, err := r.st.MirrorSent(r.net, e.ID)
+	if err != nil {
+		return err
+	}
+	if held && row.Deleted {
+		return nil
+	}
+	// Sent when there is a row, or when it is at or before the cursor (its
+	// row may have been pruned).
+	if held || r.ad.Compare(Cursor(e.ID), rm.cursor) <= 0 {
+		target, err := r.core.OnceMessageID(rm.channel, r.SendID(rm.id, e.ID, 0))
+		if err != nil {
+			return err
+		}
+		if err := r.core.DeleteMessage(rm.channel, target); err != nil {
+			return err
+		}
+	}
+	return r.commit(rm, e, row.Edited, true, false)
+}
+
+// persona is the author's persona id, publishing the persona record when
+// this run has not yet, or the name changed.
+func (r *Runner) persona(a Author) string {
+	r.mu.Lock()
+	space := r.space
+	r.mu.Unlock()
+	pid := app.PersonaID(r.kPersona, r.net, space, a.ID)
+	name := authorName(a)
+	r.mu.Lock()
+	known := r.personas[pid] == name
+	r.mu.Unlock()
+	if !known {
+		if err := r.core.PublishPersona(r.guild, app.PersonaInput{Net: r.net, Pid: pid, Name: name, Bot: a.Bot}); err != nil {
+			r.logf("mirror: persona: %v", err)
+		} else {
+			r.mu.Lock()
+			r.personas[pid] = name
+			r.mu.Unlock()
+		}
+	}
+	return pid
+}
+
+func authorName(a Author) string {
+	if n := chronimport.SanitizeName(a.Name); n != "" {
+		return n
+	}
+	return "Discord user"
+}
+
+// Shape is a remote body as it is sent: through the importer's sanitiser
+// (6.1), so no concord:// token a remote user wrote survives as a token and
+// no @everyone or @here pings anyone.
+func Shape(text string) string {
+	s := chronimport.SanitizeContent(text)
+	if strings.TrimSpace(s) == "" {
+		return "*(no text)*"
+	}
+	return s
+}
+
+// status is the record of 1.3, without its time.
+func (r *Runner) status() app.BridgeStatus {
+	r.mu.Lock()
+	st := app.BridgeStatus{Guild: r.guild, Instance: r.instance, State: "live", Rooms: map[string]app.BridgeRoomStatus{}}
+	switch r.state {
+	case "paused":
+		st.State = "paused"
+	case "off":
+		st.State = "stopped"
+	}
+	for n := range r.need {
+		st.Need = append(st.Need, string(n))
+	}
+	rooms := make([]*room, 0, len(r.rooms))
+	for _, rm := range r.rooms {
+		rooms = append(rooms, rm)
+	}
+	r.mu.Unlock()
+	slices.Sort(st.Need)
+	if len(st.Need) > 0 {
+		st.State = "problem"
+	}
+	for _, rm := range rooms {
+		rm.mu.Lock()
+		rs := app.BridgeRoomStatus{State: "live", Last: rm.last, Behind: len(rm.inbox)}
+		switch {
+		case st.State == "paused" || st.State == "stopped":
+			rs.State = st.State
+		case rm.failed:
+			rs.State = "waiting"
+		case rm.catching || rm.needCatch:
+			rs.State = "catching-up"
+		}
+		rm.mu.Unlock()
+		st.Queue += rs.Behind
+		st.Last = max(st.Last, rs.Last)
+		st.Rooms[rm.channel] = rs
+		if rs.State == "catching-up" && st.State == "live" {
+			st.State = "catching-up"
+		}
+	}
+	return st
+}
+
+// statusSig is what decides "something changed" for the publish rate.
+func statusSig(st app.BridgeStatus) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s|%v|", st.State, st.Need)
+	keys := make([]string, 0, len(st.Rooms))
+	for k := range st.Rooms {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s=%s,", k, st.Rooms[k].State)
+	}
+	return b.String()
+}

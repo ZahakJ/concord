@@ -113,6 +113,9 @@ type originSigV1 struct {
 	T    int64  `json:"t"`
 	Bot  bool   `json:"bot"`
 	Part int    `json:"part"`
+	// ReplyTo is the Concord id of the message this one answers, when the
+	// remote message was a reply to one the bridge mirrored.
+	ReplyTo string `json:"replyTo,omitempty"`
 }
 
 func originSigningBytes(m domain.Message, o Origin) []byte {
@@ -515,6 +518,9 @@ type MirrorInput struct {
 	T    int64  `json:"t"`
 	Bot  bool   `json:"bot"`
 	Part int    `json:"part"`
+	// ReplyTo is the Concord id of the message this one answers, when the
+	// remote message was a reply to one the bridge mirrored.
+	ReplyTo string `json:"replyTo,omitempty"`
 }
 
 // SendMirrored sends content into a mirrored channel as the remote message in
@@ -560,7 +566,7 @@ func (s *Service) sendWithOrigin(channelID, content, sendID string, in MirrorInp
 		m.Origin, _ = json.Marshal(signed)
 	}
 	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
-		return s.sendCoreWith(channelID, content, "", "", "", "", nil, false, id, prep)
+		return s.sendCoreWith(channelID, content, "", in.ReplyTo, "", "", nil, false, id, prep)
 	})
 }
 

@@ -31,7 +31,7 @@ import (
 	"golang.org/x/term"
 )
 
-const usage = `Usage: concord [--status | --serve | --bot | --version | --help]
+const usage = `Usage: concord [--status | --serve | --bot | --bridge [setup] | --version | --help]
        concord <command> [options] [arguments]
 
 Runs Concord without a window: for your terminal, servers, scripts and bots.
@@ -50,6 +50,8 @@ Flags:
              with a small command prompt on stdin
   --bot      unlock the identity, join the network and speak newline-delimited
              JSON on stdin/stdout (docs/BOTS.md)
+  --bridge   run this profile as a guild's Discord bridge (docs/DISCORD-BRIDGE.md);
+             --bridge setup asks for the bot token and keeps it sealed here
   --version  print the version and exit
   --help     print this help and exit
 
@@ -66,9 +68,19 @@ func main() {
 	if len(os.Args) > 1 && chatCommands[os.Args[1]] {
 		os.Exit(runChatCommand(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	// --bridge takes a word after it (setup), which the flag parser would
+	// refuse as an argument; it is the whole command line, so it goes here.
+	if len(os.Args) > 1 && (os.Args[1] == "--bridge" || os.Args[1] == "-bridge") {
+		if err := runBridge(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "concord:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("concord", flag.ContinueOnError)
 	serve := fs.Bool("serve", false, "boot identity + networking and run until interrupted (headless)")
 	botMode := fs.Bool("bot", false, "boot identity + networking and speak newline-delimited JSON on stdin/stdout (see docs/BOTS.md)")
+	bridgeMode := fs.Bool("bridge", false, "run this profile as a guild's Discord bridge; `--bridge setup` stores the bot token (see docs/DISCORD-BRIDGE.md)")
 	fs.Bool("status", false, "boot identity and print status, then exit (default mode)")
 	if done, code := cli.Parse(fs, os.Args[1:], "headless", usage, os.Stdout, os.Stderr); done {
 		os.Exit(code)
@@ -76,6 +88,8 @@ func main() {
 
 	var err error
 	switch {
+	case *bridgeMode:
+		err = runBridge(fs.Args())
 	case *botMode:
 		err = runBot()
 	case *serve:

@@ -14,10 +14,28 @@ import (
 const modulePath = "github.com/ZahakJ/concord"
 
 // allowedImporters are the only packages that may import this one: itself
-// and its fake. The bridge runner (S3) joins the list, and nothing else ever
-// does: decision 1 compiles the Discord code in, but only into the bridge
-// process's path (10).
+// and its fake. The bridge's Discord adapter (bridgeImporters) is the one
+// other, and nothing else ever is: decision 1 compiles the Discord code in,
+// but only into the bridge process's path (10).
 var allowedImporters = []string{"internal/discord"}
+
+// bridgeImporters may import this package, and are themselves importable
+// only from the bridge command (adapterImporters): the adapter is Concord's
+// side of the line, so the rule that this package import nothing of
+// Concord's does not bind it.
+var (
+	bridgeImporters  = []string{"internal/mirror/discordnet"}
+	adapterImporters = []string{"cmd/concord", "internal/mirror/discordnet"}
+)
+
+func within(rel string, list []string) bool {
+	for _, a := range list {
+		if rel == a || strings.HasPrefix(rel, a+"/") {
+			return true
+		}
+	}
+	return false
+}
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
@@ -61,14 +79,12 @@ func TestOnlyTheBridgeImportsDiscord(t *testing.T) {
 		rel = filepath.ToSlash(rel)
 		for _, im := range f.Imports {
 			path, _ := strconv.Unquote(im.Path.Value)
-			inside := false
-			for _, a := range allowedImporters {
-				if rel == a || strings.HasPrefix(rel, a+"/") {
-					inside = true
-				}
-			}
-			if strings.HasPrefix(path, modulePath+"/internal/discord") && !inside {
+			inside := within(rel, allowedImporters)
+			if strings.HasPrefix(path, modulePath+"/internal/discord") && !inside && !within(rel, bridgeImporters) {
 				t.Errorf("%s imports %s; only the bridge process may", rel, path)
+			}
+			if strings.HasPrefix(path, modulePath+"/internal/mirror/discordnet") && !within(rel, adapterImporters) {
+				t.Errorf("%s imports %s; only the bridge command may", rel, path)
 			}
 			// And this package leans on nothing of Concord's: it holds no key
 			// and sees no Concord message.

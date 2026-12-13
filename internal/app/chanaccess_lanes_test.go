@@ -81,6 +81,7 @@ var metaLanes = map[string]laneClass{
 	"chan_key_bad":  lanePublic, // names a key id, nothing it opens
 	"bridge_policy": lanePublic, // owner-signed; names rooms by id, carries no content (mirrored rows go through sendCore, sealed)
 	"persona":       lanePublic, // a Discord author's display name and portrait, as seen by the whole Discord server
+	"bridge_status": lanePublic, // the mirror's health, rooms by id and counts, no content
 }
 
 var streamLanes = map[string]laneClass{
