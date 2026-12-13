@@ -91,6 +91,27 @@
 
   const plain = $derived(bodyText || missing.map((f) => f.name).join(", "));
 
+  // When the source said it was edited, and when.
+  const editedFull = $derived.by(() => {
+    if (!m.edited) return "";
+    const d = new Date((Number(m.edited) || 0) / 1e6);
+    return isNaN(d) ? "Edited" : `Edited ${d.toLocaleString([], { dateStyle: "medium", timeStyle: "short", ...clockOpts() })}`;
+  });
+
+  // A reply quotes what it answers, as a live reply does. The core resolved the
+  // quote from the pages it opened; the original row is found by its source id
+  // when it is drawn, and scrolled to.
+  function jumpToReplied() {
+    const el = document.querySelector(`[data-arc-id="${CSS.escape(m.replyTo || "")}"]`);
+    if (!el) {
+      flash("The original message is further back in the archive", "info");
+      return;
+    }
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("arc-flash");
+    setTimeout(() => el.classList.remove("arc-flash"), 1600);
+  }
+
   function rowMenu(e) {
     if (!plain) return;
     openContextMenu(
@@ -110,7 +131,7 @@
   }
 </script>
 
-<div class="msg arc" class:compact={!first} role="article" use:longpress={{ handler: rowMenu }} oncontextmenu={rowMenu}>
+<div class="msg arc" class:compact={!first} data-arc-id={m.id || null} role="article" use:longpress={{ handler: rowMenu }} oncontextmenu={rowMenu}>
   {#if first}
     <span class="av-slot">
       <!-- The face comes from the manifest, never from the member list: an
@@ -135,6 +156,7 @@
     {#if first}
       <div class="msg-head">
         <span class="sender">{m.author || "unknown"}</span>
+        {#if m.bot}<span class="arc-bot" title="A bot or webhook in the source community">BOT</span>{/if}
         <!-- No per-row ARCHIVE chip. The import produces one divider that says
              the whole thing once — "imported archive · Jan 2019 – Dec 2021" —
              and the day dividers under it carry pre-2022 dates, so repeating
@@ -149,8 +171,25 @@
       </div>
     {/if}
 
+    {#if m.replyTo}
+      <button class="arc-reply" onclick={jumpToReplied} title="Show the message this replied to">
+        {#if m.replyAuthor || m.replyText}
+          <span class="ar-name">{m.replyAuthor || "someone"}</span>
+          <span class="ar-text">{m.replyText}</span>
+        {:else}
+          <span class="ar-text ar-missing">Replying to an earlier message</span>
+        {/if}
+      </button>
+    {/if}
+
     {#if bodyText}
       <div class="body" use:highlightCode={bodyText}>{@html renderMarkdown(bodyText, [], cemoji, null)}</div>
+    {/if}
+    {#if m.edited || m.pinned}
+      <div class="arc-meta">
+        {#if m.pinned}<span class="arc-pin" title="Pinned in the source channel"><Icon name="pin" size={11} /> pinned</span>{/if}
+        {#if m.edited}<span class="arc-edited" title={editedFull}>(edited)</span>{/if}
+      </div>
     {/if}
 
     {#each images as tok (tok.blobId)}
@@ -333,6 +372,79 @@
     margin-left: auto;
     font-size: var(--fs-tiny);
     font-style: italic;
+  }
+  .arc-bot {
+    font-size: var(--fs-micro);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--accent-hover);
+    border: 1px solid color-mix(in srgb, var(--accent-hover) 45%, transparent);
+    border-radius: var(--radius-sm);
+    padding: 0 4px;
+    line-height: 15px;
+  }
+  /* The quote of what a reply answers: the live reply's shape, one step
+     quieter, under the name. */
+  .arc-reply {
+    position: relative;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    width: fit-content;
+    max-width: min(100%, 640px);
+    min-width: 0;
+    margin: 4px 0 4px;
+    padding: 3px 10px 3px 12px;
+    font: inherit;
+    font-size: var(--fs-compact);
+    color: var(--text-faint);
+    text-align: start;
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+    border: none;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .arc-reply::before {
+    content: "";
+    position: absolute;
+    inset-block: 3px;
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--text-faint) 60%, transparent);
+  }
+  .arc-reply:hover {
+    color: var(--text-muted);
+  }
+  .ar-name {
+    flex-shrink: 0;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .ar-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ar-missing {
+    font-style: italic;
+  }
+  .arc-meta {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: 1px;
+    font-size: var(--fs-tiny);
+    color: var(--text-faint);
+  }
+  .arc-pin {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  :global(.msg.arc.arc-flash) {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    transition: background 0.4s ease;
   }
   .arc-reactions {
     display: flex;

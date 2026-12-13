@@ -23,6 +23,7 @@ import {
   foldName,
   channelTypeOf,
   landingFor,
+  archiveRunStarts,
 } from "./chronicle.js";
 
 let fails = 0;
@@ -271,6 +272,19 @@ ok(
       split[1].includes("1 received no messages"),
     `created+reused is the match count, not a parenthetical that disagrees: ${split[1]}`,
   );
+}
+
+// A reply in the archive starts its own run, so its quote sits above the name.
+{
+  const W = 5 * 60 * 1000;
+  const t = 1_600_000_000_000 * 1e6;
+  const a = { author: "Ada", nano: t };
+  ok(archiveRunStarts(null, a, W), "the first row starts a run");
+  ok(!archiveRunStarts(a, { author: "Ada", nano: t + 1e9 }, W), "the same author a second later continues the run");
+  ok(archiveRunStarts(a, { author: "Ada", nano: t + 1e9, replyTo: "x" }, W), "a reply starts a run even from the same author");
+  ok(archiveRunStarts(a, { author: "Grace", nano: t + 1e9 }, W), "another author starts a run");
+  ok(archiveRunStarts(a, { author: "Ada", nano: t + 10 * 60e9 }, W), "a long pause starts a run");
+  ok(archiveRunStarts(a, { author: "Ada", nano: t + 1e9, bot: true }, W), "a bot of the same name is not the same speaker");
 }
 
 console.log(fails ? `chronicle.js: ${fails} FAILED` : "chronicle.js: all tests passed");

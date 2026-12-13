@@ -19,11 +19,14 @@
 //	     "timestampEdited": null,
 //	     "content": "hello",
 //	     "author": {"id": "…", "name": "ada", "nickname": "Ada",
-//	                "avatarUrl": "…"},
+//	                "isBot": false, "avatarUrl": "…"},
 //	     "attachments": [{"url": "…", "fileName": "cat.png",
 //	                      "fileSizeBytes": 20480}],
-//	     "reactions":   [{"emoji": {"id": "…", "code": "👍", "name": "thumbsup",
+//	     "reactions":   [{"emoji": {"id": "", "name": "👍", "code": "thumbsup",
 //	                                "imageUrl": "…"}, "count": 3}],
+//	     "embeds":      [{"title": "…", "description": "…", "fields": […]}],
+//	     "stickers":    [{"name": "…"}],
+//	     "isPinned":    false,
 //	     "reference":   {"messageId": "…"}}
 //	  ]
 //	}
@@ -93,13 +96,37 @@ type Guild struct {
 // Channel is one exported channel's header. CategoryID may be absent even when
 // Category (the name) is present, and vice versa; the importer treats the name
 // as authoritative because that is what it matches against a real guild.
+//
+// For a thread the export tools write the PARENT CHANNEL into CategoryID and
+// Category ("the original schema did not account for threads"), so the two
+// fields mean "where this sits" rather than strictly "which category"; see
+// IsThread and the layout in layout.go.
+//
+// Position is not written by DiscordChatExporter, which keeps no sidebar order
+// at all; it is read when a tool does write it (a JSON number, or a string of
+// one), and an export that has it imports in that order instead of file order.
 type Channel struct {
-	ID         string `json:"id"`
-	Type       string `json:"type"`
-	CategoryID string `json:"categoryId"`
-	Category   string `json:"category"`
-	Name       string `json:"name"`
-	Topic      string `json:"topic"`
+	ID         string          `json:"id"`
+	Type       string          `json:"type"`
+	CategoryID string          `json:"categoryId"`
+	Category   string          `json:"category"`
+	Name       string          `json:"name"`
+	Topic      string          `json:"topic"`
+	Position   json.RawMessage `json:"position"`
+}
+
+// SidebarPosition is the channel's recorded place in its community's sidebar,
+// or ok=false when the export did not record one.
+func (c Channel) SidebarPosition() (int, bool) {
+	t := scalarText(c.Position)
+	if t == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(t))
+	if err != nil || n < 0 || n > 1<<20 {
+		return 0, false
+	}
+	return n, true
 }
 
 // Author is a message's writer as the export names them. Nickname is the
@@ -109,6 +136,9 @@ type Author struct {
 	Name      string `json:"name"`
 	Nickname  string `json:"nickname"`
 	AvatarURL string `json:"avatarUrl"`
+	// IsBot marks a bot account or a webhook; the archive shows a tag for it,
+	// as the source community did.
+	IsBot bool `json:"isBot"`
 }
 
 // Display is the name to show: the community nickname where there was one,
@@ -159,12 +189,27 @@ func (e Emoji) Custom() bool { return e.ID != "" }
 
 // Label is how the emoji appears in a reaction tally: the literal character for
 // a unicode emoji, the :shortcode: form for a custom one.
+//
+// For a unicode emoji DiscordChatExporter writes the character as Name and its
+// shortcode as Code ({"name": "🙂", "code": "slight_smile"}); other tools have
+// written them the other way round. So the field that holds a picture
+// character wins whichever it is, and a pair of plain words (an emoji whose
+// character the tool did not record) reads as a :shortcode:, never as a bare
+// word in a pill.
 func (e Emoji) Label() string {
 	if !e.Custom() {
-		if c := strings.TrimSpace(e.Code); c != "" {
-			return c
+		name, code := strings.TrimSpace(e.Name), strings.TrimSpace(e.Code)
+		for _, s := range []string{name, code} {
+			if s != "" && !plainWord(s) {
+				return s
+			}
 		}
-		return strings.TrimSpace(e.Name)
+		for _, s := range []string{code, name} {
+			if s != "" {
+				return ":" + strings.Trim(s, ":") + ":"
+			}
+		}
+		return ""
 	}
 	if n := strings.TrimSpace(e.Name); n != "" {
 		return ":" + n + ":"
@@ -179,6 +224,20 @@ func (e Emoji) Label() string {
 type Reaction struct {
 	Emoji Emoji `json:"emoji"`
 	Count int   `json:"count"`
+}
+
+// plainWord reports whether s is only ASCII letters, digits and the shortcode
+// punctuation: a name for an emoji rather than the emoji.
+func plainWord(s string) bool {
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '_', r == '-', r == '~', r == ':', r == '+':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Reference is a reply's pointer at what it answers.
@@ -199,6 +258,13 @@ type Message struct {
 	Attachments     []Attachment `json:"attachments"`
 	Reactions       []Reaction   `json:"reactions"`
 	Reference       *Reference   `json:"reference"`
+	IsPinned        bool         `json:"isPinned"`
+	// Embeds and Stickers stay raw until something asks for their text (see
+	// EmbedText and StickerNames): they are the parts of an export whose shape
+	// varies most between tools and versions, and a typed decode would turn an
+	// odd embed into a malformed MESSAGE, losing its body with it.
+	Embeds   json.RawMessage `json:"embeds"`
+	Stickers json.RawMessage `json:"stickers"`
 }
 
 // UnmarshalJSON reads a message the way the package doc promises: tolerantly.
@@ -296,6 +362,10 @@ func parseStamp(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// ParseStamp reads a timestamp the way message stamps are read, for the other
+// stamps a message carries (its edit time).
+func ParseStamp(s string) (time.Time, bool) { return parseStamp(s) }
+
 // At is the message's instant in unix nanoseconds, or ok=false when the export
 // gave no readable stamp.
 func (m Message) At() (int64, bool) {
@@ -310,9 +380,15 @@ func (m Message) At() (int64, bool) {
 // export is full of. They are not conversation, they reference members who will
 // never exist in the destination guild, and importing them means a reader
 // scrolling a decade of history spends a third of it on "X joined".
+//
+// A slash command's answer is NOT a notice. DiscordChatExporter has no name
+// for Discord's types 20 and 23 and writes the number; the answer is what a
+// bot said in the conversation (a dice roll, a translation, a quiz), and
+// dropping it left the question in the archive and took the reply away.
 func (m Message) Skippable() bool {
 	switch m.Type {
-	case "", "Default", "Reply", "ThreadStarterMessage":
+	case "", "Default", "Reply", "ThreadStarterMessage",
+		"20", "23", "ChatInputCommand", "ContextMenuCommand", "ApplicationCommand":
 		return false
 	}
 	return true

@@ -229,6 +229,9 @@ type ChannelStats struct {
 	Category   string `json:"category,omitempty"`
 	CategoryID string `json:"categoryId,omitempty"`
 	Topic      string `json:"topic,omitempty"`
+	// Position is the channel's place in the source sidebar where the export
+	// recorded one; Stats.Channels is in that order (see orderChannels).
+	Position *int `json:"position,omitempty"`
 	// Files are the export files this channel's history came from, relative to
 	// the export directory, sorted.
 	Files []string `json:"files"`
@@ -465,6 +468,9 @@ func ScanChatExport(dir string) (*Stats, error) {
 				if c.Name == "" {
 					c.Name = "channel-" + shortHash(ckey)
 				}
+				if pos, ok := h.Channel.SidebarPosition(); ok {
+					c.Position = &pos
+				}
 				byChannel[ckey] = c
 				order = append(order, ckey)
 				months[ckey] = map[int64]*MonthStat{}
@@ -616,6 +622,8 @@ func ScanChatExport(dir string) (*Stats, error) {
 			st.LastNano = c.LastNano
 		}
 	}
+
+	st.Channels = orderChannels(st.Channels)
 
 	st.Authors = len(authors)
 	st.TopAuthors = topAuthors(authors)

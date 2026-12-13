@@ -543,6 +543,7 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 		name   string
 		match  string
 		catRaw string
+		topic  string
 	}
 	decisions := make([]decision, 0, len(included))
 	newInCat := map[string]int{}
@@ -555,7 +556,20 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 		ctype := chronimport.ChannelTypeOf(c.Type)
 		match := seen[nameKey{foldName(name), ctype}]
 		catRaw := chronimport.SanitizeName(c.Category)
-		decisions = append(decisions, decision{src: c, ctype: ctype, name: name, match: match, catRaw: catRaw})
+		topic := c.Topic
+		// A THREAD's category fields name its parent channel. Taken at their
+		// word they made a category called "tell_us" holding one channel; the
+		// thread belongs in its parent's category instead, and the scan has
+		// already put it straight after the parent.
+		if parent, ok := stats.ThreadParent(c); ok {
+			catRaw = chronimport.SanitizeName(parent.Category)
+			if strings.TrimSpace(topic) == "" {
+				topic = "Thread from #" + parent.Name
+			}
+		} else if chronimport.IsThread(c.Type) {
+			catRaw = ""
+		}
+		decisions = append(decisions, decision{src: c, ctype: ctype, name: name, match: match, catRaw: catRaw, topic: topic})
 		if match != "" {
 			continue
 		}
@@ -629,6 +643,11 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 			mapped = ch.ID
 			seen[nameKey{foldName(d.name), d.ctype}] = mapped
 			res.created++
+			// The topic the source channel had. Best effort: a channel
+			// without its topic is still the right channel.
+			if topic := chronimport.SanitizeName(d.topic); topic != "" {
+				_ = s.SetChannelMeta(guildID, ch.ID, ch.Type, ch.Category, ch.Position, topic)
+			}
 		}
 		pc := plannedChannel{source: d.src, ctype: d.ctype, mapped: mapped, history: d.ctype != "voice"}
 		plan.channels = append(plan.channels, pc)
@@ -881,7 +900,7 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 	}
 
 	tokens, notes := s.importAttachments(acc, m)
-	content := importedBody(m.Content, notes)
+	content := importedBody(messageText(m), notes)
 	// A message with no text, no picture and no reaction is a message the export
 	// recorded and nobody wrote — an embed-only row, a deleted body. Dropping it
 	// keeps a decade of history from being a third empty.
@@ -896,6 +915,11 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 		Nano:    nano,
 		Content: content,
 		Attach:  tokens,
+		Pinned:  m.IsPinned,
+		Bot:     m.Author.IsBot,
+	}
+	if ed, ok := chronimport.ParseStamp(m.TimestampEdited); ok && ed.UnixNano() > 0 {
+		cm.Edited = ed.UnixNano()
 	}
 	if m.Reference != nil && acc.imported[m.Reference.MessageID] {
 		// Only a reference the archive can actually resolve. A reply pointing at
@@ -910,6 +934,25 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 	acc.byChannel[pc.source.ID] = append(acc.byChannel[pc.source.ID], cm)
 	acc.imported[m.ID] = true
 	acc.count++
+}
+
+// messageText is everything a message SAID, before sanitizing: its body, the
+// text of the embeds that are not previews of a link in it, and a line naming
+// each sticker. A bot's answer is often an embed and nothing else, and a
+// sticker reply is a sticker and nothing else; both used to import as empty
+// and be dropped.
+func messageText(m *chronimport.Message) string {
+	parts := []string{}
+	if strings.TrimSpace(m.Content) != "" {
+		parts = append(parts, m.Content)
+	}
+	if et := m.EmbedText(); et != "" {
+		parts = append(parts, et)
+	}
+	for _, name := range m.StickerNames() {
+		parts = append(parts, "[sticker: "+name+"]")
+	}
+	return strings.Join(parts, "\n")
 }
 
 // importedReactions folds an export's reaction list into the count map a chunk
@@ -957,15 +1000,13 @@ func reactionLabel(e chronimport.Emoji) string {
 }
 
 // importedAvatar returns an author's portrait as a data URI, or "" — which is
-// the ordinary answer.
+// the ordinary answer for an export made without its media.
 //
-// No scaling: this application ships as one static binary with no image codec
-// beyond what the standard library gives, and re-encoding a portrait would mean
-// carrying one. So the rule is simple and the reason is stated where somebody
-// will look for it — a portrait that is already small enough to ride the
-// manifest rides it, and a bigger one is dropped rather than mangled. The names
-// still import; only the faces are optional, which is exactly the trade
-// buildChronicle already makes when an index will not fit.
+// A portrait small enough to ride the manifest as it is rides it, cleaned like
+// any avatar set on this device. A bigger one, which is every face an export
+// with media brings, is redrawn small from its pixels (shrinkPortrait). One that
+// can be neither is dropped: the name still imports, and the faces are the part
+// buildChronicle already gives up first when an index will not fit.
 func (s *Service) importedAvatar(dir string, au chronimport.Author) string {
 	f, ok := chronimport.OpenLocalAvatar(dir, au)
 	if !ok {
@@ -973,26 +1014,27 @@ func (s *Service) importedAvatar(dir string, au chronimport.Author) string {
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	// Base64 costs four bytes for every three, plus the ~22-byte prefix, so a
-	// file over three quarters of the cap cannot possibly fit and is refused
-	// before it is read.
-	if err != nil || fi.Size() <= 0 || fi.Size() > (maxChronicleAvatarBytes/4)*3 {
+	if err != nil || fi.Size() <= 0 || fi.Size() > portraitReadCap {
 		return ""
 	}
-	sub := imageSubtypeOf(f.Name())
-	if sub == "" {
-		return ""
-	}
-	raw, err := readCapped(f, (maxChronicleAvatarBytes/4)*3)
+	raw, err := readCapped(f, portraitReadCap)
 	if err != nil {
 		return ""
 	}
-	uri := "data:image/" + sub + ";base64," + base64.StdEncoding.EncodeToString(raw)
-	// The portrait rides the archive manifest to every member, so it is
-	// cleaned like any avatar set on this device. One the stripper cannot read
-	// is dropped, as an oversized one is: the name still imports.
-	uri, err = cleanImageURI(uri)
-	if err != nil || !validImageDataURI(uri, maxChronicleAvatarBytes) {
+	if sub := imageSubtypeOf(f.Name()); sub != "" && len(raw) <= (maxChronicleAvatarBytes/4)*3 {
+		uri := "data:image/" + sub + ";base64," + base64.StdEncoding.EncodeToString(raw)
+		// The portrait rides the archive manifest to every member, so it is
+		// cleaned like any avatar set on this device.
+		if uri, err = cleanImageURI(uri); err == nil && validImageDataURI(uri, maxChronicleAvatarBytes) {
+			return uri
+		}
+	}
+	small, ok := shrinkPortrait(raw)
+	if !ok {
+		return ""
+	}
+	uri := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(small)
+	if !validImageDataURI(uri, maxChronicleAvatarBytes) {
 		return ""
 	}
 	return uri

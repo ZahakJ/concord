@@ -57,7 +57,7 @@
   import { recordText } from "./lib/callflow.js";
   import { deviceNote, DEVICE_VERIFY, DEVICE_VERIFIED } from "./lib/devicenote.js";
   import { gameAt, isGameToken } from "./lib/games.js";
-  import { msOf, rangeLabel } from "./lib/chronicle.js";
+  import { msOf, rangeLabel, archiveRunStarts } from "./lib/chronicle.js";
   import { threadsBySource } from "./lib/threadlinks.js";
   import { entriesFor } from "./lib/outbox.svelte.js";
   import { untrack, tick } from "svelte";
@@ -520,8 +520,7 @@
       const newDay = !prev || new Date(msOf(prev.nano)).toDateString() !== day;
       // A run is one author speaking without a long pause. Its first row wears
       // the face, the name, the archive chip and the absolute date.
-      const first =
-        newDay || prev.author !== m.author || m.nano - prev.nano > GROUP_WINDOW_MS * 1e6;
+      const first = newDay || archiveRunStarts(prev, m, GROUP_WINDOW_MS);
       out.push({ key: m.id || String(m.nano), m, newDay, day, first });
       prev = m;
     }

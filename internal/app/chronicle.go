@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -393,6 +394,14 @@ type chronicleMessage struct {
 	// the existing blob table, and rendered by the existing frontend code. The
 	// chronicle adds no media machinery at all.
 	Attach []string `json:"m,omitempty"`
+	// Pinned, Edited and Bot are what the source showed beside a message: the
+	// pin, the "(edited)" mark with its time, and the tag on a bot or webhook.
+	// Chunk fields rather than manifest ones: a chunk is content-addressed,
+	// not re-encoded for its signature, so a build that does not know them
+	// reads the page and ignores them.
+	Pinned bool  `json:"p,omitempty"`
+	Edited int64 `json:"e,omitempty"`
+	Bot    bool  `json:"b,omitempty"`
 }
 
 // sealChronicleChunk compresses a run of messages, seals it under a fresh key,
@@ -887,6 +896,33 @@ type ChronicleMessageView struct {
 	ReplyTo   string         `json:"replyTo,omitempty"`
 	Reactions map[string]int `json:"reactions,omitempty"`
 	Attach    []string       `json:"attach,omitempty"`
+	Pinned    bool           `json:"pinned,omitempty"`
+	Edited    int64          `json:"edited,omitempty"`
+	Bot       bool           `json:"bot,omitempty"`
+	// ReplyAuthor and ReplyText quote the message a reply answers, when that
+	// message is on a page this read opened. A reply whose target sits further
+	// back carries only ReplyTo, and the row says it answers an earlier message.
+	ReplyAuthor string `json:"replyAuthor,omitempty"`
+	ReplyText   string `json:"replyText,omitempty"`
+}
+
+// replyQuoteRunes bounds the quoted line of a reply.
+const replyQuoteRunes = 140
+
+// placeholderRe matches the line the importer writes for a file the archive
+// does not hold (placeholderLine), so a quote can name the file instead of
+// showing the bracketed line.
+var placeholderRe = regexp.MustCompile(`\[attachment not exported: (.+?)(?:, [0-9.]+ (?:bytes|KB|MB|GB))?\]`)
+
+// replyQuote is the one line a reply shows of what it answers.
+func replyQuote(content string) string {
+	content = placeholderRe.ReplaceAllString(content, "📎 $1")
+	content = strings.Join(strings.Fields(content), " ")
+	r := []rune(content)
+	if len(r) > replyQuoteRunes {
+		return string(r[:replyQuoteRunes]) + "…"
+	}
+	return content
 }
 
 // AttachChronicle records a signed archive against a guild and makes it
@@ -1077,6 +1113,10 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 	sort.Slice(refs, func(i, j int) bool { return refs[i].LastNano > refs[j].LastNano })
 
 	var picked []chronicleMessage
+	// Every message on the pages this read opened, by source id, so a reply
+	// can quote its target when the target is on one of them, which for a
+	// conversation is nearly always.
+	byID := map[string]chronicleMessage{}
 	opened := 0
 	var lastErr error
 	for _, ref := range refs {
@@ -1100,6 +1140,11 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 			continue
 		}
 		opened++
+		for _, msg := range msgs {
+			if msg.ID != "" {
+				byID[msg.ID] = msg
+			}
+		}
 		// Newest-first within the chunk, so the cut at limit takes the messages
 		// nearest the cursor.
 		for i := len(msgs) - 1; i >= 0; i-- {
@@ -1128,10 +1173,20 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 		v := ChronicleMessageView{
 			ID: msg.ID, Nano: msg.Nano, Content: msg.Content, ReplyTo: msg.ReplyTo,
 			Reactions: msg.Reactions, Attach: msg.Attach,
+			Pinned: msg.Pinned, Edited: msg.Edited, Bot: msg.Bot,
 		}
 		if msg.Author >= 0 && msg.Author < len(m.Authors) {
 			v.Author = m.Authors[msg.Author].Name
 			v.Avatar = m.Authors[msg.Author].Avatar
+		}
+		if t, ok := byID[msg.ReplyTo]; ok && msg.ReplyTo != "" {
+			if t.Author >= 0 && t.Author < len(m.Authors) {
+				v.ReplyAuthor = m.Authors[t.Author].Name
+			}
+			v.ReplyText = replyQuote(t.Content)
+			if v.ReplyText == "" && len(t.Attach) > 0 {
+				v.ReplyText = "an attachment"
+			}
 		}
 		out = append(out, v)
 	}
@@ -1147,7 +1202,13 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 // and a JSON decode of up to a thousand messages, not a row read. 200k is a
 // large archive scanned in well under a second on the machine that imported it,
 // and the honesty line says so when it is not enough.
-const maxChronicleSearchMessages = 200000
+//
+// Raised from 200k when a real import (a Discord server of 685k messages)
+// left two thirds of its history unsearchable. A full pass over that archive
+// is about a second on the importing machine, and only a search that finds
+// fewer hits than it asked for pays it: once the hits are in, the rest of the
+// pages are counted from the index and not opened.
+const maxChronicleSearchMessages = 1000000
 
 // ChronicleSearchHit is one archived message that matched, with the channel it
 // lived in — a result panel has to be able to say where a line came from, and
@@ -1216,8 +1277,27 @@ func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSe
 	// wants first is nearly always the most recent one.
 	refs := append([]chronicleChunkRef(nil), m.Chunks...)
 	sort.Slice(refs, func(i, j int) bool { return refs[i].LastNano > refs[j].LastNano })
+	ids := make([]string, 0, len(refs))
+	for _, r := range refs {
+		ids = append(ids, r.ID)
+	}
+	held, _, _, err := s.store.ChronicleChunkPresence(ids)
+	if err != nil {
+		return out, err
+	}
 
 	for _, ref := range refs {
+		if !held[ref.ID] {
+			continue // not on this device: counted as unsearched by omission
+		}
+		if len(out.Hits) >= limit {
+			// Enough hits. Keep counting what this device holds, because the
+			// honesty line is about coverage, but from the index: opening a
+			// page only to count it was most of the cost of every search that
+			// matched anything.
+			out.Searched += int64(ref.Count)
+			continue
+		}
 		if out.Searched >= maxChronicleSearchMessages {
 			out.Truncated = true
 			break
@@ -1231,12 +1311,6 @@ func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSe
 			continue
 		}
 		out.Searched += int64(len(msgs))
-		if len(out.Hits) >= limit {
-			// Keep counting what we hold — the honesty line is about coverage,
-			// not about how many hits we chose to return — but stop decoding
-			// author tables for results nobody will see.
-			continue
-		}
 		ch := chans[ref.Channel]
 		for i := len(msgs) - 1; i >= 0; i-- {
 			msg := msgs[i]
