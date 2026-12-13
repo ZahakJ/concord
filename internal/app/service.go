@@ -730,6 +730,14 @@ type Service struct {
 	// testSayProfile stands in for the profile push's hello in tests. nil in
 	// the product.
 	testSayProfile func(context.Context, peer.ID, []byte) ([]byte, error)
+	// testNoSyncProfile makes this device ignore its own profile when a sync
+	// answer carries it, so a test can watch the push lane alone. false in
+	// the product.
+	testNoSyncProfile atomic.Bool
+	// testPushProfileOnly leaves our profile out of greetings and their
+	// answers (profileOffer), so a test can watch the push lane alone.
+	// false in the product.
+	testPushProfileOnly atomic.Bool
 	// profileSeal caches the sealed signature of the profile we announce.
 	profileSeal profileSealCache
 

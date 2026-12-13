@@ -217,7 +217,7 @@ func (s *Service) greet(p peer.ID) {
 		s.greeted.release(p)
 		return
 	}
-	hint := s.profileHintFor(p)
+	offer, hint := s.profileOffer(p)
 	var typingAt int64
 	// The typing offer sets typingAt; take both before the literal, which
 	// does not fix the order of a call and a plain read inside it.
@@ -229,7 +229,7 @@ func (s *Service) greet(p peer.ID) {
 		AppVersion:   version.Version,
 		ChanSeal:     chanSealVersion,
 		GuildInvites: s.guildInvitesFor(p),
-		Profile:      s.profileForDevice(p),
+		Profile:      offer,
 		Left:         s.leftGuildsFor(p),
 		Arrived:      s.arrivalsFor(p),
 		ReadMarks:    s.readMarksFor(p),
@@ -349,14 +349,13 @@ func (s *Service) handleHello(_ context.Context, from peer.ID, req []byte) ([]by
 	// requester learned nothing about us until this frame, so its own offer may
 	// have been empty; this is what makes the sync symmetric.
 	out.GuildInvites = s.guildInvitesFor(from)
-	out.Profile = s.profileForDevice(from)
+	out.Profile, out.ProfileAt = s.profileOffer(from)
 	out.Left = s.leftGuildsFor(from)
 	out.Arrived = s.arrivalsFor(from)
 	out.ReadMarks = s.readMarksFor(from)
 	out.Receipts = s.receiptsPrefFor(from)
 	out.ChatPrefs = s.chatPrefsFor(from)
 	out.TypingOn = s.typingOfferFor(from, &out.TypingAt)
-	out.ProfileAt = s.profileHintFor(from)
 	out.AccountRevoked = s.revocationsToShare(from)
 	if out.Revoked == nil && s.canPlace(from) {
 		out.Credential, out.Name = s.myCredential, s.deviceLabel()
@@ -391,6 +390,16 @@ func (s *Service) guildInvitesFor(p peer.ID) []string {
 	}
 	s.noteOfferGaps(p, ids)
 	return codes
+}
+
+// profileOffer is what a greeting or its answer carries of our profile to a
+// device of ours: the inline copy when it fits, and the stamp. A test can
+// turn it off (testPushProfileOnly) to watch the push lane on its own.
+func (s *Service) profileOffer(p peer.ID) (*Profile, int64) {
+	if s.testPushProfileOnly.Load() {
+		return nil, 0
+	}
+	return s.profileForDevice(p), s.profileHintFor(p)
 }
 
 // profileForDevice returns our stored profile to offer a peer, or nil for
