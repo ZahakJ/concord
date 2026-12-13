@@ -107,12 +107,16 @@ func TestSlowAttachmentOutlivesItsContext(t *testing.T) {
 	})
 	rctx, rcancel := context.WithTimeout(ctx, time.Second)
 	defer rcancel()
-	got, err := b.RequestAttachment(rctx, a.PeerID(), []byte("{}"))
+	seen := 0
+	got, err := b.RequestAttachmentWatched(rctx, nil, a.PeerID(), []byte("{}"), func(n int) { seen += n })
 	if err != nil {
 		t.Fatalf("a slow but moving attachment was cut off: %v", err)
 	}
 	if !bytes.Equal(got, body) {
 		t.Fatalf("got %d bytes, want %d", len(got), len(body))
+	}
+	if seen != 4+len(body) {
+		t.Fatalf("progress reported %d bytes, want %d", seen, 4+len(body))
 	}
 }
 
