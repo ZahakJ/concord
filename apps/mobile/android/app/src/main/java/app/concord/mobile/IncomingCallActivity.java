@@ -120,7 +120,10 @@ public final class IncomingCallActivity extends Activity {
 
     private void take(NativeRing r) {
         r.answered(channelId);
-        ConcordCorePlugin.emitRingEvent("answercall", channelId);
+        // With the moment of the tap: the page drops an answer it gets late
+        // (a cold start that took too long, a retained event), rather than
+        // join a room that has since emptied with the microphone on (R1).
+        ConcordCorePlugin.emitRingEvent("answercall", channelId, System.currentTimeMillis());
         openConcord();
     }
 

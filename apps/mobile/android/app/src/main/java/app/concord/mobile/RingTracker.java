@@ -28,10 +28,15 @@ import java.util.Map;
 final class RingTracker {
     static final long RING_MS = 30_000;
     static final long TTL_MS = 9_000;
+    // The cool-down (review R2): two rings in a DM that ended unanswered
+    // within COOL_WINDOW_MS of each other make that DM's rings silent for
+    // COOL_MS, so one caller cannot keep a phone ringing on a loop.
+    static final long COOL_WINDOW_MS = 120_000;
+    static final long COOL_MS = 300_000;
 
     interface Out {
-        /** Start ringing for channel; caller is the fingerprint who rang. */
-        void ring(String channelId, String callerFpr);
+        /** Start ringing for channel; caller is the fingerprint who rang; quiet: show it, make no sound. */
+        void ring(String channelId, String callerFpr, boolean quiet);
 
         /** Stop ringing for channel. why: elsewhere | gone | missed | answered | declined */
         void stop(String channelId, String why);
@@ -60,6 +65,9 @@ final class RingTracker {
 
     private final Out out;
     private final Map<String, Room> rooms = new HashMap<>();
+    // Per DM, outliving its room: when its last unanswered ring ended, and
+    // until when its rings are quiet.
+    private final Map<String, long[]> cool = new HashMap<>();
     private String self = "";
 
     RingTracker(Out out) {
@@ -116,26 +124,46 @@ final class RingTracker {
             if (r.ringing && now - r.ringSince >= RING_MS) {
                 r.ringing = false;
                 r.done = true;
-                out.stop(ch, "missed");
+                stopped(ch, "missed", now);
             }
             if (dropped) decide(ch, r, now);
         }
     }
 
     /** Answered or declined on this phone: stop, and do not ring this call again. */
-    synchronized void settle(String channelId, String why) {
+    synchronized void settle(String channelId, String why, long now) {
         Room r = rooms.get(channelId);
         if (r == null) return;
         r.done = true;
         if (r.ringing) {
             r.ringing = false;
-            out.stop(channelId, why);
+            stopped(channelId, why, now);
         }
     }
 
     /** Whether anything is left to watch the clock for. */
     synchronized boolean idle() {
         return rooms.isEmpty();
+    }
+
+    private void stopped(String ch, String why, long now) {
+        if ("missed".equals(why) || "gone".equals(why) || "declined".equals(why)) {
+            long[] c = cool.get(ch);
+            if (c == null) {
+                if (cool.size() >= 256) cool.clear();
+                c = new long[] {Long.MIN_VALUE / 2, 0};
+                cool.put(ch, c);
+            }
+            if (now - c[0] <= COOL_WINDOW_MS) c[1] = now + COOL_MS;
+            c[0] = now;
+        }
+        out.stop(ch, why);
+    }
+
+    /** Whether channelId's rings are in their cool-down now. */
+    synchronized boolean cooling(String channelId, long now) {
+        long[] c = cool.get(channelId);
+        return c != null && now < c[1];
     }
 
     private void decide(String ch, Room r, long now) {
@@ -158,7 +186,7 @@ final class RingTracker {
         if (others == 0) {
             if (r.ringing) {
                 r.ringing = false;
-                out.stop(ch, "gone");
+                stopped(ch, "gone", now);
             }
             if (r.peers.isEmpty()) rooms.remove(ch); // an empty room forgets the call
             else {
@@ -171,7 +199,7 @@ final class RingTracker {
             r.ours = true;
             if (r.ringing) {
                 r.ringing = false;
-                out.stop(ch, "elsewhere");
+                stopped(ch, "elsewhere", now);
             }
             return;
         }
@@ -179,6 +207,6 @@ final class RingTracker {
         r.ringing = true;
         r.ringSince = now;
         r.caller = caller;
-        out.ring(ch, caller);
+        out.ring(ch, caller, cooling(ch, now));
     }
 }

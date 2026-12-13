@@ -49,6 +49,9 @@ final class NativeRing implements RingTracker.Out {
     private final ExecutorService exec = Executors.newSingleThreadExecutor();
     // channelId -> who is calling, while it rings
     private final Map<String, String> ringing = new HashMap<>();
+    // Rings in their cool-down (RingTracker.cooling): shown, never sounded.
+    private final java.util.Set<String> quietRings = new java.util.HashSet<>();
+    static final String QUIET_CHANNEL_ID = "concord_ring_quiet";
     private volatile Map<String, String> names = new HashMap<>();
     private boolean ticking;
 
@@ -97,9 +100,11 @@ final class NativeRing implements RingTracker.Out {
     // ---- RingTracker.Out ----
 
     @Override
-    public void ring(String channelId, String callerFpr) {
+    public void ring(String channelId, String callerFpr, boolean quiet) {
         synchronized (ringing) {
             ringing.put(channelId, callerFpr);
+            if (quiet) quietRings.add(channelId);
+            else quietRings.remove(channelId);
         }
         main.post(() -> present(channelId));
     }
@@ -140,15 +145,15 @@ final class NativeRing implements RingTracker.Out {
     // ---- Answer / Decline (IncomingCallActivity, RingActionReceiver) ----
 
     void answered(String channelId) {
-        tracker.settle(channelId, "answered");
+        tracker.settle(channelId, "answered", System.currentTimeMillis());
     }
 
     void settledByPage(String channelId) {
-        tracker.settle(channelId, "page");
+        tracker.settle(channelId, "page", System.currentTimeMillis());
     }
 
     void decline(String channelId) {
-        tracker.settle(channelId, "declined");
+        tracker.settle(channelId, "declined", System.currentTimeMillis());
         exec.execute(() -> {
             try {
                 node.declineCall(channelId);
@@ -156,7 +161,7 @@ final class NativeRing implements RingTracker.Out {
                 // The caller rings out to a missed call instead.
             }
         });
-        ConcordCorePlugin.emitRingEvent("declinedcall", channelId);
+        ConcordCorePlugin.emitRingEvent("declinedcall", channelId, System.currentTimeMillis());
     }
 
     boolean isRinging(String channelId) {
@@ -175,18 +180,28 @@ final class NativeRing implements RingTracker.Out {
         if (MainActivity.isVisible()) return; // the page rings
         if (!NotifyPolicy.allows(app, channelId)) return; // the page's DND, or a DM set to "Nothing"
         ensureChannel();
-        if (!fullScreenAllowed(app)) wantFullScreen(app);
+        boolean quiet;
+        synchronized (ringing) {
+            quiet = quietRings.contains(channelId);
+        }
+        if (!quiet && !fullScreenAllowed(app)) wantFullScreen(app);
+        // The channel in the intents' data: two DMs whose ids hash alike must
+        // never share one PendingIntent (review note).
+        android.net.Uri data = android.net.Uri.fromParts("concord-ring", channelId, null);
         String name = nameOf(channelId);
         Intent full = new Intent(app, IncomingCallActivity.class)
             .setAction(IncomingCallActivity.ACTION_SHOW)
+            .setData(data)
             .putExtra(EXTRA_CHANNEL, channelId)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_USER_ACTION);
         Intent answer = new Intent(app, IncomingCallActivity.class)
             .setAction(IncomingCallActivity.ACTION_ANSWER)
+            .setData(data)
             .putExtra(EXTRA_CHANNEL, channelId)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Intent decline = new Intent(app, RingActionReceiver.class)
             .setAction(RingActionReceiver.ACTION_DECLINE)
+            .setData(data)
             .putExtra(EXTRA_CHANNEL, channelId);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         int code = channelId.hashCode();
@@ -195,22 +210,22 @@ final class NativeRing implements RingTracker.Out {
         PendingIntent declinePi = PendingIntent.getBroadcast(app, code + 2, decline, flags);
 
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            ? new Notification.Builder(app, CHANNEL_ID)
+            ? new Notification.Builder(app, quiet ? QUIET_CHANNEL_ID : CHANNEL_ID)
             : new Notification.Builder(app);
         b.setSmallIcon(R.drawable.ic_stat_concord)
             .setColor(ConcordCorePlugin.BRAND_TEAL)
             .setContentTitle(name)
-            .setContentText("Incoming call")
+            .setContentText(quiet ? "Calling again (rings are silenced for a few minutes)" : "Incoming call")
             .setCategory(Notification.CATEGORY_CALL)
             .setPriority(Notification.PRIORITY_MAX)
             .setOngoing(true)
             .setAutoCancel(false)
             .setTimeoutAfter(RingTracker.RING_MS + 5_000)
             .setContentIntent(fullPi)
-            .setFullScreenIntent(fullPi, true)
             // The caller's name is who calls; on a secured lock screen the
             // full-screen activity says no more than this.
             .setVisibility(Notification.VISIBILITY_PUBLIC);
+        if (!quiet) b.setFullScreenIntent(fullPi, true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Person caller = new Person.Builder().setName(name).setImportant(true).build();
             b.setStyle(Notification.CallStyle.forIncomingCall(caller, declinePi, answerPi));
@@ -218,12 +233,14 @@ final class NativeRing implements RingTracker.Out {
             b.addAction(new Notification.Action.Builder(null, "Decline", declinePi).build());
             b.addAction(new Notification.Action.Builder(null, "Answer", answerPi).build());
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        // Quiet: its channel has no sound or vibration; below Android 8,
+        // where there are no channels, it simply sets none.
+        if (!quiet && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             b.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), ringAttrs());
             b.setVibrate(VIBRATE);
         }
         Notification n = b.build();
-        n.flags |= Notification.FLAG_INSISTENT; // the ringtone repeats until it is answered
+        if (!quiet) n.flags |= Notification.FLAG_INSISTENT; // the ringtone repeats until it is answered
         try {
             nm().notify(channelId, NOTIF_BASE, n);
         } catch (SecurityException ignored) {
@@ -242,6 +259,13 @@ final class NativeRing implements RingTracker.Out {
 
     private void ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        if (nm().getNotificationChannel(QUIET_CHANNEL_ID) == null) {
+            NotificationChannel q = new NotificationChannel(QUIET_CHANNEL_ID, "Repeated calls", NotificationManager.IMPORTANCE_DEFAULT);
+            q.setDescription("A call that keeps coming after two unanswered rings, shown without sound for a few minutes");
+            q.setSound(null, null);
+            q.enableVibration(false);
+            nm().createNotificationChannel(q);
+        }
         if (nm().getNotificationChannel(CHANNEL_ID) != null) return;
         NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Incoming calls", NotificationManager.IMPORTANCE_HIGH);
         ch.setDescription("Rings when someone calls you in a direct message");

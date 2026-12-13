@@ -29,6 +29,7 @@
   import { requestPermission, asksLazily } from "./lib/notify.js";
   import { installShortcuts } from "./lib/shortcuts.js";
   import { playVoiceJoin, playVoiceLeave, playRing } from "./lib/sounds.js";
+  import { answerVerdict, noteUnanswered, ringCool, ringQuiet } from "./lib/shellring.js";
   import { startCallClock, stopCallClock, holdCallClock } from "./lib/calltimer.svelte.js";
   import {
     S,
@@ -676,18 +677,23 @@
   // In the phone's shell, a page out of sight leaves the ringtone to the
   // native ring (NativeRing.java), which rings with the page asleep or gone;
   // and a ring that ends here is one the native side must not ring again.
+  // A DM that rang twice unanswered within two minutes rings silently for
+  // five (lib/shellring.js): the card shows, the ringtone does not.
+  const cool = ringCool();
   $effect(() => {
     const ch = ringingChannel;
     if (!ch) return;
     const core = typeof window !== "undefined" ? window.Capacitor?.Plugins?.ConcordCore : null;
+    const quiet = ringQuiet(cool, ch, Date.now());
     const ring = () => {
-      if (core && document.hidden) return;
+      if (quiet || (core && document.hidden)) return;
       playRing();
     };
     ring();
     const id = setInterval(ring, 2400);
     return () => {
       clearInterval(id);
+      if (untrack(() => S.voice?.channelId !== ch && S.joiningVoice !== ch)) noteUnanswered(cool, ch, Date.now());
       core?.settleRing?.({ channelId: ch }).catch(() => {});
     };
   });
@@ -695,12 +701,24 @@
   // The native ring's Answer: join once the app is up and unlocked (a cold
   // start from the lock screen is neither yet). Its Decline: the page's call
   // machine hears it too, so it stops ringing here.
-  let shellAnswer = $state("");
+  // Only a call still ringing here is joined, and an answer that reaches the
+  // page more than 45 s after the tap is dropped (lib/shellring.js): a late
+  // one must not put the microphone into a room that has emptied. Until the
+  // page has heard the ring (a cold start) it asks again each second.
+  let shellAnswer = $state(null);
   $effect(() => {
-    const ch = shellAnswer;
-    if (!ch || !S.ready || appLocked) return;
-    shellAnswer = "";
-    untrack(() => acceptCall(ch));
+    const ans = shellAnswer;
+    if (!ans || !S.ready || appLocked) return;
+    const v = answerVerdict({ phase: S.calls?.[ans.ch]?.phase, at: ans.at, now: Date.now() });
+    if (v === "wait") {
+      const t = setTimeout(() => {
+        if (shellAnswer === ans) shellAnswer = { ...ans };
+      }, 1000);
+      return () => clearTimeout(t);
+    }
+    shellAnswer = null;
+    if (v === "join") untrack(() => acceptCall(ans.ch));
+    else flash("That call had already ended", "info");
   });
 
   // This page is still here: a beat every three seconds while it holds a call,
@@ -1474,7 +1492,7 @@
     cap?.Plugins?.ConcordCore?.addListener?.("callmute", () => S.voice && toggleMicMute());
     cap?.Plugins?.ConcordCore?.addListener?.("opencall", () => S.voice && openCallStage());
     cap?.Plugins?.ConcordCore?.addListener?.("answercall", (e) => {
-      if (typeof e?.channelId === "string" && e.channelId) shellAnswer = e.channelId;
+      if (typeof e?.channelId === "string" && e.channelId) shellAnswer = { ch: e.channelId, at: Number(e.at) };
     });
     cap?.Plugins?.ConcordCore?.addListener?.("declinedcall", (e) => {
       const ch = e?.channelId;
