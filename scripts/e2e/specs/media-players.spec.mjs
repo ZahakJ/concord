@@ -37,6 +37,35 @@ const luma = (loc) =>
     return s / (d.length / 4);
   });
 
+// Nothing of the player but the seek control itself may be drawn over the
+// track or the strip just above it; the time tip is allowed only while the
+// track is hovered, and must be gone (opacity 0) otherwise.
+async function trackClear(vp, hovered) {
+  await vp.page().waitForTimeout(250); // the tip's fade
+  const bad = await vp.evaluate((root, hovered) => {
+    const track = root.querySelector(".vp-track").getBoundingClientRect();
+    const band = { top: track.top - 10, bottom: track.bottom, left: track.left, right: track.right };
+    const seen = (el) => {
+      for (let e = el; e && e !== root.parentElement; e = e.parentElement) {
+        const cs = getComputedStyle(e);
+        if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.02) return false;
+      }
+      return true;
+    };
+    const out = [];
+    for (const el of root.querySelectorAll("*")) {
+      if (el.matches("video, .vp-poster") || el.closest(".vp-track") || el.matches(".vp-seek, .vp-bar, .vp-knob")) continue;
+      if (el.matches(".vp-tip") && hovered) continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || !seen(el)) continue;
+      if (r.left < band.right && r.right > band.left && r.top < band.bottom && r.bottom > band.top)
+        if (!el.contains(root.querySelector(".vp-track"))) out.push(`${el.tagName}.${el.className}`);
+    }
+    return out;
+  }, hovered);
+  return bad;
+}
+
 test("video and audio play in Concord's own players", async ({ world, assert, step, waitFor, shot }) => {
   const [alice, bashir] = await world.peers(2);
   const g = await world.guild({ name: "Screening", members: [alice, bashir] });
@@ -83,6 +112,10 @@ test("video and audio play in Concord's own players", async ({ world, assert, st
   assert.equal(await label('[data-testid="video-toggle"]'), "Pause (k)");
   assert.equal(await vp.locator(".vp-seek").getAttribute("role"), "slider");
   await vp.locator(".vp-seek").hover({ position: { x: 120, y: 9 } });
+  assert.deepEqual(await trackClear(vp, true), [], "only the tip over the track while it is hovered");
+  assert.ok(Number(await vp.locator(".vp-tip").evaluate((e) => getComputedStyle(e).opacity)) > 0.9, "the tip shows on hover");
+  const th = await vp.locator(".vp-track").evaluate((e) => e.getBoundingClientRect().height);
+  assert.ok(th >= 7, `the track grows on hover (${th}px)`);
   await snap(vp, "video-playing-desktop-dark");
 
   step("the keyboard: k, arrows, m, speed");
@@ -102,6 +135,9 @@ test("video and audio play in Concord's own players", async ({ world, assert, st
   await b.page.getByTestId("video-speed").click();
   assert.equal(await video.evaluate((v) => v.playbackRate), 1.25, "speed steps to 1.25");
   assert.equal(await b.page.getByTestId("video-speed").innerText(), "1.25×");
+  assert.deepEqual(await trackClear(vp, false), [], "nothing over the track, and no tip, off it");
+  const tr = await vp.locator(".vp-track").evaluate((e) => e.getBoundingClientRect().height);
+  assert.ok(tr >= 5 && tr < 7, `the track at rest (${tr}px)`);
   await snap(vp, "video-paused-desktop-dark");
 
   step("playing with the pointer away, the controls fade");
@@ -136,6 +172,7 @@ test("video and audio play in Concord's own players", async ({ world, assert, st
   await waitFor(() => b.page.locator("video").evaluate((v) => !v.paused && v.currentTime > 1.5), { message: "playing in light" });
   await b.page.getByTestId("video-toggle").click();
   await waitFor(() => b.page.locator("video").evaluate((v) => v.paused), { message: "paused in light" });
+  assert.deepEqual(await trackClear(b.page.getByTestId("video-player"), false), [], "light: nothing over the track");
   await snap(b.page.getByTestId("video-player"), "video-paused-desktop-light");
   await shot(b, "desktop light feed");
   await b.close();
@@ -176,6 +213,7 @@ test("video and audio play in Concord's own players", async ({ world, assert, st
     assert.equal(await pv.locator("video").evaluate((v) => v.paused), true, `phone ${theme}: still paused`);
     const btn = await p.page.getByTestId("video-toggle").boundingBox();
     assert.ok(btn.width >= 44 && btn.height >= 44, `finger-sized controls (${JSON.stringify(btn)})`);
+    assert.deepEqual(await trackClear(pv, false), [], `phone ${theme}: nothing over the track`);
     await snap(pv, `video-paused-phone-${theme}`);
     const pa = p.page.getByTestId("audio-player");
     await pa.scrollIntoViewIfNeeded();
