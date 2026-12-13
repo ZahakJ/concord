@@ -3150,11 +3150,15 @@
      the app has started (App's onMount). -->
 {#if appLocked}
   <div class="lock-gate" role="dialog" aria-label="Locked">
+    <div class="lock-glow" aria-hidden="true"></div>
     <div class="lock-inner">
-      <span class="lock-badge"><Icon name="lock" size={26} /></span>
-      <h2>Concord is locked</h2>
-      <p class="muted">Unlock with your fingerprint.</p>
-      {#if gateNote}<p class="gate-note" role="status">{gateNote}</p>{/if}
+      <div class="lock-head">
+        <span class="lock-badge" aria-hidden="true"><Icon name="lock" size={28} /></span>
+        <h2>Concord is locked</h2>
+        <p class="muted">Unlock with your fingerprint.</p>
+        {#if gateNote}<p class="gate-note" role="status">{gateNote}</p>{/if}
+      </div>
+      <div class="lock-actions">
       <button class="primary lock-btn" onclick={tryBioGate}>Unlock</button>
       <!-- Honest label: this path signs the device out and reloads. It used to
            read "Use passphrase instead", which sounds like a second door into
@@ -3168,6 +3172,7 @@
       >
         Sign out and use my passphrase
       </button>
+      </div>
     </div>
     <!-- The gate is opaque and above the call dock, so backgrounding the app
          mid-call left no way to mute or hang up until biometrics succeeded.
@@ -3455,54 +3460,95 @@
     animation: none;
   }
 
+  /* The App Lock gate: opaque (the app switcher shows nothing behind it),
+     in the login screen's language: the aurora as a light over the top, a
+     lit badge, the heading, and the one action. On a phone the action sits
+     at the bottom in thumb reach, above the call controls when a call is on. */
   .lock-gate {
     position: fixed;
     inset: 0;
     z-index: 500;
     display: grid;
     place-items: center;
-    background: var(--bg-1);
+    isolation: isolate;
+    overflow: hidden;
+    background: var(--bg-0);
+    color: var(--text);
+  }
+  .lock-glow {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-image: var(--aurora);
+    opacity: 0.6;
+    -webkit-mask-image: radial-gradient(75% 60% at 50% 0%, #000, transparent);
+    mask-image: radial-gradient(75% 60% at 50% 0%, #000, transparent);
+    pointer-events: none;
   }
   .lock-inner {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: var(--sp-6);
+    width: min(360px, 100%);
     text-align: center;
     padding: var(--sp-5);
+  }
+  .lock-head {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
   }
   .lock-badge {
     display: grid;
     place-items: center;
-    width: 64px;
-    height: 64px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-    color: var(--accent-hover);
-    margin-bottom: var(--sp-1);
+    width: 72px;
+    height: 72px;
+    margin-bottom: var(--sp-3);
+    border-radius: 22px;
+    background: linear-gradient(150deg, var(--aurora-1), var(--aurora-2) 60%, var(--aurora-3));
+    color: #fff;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, #fff 18%, transparent),
+      0 18px 40px -16px color-mix(in srgb, var(--aurora-2) 70%, transparent);
   }
   .lock-gate h2 {
     margin: 0;
-    font-size: 20px;
+    font-family: var(--display-font);
+    font-size: 26px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
   }
   .lock-gate p {
-    margin: 0 0 8px;
-    font-size: 14px;
-  }
-  .lock-btn {
-    min-width: 200px;
-    min-height: 48px;
-    font-size: 16px;
-    font-weight: 600;
-    border-radius: var(--radius-md);
+    margin: 0;
+    font-size: var(--fs-ui);
+    line-height: 1.5;
   }
   .gate-note {
-    margin: 0;
+    margin-top: var(--sp-2) !important;
     max-width: 32ch;
-    font-size: var(--fs-ui);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--warn, var(--accent)) 12%, transparent);
     color: var(--text);
   }
+  .lock-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-1);
+    width: 100%;
+  }
+  .lock-btn {
+    width: 100%;
+    min-height: 48px;
+    font-size: var(--fs-body);
+    font-weight: 600;
+    border-radius: 999px;
+  }
   .lock-alt {
+    min-height: var(--tap-min);
     background: transparent;
     color: var(--text-muted);
     font-size: var(--fs-ui);
@@ -3511,6 +3557,21 @@
   .lock-alt:hover {
     background: transparent;
     color: var(--text);
+  }
+  @media (max-width: 768px) {
+    .lock-gate {
+      place-items: stretch;
+    }
+    .lock-inner {
+      width: 100%;
+      box-sizing: border-box;
+      justify-content: space-between;
+      padding: calc(var(--safe-top) + 22vh) 24px calc(var(--safe-bottom) + 16px);
+    }
+    /* A call keeps its controls at the very bottom; the action sits above. */
+    .lock-gate:has(.lock-call) .lock-inner {
+      padding-bottom: calc(var(--safe-bottom) + 96px);
+    }
   }
   .lock-call {
     position: absolute;
