@@ -338,6 +338,54 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.11 --------------------------------------------------------------
+  {
+    version: "0.69.11",
+    name: "sealed-drafts",
+    async run(k) {
+      const [maya, tomas, lina, priya] = await k.cast(["maya", "tomas", "lina", "priya"]);
+      // People meet in a guild first; a DM is to someone you already know.
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina, priya] });
+      const dms = {};
+      for (const [p, line] of [
+        [priya, "Budget sheet is in the shared folder, tab three."],
+        [tomas, "Can you send me the final mix before Friday?"],
+        [lina, "Cut two is up. The ending still drags a little."],
+      ]) {
+        // As world.dm, without its "says hi": the line is the whole conversation.
+        const dm = await p.rpc("StartDM", maya.fingerprint);
+        dms[p.key] = dm.channels[0].id;
+        await p.sendRaw(dms[p.key], line);
+        await k.waitFor(async () => (await maya.guilds()).some((x) => x.id === dm.id), { timeout: 60000, message: `the DM from ${p.name}` });
+        await maya.waitForMessage(dms[p.key], line);
+      }
+      const drafts = [
+        ["Tomás Herrera", "Final mix is nearly there, I'm redoing the rain under the"],
+        ["Lina Haddad", "Agreed on the ending. What if we lose the last shot of the harbour and"],
+      ];
+      let typed = false;
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1180, height: 680 }, quiet: [g.id] });
+        if (!typed) {
+          for (const [who, text] of drafts) {
+            await m.openDM(who);
+            await m.composer().click();
+            await m.composer().pressSequentially(text, { delay: 5 });
+          }
+          await m.page.waitForTimeout(1200); // past the store's debounce
+          // Back after a reload: what the picture shows came from the sealed store.
+          await m.reload();
+          typed = true;
+        }
+        await m.openDM("Lina Haddad");
+        await k.waitFor(async () => (await m.composer().inputValue()).startsWith("Agreed on the ending"), { message: "Lina's draft back" });
+        await k.waitFor(async () => (await m.page.locator(".dm-draft").count()) >= 1, { message: "the Draft mark in the list" });
+        await m.composer().evaluate((e) => e.blur());
+        await k.capture(m, "sealed-drafts", { x: 0, y: 0, width: 1180, height: 680 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
