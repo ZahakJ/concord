@@ -25,6 +25,7 @@
   import { media, mediaReady } from "./lib/mediasupport.svelte.js";
   import { fmtTime, nextSpeed, speedLabel, keyAction, bufferedEnd, seekFraction, clamp01, SEEK_STEP, VOLUME_STEP, IDLE_MS } from "./lib/mediaplayer.js";
   import MediaOutside from "./MediaOutside.svelte";
+  import { syncLayer } from "./lib/navstack.svelte.js";
 
   // `sender` is the fingerprint of whoever posted the clip — see
   // Attachment.svelte for why a failed fetch has to be able to name them.
@@ -147,8 +148,16 @@
   }
   async function toggleFullscreen() {
     try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else if (wrap?.requestFullscreen) await wrap.requestFullscreen();
+      // fs follows the request's own promise as well as fullscreenchange,
+      // which a webview may deliver late: the Back layer below must be in
+      // place the moment the picture is full screen.
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        onFsChange();
+      } else if (wrap?.requestFullscreen) {
+        await wrap.requestFullscreen();
+        onFsChange();
+      }
       // iOS: only the video itself can go full screen, in the system player.
       else video?.webkitEnterFullscreen?.();
     } catch {
@@ -376,6 +385,11 @@
   function onFsChange() {
     fs = !!document.fullscreenElement && document.fullscreenElement === wrap;
   }
+  // Full screen is a layer: Back leaves it first. Without this, Back on a
+  // phone walked out of the conversation and left the picture full screen
+  // inside the pane it had just made inert, over everything, taking no taps,
+  // until the app was killed (video-exit-clickable spec).
+  syncLayer("video-fullscreen", () => fs, () => document.exitFullscreen?.().catch(() => {}));
   function onPipChange() {
     pip = !!document.pictureInPictureElement && document.pictureInPictureElement === video;
   }
@@ -408,6 +422,7 @@
   });
   onDestroy(() => {
     destroyed = true;
+    if (wrap && document.fullscreenElement === wrap) document.exitFullscreen?.().catch(() => {});
     cancelAnimationFrame(raf);
     clearTimeout(idleTimer);
     video?.pause();
