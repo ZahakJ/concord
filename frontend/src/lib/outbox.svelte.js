@@ -350,6 +350,11 @@ function deliver(entry) {
         entry.dir || "",
         entry.sendId || "",
       );
+    // A video with the poster the composer drew for it (lib/poster.js).
+    if (a.isVideo && a.poster) {
+      const mode = { sendFileAsIs: "asis", sendFileWithoutText: "droptext" }[fileSendOp(a)] || "clean";
+      return api.sendVideo(entry.channelId, a.dataUrl, a.name, entry.replyTo, entry.text || "", entry.dir || "", mode, a.poster, a.vw || 0, a.vh || 0, a.durMs || 0, entry.sendId || "");
+    }
     // The person's choice on a held row (sendAsIs, sendRemovingText), if any.
     return api[fileSendOp(a)](
       entry.channelId,

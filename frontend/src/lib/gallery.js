@@ -166,8 +166,9 @@ export function tileRatio(it) {
 }
 
 // ---- videos ----------------------------------------------------------------
-// No poster travels with a video, so a tile is a film glyph and, once this
-// device has played or loaded the clip in this session, its length.
+// A tile is a film glyph and, once this device has shown the clip in this
+// session, its length: the feed's player notes it from the poster rider the
+// sender measured (internal/app/poster.go) or from the loaded clip.
 const durations = new Map(); // blobId -> seconds
 export function noteDuration(blobId, secs) {
   if (blobId && Number.isFinite(secs) && secs > 0) durations.set(blobId, secs);

@@ -14,6 +14,7 @@
   import { setPostLocked } from "./lib/postactions.svelte.js";
   import { sendText as outSendText, sendAttachment as outSendAttachment } from "./lib/outbox.svelte.js";
   import { nativePicture } from "./lib/postdraft.js";
+  import { makePoster } from "./lib/poster.js";
   import { roving } from "./lib/roving.js";
   import { pushLayer } from "./lib/navstack.svelte.js";
   import EmojiPicker from "./EmojiPicker.svelte";
@@ -1420,7 +1421,19 @@
       const dataUrl = await readAsDataURL(file);
       const isVideo = file.type.startsWith("video/");
       const asIs = await sentAsIs(dataUrl, api.fileGoesAsIs);
-      stageInto(into, { id: uid(), dataUrl, name: displayFileName(file.name) || "file", isImage: false, isVideo, asIs, bytes: file.size || dataUrlBytes(dataUrl) });
+      const id = uid();
+      stageInto(into, { id, dataUrl, name: displayFileName(file.name) || "file", isImage: false, isVideo, asIs, bytes: file.size || dataUrlBytes(dataUrl) });
+      // A poster frame for the video (lib/poster.js), drawn while it sits in
+      // the tray. The send does not wait for it: one sent before it is ready
+      // goes without, and the reader's player shows the first frame instead.
+      // It needs a <video> element, which an engine without an audio sink
+      // must never be handed (lib/mediasupport.svelte.js).
+      if (isVideo)
+        mediaReady()
+          .then((ok) => (ok ? makePoster(file) : null))
+          .then((p) => {
+            if (p) pending = pending.map((x) => (x.id === id ? { ...x, poster: p.dataUrl, vw: p.w, vh: p.h, durMs: p.durMs } : x));
+          });
     } catch (err) {
       flash(err);
     } finally {
@@ -2692,7 +2705,11 @@
                    tile, the name once on one line cut from the middle so the
                    extension survives, and "TXT · 13 B" under it. -->
               <span class="att-file" title={p.name}>
-                <span class="af-tile"><Icon name={p.isVideo ? "play" : "attach"} size={16} /></span>
+                {#if p.poster}
+                  <span class="af-tile af-poster" style:--pic={`url("${p.poster}")`}><Icon name="play" size={14} /></span>
+                {:else}
+                  <span class="af-tile"><Icon name={p.isVideo ? "play" : "attach"} size={16} /></span>
+                {/if}
                 <span class="af-meta">
                   <span class="att-name"><bdi>{midTrunc(p.name, 30)}</bdi></span>
                   <span class="af-sub">{fileLabel(p.name, p.bytes)}</span>
@@ -4113,6 +4130,14 @@
   }
   .af-ring.ready .arc {
     stroke: var(--accent);
+  }
+  /* A staged video shows the poster it will be sent with. */
+  .af-tile.af-poster {
+    background: var(--pic) center / cover no-repeat;
+    color: #fff;
+  }
+  .af-tile.af-poster :global(svg) {
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
   }
   .att-tool.asis {
     width: auto;

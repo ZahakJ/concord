@@ -78,19 +78,73 @@ export function displayFileName(name) {
   return String(name || "").replace(BIDI_CONTROLS, "");
 }
 
+// Riders: what the core puts right after a token about the thing the token
+// names (internal/app/poster.go). They travel as the retired link-preview
+// rider, the one token every release since v0.61 strips from a body and draws
+// nothing from:
+//
+//   [lp](concord://lp/v1/<base64url of a JSON array of objects>)
+//
+// riderRefs returns those objects. Each kind of entry is told by its key and
+// checked to the same shapes a token's fields have before anything uses it.
+const RIDER_RE = /\[lp\]\(concord:\/\/lp\/v1\/([A-Za-z0-9_-]{1,1024})\)/g;
+const HEX64 = /^[0-9a-f]{64}$/;
+const KEYS75 = /^[A-Za-z0-9_-]{75}$/;
+function riderRefs(content) {
+  const out = [];
+  if (!String(content || "").includes("[lp](")) return out;
+  for (const m of String(content).matchAll(RIDER_RE)) {
+    let refs;
+    try {
+      refs = JSON.parse(b64urlDecode(m[1]));
+    } catch {
+      continue;
+    }
+    if (Array.isArray(refs)) out.push(...refs.slice(0, 8).filter((r) => r && typeof r === "object"));
+  }
+  return out;
+}
+
+// riderBlob: the {blobId, keys, subtype} a rider entry's "i" names, or null.
+function riderBlob(i, types) {
+  if (!i || !HEX64.test(i.b || "") || !KEYS75.test(i.k || "") || !types.includes(i.t)) return null;
+  return { blobId: i.b, keys: i.k, subtype: i.t };
+}
+
+const dim = (n) => (Number.isInteger(n) && n > 0 && n <= 99999 ? n : 0);
+
+// parsePosters maps a video's blob id to its poster
+// {blobId, keys, subtype, w, h, durMs}: the frame the sender drew, and the
+// size and length the sender measured.
+export function parsePosters(content) {
+  const out = new Map();
+  for (const r of riderRefs(content)) {
+    if (!HEX64.test(r.po || "") || out.has(r.po)) continue;
+    const b = riderBlob(r.i, ["jpeg", "png", "webp"]);
+    if (!b || b.blobId === r.po) continue;
+    const d = Number.isInteger(r.d) && r.d > 0 && r.d <= 1e11 ? r.d : 0;
+    out.set(r.po, { ...b, w: dim(r.w), h: dim(r.h), durMs: d });
+  }
+  return out;
+}
+
 // parseFileTokens returns FILE tokens [{blobId, keys, size, mime, name, v}].
 // A large file (v: 2) adds plainHash and extras ({d, w, h, p} when the token
 // carries them); its blobId is the file id and keys its 43-character key.
 export function parseFileTokens(content) {
   const out = [];
+  let posters = null;
   for (const m of content.matchAll(FILE_RE)) {
     if (m[1]) {
+      const mime = b64urlDecode(m[4]);
+      if (mime.startsWith("video/")) posters ||= parsePosters(content);
       out.push({
         blobId: m[1],
         keys: m[2],
         size: +m[3],
-        mime: b64urlDecode(m[4]),
+        mime,
         name: displayFileName(b64urlDecode(m[5])) || "file",
+        poster: posters?.get(m[1]) || null,
         v: 1,
       });
     } else {
