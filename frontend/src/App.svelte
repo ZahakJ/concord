@@ -10,7 +10,7 @@
   import { onMount, untrack } from "svelte";
   import { watchMoments, refreshMoments } from "./lib/momentsunseen.svelte.js";
   import { precacheEmoji } from "./lib/emojifull.svelte.js";
-  import { api, leaveVoiceOnUnload, on as onCoreEvent, seatID } from "./lib/api.js";
+  import { api, leaveVoiceOnUnload, on as onCoreEvent, pageLeavesCalls, seatID } from "./lib/api.js";
   import { callIce } from "./lib/callice.js";
   import { holdSeat, standDownMessage } from "./lib/voiceseat.js";
   import { createVisibilityReporter } from "./lib/visibility.js";
@@ -971,9 +971,13 @@
     // back on #general with nothing to say you were in a call a second ago.
     // sessionStorage survives a reload and dies with the tab, which is exactly
     // the line between "offer to put you back" and "you closed it".
+    // The note is written whenever this page leaves a call by going away,
+    // even when the goodbye could not be sent (the key held while the core
+    // was unreachable): the reloaded page offers Rejoin either way.
     addEventListener("pagehide", () => {
       const ch = S.voice?.channelId || "";
-      if (!leaveVoiceOnUnload(ch)) return;
+      if (!ch || !pageLeavesCalls()) return;
+      leaveVoiceOnUnload(ch);
       try {
         sessionStorage.setItem("concord.leftCall", JSON.stringify({ channelId: ch, at: Date.now() }));
       } catch {

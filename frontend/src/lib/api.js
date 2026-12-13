@@ -139,10 +139,15 @@ export async function probeCore(timeoutMs = 6000) {
     reportTransport(true);
     return true;
   }
-  if (a === "other") {
-    // Something answers that does not hold this page's key. Where the key
-    // can go stale that is the end of sending it (proveCore decides); the
-    // native shells' core lives in this process, so there it is still ours.
+  if (a === "other" || a === "none") {
+    // Something answers without proving it holds this page's key. Where the
+    // key can go stale, the key is held from here and proveCore decides:
+    // a wrong proof is a stale key, while "none" (a 404 from /hello) only
+    // waits, since it disproves nothing. This build refuses to start with a
+    // key too short for /hello, so no core of ours answers 404; counting
+    // that as alive would let anything on the port answer 404 and be sent
+    // the key by the next call. Without a key to hold (a dev server), or on
+    // the native shells, whose core lives in this process, it is still ours.
     if (holdKey()) return false;
     probeMisses = 0;
     reportTransport(true);
@@ -279,6 +284,10 @@ async function sessionEnded() {
 // lib/state.svelte.js expires a roster entry whose heartbeat went quiet. This
 // is the fastest of the three and the least trustworthy — it never runs when a
 // process is killed — so all three exist.
+// pageLeavesCalls: whether a page going away leaves its call here. Not on the
+// native shells or the desktop shell (see leaveVoiceOnUnload).
+export const pageLeavesCalls = () => !isWails() && !isNativeShell();
+
 export function leaveVoiceOnUnload(channelID) {
   // The native shells are excluded for a reason that has nothing to do with
   // tokens: on a phone, pagehide fires when the screen turns off, and the call
@@ -287,9 +296,10 @@ export function leaveVoiceOnUnload(channelID) {
   // darkened. Wails has no page teardown to speak of.
   if (!channelID || isWails() || isNativeShell() || typeof fetch !== "function") return false;
   // keyFetch sends a keepalive request at once or not at all: a page going
-  // away cannot wait for /hello, and while the key is held the goodbye is
-  // dropped (the core's own heartbeat expiry ends the seat).
-  if (!keyMayGo()) return false;
+  // away cannot wait for /hello. While the key is held the goodbye is
+  // dropped (the core's own heartbeat expiry ends the seat), except in the
+  // first HOLD_GRACE of a hold, which a reload's own dropped stream starts.
+  if (!goodbyeMayGo()) return false;
   try {
     keyFetch("/rpc", {
       method: "POST",
@@ -986,9 +996,11 @@ function sse() {
 let keyHeld = false;
 let provenWaiters = [];
 const HELLO_LABEL = "concord-hello-v1\0";
+const canHoldKey = () => keyCanGoStale() && hasKey() && !keyGone && !!globalThis.crypto?.subtle;
 function holdKey() {
   if (keyHeld) return true;
-  if (!keyCanGoStale() || !hasKey() || keyGone || !globalThis.crypto?.subtle) return false;
+  if (!canHoldKey()) return false;
+  heldAt = performance.now();
   keyHeld = true;
   clearTimeout(redialTimer);
   redialTimer = null;
@@ -998,6 +1010,17 @@ function holdKey() {
   proveCore();
   return true;
 }
+// A page being reloaded sees its event stream fail while it is still
+// visible, before pagehide, so the key is held by the time it sends its
+// goodbye (leaveVoiceOnUnload); refused, the other side of a 1:1 heard
+// nothing and the reloaded page rang instead of offering Rejoin. So that one
+// keepalive request may still carry the key within HOLD_GRACE of the hold
+// starting (goodbyeMayGo). That is the window for the reviewer to weigh: a
+// process that takes the port within 1.5 s of the core going, while the page
+// is being closed in a call, is sent the key. Nothing else is: calls, the
+// stream and lazy code wait from the first moment, as before.
+const HOLD_GRACE = 1500;
+let heldAt = 0;
 // keyProof resolves true once the port has proved it holds the key, false
 // once it has been shown not to; at once when the key is not held.
 function keyProof() {
@@ -1007,8 +1030,10 @@ function keyProof() {
 }
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 // helloAnswer asks the port POST /hello: "ours" when the answer proves the
-// key, "other" when something answered without proving it, "down" when
-// nothing did (or a proxy said the core is not there yet).
+// key, "other" when something answered without proving it, "none" when it
+// declined to offer a proof (404: a core whose pinned key is too short for
+// /hello, internal/httpapi/hello.go), "down" when nothing answered (or a
+// proxy said the core is not there yet).
 async function helloAnswer(signal) {
   const nonce = hex(crypto.getRandomValues(new Uint8Array(24)));
   let r;
@@ -1024,6 +1049,7 @@ async function helloAnswer(signal) {
     return "down";
   }
   if (r.status === 502 || r.status === 503 || r.status === 504) return "down"; // a proxy over a core still starting
+  if (r.status === 404) return "none";
   let proof = "";
   try {
     proof = (await r.json())?.proof || "";
@@ -1039,6 +1065,7 @@ async function proveCore() {
   for (;;) {
     const a = await helloAnswer();
     if (a === "ours") break;
+    // "down" and "none" (no proof offered) wait; only a wrong proof is final.
     if (a === "other") {
       staleKey();
       return;
@@ -1196,16 +1223,25 @@ const isOurKey = (k) => k === apiToken;
 // held, and rejects (keyRefused) once the port has been shown not to hold it.
 export async function keyHeaders() {
   for (;;) {
-    if (keyMayGo()) return apiToken ? { Authorization: `Bearer ${apiToken}` } : {};
+    if (keyMayGo()) return keyAuthNow(keyMayGo());
     if (!(await keyProof())) throw keyRefusedError();
   }
 }
+// goodbyeMayGo: keyMayGo, or a hold younger than HOLD_GRACE (see heldAt).
+const goodbyeMayGo = () => keyMayGo() || (keyHeld && !keyGone && performance.now() - heldAt < HOLD_GRACE);
+// keyAuthNow: the header that carries the key, given that it may go (always
+// called as keyAuthNow(keyMayGo()) or, for the goodbye, goodbyeMayGo()).
+const keyAuthNow = (may) => (may && apiToken ? { Authorization: `Bearer ${apiToken}` } : {});
 
-// keyFetch is fetch(apiBase + path) with the key. A keepalive request (a page
-// going away) cannot wait: it goes at once or is refused.
+// keyFetch is fetch(apiBase + path) with the key. When the key may go, the
+// request starts in this same turn: a page going away (a keepalive goodbye
+// from pagehide) is gone before a later microtask would send it. While the
+// key is held it waits, except a keepalive request, which is refused.
 function keyFetch(path, init = {}) {
-  if (!keyMayGo() && init.keepalive) return Promise.reject(keyRefusedError());
-  return keyHeaders().then((auth) => fetch(`${apiBase}${path}`, { ...init, headers: { ...init.headers, ...auth } }));
+  const send = (auth) => fetch(`${apiBase}${path}`, { ...init, headers: { ...init.headers, ...auth } });
+  if (keyMayGo()) return send(keyAuthNow(keyMayGo()));
+  if (init.keepalive) return goodbyeMayGo() ? send(keyAuthNow(goodbyeMayGo())) : Promise.reject(keyRefusedError());
+  return keyHeaders().then(send);
 }
 
 // eventsURL is the event stream's address with the key in it (EventSource

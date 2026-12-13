@@ -12,6 +12,15 @@
 // catch. Without workers — none at all, one a policy refuses outright, or one
 // that fails to load after it was made (its script blocked or unreachable,
 // which only its error event says) — it falls back to the page's own timer.
+// The call's beat, from a worker: a hidden page's own timers are slowed to one
+// wake-up a minute, a worker's are not. The page sends the period once.
+const BEAT_WORKER = `let id = null;
+onmessage = (e) => {
+  if (id !== null) clearInterval(id);
+  id = setInterval(() => postMessage(0), Number(e.data) || 3000);
+};`;
+let beatURL = "";
+
 // Worker is a parameter only for the tests.
 export function workerTicker(ms, fn, Worker = globalThis.Worker) {
   let w = null;
@@ -24,9 +33,12 @@ export function workerTicker(ms, fn, Worker = globalThis.Worker) {
     w = null;
   };
   try {
-    // A file of this origin (beat.worker.js), not a blob: the page's content
-    // policy does not have to allow blob: workers for it. It is told its period.
-    w = new Worker(new URL("./beat.worker.js", import.meta.url));
+    // Built from a Blob, never fetched: a script fetched from the core's port
+    // would come from whatever holds the port when the call starts, and run
+    // as this origin (lib/lazygate.js). The page's policy allows blob:
+    // workers. It is told its period.
+    beatURL ||= URL.createObjectURL(new Blob([BEAT_WORKER], { type: "text/javascript" }));
+    w = new Worker(beatURL);
     w.onmessage = () => fn();
     w.postMessage?.(Number(ms) | 0);
     w.onerror = () => {

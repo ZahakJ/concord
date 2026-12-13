@@ -34,7 +34,7 @@ jobs:
       - name: Lint (no-undef gate)
         run: cd frontend && npm run lint
       - name: Build
-        run: cd frontend && npm run build
+        run: cd frontend && npm run build && node src/lib/keydoor.test.mjs --dist
       - name: Markdown/render tests
         run: cd frontend && npm test
       - name: No photo-library or storage permission (source manifest)

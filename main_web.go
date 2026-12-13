@@ -35,6 +35,19 @@ var assets embed.FS
 // flavour names this build in --version.
 const flavour = "web"
 
+// minPinnedKey is the shortest CONCORD_API_TOKEN accepted, in bytes: what
+// /hello answers for (internal/httpapi/hello.go).
+const minPinnedKey = 32
+
+// shortPin is why a pinned key is refused, or "" when it is long enough (or
+// none is pinned).
+func shortPin(token string) string {
+	if token == "" || len(token) >= minPinnedKey {
+		return ""
+	}
+	return fmt.Sprintf("CONCORD_API_TOKEN is %d bytes; a pinned key must be at least %d random bytes (head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n')", len(token), minPinnedKey)
+}
+
 const usage = `Usage: concord [flag]
 
 Starts Concord and opens it in your web browser. The interface is served on a
@@ -53,9 +66,11 @@ Environment:
   CONCORD_NO_OPEN       set to anything to print the address without opening
                         a browser
   CONCORD_API_TOKEN     use this access token instead of a fresh random one;
-                        make it long and random (at least 32 bytes: a
-                        shorter one is easier to guess, and pages that lose
-                        the server cannot check it is back without a reload)
+                        at least 32 random bytes, or Concord will not start
+  CONCORD_WEB_HOSTS     further host names to accept requests for, separated
+                        by commas (a LAN or mesh name, a reverse proxy's);
+                        "name" for any port, "name:port" for one. Only IP
+                        literals and localhost are accepted otherwise
 ` + appEnvHelp
 
 func main() {
@@ -98,6 +113,13 @@ func main() {
 	// turns the lock off is the lock nobody notices is off.
 	token := os.Getenv("CONCORD_API_TOKEN")
 	pinned := token != ""
+	// A short pin is a guessable key, and /hello will not answer for one
+	// (internal/httpapi/hello.go), so a tab that lost the core could never
+	// tell it was back. Refused outright rather than half working.
+	if msg := shortPin(token); msg != "" {
+		fmt.Fprintln(os.Stderr, "concord:", msg)
+		os.Exit(2)
+	}
 	// A self-update restart (bridge.RestartApp) hands the token the pages
 	// already hold to this image, so they reconnect instead of being refused.
 	if carried := carriedToken(); carried != "" && !pinned {
@@ -152,11 +174,7 @@ func main() {
 	// Clear the parked binary from a completed self-update, if any.
 	bridge.CleanupOldBinary()
 
-	var handler http.Handler = mux
-	if _, isSock := socketPath(addr); !isSock {
-		handler = httpapi.HostGuard(addr, mux) // DNS rebinding (internal/httpapi/host.go)
-	}
-	httpSrv := &http.Server{Handler: handler}
+	httpSrv := &http.Server{Handler: mux}
 	go func() {
 		<-ctx.Done()
 		_ = httpSrv.Close()
@@ -223,6 +241,11 @@ func main() {
 	}
 	if os.Getenv("CONCORD_NO_OPEN") == "" && !isSock {
 		go openBrowser("http://" + addr + "/?c=" + srv.MintLaunchCode())
+	}
+	if !isSock {
+		// DNS rebinding (internal/httpapi/host.go). The port is the one bound,
+		// so CONCORD_WEB_ADDR=127.0.0.1:0 guards the port it was given.
+		httpSrv.Handler = httpapi.HostGuard(ln.Addr().String(), httpapi.ParseHosts(os.Getenv("CONCORD_WEB_HOSTS")), mux)
 	}
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintln(os.Stderr, "concord:", err)

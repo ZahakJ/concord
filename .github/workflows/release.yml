@@ -80,7 +80,7 @@ jobs:
       - name: Install Wails
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.13.0
       - name: Build frontend
-        run: cd frontend && npm ci && npm run build
+        run: cd frontend && npm ci && npm run build && node src/lib/keydoor.test.mjs --dist
       # `wails build` emits a raw binary (Linux), a .app bundle (macOS), or an
       # .exe (Windows) into build/bin/, all carrying the embedded Concorde icon.
       #
@@ -245,7 +245,7 @@ jobs:
       # a signed export/TestFlight step is added once the Apple account is set up.
       - name: Build + archive app
         run: |
-          cd frontend && npm ci && npm run build && cd ..
+          cd frontend && npm ci && npm run build && node src/lib/keydoor.test.mjs --dist && cd ..
           cd apps/mobile && npm ci && npx cap sync ios
           # SPM-based Capacitor project (CapApp-SPM): no CocoaPods workspace,
           # the .xcodeproj is the build entry point.

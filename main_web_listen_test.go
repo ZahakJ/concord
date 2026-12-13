@@ -136,3 +136,13 @@ func TestPassphraseFile(t *testing.T) {
 		t.Fatal("empty passphrase accepted")
 	}
 }
+
+// A pinned key under 32 bytes is refused at start: guessable, and /hello
+// will not answer for it, so a tab that lost the core could never come back.
+func TestShortPinIsRefused(t *testing.T) {
+	for tok, refused := range map[string]bool{"": false, "dev": true, strings.Repeat("k", 31): true, strings.Repeat("k", 32): false} {
+		if got := shortPin(tok) != ""; got != refused {
+			t.Errorf("a pin of %d bytes: refused %v, want %v", len(tok), got, refused)
+		}
+	}
+}

@@ -106,7 +106,7 @@ func Start(dataDir string) (*Node, error) {
 		return nil, fmt.Errorf("loopback listen: %w", err)
 	}
 
-	httpSrv := &http.Server{Handler: httpapi.HostGuard(ln.Addr().String(), mux)}
+	httpSrv := &http.Server{Handler: httpapi.HostGuard(ln.Addr().String(), nil, mux)}
 	go func() { _ = httpSrv.Serve(ln) }()
 
 	return &Node{

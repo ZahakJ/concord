@@ -62,7 +62,7 @@ IOS_VERSION    := 15.0
 # vite dev server are unaffected: neither goes through this target, and the dev
 # server reads public/ directly.
 frontend:
-	cd frontend && npm install && npm run build
+	cd frontend && npm install && npm run build && node src/lib/keydoor.test.mjs --dist
 	@if [ "$(CONCORD_MEMES)" = "1" ]; then \
 		echo "frontend: keeping the bundled meme pack (CONCORD_MEMES=1) — do not ship this build"; \
 	elif [ -d frontend/dist/memes ]; then \
