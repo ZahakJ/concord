@@ -117,6 +117,25 @@
   const layout = $derived(currentLayout(S.prefs));
   // Seasonal's card shows this month's season; in a quiet month it says so.
   const season = seasonFx();
+
+  // The packs, sorted by ground so a choice is made in two steps — light or
+  // dark, then which — instead of by scanning twelve tiles. Order inside a
+  // group: the quiet everyday ones first, the characterful ones after.
+  const PACK_GROUPS = [
+    { label: "Light", ids: ["linen", "paper", "solarized"] },
+    { label: "Dark", ids: ["ink", "graphite", "midnight", "abyss", "nord", "dracula", "gruvbox", "rose"] },
+    { label: "Live", ids: ["aurora"] },
+  ].map((g) => ({ ...g, packs: g.ids.map((id) => packById(id)).filter(Boolean) }));
+  // Every pack in exactly one group; one this table forgets still shows.
+  const grouped = new Set(PACK_GROUPS.flatMap((g) => g.ids));
+  const ungrouped = PACKS.filter((p) => !grouped.has(p.id));
+  if (ungrouped.length) PACK_GROUPS[1].packs.push(...ungrouped);
+
+  // Effects, grouped the same way; "None" and "Seasonal" lead, unheaded.
+  const FX_GROUPS = [
+    { label: "", items: THEME_FX.filter((f) => !f.group) },
+    ...["Weather", "Nature", "Screen"].map((label) => ({ label, items: THEME_FX.filter((f) => f.group === label) })),
+  ].filter((g) => g.items.length);
 </script>
 
 <RailShell title="Appearance" here="appearance" {onClose}>
@@ -159,6 +178,7 @@
 
   <SettingsSection label="Theme">
     <div class="cards">
+      <span class="group-label" aria-hidden="true">Concord</span>
       <div class="theme-row" role="radiogroup" aria-label="Theme">
         {#each THEMES as t (t.id)}
           <button
@@ -182,8 +202,13 @@
           </button>
         {/each}
       </div>
-      <div class="pack-row" role="radiogroup" aria-label="Theme pack">
-        {#each PACKS as p (p.id)}{@render packCard(p)}{/each}
+      <div class="pack-groups" role="radiogroup" aria-label="Theme pack">
+        {#each PACK_GROUPS as g (g.label)}
+          <span class="group-label" aria-hidden="true">{g.label}</span>
+          <div class="pack-row" role="presentation">
+            {#each g.packs as p (p.id)}{@render packCard(p)}{/each}
+          </div>
+        {/each}
       </div>
       <p class="note">
         {#if currentPack}
@@ -368,27 +393,32 @@
     />
     <div class="cards fx-block">
       <span class="sub-label">Effect</span>
-      <div class="fx-row" role="radiogroup" aria-label="Visual effect">
-        {#each THEME_FX as f (f.id)}
-          <button
-            class="pack-card"
-            class:sel={themeFx === f.id}
-            role="radio"
-            aria-checked={themeFx === f.id}
-            onclick={() => setAppearance("themeFx", f.id)}
-            use:motionInView
-          >
-            <!-- The card runs the real effect, scaled down — same component and
-                 same CSS the app mounts, so nothing here can drift out of sync
-                 with what picking it actually does. -->
-            <span class="fxpv" aria-hidden="true">
-              <FxOverlay fx={f.id === "seasonal" ? season : f.id} mini s={0.18} scale={0.3} />
-              <span class="fxpv-ink"></span>
-              <span class="fxpv-ink short"></span>
-            </span>
-            <span class="pk-name">{f.label}</span>
-            <span class="pk-note">{f.id === "seasonal" && !season ? "Nothing this month" : f.note}</span>
-          </button>
+      <div class="fx-groups" role="radiogroup" aria-label="Visual effect">
+        {#each FX_GROUPS as g (g.label)}
+          {#if g.label}<span class="group-label" aria-hidden="true">{g.label}</span>{/if}
+          <div class="fx-row" role="presentation">
+            {#each g.items as f (f.id)}
+              <button
+                class="pack-card"
+                class:sel={themeFx === f.id}
+                role="radio"
+                aria-checked={themeFx === f.id}
+                onclick={() => setAppearance("themeFx", f.id)}
+                use:motionInView
+              >
+                <!-- The card runs the real effect, scaled down — same component
+                     the app mounts, so nothing here can drift out of sync with
+                     what picking it actually does. -->
+                <span class="fxpv" aria-hidden="true">
+                  <FxOverlay fx={f.id === "seasonal" ? season : f.id} mini s={0.18} scale={0.3} />
+                  <span class="fxpv-ink"></span>
+                  <span class="fxpv-ink short"></span>
+                </span>
+                <span class="pk-name">{f.label}</span>
+                <span class="pk-note">{f.id === "seasonal" && !season ? "Nothing this month" : f.note}</span>
+              </button>
+            {/each}
+          </div>
         {/each}
       </div>
       <p class="note">
@@ -452,6 +482,30 @@
 
   /* The pack and effect grids: three across for the nine packs, four for the
      eight effects (two on a phone). Chosen = inset ring. */
+  .pack-groups,
+  .fx-groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .group-label {
+    margin-top: var(--sp-2);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
+  }
+  .group-label:first-child {
+    margin-top: 0;
+  }
+  /* In the Theme card the labels share the card's own gap. */
+  .cards > .group-label {
+    margin-top: 0;
+    margin-bottom: calc(-1 * var(--sp-1));
+  }
+  .pack-groups > .group-label {
+    margin-top: var(--sp-3);
+  }
   .pack-row {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
