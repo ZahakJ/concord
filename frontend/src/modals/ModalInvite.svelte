@@ -2,10 +2,17 @@
   import RailShell from "./RailShell.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
+  import GuildHead from "./GuildHead.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
+  import { inviteText } from "../lib/invitetext.js";
   import { S, flash, refreshGuilds, nameFor, openPanel } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { haptic } from "../lib/touch.js";
-  let { code = "", onCopy, onClose } = $props();
+  let { code = "", guildId = "", onCopy, onClose } = $props();
+  // The guild the code is for: the one the caller named (a guild's menu can
+  // invite to a guild that is not open), else the open one.
+  const gid = $derived(guildId || S.activeGuildId);
+  const guild = $derived(S.guilds.find((x) => x.id === gid) || null);
 
   // Reached from the guild rail there is no code in hand: a rail entry is a
   // destination, not a call site that can go and fetch one first. So the panel
@@ -15,9 +22,9 @@
   let own = $state("");
   const shown = $derived(code || own);
   $effect(() => {
-    if (code || own || !S.activeGuildId) return;
+    if (code || own || !gid) return;
     let live = true;
-    api.inviteCode(S.activeGuildId).then(
+    api.inviteCode(gid).then(
       (c) => {
         if (live) own = c;
       },
@@ -52,12 +59,17 @@
     return () => (live = false);
   });
 
-  let copied = $state(false);
-  function copy() {
-    onCopy(shown);
+  // Copy invite sends a sentence a person can read (lib/invitetext.js): the
+  // guild, the code, where to paste it. No link: nothing the code does not
+  // already carry. The small Copy beside the code takes the bare code.
+  const message = $derived(shown ? inviteText(guild?.name, shown) : "");
+  let copied = $state("");
+  function copy(what) {
+    if (!shown) return;
+    onCopy(what === "code" ? shown : message);
     haptic("light");
-    copied = true;
-    setTimeout(() => (copied = false), 1600);
+    copied = what;
+    setTimeout(() => (copied = ""), 1600);
   }
 
   // On a phone the whole point of this screen is to get the code into whatever
@@ -68,7 +80,7 @@
   const canShare = typeof navigator !== "undefined" && !!navigator.share && S.isMobile;
   async function share() {
     try {
-      await navigator.share({ text: shown });
+      await navigator.share({ text: message });
       haptic("light");
     } catch {
       /* dismissed, or the platform refused — the Copy button is still there */
@@ -78,15 +90,16 @@
   // Add verified contacts straight in — no code needed. Their client
   // auto-accepts only because they verified US, so this is safe both ways.
   const memberFprs = $derived(new Set(S.members.map((m) => m.fingerprint)));
+  // S.members is the open guild's, so the list is offered only there.
   const candidates = $derived(
-    S.contacts.filter((c) => c.verified && !memberFprs.has(c.fingerprint)),
+    gid === S.activeGuildId ? S.contacts.filter((c) => c.verified && !memberFprs.has(c.fingerprint)) : [],
   );
   let busy = $state("");
   let added = $state(new Set());
   async function add(c) {
     busy = c.fingerprint;
     try {
-      await api.addMember(S.activeGuildId, c.fingerprint);
+      await api.addMember(gid, c.fingerprint);
       added = new Set([...added, c.fingerprint]);
       flash(`Invited ${nameFor(c.fingerprint) || "them"} — they'll show up when they accept`, "success");
       setTimeout(refreshGuilds, 2500);
@@ -98,92 +111,199 @@
   }
 </script>
 
-<RailShell title="Invite a friend" {onClose}>
-  <p class="lead">
-    This code carries everything your friend needs — the guild, how to reach you, and your
-    relay. They pick a passphrase, paste it into <strong>Join with invite</strong>, and they're in.
-  </p>
+<RailShell title="Invite people" size="m" {onClose}>
+  <GuildHead g={guild}>
+    <h3 class="gname">{guild?.name || "This guild"}</h3>
+    <p class="gsub">Send a friend this code: it holds everything they need to join.</p>
+  </GuildHead>
 
-  <!-- The QR on white with its own quiet zone, and beside it the code as a
-       read-only field you can select. The one action, Copy invite, is the
-       footer's primary — it was an outlined button inside a boxed well, with
-       Done as the only footer action and no primary at all. -->
-  <div class="code-well">
+  <!-- The code, twice: as a QR on its own white card (a dark quiet zone is
+       one a camera will not lock onto) and as one line of text with its own
+       Copy. The one primary under them copies the whole invitation. -->
+  <section class="invite-card" aria-label="Invite code">
     {#if qr}
       <figure class="qr">
         <img src={qr} alt="This invite code, as a QR code" />
-        <figcaption>Point a camera at it</figcaption>
+        <figcaption>Scan with a phone camera</figcaption>
       </figure>
     {/if}
-    <div class="code-col">
+    <div class="code-side">
       <span class="lbl">Invite code</span>
-      <code class="code-line" title="Copy takes the whole code">{shown || "Fetching this guild's code…"}</code>
-      <p class="hint">
-        Anyone with this code can join, so share it directly with people you trust.
-      </p>
-      <!-- A troubleshooting question, so a quiet link under the code it is
-           about rather than a third button in the footer. -->
-      <button class="link check" onclick={() => openPanel("reach", "invite")}>
-        Can people reach me?
-      </button>
+      <div class="code-row">
+        <code class="code-line" title="Copy takes the whole code">{shown || "Fetching this guild's code…"}</code>
+        <button class="quiet sm copy-code" class:ok={copied === "code"} aria-label="Copy code" disabled={!shown} onclick={() => copy("code")}>
+          <Icon name={copied === "code" ? "check" : "copy"} size={13} />
+          {copied === "code" ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <p class="trust"><Icon name="shield" size={13} /> Anyone with this code can join. Share it only with people you trust.</p>
+      <div class="go">
+        <button class="primary" class:ok={copied === "invite"} disabled={!shown} onclick={() => copy("invite")}>
+          <Icon name={copied === "invite" ? "check" : "copy"} size={14} />
+          {copied === "invite" ? "Copied" : "Copy invite"}
+        </button>
+        {#if canShare}
+          <button class="quiet" disabled={!shown} onclick={share}>Share…</button>
+        {/if}
+      </div>
+      <!-- A troubleshooting question: a quiet link, not another button. -->
+      <button class="link check" onclick={() => openPanel("reach", "invite")}>Can people reach me?</button>
     </div>
-  </div>
+  </section>
 
   {#if candidates.length}
-    <div class="divider"></div>
-    <strong class="add-head">Or add a verified contact directly</strong>
-    <p class="hint">No code needed. They get an invite; they won't appear in the room until they accept.</p>
-    <div class="add-list">
-      {#each candidates as c (c.fingerprint)}
-        <div class="add-row">
-          <Avatar
-            name={nameFor(c.fingerprint)}
-            image={c.avatar || ""}
-            emoji={c.emoji || ""}
-            color={c.color || ""}
-            size={28}
-          />
-          <span class="who">
-            <strong>{nameFor(c.fingerprint)}</strong>
-            <span class="tiny muted mono">{c.fingerprint.slice(0, 9)}</span>
-          </span>
-          {#if added.has(c.fingerprint)}
-            <span class="done tiny"><Icon name="check" size={12} /> Invited</span>
-          {:else}
-            <button class="quiet sm" disabled={busy === c.fingerprint} onclick={() => add(c)}>
-              {busy === c.fingerprint ? "Adding…" : "Add"}
-            </button>
-          {/if}
-        </div>
-      {/each}
-    </div>
+    <SettingsSection label="Add a verified contact" desc="No code needed. They join once they accept.">
+      <div class="add-list">
+        {#each candidates as c (c.fingerprint)}
+          <div class="add-row">
+            <Avatar
+              name={nameFor(c.fingerprint)}
+              image={c.avatar || ""}
+              emoji={c.emoji || ""}
+              color={c.color || ""}
+              size={28}
+            />
+            <span class="who">
+              <strong>{nameFor(c.fingerprint)}</strong>
+              <span class="tiny muted mono">{c.fingerprint.slice(0, 9)}</span>
+            </span>
+            {#if added.has(c.fingerprint)}
+              <span class="done tiny"><Icon name="check" size={12} /> Invited</span>
+            {:else}
+              <button class="quiet sm" disabled={busy === c.fingerprint} onclick={() => add(c)}>
+                {busy === c.fingerprint ? "Adding…" : "Add"}
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </SettingsSection>
   {/if}
-
-  <div class="actions">
-    {#if canShare}
-      <button class="quiet" class:copied onclick={copy}>{copied ? "Copied" : "Copy"}</button>
-      <button class="primary" onclick={share}>Share invite…</button>
-    {:else}
-      <button class="primary" class:copied onclick={copy}>
-        {#if copied}<Icon name="check" size={14} />{/if}
-        {copied ? "Copied" : "Copy invite"}
-      </button>
-    {/if}
-  </div>
 </RailShell>
 
 <style>
-  .lead {
+  .gname {
     margin: 0;
-    line-height: 1.55;
+    font-size: var(--fs-title);
+    font-weight: 700;
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .divider {
-    border-top: 1px solid var(--hairline);
-    margin: var(--sp-1) 0;
+  .gsub {
+    margin: 0;
+    font-size: var(--fs-compact);
+    line-height: 1.45;
+    color: var(--text-muted);
   }
-  .add-head {
+  .invite-card {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-5);
+    padding: var(--sp-4);
+    border-radius: var(--radius-lg);
+    background: var(--bg-2);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .qr {
+    margin: 0;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  /* White, rounded, its own quiet zone, whatever the theme. */
+  .qr img {
+    display: block;
+    width: 172px;
+    height: 172px;
+    box-sizing: border-box;
+    padding: var(--sp-3);
+    border-radius: var(--radius-lg);
+    background: #fff;
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.08),
+      0 6px 18px rgb(0 0 0 / 0.1);
+  }
+  .qr figcaption {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .code-side {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .lbl {
     font-size: var(--fs-compact);
     font-weight: 600;
+  }
+  .code-row {
+    display: flex;
+    align-items: stretch;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  /* One line, cut with an ellipsis: a few hundred characters of addresses is
+     not a thing anyone reads, and Copy takes every byte. */
+  .code-line {
+    flex: 1;
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-3);
+    font-family: var(--mono-font);
+    font-size: var(--fs-small);
+    line-height: 1.4;
+    color: var(--text);
+    background: var(--bg-input);
+    box-shadow: inset 0 0 0 1px var(--border);
+    border-radius: var(--radius-md);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: all;
+  }
+  .copy-code {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .trust {
+    margin: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  .trust :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  .go {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+  .go .primary {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .ok {
+    background: var(--ok);
+    color: var(--ok-fg);
+  }
+  .check {
+    align-self: flex-start;
+    font-size: var(--fs-compact);
   }
   .add-list {
     display: flex;
@@ -227,83 +347,13 @@
     gap: var(--sp-1);
     color: var(--ok-text);
   }
-  .code-well {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-5);
-  }
-  .code-col {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .lbl {
-    font-size: var(--fs-compact);
-    font-weight: 500;
-  }
-  /* The code as a read-only field: one line, mono, scrolls sideways. A few
-     hundred characters of reach-me addresses is not a thing anyone reads;
-     Copy takes every byte. */
-  .code-line {
-    display: block;
-    min-width: 0;
-    padding: var(--sp-2) var(--sp-3);
-    font-family: var(--mono-font);
-    font-size: var(--fs-small);
-    line-height: 1.4;
-    color: var(--text);
-    background: var(--bg-input);
-    box-shadow: inset 0 0 0 1px var(--border);
-    border-radius: var(--radius-md);
-    white-space: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: thin;
-    user-select: all;
-  }
-  .qr {
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    flex: none;
-  }
-  .qr img {
-    /* White quiet zone regardless of theme — a dark-mode QR with a dark margin
-       is one a camera will not lock onto. 168px with a 12px quiet zone. */
-    width: 168px;
-    height: 168px;
-    box-sizing: border-box;
-    display: block;
-    border-radius: var(--radius-sm);
-    background: #fff;
-    padding: var(--sp-3);
-  }
-  .qr figcaption {
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-  }
-  .hint {
-    margin: 0;
-    font-size: var(--fs-small);
-    line-height: 1.45;
-    color: var(--text-muted);
-  }
-  .check {
-    align-self: flex-start;
-    font-size: var(--fs-compact);
-  }
-  .copied {
-    background: var(--ok);
-    color: var(--ok-fg);
-  }
   @media (max-width: 768px) {
-    .code-well {
+    .invite-card {
       flex-direction: column;
       align-items: stretch;
+    }
+    .qr {
+      align-self: center;
     }
   }
 </style>
