@@ -332,6 +332,28 @@ func (s *Store) saveLinkUnlink(r LinkUnlinkRow, perAccount, perGuild int, exempt
 	return err == nil && n > 0, nil
 }
 
+// SeedLinkUnlinksForTest stores unlinks in one transaction, past the caps.
+// Tests only: filling a guild's table one capped insert at a time is 16k
+// commits, minutes under the race detector.
+func (s *Store) SeedLinkUnlinksForTest(rows []LinkUnlinkRow) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	st, err := tx.Prepare(`INSERT INTO link_unlinks (guild_id, key_fpr, kind, evidence, raw) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	for _, r := range rows {
+		if _, err := st.Exec(r.GuildID, r.KeyFpr, r.Kind, r.Evidence, r.Raw); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // LinkUnlinks returns a guild's unlinks.
 func (s *Store) LinkUnlinks(guildID string) ([]LinkUnlinkRow, error) {
 	rows, err := s.rd().Query(`SELECT guild_id, key_fpr, kind, evidence, raw FROM link_unlinks WHERE guild_id = ? ORDER BY key_fpr, kind, evidence`, guildID)
