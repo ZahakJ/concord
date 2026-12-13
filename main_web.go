@@ -66,6 +66,18 @@ func main() {
 		addr = "127.0.0.1:8787"
 	}
 
+	// Already running on this address: open it and leave. A second click on
+	// the launcher used to start a second process, which opened the same
+	// data directory and then failed to bind the port. The running one's
+	// launch socket hands out a fresh code, and the window opens on that.
+	if url, ok := openRunning(os.Getenv("XDG_RUNTIME_DIR"), addr); ok {
+		if os.Getenv("CONCORD_NO_OPEN") == "" {
+			openBrowserNow(url)
+		}
+		fmt.Printf("Concord is already running on %s — opened it\n", addr)
+		return
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -226,6 +238,11 @@ func staticAssets() http.Handler {
 // the binary is all a first-time user has to do. Skipped via CONCORD_NO_OPEN=1.
 func openBrowser(url string) {
 	time.Sleep(300 * time.Millisecond) // let the listener come up
+	openBrowserNow(url)
+}
+
+// openBrowserNow opens url in the default browser, best-effort.
+func openBrowserNow(url string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
