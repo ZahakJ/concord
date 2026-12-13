@@ -10,7 +10,7 @@ import { authorName } from "./mirror.js";
 import { notify, retract, wantsPermissionPrompt, trayPosts, asksLazily, sendNativePolicy } from "./notify.js";
 import { createPolicySync } from "./nativepolicy.js";
 import { draftIn, noteDraft } from "./drafts.svelte.js";
-import { containsMention } from "./markdown.js";
+import { mentionsSelf } from "./mention.js";
 import { clampAccent, resolveAccent } from "./guildaccent.js";
 import { matchedWord as matchedAlertWord, normalize as normalizeAlertWords } from "./alertwords.js";
 import { awayLongEnough, guildLastSeen, buildDigest, worthShowing } from "./digest.js";
@@ -2311,28 +2311,7 @@ export async function jumpToArchived(channelId, archiveId, nano) {
 // `.mention-self` class is close but not the same thing, since it also fires on
 // an @everyone you typed yourself.
 export function isMentionOfSelf(m) {
-  if (m.kind !== "" && m.kind !== "guest") return false;
-  // A row a bridge mirrored mentions nobody here: its @words were written on
-  // Discord, to Discord's members (DISCORD-BRIDGE 6.1). The core's inbox scan
-  // says the same (app/inbox.go). Any origin counts, honoured or not.
-  if (m.origin || m.mirror) return false;
-  // @everyone / @here ping every member — but ONLY a real member may wield them.
-  // A guest is chat-scoped; their message is relayed under the host's key, so
-  // without this guard a guest typing "@everyone" would ping the whole guild.
-  if (
-    m.kind === "" &&
-    /(^|\s)@(everyone|here)\b/.test(m.content) &&
-    m.sender !== S.identity.fingerprint
-  )
-    return true;
-  // A direct @mention of you still notifies (a guest greeting you by name is
-  // fine — it's one ping to one person, not a broadcast). A role you hold
-  // counts too — that's what a role is for — but only from a real member, for
-  // the same reason @everyone is guarded: a guest must not be able to reach a
-  // whole role by naming it.
-  const names = [S.displayName];
-  if (m.kind === "" && m.sender !== S.identity.fingerprint) names.push(...myRoleNames());
-  return containsMention(m.content, names);
+  return mentionsSelf(m, { self: S.identity.fingerprint, name: S.displayName, roles: myRoleNames });
 }
 
 // isAlertWordHit answers "does this message contain one of MY words?" — the

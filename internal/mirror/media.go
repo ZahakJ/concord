@@ -27,10 +27,14 @@ type Limits struct {
 	PerFile int64 // one file; at most app.MaxMirroredFile
 	Daily   int64 // bytes downloaded per UTC day
 	Pool    int64 // bytes kept pinned on the bridge machine
+	// Share is the most of Daily one Discord author's files may take, so
+	// one account posting large files cannot spend the day's budget for
+	// everyone (review 22).
+	Share int64
 }
 
-// DefaultLimits are 6.3's defaults.
-var DefaultLimits = Limits{PerFile: 25 << 20, Daily: 2 << 30, Pool: 20 << 30}
+// DefaultLimits are 6.3's defaults; an author's share is a quarter.
+var DefaultLimits = Limits{PerFile: 25 << 20, Daily: 2 << 30, Pool: 20 << 30, Share: 512 << 20}
 
 const (
 	maxFiles       = 10 // per message (6.1)
@@ -40,6 +44,7 @@ const (
 	problemTooBig  = Problem("file-too-large")
 	reasonOverCap  = "over-cap"
 	reasonBudget   = "budget"
+	reasonShare    = "author-share"
 	reasonDisk     = "disk-full"
 	reasonFailed   = "failed"
 	reasonRefused  = "refused"
@@ -52,7 +57,11 @@ const (
 // files turns a message's attachments into tokens and lines, in order.
 func (r *Runner) files(ctx context.Context, rm *room, e Event) []string {
 	var out []string
+	author := r.authorKey(e.Author)
 	for i, f := range e.Files {
+		if ctx.Err() != nil {
+			return out
+		}
 		if i == maxFiles {
 			n := len(e.Files) - maxFiles
 			out = append(out, fmt.Sprintf("*%d more %s not mirrored: Discord allows ten to a message.*", n, plural(n, "file was", "files were")))
@@ -61,12 +70,12 @@ func (r *Runner) files(ctx context.Context, rm *room, e Event) []string {
 			}
 			break
 		}
-		out = append(out, r.file(ctx, rm, e, f))
+		out = append(out, r.file(ctx, rm, e, f, author))
 	}
 	return out
 }
 
-func (r *Runner) file(ctx context.Context, rm *room, e Event, f MediaRef) string {
+func (r *Runner) file(ctx context.Context, rm *room, e Event, f MediaRef, author string) string {
 	name := fileName(f.Name)
 	if f.Size > r.limits.PerFile {
 		r.skip(rm, e, f, reasonOverCap)
@@ -74,13 +83,24 @@ func (r *Runner) file(ctx context.Context, rm *room, e Event, f MediaRef) string
 		return r.overCapLine(name, f.Size)
 	}
 	today := r.now().UTC().Format(day)
-	if used, err := r.st.MirrorBytes(r.guild, today); err == nil && used+max(f.Size, 0) > r.limits.Daily {
+	total, mine, err := r.st.MirrorBytes(r.guild, today, author)
+	switch {
+	case err != nil:
+		// The day's count cannot be read: no download it cannot count
+		// (review 22, F5).
+		r.logf("mirror: budget: %v", err)
+		r.skip(rm, e, f, reasonFailed)
+		return fmt.Sprintf("*`%s` was not mirrored yet.*", name)
+	case total+max(f.Size, 0) > r.limits.Daily:
 		r.skip(rm, e, f, reasonBudget)
 		return fmt.Sprintf("*`%s` was not mirrored yet: today's limit for mirrored files is reached.*", name)
+	case mine+max(f.Size, 0) > r.limits.Share:
+		r.skip(rm, e, f, reasonShare)
+		return fmt.Sprintf("*`%s` was not mirrored yet: this author's share of today's limit for mirrored files is reached.*", name)
 	}
 	var lastErr error
 	for range fetchAttempts {
-		line, err := r.fetchAndSeal(ctx, f, name, today)
+		line, err := r.fetchAndSeal(ctx, f, name, today, author)
 		if err == nil {
 			return line
 		}
@@ -99,7 +119,7 @@ func (r *Runner) file(ctx context.Context, rm *room, e Event, f MediaRef) string
 			r.skip(rm, e, f, reasonRefused)
 			return fmt.Sprintf("*`%s` was not mirrored.*", name)
 		case ctx.Err() != nil:
-			return fmt.Sprintf("*`%s` was not mirrored yet.*", name)
+			return "" // stopping: the caller sends nothing (F2)
 		}
 	}
 	r.logf("mirror: room %s: file of %s: %v", rm.id, e.ID, lastErr)
@@ -109,7 +129,7 @@ func (r *Runner) file(ctx context.Context, rm *room, e Event, f MediaRef) string
 
 // fetchAndSeal downloads one file under a random name in the bridge's
 // temporary directory, has the core seal it, and removes it.
-func (r *Runner) fetchAndSeal(ctx context.Context, f MediaRef, name, today string) (string, error) {
+func (r *Runner) fetchAndSeal(ctx context.Context, f MediaRef, name, today, author string) (string, error) {
 	if err := os.MkdirAll(r.tmp, 0o700); err != nil {
 		return "", err
 	}
@@ -129,7 +149,9 @@ func (r *Runner) fetchAndSeal(ctx context.Context, f MediaRef, name, today strin
 		err = cerr
 	}
 	if info.Size > 0 {
-		_, _ = r.st.AddMirrorBytes(r.guild, today, info.Size)
+		if aerr := r.st.AddMirrorBytes(r.guild, today, author, info.Size); aerr != nil && err == nil {
+			err = aerr
+		}
 	}
 	if err != nil {
 		return "", err
@@ -176,7 +198,9 @@ func fileName(s string) string {
 	s = strings.ReplaceAll(chronimport.SanitizeContent(chronimport.SanitizeName(s)), "`", "'")
 	s = strings.Join(strings.Fields(s), " ")
 	if rs := []rune(s); len(rs) > 120 {
-		s = string(rs[:120])
+		// The cut can leave a fragment the first pass did not see whole;
+		// defused again after it (review 22).
+		s = strings.ReplaceAll(chronimport.SanitizeContent(string(rs[:120])), "`", "'")
 	}
 	if s == "" {
 		return "a file"
@@ -195,4 +219,13 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// authorKey is the opaque key an author's share of the budget is counted
+// under: their persona id, never the Discord id.
+func (r *Runner) authorKey(a Author) string {
+	r.mu.Lock()
+	space := r.space
+	r.mu.Unlock()
+	return app.PersonaID(r.kPersona, r.net, space, a.ID)
 }

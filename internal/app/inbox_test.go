@@ -2,7 +2,9 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -406,5 +408,36 @@ func TestMirroredRowMentionsNobody(t *testing.T) {
 	h.Mirrored = true
 	if r, _ := s.inboxReason(h, "ada", nil, nil); r != InboxReply {
 		t.Fatalf("a mirrored reply is %q", r)
+	}
+}
+
+// The inbox scan and the client's rule (frontend/src/lib/mention.js) answer
+// the same table of rows (review 22): a row that lights the unread badge has
+// an inbox entry, and a mirrored one has neither.
+func TestMentionCasesAgreeWithClient(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "mention_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases struct {
+		Name  string   `json:"name"`
+		Roles []string `json:"roles"`
+		Rows  []struct {
+			Content  string `json:"content"`
+			Mirrored bool   `json:"mirrored"`
+			Mention  bool   `json:"mention"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{}
+	for _, c := range cases.Rows {
+		h := hitWith(c.Content, false)
+		h.Mirrored = c.Mirrored
+		r, _ := s.inboxReason(h, cases.Name, cases.Roles, nil)
+		if (r == InboxMention) != c.Mention {
+			t.Fatalf("%+v: the inbox says %q", c, r)
+		}
 	}
 }

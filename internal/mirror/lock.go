@@ -1,79 +1,98 @@
 package mirror
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // lockName is the bridge's lock file in its data directory.
 const lockName = "bridge.lock"
 
-// LockDir claims a bridge data directory for this process (review 21, E2).
-// The lock file holds this host's name and this process's id. A start that
-// finds the file naming a live process on this host refuses, which covers a
-// second start in the same directory and a copy of the directory made while
-// the bridge runs. A lock naming another host is not this machine's to
+// LockDir claims a bridge data directory for this process (reviews 21 and
+// 22). The claim is an exclusive lock on the open lock file, which the
+// kernel drops when the process dies, however it dies: no pid is ever
+// judged alive or dead, so neither a reused pid nor a container's fixed one
+// can make a stale lock look live, and two starts cannot both win.
+//
+// The file also names the host, the process and the directory it was taken
+// in. A copy of the directory carries that line; when it names another
+// directory on this host whose lock is held, the original is running and
+// the copy refuses. A lock naming another host is not this machine's to
 // judge: a copy carried to another machine is caught only by the status
-// guard (1.3), twelve minutes at worst. release removes the file if it is
-// still this process's.
+// guard (1.3). release drops the lock.
 func LockDir(dir string) (release func(), err error) {
-	path := filepath.Join(dir, lockName)
-	host := hostName()
-	mine := []byte(fmt.Sprintf("%s\n%d\n", host, os.Getpid()))
-	for range 2 {
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err == nil {
-			_, werr := f.Write(mine)
-			if cerr := f.Close(); werr == nil {
-				werr = cerr
-			}
-			if werr != nil {
-				_ = os.Remove(path)
-				return nil, werr
-			}
-			return func() {
-				if b, err := os.ReadFile(path); err == nil && bytes.Equal(b, mine) {
-					_ = os.Remove(path)
-				}
-			}, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		b, err := os.ReadFile(path)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		h, pid := parseLock(b)
-		if h == host && pid > 0 && alive(pid) {
-			return nil, fmt.Errorf("%w on this machine (process %d; lock %s)", ErrSecondInstance, pid, path)
-		}
-		// Stale, another machine's, or unreadable: taken over.
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("%w: the lock %s is being taken by another start", ErrSecondInstance, path)
+	path := filepath.Join(abs, lockName)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|lockOpenFlags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := tryLock(f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !ok {
+		host, pid, _ := parseLock(readAll(f))
+		f.Close()
+		return nil, fmt.Errorf("%w on %s (process %d; lock %s)", ErrSecondInstance, host, pid, path)
+	}
+	host, pid, orig := parseLock(readAll(f))
+	if host == hostName() && orig != "" && orig != path && heldElsewhere(orig) {
+		unlock(f)
+		f.Close()
+		return nil, fmt.Errorf("%w: this directory is a copy of %s, where process %d runs the bridge", ErrSecondInstance, filepath.Dir(orig), pid)
+	}
+	line := fmt.Sprintf("%s\n%d\n%s\n", hostName(), os.Getpid(), path)
+	if err := f.Truncate(0); err == nil {
+		_, _ = f.WriteAt([]byte(line), 0)
+	}
+	return func() {
+		unlock(f)
+		f.Close()
+	}, nil
 }
 
-func parseLock(b []byte) (host string, pid int) {
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 2 {
-		return "", 0
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(lines[1]))
+// heldElsewhere reports whether the lock file at path is held now.
+func heldElsewhere(path string) bool {
+	g, err := os.OpenFile(path, os.O_RDWR|lockOpenFlags, 0)
 	if err != nil {
-		return "", 0
+		return false // gone: nothing runs there
 	}
-	return strings.TrimSpace(lines[0]), n
+	defer g.Close()
+	ok, err := tryLock(g)
+	if err != nil {
+		return false
+	}
+	if ok {
+		unlock(g)
+		return false
+	}
+	return true
+}
+
+func readAll(f *os.File) []byte {
+	b, _ := io.ReadAll(io.NewSectionReader(f, 0, 4096))
+	return b
+}
+
+func parseLock(b []byte) (host string, pid int, path string) {
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) < 2 {
+		return "", 0, ""
+	}
+	pid, _ = strconv.Atoi(strings.TrimSpace(lines[1]))
+	if len(lines) >= 3 {
+		path = strings.TrimSpace(lines[2])
+	}
+	return strings.TrimSpace(lines[0]), pid, path
 }
 
 func hostName() string {
@@ -82,18 +101,4 @@ func hostName() string {
 		return "unknown"
 	}
 	return h
-}
-
-// alive reports whether a process with this id exists.
-func alive(pid int) bool {
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		_ = p.Release()
-		return true // FindProcess opened it: it exists
-	}
-	err = p.Signal(syscall.Signal(0))
-	return err == nil || errors.Is(err, syscall.EPERM)
 }

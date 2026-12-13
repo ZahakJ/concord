@@ -31,15 +31,20 @@ var (
 
 // Downloader fetches remote files.
 type Downloader struct {
-	hosts   map[string]bool
-	client  *http.Client
-	stall   time.Duration
+	hosts  map[string]bool
+	client *http.Client
+	stall  time.Duration
+	// The whole download's deadline is base plus the cap at floor bytes a
+	// second: a host trickling a byte at a time inside the stall time is
+	// cut off all the same (review 22).
+	base    time.Duration
+	floor   int64
 	anyPort bool // tests: the fake's port; a file host's is 443
 }
 
 // NewDownloader is a downloader for exactly these host names.
 func NewDownloader(hosts []string) *Downloader {
-	d := &Downloader{hosts: map[string]bool{}, stall: 30 * time.Second}
+	d := &Downloader{hosts: map[string]bool{}, stall: 30 * time.Second, base: 2 * time.Minute, floor: 64 << 10}
 	for _, h := range hosts {
 		d.hosts[strings.ToLower(h)] = true
 	}
@@ -88,9 +93,24 @@ func (d *Downloader) Get(ctx context.Context, raw string, w io.Writer, max int64
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	slow := make(chan struct{})
+	stalled := make(chan struct{})
+	deadline := d.base + time.Duration(max/d.floor)*time.Second
+	dctx, dcancel := context.WithTimeout(ctx, deadline)
+	defer dcancel()
+	go func() {
+		<-dctx.Done()
+		if errors.Is(dctx.Err(), context.DeadlineExceeded) {
+			select {
+			case <-stalled:
+			default:
+				close(slow)
+			}
+			cancel()
+		}
+	}()
 	// The stall watch: reset by every read that brings bytes.
 	progress := make(chan struct{}, 1)
-	stalled := make(chan struct{})
 	go func() {
 		t := time.NewTimer(d.stall)
 		defer t.Stop()
@@ -110,6 +130,8 @@ func (d *Downloader) Get(ctx context.Context, raw string, w io.Writer, max int64
 	isStall := func(err error) error {
 		select {
 		case <-stalled:
+			return ErrStalled
+		case <-slow:
 			return ErrStalled
 		default:
 			return err

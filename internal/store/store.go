@@ -1498,6 +1498,13 @@ func (s *Store) DeleteGuild(guildID string) error {
 	if _, err := tx.Exec(`DELETE FROM bridge_status WHERE guild_id = ?`, guildID); err != nil {
 		return err
 	}
+	// A bridge's own state for the guild (review 22, F6): its cursors,
+	// sent rows, file pool, skipped list and day's counts.
+	for _, table := range []string{"mirror_cursor", "mirror_sent", "mirror_pool", "mirror_skipped", "mirror_budget"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE guild = ?`, guildID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM guilds WHERE id = ?`, guildID); err != nil {
 		return err
 	}

@@ -32,7 +32,8 @@ type Core interface {
 	PublishBridgeStatus(st app.BridgeStatus) error
 	BridgeStatusFor(guildID string) (app.BridgeStatus, bool)
 	SealMirroredFile(guildID, dir, name, display string, poolMax int64) (token string, unpinned int, err error)
-	MessageHeld(id string) bool
+	// MessageContent is the body of a message this device holds.
+	MessageContent(id string) (string, bool)
 }
 
 // State is the bridge's sealed state (4.1), as Service.BridgeState gives it.
@@ -148,6 +149,9 @@ func New(cfg Config) (*Runner, error) {
 	}
 	if lim.Pool <= 0 {
 		lim.Pool = DefaultLimits.Pool
+	}
+	if lim.Share <= 0 {
+		lim.Share = max(lim.Daily/4, lim.PerFile)
 	}
 	r := &Runner{
 		guild: cfg.Guild, core: cfg.Core, st: cfg.State, ad: cfg.Adapter, net: cfg.Adapter.Network(),
@@ -619,12 +623,17 @@ func (r *Runner) catchUp(ctx context.Context, rm *room) error {
 
 // commit is step 4 of 4.3: the sent row and the cursor, together.
 func (r *Runner) commit(rm *room, e Event, edited int64, deleted, move bool) error {
+	return r.commitWith(rm, e, edited, deleted, move, "")
+}
+
+// commitWith is commit, keeping the message's file lines with its row.
+func (r *Runner) commitWith(rm *room, e Event, edited int64, deleted, move bool, files string) error {
 	cur := ""
 	if move && r.ad.Compare(Cursor(e.ID), rm.cursor) > 0 {
 		cur = e.ID
 	}
 	if err := r.st.MirrorCommit(store.MirrorSentRow{
-		Guild: r.guild, Net: r.net, Mid: e.ID, Room: string(rm.id), Edited: edited, Deleted: deleted, At: r.now().Unix(),
+		Guild: r.guild, Net: r.net, Mid: e.ID, Room: string(rm.id), Edited: edited, Deleted: deleted, At: r.now().Unix(), Files: files,
 	}, cur); err != nil {
 		return err
 	}
@@ -661,29 +670,33 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 		}
 	}
 	sendID := r.SendID(rm.id, e.ID, 0)
-	body := shapeText(e.Text)
+	text := shapeText(e.Text)
+	fileLines := ""
 	if len(e.Files) > 0 {
 		// Files are fetched and sealed only for a message not yet sent: a
-		// replay after a crash finds the message and sends nothing (4.2).
+		// replay after a crash finds the message, takes its file lines from
+		// it, and fetches nothing (4.2).
 		id, err := r.core.OnceMessageID(rm.channel, sendID)
 		if err != nil {
 			return err
 		}
-		if !r.core.MessageHeld(id) {
+		if held, ok := r.core.MessageContent(id); ok {
+			fileLines = strings.TrimPrefix(strings.TrimPrefix(held, text), "\n")
+		} else {
 			ctx := rm.ctx
 			if ctx == nil {
 				ctx = context.Background()
 			}
 			lines := r.files(ctx, rm, e)
-			if body != "" {
-				lines = append([]string{body}, lines...)
+			// Stopped mid-download: nothing is sent and nothing committed;
+			// the next start fetches the file (review 22, F2).
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			body = strings.Join(lines, "\n")
+			fileLines = strings.Join(lines, "\n")
 		}
 	}
-	if strings.TrimSpace(body) == "" {
-		body = "*(no text)*"
-	}
+	body := joinBody(text, fileLines)
 	if _, err := r.core.SendMirrored(rm.channel, body, sendID, in); err != nil {
 		return err
 	}
@@ -692,7 +705,23 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 			return err
 		}
 	}
-	return r.commit(rm, e, editedMS(e), false, true)
+	return r.commitWith(rm, e, editedMS(e), false, true, fileLines)
+}
+
+// joinBody is a message's text and its file lines, as sent and as edited.
+func joinBody(text, files string) string {
+	body := text
+	switch {
+	case files == "":
+	case body == "":
+		body = files
+	default:
+		body += "\n" + files
+	}
+	if strings.TrimSpace(body) == "" {
+		return "*(no text)*"
+	}
+	return body
 }
 
 // editedMS is the event's edit time in unix milliseconds, 0 for none.
@@ -725,7 +754,8 @@ func (r *Runner) applyEdit(rm *room, e Event) error {
 	if err != nil {
 		return err
 	}
-	if err := r.core.EditMessage(rm.channel, target, Shape(e.Text), "", r.editSendID(rm.id, e.ID, at)); err != nil &&
+	// The files stay: an edit on Discord changes the text (review 22, F3).
+	if err := r.core.EditMessage(rm.channel, target, joinBody(shapeText(e.Text), row.Files), "", r.editSendID(rm.id, e.ID, at)); err != nil &&
 		!errors.Is(err, app.ErrTargetNotHeld) {
 		// Not held: the message was never mirrored (older than the mirror,
 		// passed over, or removed on Concord's side). Nothing to edit; done.

@@ -647,13 +647,27 @@ on port 443 only, following at most three redirects and only within that
 list. The cap counts the bytes as they arrive, a download is abandoned
 after thirty seconds without progress and tried once more, and one that
 still fails is listed as skipped (`failed`) with *"`name` was not mirrored
-yet."* in its place. The file lands in `bridge-tmp` in the bridge's data
+yet."* in its place. A whole download also has a deadline, two minutes
+plus a second for each 64 KiB of the cap, so a host that trickles bytes
+inside the stall time is cut off as well. One Discord author's files may
+take at most a share of the day's budget (a quarter by default), counted
+under their persona id; a day's count that cannot be read downloads
+nothing. A stop during a download sends nothing and moves no cursor: the
+next start fetches the file. A message's file lines are kept, sealed, with
+its sent row and are kept past the row's prune, so an edit on Discord
+changes the text and keeps the files. The skipped list keeps a guild's
+newest 10,000 rows, none older than thirty days, and everything the bridge
+keeps for a guild goes when the guild is removed. The file lands in `bridge-tmp` in the bridge's data
 directory under a random name, emptied at every start, and the core opens
 it with `OpenLocalAsset`. The core decides the type from the bytes; a
 picture goes inline only when its header's dimensions are within what is
 shown (50 megapixels) and it is under the inline size (5 MiB), and
 otherwise as a file. Pictures and ISO media are cleaned as a member's are;
-a file the cleaners refuse goes as a file, as it is. Blobs are stored
+a file the cleaners refuse goes as a file, as it is: a video the cleaner
+cannot read (Matroska, WebM, AVI and the like, or a damaged MP4) reaches
+members uncleaned, with whatever location and device details it carries.
+Discord already showed it so to everyone in the channel; the bridge does
+not hide that it was posted, only fails to remove what Discord left in. Blobs are stored
 pinned for the guild and recorded in `mirror_pool`; past the pool limit the
 oldest are unpinned and `pool-full` is reported. A message whose Concord
 copy is already held fetches nothing, so a replay after a crash downloads

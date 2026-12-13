@@ -213,11 +213,14 @@ func (c *fakeCore) SealMirroredFile(guildID, dir, name, display string, poolMax 
 	return fmt.Sprintf("[file](concord://file/v1/blob%d/%s)", len(c.sealed), display), 0, nil
 }
 
-func (c *fakeCore) MessageHeld(id string) bool {
+func (c *fakeCore) MessageContent(id string) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, ok := c.byID[id]
-	return ok
+	m, ok := c.byID[id]
+	if !ok {
+		return "", false
+	}
+	return m.content, true
 }
 
 func newFakeCore() *fakeCore {
