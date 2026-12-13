@@ -1,5 +1,6 @@
 <script>
   import { own } from "./lib/lookup.js";
+  import CallHero from "./CallHero.svelte";
   import { lingeringOwnDevice } from "./lib/callflow.js";
   import { setNotifyMode } from "./lib/notifprivacy.js";
   import { cycleRegion } from "./lib/regions.js";
@@ -54,6 +55,7 @@
     voiceMembersFor,
     jumpToChannel,
     openCallStage,
+    memberByFpr,
     closeCallStage,
     toggleCallStageChat,
     channelShort,
@@ -1700,6 +1702,10 @@
     // S.voice is finally set, which is the "we're both on the call but it's
     // still ringing" cringe. incomingCall() skips S.joiningVoice.
     S.joiningVoice = channelId;
+    // A one-to-one call on a phone opens on its call screen: the person being
+    // called (or the one who called), large, with the controls under them —
+    // not a banner over the conversation. A room is still joined in place.
+    if (S.isMobile && isDMChannel(channelId)) openCallStage();
 
     // IP privacy. Fetch ICE config (STUN + optional TURN) up front. We
     // force-relay — hiding our IP from the call's peers — when either:
@@ -2593,8 +2599,40 @@
     <PeekViewer onJoin={(id) => joinVoice(id)} />
   {/if}
 
-  <!-- Someone is ringing you in a DM. -->
-  {#if call}
+  <!-- Someone is ringing you in a DM. On a phone, the whole screen: who it
+       is, large, and two buttons a thumb cannot miss. -->
+  {#if call && S.isMobile}
+    {@const cm = call.callerFpr ? memberByFpr(call.callerFpr) : null}
+    {@const busy = !!S.voice && S.voice.channelId !== call.channelId}
+    <div class="ring-card ring-full" role="dialog" aria-modal="true" aria-label="Incoming call from {call.caller}">
+      <CallHero
+        name={call.caller}
+        image={cm?.avatar || ""}
+        emoji={cm?.emoji || ""}
+        color={cm?.color || ""}
+        status={call.group ? `Group call · ${call.name}` : "Incoming call"}
+        sub={busy ? `Answering leaves ${callLabel || "your current call"}` : ""}
+      />
+      <div class="rf-actions">
+        <div class="rf-act">
+          <button class="rf-btn decline" aria-label="Decline" onclick={() => { haptic("medium"); declineCall(call.channelId); }}>
+            <span class="rf-hang"><Icon name="phone" size={28} /></span>
+          </button>
+          <span class="rf-lbl" aria-hidden="true">Decline</span>
+        </div>
+        <div class="rf-act">
+          <button
+            class="rf-btn accept"
+            aria-label={busy ? `Leave ${callLabel || "your call"} and answer` : "Answer"}
+            onclick={() => { haptic("medium"); acceptCall(call.channelId); }}
+          >
+            <Icon name="phone" size={28} />
+          </button>
+          <span class="rf-lbl" aria-hidden="true">{busy ? "Leave and answer" : "Answer"}</span>
+        </div>
+      </div>
+    </div>
+  {:else if call}
     <div class="ring-card">
       <span class="ring-pulse"></span>
       <div class="ring-info">
@@ -3966,6 +4004,69 @@
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-pop);
     z-index: 210;
+  }
+  /* The phone's incoming call: the whole screen, over everything. */
+  .ring-card.ring-full {
+    inset: 0;
+    top: 0;
+    left: 0;
+    transform: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: var(--safe-top, 0px) 0 calc(var(--safe-bottom, 0px) + var(--sp-7)) 0;
+    border: none;
+    border-radius: 0;
+    background:
+      radial-gradient(120% 60% at 50% 30%, color-mix(in srgb, var(--presence-on) 14%, transparent), transparent 70%),
+      var(--bg-0, var(--bg-1));
+    box-shadow: none;
+    /* Over the toasts too: a call taking the whole screen is the one thing
+       on it. */
+    z-index: calc(var(--z-toast) + 1);
+  }
+  .rf-actions {
+    display: flex;
+    justify-content: space-around;
+    padding: 0 var(--sp-6);
+  }
+  .rf-act {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .rf-btn {
+    display: grid;
+    place-items: center;
+    width: 72px;
+    height: 72px;
+    border: none;
+    border-radius: 50%;
+    color: #fff;
+    box-shadow: var(--shadow-pop);
+    -webkit-tap-highlight-color: transparent;
+    transition: transform var(--dur-quick) ease;
+  }
+  .rf-btn:active {
+    transform: scale(0.94);
+  }
+  .rf-btn.decline {
+    background: var(--danger);
+  }
+  .rf-btn.accept {
+    background: var(--presence-on);
+  }
+  .rf-hang {
+    display: grid;
+    rotate: 135deg;
+  }
+  .rf-lbl {
+    color: var(--text-muted);
+    font-size: var(--fs-compact);
+  }
+  :global(:root[data-motion="reduced"]) .rf-btn:active {
+    transform: none;
   }
   .ring-pulse {
     width: 14px;

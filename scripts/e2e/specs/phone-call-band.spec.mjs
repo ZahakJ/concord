@@ -1,8 +1,8 @@
 // On a phone, a call stays in reach wherever you go, without covering the way
-// out of where you are: in another conversation it is the strip under the top
+// out of where you are: in another conversation it is a pill under the top
 // bar (clear of the composer), and on a full-screen page (the Inbox tab, a
-// settings page) it is a band above the page — it used to float over the
-// page's × and the Inbox's tabs.
+// settings page) it is a band above the page holding the same pill — it used
+// to float over the page's × and the Inbox's tabs. Tapped, it opens the call.
 import { test } from "../harness.mjs";
 
 const rect = (loc) => loc.first().evaluate((e) => {
@@ -30,7 +30,7 @@ test("phone: the call is shown away from its room and never sits on a page's con
   step("In #general the strip sits under the top bar and above the composer");
   await a.openChannel(general.name, "Studio");
   await a.settled();
-  const bar = page.locator(".phone-call .callbar");
+  const bar = page.locator(".phone-call .call-pill");
   await bar.waitFor({ state: "visible", timeout: 30000 });
   const strip = await rect(bar);
   const top = await rect(page.locator(".page .mtopbar"));
@@ -77,7 +77,12 @@ test("phone: the call is shown away from its room and never sits on a page's con
   await reaches(page.locator(".dialog").last().getByRole("button", { name: "Close" }).first(), "the page's ×");
   await shot(a, "band over guild settings");
 
-  step("Leave from the band");
-  await band.getByRole("button", { name: "Leave call" }).tap();
-  await waitFor(async () => !(await band.count()), { message: "the band went with the call" });
+  step("The band is the call's pill: a tap puts the page away and opens the call");
+  assert.equal(await band.locator(".call-pill button").count(), 0, "buttons inside the band's pill");
+  await band.locator(".call-pill").tap();
+  const stage = page.locator(".voice-panel.on-stage");
+  await stage.waitFor({ timeout: 5000 });
+  await waitFor(async () => !(await band.count()), { message: "the band stays over the call screen" });
+  await stage.getByRole("button", { name: /^(Leave call|End call)$/ }).tap();
+  await stage.waitFor({ state: "detached", timeout: 15000 });
 });

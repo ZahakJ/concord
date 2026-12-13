@@ -34,6 +34,7 @@
   import GuildRail from "./GuildRail.svelte";
   import SetupCard from "./SetupCard.svelte";
   import Avatar from "./Avatar.svelte";
+  import CallPill from "./CallPill.svelte";
   import { speakLevel } from "./lib/speaklevel.js";
   import GroupAvatar from "./GroupAvatar.svelte";
   import Menu from "./Menu.svelte";
@@ -2182,6 +2183,9 @@
       </span>
       <span class="vl-return">Return</span>
     </button>
+  {:else if S.voice && S.isMobile && !S.callStage}
+    <!-- On a phone the call folds into one pill: who, how long, tap to open. -->
+    <div class="pill-dock"><CallPill label={channelShort(S.voice.channelId) || "Call"} onReturn={() => openCallStage()} /></div>
   {:else if S.voice && !(S.callStage && !S.isMobile)}
     {@const roster = voiceMembersFor(S.voice.channelId)}
     <div class="voice-bar" class:trouble={!callState.live} role="group" aria-label="Call">
@@ -3899,6 +3903,9 @@
   }
   :global(:root[data-motion="reduced"]) .vb-live.held {
     animation: none;
+  }
+  .pill-dock {
+    padding: var(--sp-2) var(--sp-3);
   }
   .vb-faces {
     display: flex;

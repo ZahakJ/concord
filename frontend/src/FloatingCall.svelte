@@ -13,6 +13,7 @@
   // until its own Mute/Leave row was below the bottom of the screen.
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import CallPill from "./CallPill.svelte";
   import { speakLevel } from "./lib/speaklevel.js";
   import {
     S,
@@ -335,14 +336,6 @@
     return () => clearTimeout(t);
   });
 
-  const tap =
-    (fn, style = "light") =>
-    (e) => {
-      e?.stopPropagation();
-      haptic(style);
-      fn?.();
-    };
-
 </script>
 
 {#snippet shareTile(kind)}
@@ -380,41 +373,8 @@
 
 {#if phone}
   <div class="phone-call" class:shelved class:trouble={!health.live} style="top:{topOffset}px">
-    <div class="callbar">
-    <button class="cb-open" onclick={onReturn} aria-label="Return to the call">
-      <span class="live" class:held={!health.live}></span>
-      <span class="cb-text">
-        <span class="cb-lbl">{label || "In call"}</span>
-        <span class="cb-hint">
-          {health.live ? (clock ? `${clock} · tap to return` : "Tap to return") : health.label}
-        </span>
-      </span>
-    </button>
-    <button
-      class="callbtn cut"
-      class:on={S.muted}
-      title={S.muted ? "Unmute" : "Mute"}
-      aria-label={S.muted ? "Unmute" : "Mute"}
-      aria-pressed={S.muted}
-      onclick={tap(onToggleMute)}
-    >
-      <Icon name={S.muted ? "micOff" : "mic"} size={17} />
-    </button>
-    <button
-      class="callbtn cut"
-      class:on={S.deafened}
-      title={S.deafened ? "Undeafen" : "Deafen"}
-      aria-label={S.deafened ? "Undeafen" : "Deafen"}
-      aria-pressed={S.deafened}
-      onclick={tap(onToggleDeafen)}
-    >
-      <Icon name={S.deafened ? "deafened" : "speaker"} size={17} />
-    </button>
-    <!-- The phone's own hang-up glyph, the receiver turned down: on a phone a
-         door read as "leave the room", not "end the call". -->
-    <button class="callbtn hang" title="Hang up" aria-label="Hang up" onclick={tap(onLeave, "heavy")}>
-      <span class="hang-glyph"><Icon name="phone" size={18} /></span>
-    </button>
+    <div class="pill-row">
+      <CallPill {label} {onReturn} />
     </div>
     {#if share}{@render shareTile("bar")}{/if}
   </div>
@@ -522,7 +482,10 @@
 {/if}
 
 <style>
-  /* ---- phone: a docked call strip ---- */
+  /* ---- phone: the call, folded into a pill under the top bar ---- */
+  .pill-row {
+    padding: var(--sp-2) var(--sp-3) 0;
+  }
   .phone-call {
     position: fixed;
     left: 0;
@@ -530,52 +493,6 @@
     z-index: var(--z-dock); /* above chat, but BELOW modals (100) so dialogs aren't covered */
     display: flex;
     flex-direction: column;
-  }
-  .callbar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 6px var(--sp-2);
-    /* The soft tints are translucent by design, and this strip sits over the
-       message list: scrolled text showed through and collided with the
-       strip's own labels. The tint is laid over the app's own opaque ground. */
-    background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
-    box-shadow: var(--shadow-pop);
-    min-height: 44px;
-    user-select: none;
-  }
-  .cb-open {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    /* The whole strip is the way back, so it has to be the target: the old
-       widget's return button was the SMALLEST thing in it. */
-    min-height: var(--tap-min);
-    padding: 0 var(--sp-1);
-    background: transparent;
-    border: none;
-    text-align: left;
-  }
-  .cb-text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    line-height: 1.25;
-  }
-  .cb-lbl {
-    font-size: var(--fs-compact);
-    font-weight: 600;
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .cb-hint {
-    font-size: var(--fs-tiny);
-    color: color-mix(in srgb, var(--ok-text) 75%, transparent);
   }
 
   /* ---- desktop: the draggable dock ---- */
@@ -795,18 +712,9 @@
     background: var(--warn-soft);
     color: var(--warn-text);
   }
-  .phone-call.trouble .callbar {
-    background: var(--bg-elevated);
-    color: var(--warn-text);
-  }
   .dock.trouble .lbl,
-  .dock.trouble .clock,
-  .phone-call.trouble .cb-lbl,
-  .phone-call.trouble .cb-hint {
+  .dock.trouble .clock {
     color: var(--warn-text);
-  }
-  .phone-call.trouble .callbar {
-    border-bottom-color: color-mix(in srgb, var(--warn) 35%, transparent);
   }
   /* Lifted while dragged: bigger shadow + a slight grow under the pointer. */
   .dock.dragging {
@@ -921,10 +829,6 @@
     animation: none;
   }
 
-  .hang-glyph {
-    display: grid;
-    rotate: 135deg;
-  }
   @media (max-width: 768px) {
     .callbtn {
       width: var(--tap-min);
