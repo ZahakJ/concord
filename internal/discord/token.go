@@ -18,10 +18,22 @@ import (
 // Token is a bot token. Its value leaves this package only in the
 // Authorization header of a request to Discord's API host and in the
 // identify and resume frames on Discord's gateway (transport.go pins both).
-// Every way of printing or encoding a Token gives a placeholder, and a struct
-// holding one holds it behind a pointer, which fmt prints as an address.
+// Every way of printing or encoding a Token gives a placeholder. It is an
+// opaque handle: the value sits behind a pointer, so even where fmt cannot
+// call its methods (a Token in another struct's unexported field) it prints
+// an address, never the token.
 type Token struct {
-	s string
+	p *tokenValue
+}
+
+type tokenValue struct{ s string }
+
+// secret is the value, "" for the zero Token.
+func (t Token) secret() string {
+	if t.p == nil {
+		return ""
+	}
+	return t.p.s
 }
 
 const tokenPlaceholder = "[discord token]"
@@ -54,18 +66,19 @@ func ParseToken(s string) (Token, error) {
 	if !tokenRe.MatchString(s) {
 		return Token{}, ErrTokenShape
 	}
-	return Token{s: s}, nil
+	return Token{p: &tokenValue{s: s}}, nil
 }
 
 // Valid reports whether t holds a token.
-func (t Token) Valid() bool { return t.s != "" }
+func (t Token) Valid() bool { return t.secret() != "" }
 
 // Last4 is what the wizard may show of a token once it is stored (1.4).
 func (t Token) Last4() string {
-	if len(t.s) < 4 {
+	v := t.secret()
+	if len(v) < 4 {
 		return ""
 	}
-	return "…" + t.s[len(t.s)-4:]
+	return "…" + v[len(v)-4:]
 }
 
 func (t Token) String() string   { return tokenPlaceholder }
@@ -80,7 +93,7 @@ func (t Token) MarshalText() ([]byte, error) { return []byte(tokenPlaceholder), 
 func (t Token) LogValue() slog.Value         { return slog.StringValue(tokenPlaceholder) }
 
 // header is the Authorization value. The one place the token is read.
-func (t Token) header() string { return "Bot " + t.s }
+func (t Token) header() string { return "Bot " + t.secret() }
 
 // tokenShapeRe finds anything of a token's shape in free text, bot tokens and
 // both forms of a user's, so a token that reaches a message by any road is
@@ -104,8 +117,8 @@ func Redact(s string) string {
 // redactWith is Redact plus the exact token, for text that might hold a
 // token Discord or a proxy mangled out of shape.
 func redactWith(s string, t *Token) string {
-	if t != nil && t.s != "" {
-		s = strings.ReplaceAll(s, t.s, "[redacted]")
+	if t != nil && t.secret() != "" {
+		s = strings.ReplaceAll(s, t.secret(), "[redacted]")
 	}
 	return Redact(s)
 }

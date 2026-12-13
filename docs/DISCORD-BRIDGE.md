@@ -1512,6 +1512,24 @@ secret in hand. It lives in `internal/discord`, imports nothing of Concord's, an
 a test fails if any package but the bridge's imports it; its tests run
 against `internal/discord/discordfake`.
 
+What the runner (S3 and after) owes the client, from its review:
+
+- Attachments are fetched with a separate HTTP client that carries no
+  token and has its own host list (Discord's file hosts, 6.2). The Discord
+  client's own transport could not fetch them anyway: it is pinned to the
+  API host.
+- A POST or PATCH is not retried after an ambiguous network error (sent,
+  no answer) unless the request carries a nonce or idempotency key Discord
+  honours, since a retry can post twice. Every route in S2 is a GET.
+- The bridge's application is private (only its owner can invite it), and
+  the bridge leaves any Discord server the policy does not name: a public
+  bot invited to a server built for the purpose could be fed a GUILD_CREATE
+  past the frame cap or worse.
+- The gateway's sink and gap callbacks run on the connection's read
+  goroutine and must not block; the runner queues events and works them
+  elsewhere. A dispatch past the frame cap arrives as `Skipped` with its
+  guild id, and the runner fetches that guild over REST.
+
 A second form of the same interface, events as lines of JSON on a pipe as
 `concord --bot` speaks, would let someone write an adapter in another
 language without touching the core. It is not needed for Discord and is the

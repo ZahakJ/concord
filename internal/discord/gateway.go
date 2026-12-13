@@ -1,10 +1,12 @@
 package discord
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"regexp"
 	"sync"
@@ -59,8 +61,11 @@ const (
 	// Discord's 120 a minute; heartbeats always go.
 	sendWindow = time.Minute
 	sendBudget = 110
-	helloWait  = 20 * time.Second
-	writeWait  = 10 * time.Second
+	// maxResumeFails is how many resumes in a row may fail to connect before
+	// the session is dropped and the client identifies afresh.
+	maxResumeFails = 3
+	helloWait      = 20 * time.Second
+	writeWait      = 10 * time.Second
 )
 
 // Event is one dispatch from the gateway: its name, sequence and data, the
@@ -70,6 +75,12 @@ type Event struct {
 	Type string
 	Seq  int64
 	Data json.RawMessage
+	// Skipped: the dispatch was larger than the frame cap and was read and
+	// dropped, not kept; Data is nil. GuildID is the guild it was about when
+	// that could be read. The runner fetches that guild over REST instead
+	// (a GUILD_CREATE for a very large server is the likely case).
+	Skipped bool
+	GuildID string
 }
 
 var (
@@ -96,6 +107,11 @@ type frame struct {
 	D  json.RawMessage `json:"d"`
 	S  *int64          `json:"s"`
 	T  *string         `json:"t"`
+
+	// A dispatch too large to keep (skim.go): its data is gone, and guild
+	// is the guild it was about, when the skim found one.
+	skipped       bool
+	guild, dataID string
 }
 
 // decodeFrame reads one gateway payload strictly: an object, a known opcode,
@@ -138,7 +154,13 @@ type gateway struct {
 // ctx ends. It reconnects by itself, resumes when Discord allows and
 // identifies again when it does not; a fresh session after an earlier one
 // may have missed events, and gap is called when its READY arrives, so the
-// runner catches up through REST (10, 4.5). It returns ctx's error, or the
+// runner catches up through REST (10, 4.5). A dispatch too large to keep is
+// delivered with Skipped set and no data (Event).
+//
+// sink and gap are called on the goroutine that reads the connection, and
+// must not block: a slow sink delays the heartbeat ACKs behind it, and the
+// connection is then taken for a zombie and dropped. The runner hands each
+// event to a queue of its own. It returns ctx's error, or the
 // error that ended it for good: ErrUnauthorized, or one wrapping
 // ErrGatewayFatal.
 func (c *Client) Stream(ctx context.Context, intents Intents, sink func(Event), gap func()) error {
@@ -150,10 +172,13 @@ func (c *Client) Stream(ctx context.Context, intents Intents, sink func(Event), 
 	}
 	g := &gateway{c: c, intents: intents, sink: sink, gap: gap}
 	attempt := 0
+	resumeFails := 0
 	for {
 		if err := c.Stopped(); err != nil {
 			return err
 		}
+		resuming := g.sessionID != "" && g.resumeURL != ""
+		began := time.Now()
 		ok, err := g.connect(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -161,14 +186,31 @@ func (c *Client) Stream(ctx context.Context, intents Intents, sink func(Event), 
 		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrGatewayFatal) || errors.Is(err, ErrUserToken) || errors.Is(err, ErrTooManyInvalid) {
 			return err
 		}
-		if ok {
-			attempt = 0 // the connection got going; start the backoff over
+		// The backoff starts over only after a connection that lived a
+		// while: one that dies at READY would otherwise cost an identify
+		// every identify gap, far past Discord's thousand a day.
+		if ok && time.Since(began) >= c.stableAfter {
+			attempt = 0
+		}
+		// A resume address that does not answer is given up after a few
+		// tries in a row: Discord retires regional gateway hosts, and the
+		// session is worth less than reaching Discord at all.
+		switch {
+		case resuming && !ok && !errors.Is(err, errInvalidSession):
+			resumeFails++
+			if resumeFails >= maxResumeFails {
+				c.log("discord: gateway: the resume address failed %d times; starting a new session", resumeFails)
+				g.dropSession()
+				resumeFails = 0
+			}
+		case ok:
+			resumeFails = 0
 		}
 		attempt++
 		wait := c.backoff(attempt)
 		if errors.Is(err, errInvalidSession) {
 			// Discord asks for one to five seconds before the next identify.
-			wait = max(wait, time.Second+rand.N(4*time.Second))
+			wait = max(wait, c.sessionWait())
 		}
 		c.log("discord: gateway: %v; reconnecting in %v", err, wait.Round(time.Millisecond))
 		if serr := sleep(ctx, wait); serr != nil {
@@ -186,14 +228,19 @@ func (g *gateway) connect(ctx context.Context) (ok bool, err error) {
 	if resuming {
 		target = g.resumeURL
 	} else {
-		info, err := c.GatewayBot(ctx)
-		if err != nil {
-			return false, err
-		}
-		if info.Limit.Remaining == 0 && info.Limit.Total > 0 {
-			// Out of identifies for the day: wait for the reset Discord names.
-			wait := boundWait(float64(info.Limit.ResetAfter) / 1000)
-			c.log("discord: gateway: no identifies left; waiting %v", wait)
+		// Out of identifies for the day: wait for the reset Discord names,
+		// then ask again, and identify only once it shows an allowance.
+		var info *GatewayInfo
+		for {
+			info, err = c.GatewayBot(ctx)
+			if err != nil {
+				return false, err
+			}
+			if info.Limit.Remaining > 0 || info.Limit.Total == 0 {
+				break
+			}
+			wait := max(boundWait(float64(info.Limit.ResetAfter)/1000), c.rateFloor)
+			c.log("discord: gateway: no identifies left; asking again in %v", wait)
 			if err := sleep(ctx, wait); err != nil {
 				return false, err
 			}
@@ -216,7 +263,9 @@ func (g *gateway) connect(ctx context.Context) (ok bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("discord: gateway: dial: %s", redactWith(rootCause(err), c.tok))
 	}
-	conn.SetReadLimit(maxFrameBytes)
+	// The hard cap: past it the connection goes. Between the frame cap and
+	// it, a frame is skimmed and skipped (gwConn.read).
+	conn.SetReadLimit(c.hardFrame)
 	s := &gwConn{conn: conn, c: c}
 	defer s.close(ctx)
 	// A read blocks until its deadline; ending ctx ends it now.
@@ -257,16 +306,16 @@ func (g *gateway) connect(ctx context.Context) (ok bool, err error) {
 
 	// Identify or resume.
 	if resuming {
-		err = s.send(opResume, map[string]any{"token": c.tok.s, "session_id": g.sessionID, "seq": g.seq}, false)
+		err = s.send(opResume, map[string]any{"token": c.tok.secret(), "session_id": g.sessionID, "seq": g.seq}, false)
 	} else {
-		if wait := identifySpacing - time.Since(g.lastIdentify); wait > 0 {
+		if wait := c.identifyGap - time.Since(g.lastIdentify); wait > 0 {
 			if err := sleep(ctx, wait); err != nil {
 				return false, err
 			}
 		}
 		g.lastIdentify = time.Now()
 		err = s.send(opIdentify, map[string]any{
-			"token":   c.tok.s,
+			"token":   c.tok.secret(),
 			"intents": int(g.intents),
 			"properties": map[string]string{
 				"os": "linux", "browser": "concord", "device": "concord",
@@ -330,6 +379,14 @@ func (g *gateway) connect(ctx context.Context) (ok bool, err error) {
 				g.seq = *f.S
 				s.setSeq(g.seq)
 			}
+			if f.skipped {
+				if *f.T == "READY" || *f.T == "RESUMED" {
+					return ok, errFrame
+				}
+				c.log("discord: gateway: skipped a %s larger than %d bytes (guild %q)", *f.T, maxFrameBytes, f.guild)
+				g.sink(Event{Type: *f.T, Seq: *f.S, Skipped: true, GuildID: f.guild})
+				continue
+			}
 			switch *f.T {
 			case "READY":
 				var r struct {
@@ -386,22 +443,47 @@ func (s *gwConn) acked()         { s.mu.Lock(); s.acks = true; s.mu.Unlock() }
 
 // read takes one text frame and decodes it. Binary frames are refused: the
 // client asks for no compression.
+//
+// A frame up to the frame cap is kept and decoded. One past it, up to the
+// websocket's hard read limit, is skimmed for its sequence and name and
+// dropped as it is read (skim.go), so the session goes on: failing the
+// connection would resume into the same frame for ever.
 func (s *gwConn) read() (frame, error) {
-	mt, b, err := s.conn.ReadMessage()
+	mt, r, err := s.conn.NextReader()
 	if err != nil {
-		var ce *websocket.CloseError
-		if errors.As(err, &ce) {
-			return frame{}, closeError(ce.Code)
-		}
-		if errors.Is(err, websocket.ErrReadLimit) {
-			return frame{}, fmt.Errorf("%w: larger than %d bytes", errFrame, maxFrameBytes)
-		}
-		return frame{}, fmt.Errorf("discord: gateway: read: %s", redactWith(rootCause(err), s.c.tok))
+		return frame{}, s.readErr(err)
 	}
 	if mt != websocket.TextMessage {
 		return frame{}, errFrame
 	}
-	return decodeFrame(b)
+	b, err := io.ReadAll(io.LimitReader(r, maxFrameBytes+1))
+	if err != nil {
+		return frame{}, s.readErr(err)
+	}
+	if len(b) <= maxFrameBytes {
+		return decodeFrame(b)
+	}
+	f, err := skimFrame(io.MultiReader(bytes.NewReader(b), r))
+	if err != nil {
+		// Drain what is left of the frame, so the error is the frame's and
+		// the read limit's, not a half-read message's.
+		if _, derr := io.Copy(io.Discard, r); derr != nil {
+			return frame{}, s.readErr(derr)
+		}
+		return frame{}, err
+	}
+	return f, nil
+}
+
+func (s *gwConn) readErr(err error) error {
+	var ce *websocket.CloseError
+	if errors.As(err, &ce) {
+		return closeError(ce.Code)
+	}
+	if errors.Is(err, websocket.ErrReadLimit) {
+		return fmt.Errorf("%w: larger than %d bytes", errFrame, s.c.hardFrame)
+	}
+	return fmt.Errorf("discord: gateway: read: %s", redactWith(rootCause(err), s.c.tok))
 }
 
 // send writes one payload. A heartbeat always goes; anything else waits for

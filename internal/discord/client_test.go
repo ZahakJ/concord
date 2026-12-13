@@ -41,6 +41,7 @@ func newWorld(t *testing.T) *world {
 	c := newClient(tok, f.APIBase(), func(h string) bool { return h == host }, f.Roots())
 	c.backoffMin, c.backoffMax = 20*time.Millisecond, 200*time.Millisecond
 	c.minBeatMS = 10
+	c.anyPort = true
 	w := &world{f: f, c: c}
 	c.SetLogger(func(format string, args ...any) {
 		w.mu.Lock()
@@ -200,7 +201,7 @@ func TestUserTokenRefused(t *testing.T) {
 			t.Fatalf("ParseToken(%q): %v", bad, err)
 		}
 	}
-	if tok, err := ParseToken("Bot " + fakeToken); err != nil || tok.s != fakeToken {
+	if tok, err := ParseToken("Bot " + fakeToken); err != nil || tok.secret() != fakeToken {
 		t.Fatalf("a pasted \"Bot \" prefix: %v", err)
 	}
 	w := newWorld(t)
@@ -270,13 +271,13 @@ func TestHostsArePinned(t *testing.T) {
 	for _, bad := range []string{
 		"wss://evil.example", "ws://gateway.discord.gg", "wss://gateway.discord.gg.evil.example",
 		"wss://user:pw@gateway.discord.gg", "wss://gateway.discord.gg/elsewhere", "https://gateway.discord.gg",
-		"wss://discord.gg", "wss://a.b.discord.gg",
+		"wss://discord.gg", "wss://a.b.discord.gg", "wss://gateway.discord.gg:8443", "wss://gateway.discord.gg:0",
 	} {
 		if _, err := c.gatewayURL(bad); !errors.Is(err, ErrGatewayFatal) {
 			t.Fatalf("gateway address %q was taken", bad)
 		}
 	}
-	for _, good := range []string{"wss://gateway.discord.gg", "wss://gateway-us-east1-b.discord.gg/"} {
+	for _, good := range []string{"wss://gateway.discord.gg", "wss://gateway-us-east1-b.discord.gg/", "wss://gateway.discord.gg:443"} {
 		u, err := c.gatewayURL(good)
 		if err != nil || !strings.HasSuffix(u, "/?v=10&encoding=json") {
 			t.Fatalf("gateway address %q: %q %v", good, u, err)

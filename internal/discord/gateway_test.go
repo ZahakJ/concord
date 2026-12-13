@@ -51,7 +51,7 @@ func (s *stream) contents() []string {
 	defer s.mu.Unlock()
 	var out []string
 	for _, e := range s.events {
-		if e.Type == "MESSAGE_CREATE" {
+		if e.Type == "MESSAGE_CREATE" && !e.Skipped {
 			m, err := DecodeMessage(e.Data)
 			if err != nil {
 				out = append(out, "BAD:"+err.Error())
@@ -189,17 +189,31 @@ func TestGatewayFatalCloses(t *testing.T) {
 
 func TestFrameSizeCap(t *testing.T) {
 	w := newWorld(t)
+	w.c.hardFrame = maxFrameBytes + 4096
 	w.f.SetHeartbeat(time.Second)
 	s := w.stream(t)
 	waitConnected(t, w)
 	dispatch(w, "1500000000000000001", "before")
 	waitFor(t, "the first message", func() bool { return len(s.contents()) == 1 })
 
-	// A frame past the cap: the connection is dropped and resumed, and the
-	// frame never reaches the sink.
-	huge := `{"op":0,"s":99,"t":"MESSAGE_CREATE","d":{"content":"` + strings.Repeat("x", maxFrameBytes) + `"}}`
+	// A frame past the hard cap: the connection is dropped and resumed, and
+	// the frame never reaches the sink. (Between the frame cap and the hard
+	// cap a dispatch is skipped instead: TestReview20AnOversizedDispatchIsSkipped.)
+	huge := `{"op":0,"s":99,"t":"MESSAGE_CREATE","d":{"content":"` + strings.Repeat("x", maxFrameBytes+8192) + `"}}`
 	w.f.SendRaw([]byte(huge))
 	waitConnected(t, w)
+	// One past the frame cap that is no dispatch, or has no sequence, cannot
+	// be skimmed and costs the connection likewise.
+	pad := strings.Repeat("y", maxFrameBytes)
+	for _, bad := range []string{
+		`{"op":1,"d":"` + pad + `"}`,
+		`{"op":0,"t":"MESSAGE_CREATE","d":{"x":"` + pad + `"}}`,
+		`{"op":0,"s":5,"t":"MESSAGE_CREATE","d":{"x":"` + pad + `"}} trailing`,
+		`{"op":0,"s":5,"t":"MESSAGE_CREATE","d":{"x":"` + pad + `"`,
+	} {
+		w.f.SendRaw([]byte(bad))
+		waitConnected(t, w)
+	}
 
 	// Malformed frames, each on a fresh connection, likewise.
 	for _, bad := range []string{
