@@ -829,6 +829,8 @@
             <Avatar
               name={dm.name}
               image={dm.dmPeerAvatar || dm.dmFaces?.[0]?.avatar || dm.icon}
+              emoji={dm.dmFaces?.[0]?.emoji || ""}
+              color={dm.dmFaces?.[0]?.color || ""}
               size={40}
               online={dm.dmPeer ? !!dm.dmPeerOnline : null}
               presence={dm.dmPeerPresence || ""}

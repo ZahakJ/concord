@@ -114,3 +114,40 @@ test("a DM opened while the peer was offline shows his picture once he joins and
     message: "the DM row to show the new picture",
   });
 });
+
+// The owner's actual case: Brahma has no picture at all. His face is an emoji
+// on a colour (👾 on olive), which chat and the group row drew, while his 1:1
+// row and its rail bubble were handed only a picture and drew "BR".
+test("a DM row and its rail bubble draw an emoji face, not initials", async ({ world, assert, step }) => {
+  const [alice, bashir] = await world.peers(2);
+  await world.guild({ name: "Faces", members: [alice, bashir] });
+  await bashir.rpc("SetProfile", "Bashir", "", "👾", "#9aa314", "", "", "online", "", "", "", "", "", "");
+  const dm = await world.dm(alice, bashir);
+  await waitFor(async () => (await alice.guilds()).find((g) => g.id === dm.id)?.dmFaces?.[0]?.emoji === "👾", {
+    timeout: 45000,
+    message: "Alice to learn Bashir's emoji face",
+  });
+
+  const a = await alice.open({ viewport: "laptop" });
+  const { page } = a;
+  // The owner's layout: the slim guild rail, which is where DM bubbles live.
+  await page.evaluate(() => {
+    const p = JSON.parse(localStorage.getItem("concord.prefs") || "{}");
+    p.navModel = "rail";
+    localStorage.setItem("concord.prefs", JSON.stringify(p));
+  });
+  await a.reload();
+  await page.locator("nav.rail").getByRole("button", { name: /^(Messages|Direct messages)/ }).first().click();
+  const row = page.locator(".dm-item").filter({ has: page.locator(".dm-name", { hasText: /^Bashir$/ }) }).first();
+  step("the DM row's face is the emoji");
+  await waitFor(async () => (await row.locator(".avatar").first().innerText()).includes("👾"), {
+    timeout: 15000,
+    message: `the DM row to draw 👾 (draws "${await row.locator(".avatar").first().innerText()}")`,
+  });
+  step("and so is the rail bubble, once the DM is unread");
+  await bashir.send(dm.channelId, "ping from the emoji face");
+  const bubble = page.locator('nav.rail button[aria-label="Bashir"] .avatar').first();
+  await bubble.waitFor({ timeout: 15000 });
+  await waitFor(async () => (await bubble.innerText()).includes("👾"), { timeout: 15000, message: "the rail bubble to draw 👾" });
+  assert.doesNotMatch(await row.locator(".avatar").first().innerText(), /Ba/);
+});

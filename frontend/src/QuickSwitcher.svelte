@@ -300,7 +300,7 @@
       {#if item.kind === "dm" && (item.g.dmMembers ?? 2) > 2}
         <GroupAvatar faces={item.g.dmFaces || []} image={item.g.icon || ""} size={20} />
       {:else if item.kind === "dm" && !isNotesLike(item.g)}
-        <Avatar name={item.label} image={item.g.dmPeerAvatar || item.g.dmFaces?.[0]?.avatar || item.g.icon} size={20} />
+        <Avatar name={item.label} image={item.g.dmPeerAvatar || item.g.dmFaces?.[0]?.avatar || item.g.icon} emoji={item.g.dmFaces?.[0]?.emoji || ""} color={item.g.dmFaces?.[0]?.color || ""} size={20} />
       {:else if item.kind === "person"}
         <Avatar name={item.label} image={item.avatar || ""} color={item.color || ""} emoji={item.emoji || ""} size={20} />
       {:else}
