@@ -7,6 +7,7 @@
 // - / 1. lists, bare + [masked](url) links, ![image](data:image/...) attachments,
 // @mentions.
 
+import { hasRtl, lineDir } from "./bidi.js";
 import { own } from "./lookup.js";
 import { deceptiveText, sameAsURL, linkDomain } from "./regdomain.js";
 
@@ -393,6 +394,19 @@ export function renderMarkdown(text, mentionNames = [], customEmoji = null, refs
   return out;
 }
 
+// A line that holds a right-to-left letter reads the way most of its letters
+// do (lib/bidi.js), not the way its first letter does, which is all the
+// `.body` / `.md` rule in app.css (unicode-bidi: plaintext) can do. The line's
+// content goes in an isolate carrying that direction. Lines with no
+// right-to-left letter are left alone: they read left to right either way.
+// opts.lineDir === false leaves every line to the CSS rule, for a body whose
+// author chose one direction for the whole message (domain.Message.Dir).
+function dirLine(raw, html, opts) {
+  if (opts?.lineDir === false || !hasRtl(raw)) return html;
+  const d = lineDir(raw);
+  return d ? `<span class="bidi-ln" dir="${d}">${html}</span>` : html;
+}
+
 // Block rules (quotes, lists) over escaped text, line by line.
 function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
   const lines = s.split("\n");
@@ -423,7 +437,7 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
     if (hdr) {
       closeList();
       const tag = ["h3", "h4", "h5"][hdr[1].length - 1];
-      out += `<${tag} class="md-h">${renderInline(hdr[2], mentionNames, customEmoji, refs, opts)}</${tag}>`;
+      out += `<${tag} class="md-h">${dirLine(hdr[2], renderInline(hdr[2], mentionNames, customEmoji, refs, opts), opts)}</${tag}>`;
     } else if (ul || ol) {
       const kind = ul ? "ul" : "ol";
       const [, lead, body] = ul || ol;
@@ -451,13 +465,13 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
         out += `<${kind}>`;
         lists.push({ kind, indent });
       }
-      out += `<li>${renderInline(body, mentionNames, customEmoji, refs, opts)}`;
+      out += `<li>${dirLine(body, renderInline(body, mentionNames, customEmoji, refs, opts), opts)}`;
     } else if (quote) {
       closeList();
-      out += `<blockquote>${renderInline(quote[1], mentionNames, customEmoji, refs, opts)}</blockquote>`;
+      out += `<blockquote>${dirLine(quote[1], renderInline(quote[1], mentionNames, customEmoji, refs, opts), opts)}</blockquote>`;
     } else {
       closeList();
-      out += renderInline(line, mentionNames, customEmoji, refs, opts);
+      out += dirLine(line, renderInline(line, mentionNames, customEmoji, refs, opts), opts);
       if (i < lines.length - 1) out += "\n";
     }
   }

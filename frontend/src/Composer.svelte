@@ -1,6 +1,7 @@
 <script>
   import { insets } from "./lib/kbinset.js";
   import { acct } from "./lib/pagestore.js";
+  import { draftDir } from "./lib/bidi.js";
   // The message composer: draft, :emoji: / @mention / @role / #channel /
   // slash-command
   // autocomplete, emoji picker, image attach (button/paste/drop via parent),
@@ -129,6 +130,13 @@
   // hand-written caret handling, which costs IME, mobile keyboards,
   // spellcheck, native undo and accessibility. Not a trade worth making.
   let dirMode = $state("");
+  // With no direction chosen, a draft whose lines all read one way by the
+  // majority of their letters takes that direction (lib/bidi.js): "ميزان for
+  // a scale app" is English, though it starts with an Arabic word, and the
+  // per-line CSS rule alone would lay it out right to left. Lines that
+  // disagree keep the per-line rule: a textarea has one direction.
+  const autoDir = $derived(dirMode ? "" : draftDir(draft));
+  const draftDirection = $derived(dirMode || autoDir);
   let uploading = $state(0); // files being read into `pending` (brief)
   // Staged attachments: pasting/dropping/picking a file adds a PREVIEW to the
   // composer, sent together with the text on submit.
@@ -2352,8 +2360,8 @@
     bind:this={composerEl}
     class="draft"
     class:autofit={AUTOFIT}
-    dir={dirMode || null}
-    style={dirMode ? "unicode-bidi:isolate" : null}
+    dir={draftDirection || null}
+    style={draftDirection ? "unicode-bidi:isolate" : null}
     rows="1"
     placeholder={composerPlaceholder}
     aria-label={composerPlaceholder}

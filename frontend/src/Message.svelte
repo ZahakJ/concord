@@ -1,5 +1,6 @@
 <script module>
   import { replyState, HIDDEN_QUOTE } from "./lib/hidden.js";
+  import { draftDir } from "./lib/bidi.js";
   import { canRevealDeleted as revealOffered, notKept, NOT_KEPT } from "./lib/reveal.js";
   // Holding Shift over the feed swaps Edit, Pin and Delete into the hover
   // toolbar. One listener for the whole app, written to the root as an
@@ -351,7 +352,9 @@
   // (lib/linkcard.js restForDisplay). Copy and edit keep the words as sent.
   const shownText = $derived(card ? restForDisplay(bodyText, card.url) : bodyText);
   const bodyHtml = $derived.by(() => {
-    const html = renderMarkdown(shownText, mentionNames, cemoji, refs, card ? { cardUrl: card.url } : null);
+    // The author's own direction for the whole message (m.dir) wins over the
+    // per-line one (lib/bidi.js).
+    const html = renderMarkdown(shownText, mentionNames, cemoji, refs, { cardUrl: card?.url || "", lineDir: !m.dir });
     return alertHit ? markInHtml(html, alertHit) : html;
   });
 
@@ -1617,8 +1620,8 @@
           <textarea
             class="edit-input"
             class:autofit={EDIT_AUTOFIT}
-            dir={editDir || null}
-            style={editDir ? "unicode-bidi:isolate" : null}
+            dir={(editDir || draftDir(editDraft)) || null}
+            style={editDir || draftDir(editDraft) ? "unicode-bidi:isolate" : null}
             rows="1"
             bind:value={editDraft}
             bind:this={editEl}
