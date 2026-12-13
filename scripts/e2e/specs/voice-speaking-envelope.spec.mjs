@@ -215,7 +215,8 @@ test("the speaking highlight follows each speaker's own voice, smoothly and ever
   await waitFor(async () => (await me.getAttribute("class")).includes("speaking"), { timeout: 10000, message: "Alice speaking again" });
 
   step("expanded: the focused picture carries the same level");
-  await stage.locator(".stage .tile", { hasText: "Alice" }).first().click();
+  // The tile's edge focuses it; its face opens the profile (6fa139a8).
+  await stage.locator(".stage .tile", { hasText: "Alice" }).first().click({ position: { x: 16, y: 16 } });
   const frame = a.page.locator(".focus-frame.speaking");
   await frame.waitFor({ timeout: 10000 });
   const flv = () => frame.evaluate((e) => Number(getComputedStyle(e).getPropertyValue("--lvl")));

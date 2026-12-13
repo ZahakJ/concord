@@ -137,7 +137,8 @@ test("the speaking ring is whole in the full call view, and the mic-off badge is
     assert.ok(m.w >= 24 && m.inside, `the mic-off badge: ${JSON.stringify(m)}`);
 
     step(`${tag}: expanded, the focused picture carries the whole ring`);
-    await bTile.click();
+    // The tile's edge focuses it; its face opens the profile (6fa139a8).
+    await bTile.click({ position: { x: 16, y: 16 } });
     const frame = a.page.locator(".focus-frame");
     await frame.waitFor();
     await waitFor(async () => (await frame.getAttribute("class")).includes("speaking"), { timeout: 30000, message: "speaking in the full view" });
