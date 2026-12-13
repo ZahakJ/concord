@@ -58,6 +58,7 @@ import { formatClock } from "./clockfmt.js";
 import { watchReceipts } from "./receipts.svelte.js";
 import { isBlankText } from "./compose.js";
 import { arrange, canPin, movePin, chatIdOf } from "./chatlist.js";
+import { pinnedChannels, canPinChannel, movePinned } from "./channelpins.js";
 import { isReading, readThrough, attention, addressedToYou, mergeUnreadChunk } from "./readstate.js";
 import {
   step as callStep,
@@ -1835,6 +1836,39 @@ export async function moveChatPin(dm, dir) {
     flash(e);
   }
 }
+
+// ---- pinned guild channels (the sidebar's Pinned section) ----
+// The same private record as a pinned chat, so the same home: the backend's
+// encrypted store, synced only between this account's own devices over the
+// Notes self-group. Never sent to anyone else, never in guild state.
+export const channelPins = () => pinnedChannels(S.guilds, S.chatPrefs);
+
+export async function setChannelPinned(channelId, pinned) {
+  if (!channelId) return;
+  if (pinned) {
+    const can = canPinChannel(channelPins());
+    if (!can.ok) return flash(can.message, "error");
+  }
+  try {
+    await api.setChatPinned(channelId, pinned);
+    await syncChatPrefs();
+  } catch (e) {
+    flash(e);
+  }
+}
+
+// orderChannelPins: ids is the whole pinned list in its new order.
+export async function orderChannelPins(ids) {
+  if (!ids) return;
+  try {
+    await api.setChatPinOrder(ids);
+    await syncChatPrefs();
+  } catch (e) {
+    flash(e);
+  }
+}
+
+export const moveChannelPin = (channelId, dir) => orderChannelPins(movePinned(channelPins(), channelId, dir));
 
 async function syncReadState() {
   try {

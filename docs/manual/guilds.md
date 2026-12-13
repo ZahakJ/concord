@@ -92,13 +92,17 @@ In an **announcement** channel, only members with **Manage messages** or **Manag
 
 Right-click a channel (long-press on a phone) for:
 
-- **Mark as read**, **Notifications** (per channel, or **Use guild default**), **Disappearing messages…**
+- **Mark as read**, **Pin to top** (or **Unpin**), **Notifications** (per channel, or **Use guild default**), **Disappearing messages…**
 - With **Manage channels**: **Change type to…**, **Move to…** a category, **Rename channel**, **Channel settings…**, **Delete channel**.
 - **Who can see this…**: for the owner, and for anyone in a channel that is already restricted.
 
 Channel names are up to 40 characters. **Channel settings…** opens the channel editor. Its **General** page holds the channel's **Name**, **Topic** (up to 300 characters), **Category**, **Slow mode** and **Message history**, and **Delete channel**. Slow mode limits each member to one message per interval, up to 6 hours; members with **Manage messages** or **Manage channels** are exempt. On a desktop, channels can also be dragged between categories. Each category header has buttons to create a channel in it, rename it or delete it.
 
 **Guild settings → Channels** lists every channel in sidebar order under its category, with who can see each. A row opens the same editor, moves the channel up or down within its category, or deletes it.
+
+### Pinned channels
+
+**Pin to top** puts a channel in a **Pinned** section at the top of the channel list, which you see in every guild; up to twelve channels can be pinned, from any guilds. A pin opens its channel, switching guild if it is somewhere else, and while any pin is from a guild other than the one you are in, each carries its guild's small tile. Drag pins to reorder them on a desktop, or focus one and press Alt+Up or Alt+Down; on a phone, long-press a pin for **Move up**, **Move down** and **Unpin**. Pins are yours alone: they sync to your own devices and to nobody else, and are never part of the guild. A pin to a channel that is deleted, or in a guild you leave, disappears.
 
 ### Who can see a channel
 

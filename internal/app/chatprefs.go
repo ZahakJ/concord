@@ -16,6 +16,10 @@ import (
 // the main list. Neither is muting: archived chats still notify by the usual
 // notification rules, and a new message never un-archives.
 //
+// A guild channel can be pinned too (the sidebar's Pinned section): the same
+// record, the same privacy, its own cap. The two kinds share one order-key
+// space; each list sorts only its own kind, so that is harmless.
+//
 // PRIVACY: this is the account's own business. It is held in the encrypted
 // store, shown to every UI session of this backend, and propagated to the
 // account's OTHER devices the way read markers are (readstate.go): a
@@ -29,8 +33,18 @@ import (
 // device lands on the same answer. Cleared facts keep their row as a
 // tombstone, so a late older change cannot resurrect them.
 
-// MaxPinnedChats is the pin cap.
+// MaxPinnedChats is the pin cap for direct chats.
 const MaxPinnedChats = 10
+
+// MaxPinnedChannels is the pin cap for guild channels.
+const MaxPinnedChannels = 12
+
+// Pin kinds: what a pin record is about, for the per-kind cap.
+const (
+	pinNone = iota
+	pinDirect
+	pinChannel
+)
 
 // helloChatPrefs bounds how many records one hello carries (newest stamps).
 const helloChatPrefs = 256
@@ -69,6 +83,37 @@ func (s *Service) isDirectChat(chatID string) bool {
 	return ok && g.Kind == "dm" && !isNotesGuild(*g, s.PublicKey())
 }
 
+// pinKind says what chatID is to the pin rules: a direct chat, a guild
+// channel the sidebar lists (not a thread, which belongs to its forum), or
+// neither (Notes, unknown ids).
+func (s *Service) pinKind(chatID string) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	gid, ok := s.channelToGuild[chatID]
+	if !ok {
+		return pinNone
+	}
+	g, ok := s.guilds[gid]
+	if !ok {
+		return pinNone
+	}
+	if g.Kind == "dm" {
+		if isNotesGuild(*g, s.PublicKey()) {
+			return pinNone
+		}
+		return pinDirect
+	}
+	for _, c := range g.Channels {
+		if c.ID == chatID {
+			if c.Parent != "" || c.Type == "thread" {
+				return pinNone
+			}
+			return pinChannel
+		}
+	}
+	return pinNone
+}
+
 // stampAfter is a stamp that beats an existing one even if our clock is behind.
 func stampAfter(prev int64) int64 {
 	at := time.Now().UnixMilli()
@@ -78,32 +123,39 @@ func stampAfter(prev int64) int64 {
 	return at
 }
 
-// SetChatPinned pins (at the bottom of the pins) or unpins a chat.
+// SetChatPinned pins (at the bottom of the pins) or unpins a chat or a guild
+// channel.
 func (s *Service) SetChatPinned(chatID string, pinned bool) error {
-	if !s.isDirectChat(chatID) {
-		return fmt.Errorf("app: only direct chats can be pinned")
+	kind := s.pinKind(chatID)
+	if pinned && kind == pinNone {
+		return fmt.Errorf("app: only direct chats and guild channels can be pinned")
 	}
 	all, err := s.store.ChatPrefs()
 	if err != nil {
 		return err
 	}
 	cur := all[chatID]
-	if cur.Pinned == pinned && cur.PinAt > 0 {
+	if cur.Pinned == pinned && (cur.PinAt > 0 || !pinned) {
 		return nil
 	}
 	rec := store.ChatPref{Pinned: pinned, PinAt: stampAfter(cur.PinAt)}
 	if pinned {
 		n, top := 0, 0.0
-		for _, r := range all {
+		for id, r := range all {
 			if r.Pinned {
-				n++
+				if s.pinKind(id) == kind {
+					n++
+				}
 				if r.PinKey > top {
 					top = r.PinKey
 				}
 			}
 		}
-		if n >= MaxPinnedChats {
+		if kind == pinDirect && n >= MaxPinnedChats {
 			return fmt.Errorf("app: you can pin up to %d chats; unpin one first", MaxPinnedChats)
+		}
+		if kind == pinChannel && n >= MaxPinnedChannels {
+			return fmt.Errorf("app: you can pin up to %d channels; unpin one first", MaxPinnedChannels)
 		}
 		rec.PinKey = top + 1
 	}
