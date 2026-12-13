@@ -125,6 +125,7 @@ function reportTransport(up) {
 let probeMisses = 0;
 export async function probeCore(timeoutMs = 6000) {
   if (wailsBindings() || typeof fetch !== "function") return true;
+  if (keyHeld) return false; // proveCore is already asking, without the key
   const headers = { "Content-Type": "application/json" };
   if (apiToken) headers["Authorization"] = `Bearer ${apiToken}`;
   const ac = new AbortController();
@@ -140,7 +141,10 @@ export async function probeCore(timeoutMs = 6000) {
     reportTransport(true);
     return true;
   } catch {
-    if (++probeMisses >= 2) reportTransport(false);
+    if (++probeMisses >= 2) {
+      reportTransport(false);
+      holdKey();
+    }
     return false;
   } finally {
     clearTimeout(timer);
@@ -159,7 +163,9 @@ async function call(name, ...args) {
   if (b && typeof b[name] === "function") {
     return b[name](...args);
   }
-  // Browser transport.
+  // Browser transport. Not a word with the key until whatever answers on the
+  // port has shown it holds the key too (holdKey).
+  if (keyHeld) await coreProven();
   const headers = { "Content-Type": "application/json" };
   if (apiToken) headers["Authorization"] = `Bearer ${apiToken}`;
   let res;
@@ -174,6 +180,7 @@ async function call(name, ...args) {
     // connection, a dropped socket, DNS. That is the core being gone, not this
     // particular call failing.
     reportTransport(false);
+    holdKey();
     throw offlineError();
   }
   reportTransport(true);
@@ -913,6 +920,7 @@ const reopenWatchers = new Set();
 
 function sse() {
   if (!eventSource) {
+    if (keyHeld) return { addEventListener() {}, removeEventListener() {}, close() {}, readyState: 2 };
     const qs = new URLSearchParams();
     if (apiToken) qs.set("token", apiToken);
     qs.set("client", clientID);
@@ -942,6 +950,10 @@ function sse() {
     es.addEventListener("error", () => {
       if (es !== eventSource) return;
       reportTransport(false);
+      // An EventSource left to itself redials with the key in its address:
+      // to whatever binds the port next, if the core is gone. Hold the key
+      // and let proveCore decide when to dial again.
+      if (holdKey()) return;
       // ...except when it gives up. An EventSource redials only after a
       // dropped or refused connection; an HTTP error answer (a proxy's 502
       // while the core restarts, a 503 from a core still starting) closes it
@@ -954,6 +966,82 @@ function sse() {
     });
   }
   return eventSource;
+}
+
+// ---- the key is not sent to whatever answers next ----
+//
+// While the core is down, anything on this machine may bind its port, and a
+// tab that kept retrying with its bearer key would hand the key to whatever
+// answered first: full access to the account, mnemonic included. So once a
+// connection fails, the tab holds its key: the event stream is closed rather
+// than left to redial with the key in its address, calls wait, and the page
+// asks the port a key-less question instead, POST /hello with a fresh random
+// nonce. Only a server holding the same key can answer it with
+// HMAC-SHA256(key, label || nonce) (internal/httpapi/hello.go). When the
+// answer checks out the key goes out again and the stream is redialled; an
+// answer that does not is a core with another key, or not a core at all, and
+// either way it is the stale-key path below, which never sends the key.
+let keyHeld = false;
+let provenWaiters = [];
+const HELLO_LABEL = "concord-hello-v1\0";
+function holdKey() {
+  if (keyHeld) return true;
+  if (!keyCanGoStale() || !apiToken || keyGone || !globalThis.crypto?.subtle) return false;
+  keyHeld = true;
+  clearTimeout(redialTimer);
+  redialTimer = null;
+  const es = eventSource;
+  eventSource = null;
+  es?.close();
+  proveCore();
+  return true;
+}
+function coreProven() {
+  return new Promise((resolve) => provenWaiters.push(resolve));
+}
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function helloAnswer() {
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(24)));
+  let r;
+  try {
+    r = await fetch(`${apiBase}/hello`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nonce }),
+      cache: "no-store",
+    });
+  } catch {
+    return "down";
+  }
+  if (r.status === 502 || r.status === 503 || r.status === 504) return "down"; // a proxy over a core still starting
+  let proof = "";
+  try {
+    proof = (await r.json())?.proof || "";
+  } catch {
+    /* not a core */
+  }
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(apiToken), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const want = hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(HELLO_LABEL + nonce)));
+  return proof === want ? "ours" : "other";
+}
+async function proveCore() {
+  let wait = 500;
+  for (;;) {
+    const a = await helloAnswer();
+    if (a === "ours") break;
+    if (a === "other") {
+      staleKey();
+      return;
+    }
+    await new Promise((r) => setTimeout(r, wait));
+    wait = Math.min(wait * 2, 4000);
+  }
+  keyHeld = false;
+  probeMisses = 0;
+  const w = provenWaiters;
+  provenWaiters = [];
+  for (const resolve of w) resolve();
+  sse(); // its `open` takes the bar away and is a reopen like any other
 }
 
 // ---- a key that stopped working ----
@@ -1071,7 +1159,7 @@ export function on(event, handler) {
   };
   if (!streamListeners.has(event)) streamListeners.set(event, new Set());
   streamListeners.get(event).add(listener);
-  sse().addEventListener(event, listener);
+  if (!keyHeld) sse().addEventListener(event, listener);
   return () => {
     streamListeners.get(event)?.delete(listener);
     eventSource?.removeEventListener(event, listener);
