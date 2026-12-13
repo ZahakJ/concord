@@ -13,7 +13,7 @@ test("a reply to a message deleted for you says so in its quote", async ({ world
   const original = await bashir.send(ch.id, "plain words to delete");
   await bashir.sendRaw(ch.id, "an answer underneath", original.id);
   await a.waitForMessage("an answer underneath");
-  const quote = a.messageRow("an answer underneath").locator(".reply-ref .reply-snippet");
+  const quote = a.messageRow("an answer underneath").locator(".reply-ref .ql-snip");
   await waitFor(async () => (await quote.textContent())?.trim() === "plain words to delete", {
     message: "the reply to quote the original first",
   });
