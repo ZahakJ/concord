@@ -78,12 +78,15 @@ A few things work differently on a phone. Discovery of other devices on the same
 
 The single-file build is a local web server with the app built in. When it starts, it listens on `127.0.0.1:8787`, prints the address, and opens your default browser on it. The address includes an access token, new on each launch, that the page stores and then removes from the address bar; other programs on the machine cannot use the app's interface without it.
 
-Two environment variables change this:
+Three environment variables change this:
 
 | Variable | Effect |
 |---|---|
 | `CONCORD_WEB_ADDR` | Listen on another address and port instead of `127.0.0.1:8787` |
 | `CONCORD_NO_OPEN` | Do not open a browser. The printed address (with its token) is the way in. |
+| `CONCORD_WEB_HOSTS` | Further host names to accept, separated by commas, for reaching Concord by a LAN or mesh name or through a reverse proxy: `mybox.local` accepts that name on any port, `concord.example.com:443` only on that port. |
+
+Concord answers only requests addressed to an IP address or `localhost`. A web page cannot then point a name of its own at your machine and talk to Concord as if it were Concord's page (DNS rebinding). A name you list in `CONCORD_WEB_HOSTS` is let in the same way, so list only names you control.
 
 `concord --version` prints the version and which build it is, and `concord --help` lists every variable the build reads. Both exit straight away without opening your profile, and so do the same flags on the desktop app, which does not install itself to answer them.
 

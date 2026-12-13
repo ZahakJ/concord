@@ -77,7 +77,7 @@ func TestHelloShortKeyIsNotAnswered(t *testing.T) {
 // name as Host, and is refused on every route; the loopback names and IP
 // literals on the listened port pass.
 func TestHostGuard(t *testing.T) {
-	h := HostGuard("127.0.0.1:8787", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	h := HostGuard("127.0.0.1:8787", nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	for host, want := range map[string]int{
 		"127.0.0.1:8787":         200,
 		"localhost:8787":         200,
@@ -97,6 +97,32 @@ func TestHostGuard(t *testing.T) {
 			if w.Code != want {
 				t.Errorf("Host %q %s: status %d, want %d", host, path, w.Code, want)
 			}
+		}
+	}
+}
+
+// CONCORD_WEB_HOSTS: listed names pass, by name alone or name:port, in any
+// case; anything else still does not.
+func TestHostGuardAllowList(t *testing.T) {
+	list := ParseHosts("MyBox.local, concord.example.com:443 tail.net")
+	h := HostGuard("127.0.0.1:8787", list, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for host, want := range map[string]int{
+		"mybox.local:8787":        200,
+		"MYBOX.LOCAL":             200,
+		"concord.example.com:443": 200,
+		"concord.example.com":     403,
+		"concord.example.com:80":  403,
+		"tail.net:9999":           200,
+		"evil.example:8787":       403,
+		"mybox.local.evil:8787":   403,
+		"127.0.0.1:8787":          200,
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/rpc", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("Host %q: status %d, want %d", host, w.Code, want)
 		}
 	}
 }

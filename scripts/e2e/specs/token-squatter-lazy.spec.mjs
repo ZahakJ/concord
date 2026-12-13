@@ -39,7 +39,7 @@ async function squat(port, status) {
 const leaked = (seen, key) => seen.filter((s) => s.auth.includes(key) || s.url.includes(key) || s.body.includes(key));
 const chunks = (seen) => seen.filter((s) => s.url.startsWith("/assets/") || s.url.startsWith("/steal")).map((s) => s.url);
 
-test("a dialog opened while a squatter holds the port waits for the real core: its chunk never comes from the squatter", async ({ world, assert, step }) => {
+test("a dialog opened while a squatter holds the port waits for the real core: its chunk never comes from the squatter", async ({ world, assert, step, waitFor }) => {
   const [alice, bob] = await world.peers(2, { names: ["Alice", "Bob"] });
   await world.guild({ name: "Workshop", members: [alice, bob] });
   const dm = await world.dm(alice, bob);
@@ -61,11 +61,18 @@ test("a dialog opened while a squatter holds the port waits for the real core: i
   step("the real core is back: the tab comes back, and its lazy code loads from the core");
   await alice.start();
   await alice.unlock();
-  // A new core run reloads the tab (api.js), which drops the waiting dialog.
-  await a.openDM("Bob");
-  await a.waitForMessage(dm.greeting);
-  await a.page.keyboard.press("Control+/");
-  await a.page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor({ timeout: 30000 });
+  // A new core run reloads the tab when its stream reopens, which may land
+  // after any one key press: press until the dialog is up.
+  const dialog = a.page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await waitFor(
+    async () => {
+      if (await dialog.isVisible().catch(() => false)) return true;
+      await a.composer().waitFor({ timeout: 5000 }).catch(() => {});
+      await a.page.keyboard.press("Control+/").catch(() => {});
+      return dialog.waitFor({ timeout: 3000 }).then(() => true, () => false);
+    },
+    { timeout: 60000, message: "the shortcuts dialog never opened once the core was back" },
+  );
 });
 
 test("once the port is shown not to be the core, lazy code is refused for good", async ({ world, assert, step }) => {
