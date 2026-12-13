@@ -627,6 +627,13 @@ export const api = {
     sending(channelID);
     return call("SendFile", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, sendId);
   },
+  // A video with its poster frame (lib/poster.js): mode is "clean", "asis" or
+  // "droptext", the poster a JPEG data URL, w×h and durMs what the renderer
+  // measured.
+  sendVideo: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", mode = "clean", poster = "", w = 0, h = 0, durMs = 0, sendId = "") => {
+    sending(channelID);
+    return call("SendVideo", channelID, dataURL, filename, replyTo, stampFor(channelID, text), dir, mode, poster, w, h, durMs, sendId);
+  },
   // A video or HEIC photo the core could not clean, after the person chose to
   // send it as it is (lib/mediastrip.js).
   sendFileAsIs: (channelID, dataURL, filename, replyTo = "", text = "", dir = "", sendId = "") => {

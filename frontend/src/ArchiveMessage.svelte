@@ -28,6 +28,8 @@
   import Attachment from "./Attachment.svelte";
   import FileAttachment from "./FileAttachment.svelte";
   import VideoAttachment from "./VideoAttachment.svelte";
+  import AudioAttachment from "./AudioAttachment.svelte";
+  import { isVoiceClip } from "./lib/voicemsg.js";
   import { renderMarkdown } from "./lib/markdown.js";
   import { highlightCode } from "./lib/highlight.js";
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
@@ -157,6 +159,8 @@
     {#each files as tok (tok.blobId)}
       {#if tok.mime?.startsWith("video/")}
         <VideoAttachment {channelId} {tok} />
+      {:else if tok.mime?.startsWith("audio/") && !isVoiceClip(tok)}
+        <AudioAttachment {channelId} {tok} />
       {:else}
         <FileAttachment {channelId} {tok} />
       {/if}

@@ -68,7 +68,7 @@ test("without an audio sink, clips and voice messages arrive as files, not playe
   step("a page on a healthy engine plays them inline, as before");
   const ok = await alice.open();
   await ok.openChannel("general", "Clips");
-  await ok.page.locator(".vid-embed").first().waitFor();
+  await ok.page.getByTestId("video-player").first().waitFor();
   await waitFor(async () => (await ok.page.locator(".feed video").count()) === 1, { message: "the clip's player" });
   assert.equal(await ok.page.getByText("Plays outside Concord").count(), 0, "no note on a healthy engine");
   await ok.close();
@@ -86,7 +86,7 @@ test("without an audio sink, clips and voice messages arrive as files, not playe
   // Long enough for the clip's IntersectionObserver and any fetch to have run.
   await a.page.waitForTimeout(1500);
   assert.equal(await a.page.locator("video, audio").count(), 0, "no media element in the page");
-  assert.equal(await a.page.locator(".vid-embed, .vm").count(), 0, "no inline player");
+  assert.equal(await a.page.locator(".vp, .ap, .vm").count(), 0, "no inline player");
   assert.equal(await made(a), 0, "no media element made at all");
   await shot(a, "media as files");
 });

@@ -31,6 +31,8 @@
   import FileAttachment from "./FileAttachment.svelte";
   import VoiceMessage from "./VoiceMessage.svelte";
   import VideoAttachment from "./VideoAttachment.svelte";
+  import AudioAttachment from "./AudioAttachment.svelte";
+  import { isVoiceClip } from "./lib/voicemsg.js";
   import PollView from "./PollView.svelte";
   import AnnouncementView from "./AnnouncementView.svelte";
   import { parsePoll } from "./lib/polls.js";
@@ -1751,8 +1753,10 @@
       {#each files as tok (tok.blobId)}
         {#if tok.v === 2}
           <LargeFileCard channelId={m.channelId} {tok} sender={m.sender} own={isOwn} />
-        {:else if tok.mime?.startsWith("audio/")}
+        {:else if isVoiceClip(tok)}
           <VoiceMessage channelId={m.channelId} {tok} />
+        {:else if tok.mime?.startsWith("audio/")}
+          <AudioAttachment channelId={m.channelId} {tok} />
         {:else if tok.mime?.startsWith("video/")}
           <VideoAttachment channelId={m.channelId} {tok} sender={m.sender} />
         {:else}

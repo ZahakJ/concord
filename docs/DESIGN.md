@@ -2182,6 +2182,30 @@ and TIFF, raw, JPEG XL and JPEG 2000 pictures are held for the person's choice
 the core (`FileGoesAsIs`, from the file's first 64 KiB) and shows a line
 saying so before the send.
 
+**A video carries its own poster.** While a video waits in the composer, the
+renderer draws a poster from its first good frame (`frontend/src/lib/poster.js`:
+a few moments in the first seconds are tried and the first that is neither
+near-black nor flat wins), at most 960 pixels on its long edge, and measures
+the clip's size and length. `SendVideo` cleans the poster like any picture,
+holds it to 512 KiB and 1920 pixels a side from its header alone (it is never
+decoded in the core), seals it as a blob of its own and names it in a rider
+right after the unchanged file token (`internal/app/poster.go`):
+
+    [file](concord://file/v1/...)[lp](concord://lp/v1/<base64url JSON>)
+    JSON: [{"po":"<video blob id>","i":{"b":"<poster blob id>","k":"<keys>","t":"jpeg"},"w":640,"h":360,"d":6041}]
+
+The `[lp]` rider is the retired link-preview form: every release since v0.61
+removes it wherever a body is shown and draws nothing from it, and those
+releases' stores already read `i.b` out of it as a blob the message names
+(`store.BlobIDsIn`), so an older member keeps and serves the poster while
+showing the video as it always did. A video sent before the poster was ready,
+or by an older build, has none, and the player shows the clip's own first
+frame. With a poster the player fetches nothing until the video is played.
+The players themselves (`VideoAttachment.svelte`, `AudioAttachment.svelte`)
+paint playback position from a requestAnimationFrame loop that runs only
+while something plays, straight into a CSS variable, with no per-frame
+component state.
+
 ---
 
 ## 12. Assets: why nothing is fetched at runtime

@@ -307,6 +307,23 @@ const (
 )
 
 func (s *Service) sendFile(channelID, dataURL, filename, replyTo, text, dir string, mode sendMode, sendID string) (domain.Message, error) {
+	return s.sendFileWith(channelID, dataURL, filename, replyTo, text, dir, mode, nil, sendID)
+}
+
+// SendVideo is SendFile for a video the composer has drawn a poster frame
+// for (poster.go): the poster is sealed beside the video and named by a rider
+// after its token, so the player shows a frame before the video is fetched.
+// mode is "clean", "asis" or "droptext", as for SendStagedFile. A poster that
+// is not a small picture is left out; the video goes regardless.
+func (s *Service) SendVideo(channelID, dataURL, filename, replyTo, text, dir, mode, poster string, w, h int, durMS int64, sendID ...string) (domain.Message, error) {
+	m, ok := map[string]sendMode{"": sendClean, "clean": sendClean, "asis": sendAsIs, "droptext": sendDropText}[mode]
+	if !ok {
+		return domain.Message{}, fmt.Errorf("app: unknown send mode %q", mode)
+	}
+	return s.sendFileWith(channelID, dataURL, filename, replyTo, text, dir, m, &videoPoster{dataURL: poster, w: w, h: h, durMS: durMS}, oneID(sendID))
+}
+
+func (s *Service) sendFileWith(channelID, dataURL, filename, replyTo, text, dir string, mode sendMode, poster *videoPoster, sendID string) (domain.Message, error) {
 	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
 		mime, plain, err := prepareFile(dataURL, mode)
 		if err != nil {
@@ -319,6 +336,9 @@ func (s *Service) sendFile(channelID, dataURL, filename, replyTo, text, dir stri
 		filename := clampBytes(filename, maxFilenameLen)
 		token := fmt.Sprintf("[file](concord://file/v1/%s/%s/%d/%s/%s)",
 			blobID, keys, len(plain), b64url.EncodeToString([]byte(mime)), b64url.EncodeToString([]byte(filename)))
+		if poster != nil && strings.HasPrefix(mime, "video/") {
+			token += s.posterRider(blobID, *poster)
+		}
 		return s.sendCore(channelID, withText(token, text), "", replyTo, "", dir, nil, true, id)
 	})
 }

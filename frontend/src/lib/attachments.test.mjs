@@ -17,6 +17,7 @@ import {
   fileLabel,
   parseAttachTokens,
   parseFileTokens,
+  parsePosters,
   placeholderName,
   displayFileName,
   forgetAttachments,
@@ -185,6 +186,32 @@ eq(placeholderName({ name: "" }), "", "a v1 token has no name and gets no line")
   assert(cachedAttachment(img) === "" && cachedAttachment(card) === "", "the gallery no longer draws them");
   assert(attachmentCached(other), "another message's picture stays");
   eq(forgetAttachments(""), 0, "an empty body drops nothing");
+}
+
+// ---- video posters (internal/app/poster.go) ----
+{
+  const b64u = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const vid = "c".repeat(64);
+  const pid = "d".repeat(64);
+  const keys = "K".repeat(75);
+  const mime = Buffer.from("video/mp4").toString("base64url");
+  const name = Buffer.from("clip.mp4").toString("base64url");
+  const token = `[file](concord://file/v1/${vid}/${keys}/1234/${mime}/${name})`;
+  const rider = (o) => `[lp](concord://lp/v1/${b64u(o)})`;
+  const [f] = parseFileTokens(`${token}${rider([{ po: vid, i: { b: pid, k: keys, t: "jpeg" }, w: 1920, h: 1080, d: 12500 }])}\nlook`);
+  eq(f.poster?.blobId, pid, "the rider after a video token is its poster");
+  eq(f.poster?.w, 1920, "with the measured width");
+  eq(f.poster?.durMs, 12500, "and length");
+  eq(parseFileTokens(token)[0].poster, null, "no rider, no poster");
+  for (const [bad, why] of [
+    [[{ po: vid, i: { b: pid, k: keys, t: "svg+xml" } }], "a type a picture token cannot have"],
+    [[{ po: vid, i: { b: vid, k: keys, t: "jpeg" } }], "the video itself as its poster"],
+    [[{ po: "x", i: { b: pid, k: keys, t: "jpeg" } }], "a bad video id"],
+  ]) {
+    eq(parsePosters(`${token}${rider(bad)}`).size, 0, `refused: ${why}`);
+  }
+  const odd = parsePosters(rider([{ po: vid, i: { b: pid, k: keys, t: "jpeg" }, w: -4, h: 1e9, d: "long" }])).get(vid);
+  eq(odd.w + odd.h + odd.durMs, 0, "odd sizes and lengths are dropped, the poster kept");
 }
 
 if (failures) {

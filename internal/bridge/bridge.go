@@ -2647,6 +2647,17 @@ func (b *Bridge) SendAttachment(channelID, dataURL string, w, h int, replyTo str
 	return appsvc.AttachBlobID(msg.Content), nil
 }
 
+// SendVideo sends a video with the poster frame the composer drew for it
+// (see app.SendVideo). mode is "clean", "asis" or "droptext".
+func (b *Bridge) SendVideo(channelID, dataURL, filename, replyTo, text, dir, mode, poster string, w, h int, durMS int64, sendID ...string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	_, err = svc.SendVideo(channelID, dataURL, filename, replyTo, text, dir, mode, poster, w, h, durMS, sendID...)
+	return err
+}
+
 // EditAttachment re-points one of this peer's own image messages at a newly
 // sealed picture, and returns the new blob's id. One message in, one message
 // out — see app.EditAttachment for why this isn't "send then delete".
@@ -4982,6 +4993,9 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "SendAttachment":
 		return b.SendAttachment(argStr(args, 0), argStr(args, 1), argInt(args, 2), argInt(args, 3), argStr(args, 4),
 			argBool(args, 5), argStr(args, 6), argStr(args, 7), argStr(args, 8), argStr(args, 9), argStr(args, 10))
+	case "SendVideo":
+		return nil, b.SendVideo(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5),
+			argStr(args, 6), argStr(args, 7), argInt(args, 8), argInt(args, 9), argInt64(args, 10), argStr(args, 11))
 	case "EditAttachment":
 		return b.EditAttachment(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3), argInt(args, 4))
 	case "FetchAttachment":
