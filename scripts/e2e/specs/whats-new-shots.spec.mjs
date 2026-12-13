@@ -6,6 +6,11 @@ import { test, sleep } from "../harness.mjs";
 
 async function openDeck(peer, { viewport, theme }) {
   const app = await peer.open({ viewport, colorScheme: theme, prefs: { theme }, unlock: false });
+  return showDeck(app, peer);
+}
+
+// Loads the page and brings up the deck, as a first start after an update.
+async function showDeck(app, peer) {
   const { page } = app;
   await page.goto(`${peer.url}/?t=${peer.token}`, { waitUntil: "domcontentloaded" });
   await page.evaluate(() => localStorage.setItem("concord.seenVersion", "0.0.1"));
@@ -62,9 +67,12 @@ for (const [viewport, theme] of [
     await app.page.evaluate((t) => (document.documentElement.dataset.ground = t), other);
     await waitFor(async () => (await shotState(app.page))?.src.endsWith(`-${other}.webp`), { message: "the shot to follow the theme" });
 
-    // A shot that cannot load gives the slide back to the drawing.
+    // A shot that cannot load gives the slide back to the drawing. The deck
+    // is loaded again for it: a release may have a single feature, and the
+    // one on screen has its picture already.
     await app.page.route(/\/releases\/.*\.webp$/, (r) => r.fulfill({ status: 404, body: "" }));
-    await app.page.locator(".wn .dots .dot").nth(2).click();
+    await showDeck(app, alice);
+    await app.page.locator(".wn .dots .dot").nth(1).click();
     await waitFor(async () => (await app.page.locator(".wn .slide.feature .float").count()) === 1, { message: "the drawing to stand in" });
     assert.equal(app.errors.filter((e) => !/404|Failed to load resource/.test(e)).length, 0, `page errors: ${app.errors.join(" | ")}`);
   });
