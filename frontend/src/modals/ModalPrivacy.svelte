@@ -12,7 +12,7 @@
   import RailShell from "./RailShell.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import ModalWipeDevice from "./ModalWipeDevice.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { api } from "../lib/api.js";
   import { hasOwnStun } from "../lib/callice.js";
@@ -258,14 +258,34 @@
 </script>
 
 <RailShell title="Privacy &amp; safety" here="privacy" {onClose}>
-  <SettingGroup
+  <SettingsSection
     label="What leaves this device"
+    desc="What the people you talk to can see about you."
     info="Two things about your messages in DMs and group DMs are shared, and only there (never in guild channels). Delivered ticks are always on: when a device of the person you wrote to has received and decrypted your message, it tells your devices so, inside the same end-to-end encrypted conversation. Which channels you have read, and when, still stays on your own devices unless you switch on Read receipts below."
   >
+    <SettingRow
+      icon="edit"
+      title="Typing indicators"
+      exposes="On: people you talk to see that you are typing, never what"
+      sub="Show others when you're typing, and see when they are"
+      info="Off by default. When on, people in a conversation with you see while you are typing, and you see when they are. It is only that you are typing: never what, never how much. It works both ways, so with it off you neither send nor see it. It is shared across your own devices. Off on both sides is the norm. Both ways relies on the other person's app: with yours on, someone whose app was changed to ignore their own switch could still see you typing."
+      checked={typing}
+      onclick={toggleTyping}
+    />
+    <SettingRow
+      icon="check"
+      title="Read receipts"
+      exposes="On: people in your DMs see when you have read them"
+      sub="Tell people in DMs when you've read their message — and see when they've read yours"
+      info="Off by default. They go both ways: with this on, your devices tell the sender of a DM or group DM message that you have read it, and you see who has read yours. Switch it off and you stop sending them and stop seeing them; anything others sent you while it was on is discarded. Turning it on never reports what you already read while it was off. It applies to every one of your devices, to DMs and group DMs only, and the receipt travels inside the end-to-end encrypted conversation, rounded to the second. Delivered ticks are separate and always on: they only say a message arrived on a device, not that you looked at it. Both ways relies on the other person's app: with yours on, someone whose app was changed to ignore their own switch could still see that you read their messages."
+      checked={readReceipts}
+      onclick={toggleReadReceipts}
+    />
     {#if LINK_CARDS}
       <SettingRow
         icon="screen"
         title="Preview cards for links you send"
+        exposes="On: each site you link sees your IP when you send"
         sub={cardChoiceNote(cardChoice(S.prefs))}
         info="When on, your device loads a link's page once, at the moment you send it: for YouTube and Vimeo their oEmbed service, for other sites the page and the host of its picture. They see your IP address, as if you had opened the link. The title, the site's name and a small cleaned copy of the picture go inside your encrypted, signed message. People who read it contact nobody: the picture comes from other members like any attachment, and nothing is fetched while you type. Until you choose, it is off: the first link you send goes out as you typed it and the app asks once. This switch is the same choice; set it here and the question is not asked."
         checked={sendingCards(cardChoice(S.prefs))}
@@ -273,29 +293,36 @@
       />
     {/if}
     <SettingRow
-      icon="search"
-      title="Game title search"
-      sub="Suggest real games as you type, from Steam"
-      info="Off by default. The collection editor's suggestions come from Valve's public storefront search, and it asks again as you type — so the title you are halfway through typing reaches Valve, along with your IP and the fact that you were online. Off, the editor still works: type a title and it is added as you wrote it. Nothing is cached and no request is made while this is off. Installs that already had a game collection when this switch arrived keep it on, because they had been using it."
-      checked={S.offDevice.gameSearch}
-      onclick={() => setOffDeviceSearch("gameSearch", !S.offDevice.gameSearch)}
-    />
-    <SettingRow
       icon="spark"
-      title="Game box art"
-      sub="Load real cover images for game collections"
-      info="Off by default. Covers come from Valve's CDN and are fetched by the app itself, so opening a profile that lists games would tell Valve your IP and the moment you were online — without you clicking anything. Off, collections show generated covers instead and nothing leaves the device."
-      checked={S.prefs.gameCovers}
-      onclick={() => setPref("gameCovers", !S.prefs.gameCovers)}
+      title="Rich presence"
+      exposes="On: people who can see you see what is playing"
+      info="Reads what your music player is playing (over MPRIS) and shows it as your status to people who can already see you. Nothing is sent anywhere else."
+      sub={richPresenceSupported
+        ? "Show what you're listening to as your status"
+        : "Not supported on this platform yet"}
+      checked={richPresence}
+      disabled={!richPresenceSupported}
+      onclick={toggleRichPresence}
     />
     <SettingRow
-      icon="search"
-      title="GIF search"
-      sub="Search a GIF service through your rendezvous"
-      info="On by default, because it reaches nobody new. The terms go to the rendezvous you already chose and already route your traffic through; it asks the GIF service on your behalf and sends the pictures back, so the service never sees you and your browser never connects to it. What it costs is that the rendezvous operator can see what you searched for — if that is not a trade you want with whoever runs your node, switch this off. This guild's own GIF pack still works either way: it never leaves your machine."
-      checked={S.offDevice.gifSearch}
-      onclick={() => setOffDeviceSearch("gifSearch", !S.offDevice.gifSearch)}
-    />
+      icon="bell"
+      title="Notification shows"
+      sub="What shows on your lock screen and in the notification shade"
+      info="Concord can only hide what it writes. Your phone may still show that Concord sent something."
+    >
+      <Select
+        label="Notification shows"
+        value={normalizeNotifyMode(S.prefs.notifyShows)}
+        onPick={(v) => setPref("notifyShows", v)}
+        options={NOTIFY_MODES.map((o) => ({ value: o.id, label: o.label }))}
+      />
+    </SettingRow>
+  </SettingsSection>
+
+  <SettingsSection
+    label="Calls"
+    desc="Who learns your IP address when you are on a call."
+  >
     <SettingRow
       icon="lock"
       title="Hide my IP on calls"
@@ -334,6 +361,19 @@
         onclick={toggleOwnRelay}
       />
     {/if}
+    {#if mediaRelay === false}
+      <Caution
+        class="ip-note"
+        text="This rendezvous can't relay calls, so others on a call can still see your IP."
+        detail="The switch starts working if your rendezvous gains a relay."
+      />
+    {/if}
+  </SettingsSection>
+
+  <SettingsSection
+    label="Peeks"
+    desc="What members outside a call can see of it."
+  >
     <SettingRow
       icon="eye"
       title="Let others peek at my screen share"
@@ -362,56 +402,42 @@
       checked={S.prefs.peekHover !== false}
       onclick={() => setPref("peekHover", S.prefs.peekHover === false)}
     />
-    {#if mediaRelay === false}
-      <Caution
-        class="ip-note"
-        text="This rendezvous can't relay calls, so others on a call can still see your IP."
-        detail="The switch starts working if your rendezvous gains a relay."
-      />
-    {/if}
+  </SettingsSection>
+
+  <SettingsSection
+    label="Outside services"
+    desc="Each of these asks a service outside Concord on your behalf."
+  >
     <SettingRow
-      icon="edit"
-      title="Typing indicators"
-      sub="Show others when you're typing, and see when they are"
-      info="Off by default. When on, people in a conversation with you see while you are typing, and you see when they are. It is only that you are typing: never what, never how much. It works both ways, so with it off you neither send nor see it. It is shared across your own devices. Off on both sides is the norm. Both ways relies on the other person's app: with yours on, someone whose app was changed to ignore their own switch could still see you typing."
-      checked={typing}
-      onclick={toggleTyping}
-    />
-    <SettingRow
-      icon="check"
-      title="Read receipts"
-      sub="Tell people in DMs when you've read their message — and see when they've read yours"
-      info="Off by default. They go both ways: with this on, your devices tell the sender of a DM or group DM message that you have read it, and you see who has read yours. Switch it off and you stop sending them and stop seeing them; anything others sent you while it was on is discarded. Turning it on never reports what you already read while it was off. It applies to every one of your devices, to DMs and group DMs only, and the receipt travels inside the end-to-end encrypted conversation, rounded to the second. Delivered ticks are separate and always on: they only say a message arrived on a device, not that you looked at it. Both ways relies on the other person's app: with yours on, someone whose app was changed to ignore their own switch could still see that you read their messages."
-      checked={readReceipts}
-      onclick={toggleReadReceipts}
+      icon="search"
+      title="Game title search"
+      exposes="On: Valve sees what you type and your IP"
+      sub="Suggest real games as you type, from Steam"
+      info="Off by default. The collection editor's suggestions come from Valve's public storefront search, and it asks again as you type — so the title you are halfway through typing reaches Valve, along with your IP and the fact that you were online. Off, the editor still works: type a title and it is added as you wrote it. Nothing is cached and no request is made while this is off. Installs that already had a game collection when this switch arrived keep it on, because they had been using it."
+      checked={S.offDevice.gameSearch}
+      onclick={() => setOffDeviceSearch("gameSearch", !S.offDevice.gameSearch)}
     />
     <SettingRow
       icon="spark"
-      title="Rich presence"
-      info="Reads what your music player is playing (over MPRIS) and shows it as your status to people who can already see you. Nothing is sent anywhere else."
-      sub={richPresenceSupported
-        ? "Show what you're listening to as your status"
-        : "Not supported on this platform yet"}
-      checked={richPresence}
-      disabled={!richPresenceSupported}
-      onclick={toggleRichPresence}
+      title="Game box art"
+      exposes="On: Valve sees your IP when a cover loads"
+      sub="Load real cover images for game collections"
+      info="Off by default. Covers come from Valve's CDN and are fetched by the app itself, so opening a profile that lists games would tell Valve your IP and the moment you were online — without you clicking anything. Off, collections show generated covers instead and nothing leaves the device."
+      checked={S.prefs.gameCovers}
+      onclick={() => setPref("gameCovers", !S.prefs.gameCovers)}
     />
     <SettingRow
-      icon="bell"
-      title="Notification shows"
-      sub="What shows on your lock screen and in the notification shade"
-      info="Concord can only hide what it writes. Your phone may still show that Concord sent something."
-    >
-      <Select
-        label="Notification shows"
-        value={normalizeNotifyMode(S.prefs.notifyShows)}
-        onPick={(v) => setPref("notifyShows", v)}
-        options={NOTIFY_MODES.map((o) => ({ value: o.id, label: o.label }))}
-      />
-    </SettingRow>
-  </SettingGroup>
+      icon="search"
+      title="GIF search"
+      exposes="On: your rendezvous operator sees what you search for"
+      sub="Search a GIF service through your rendezvous"
+      info="On by default, because it reaches nobody new. The terms go to the rendezvous you already chose and already route your traffic through; it asks the GIF service on your behalf and sends the pictures back, so the service never sees you and your browser never connects to it. What it costs is that the rendezvous operator can see what you searched for — if that is not a trade you want with whoever runs your node, switch this off. This guild's own GIF pack still works either way: it never leaves your machine."
+      checked={S.offDevice.gifSearch}
+      onclick={() => setOffDeviceSearch("gifSearch", !S.offDevice.gifSearch)}
+    />
+  </SettingsSection>
 
-  <SettingGroup
+  <SettingsSection
     label="Offline delivery"
     info="Messages that wait for you on a rendezvous while you are offline are sealed to this device. Between updated devices they use a hybrid of ML-KEM-768 and X25519, so recording them today and breaking X25519 later with a quantum computer does not open them. Devices that have not updated still use X25519 alone."
   >
@@ -453,9 +479,9 @@
         </div>
       {/each}
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="Deleted messages">
+  <SettingsSection label="Deleted messages">
     <SettingRow
       icon="trash"
       title="Show deleted messages"
@@ -464,18 +490,9 @@
       checked={S.prefs.showDeleted}
       onclick={() => setPref("showDeleted", !S.prefs.showDeleted)}
     />
-    <SettingRow
-      icon="trash"
-      title={purging ? "Emptying…" : "Empty trash"}
-      sub="Erase every deleted message's retained text"
-      info="Erases the retained text for good, so 'Show original' has nothing left to reveal on this device. This can't be undone."
-      danger
-      disabled={purging}
-      onclick={() => (confirmPurge = true)}
-    />
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup label="People">
+  <SettingsSection label="People">
     <SettingRow
       icon="members"
       title="Message requests"
@@ -494,13 +511,13 @@
       to="blocked"
       from="privacy"
     />
-  </SettingGroup>
+  </SettingsSection>
 
-  <SettingGroup
+  {#if S.isMobile && (bio.available || bio.enrolled)}
+  <SettingsSection
     label="This device"
     info="Everything here is about this one install. Concord has no account database to delete you from — your data is on the devices that hold it, and this is the one you are holding."
   >
-    {#if S.isMobile && (bio.available || bio.enrolled)}
       <SettingRow
         icon="key"
         title="Fingerprint unlock"
@@ -565,7 +582,24 @@
           </div>
         </SettingRow>
       {/if}
-    {/if}
+  </SettingsSection>
+  {/if}
+
+  <SettingsSection
+    label="Danger zone"
+    tone="danger"
+    desc="Both erase for good and ask before they do."
+    info="Everything here is about this one install. Concord has no account database to delete you from — your data is on the devices that hold it, and this is the one you are holding."
+  >
+    <SettingRow
+      icon="trash"
+      title={purging ? "Emptying…" : "Empty trash"}
+      sub="Erase every deleted message's retained text"
+      info="Erases the retained text for good, so 'Show original' has nothing left to reveal on this device. This can't be undone."
+      danger
+      disabled={purging}
+      onclick={() => (confirmPurge = true)}
+    />
     <SettingRow
       icon="trash"
       title="Delete everything on this device"
@@ -574,7 +608,7 @@
       danger
       onclick={() => (confirmWipe = true)}
     />
-  </SettingGroup>
+  </SettingsSection>
 </RailShell>
 
 {#if confirmWipe}

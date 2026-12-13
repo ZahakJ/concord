@@ -26,6 +26,13 @@
     // `info` is the long version: the reasoning, one click away, instead of a
     // paragraph printed under every group.
     info = "",
+    // `tile` draws the icon on a small square (the phone's settings list, where
+    // the icon is how a page is recognised); plain rows keep the bare glyph.
+    tile = false,
+    // `exposes` is one plain sentence on what this setting lets someone else
+    // learn ("Valve sees what you type and your IP"). Privacy rows carry it so
+    // the cost of a switch is on the row, not behind the ⓘ.
+    exposes = "",
     onclick = undefined,
     children = undefined,
   } = $props();
@@ -47,11 +54,12 @@
 
 {#snippet inner()}
   {#if icon}
-    <span class="chip"><Icon name={icon} size={16} /></span>
+    <span class="chip" class:tile aria-hidden="true"><Icon name={icon} size={tile ? 15 : 16} /></span>
   {/if}
   <span class="text">
     <span class="title">{title}{#if info}<InfoDot text={info} label="Why? {title}" />{/if}</span>
     {#if sub}<span class="sub">{sub}</span>{/if}
+    {#if exposes}<span class="exposes"><Icon name="eye" size={12} /><span>{exposes}</span></span>{/if}
   </span>
 {/snippet}
 
@@ -168,6 +176,28 @@
     width: 16px;
     margin-right: calc(-1 * var(--sp-2));
     color: var(--text-muted);
+  }
+  .chip.tile {
+    width: 30px;
+    height: 30px;
+    margin-right: calc(-1 * var(--sp-2));
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+    color: var(--text);
+  }
+  .exposes {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    margin-top: 2px;
+    font-size: var(--fs-small);
+    line-height: 1.4;
+    color: var(--text-muted);
+  }
+  .exposes :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    opacity: 0.8;
   }
   .row.danger .chip {
     color: var(--danger-text);

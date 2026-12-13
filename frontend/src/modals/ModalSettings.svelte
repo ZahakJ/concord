@@ -12,7 +12,8 @@
   // account, the copy you keep, the version you are running, and the way out.
   import { passphraseUsed } from "../lib/passnudge.js";
   import RailShell from "./RailShell.svelte";
-  import SettingGroup from "./SettingGroup.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
+  import SettingsSearch from "./SettingsSearch.svelte";
   import SettingRow from "./SettingRow.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
@@ -27,6 +28,9 @@
   import { errorField, humanError } from "../lib/errors.js";
 
   let { onClose } = $props();
+  // Phone only: the list's search box. While it holds a query the results
+  // stand in for the list.
+  let query = $state("");
   let phrase = $state("");
   let copiedPhrase = $state(false);
   let phraseOpen = $state(false);
@@ -311,29 +315,33 @@
     {/if}
   </svelte:element>
 
-  <!-- PHONE: the whole table, grouped, drilled one page at a time. There is no
-       room for a rail on a 390px sheet and no need for one — a sheet you can
-       flick through IS the overview. Only "Account" is left out, because it is
-       the page you are already standing on. -->
+  <!-- PHONE: search first, then the whole table as cards of rows, drilled one
+       page at a time. There is no room for a rail on a 390px sheet and no need
+       for one — a list you can flick through IS the overview. Only "Account"
+       is left out, because it is the page you are already standing on. -->
   {#if S.isMobile}
-    {#each SETTINGS_GROUPS as g (g.label)}
-      {@const items = g.items.filter((i) => i.kind !== "settings")}
-      {#if items.length}
-        <SettingGroup label={g.label}>
-          {#each items as it (it.kind)}
-            <SettingRow icon={it.icon} title={it.title} sub={it.sub} to={it.kind} from="settings" />
-          {/each}
-        </SettingGroup>
-      {/if}
-    {/each}
+    <SettingsSearch variant="page" bind:query />
+    {#if !query}
+      {#each SETTINGS_GROUPS as g (g.label)}
+        {@const items = g.items.filter((i) => i.kind !== "settings")}
+        {#if items.length}
+          <SettingsSection label={g.label}>
+            {#each items as it (it.kind)}
+              <SettingRow icon={it.icon} tile title={it.title} sub={it.sub} to={it.kind} from="settings" />
+            {/each}
+          </SettingsSection>
+        {/if}
+      {/each}
+    {/if}
   {/if}
 
+  {#if !(S.isMobile && query)}
   <div class="desk-cols">
   <!-- KEEPING IT. The two things that decide whether this account survives the
        machine it is on, said in that order and nowhere else in the app. -->
-  <SettingGroup
+  <SettingsSection
     label="Your safety net"
-    info="There is no server holding a copy of any of this. These two are the whole of your safety net."
+    desc="No server keeps a copy of your account. These are the whole of your safety net."
   >
     <SettingRow
       icon="download"
@@ -414,10 +422,10 @@
         </div>
       </form>
     {/if}
-  </SettingGroup>
+  </SettingsSection>
 
-  <!-- THIS INSTALL. Version and update are one statement, not two sections. -->
-  <SettingGroup label="This install">
+  <!-- ABOUT & UPDATES. Version and update are one statement, not two sections. -->
+  <SettingsSection label="About &amp; updates">
     <div class="upd">
       <div class="upd-head">
         <span class="chip" class:spin-chip={upd.phase === "downloading" || upd.phase === "verifying"}>
@@ -484,19 +492,30 @@
         <span style="width:{upd.phase === 'downloading' || upd.phase === 'verifying' ? upd.percent : 0}%"></span>
       </div>
     </div>
-  </SettingGroup>
-  </div>
+  </SettingsSection>
 
-  <button
-    class="signout"
-    onclick={async () => {
-      await api.logout();
-      location.reload();
-    }}
-  >
-    <Icon name="door" size={15} />
-    Sign out (lock this device)
-  </button>
+  <!-- LEAVING. Signing out locks this device; the passphrase opens it again,
+       so it is a plain action, not a danger-zone one — but it is the last
+       thing on the page and it says exactly what it does. -->
+  <SettingsSection label="Session">
+    <SettingRow
+      icon="door"
+      title="Sign out"
+      sub="Lock Concord on this device. Your passphrase opens it again."
+    >
+      <button
+        class="quiet small-btn signout"
+        onclick={async () => {
+          await api.logout();
+          location.reload();
+        }}
+      >
+        Sign out
+      </button>
+    </SettingRow>
+  </SettingsSection>
+  </div>
+  {/if}
 </RailShell>
 
 <style>
@@ -513,10 +532,13 @@
   .who {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-1) 0 var(--sp-3);
-    border-bottom: 1px solid var(--hairline);
-    background: transparent;
+    gap: var(--sp-4);
+    padding: var(--sp-4);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-lg);
+    background:
+      radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%),
+      color-mix(in srgb, var(--bg-3) 50%, var(--bg-elevated));
     flex: none;
   }
   .who-text {
@@ -527,7 +549,8 @@
     gap: 3px;
   }
   .who-name {
-    font-size: var(--fs-title);
+    font-family: var(--display-font);
+    font-size: var(--fs-display);
     font-weight: 600;
     line-height: 1.15;
     overflow: hidden;
@@ -576,7 +599,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: 0 14px 14px;
+    padding: 0 0 var(--sp-3);
   }
   .form-actions {
     display: flex;
@@ -591,7 +614,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 0 14px 14px;
+    padding: 0 0 var(--sp-3);
   }
   .phrase {
     display: grid;
@@ -658,7 +681,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    padding: 10px 0 0;
+    padding: 0;
   }
   .upd-head {
     display: flex;
@@ -751,24 +774,15 @@
   .desk-cols {
     display: contents;
   }
+  /* The first section follows the account card, not the page header: it is
+     the first child of this wrapper but not the first thing on the page. */
+  .desk-cols > :global(.grp:first-child) {
+    margin-top: var(--sp-3);
+  }
   .signout {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    margin-top: auto;
-    padding: 6px 10px;
-    font-size: var(--fs-small);
-    font-weight: 550;
-    background: transparent;
-    border: 0;
-    border-radius: var(--radius-sm);
-    color: var(--text-muted);
     flex: none;
-    align-self: flex-end;
   }
   .signout:hover {
-    background: color-mix(in srgb, var(--danger) 10%, transparent);
     color: var(--danger-text);
   }
 
@@ -778,10 +792,6 @@
     .phrase {
       grid-template-columns: repeat(2, 1fr);
       gap: 7px;
-    }
-    .signout {
-      width: 100%;
-      min-height: 48px;
     }
     .upd-head {
       flex-wrap: wrap;

@@ -33,6 +33,8 @@
   // The aria-label goes on with it: the label IS the tip, so the two cannot
   // drift, and a rail of nine unnamed buttons had nothing for a screen reader
   // either.
+  import SettingsSearch from "./SettingsSearch.svelte";
+
   const railTip = { side: "right", delay: 80 };
   let collapsed = $state(false);
   $effect(() => {
@@ -42,11 +44,52 @@
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
   });
+
+  // Search. While there is a query the rail shows results in place of the
+  // sections — the same column, so the eye does not travel to a popup — and
+  // an empty box brings the sections straight back.
+  let query = $state("");
+  let searchEl = $state(null);
+  let nav = $state(null);
+
+  // "/" from anywhere in Settings, and Ctrl/⌘+F (which outside a dialog is
+  // message search, and is refused while one covers the app), put the caret in
+  // the box. "/" only when nothing is being typed into.
+  function onWindowKey(e) {
+    if (collapsed || !searchEl) return;
+    const t = e.target;
+    const typing = t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    const mod = e.ctrlKey || e.metaKey;
+    if ((e.key === "/" && !typing && !mod && !e.altKey) || (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f")) {
+      // Only the topmost dialog's rail answers.
+      const dialogs = document.querySelectorAll('[data-modal-overlay] [role="dialog"]');
+      if (!nav || dialogs[dialogs.length - 1] !== nav.closest('[role="dialog"]')) return;
+      e.preventDefault();
+      searchEl.focus();
+      searchEl.select();
+    }
+  }
+
+  // ↑/↓ (and Home/End) walk the sections; Enter and Space are the buttons'
+  // own. Tab still steps through them one at a time, as before.
+  function onNavKey(e) {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    const items = [...(nav?.querySelectorAll("button.r-item") || [])];
+    const at = items.indexOf(document.activeElement);
+    if (at < 0) return;
+    e.preventDefault();
+    const n = items.length;
+    const next = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (at + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+    items[next].focus();
+  }
 </script>
 
-<!-- Plain buttons, one tab stop each: this is a list of links, not a toolbar,
-     and Tab walking it is exactly what the eight rows it replaces did. -->
-<nav class="rail" aria-label="Settings sections" data-nav-rail>
+<svelte:window onkeydown={onWindowKey} />
+
+<!-- Plain buttons, one tab stop each: this is a list of links, not a toolbar.
+     ↑/↓ also walk it. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<nav class="rail" aria-label="Settings sections" data-nav-rail bind:this={nav} onkeydown={onNavKey}>
   <!-- Whose settings these are. Not decoration: the account is the thing every
        one of these pages is about, and on a device with several linked it is
        the only place that says which one you are looking at. -->
@@ -56,42 +99,48 @@
       emoji={S.identity.emoji}
       color={S.identity.color}
       image={S.identity.avatar}
-      size={32}
+      size={36}
     />
     <span class="who-text">
       <span class="who-name">{S.displayName || S.identity.displayName || "Your account"}</span>
-      <span class="who-sub">Your account</span>
+      <span class="who-sub">Settings</span>
     </span>
   </div>
 
-  {#each SETTINGS_GROUPS as g (g.label)}
-    <div class="grp">
-      <div class="glabel">{g.label}</div>
-      {#each g.items as it (it.kind)}
-        <button
-          class="r-item"
-          class:here={here === it.kind}
-          aria-current={here === it.kind ? "page" : undefined}
-          aria-label={collapsed ? it.title : undefined}
-          use:tooltip={collapsed ? railTip : undefined}
-          onclick={() => switchPanel(it.kind)}
-        >
-          <span class="mark" aria-hidden="true"></span>
-          <Icon name={it.icon} size={16} />
-          <span class="r-title">{it.title}</span>
-        </button>
-      {/each}
-    </div>
-  {/each}
+  {#if !collapsed}
+    <SettingsSearch bind:query bind:input={searchEl} />
+  {/if}
+
+  {#if !query}
+    {#each SETTINGS_GROUPS as g (g.label)}
+      <div class="grp" role="group" aria-label={g.label}>
+        <div class="glabel" aria-hidden="true">{g.label}</div>
+        {#each g.items as it (it.kind)}
+          <button
+            class="r-item"
+            class:here={here === it.kind}
+            aria-current={here === it.kind ? "page" : undefined}
+            aria-label={collapsed ? it.title : undefined}
+            use:tooltip={collapsed ? railTip : undefined}
+            onclick={() => switchPanel(it.kind)}
+          >
+            <span class="tile" aria-hidden="true"><Icon name={it.icon} size={15} /></span>
+            <span class="r-title">{it.title}</span>
+          </button>
+        {/each}
+      </div>
+    {/each}
+  {/if}
 </nav>
 
 <style>
-  /* The rail of a railed dialog: 224px, recessed from the pane (--bg-1 mixed
-     into the raised ground) behind a hairline. Who it is about at the top,
-     then groups in sentence case and 32px rows. */
+  /* The rail: recessed from the pane (--bg-1 mixed into the raised ground)
+     behind a hairline. Who it is about, the search box, then the sections:
+     a quiet tile per page, and the page you are on lit in the accent. */
   .rail {
     display: flex;
     flex-direction: column;
+    gap: var(--sp-3);
     padding: var(--sp-4) var(--sp-3);
     background: color-mix(in srgb, var(--bg-1) 55%, var(--bg-elevated));
     border-right: 1px solid var(--hairline);
@@ -101,8 +150,8 @@
   .who {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-1) var(--sp-2) var(--sp-2);
+    gap: 10px;
+    padding: 0 var(--sp-1);
     min-width: 0;
     flex: none;
   }
@@ -112,8 +161,10 @@
     min-width: 0;
   }
   .who-name {
-    font-size: var(--fs-ui);
+    font-family: var(--display-font);
+    font-size: var(--fs-body);
     font-weight: 600;
+    line-height: 1.2;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -126,29 +177,45 @@
   .grp {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     flex: none;
   }
   .glabel {
-    padding: var(--sp-3) var(--sp-2) var(--sp-1);
+    padding: var(--sp-1) var(--sp-2);
     font-size: var(--fs-small);
     font-weight: 600;
+    letter-spacing: 0.02em;
     color: var(--text-muted);
   }
   .r-item {
-    position: relative;
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: 10px;
     width: 100%;
-    min-height: 34px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--radius-md);
+    min-height: 36px;
+    padding: 0 var(--sp-1);
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-muted);
     text-align: start;
     font-size: var(--fs-ui);
-    font-weight: 400;
+    font-weight: 450;
+    transition:
+      background var(--dur-quick) ease,
+      color var(--dur-quick) ease;
+  }
+  .tile {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+    color: var(--text-muted);
+    transition:
+      background var(--dur-quick) ease,
+      color var(--dur-quick) ease;
   }
   .r-title {
     min-width: 0;
@@ -158,68 +225,56 @@
   }
   @media (pointer: fine) {
     .r-item:hover {
-      background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+      background: color-mix(in srgb, var(--bg-3) 70%, transparent);
+      color: var(--text);
+    }
+    .r-item:hover .tile {
       color: var(--text);
     }
   }
-  /* Where you are: the hover fill made solid, full ink, and a 3px ink bar on
-     the start edge (the fill alone is 1.13:1 on paper). Not the accent: being
-     on a page is not something that needs you. */
+  .r-item:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: -2px;
+  }
+  /* Where you are: the row filled, full ink, and the tile in the accent. */
   .r-item.here {
     background: var(--bg-3);
     color: var(--text);
-    font-weight: 500;
+    font-weight: 550;
   }
-  .mark {
-    position: absolute;
-    left: 0;
-    top: 8px;
-    bottom: 8px;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: var(--text);
-    opacity: 0;
-    transform: scaleY(0.4);
-    transition:
-      opacity var(--dur-quick) var(--ease-out),
-      transform var(--dur-move) var(--ease-spring);
-  }
-  .r-item.here .mark {
-    opacity: 1;
-    transform: none;
+  .r-item.here .tile {
+    background: var(--accent);
+    color: var(--accent-fg);
   }
 
-  /* Narrow windows: the rail keeps its icons and drops its words, and the
-     tooltip is what identifies a glyph then. The group hairlines stay — they
-     cost 1px and they are the whole information architecture. */
+  /* Narrow windows: the rail keeps its tiles and drops its words, and the
+     tooltip is what identifies a glyph then. A guard more than a layout — a
+     phone gets the stacked list instead. */
   @media (max-width: 768px) {
     .rail {
       align-items: center;
       padding: var(--sp-3) 7px var(--sp-4);
     }
-    .who-name,
-    .who-sub,
+    .who-text,
     .glabel,
     .r-title {
       display: none;
     }
     .who {
-      padding: var(--sp-1) 0 var(--sp-2);
+      padding: 0;
       justify-content: center;
     }
     .grp {
-      gap: 3px;
       width: 100%;
     }
     .grp + .grp {
       border-top: 1px solid var(--hairline);
-      margin-top: var(--sp-2);
       padding-top: var(--sp-2);
     }
     .r-item {
       justify-content: center;
       padding: 0;
-      min-height: 36px;
+      min-height: 40px;
     }
   }
 </style>

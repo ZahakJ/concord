@@ -17,6 +17,9 @@
 // `sub` is the phone list's second line and the rail's tooltip: one honest
 // sentence about what is behind the door, never a restatement of the title.
 
+// A new page (Agents, say) is one more entry here: the rail, the phone list
+// and settings search (lib/settingsearch.js, which wants its row titles too)
+// all read this table. docs/SETTINGS-DESIGN.md has the checklist.
 export const SETTINGS_GROUPS = [
   {
     // Not "You": on a phone this list sits under a page already titled You.
