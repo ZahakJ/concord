@@ -44,6 +44,8 @@
     progressPct,
     resultLines,
     clonePlan,
+    diskLine,
+    diskShort,
   } from "../lib/chronicle.js";
 
   let { onClose } = $props();
@@ -551,12 +553,15 @@
       <span class="est-sub">{behind.text || " "}</span>
     </div>
 
+    {#if diskLine(est)}
+      <p class="note" class:err={diskShort(est)} role="note" data-testid="disk-line">{diskLine(est)}</p>
+    {/if}
     {#if S.chronicle}<p class="note" role="note">{replaceNotice(S.chronicle)}</p>{/if}
     <div class="actions">
       <button class="ghost" onclick={() => (step = "bill")}>Back</button>
       <button
         class="primary"
-        disabled={starting || !est?.messages}
+        disabled={starting || !est?.messages || diskShort(est)}
         onclick={() => (S.chronicle ? (askReplace = true) : start())}
       >
         {#if starting}<span class="spin"></span> Starting…{:else}{S.chronicle ? "Replace and import…" : "Import"}{/if}
@@ -576,6 +581,12 @@
     {:else if prog?.phase === "done" && done?.result}
       <div class="sec-head"><h4>Imported</h4></div>
       <ul class="reslist">
+        {#if done.result.attachmentsMissing > 0}
+          <p class="err" role="alert" data-testid="import-missing">
+            <Icon name="alert" size={13} /> {fmtCount(done.result.attachmentsMissing)} of the files this import wrote are not on this
+            device. Members will see those as missing. Free some space and import the archive again.
+          </p>
+        {/if}
         {#each resultLines(done.result) as l (l)}
           <li><Icon name="check" size={12} /> {l}</li>
         {/each}

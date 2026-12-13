@@ -39,6 +39,9 @@ const nonceSize = 24
 // Store is a peer's local encrypted database.
 type Store struct {
 	db *sql.DB
+	// path is the database file, for asking its filesystem how much room is
+	// left (an import checks before writing gigabytes).
+	path string
 	// rdb serves plain reads (see rd). nil until the schema is migrated, and
 	// for a path it cannot open a second time.
 	rdb *sql.DB
@@ -129,7 +132,7 @@ func Open(path string, dataKey []byte) (*Store, error) {
 		return nil, fmt.Errorf("store: set pragmas: %w", err)
 	}
 
-	s := &Store{db: db, chronicleCap: defaultChronicleCap, closing: make(chan struct{})}
+	s := &Store{db: db, path: path, chronicleCap: defaultChronicleCap, closing: make(chan struct{})}
 	copy(s.key[:], dataKey)
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
@@ -3946,7 +3949,7 @@ func maxInt64(a, b int64) int64 {
 // maxAttachmentStore caps the local attachment cache; least-recently-used
 // blobs are evicted past it. Evicting the last replica of a blob is accepted
 // for now — availability spreads to every member who has viewed the image.
-const maxAttachmentStore = 1 << 30 // 1 GiB
+var maxAttachmentStore int64 = 1 << 30 // 1 GiB; a var so tests can lower it
 
 // SaveAttachment stores an attachment blob (already-encrypted ciphertext; the
 // key travels inside the referencing message, never here). Content-addressed
@@ -4026,7 +4029,15 @@ func (s *Store) AttachmentPinned(blobID string) (pinned, ok bool, err error) {
 func (s *Store) evictAttachments() {
 	for i := 0; i < 64; i++ { // hard bound on the loop, just in case
 		var total sql.NullInt64
-		if err := s.rd().QueryRow(`SELECT SUM(size) FROM attachments`).Scan(&total); err != nil || total.Int64 <= maxAttachmentStore {
+		// The cache budget is everything but an importer's own pictures
+		// (import_pins): those are the archive, held for the guild, and are
+		// never evicted. Counting them made a large import evict each picture
+		// it had just stored, before it could be pinned, once the first
+		// gigabyte was in. The planner answers it from idx_attachments_budget: size
+		// sits after the blob in the row, so a scan of the table read every
+		// picture to sum them.
+		if err := s.rd().QueryRow(`SELECT SUM(size) FROM attachments a
+			WHERE a.pinned = 0 OR NOT EXISTS (SELECT 1 FROM import_pins p WHERE p.blob_id = a.blob_id)`).Scan(&total); err != nil || total.Int64 <= maxAttachmentStore {
 			return
 		}
 		res, err := s.db.Exec(

@@ -494,3 +494,18 @@ export function archiveToken(tok) {
   if (t.startsWith("concord://file/")) return `[file](${t})`;
   return t;
 }
+
+// diskShort reports whether an import will not fit on the disk holding
+// Concord's data (diskFree is -1 when that cannot be told).
+export function diskShort(est) {
+  return !!est && est.diskFree >= 0 && est.diskNeeded > est.diskFree;
+}
+
+// diskLine is the room an import needs against the room there is.
+export function diskLine(est) {
+  if (!est || !(est.diskNeeded > 0)) return "";
+  if (!(est.diskFree >= 0)) return `Needs about ${fmtBytes(est.diskNeeded)} on this device.`;
+  if (diskShort(est))
+    return `Needs about ${fmtBytes(est.diskNeeded)} on this device and only ${fmtBytes(est.diskFree)} is free. Free some space, or lower the size limit.`;
+  return `Needs about ${fmtBytes(est.diskNeeded)} on this device; ${fmtBytes(est.diskFree)} free.`;
+}

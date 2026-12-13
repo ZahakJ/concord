@@ -132,6 +132,11 @@ type ChatImportResult struct {
 	// Clone is what the export's guild sidecar made: art, roles, packs, tags.
 	// Nil for an export without one.
 	Clone *CloneReport `json:"clone,omitempty"`
+	// AttachmentsStored is how many of the files the import wrote are held
+	// on this device when it finished, looked up one by one; Missing is the
+	// shortfall, which the result screen reports as a failure.
+	AttachmentsStored  int64 `json:"attachmentsStored"`
+	AttachmentsMissing int64 `json:"attachmentsMissing"`
 }
 
 // ChatImportStatus is what the polling RPC answers.
@@ -251,7 +256,16 @@ func (s *Service) EstimateChatImport(dir string, policy chronimport.Policy) (chr
 	if err != nil {
 		return chronimport.Estimate{}, err
 	}
-	return chronimport.EstimateChatImport(st, chronimport.NormalizePolicy(policy)), nil
+	est := chronimport.EstimateChatImport(st, chronimport.NormalizePolicy(policy))
+	est.DiskNeeded, est.DiskFree = diskNeeded(est), diskFree(s.store.Path())
+	return est, nil
+}
+
+// diskNeeded is what an import writes on this device: its pages, index and
+// sealed files, and a twentieth again for the database's own pages and
+// journal.
+func diskNeeded(est chronimport.Estimate) int64 {
+	return est.TotalBytes + est.TotalBytes/20
 }
 
 // ErrArchiveWouldBeReplaced is ImportChatExport refusing to replace the
@@ -387,6 +401,13 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 				"leave some out and import them as a second archive",
 			len(est.Channels), maxChronicleChannels)
 	}
+	// Refused before a byte is written: an import that fills the disk would
+	// fail partway, with pictures stored and an archive not attached.
+	if need, free := diskNeeded(est), diskFree(s.store.Path()); free >= 0 && need > free {
+		return nil, fmt.Errorf("app: this import needs about %s on this device and the disk holding Concord's data has %s free; "+
+			"free some space, or lower the attachment size limit or leave some kinds of files out",
+			humanBytes(need), humanBytes(free))
+	}
 	if est.Chunks > maxChronicleChunks {
 		return nil, fmt.Errorf(
 			"app: that import would need about %d pages, over the %d an archive can hold; "+
@@ -471,6 +492,12 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		return nil, err
 	}
 
+	// What is actually held, not what was written: every picture and file
+	// the import stored is looked up again.
+	stored, err := s.store.BlobsStored(acc.blobIDs)
+	if err != nil {
+		stored = -1
+	}
 	var chunkBytes int64
 	for _, ct := range chunks {
 		chunkBytes += int64(len(ct))
@@ -484,6 +511,8 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		SkippedDuplicates:     stats.Duplicates,
 		SkippedNotices:        stats.Notices,
 		AttachmentsSealed:     acc.sealed64(),
+		AttachmentsStored:     int64(stored),
+		AttachmentsMissing:    max(0, int64(len(acc.blobIDs)-stored)),
 		AttachmentBytesSealed: acc.sealedBytes,
 		Placeholders:          acc.placeholders,
 		Channels:              len(channels),
@@ -897,6 +926,9 @@ type importAccumulator struct {
 	clone *cloneState
 	// stickerTokens is each sticker picture sealed once, by its source id.
 	stickerTokens map[string]string
+	// blobIDs is every picture and file the import stored, checked against
+	// the store at the end so the result reports what is actually held.
+	blobIDs []string
 
 	byChannel map[string][]chronicleMessage
 	authors   []chronicleAuthor
@@ -1126,11 +1158,11 @@ func (s *Service) importSticker(acc *importAccumulator, st chronimport.StickerRe
 	if err != nil {
 		return "", false
 	}
-	blobID, keys, err := s.sealBlob(raw)
+	blobID, keys, err := s.sealImportedBlob(acc.guildID, raw)
 	if err != nil {
 		return "", false
 	}
-	_ = s.store.PinImportedBlob(acc.guildID, blobID)
+	acc.blobIDs = append(acc.blobIDs, blobID)
 	tok := fmt.Sprintf("concord://attach/v1/%s/%s/%s/%dx%d", blobID, keys, a.Subtype, a.W, a.H)
 	acc.stickerTokens[key] = tok
 	acc.sealed++
@@ -1254,6 +1286,9 @@ func (s *Service) importAttachments(acc *importAccumulator, m *chronimport.Messa
 				tokens = append(tokens, tok)
 				acc.sealed++
 				acc.sealedBytes += sealed
+				if id := tokenBlobID(tok); id != "" {
+					acc.blobIDs = append(acc.blobIDs, id)
+				}
 				continue
 			}
 		}
@@ -1261,6 +1296,17 @@ func (s *Service) importAttachments(acc *importAccumulator, m *chronimport.Messa
 		notes = append(notes, placeholderLine(at, size))
 	}
 	return tokens, notes
+}
+
+// tokenBlobID is the blob id in a concord://attach or concord://file token.
+func tokenBlobID(tok string) string {
+	for _, p := range []string{"concord://attach/v1/", "concord://file/v1/"} {
+		if rest, ok := strings.CutPrefix(tok, p); ok {
+			id, _, _ := strings.Cut(rest, "/")
+			return id
+		}
+	}
+	return ""
 }
 
 // importedBody is an archived message's text: the export's body, sanitized,
@@ -1350,13 +1396,12 @@ func (s *Service) sealImportedFile(guildID string, f *os.File, at chronimport.At
 		}
 		raw, size = clean, int64(len(clean))
 	}
-	blobID, keys, err := s.sealBlob(raw)
+	// Stored pinned in one step. A failure (a full disk, say) drops the file
+	// to a placeholder line rather than writing a token for nothing.
+	blobID, keys, err := s.sealImportedBlob(guildID, raw)
 	if err != nil {
 		return "", 0, false
 	}
-	// Pinning is best-effort: a failure here means the picture is evictable,
-	// not that the import failed.
-	_ = s.store.PinImportedBlob(guildID, blobID)
 
 	if sub != "" {
 		return fmt.Sprintf("concord://attach/v1/%s/%s/%s/0x0", blobID, keys, sub), size, true

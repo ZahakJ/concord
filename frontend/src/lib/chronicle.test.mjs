@@ -26,6 +26,8 @@ import {
   archiveRunStarts,
   clonePlan,
   archiveToken,
+  diskLine,
+  diskShort,
 } from "./chronicle.js";
 import { parseAttachTokens } from "./attachments.js";
 
@@ -325,6 +327,16 @@ ok(
   ok(parseAttachTokens(archiveToken(bare)).length === 1, "archiveToken makes a bare picture token parse");
   ok(archiveToken(`![image](${bare})`) === `![image](${bare})`, "a wrapped token is left alone");
   ok(archiveToken("concord://file/v1/x").startsWith("[file]("), "a file token is wrapped as a file");
+}
+
+// diskLine / diskShort: an import that will not fit is refused before it starts.
+{
+  const GB = 2 ** 30;
+  ok(diskShort({ diskNeeded: 20 * GB, diskFree: 5 * GB }), "20 GB into 5 GB free does not fit");
+  ok(!diskShort({ diskNeeded: 2 * GB, diskFree: 5 * GB }), "2 GB into 5 GB fits");
+  ok(!diskShort({ diskNeeded: 2 * GB, diskFree: -1 }), "unknown free space does not refuse");
+  ok(/only/.test(diskLine({ diskNeeded: 20 * GB, diskFree: 5 * GB })), "the line says how short it is");
+  ok(diskLine({}) === "", "no estimate, no line");
 }
 
 console.log(fails ? `chronicle.js: ${fails} FAILED` : "chronicle.js: all tests passed");

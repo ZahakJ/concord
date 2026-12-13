@@ -97,6 +97,27 @@ func AttachBlobID(content string) string {
 // sealBlob seals plaintext under a fresh random key, stores the content-
 // addressed ciphertext locally, and returns the blob ID and the base64url
 // key||nonce string that a token carries (the key that lets a member decrypt).
+// sealImportedBlob seals a picture an import carries and stores it pinned for
+// the guild in one step (store.SaveImportedBlob): never an evictable cache
+// entry, so a large import keeps every picture it writes.
+func (s *Service) sealImportedBlob(guildID string, plain []byte) (blobID, keys string, err error) {
+	var key [32]byte
+	var nonce [24]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return "", "", err
+	}
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", "", err
+	}
+	ct := secretbox.Seal(nil, plain, &nonce, &key)
+	sum := sha256.Sum256(ct)
+	blobID = hex.EncodeToString(sum[:])
+	if err := s.store.SaveImportedBlob(guildID, blobID, ct); err != nil {
+		return "", "", err
+	}
+	return blobID, b64url.EncodeToString(append(key[:], nonce[:]...)), nil
+}
+
 func (s *Service) sealBlob(plain []byte) (blobID, keys string, err error) {
 	var key [32]byte
 	var nonce [24]byte
