@@ -7,8 +7,13 @@
 // <!-- shot: name +phone -->.
 import fs from "node:fs";
 import path from "node:path";
-import { quietMic, speakingMic } from "./kit.mjs";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { CAST, quietMic, speakingMic } from "./kit.mjs";
 import { avatarURI } from "./avatars.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const CAST_MAYA = CAST.maya.name;
 
 const room = (app, name) => app.page.locator(".channel", { hasText: name }).first();
 
@@ -382,6 +387,120 @@ export const SCENES = [
         await k.waitFor(async () => (await m.page.locator(".dm-draft").count()) >= 1, { message: "the Draft mark in the list" });
         await m.composer().evaluate((e) => e.blur());
         await k.capture(m, "sealed-drafts", { x: 0, y: 0, width: 1180, height: 680 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  // ---- 0.69.12 --------------------------------------------------------------
+  {
+    version: "0.69.12",
+    name: "settings-overview",
+    phone: true,
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      for (const theme of k.THEMES) {
+        for (const phone of [false, true]) {
+          const m = await k.open(maya, { theme, viewport: phone ? "phone" : { width: 1280, height: 860 } });
+          const dlg = await m.openSettings();
+          await dlg.locator("[data-settings-door]").first().waitFor();
+          await m.page.evaluate(() => document.activeElement?.blur());
+          await k.capture(m, "settings-overview", phone ? { x: 0, y: 0, width: 390, height: 844 } : dlg, { phone, settle: 900 });
+          await m.close();
+        }
+      }
+    },
+  },
+  {
+    version: "0.69.12",
+    name: "import-picker",
+    async run(k) {
+      // A home of the scene's own, so the browser lists invented folders and
+      // never the home of whoever takes the pictures.
+      const [maya] = await k.world.peers(1, { names: [CAST_MAYA], start: false });
+      const home = path.join(path.dirname(maya.home), "shot-home");
+      for (const d of ["Desktop", "Documents/scripts", "Music", "Pictures/location-scout", "Downloads/old-installers", "Downloads/night-owls-export"]) {
+        fs.mkdirSync(path.join(home, d), { recursive: true });
+      }
+      fs.writeFileSync(path.join(home, "Downloads", "budget-2027.pdf"), Buffer.alloc(184_000));
+      fs.writeFileSync(path.join(home, "Downloads", "poster-draft.png"), Buffer.alloc(2_400_000));
+      execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", path.join(home, "Downloads", "night-owls-export")], { cwd: ROOT, stdio: "ignore" });
+      // The fixture leaves a file beside the export for the containment test.
+      for (const f of fs.readdirSync(path.join(home, "Downloads"))) {
+        if (!["old-installers", "night-owls-export", "budget-2027.pdf", "poster-draft.png"].includes(f)) fs.rmSync(path.join(home, "Downloads", f), { recursive: true, force: true });
+      }
+      maya.env.HOME = home;
+      for (const x of ["DOWNLOAD", "DOCUMENTS", "DESKTOP"]) maya.env[`XDG_${x}_DIR`] = "";
+      await maya.start();
+      await maya.unlock();
+      await maya.rpc("SetProfile", "Maya Okafor", "", "", "", avatarURI("maya"), "", "", "Sound and story at Northwind.");
+      const g = await k.world.guild({ name: "Night Owls", members: [maya] });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        await m.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
+        await m.dialog().getByText("Import a chat archive").first().click();
+        const d = m.dialog();
+        const list = d.getByRole("listbox", { name: "Folder contents" });
+        await list.waitFor();
+        await d.getByRole("navigation", { name: "Places" }).getByRole("button", { name: "Downloads", exact: true }).click();
+        await k.waitFor(async () => (await d.locator(".crumb.last").innerText()) === "Downloads", { message: "Downloads open" });
+        await list.locator(".row .badge").first().waitFor();
+        // The places list the disks mounted on whatever machine takes the
+        // picture; they are not part of the scene.
+        await d.getByRole("navigation", { name: "Places" }).evaluate((nav) => {
+          for (const b of nav.querySelectorAll("button")) {
+            if (!["Home", "Downloads", "Documents", "Desktop"].includes(b.textContent.trim())) (b.closest("li") || b).remove();
+          }
+        });
+        await m.page.evaluate(() => document.activeElement?.blur());
+        // The import pane, not the whole settings box: its rail runs off the foot.
+        const db = await d.boundingBox();
+        const hb = await d.getByRole("heading", { name: "Import a chat archive" }).boundingBox();
+        const eb = await d.getByRole("button", { name: "Enter a path" }).boundingBox();
+        const x = hb.x - 32;
+        await k.capture(m, "import-picker", { x, y: db.y, width: db.x + db.width - x, height: eb.y + eb.height + 20 - db.y }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.12",
+    name: "invite",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas], channels: ["mixing", "scripts"] });
+      await maya.rpc("SetGuildProfile", g.id, "Northwind", avatarURI("ledger"), "", "");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("general", "Northwind");
+        await m.page.locator("header.chat-head").getByRole("button", { name: "More", exact: true }).click();
+        await m.page.getByRole("menuitem", { name: "Invite people" }).click();
+        const dlg = m.dialog();
+        await dlg.getByRole("button", { name: "Copy invite" }).waitFor({ state: "visible" });
+        await dlg.locator(".qr img").waitFor({ state: "visible" });
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "invite", dlg, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.12",
+    name: "setup-card",
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya] });
+      await maya.rpc("WritePageValues", { [`setup:${g.id}`]: JSON.stringify({ welcome: false, invite: false }) }, []);
+      await maya.rpc("UpsertRole", g.id, "", "Moderators", "#e91e63", 0, 1);
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        const card = m.page.getByRole("region", { name: "Set up this guild" });
+        await card.waitFor();
+        await k.waitFor(async () => /1 of 4 done/.test(await card.innerText()), { timeout: 30000, message: "the role ticked" });
+        await card.getByText("Invite people").waitFor();
+        const cb = await card.boundingBox();
+        await k.capture(m, "setup-card", { x: 0, y: 0, width: cb.x + cb.width + 16, height: Math.min(820, cb.y + cb.height + 200) }, { settle: 900 });
         await m.close();
       }
     },
