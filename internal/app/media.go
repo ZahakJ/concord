@@ -18,9 +18,18 @@ func (s *Service) MediaPage(channelID string, tab mediatok.Tab, cursor string, l
 	if tab != mediatok.TabVisual && tab != mediatok.TabFiles {
 		return nil, "", fmt.Errorf("app: no such gallery tab")
 	}
-	items, next, err := s.store.MediaPage(channelID, tab, store.ParseMediaCursor(cursor), limit)
+	if limit <= 0 || limit > store.MediaPageMax {
+		limit = store.MediaPageMax
+	}
+	cur := store.ParseMediaCursor(cursor)
+	items, next, err := s.store.MediaPage(channelID, tab, cur, limit)
 	if err != nil {
 		return nil, "", err
+	}
+	// The imported archive's pictures and files, in the same order under the
+	// same cursor (chronmedia.go).
+	if arc := s.archiveMedia(channelID, tab); len(arc) > 0 {
+		items, next = mergeMediaPage(items, next, arc, cur, limit)
 	}
 	return items, next.String(), nil
 }
@@ -28,7 +37,22 @@ func (s *Service) MediaPage(channelID string, tab mediatok.Tab, cursor string, l
 // MediaCounts is the size of each gallery tab of a conversation, by sender
 // (store.MediaCounts); the bridge leaves out blocked senders.
 func (s *Service) MediaCounts(channelID string) ([]store.MediaCount, error) {
-	return s.store.MediaCounts(channelID)
+	cs, err := s.store.MediaCounts(channelID)
+	if err != nil {
+		return nil, err
+	}
+	// The archive's items count under no sender: an archived author is a
+	// name, never a member anyone can block.
+	n := map[mediatok.Tab]int{}
+	for _, it := range s.archiveMedia(channelID, 0) {
+		n[mediatok.TabOf(it.Item.Kind)]++
+	}
+	for _, tab := range []mediatok.Tab{mediatok.TabVisual, mediatok.TabFiles} {
+		if n[tab] > 0 {
+			cs = append(cs, store.MediaCount{Tab: tab, N: n[tab]})
+		}
+	}
+	return cs, nil
 }
 
 // RecentMax caps the attach menu's "Recent" strip.

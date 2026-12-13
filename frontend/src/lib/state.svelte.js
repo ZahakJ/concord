@@ -272,6 +272,10 @@ export const S = $state({
   archiveLoading: false,
   archiveReachedStart: false,
   archiveMetered: false,
+  // archiveNewerGap: the archive rows on screen are a window opened at a
+  // point in the middle (jumpToArchived), and later archived messages sit
+  // between them and the live history.
+  archiveNewerGap: false,
   // restarting: a self-update restart is in flight; the app shows a full-bleed
   // "right back" curtain so the outgoing version is never visible mid-swap.
   restarting: false,
@@ -2061,6 +2065,7 @@ function clearArchive() {
   S.archiveLoading = false;
   S.archiveReachedStart = false;
   S.archiveMetered = false;
+  S.archiveNewerGap = false;
 }
 
 // refreshChronicle loads the active guild's archive index. Absence is the
@@ -2140,6 +2145,83 @@ export async function loadArchiveOlder(allowMetered = false) {
     S.archiveLoading = false;
   }
   return prepended;
+}
+
+// loadArchiveNewer reads on below a window jumpToArchived opened: the next
+// page after the newest archive row on screen. Appended below the reader, so
+// nothing on screen moves.
+export async function loadArchiveNewer(allowMetered = false) {
+  const guildID = S.activeGuildId;
+  const chan = archiveChannel();
+  if (!guildID || !chan || S.archiveLoading || !S.archiveNewerGap || !S.archiveRows.length) return 0;
+  S.archiveLoading = true;
+  try {
+    const after = S.archiveRows[S.archiveRows.length - 1].nano;
+    const page = await api.chronicleMessagesAfter(guildID, chan.id, after, 100, allowMetered);
+    if (S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
+    if (page?.metered) {
+      S.archiveMetered = true;
+      return 0;
+    }
+    const newer = page?.messages || [];
+    const have = new Set(S.archiveRows.map((r) => r.id).filter(Boolean));
+    const fresh = newer.filter((r) => !r.id || !have.has(r.id));
+    if (fresh.length) S.archiveRows = [...S.archiveRows, ...fresh];
+    if (newer.length < 100 || fresh.length === 0) S.archiveNewerGap = false;
+    return fresh.length;
+  } catch (err) {
+    flash(err);
+    return 0;
+  } finally {
+    S.archiveLoading = false;
+  }
+}
+
+// jumpToArchived opens an archived message where it sits in its channel's
+// archive: a picture or file from the Media tab. The live history is paged to
+// its start (the archive sits above it), and the archive is opened as a
+// window ending at the message, with "Show later archived messages" below it
+// to read on; scrolling up pages further back as usual.
+export async function jumpToArchived(channelId, archiveId, nano) {
+  if (channelId && channelId !== S.activeChannelId && !(await jumpToChannel(channelId))) {
+    flash("You're not in that conversation");
+    return false;
+  }
+  const ch = S.activeChannelId;
+  for (let i = 0; i < 100 && S.feedLoading && S.activeChannelId === ch; i++) await sleep(50);
+  jumping = true;
+  try {
+    for (let p = 0; p < JUMP_MAX_PAGES && !S.feedReachedStart && !S.historyError; p++) {
+      await loadOlder();
+      if (S.activeChannelId !== ch) return false;
+    }
+    const chan = archiveChannel();
+    const guildID = S.activeGuildId;
+    if (!S.feedReachedStart || !chan || !guildID) {
+      flash("Scroll up in the channel to reach that message", "info");
+      return false;
+    }
+    if (!S.archiveRows.some((r) => r.id === archiveId)) {
+      for (let i = 0; i < 100 && S.archiveLoading; i++) await sleep(50);
+      // A microsecond past the message: the time crosses JSON as a double,
+      // which keeps about a quarter of a microsecond at present-day epochs.
+      const page = await api.chronicleMessages(guildID, chan.id, Number(nano) + 1000, 100, true);
+      if (S.activeChannelId !== ch) return false;
+      const rows = page?.messages || [];
+      if (!rows.some((r) => r.id === archiveId)) {
+        flash("That archived message isn't on this device yet", "info");
+        return false;
+      }
+      S.archiveRows = rows;
+      S.archiveReachedStart = rows.length < 100;
+      S.archiveNewerGap = true;
+    }
+    await tick();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return scrollToMessage(archiveId, true);
+  } finally {
+    jumping = false;
+  }
 }
 
 // isMentionOfSelf answers "does this message address me?" — the same question
@@ -2666,8 +2748,8 @@ export function flashChannel(id) {
   return true;
 }
 
-export function scrollToMessage(id) {
-  const sel = `[data-msg-id="${CSS.escape(id)}"]`;
+export function scrollToMessage(id, archived = false) {
+  const sel = archived ? `[data-arc-id="${CSS.escape(id)}"]` : `[data-msg-id="${CSS.escape(id)}"]`;
   const el = feedEl?.querySelector(sel);
   if (el) {
     landOn(el);
@@ -2676,7 +2758,7 @@ export function scrollToMessage(id) {
   // Not rendered: it may still be loaded and simply outside the feed's window.
   // Asking the feed to bring it back answers both questions at once — false here
   // still means "that message isn't loaded yet", which is what callers report.
-  if (!feedReveal?.(id)) return false;
+  if (!feedReveal?.(archived ? `arc:${id}` : id)) return false;
   // A jump into a part of the thread that was not rendered is not a smooth
   // scroll from where we are: the distance is a spacer, there is nothing in it
   // to scroll past, and gliding across it drags the window along behind and

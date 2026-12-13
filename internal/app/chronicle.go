@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -1084,6 +1085,8 @@ func (s *Service) guildChronicle(guildID string) (chronicleManifest, string, boo
 
 // ChronicleInfo describes a guild's archive, or the zero view when it has none.
 func (s *Service) ChronicleInfo(guildID string) (ChronicleView, error) {
+	// The gallery's index of the archive, built ahead of the first Media tab.
+	go s.warmArchiveMedia(guildID)
 	m, id, ok := s.guildChronicle(guildID)
 	if !ok {
 		return ChronicleView{}, nil
@@ -1220,14 +1223,85 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 	if opened == 0 && lastErr != nil {
 		return nil, lastErr
 	}
+	// Back into reading order.
+	for i, j := 0, len(picked)-1; i < j; i, j = i+1, j-1 {
+		picked[i], picked[j] = picked[j], picked[i]
+	}
+	return s.archivePageViews(guildID, chronicleID, m, picked, byID), nil
+}
+
+// ChronicleMessagesAfter is the page AFTER a point in a channel's archive:
+// up to limit messages newer than afterNano, in reading order. The feed uses
+// it below a jump into the middle of the archive (a picture opened from the
+// Media tab), to read on towards the present.
+func (s *Service) ChronicleMessagesAfter(guildID, channelID string, afterNano int64, limit int, allowMetered bool) ([]ChronicleMessageView, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	m, chronicleID, ok := s.guildChronicle(guildID)
+	if !ok {
+		return nil, fmt.Errorf("app: this guild has no archive")
+	}
+	var refs []chronicleChunkRef
+	for _, c := range m.Chunks {
+		if c.Channel == channelID && c.LastNano > afterNano {
+			refs = append(refs, c)
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].FirstNano < refs[j].FirstNano })
+	var picked []chronicleMessage
+	byID := map[string]chronicleMessage{}
+	opened := 0
+	var lastErr error
+	for _, ref := range refs {
+		ct, err := s.chronicleChunk(guildID, ref.ID, allowMetered)
+		if err != nil {
+			if errors.Is(err, ErrChronicleMetered) {
+				return nil, err
+			}
+			lastErr = err
+			continue
+		}
+		msgs, err := openChronicleChunk(ct, ref.Keys)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		opened++
+		for _, msg := range msgs {
+			if msg.ID != "" {
+				byID[msg.ID] = msg
+			}
+		}
+		for _, msg := range msgs {
+			if msg.Nano <= afterNano {
+				continue
+			}
+			picked = append(picked, msg)
+			if len(picked) >= limit {
+				break
+			}
+		}
+		if len(picked) >= limit {
+			break
+		}
+	}
+	if opened == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	return s.archivePageViews(guildID, chronicleID, m, picked, byID), nil
+}
+
+// archivePageViews draws a page of archived messages, in reading order, with
+// the reply quotes the opened pages can resolve.
+func (s *Service) archivePageViews(guildID, chronicleID string, m chronicleManifest, picked []chronicleMessage, byID map[string]chronicleMessage) []ChronicleMessageView {
 	// The pictures of this page: pinned if held, and remembered so a picture
 	// fetched for it is pinned when it arrives, within the bounds.
 	s.noteChroniclePictures(guildID, chronicleID, picked)
 
 	roles := s.guildRolesSnapshot(guildID)
 	out := make([]ChronicleMessageView, 0, len(picked))
-	for i := len(picked) - 1; i >= 0; i-- { // back into reading order
-		msg := picked[i]
+	for _, msg := range picked {
 		v := archiveView(m, msg, roles)
 		if t, ok := byID[msg.ReplyTo]; ok && msg.ReplyTo != "" {
 			if t.Author >= 0 && t.Author < len(m.Authors) {
@@ -1240,7 +1314,7 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 		}
 		out = append(out, v)
 	}
-	return out, nil
+	return out
 }
 
 // archiveView is one archived message as the UI draws it, without its reply quote.
@@ -1437,35 +1511,37 @@ func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSe
 		return out, err
 	}
 
+	// The held pages, newest first, are opened and scanned a batch at a
+	// time in parallel (a page is a secretbox open, a gunzip and a JSON
+	// decode, independent of every other), and the batch's hits are taken in
+	// page order, so the answer is the one a serial scan gives. A batch is a
+	// few pages per worker: once the hits are in, at most one batch was
+	// opened for nothing.
+	var todo []chronicleChunkRef
 	for _, ref := range refs {
-		if !held[ref.ID] {
-			continue // not on this device: counted as unsearched by omission
+		if held[ref.ID] {
+			todo = append(todo, ref)
 		}
-		if len(out.Hits) >= limit {
-			// Enough hits. Keep counting what this device holds, because the
-			// honesty line is about coverage, but from the index: opening a
-			// page only to count it was most of the cost of every search that
-			// matched anything.
-			out.Searched += int64(ref.Count)
-			continue
-		}
-		if out.Searched >= maxChronicleSearchMessages {
-			out.Truncated = true
-			break
-		}
+	}
+	workers := min(max(runtime.NumCPU()/2, 1), 4)
+	type pageHits struct {
+		n    int
+		hits []ChronicleSearchHit
+	}
+	scan := func(ref chronicleChunkRef) pageHits {
 		ct, ok, err := s.store.ChronicleChunkStale(ref.ID)
 		if err != nil || !ok {
-			continue // not on this device: counted as unsearched by omission
+			return pageHits{}
 		}
 		msgs, err := openChronicleChunk(ct, ref.Keys)
 		if err != nil {
-			continue
+			return pageHits{}
 		}
-		out.Searched += int64(len(msgs))
+		ph := pageHits{n: len(msgs)}
 		ch := chans[ref.Channel]
 		for i := len(msgs) - 1; i >= 0; i-- {
 			msg := msgs[i]
-			if msg.Content == "" || !strings.Contains(strings.ToLower(msg.Content), q) {
+			if msg.Content == "" || !containsFold(msg.Content, q) {
 				continue
 			}
 			hit := ChronicleSearchHit{
@@ -1476,11 +1552,56 @@ func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSe
 				hit.Author = m.Authors[msg.Author].Name
 				hit.Avatar = m.Authors[msg.Author].Avatar
 			}
-			out.Hits = append(out.Hits, hit)
-			if len(out.Hits) >= limit {
+			ph.hits = append(ph.hits, hit)
+			if len(ph.hits) >= limit {
 				break
 			}
 		}
+		return ph
+	}
+	for start := 0; start < len(todo); {
+		if len(out.Hits) >= limit {
+			// Enough hits. Keep counting what this device holds, because the
+			// honesty line is about coverage, but from the index: opening a
+			// page only to count it was most of the cost of every search that
+			// matched anything.
+			for _, ref := range todo[start:] {
+				out.Searched += int64(ref.Count)
+			}
+			break
+		}
+		if out.Searched >= maxChronicleSearchMessages {
+			out.Truncated = true
+			break
+		}
+		end := min(start+workers*2, len(todo))
+		batch := todo[start:end]
+		res := make([]pageHits, len(batch))
+		var wg sync.WaitGroup
+		next := make(chan int)
+		for w := 0; w < min(workers, len(batch)); w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range next {
+					res[i] = scan(batch[i])
+				}
+			}()
+		}
+		for i := range batch {
+			next <- i
+		}
+		close(next)
+		wg.Wait()
+		for _, ph := range res {
+			out.Searched += int64(ph.n)
+			for _, h := range ph.hits {
+				if len(out.Hits) < limit {
+					out.Hits = append(out.Hits, h)
+				}
+			}
+		}
+		start = end
 	}
 	sort.Slice(out.Hits, func(i, j int) bool { return out.Hits[i].Nano > out.Hits[j].Nano })
 	if out.Searched > out.Total {
@@ -1513,4 +1634,33 @@ func (s *Service) SetChroniclePinned(guildID string, pinned bool) error {
 // device keeps. Pinned pages are exempt and uncounted.
 func (s *Service) SetChronicleCacheLimit(bytes int64) {
 	s.store.SetChronicleCap(bytes)
+}
+
+// containsFold reports whether s contains the lower-case q, ignoring case,
+// without allocating a lowered copy of s when s is plain ASCII (most chat).
+func containsFold(s, q string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), q)
+		}
+	}
+	if len(q) > len(s) {
+		return false
+	}
+	for i := 0; i+len(q) <= len(s); i++ {
+		j := 0
+		for ; j < len(q); j++ {
+			c := s[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != q[j] {
+				break
+			}
+		}
+		if j == len(q) {
+			return true
+		}
+	}
+	return false
 }
