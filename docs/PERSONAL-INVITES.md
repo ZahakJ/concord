@@ -1395,7 +1395,7 @@ owner confirms by hand; its fields, its signed string and its checks are in
 MIGRATION-DISCORD 2.2 to 2.4. It is the first kind built. A `hand` entry may
 lack `discord` and `discordId` when the owner has no author map; its unit for
 8.3 is then the author index. The table may also carry two optional top-level
-fields defined there: `declined` (claim ids) and `look` (MIGRATION-DISCORD
+fields defined there: `declined` (member, claim id and claim time) and `look` (MIGRATION-DISCORD
 2.10). An unlink for `hand` evidence carries an empty Discord user id and the
 claim id as its evidence id.
 

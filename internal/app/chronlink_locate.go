@@ -106,7 +106,13 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest) ([]chronic
 		sp.hi = max(sp.hi, c.LastNano)
 		spans[c.Channel] = sp
 	}
-	acc := &importAccumulator{dir: dir, seen: map[string]int{}}
+	// The same two roots the import used (importChatExport): channel files
+	// resolve against the export root, and avatars are read only from the
+	// asset root, which for a single exported file is its own media folder
+	// and never the folder the file was saved in.
+	root := chronimport.ExportRoot(dir)
+	assets := chronimport.AssetRoot(dir)
+	acc := &importAccumulator{dir: root, assets: assets, seen: map[string]int{}}
 	var entries []authorMapEntry
 	read := map[string]bool{}
 	server := ""
@@ -120,7 +126,7 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest) ([]chronic
 			continue
 		}
 		for _, rel := range cs.Files {
-			path := filepath.Join(dir, rel)
+			path := filepath.Join(root, rel)
 			_, err := chronimport.Walk(path, func(h chronimport.Header) error {
 				if server == "" && discordIDRe.MatchString(h.Guild.ID) {
 					server = h.Guild.ID
@@ -143,7 +149,7 @@ func (s *Service) rebuildAuthorTable(dir string, m chronicleManifest) ([]chronic
 					return nil
 				}
 				before := len(acc.authors)
-				i := acc.authorIndex(msg.Author, func() string { return s.importedAvatar(dir, msg.Author) })
+				i := acc.authorIndex(msg.Author, func() string { return s.importedAvatar(acc.assets, msg.Author) })
 				if len(acc.authors) > before {
 					e := authorMapEntry{Index: i, Key: msg.Author.Key(), Name: msg.Author.Name, Display: msg.Author.Display(), Bot: msg.Author.IsBot, First: nano / 1e9}
 					if i == acc.overflow && acc.overflow != 0 {

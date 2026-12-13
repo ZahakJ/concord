@@ -166,6 +166,16 @@ for the member's Discord username (optional, a hint for the owner), and says:
 > Rule** wrote in Benzene on Discord. He confirms it by hand. Members will see
 > the link and that he confirmed it. Your profile does not change. You can
 > withdraw at any time.
+>
+> If you are linked, every member of Benzene can see the Discord username you
+> type here and the Discord username and user id the export recorded for
+> Malikovnikov's Rule.
+
+The second paragraph is not optional: a linked entry carries `discordTyped`,
+and, when the owner has an author map, `discord` and `discordId`, in the
+public table (2.4). The field's hint says, too, that the request itself (with
+the typed username) reaches every member's device, and that Concord draws a
+pending request only for the owner and the claimant.
 
 On **Ask to be linked** the client signs, with the account key, the string
 
@@ -174,6 +184,7 @@ On **Ask to be linked** the client signs, with the account key, the string
 guild id (full) | author name as the manifest has it
 | SHA-256 of the author's portrait as the manifest has it (or of nothing)
 | claim id (16 random bytes) | account pubkey | Discord username as typed, lower-cased (may be empty)
+| time the claim was made (unix seconds, 8 bytes big-endian)
 ```
 
 each field length-prefixed, as every signed string in PERSONAL-INVITES 9.1 is.
@@ -187,7 +198,8 @@ The **claim record** is that signature with its fields and two unsigned hints:
 ```json
 { "v": 1, "guild": "<full guild id>", "id": "<claim id>", "key": "<account pubkey>",
   "name": "Malikovnikov's Rule", "portrait": "<sha256 hex>", "discord": "malik",
-  "chronicle": "<archive id>", "author": 12, "sig": "<Ed25519 by the account key>" }
+  "chronicle": "<archive id>", "author": 12, "at": 1797120000,
+  "sig": "<Ed25519 by the account key>" }
 ```
 
 It is gossiped on the guild's meta topic as type `link_claim` and carried in
@@ -201,7 +213,19 @@ and the member need not be. A client stores a claim record only if all hold:
    signed name and portrait hash;
 4. the account has fewer than **4** claims pending in this guild, and the
    guild fewer than **256**;
-5. no stored unlink names this claim id (2.8).
+5. no stored unlink by this key names this claim id (2.8), and neither this
+   key's claim nor the id for every key is spent (confirmed, declined,
+   withdrawn);
+6. `at` is no more than **90 days** ago and no more than a day ahead. A claim
+   is good for 90 days; past that no client stores it, and a pending one
+   leaves the pending set. That bound is what lets a declined claim leave the
+   table's list (2.4) without any client taking it back.
+
+Claims are stored and spent by **guild, account key and claim id** together.
+The id is chosen by the claimant, so another member can sign a claim of his
+own with an id he has seen; that is then a second claim, counted against his
+own four, and nothing he does with it touches the first. The owner's confirm
+and decline name the member with the id.
 
 A pending claim is drawn for two people only: the claimant, on the persona's
 card and under **Link my Discord history**, and the owner, in his queue.
@@ -282,15 +306,22 @@ link table of PERSONAL-INVITES 8.2 (making the entry if there is none):
 
 ```json
 { "kind": "hand", "id": "<claim id>", "accept": "<the claim's signature>",
-  "discordTyped": "malik", "at": 1797120400,
+  "discordTyped": "malik", "at": 1797120000,
   "confirmed": 1797120400, "confirmedBy": "owner",
   "basis": "post", "post": "<server>/<channel>/<message>" }
 ```
 
+`at` is the claim's own signed time: `accept` covers it, and every client
+rebuilds the claim string with it.
+
 and sets the entry's `key`, `author`, and, from the author map when he has
 one, `discord` and `discordId`. Without a map those two are absent and the
 entry's unit for the conflict rules is the author index alone. He signs the
-next edition (`seq` + 1) and gossips it. A hand link is **confirmed from its
+next edition (`seq` + 1, and above every edition he has signed) and gossips
+it. Every client keeps the highest `seq` it has accepted from each signer and
+refuses an older edition from that signer, whoever owns the guild at the
+time: ownership going A, B, A must not let anyone replay an edition A had
+replaced. A hand link is **confirmed from its
 first edition**: the owner's confirmation is what creates it, so it never
 passes through the unconfirmed state an invite link starts in
 (PERSONAL-INVITES 2.7), and the rules about **Not me** and the unconfirmed
@@ -307,10 +338,16 @@ the result a conflict: another key already linked to that persona or that
 Discord id, or another pending claim on it. He must first decline or unlink
 the other. There is no "latest wins".
 
-**Decline** adds the claim id to the table's `declined` list (a new optional
-top-level array, at most 256 ids, oldest dropped first) in the next edition.
-Clients drop a pending claim named there, and the claimant's card says *"Not
-confirmed by Avicenna"*. A declined member may claim again, with a new id.
+**Decline** adds `{ "member": "<fingerprint>", "id": "<claim id>", "at":
+<the claim's at> }` to the table's `declined` list (a new optional top-level
+array, at most 256 entries) in the next edition. It names the member with the
+id, so it never touches another key's claim. Clients drop the pending claim
+named there and keep their own durable mark that it was declined, and the
+claimant's card says *"Not confirmed by Avicenna"*. An entry leaves the list
+only once its claim is past the 90 days of 2.2, when no client would store it
+anyway; a list of 256 claims still fresh refuses a further decline (those
+claims expire on their own). A declined member may claim again, with a new
+id.
 
 What these checks prevent, and what they do not:
 
@@ -401,14 +438,26 @@ Unchanged from PERSONAL-INVITES 2.12 and 8.2; restated for `hand` evidence.
   whatever any later table says. It does not pass through the owner. The
   archived messages stay, as an unclaimed persona's.
 - **The owner unlinks**, at any time, for any reason: the next edition has no
-  entry. It ends a link; it cannot make one. The member's card says *"Unlinked
-  by Avicenna"*.
+  entry. It ends a link; it cannot make one. **It lasts until he restores
+  it**: the member's acceptance is still a valid signature, and an edition
+  carrying the entry again links them again (a client that joins later and
+  never saw the edition without it could not tell the difference). The
+  member's card says *"Unlinked by Avicenna"*, that he can restore it, and
+  offers **Leave this persona**, which signs the member's unlink and ends it
+  for good.
 - The caps are the ones already set: 16 unlinks per account and 8,192 per
   guild, never evicted. An account at its cap can make no further claim in
-  that guild, which is the bound on claim-and-withdraw churn.
+  that guild, which is the bound on claim-and-withdraw churn. **An unlink
+  that names evidence the held table carries under that key, or a claim held
+  from that key, is stored whatever the caps say**: the caps bound only
+  unlinks that name nothing, which is all an attacker joining with fresh keys
+  can mint, and a full table must never refuse a member's withdrawal. The
+  sync inventory of unlinks is one digest per unlink up to 256, and past that
+  a fixed 64 bucket digests; the responder sends every unlink in a bucket that
+  differs.
 
-After either, the persona can be linked again only by a new claim with a new
-id and a new signature.
+After the member's unlink, the persona can be linked to that member again
+only by a new claim with a new id and a new signature.
 
 ### 2.9 Use this name and picture
 
@@ -594,7 +643,7 @@ already imported.**
    produced, `declined`, `look` policy parsed; unlink records with the empty
    Discord id for `hand`. The table is stored, served and verified as raw
    bytes, as manifests are; ingest gates on the effective owner; highest valid
-   `seq` wins.
+   `seq` wins, and no edition older than one seen from its signer is taken.
 2. *Transport.* Meta types `link_table`, `link_claim`, `link_unlink`; the
    three sets in the sync payload and digest, beside `Chronicles`. Any member
    may relay any of them; each proves itself.
@@ -607,8 +656,8 @@ already imported.**
      claim id and code, `ChronicleLinkMine(guild)`,
      `ChronicleLinkWithdraw(guild, claimID)`;
    - owner: `ChronicleLinkQueue(guild)`,
-     `ChronicleLinkConfirm(guild, claimID, basis, pastedText, messageLink)`,
-     `ChronicleLinkDecline(guild, claimID)`,
+     `ChronicleLinkConfirm(guild, member, claimID, basis, pastedText, messageLink)`,
+     `ChronicleLinkDecline(guild, member, claimID)`,
      `ChronicleLinkRemove(guild, author)`,
      `ChronicleLocateExport(guild, dir)`;
    - reading: `ChronicleMessageView` and search hits gain `authorIx` and a

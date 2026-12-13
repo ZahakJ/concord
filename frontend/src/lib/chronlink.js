@@ -102,6 +102,9 @@ export function cardState({ authorIx, links, mine, conflict = false, viewer, sea
     pending: null,
     canClaim: seated && !conflict,
     note: last ? last.state : "",
+    // The claim the note is about: after the owner's unlink, the card offers
+    // to leave it for good.
+    noteClaim: last ? last.claimId : "",
     conflict,
   };
 }

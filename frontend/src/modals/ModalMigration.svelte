@@ -34,7 +34,9 @@
   let authors = $state({}); // index -> ChronicleAuthorView, for the Linked list
 
   // The request being confirmed, and the sheet's answers.
-  let confirming = $state(S.modal?.confirm || "");
+  // The request being confirmed, by member and claim id together: two
+  // accounts may hold claims with one id.
+  let confirming = $state(S.modal?.confirm?.claimId ? S.modal.confirm : null);
   let basis = $state("post");
   let pasted = $state("");
   let msgLink = $state("");
@@ -65,7 +67,7 @@
 
   const queue = $derived(S.chronQueue || []);
   const links = $derived(Object.values(S.chronLinks || {}));
-  const req = $derived(queue.find((q) => q.claimId === confirming) || null);
+  const req = $derived(confirming ? queue.find((q) => q.claimId === confirming.claimId && q.member === confirming.member) || null : null);
   const ready = $derived(
     req
       ? confirmReady({ basis: req.mine ? "self" : basis, mine: req.mine, code: req.code, pasted, link: msgLink, mapServer: located?.discordServer || req.mapDiscordServer || "" })
@@ -75,7 +77,7 @@
   const linkState = $derived(msgLink.trim() ? parseMessageLink(msgLink) : null);
 
   function openConfirm(q) {
-    confirming = q.claimId;
+    confirming = { member: q.member, claimId: q.claimId };
     basis = q.mine ? "self" : "post";
     pasted = "";
     msgLink = "";
@@ -88,10 +90,10 @@
     sending = true;
     sheetErr = "";
     try {
-      await api.chronicleLinkConfirm(S.activeGuildId, req.claimId, req.mine ? "self" : basis, pasted, msgLink);
+      await api.chronicleLinkConfirm(S.activeGuildId, req.member, req.claimId, req.mine ? "self" : basis, pasted, msgLink);
       await refreshChronLinks();
       flash(req.mine ? `You are linked to ${req.name}` : `${req.memberName || "The member"} is linked to ${req.name}`, "success");
-      confirming = "";
+      confirming = null;
     } catch (e) {
       sheetErr = e?.message || String(e);
     } finally {
@@ -108,7 +110,7 @@
       onConfirm: async () => {
         S.modal = { kind: "migration", guildId: S.activeGuildId };
         try {
-          await api.chronicleLinkDecline(S.activeGuildId, q.claimId);
+          await api.chronicleLinkDecline(S.activeGuildId, q.member, q.claimId);
           await refreshChronLinks();
           flash("Request declined", "success");
         } catch (e) {
@@ -176,7 +178,7 @@
   {:else if req}
     <!-- The confirm sheet. -->
     <div class="sheet" data-testid="confirm-sheet">
-      <button type="button" class="back link" onclick={() => (confirming = "")}><Icon name="back" size={12} /> Link requests</button>
+      <button type="button" class="back link" onclick={() => (confirming = null)}><Icon name="back" size={12} /> Link requests</button>
       <div class="pair">
         <div class="side">
           <Avatar name={req.memberName || "?"} image={req.memberAvatar || ""} color={tintFor(req.memberName || "?")} size={44} />
@@ -241,7 +243,7 @@
       {#if !ready.ok && ready.why && (req.mine || basis === "word" || (pasteState === "ok" && linkState?.ok))}<p class="why">{ready.why}</p>{/if}
       {#if sheetErr}<p class="bad" role="alert">{sheetErr}</p>{/if}
       <div class="actions">
-        <button type="button" class="ghost" onclick={() => (confirming = "")}>Cancel</button>
+        <button type="button" class="ghost" onclick={() => (confirming = null)}>Cancel</button>
         <button type="button" class="primary" data-testid="confirm-link"
           disabled={sending || !ready.ok || !!req.warnings?.length || (!req.mine && basis === "post" && !sameAccount)} onclick={doConfirm}>
           {sending ? "Confirming…" : req.mine ? "Link me" : "Confirm link"}
@@ -255,7 +257,7 @@
         <p class="faint-box">No one is waiting. Members ask from an archived author's card, or from <em>Link my Discord history</em> in the guild menu.</p>
       {:else}
         <div class="reqs">
-          {#each queue as q (q.claimId)}
+          {#each queue as q (q.member + q.claimId)}
             <div class="req" data-testid="link-request">
               <div class="req-who">
                 <Avatar name={q.memberName || "?"} image={q.memberAvatar || ""} color={tintFor(q.memberName || "?")} size={36} />

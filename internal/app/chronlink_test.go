@@ -79,11 +79,29 @@ func (c *linkCast) chronID() string { return chronicleIDOf(c.archive) }
 // claimRaw is the raw record of a claim held by s.
 func claimRaw(t *testing.T, s *Service, id string) []byte {
 	t.Helper()
-	row, ok, err := s.store.LinkClaim(id)
-	if err != nil || !ok {
-		t.Fatalf("claim %s not held: %v", id, err)
+	rows, err := s.store.LinkClaims("g1")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return row.Raw
+	for _, r := range rows {
+		if r.ClaimID == id {
+			return r.Raw
+		}
+	}
+	t.Fatalf("claim %s not held", id)
+	return nil
+}
+
+// holder is the fingerprint of the account whose claim with this id the
+// owner's client holds (the first, if several keys hold one id), or "".
+func (c *linkCast) holder(id string) string {
+	rows, _ := c.o.store.LinkClaims("g1")
+	for _, r := range rows {
+		if r.ClaimID == id {
+			return r.KeyFpr
+		}
+	}
+	return ""
 }
 
 func tableRaw(t *testing.T, s *Service) []byte {
@@ -134,7 +152,7 @@ func TestChronLinkGoldenVectors(t *testing.T) {
 	ph := portraitHash("")
 	sum := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
-	cs := claimSigningBytes("guild-1", "Malikovnikov's Rule", ph, claimID, key.PublicKey(), "malik")
+	cs := claimSigningBytes("guild-1", "Malikovnikov's Rule", ph, claimID, key.PublicKey(), "malik", 1797163200)
 	if !bytes.HasPrefix(cs, []byte{0, 0, 0, 29}) || !bytes.Contains(cs, []byte(linkClaimDomain)) {
 		t.Fatalf("claim string does not start with its length-prefixed domain: %x", cs[:8])
 	}
@@ -161,7 +179,7 @@ func TestChronLinkGoldenVectors(t *testing.T) {
 
 // The frozen values. A change here is a change to the wire format.
 const (
-	goldenClaim  = "58de2840b43eb19f7b09acafb40bd3c8b66be8bbdf2bd0d1c48b2b12a9f56edc"
+	goldenClaim  = "f02c49dc6aac17eebe10f08e0a15d1e8c205134fa09a12d9017c9983b2a343b9"
 	goldenCode   = "7RFXO-24J73-CRHKW-ULZON"
 	goldenUnlink = "3288e5a757c34a991e54f4f13de14cba5c0092f89363f99f5a362121bb53ac1a"
 	goldenTable  = "01ff280bb107e3e7388ffcbce691e8f7318d62668c32860fed8df7d0b967c5c7"
@@ -235,7 +253,7 @@ func TestChronLinkTableIngestAuthority(t *testing.T) {
 	c := newLinkCast(t)
 	// The owner links himself.
 	r := c.claim(t, c.o, 0, "")
-	if err := c.o.ChronicleLinkConfirm("g1", r.ClaimID, basisSelf, "", ""); err != nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(r.ClaimID), r.ClaimID, basisSelf, "", ""); err != nil {
 		t.Fatalf("self confirm: %v", err)
 	}
 	good := tableRaw(t, c.o)
@@ -254,10 +272,10 @@ func TestChronLinkTableIngestAuthority(t *testing.T) {
 		t.Fatal("a table signed by a member was stored")
 	}
 	// A non-owner cannot confirm through the RPC either.
-	if err := c.a.ChronicleLinkConfirm("g1", r.ClaimID, basisWord, "", ""); err == nil {
+	if err := c.a.ChronicleLinkConfirm("g1", c.holder(r.ClaimID), r.ClaimID, basisWord, "", ""); err == nil {
 		t.Fatal("a non-owner confirmed a claim")
 	}
-	if err := c.a.ChronicleLinkDecline("g1", r.ClaimID); err == nil {
+	if err := c.a.ChronicleLinkDecline("g1", c.holder(r.ClaimID), r.ClaimID); err == nil {
 		t.Fatal("a non-owner declined a claim")
 	}
 	if err := c.a.ChronicleLinkRemove("g1", 0); err == nil {
@@ -302,10 +320,10 @@ func TestChronLinkTableEntriesDroppedAlone(t *testing.T) {
 	c := newLinkCast(t)
 	ra := c.claim(t, c.a, 0, "ada")
 	rb := c.claim(t, c.b, 1, "grace")
-	if err := c.o.ChronicleLinkConfirm("g1", ra.ClaimID, basisWord, "", ""); err != nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisWord, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.o.ChronicleLinkConfirm("g1", rb.ClaimID, basisWord, "", ""); err != nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(rb.ClaimID), rb.ClaimID, basisWord, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	t0, _ := decodeLinkTable(tableRaw(t, c.o))
@@ -406,7 +424,7 @@ func TestChronLinkTableEntriesDroppedAlone(t *testing.T) {
 	over := t0
 	over.Seq = 200
 	for i := 0; i < maxLinkDeclined+1; i++ {
-		over.Declined = append(over.Declined, strings.Repeat("0", 31)+string("0123456789abcdef"[i%16]))
+		over.Declined = append(over.Declined, linkDecline{Member: c.alice.Fingerprint(), ID: strings.Repeat("0", 31) + string("0123456789abcdef"[i%16]), At: 1})
 	}
 	if c.a.ingestLinkTable("g1", sign(over)) {
 		t.Fatal("a table over the declined cap was stored")
@@ -535,7 +553,7 @@ func TestChronLinkWithdrawIsFinal(t *testing.T) {
 	if q, _ := c.o.ChronicleLinkQueue("g1"); len(q) != 0 {
 		t.Fatalf("a withdrawn claim is still in the queue: %+v", q)
 	}
-	if err := c.o.ChronicleLinkConfirm("g1", r.ClaimID, basisWord, "", ""); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(r.ClaimID), r.ClaimID, basisWord, "", ""); err == nil {
 		t.Fatal("a withdrawn claim was confirmed")
 	}
 	// REPLAY: the withdrawn claim arriving again is refused.
@@ -548,7 +566,7 @@ func TestChronLinkWithdrawIsFinal(t *testing.T) {
 	if r2.ClaimID == r.ClaimID {
 		t.Fatal("a new claim reused the old id")
 	}
-	if err := c.o.ChronicleLinkConfirm("g1", r2.ClaimID, basisWord, "", ""); err != nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(r2.ClaimID), r2.ClaimID, basisWord, "", ""); err != nil {
 		t.Fatalf("confirming the new claim: %v", err)
 	}
 	published := tableRaw(t, c.o)
@@ -582,7 +600,7 @@ func TestChronLinkWithdrawIsFinal(t *testing.T) {
 		t.Fatal("a later edition revived withdrawn evidence")
 	}
 	// The honest owner's client does not re-publish it either.
-	if err := c.o.ChronicleLinkDecline("g1", strings.Repeat("9", 32)); err == nil {
+	if err := c.o.ChronicleLinkDecline("g1", c.alice.Fingerprint(), strings.Repeat("9", 32)); err == nil {
 		t.Fatal("declined a claim that is not pending")
 	}
 	if err := c.o.ChronicleLinkRemove("g1", 0); err == nil {
@@ -628,7 +646,7 @@ func TestChronLinkUnlinkOnlyItsOwnKey(t *testing.T) {
 	if q, _ := c.o.ChronicleLinkQueue("g1"); len(q) != 1 {
 		t.Fatal("an unlink by another key took Alice's claim out")
 	}
-	if err := c.o.ChronicleLinkConfirm("g1", r.ClaimID, basisWord, "", ""); err != nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(r.ClaimID), r.ClaimID, basisWord, "", ""); err != nil {
 		t.Fatalf("Alice's claim cannot be confirmed: %v", err)
 	}
 	if linkedTo(c.o, 0) != c.alice.Fingerprint() {
@@ -682,19 +700,19 @@ func TestChronLinkConfirmRefusals(t *testing.T) {
 	rb := c.claim(t, c.b, 1, "grace")
 
 	// Another pending claim on the persona: a conflict, refused.
-	if err := c.o.ChronicleLinkConfirm("g1", ra.ClaimID, basisWord, "", ""); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisWord, "", ""); err == nil {
 		t.Fatal("confirmed while another claim on the persona was pending")
 	}
 	// A pasted post carrying the other claim's code.
 	paste := "hi! CONCORD-LINK " + rb.Code
-	if err := c.o.ChronicleLinkConfirm("g1", ra.ClaimID, basisPost, paste, "https://discord.com/channels/1/2/3"); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisPost, paste, "https://discord.com/channels/1/2/3"); err == nil {
 		t.Fatal("confirmed from a post carrying another claim's code")
 	}
 	// No code at all.
-	if err := c.o.ChronicleLinkConfirm("g1", ra.ClaimID, basisPost, "it's me", "https://discord.com/channels/1/2/3"); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisPost, "it's me", "https://discord.com/channels/1/2/3"); err == nil {
 		t.Fatal("confirmed from a post carrying no code")
 	}
-	if err := c.o.ChronicleLinkDecline("g1", rb.ClaimID); err != nil {
+	if err := c.o.ChronicleLinkDecline("g1", c.holder(rb.ClaimID), rb.ClaimID); err != nil {
 		t.Fatal(err)
 	}
 	// With an author map, a link from another server is refused.
@@ -705,16 +723,16 @@ func TestChronLinkConfirmRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	paste = "CONCORD-LINK " + strings.ToLower(ra.Code)
-	if err := c.o.ChronicleLinkConfirm("g1", ra.ClaimID, basisPost, paste, "https://discord.com/channels/999/2/3"); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisPost, paste, "https://discord.com/channels/999/2/3"); err == nil {
 		t.Fatal("confirmed from a message link in another server")
 	}
-	if err := c.o.ChronicleLinkConfirm("g1", ra.ClaimID, basisPost, paste, "https://evil.example/channels/555/2/3"); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisPost, paste, "https://evil.example/channels/555/2/3"); err == nil {
 		t.Fatal("confirmed from a link that is not Discord's")
 	}
-	if err := c.o.ChronicleLinkConfirm("g1", ra.ClaimID, basisSelf, "", ""); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisSelf, "", ""); err == nil {
 		t.Fatal("confirmed a member's claim as the owner's own")
 	}
-	if err := c.o.ChronicleLinkConfirm("g1", ra.ClaimID, basisPost, paste, "https://discord.com/channels/555/2/3"); err != nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisPost, paste, "https://discord.com/channels/555/2/3"); err != nil {
 		t.Fatalf("an honest post confirm: %v", err)
 	}
 	v := c.o.guildLinkView("g1")
@@ -730,7 +748,7 @@ func TestChronLinkConfirmRefusals(t *testing.T) {
 	}
 	// A second claim on a linked persona by another key is refused at confirm.
 	rb2 := c.claim(t, c.b, 1, "")
-	if err := c.o.ChronicleLinkConfirm("g1", rb2.ClaimID, basisWord, "", ""); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(rb2.ClaimID), rb2.ClaimID, basisWord, "", ""); err == nil {
 		t.Fatal("confirmed a second key on a linked persona")
 	}
 	// Same Discord account (per the map) on another persona, another key.
@@ -738,7 +756,7 @@ func TestChronLinkConfirmRefusals(t *testing.T) {
 	mraw, _ = json.Marshal(amap)
 	_ = c.o.store.SaveLinkAuthorMap("g1", mraw)
 	rb3 := c.claim(t, c.b, 2, "")
-	if err := c.o.ChronicleLinkConfirm("g1", rb3.ClaimID, basisWord, "", ""); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(rb3.ClaimID), rb3.ClaimID, basisWord, "", ""); err == nil {
 		t.Fatal("confirmed another key on a Discord account already linked")
 	}
 }
@@ -748,10 +766,10 @@ func TestChronLinkSelfLeavesProfileUntouched(t *testing.T) {
 	beforeProfile, _ := json.Marshal(c.o.selfStoredProfile())
 	beforeRec, _, _ := c.o.store.ProfileRecord(c.owner.Fingerprint())
 	r := c.claim(t, c.o, 1, "")
-	if err := c.o.ChronicleLinkConfirm("g1", r.ClaimID, basisWord, "", ""); err == nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(r.ClaimID), r.ClaimID, basisWord, "", ""); err == nil {
 		t.Fatal("the owner's own claim was confirmed on his word, not as his own")
 	}
-	if err := c.o.ChronicleLinkConfirm("g1", r.ClaimID, basisSelf, "", ""); err != nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(r.ClaimID), r.ClaimID, basisSelf, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if linkedTo(c.o, 1) != c.owner.Fingerprint() {
@@ -827,7 +845,7 @@ func TestChronLinkPastedText(t *testing.T) {
 func TestChronLinkRecordsTravelInSync(t *testing.T) {
 	c := newLinkCast(t)
 	r := c.claim(t, c.a, 0, "ada")
-	if err := c.o.ChronicleLinkConfirm("g1", r.ClaimID, basisWord, "", ""); err != nil {
+	if err := c.o.ChronicleLinkConfirm("g1", c.holder(r.ClaimID), r.ClaimID, basisWord, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rb, _ := c.b.ChronicleLinkClaim("g1", c.chronID(), 1, "")

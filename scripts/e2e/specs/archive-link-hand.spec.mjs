@@ -98,7 +98,10 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   const consent = b.page.getByTestId("claim-consent");
   await consent.waitFor();
   assert.ok(/Your profile does not change/.test(await consent.innerText()), "the consent says the profile is untouched");
+  const published = await b.page.getByTestId("claim-published").innerText();
+  assert.ok(/every member/.test(published) && /user id/.test(published), `the sheet says what is published: ${published}`);
   await b.page.locator("#claim-discord").fill("@Grace");
+  await b.page.waitForTimeout(400); // the dialog's entrance
   await shot(b, "claim sheet dark");
   await b.page.getByTestId("claim-ask").click();
   const codeEl = b.page.locator(".modal [data-testid=arc-code], [data-testid=arc-code]").first();
@@ -138,7 +141,8 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   assert.ok(await a.page.getByTestId("confirm-link").isDisabled(), "Confirm is off for a wrong code");
   let refused = false;
   try {
-    await alice.rpc("ChronicleLinkConfirm", g.id, (await alice.rpc("ChronicleLinkQueue", g.id)).find((q) => !q.mine).claimId, "post", "CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA", "https://discord.com/channels/@me/1/2");
+    const other = (await alice.rpc("ChronicleLinkQueue", g.id)).find((q) => !q.mine);
+    await alice.rpc("ChronicleLinkConfirm", g.id, other.member, other.claimId, "post", "CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA", "https://discord.com/channels/@me/1/2");
   } catch {
     refused = true;
   }
@@ -226,7 +230,7 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   assert.ok(spent && spent.state !== "pending" && spent.state !== "linked", `Bashir's claim is over: ${JSON.stringify(spent)}`);
   let again = false;
   try {
-    await alice.rpc("ChronicleLinkConfirm", g.id, spent.claimId, "word", "", "");
+    await alice.rpc("ChronicleLinkConfirm", g.id, bashir.fingerprint, spent.claimId, "word", "", "");
   } catch {
     again = true;
   }
@@ -245,6 +249,23 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await ap.prefs({ theme: "light" });
   await ap.page.waitForTimeout(400);
   await shot(ap, "link requests light phone");
+  await ap.close();
+
+  step("the owner's unlink lasts until he restores it; Leave this persona makes it final");
+  const reask = (await alice.rpc("ChronicleLinkQueue", g.id)).find((q) => q.member === bashir.fingerprint);
+  await alice.rpc("ChronicleLinkConfirm", g.id, reask.member, reask.claimId, "word", "", "");
+  await waitFor(async () => ((await bashir.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Grace"), { message: "Bashir linked again" });
+  await alice.rpc("ChronicleLinkRemove", g.id, grace.index);
+  await waitFor(async () => !((await bashir.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Grace"), { message: "the owner's unlink reaches Bashir" });
+  const bc = await openCard(b, "Grace", assert);
+  await bc.getByTestId("arc-unlinked").waitFor({ timeout: 15000 });
+  await shot(b, "unlinked by the owner dark desktop");
+  await bc.getByRole("button", { name: "Leave this persona" }).click();
+  await b.dialog().getByRole("button", { name: "Leave persona" }).click();
+  await waitFor(async () => (await bashir.rpc("ChronicleLinkMine", g.id)).find((x) => x.claimId === reask.claimId)?.state === "withdrawn", {
+    message: "Bashir's claim withdrawn for good",
+  });
+  await bc.getByTestId("arc-unlinked").waitFor({ state: "detached", timeout: 15000 });
 });
 
 async function openMigrationPhone(app) {
