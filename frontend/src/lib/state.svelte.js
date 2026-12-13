@@ -5547,6 +5547,20 @@ export function publishVoiceState() {
 // deafen and the undeafen that follows it.
 let mutedBeforeDeafen = false;
 
+// copyCallDiagnostics puts the live call's recent SDPs and connection states
+// on the clipboard, for a call that went one-way with another client. It is
+// read from memory on request; nothing is sent anywhere.
+export async function copyCallDiagnostics() {
+  const mesh = S.voice?.mesh;
+  if (!mesh?.diagnostics) return;
+  try {
+    await navigator.clipboard.writeText(mesh.diagnostics());
+    flash("Call diagnostics copied", "success");
+  } catch {
+    flash("Couldn't copy the call diagnostics", "error");
+  }
+}
+
 // retryMic re-asks for the microphone from inside a live call. It is the whole
 // answer to "I plugged the headset in / I allowed it, now what" — without it
 // the only recovery from a listen-only join was to leave and come back, which

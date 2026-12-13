@@ -33,6 +33,7 @@
     callRoster,
     flash,
     retryMic,
+    copyCallDiagnostics,
     keySurface,
     closeCallStage,
     toggleCallStageChat,
@@ -963,6 +964,11 @@
         label: "Audio & video settings",
         icon: "gear",
         onClick: () => (S.modal = { kind: "devices" }),
+      },
+      {
+        label: "Copy call diagnostics",
+        icon: "copy",
+        onClick: copyCallDiagnostics,
       },
     ]);
   }

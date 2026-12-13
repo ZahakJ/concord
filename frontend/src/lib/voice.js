@@ -38,6 +38,15 @@ const TALK_TAIL_MS = 150;
 // slow-but-alive answer isn't stepped on; short enough that a person doesn't
 // finish saying hello into a dead call.
 const OFFER_TIMEOUT_MS = 3000;
+// How long the polite side holds its first offer to a peer, waiting for the
+// impolite side's. Rolling back a first offer breaks the transceiver for good
+// in WebKit and Chromium alike (WebKit bug 329796: the remote track never
+// unmutes, and in Safari that is silence), so the two sides must not both
+// open with an offer. If theirs has not come by then, ours goes.
+const INITIAL_HOLD_MS = 1750;
+// How much "Copy call diagnostics" keeps per connection, in memory only.
+const DIAG_SDPS = 10;
+const DIAG_EVENTS = 60;
 // Re-offers before the tile stops promising and admits it isn't working. Each
 // attempt waits longer than the last (see _tick), so this is ~30s of trying.
 const MAX_NEGOTIATION_ATTEMPTS = 4;
@@ -847,7 +856,12 @@ export class VoiceMesh {
       // attempt; "failed" never heals without an ICE restart.
       const broken =
         cs === "failed" || (cs === "disconnected" && now - (peer.stateSince || now) > 4000);
-      if ((unanswered || broken) && !peer.makingOffer) {
+      // Our offer went unanswered while we sat on one of theirs: the far side
+      // kept its own offer rather than yielding. Yield instead; one of the
+      // two has to, and waiting for it to change its mind wedges the call.
+      if (unanswered && !broken && peer.ignoredOffer && !peer.makingOffer) {
+        this._yield(peerId, peer);
+      } else if ((unanswered || broken) && !peer.makingOffer) {
         // Giving up is only ever said about a connection that has never come
         // up. A live call whose renegotiation keeps going astray still carries
         // the voices, so it keeps trying quietly rather than telling the room
@@ -861,6 +875,58 @@ export class VoiceMesh {
       }
       if (this._statTurn % 2 === 0) this._pollMedia(peerId, peer);
       this._emitStatus(peerId, peer);
+    }
+  }
+
+  // _yield drops our unanswered offer and answers the one we held back in
+  // glare, with the candidates that came with it.
+  async _yield(peerId, peer) {
+    const offer = peer.ignoredOffer;
+    const cands = peer.ignoredCands || [];
+    peer.ignoredOffer = null;
+    peer.ignoredCands = [];
+    peer.ignoreOffer = false;
+    peer.theyRolledBack = false; // they kept theirs; we are the one rolling back
+    const { pc } = peer;
+    try {
+      if (pc.signalingState === "have-local-offer") await pc.setLocalDescription({ type: "rollback" });
+      await pc.setRemoteDescription(offer);
+      const answer = await pc.createAnswer();
+      answer.sdp = this._tune(peer, answer.sdp);
+      await pc.setLocalDescription(answer);
+      this.send(peerId, { description: pc.localDescription });
+      peer.offerSentAt = 0;
+      this._applySenderParams(pc);
+      for (const c of cands) await pc.addIceCandidate(c).catch(() => {});
+      // That was a rollback of ours, and our receiver for their voice may
+      // never unmute now: ask them to send it on a fresh m-line.
+      this.send(peerId, { freshLine: true });
+    } catch (err) {
+      console.warn("voice glare yield", err);
+    }
+  }
+
+  // _freshMicLine moves our voice to a new m-line on this connection. Used
+  // after a first offer was rolled back on either side: the far end's receiver
+  // on the old m-line never unmutes (WebKit bug 329796, and Chromium has the
+  // same latch), and renegotiating that m-line does not mend it; a new one
+  // gets a new transceiver there. The old m-line stays to carry their voice
+  // to us. Once per connection.
+  async _freshMicLine(peerId, peer) {
+    const mic = this._micTrack();
+    const { pc } = peer;
+    if (!mic || peer.freshLine || !pc.getTransceivers) return;
+    const old = pc.getTransceivers().find((t) => t.sender?.track === mic);
+    if (!old) return;
+    peer.freshLine = true;
+    try {
+      await old.sender.replaceTrack(null);
+      old.direction = "recvonly";
+      // Fires negotiationneeded, which makes the offer.
+      pc.addTransceiver(mic, { direction: "sendonly", streams: [this.sendStream || this.localStream] });
+      await this._applySenderParams(pc);
+    } catch (err) {
+      console.warn("voice fresh m-line", err);
     }
   }
 
@@ -1263,7 +1329,9 @@ export class VoiceMesh {
     const { pc } = peer;
 
     try {
-      if (msg.description) {
+      if (msg.freshLine) {
+        this._freshMicLine(from, peer);
+      } else if (msg.description) {
         const offerCollision =
           msg.description.type === "offer" &&
           (peer.makingOffer || pc.signalingState !== "stable");
@@ -1278,9 +1346,28 @@ export class VoiceMesh {
         const inFlight =
           peer.makingOffer || (peer.offerSentAt && Date.now() - peer.offerSentAt < OFFER_TIMEOUT_MS);
         peer.ignoreOffer = !peer.polite && offerCollision && inFlight;
-        if (peer.ignoreOffer) return;
+        if (peer.ignoreOffer) {
+          // The polite side will roll its offer back and answer ours. If
+          // that was its first offer, its receiver for our voice is now one
+          // that never unmutes: once the answer is in, we move our voice to a
+          // fresh m-line (_freshMicLine).
+          if (!peer.everStable) peer.theyRolledBack = true;
+          // Kept, not forgotten: the polite side should roll back and answer
+          // ours, but a peer that keeps its own offer instead would leave
+          // both ends waiting for good. If ours goes unanswered, the watchdog
+          // answers this one (_yield).
+          peer.ignoredOffer = msg.description;
+          peer.ignoredCands = [];
+          return;
+        }
 
+        // A polite side taking an offer on top of its own rolls its own back;
+        // on a first offer that breaks our receiver for their voice, so they
+        // are asked to move it to a fresh m-line (below).
+        const rollingBack = peer.polite && offerCollision && !peer.everStable;
         await pc.setRemoteDescription(msg.description);
+        peer.ignoredOffer = null;
+        peer.ignoredCands = [];
         if (msg.description.type === "offer") {
           const answer = await pc.createAnswer();
           answer.sdp = this._tune(peer, answer.sdp);
@@ -1292,11 +1379,18 @@ export class VoiceMesh {
         // nothing to chase.
         if (pc.signalingState === "stable") peer.offerSentAt = 0;
         this._applySenderParams(pc);
+        if (rollingBack) this.send(from, { freshLine: true });
+        if (msg.description.type === "answer" && peer.theyRolledBack) {
+          peer.theyRolledBack = false;
+          this._freshMicLine(from, peer);
+        }
       } else if (msg.candidate) {
         try {
           await pc.addIceCandidate(msg.candidate);
         } catch (err) {
           if (!peer.ignoreOffer) throw err;
+          // A candidate of the offer we are holding back: kept with it.
+          if (peer.ignoredOffer && peer.ignoredCands.length < 64) peer.ignoredCands.push(msg.candidate);
         }
       }
     } catch (err) {
@@ -1313,6 +1407,12 @@ export class VoiceMesh {
       pc,
       makingOffer: false,
       ignoreOffer: false,
+      ignoredOffer: null, // their offer we set aside in glare (see _yield)
+      everStable: false, // an offer/answer exchange has completed on this pc
+      initialHold: null, // the polite side's held first offer (INITIAL_HOLD_MS)
+      theyRolledBack: false, // their first offer lost to ours in glare
+      freshLine: false, // our voice already moved to a new m-line (_freshMicLine)
+      ignoredCands: [],
       // Deterministic, opposite roles on the two ends.
       polite: this.selfPeerId > peerId,
       session: "", // their mesh instance's nonce; a change means they restarted
@@ -1334,6 +1434,11 @@ export class VoiceMesh {
       lastStatusSig: "", // so onPeerStatus only fires on a real change
     };
     this.peers.set(peerId, peer);
+    try {
+      this._recordDiag(peerId, peer);
+    } catch {
+      /* diagnostics are a convenience; a call never waits on them */
+    }
     // Nothing is gathered until the relay is known: negotiation and inbound
     // signals both wait on this (bounded by RELAY_WAIT_MS).
     peer.relayReady = this._attachRelay(peerId, peer);
@@ -1358,7 +1463,25 @@ export class VoiceMesh {
       this.send(peerId, { videoMeta: { streamId: src.stream.id, kind } });
     }
 
-    pc.onnegotiationneeded = async () => {
+    // One first offer per pair: the polite side holds its own back and
+    // answers the impolite side's, so nobody rolls a first offer back.
+    pc.onnegotiationneeded = () => {
+      if (peer.polite && !peer.everStable) {
+        if (!peer.initialHold) {
+          peer.initialHold = setTimeout(() => {
+            peer.initialHold = null;
+            if (this.peers.get(peerId) !== peer) return;
+            if (!peer.everStable && pc.signalingState === "stable") negotiate();
+          }, INITIAL_HOLD_MS);
+        }
+        return;
+      }
+      negotiate();
+    };
+    pc.onsignalingstatechange = () => {
+      if (pc.signalingState === "stable" && pc.remoteDescription) peer.everStable = true;
+    };
+    const negotiate = async () => {
       try {
         peer.makingOffer = true;
         await peer.relayReady;
@@ -1411,12 +1534,14 @@ export class VoiceMesh {
           this._pendingVideo.delete(stream.id);
           this.onVideo(key, null);
         };
-        // A track NEGOTIATED before frames flow (joining an existing share)
-        // arrives "muted", which would clear the tile — but then "unmute" fires
-        // once frames arrive, so we must re-show it. Only "ended" is a real gone.
+        // Gone is said by the SDP, not by mute: the far side removing the
+        // track takes it out of its stream here. Mute is no signal at all
+        // after a rolled-back first offer, where the track never unmutes
+        // (see _freshMicLine), and a tile keyed on it would never show.
         track.addEventListener("ended", clear);
-        track.addEventListener("mute", clear);
-        track.addEventListener("unmute", emit);
+        stream.addEventListener?.("removetrack", (e) => {
+          if (e.track === track) clear();
+        });
         return;
       }
       // Audio. A peer sends their voice, and may also send the sound of what
@@ -1486,6 +1611,7 @@ export class VoiceMesh {
   removePeer(peerId) {
     const peer = this.peers.get(peerId);
     if (!peer) return;
+    clearTimeout(peer.initialHold);
     try {
       peer.pc.close();
     } catch {}
@@ -1500,6 +1626,73 @@ export class VoiceMesh {
     this.peers.delete(peerId);
     this.hidden.delete(peerId);
     this.emitRoster();
+  }
+
+  // ---- call diagnostics ----
+  //
+  // The last few descriptions and state changes on each connection, kept in
+  // memory for "Copy call diagnostics" and nowhere else: nothing here is sent,
+  // stored or logged. A one-way call with another client is decided by what
+  // the two SDPs said, and that is gone by the time anyone asks.
+
+  _recordDiag(peerId, peer) {
+    const pc = peer.pc;
+    peer.diag = { sdp: [], events: [] };
+    if (typeof pc.addEventListener !== "function") return;
+    const event = (what) => {
+      peer.diag.events.push(`${new Date().toISOString()} ${what}`);
+      if (peer.diag.events.length > DIAG_EVENTS) peer.diag.events.shift();
+    };
+    const keep = (side, desc) => {
+      if (!desc) return;
+      peer.diag.sdp.push({ at: new Date().toISOString(), side, type: desc.type, sdp: desc.sdp || "" });
+      if (peer.diag.sdp.length > DIAG_SDPS) peer.diag.sdp.shift();
+    };
+    for (const [method, side] of [
+      ["setLocalDescription", "local"],
+      ["setRemoteDescription", "remote"],
+    ]) {
+      const orig = pc[method].bind(pc);
+      pc[method] = async (desc) => {
+        try {
+          const r = await orig(desc);
+          keep(side, side === "local" ? pc.localDescription : pc.remoteDescription);
+          if (desc?.type === "rollback") event(`${side} rollback`);
+          return r;
+        } catch (err) {
+          event(`${method}(${desc?.type || "implicit"}) failed: ${err?.name || ""} ${err?.message || err}`);
+          throw err;
+        }
+      };
+    }
+    pc.addEventListener("signalingstatechange", () => event(`signaling ${pc.signalingState}`));
+    pc.addEventListener("connectionstatechange", () => event(`connection ${pc.connectionState}`));
+    pc.addEventListener("iceconnectionstatechange", () => event(`ice ${pc.iceConnectionState}`));
+    pc.addEventListener("track", (e) =>
+      event(`track ${e.track.kind} ${e.track.id} muted=${e.track.muted} streams=${e.streams.map((s) => s.id).join(",")}`),
+    );
+    event(`created, ${peer.polite ? "polite" : "impolite"}`);
+  }
+
+  // diagnostics is the text "Copy call diagnostics" puts on the clipboard.
+  diagnostics() {
+    const out = [`Concord call diagnostics ${new Date().toISOString()}`, `self ${this.selfPeerId} channel ${this.channelId}`];
+    const mic = this._micTrack();
+    out.push(`mic ${mic ? `${mic.id} enabled=${mic.enabled} muted=${mic.muted} ${mic.readyState}` : "none"}`);
+    for (const [peerId, peer] of this.peers) {
+      const pc = peer.pc;
+      out.push("", `== peer ${peerId} (${peer.polite ? "polite" : "impolite"}) ${pc.signalingState} ${pc.connectionState}`);
+      for (const t of pc.getTransceivers()) {
+        const s = t.sender?.track;
+        const r = t.receiver?.track;
+        out.push(
+          `transceiver mid=${t.mid} ${t.direction}/${t.currentDirection} send=${s ? `${s.kind} enabled=${s.enabled} muted=${s.muted}` : "none"} recv=${r ? `${r.kind} muted=${r.muted}` : "none"}`,
+        );
+      }
+      out.push(...(peer.diag?.events || []));
+      for (const d of peer.diag?.sdp || []) out.push("", `-- ${d.at} ${d.side} ${d.type}`, d.sdp.trim());
+    }
+    return out.join("\n");
   }
 
   send(toPeerId, payload) {

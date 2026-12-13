@@ -1611,7 +1611,17 @@ signalling server for is here just another peer-to-peer message.
 
 **Topology is a full mesh**: every participant opens one connection to every
 other. Glare (both sides offering at once) is resolved deterministically by
-comparing peer IDs, so exactly one side is "polite". A session nonce rides every
+comparing peer IDs, so exactly one side is "polite" and rolls its offer back.
+A *first* offer must never be rolled back, though: in WebKit and Chromium alike
+the remote track on that transceiver then never unmutes (WebKit bug 329796),
+and in Safari that is silence. So the polite side holds its first offer to a
+peer for 1.75 s and answers the impolite side's instead. When a first offer was
+rolled back anyway, by a client that does not hold, the side whose offer won
+moves its voice to a fresh m-line, which arrives unmuted; a side that had to
+roll back asks the other to do the same. A peer that refuses to yield at all
+does not wedge the call either: once our own offer has gone unanswered, we
+answer the offer we set aside. Video tiles go away when the far side's SDP
+removes the track, never on a track's mute. A session nonce rides every
 signalling message so a page refresh is distinguishable from a heartbeat, which
 is needed because a relayed connection's allocation can outlive the tab and keep
 reporting itself healthy for minutes. A mesh is why voice targets small rooms:
