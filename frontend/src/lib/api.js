@@ -177,6 +177,13 @@ async function call(name, ...args) {
     throw offlineError();
   }
   reportTransport(true);
+  if (res.status === 401 && keyCanGoStale()) {
+    // The core no longer takes this page's key: it restarted with a new one.
+    // Nothing this call could say is worth a red toast on a screen that is
+    // about to change; leave it pending.
+    staleKey();
+    return new Promise(() => {});
+  }
   if (!res.ok) throw new Error(`rpc ${name}: HTTP ${res.status}`);
   const body = await res.json();
   if (body.error) {
@@ -947,14 +954,75 @@ function sse() {
   return eventSource;
 }
 
+// ---- a key that stopped working ----
+//
+// A browser tab holds the core's bearer key (main.js). A core started again
+// without a pinned key makes a new one, and every tab still open then gets
+// 401 on /rpc and an /events stream that closes at once: before this, the
+// stream was redialled for ever under the reconnecting bar, and only a
+// reload rescued the tab, if a launch had stored a fresh key meanwhile.
+//
+// So a 401 is not "the network is down". If another tab (the window the
+// launcher opened) has already stored a newer key, this tab reloads onto it.
+// If not, it stops dialling and says plainly what happened, and it comes back
+// by itself the moment a newer key lands in storage. The native shells get
+// their key from the shell, not from storage, and are left alone.
+const KEY_STORE = "concord.apiToken";
+let keyGone = false;
+const keyCanGoStale = () => !isNativeShell() && !apiBase && typeof window !== "undefined";
+function storedKey() {
+  try {
+    return localStorage.getItem(KEY_STORE) || "";
+  } catch {
+    return "";
+  }
+}
+function staleKey() {
+  if (keyGone) return;
+  const newer = storedKey();
+  if (newer && newer !== apiToken) {
+    keyGone = true;
+    location.reload();
+    return;
+  }
+  keyGone = true;
+  clearTimeout(redialTimer);
+  redialTimer = null;
+  const es = eventSource;
+  eventSource = null;
+  es?.close();
+  reportTransport(true); // not a connection problem: the bar goes
+  window.addEventListener("storage", (e) => {
+    if (e.key === KEY_STORE && e.newValue && e.newValue !== apiToken) location.reload();
+  });
+  import("./launch.js").then((m) => m.showKeyChanged(document)).catch(() => {});
+}
+// Whether a closed stream was closed for its key: one cheap call that needs
+// no session, only the key.
+async function streamRefused() {
+  if (!keyCanGoStale()) return false;
+  try {
+    const r = await fetch(`${apiBase}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` },
+      body: JSON.stringify({ method: "BootID", args: [] }),
+    });
+    return r.status === 401;
+  } catch {
+    return false;
+  }
+}
+
 let redialTimer = null;
 let redialDelay = 0;
 function redialSoon() {
-  if (redialTimer) return;
+  if (redialTimer || keyGone) return;
   redialDelay = Math.min(redialDelay ? redialDelay * 2 : 1000, 15000);
-  redialTimer = setTimeout(() => {
+  redialTimer = setTimeout(async () => {
     redialTimer = null;
     if (!eventSource || eventSource.readyState !== 2) return;
+    if (await streamRefused()) return staleKey();
+    if (!eventSource || eventSource.readyState !== 2 || keyGone) return;
     const old = eventSource;
     eventSource = null;
     const es = sse();
