@@ -1508,7 +1508,9 @@ never resolves a Discord host name. We write the gateway and the fifteen or
 so REST routes it needs ourselves, on the websocket library Concord already
 ships, in place of adopting a Discord library: it is about 1,500 lines, and
 it is the part of the program that parses a third party's bytes with a
-secret in hand.
+secret in hand. It lives in `internal/discord`, imports nothing of Concord's, and
+a test fails if any package but the bridge's imports it; its tests run
+against `internal/discord/discordfake`.
 
 A second form of the same interface, events as lines of JSON on a pipe as
 `concord --bot` speaks, would let someone write an adapter in another
