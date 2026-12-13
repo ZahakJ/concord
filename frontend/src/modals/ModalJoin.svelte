@@ -3,10 +3,14 @@
   import Icon from "../Icon.svelte";
   import { S, selectGuild } from "../lib/state.svelte.js";
   import { joinFailure } from "../lib/joinerror.js";
+  import { inviteCodeIn } from "../lib/invitetext.js";
   let { onSubmit, onClose, error } = $props();
   let code = $state("");
   let busy = $state(false);
   let submitted = $state(""); // so a stale backend error hides once the code is edited
+  // A friend's Copy invite sends a sentence with the code inside it; the box
+  // takes the whole message, and the code is what is sent and previewed.
+  const clean = $derived(inviteCodeIn(code));
 
   async function join() {
     if (!code.trim() || busy) return;
@@ -17,9 +21,9 @@
       selectGuild(already.id);
       return;
     }
-    submitted = code.trim();
+    submitted = clean;
     busy = true;
-    await onSubmit(code.trim(), preview?.name || "");
+    await onSubmit(clean, preview?.name || "");
     busy = false; // if the modal is still open, the parent set an error
   }
 
@@ -83,10 +87,10 @@
     return null;
   }
 
-  const preview = $derived.by(() => peek(code.trim()));
+  const preview = $derived.by(() => peek(clean));
   // Editing the code after a rejection withdraws the error immediately —
   // otherwise "bad invite code" sits accusing a fresh, unsent paste.
-  const showError = $derived(!!error && code.trim() === submitted);
+  const showError = $derived(!!error && clean === submitted);
   const failure = $derived(showError ? joinFailure(error) : null);
   // A refusal that is not the code's fault keeps the preview: the person
   // should still see which guild the code is for.

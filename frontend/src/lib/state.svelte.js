@@ -1481,7 +1481,7 @@ export function guildMenuItems(g) {
     g.canManage && {
       label: "Invite / add people",
       icon: "members",
-      onClick: async () => (S.modal = { kind: "invite", code: await api.inviteCode(g.id) }),
+      onClick: async () => (S.modal = { kind: "invite", code: await api.inviteCode(g.id), guildId: g.id }),
     },
     {
       label: "Mark as read",
