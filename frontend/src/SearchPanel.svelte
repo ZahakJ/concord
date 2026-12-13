@@ -18,6 +18,7 @@
   } from "./lib/state.svelte.js";
   import { removeChip, closeSearch, insertFilter, FILTERS } from "./lib/search.js";
   import { plainSnippet } from "./lib/snippet.js";
+  import { termsRegex } from "./lib/arfold.js";
   import { syncLayer } from "./lib/navstack.svelte.js";
 
   const open = $derived(S.searchResults !== null || S.searchLoading || !!S.searchHint);
@@ -84,8 +85,6 @@
     return { icon: "hash", label: "unknown channel" };
   }
 
-  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
   // snippet: readable preview windowed around the first matched term, so the
   // hit is visible even in a long message.
   function snippet(content) {
@@ -96,12 +95,11 @@
     // markdown stripper alone flattens into someone's code with the newlines
     // taken out.
     const text = plainSnippet(content);
-    const lower = text.toLowerCase();
-    let idx = -1;
-    for (const t of S.searchTerms) {
-      const i = lower.indexOf(t.toLowerCase());
-      if (i !== -1 && (idx === -1 || i < idx)) idx = i;
-    }
+    // The core matches Arabic however it was spelled (internal/textnorm), so
+    // the hit is found the same way here (lib/arfold.js), not by indexOf.
+    const terms = S.searchTerms.filter(Boolean);
+    const hit = terms.length ? termsRegex(terms, "i").exec(text) : null;
+    const idx = hit ? hit.index : -1;
     const start = idx > 70 ? Math.max(0, idx - 40) : 0;
     let s = text.slice(start, start + 160);
     if (start > 0) s = "…" + s;
@@ -114,7 +112,7 @@
   function segs(text) {
     const terms = S.searchTerms;
     if (!terms.length) return [{ t: text, hit: false }];
-    const re = new RegExp(`(${terms.map(escapeRe).join("|")})`, "gi");
+    const re = termsRegex(terms);
     return text.split(re).map((t, i) => ({ t, hit: i % 2 === 1 }));
   }
 

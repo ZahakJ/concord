@@ -24,6 +24,7 @@ import (
 
 	"github.com/ZahakJ/concord/internal/identity"
 	cnet "github.com/ZahakJ/concord/internal/net"
+	"github.com/ZahakJ/concord/internal/textnorm"
 )
 
 // Chronicles: owner-signed, content-addressed, lazily-fetched bulk history.
@@ -1512,6 +1513,11 @@ func (s *Service) SearchChronicleFrom(guildID, query string, limit int, fromMe b
 	if !ok {
 		return out, nil
 	}
+	// A query with Arabic in it is matched however the Arabic was spelled
+	// (internal/textnorm), as live search does; any other keeps the
+	// allocation-free ASCII fast path below.
+	arabic := textnorm.HasArabic(q)
+	needle := textnorm.NewNeedle(q)
 	out.Total = m.Messages
 	links := s.archiveLinks(guildID, m)
 	var mine map[int]bool
@@ -1578,7 +1584,7 @@ func (s *Service) SearchChronicleFrom(guildID, query string, limit int, fromMe b
 			if mine != nil && !mine[msg.Author] {
 				continue
 			}
-			if q != "" && (msg.Content == "" || !containsFold(msg.Content, q)) {
+			if q != "" && (msg.Content == "" || (arabic && !needle.Contains(msg.Content)) || (!arabic && !containsFold(msg.Content, q))) {
 				continue
 			}
 			hit := ChronicleSearchHit{

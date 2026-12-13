@@ -30,6 +30,7 @@ import (
 	"golang.org/x/crypto/nacl/secretbox"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/textnorm"
 
 	_ "modernc.org/sqlite"
 )
@@ -2597,7 +2598,10 @@ func (s *Store) SearchMessages(query string, limit int, filter ...SearchFilter) 
 		args = append(args, f.AfterUnix)
 	}
 
-	needle := strings.ToLower(query)
+	// Arabic is matched however it was spelled: alef forms, alef maqsura and
+	// ya, ta marbuta and ha, with or without tashkeel (internal/textnorm).
+	// Both sides are folded here, at match time, so nothing stored changes.
+	needle := textnorm.NewNeedle(query)
 	var out []domain.Message
 
 	// Keyset cursor: the strictly-descending (sent, id) position of the last
@@ -2640,7 +2644,7 @@ func (s *Store) SearchMessages(query string, limit int, filter ...SearchFilter) 
 			if err != nil {
 				continue // skip undecryptable rows rather than abort the search
 			}
-			if !strings.Contains(strings.ToLower(content), needle) {
+			if !needle.Contains(content) {
 				continue
 			}
 
