@@ -683,10 +683,12 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 		if d.match != "" && s.channelRestricted(guildID, d.match) {
 			d.match = ""
 		}
+		created := false
 		if d.match != "" {
 			mapped = d.match
 			res.reused++
 		} else {
+			created = true
 			catName := d.catRaw
 			if clone == nil && (catName == "" || newInCat[catName] == 0) {
 				catName = importedCat
@@ -710,9 +712,12 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 				_ = s.SetChannelMeta(guildID, ch.ID, ch.Type, ch.Category, ch.Position, topic)
 			}
 		}
-		if clone != nil {
-			// The source's place, category and settings, for a reused channel
-			// (a new guild's #general) as for a new one.
+		// The source's place, category and settings go only on a channel this
+		// import made. A channel the guild already had, matched by name, is
+		// the owner's: an export someone handed them must not move it, blank
+		// its topic, put slow mode on it or replace a forum's tags, all of
+		// which are signed ops every member applies.
+		if clone != nil && created {
 			catID, err := ensureCat(d.catRaw)
 			if err != nil {
 				return nil, res, err
