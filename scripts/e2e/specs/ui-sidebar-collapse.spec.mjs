@@ -112,7 +112,6 @@ test("desktop: the sidebar folds away and comes back, and remembers", async ({ w
     assert.ok(g.slot.w <= 0.5 && g.chat.x <= 0.5, `after reload the sidebar is ${g.slot.w} wide`);
 
     step(`${theme}: Ctrl+B outside a text box brings it back`);
-    await page.locator(".chat-head .row.title strong").first().click();
     await page.evaluate(() => document.activeElement?.blur());
     const opening = await track(page, () => page.keyboard.press("Control+b"));
     monotonic(assert, opening, 1, "opening");
