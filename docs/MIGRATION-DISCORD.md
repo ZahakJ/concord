@@ -524,7 +524,10 @@ and 2 KiB, which is soft at card size. Three sources, best first:
    owner's client attaches it when it confirms a link, and **Migration →
    Attach full-size pictures** does it for links made before the export was
    located. The author map records where each portrait sits under the asset
-   root; a map located before that was recorded needs **Locate again**.
+   root; a map located before that was recorded needs **Locate again** A
+   WebP original is not decoded (the build carries no WebP decoder), so such
+   a link gets no attached picture and source 2 applies; DiscordChatExporter
+   saves portraits as PNG, and Benzene's are all PNG.
 2. **The archive's small portrait.** Always there if the export had media.
    The preview shows it at full card size so the member sees what they get.
 3. **None.** The member uploads a picture as anyone does.

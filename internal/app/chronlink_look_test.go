@@ -679,3 +679,53 @@ func FuzzDecodeLinkLook(f *testing.F) {
 		}
 	})
 }
+
+// A WebP original: this build has no WebP decoder (golang.org/x/image is not
+// a dependency), so the owner's client attaches no picture. The link is made
+// all the same and the member is offered the archive's portrait. Benzene's
+// export holds its portraits as PNG (53 of 53), as DiscordChatExporter
+// saves them.
+func TestChronLinkWebPOriginalFallsBackToTheArchivePortrait(t *testing.T) {
+	c := newLinkCast(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "media"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// RIFF....WEBP VP8X, a 128x128 canvas by its header: CheckImage takes it.
+	webp := []byte("RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x7f\x00\x00\x7f\x00\x00")
+	webp = append(webp, make([]byte, 32)...)
+	if err := os.WriteFile(filepath.Join(dir, "media", "grace.webp"), webp, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, chronID, _ := c.o.guildChronicle("g1")
+	amap := authorMap{Chronicle: chronID, Dir: dir}
+	for i, a := range m.Authors {
+		amap.Authors = append(amap.Authors, authorMapEntry{Index: i, Name: a.Name, Display: a.Name, Avatar: "media/grace.webp"})
+	}
+	raw, _ := json.Marshal(amap)
+	if err := c.o.store.SaveLinkAuthorMap("g1", raw); err != nil {
+		t.Fatal(err)
+	}
+	if pic := c.o.ownerLinkPicture("g1", &amap, 1); pic != "" {
+		t.Fatalf("a picture was made from a WebP this build cannot decode: %q", pic)
+	}
+	r := c.claim(t, c.a, 1, "")
+	if err := c.o.ChronicleLinkConfirm("g1", c.alice.Fingerprint(), r.ClaimID, basisWord, "", ""); err != nil {
+		t.Fatalf("the link failed over its picture: %v", err)
+	}
+	relayTable(t, c)
+	tbl, _ := decodeLinkTable(tableRaw(t, c.a))
+	if len(tbl.Links) != 1 || tbl.Links[0].Picture != "" {
+		t.Fatalf("entry: %+v", tbl.Links)
+	}
+	pv, err := c.a.ChronicleLinkLookPreview("g1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.Source != "archive" || pv.Picture == "" {
+		t.Fatalf("preview: source %q", pv.Source)
+	}
+	if n, err := c.o.ChronicleLinkAttachPictures("g1"); err != nil || n != 0 {
+		t.Fatalf("attach: %d %v", n, err)
+	}
+}
