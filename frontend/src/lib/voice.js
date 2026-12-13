@@ -80,6 +80,15 @@ const RELAY_WAIT_MS = 4000;
 // a circuit through the rendezvous: voice comes first there, and the
 // rendezvous is somebody's small shared machine.
 const CIRCUIT_VIDEO_BPS = 300000;
+// A screen share's encoder: up to 1080p at 30 fps and 2.5 Mbit/s, trading
+// size for smoothness under pressure ("balanced"), since a 1080p screen held
+// at full size by a starved encoder plays at a few frames a second. On a
+// capped circuit it goes out at most 540 lines high at 15 fps, frame rate
+// before resolution, so 300 kbit/s still moves. See DESIGN, "Screen shares".
+const SHARE_VIDEO_BPS = 2_500_000;
+const SHARE_FPS = 30;
+const SHARE_CAPPED_FPS = 15;
+const SHARE_CAPPED_HEIGHT = 540;
 
 // How loud each speaker is, and who counts as speaking, come from one
 // envelope follower per meter (lib/speaklevel.js), sampled here at a steady
@@ -1020,17 +1029,32 @@ export class VoiceMesh {
   }
 
   // _capVideo holds every video sender on pc to bps, or lifts the hold
-  // (bps 0). Only touches a sender whose ceiling differs.
+  // (bps 0), and gives a screen share its own encoding (SHARE_*). Only
+  // touches a sender whose parameters differ, so the watchdog may call it
+  // every second.
   async _capVideo(pc, bps) {
+    const screen = this.videoSources.screen?.stream.getVideoTracks()[0];
     for (const s of pc.getSenders()) {
       if (s.track?.kind !== "video") continue;
       try {
         const p = s.getParameters();
         if (!p.encodings?.length) continue;
-        const want = bps || undefined;
-        if (p.encodings[0].maxBitrate === want) continue;
-        if (want) p.encodings[0].maxBitrate = want;
-        else delete p.encodings[0].maxBitrate;
+        const e = p.encodings[0];
+        let want = { maxBitrate: bps || undefined };
+        let pref = p.degradationPreference;
+        if (s.track === screen) {
+          const h = s.track.getSettings?.().height || 1080;
+          want = bps
+            ? { maxBitrate: bps, maxFramerate: SHARE_CAPPED_FPS, scaleResolutionDownBy: Math.max(1, h / SHARE_CAPPED_HEIGHT) }
+            : { maxBitrate: SHARE_VIDEO_BPS, maxFramerate: SHARE_FPS, scaleResolutionDownBy: 1 };
+          pref = bps ? "maintain-framerate" : "balanced";
+        }
+        if (Object.entries(want).every(([k, v]) => e[k] === v) && p.degradationPreference === pref) continue;
+        for (const [k, v] of Object.entries(want)) {
+          if (v === undefined) delete e[k];
+          else e[k] = v;
+        }
+        if (pref) p.degradationPreference = pref;
         await s.setParameters(p);
       } catch {
         /* a webview that rejects encodings edits keeps its own ceiling */
@@ -1046,9 +1070,20 @@ export class VoiceMesh {
     let packets = 0;
     let limited = false;
     let viaRelay = false;
+    const video = [];
     try {
       const stats = await peer.pc.getStats();
       stats.forEach((r) => {
+        // Each video stream's state, for "Copy call diagnostics" only.
+        if ((r.type === "inbound-rtp" || r.type === "outbound-rtp") && r.kind === "video") {
+          const way = r.type === "inbound-rtp" ? "in" : "out";
+          const codec = stats.get(r.codecId)?.mimeType || "?";
+          const impl = r.encoderImplementation || r.decoderImplementation || "?";
+          video.push(
+            `video ${way} ${codec} ${r.frameWidth || 0}x${r.frameHeight || 0} ${r.framesPerSecond ?? 0} fps ${impl}` +
+              (way === "out" ? ` limited=${r.qualityLimitationReason || "none"}` : ""),
+          );
+        }
         if (r.type === "transport" && r.selectedCandidatePairId) {
           const pair = stats.get(r.selectedCandidatePairId);
           viaRelay = stats.get(pair?.localCandidateId)?.candidateType === "relay";
@@ -1065,10 +1100,10 @@ export class VoiceMesh {
     // Media through a member relay that itself rides a circuit: voice and
     // low-bitrate video only (the relay drops what is over its own cap).
     const cap = viaRelay && peer.relay?.circuit ? CIRCUIT_VIDEO_BPS : 0;
-    if (cap || peer.capped) {
-      peer.capped = !!cap;
-      this._capVideo(peer.pc, cap);
-    }
+    peer.capped = !!cap;
+    peer.videoDiag = video;
+    peer.pathDiag = `path ${viaRelay ? "relay" : "direct"}${peer.relay ? ` member-relay circuit=${!!peer.relay.circuit}` : ""} video-cap=${cap ? `${cap / 1000} kbit/s` : "none"}`;
+    this._capVideo(peer.pc, cap);
     peer.limited = limited;
     this.onLimited([...this.peers.values()].some((p) => p.limited));
     if (packets > peer.lastPackets) {
@@ -1171,7 +1206,10 @@ export class VoiceMesh {
             // tab/window (and on Windows, system) audio if the user ticks the box
             // in the picker; WebKit gives video only. Either way we just send
             // whatever tracks come back.
-            await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true })
+            await navigator.mediaDevices.getDisplayMedia({
+              video: { frameRate: { ideal: SHARE_FPS, max: SHARE_FPS }, width: { max: 1920 }, height: { max: 1080 } },
+              audio: true,
+            })
           : await cameraStream(this.devices.camera, this.facing);
     } catch (err) {
       // Dismissing the picker or refusing the permission is a decision, not a
@@ -1686,6 +1724,8 @@ export class VoiceMesh {
           `transceiver mid=${t.mid} ${t.direction}/${t.currentDirection} send=${s ? `${s.kind} enabled=${s.enabled} muted=${s.muted}` : "none"} recv=${r ? `${r.kind} muted=${r.muted}` : "none"}`,
         );
       }
+      if (peer.pathDiag) out.push(peer.pathDiag);
+      out.push(...(peer.videoDiag || []));
       out.push(...(peer.diag?.events || []));
       for (const d of peer.diag?.sdp || []) out.push("", `-- ${d.at} ${d.side} ${d.type}`, d.sdp.trim());
     }

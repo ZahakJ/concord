@@ -33,6 +33,10 @@ type Config struct {
 	// frame of every stream and again every recheck for as long as it lives.
 	// Self is asked too, for the node's own webview.
 	Admit func(p peer.ID, channel string) error
+	// SharedHop says whether a relay circuit's hop is a shared relay (a
+	// rendezvous), whose bandwidth the circuit caps protect. Nil counts every
+	// hop as shared. See SharedCircuit.
+	SharedHop func(peer.ID) bool
 }
 
 // public turns an internal error into one a requester may see.
@@ -366,7 +370,7 @@ func (s *Server) HandleStream(st network.Stream) {
 		_ = st.Reset()
 		return
 	}
-	circuit := OnCircuit(st.Conn())
+	circuit := SharedCircuit(st.Conn(), s.cfg.SharedHop)
 	switch req.Op {
 	case opGrant:
 		// The far page may ask a moment before this node's own page has let
@@ -808,6 +812,42 @@ func OnCircuit(c network.Conn) bool {
 	}
 	_, err := c.RemoteMultiaddr().ValueForProtocol(multiaddr.P_CIRCUIT)
 	return err == nil
+}
+
+// SharedCircuit reports whether a connection rides a relay circuit through a
+// shared relay: the case the circuit caps (circuitRate here, the page's video
+// ceiling) exist for, since that hop is somebody's small public machine. A
+// circuit through a hop shared does not claim (a member's or the user's own
+// relay) is not capped. A circuit whose hop cannot be read counts as shared.
+func SharedCircuit(c network.Conn, shared func(peer.ID) bool) bool {
+	if !OnCircuit(c) {
+		return false
+	}
+	hop, ok := CircuitHop(c.RemoteMultiaddr())
+	return !ok || shared == nil || shared(hop)
+}
+
+// CircuitHop returns the relay a circuit address goes through: the peer named
+// just before /p2p-circuit.
+func CircuitHop(a multiaddr.Multiaddr) (peer.ID, bool) {
+	if a == nil {
+		return "", false
+	}
+	var hop peer.ID
+	found := false
+	multiaddr.ForEach(a, func(c multiaddr.Component) bool {
+		switch c.Protocol().Code {
+		case multiaddr.P_P2P:
+			if id, err := peer.Decode(c.Value()); err == nil {
+				hop = id
+			}
+		case multiaddr.P_CIRCUIT:
+			found = hop != ""
+			return false
+		}
+		return true
+	})
+	return hop, found
 }
 
 func randHex(n int) string {

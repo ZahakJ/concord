@@ -24,6 +24,8 @@ type Client struct {
 	// circuit is open. Optional; used to give hole punching a moment before a
 	// tunnel commits to the circuit for its whole life.
 	Direct func(relay peer.ID) bool
+	// SharedHop: as Config.SharedHop, for the Circuit a grant reports.
+	SharedHop func(peer.ID) bool
 
 	mu    sync.Mutex
 	shims map[shimKey]*shim
@@ -80,7 +82,7 @@ func (c *Client) Grant(ctx context.Context, relay peer.ID, channel string) (Gran
 		URL:        fmt.Sprintf("turn:127.0.0.1:%d?transport=tcp", sh.port),
 		Username:   r.User,
 		Credential: r.Pass,
-		Circuit:    OnCircuit(st.Conn()),
+		Circuit:    SharedCircuit(st.Conn(), c.SharedHop),
 	}, nil
 }
 
