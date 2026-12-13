@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/identity"
@@ -38,6 +39,13 @@ type MediaItemView struct {
 	// Local: the blob is on this device. Set by RecentMedia only, whose tiles
 	// draw a picture only when it is.
 	Local bool `json:"local,omitempty"`
+	// Archived: an item of the imported archive. ArchiveChannel and
+	// ArchiveID name the archived message, and Nano is its exact time, for
+	// the jump to it (a JSON number would lose the nanoseconds).
+	Archived       bool   `json:"archived,omitempty"`
+	ArchiveChannel string `json:"archiveChannel,omitempty"`
+	ArchiveID      string `json:"archiveId,omitempty"`
+	Nano           string `json:"nano,omitempty"`
 }
 
 // MediaPageView is one page and where the next starts ("" at the end).
@@ -151,6 +159,12 @@ func mediaViews(blk senderBlocker, items []store.MediaItem) []MediaItemView {
 			Unverified: m.Unverified,
 			Guest:      m.Guest,
 		})
+		if m.Archived {
+			v := &out[len(out)-1]
+			v.Sender = ""
+			v.Archived, v.ArchiveChannel, v.ArchiveID = true, m.ArchiveCh, m.ArchiveID
+			v.Nano = strconv.FormatInt(m.Sent, 10)
+		}
 	}
 	return out
 }

@@ -3224,6 +3224,23 @@ func (b *Bridge) ChronicleMessages(guildID, channelID string, beforeNano int64, 
 	return ChronicleMessagesView{Messages: msgs}, nil
 }
 
+// ChronicleMessagesAfter is the archive page after a point (app
+// ChronicleMessagesAfter), for reading on below a jump into the archive.
+func (b *Bridge) ChronicleMessagesAfter(guildID, channelID string, afterNano int64, limit int, allowMetered bool) (ChronicleMessagesView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return ChronicleMessagesView{}, err
+	}
+	msgs, err := svc.ChronicleMessagesAfter(guildID, channelID, afterNano, limit, allowMetered)
+	if errors.Is(err, appsvc.ErrChronicleMetered) {
+		return ChronicleMessagesView{Metered: true}, nil
+	}
+	if err != nil {
+		return ChronicleMessagesView{}, err
+	}
+	return ChronicleMessagesView{Messages: msgs}, nil
+}
+
 // SearchChronicle scans the archive pages this device holds, and reports how
 // much of the archive that actually was — see appsvc.ChronicleSearchResult.
 func (b *Bridge) SearchChronicle(guildID, query string) (appsvc.ChronicleSearchResult, error) {
@@ -5209,6 +5226,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleInfo(argStr(args, 0))
 	case "ChronicleMessages":
 		return b.ChronicleMessages(argStr(args, 0), argStr(args, 1), argInt64(args, 2), argInt(args, 3), argBool(args, 4))
+	case "ChronicleMessagesAfter":
+		return b.ChronicleMessagesAfter(argStr(args, 0), argStr(args, 1), argInt64(args, 2), argInt(args, 3), argBool(args, 4))
 	case "SearchChronicle":
 		return b.SearchChronicle(argStr(args, 0), argStr(args, 1))
 	case "ChroniclePins":

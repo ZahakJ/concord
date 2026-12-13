@@ -828,6 +828,10 @@ export const api = {
   chronicleInfo: (guildID) => call("ChronicleInfo", guildID),
   chronicleMessages: (guildID, channelID, beforeNano, limit, allowMetered) =>
     call("ChronicleMessages", guildID, channelID, beforeNano, limit, allowMetered),
+  // chronicleMessagesAfter: the page after a point, in reading order, for
+  // reading on below a jump into the archive.
+  chronicleMessagesAfter: (guildID, channelID, afterNano, limit, allowMetered) =>
+    call("ChronicleMessagesAfter", guildID, channelID, afterNano, limit, allowMetered),
   setChroniclePinned: (guildID, pinned) => call("SetChroniclePinned", guildID, pinned),
   // Importing a chat export (a directory of per-channel JSON files) into a guild
   // as a chronicle. scanChatExport reads the directory ONCE and returns the size

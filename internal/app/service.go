@@ -45,6 +45,9 @@ type inviteAskFunc func(ctx context.Context, to peer.AddrInfo, request []byte) (
 type Service struct {
 	// pinIx caches which archive pages hold pins (ChroniclePins).
 	pinIx chroniclePinIndex
+	// medIx is the archive's pictures and files for the Media tab
+	// (chronmedia.go).
+	medIx archiveMediaIndex
 	// ctx is the Service's own lifetime, derived from the caller's in Start and
 	// cancelled first thing in Close. Every background loop, the gossipsub
 	// router and each topic reader hang off it. The caller's context is NOT

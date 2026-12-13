@@ -288,6 +288,12 @@ type MediaItem struct {
 	Unverified bool
 	Guest      bool
 	Item       mediatok.Item
+	// Archived marks an item of the guild's imported archive (app
+	// chronmedia.go), never stored in media_index: ArchiveCh is the archived
+	// channel and ArchiveID the source message, for the jump to it.
+	Archived  bool
+	ArchiveCh string
+	ArchiveID string
 }
 
 // MediaCursor is a keyset position: the page after it starts strictly older.

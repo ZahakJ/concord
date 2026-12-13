@@ -93,6 +93,21 @@ test("a server export with guild.json imports as the server", async ({ world, as
   assert.ok(pinAv >= 1, "the archived pin shows the author's picture");
   await shot(app, "archived pin in the Pins tab");
 
+  step("the imported pictures are in the Media tab, and one opens at its archived message");
+  await app.page.getByRole("tab", { name: "Media" }).or(app.page.getByRole("button", { name: "Media", exact: true })).first().click();
+  await waitFor(async () => (await app.page.locator('.tile[data-msg^="arc:"] img').count()) >= 2, {
+    message: "the archived picture and sticker tiles",
+    timeout: 30000,
+  });
+  await shot(app, "media tab with the imported pictures");
+  await app.page.locator('.tile[data-msg^="arc:"]').last().click({ button: "right" });
+  await app.page.getByRole("menuitem", { name: "Go to message" }).click();
+  await waitFor(async () => (await app.page.locator(".msg.arc.flash-highlight").count()) > 0, {
+    message: "the archived message, flashed",
+    timeout: 15000,
+  });
+  await shot(app, "media tab item opened at its archived message");
+
   step("the forum post renders");
   await app.page.locator(".chan-list, nav").getByText("help", { exact: true }).first().click();
   await shot(app, "forum board with the imported post");

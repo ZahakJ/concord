@@ -29,7 +29,7 @@
   import EmptyState from "./EmptyState.svelte";
   import GalleryViewer from "./GalleryViewer.svelte";
   import { api, on } from "./lib/api.js";
-  import { S, nameFor, fmtClock, jumpToMessage, openContextMenu, flash } from "./lib/state.svelte.js";
+  import { S, nameFor, fmtClock, jumpToMessage, jumpToArchived, openContextMenu, flash } from "./lib/state.svelte.js";
   import { humanError } from "./lib/errors.js";
   import {
     cachedAttachment,
@@ -668,7 +668,9 @@
     wide = false;
     endSelect();
     onGoto(it);
-    jumpToMessage(it.channelId, it.messageId);
+    // An imported picture opens where it sits in the archive.
+    if (it.archived) jumpToArchived(it.channelId, it.archiveId, it.nano);
+    else jumpToMessage(it.channelId, it.messageId);
   }
   async function saveOne(it) {
     if (it.kind === KIND_PHOTO) {

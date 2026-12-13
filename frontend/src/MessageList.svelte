@@ -24,6 +24,7 @@
     activeChannel,
     registerFeed,
     registerFeedReveal,
+    loadArchiveNewer,
     trimLoadedHistory,
     scrollSoon,
     feedNearBottom,
@@ -534,6 +535,9 @@
         if (row.newDay) out.push({ k: `ad:${row.key}`, t: "arcday", day: row.day });
         out.push({ k: `a:${row.key}`, t: "arc", row });
       }
+      // A window opened in the middle of the archive (a jump from the Media
+      // tab) has later archived messages below it, read on from here.
+      if (S.archiveNewerGap) out.push({ k: "arcgap", t: "arcgap" });
       out.push({ k: "seam", t: "seam" });
     }
     let lastM = null;
@@ -967,8 +971,13 @@
       scheduleWindow();
       return true;
     }
+    const arcKey = key.startsWith("arc:") ? key.slice(4) : "";
     const i = items.findIndex((x) =>
-      key === "new" ? x.t === "new" : x.t === "row" && x.row.m.id === key,
+      key === "new"
+        ? x.t === "new"
+        : arcKey
+          ? x.t === "arc" && x.row.m.id === arcKey
+          : x.t === "row" && x.row.m.id === key,
     );
     if (i < 0) return false;
     if (i >= lo && i < hi) return true;
@@ -1851,6 +1860,12 @@
       <div class="day-divider archived"><span>{fmtDay(it.day)}</span></div>
     {:else if it.t === "arc"}
       <ArchiveMessage m={it.row.m} first={it.row.first} channelId={S.activeChannelId} />
+    {:else if it.t === "arcgap"}
+      <div class="arc-gap">
+        <button class="ghost" disabled={S.archiveLoading} onclick={() => loadArchiveNewer()} data-testid="archive-later">
+          {#if S.archiveLoading}<span class="spin"></span>{/if} Show later archived messages
+        </button>
+      </div>
     {:else if it.t === "seam"}
       <!-- The seam itself. Everything above it was imported; everything below
            was said here. -->
@@ -3024,5 +3039,10 @@
       min-width: var(--tap-min);
       min-height: var(--tap-min);
     }
+  }
+  .arc-gap {
+    display: flex;
+    justify-content: center;
+    padding: var(--sp-2) 0;
   }
 </style>
