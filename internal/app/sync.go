@@ -1178,7 +1178,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			// would let a neighbor rewrite our identity on our own screen. This
 			// is the offline catch-up lane for linked devices — the device hello
 			// covers the same ground, sync covers it again for good measure.
-			if srcFpr == selfFpr {
+			if srcFpr == selfFpr && !s.testNoSyncProfile.Load() {
 				s.AdoptLinkedProfile(p)
 			}
 			continue

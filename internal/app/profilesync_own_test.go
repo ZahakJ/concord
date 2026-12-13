@@ -56,6 +56,13 @@ func TestProfileEditReachesOwnDeviceWithoutGossipOrFirstHello(t *testing.T) {
 	for _, g := range phone.Guilds() {
 		phone.ps.Unsubscribe(domain.GuildMetaTopicID(g.GroupID))
 	}
+	// Nor by the other lanes that carry the account's own profile: a
+	// greeting between the two (or its answer), and sync. Under load one of
+	// them crossed the edit, brought it to the phone first, and left the
+	// desk holding a phone already current: the edit arrived, and the push
+	// under test never ran.
+	desk.testPushProfileOnly.Store(true)
+	phone.testNoSyncProfile.Store(true)
 	// And the first profile push of each edit is lost on the way.
 	var dropped atomic.Int32
 	var lastDrop atomic.Int64
