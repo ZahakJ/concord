@@ -108,8 +108,12 @@ func TestCrashMidReceiveKeepsVerifiedChunks(t *testing.T) {
 		t.Fatalf("after a crash: have %v", fl2.Missing())
 	}
 	// Corrupt chunk 2 on disk behind the store's back.
+	// Flip the byte rather than overwrite it: a fixed value is already there
+	// one time in 256, and then nothing is corrupted.
 	raw, _ := os.OpenFile(filepath.Join(dir, hexID(f.m)+".ct"), os.O_RDWR, 0)
-	raw.WriteAt([]byte{0xff}, 2*filecrypt.SealedChunkSize+7)
+	b := make([]byte, 1)
+	raw.ReadAt(b, 2*filecrypt.SealedChunkSize+7)
+	raw.WriteAt([]byte{b[0] ^ 0xff}, 2*filecrypt.SealedChunkSize+7)
 	raw.Close()
 	if _, err := fl2.ReadChunk(2, nil); !errors.Is(err, ErrBadChunk) {
 		t.Fatalf("a corrupted chunk read back: %v", err)
