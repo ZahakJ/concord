@@ -10,6 +10,7 @@
   // legibility scrim, which is why the preview below prints the real guild name
   // and icon over the art rather than showing it bare.
   import RailShell from "./RailShell.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import Icon from "../Icon.svelte";
   import Banner from "../Banner.svelte";
   import { GUILD_NAME_MAX } from "../lib/limits.js";
@@ -108,6 +109,8 @@
        and used to put them in the reverse of that order: a 24-tile animated
        template gallery ate three hundred pixels and the guild's own NAME
        started below the fold. -->
+  <SettingsSection label="Identity" desc="What members see in the rail and at the top of the channel list.">
+  <div class="stack">
   <div class="id-row">
     <!-- The control had no label and no title, and revealed the word "CHANGE"
          only on hover — so to a screen reader it was a button called nothing,
@@ -151,6 +154,10 @@
     </div>
     <p class="muted tiny">Only members with Manage guild can change these.</p>
   {/if}
+  </div>
+  </SettingsSection>
+
+  <SettingsSection label="Banner" desc="The picture behind the guild's name at the top of the channel list.">
 
   <details class="art-fold" bind:open={picking}>
     <summary>
@@ -217,6 +224,7 @@
   {/if}
 
   </details>
+  </SettingsSection>
 
   {#if canEdit}
     <div class="actions">
@@ -228,6 +236,12 @@
 </RailShell>
 
 <style>
+  /* The identity card's fields, one under another with air between them. */
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
   .ro {
     font-size: var(--fs-ui);
     line-height: 1.5;
@@ -239,11 +253,9 @@
   }
   /* The disclosure that keeps the 24-tile gallery from pushing the guild's own
      NAME below the fold, which is what the panel is for. */
+  /* It sits on the Banner card now, which is the box: no second one inside. */
   .art-fold {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-1);
-    padding: 0 var(--sp-3);
+    padding: 0;
   }
   .art-fold > summary {
     display: flex;

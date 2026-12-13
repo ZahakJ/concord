@@ -13,6 +13,7 @@
   // could not find channel editing in Guild settings, and two editors would
   // have drifted.
   import RailShell from "./RailShell.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import Select from "../Select.svelte";
   import Icon from "../Icon.svelte";
   import AccessEditor from "./AccessEditor.svelte";
@@ -200,6 +201,9 @@
       <AccessEditor channel={ch} onClose={() => onClose?.()} onDirty={(d) => (accessDirty = d)} />
     {/key}
   {:else}
+    <!-- The app settings' section cards: what the channel is, how it keeps
+         its messages, and deleting it in a danger zone of its own. -->
+    <SettingsSection label="About">
     <div class="form">
       <label class="fld">
         <span class="lbl">Name</span>
@@ -221,6 +225,12 @@
           <Select label="Category" value={category} options={categories} disabled={!canManage} onPick={(v) => (category = v)} />
         </div>
       {/if}
+    </div>
+    </SettingsSection>
+
+    {#if !isVoice || canRetain}
+    <SettingsSection label="Messages">
+    <div class="form">
       {#if !isVoice}
         <div class="fld">
           <span class="lbl">Slow mode</span>
@@ -255,11 +265,22 @@
         </div>
       {/if}
     </div>
+    </SettingsSection>
+    {/if}
+
+    {#if canManage}
+      <SettingsSection label="Danger zone" tone="danger">
+        <div class="danger-row">
+          <span class="danger-text">
+            <strong>Delete #{ch?.name}</strong>
+            <span class="hint">Its messages go for every member. You are asked to confirm.</span>
+          </span>
+          <button class="ghost del" onclick={remove}><Icon name="trash" size={14} /> Delete channel</button>
+        </div>
+      </SettingsSection>
+    {/if}
 
     <div class="actions">
-      {#if canManage}
-        <button class="ghost del" onclick={remove}><Icon name="trash" size={14} /> Delete channel</button>
-      {/if}
       <span class="spacer"></span>
       <button class="ghost" onclick={() => onClose?.()}>{generalDirty ? "Cancel" : "Close"}</button>
       {#if canManage}
@@ -380,6 +401,19 @@
   }
   .actions .spacer {
     flex: 1;
+  }
+  .danger-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    flex-wrap: wrap;
+  }
+  .danger-text {
+    flex: 1;
+    min-width: 12rem;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   .del {
     display: inline-flex;

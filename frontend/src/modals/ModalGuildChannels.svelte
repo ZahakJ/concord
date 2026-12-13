@@ -8,6 +8,7 @@
   //
   // Threads are left out: they belong to their forum, not to this list.
   import RailShell from "./RailShell.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import Icon from "../Icon.svelte";
   import { S, activeGuild, refreshGuilds, flash, reorderChannel } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
@@ -72,19 +73,22 @@
 
 <RailShell title="Channels" {onClose}>
   <div class="intro">
-    <p>Every channel in <strong>{g?.name}</strong>, in sidebar order. Open one to change its name, topic, category or who can see it.</p>
+    <!-- What the page is for is the line under its title (RailShell); this
+         only says how the list is laid out. -->
+    <p>In sidebar order. Open a channel to edit it.</p>
     {#if canManage}
       <button class="ghost add" onclick={addChannel}><Icon name="plus" size={14} /> New channel</button>
     {/if}
   </div>
 
   {#each groups as grp (grp.id)}
-    <section class="grp" aria-label={grp.name}>
-      <h3 class="cat">{grp.name}</h3>
+    <!-- One card per category, the app settings' SettingsSection, so guild
+         settings and app settings read as one system. -->
+    <SettingsSection label={grp.name}>
       {#if !grp.channels.length}
         <p class="empty-cat">No channels in this category.</p>
       {/if}
-      <ul class="rows">
+      <ul class="rows" aria-label={grp.name}>
         {#each grp.channels as c, i (c.id)}
           <li class="row" data-channel={c.name}>
             <button class="main" onclick={() => edit(c)} aria-label={`Edit #${c.name}`}>
@@ -128,7 +132,7 @@
           </li>
         {/each}
       </ul>
-    </section>
+    </SettingsSection>
   {/each}
 </RailShell>
 
@@ -155,34 +159,19 @@
     align-items: center;
     gap: 6px;
   }
-  .grp {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    padding-top: var(--sp-3);
-  }
-  .cat {
-    margin: 0;
-    padding: 0 var(--sp-2);
-    font-size: var(--fs-small);
-    font-weight: 600;
-    color: var(--text-muted);
-  }
   .empty-cat {
     margin: 0;
     padding: var(--sp-1) var(--sp-2);
     font-size: var(--fs-small);
     color: var(--text-faint, var(--text-muted));
   }
+  /* On the section's card, which is the box; the rows reach its edges. */
   .rows {
     list-style: none;
-    margin: 0;
+    margin-inline: calc(-1 * var(--sp-4));
     padding: 0;
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-md);
-    overflow: hidden;
   }
   .rows:empty {
     display: none;
@@ -192,8 +181,7 @@
     align-items: center;
     gap: var(--sp-2);
     min-height: 52px;
-    padding: 0 var(--sp-2) 0 0;
-    background: color-mix(in srgb, var(--text) 2%, transparent);
+    padding: 0 var(--sp-3) 0 var(--sp-2);
   }
   .row + .row {
     border-top: 1px solid var(--hairline);
