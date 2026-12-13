@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/chanseal"
@@ -54,9 +55,25 @@ const (
 // per grantEvery. Past it a grant is not stored; the minter's next send
 // carries the key again, or sync does.
 var (
-	grantBurst = 64
+	grantBurst = tune(64)
 	grantEvery = 2 * time.Second
 )
+
+// tunable is a limit the tests turn down or up while nodes are running.
+// Atomic, because a plain variable written by a test as other nodes' receive
+// loops read it is a data race, and -race fails the test for it.
+type tunable struct{ v atomic.Int64 }
+
+func tune(n int64) *tunable {
+	t := &tunable{}
+	t.v.Store(n)
+	return t
+}
+
+func (t *tunable) get() int64 { return t.v.Load() }
+
+// set changes the value and returns the one before.
+func (t *tunable) set(n int64) int64 { return t.v.Swap(n) }
 
 // Complaints (chan_key_bad): this node repeats one about a key at most every
 // complainEvery, and heeds at most complaintBurst from one account, then one
@@ -77,11 +94,11 @@ const grantSkew = 10 * time.Minute
 // before the grant. One head waits per minter; a minter whose head expired
 // unfolded is not waited for again, so a forged head blocks once, briefly.
 var (
-	headWait = 60 * time.Second
+	headWait = tune(int64(60 * time.Second))
 	// headDistrust is how long a minter whose head expired unfolded is not
 	// waited for again.
 	headDistrust = time.Hour
-	headWaitSend = 3 * time.Second
+	headWaitSend = tune(int64(3 * time.Second))
 )
 
 type chanKey struct {
@@ -415,7 +432,7 @@ func (s *Service) channelSealAs(guildID, channelID string, ownOnly bool) (sealMo
 	// make its set stale: it gives the op a moment, then falls back to a key
 	// of its own, or refuses (review P1, N4).
 	if id, own, ok := s.chooseChannelKey(guildID, channelID, allowed, ownOnly); ok {
-		if own || s.waitHeads(guildID, channelID, headWaitSend) {
+		if own || s.waitHeads(guildID, channelID, time.Duration(headWaitSend.get())) {
 			return s.useChannelKey(channelID, id)
 		}
 		if id, _, ok := s.chooseChannelKey(guildID, channelID, allowed, true); ok {
@@ -423,7 +440,7 @@ func (s *Service) channelSealAs(guildID, channelID string, ownOnly bool) (sealMo
 		}
 		return sealDenied, chanseal.Key{}, errCatchingUp
 	}
-	if !s.waitHeads(guildID, channelID, headWaitSend) {
+	if !s.waitHeads(guildID, channelID, time.Duration(headWaitSend.get())) {
 		return sealDenied, chanseal.Key{}, errCatchingUp
 	}
 	k, err := s.mintChannelKey(guildID, channelID, allowed, keys)
@@ -600,7 +617,7 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 	_, haveKey := c.keys[g.Channel][id]
 	var ev []evicted
 	if !haveGrant {
-		if !takeToken(c.grantRate, guildID+"\x00"+minter, grantBurst, grantEvery, time.Now()) {
+		if !takeToken(c.grantRate, guildID+"\x00"+minter, int(grantBurst.get()), grantEvery, time.Now()) {
 			s.chanKeys.mu.Unlock()
 			return chanseal.ID{}, false
 		}
@@ -854,7 +871,7 @@ func (s *Service) noteHead(guildID, channelID, minter, head string) {
 	if _, waiting := m[minter]; waiting || len(m) >= 64 {
 		return
 	}
-	m[minter] = pendingHead{channel: channelID, head: head, until: time.Now().Add(headWait)}
+	m[minter] = pendingHead{channel: channelID, head: head, until: time.Now().Add(time.Duration(headWait.get()))}
 }
 
 // headsClear reports whether no unfolded head holds the channel back: one
