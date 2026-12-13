@@ -8,6 +8,7 @@
   import { scale } from "svelte/transition";
   import { flip } from "svelte/animate";
   import Avatar from "./Avatar.svelte";
+  import { profileLink } from "./lib/profilelink.js";
   import AudioRoutePicker from "./AudioRoutePicker.svelte";
   import Icon from "./Icon.svelte";
   import {
@@ -708,6 +709,7 @@
         muted: S.muted,
         deafened: S.deafened,
         self: true,
+        fpr: S.identity.fingerprint,
         // Your own tile exists the instant you click, and says so until the
         // mesh is up. Before this, a slow join (the worst one measured took
         // 31 seconds) changed nothing on screen at all while the microphone
@@ -723,6 +725,7 @@
       // Your own account on a second device: a real participant, but naming it
       // twice with no explanation reads as a glitch.
       name: fpr && fpr === S.identity.fingerprint ? `${p.name} (other device)` : p.name,
+      fpr: fpr || "",
       speaking: S.voiceSpeaking.includes(pid),
       // Their own mute/deafen, as announced by their client — deafened implies
       // muted, so show the stronger of the two rather than both badges.
@@ -1105,6 +1108,7 @@
   {#if hero}
     <CallHero
       {...heroInfo}
+      fingerprint={heroPeer}
       status={heroStatus}
       since={ringing ? dial?.since || 0 : 0}
       pulse={ringing || joining}
@@ -1136,15 +1140,17 @@
         {@const cam = camTile(focusedPid)}
         <div class="focus-face" style="--av:96px;{t.color ? `--tint:${t.color}` : ''}">
           <span class="halo" aria-hidden="true"></span>
-          <Avatar
-            name={t.pending ? "" : t.name}
-            emoji={t.emoji}
-            color={t.color}
-            image={t.image}
-            mood={cam ? "" : t.mood}
-            moodTitle={t.moodText}
-            size={96}
-          />
+          <span use:profileLink={{ fpr: t.pending ? "" : t.fpr, name: t.name }}>
+            <Avatar
+              name={t.pending ? "" : t.name}
+              emoji={t.emoji}
+              color={t.color}
+              image={t.image}
+              mood={cam ? "" : t.mood}
+              moodTitle={t.moodText}
+              size={96}
+            />
+          </span>
         </div>
         {#if cam}
           <!-- svelte-ignore a11y_media_has_caption -->
@@ -1278,15 +1284,17 @@
         >
           <div class="face" style="--av:{compactTiles ? 40 : 64}px;{t.color ? `--tint:${t.color}` : ''}">
             <span class="halo" aria-hidden="true"></span>
-            <Avatar
-              name={t.pending ? "" : t.name}
-              emoji={t.emoji}
-              color={t.color}
-              image={t.image}
-              mood={cam ? "" : t.mood}
-              moodTitle={t.moodText}
-              size={compactTiles ? 40 : 64}
-            />
+            <span use:profileLink={{ fpr: t.pending ? "" : t.fpr, name: t.name }}>
+              <Avatar
+                name={t.pending ? "" : t.name}
+                emoji={t.emoji}
+                color={t.color}
+                image={t.image}
+                mood={cam ? "" : t.mood}
+                moodTitle={t.moodText}
+                size={compactTiles ? 40 : 64}
+              />
+            </span>
           </div>
           {#if cam}
             <!-- svelte-ignore a11y_media_has_caption -->

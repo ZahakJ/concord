@@ -1732,6 +1732,23 @@ button.primary:disabled {
      own radius, so forcing one squared off circular/pill controls (call buttons,
      reaction pills, avatars) on focus. Let each control keep its shape. */
 }
+/* A face that opens its person's profile (lib/profilelink.js). It wraps the
+   avatar without changing the row's layout, and takes the avatar's round
+   shape so the keyboard ring is a circle, not a box. */
+.profile-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+/* A name standing in for the face (the DM header): stays text, so it still
+   truncates the way the header's title does. */
+strong.profile-link {
+  display: revert;
+  flex-shrink: 1;
+  border-radius: var(--radius-sm);
+}
+
 /* A text field has its own focus: the accent edge and halo below. The ring
    on top of that drew a thick double outline round every field reached from
    the keyboard (the inline message editor most of all). */
@@ -3394,4 +3411,26 @@ textarea {
 }
 :root[data-motion="reduced"] .speak-ring.speaking::after {
   opacity: 1;
+}
+
+/* The feed's chrome is not part of anybody's message: a selection dragged
+   across the feed takes the words and leaves the times, reaction counts,
+   "(edited)", the hover toolbar and the day dividers behind. Copying two or
+   more messages builds its text from the messages instead (lib/cleancopy.js). */
+.msg .time,
+.msg .gutter-time,
+.msg .reactions,
+.msg .msg-actions,
+.msg .edited-tag,
+.msg .rt,
+.msg .pin-mark,
+.msg .verify-check,
+.msg .unsigned-mark,
+.msg .seal,
+.msg .reply-ref,
+.feed .day-divider,
+.feed .new-divider,
+.feed .arc-divider {
+  -webkit-user-select: none;
+  user-select: none;
 }

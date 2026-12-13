@@ -6,6 +6,7 @@
   // under it (VoicePanel), and an incoming call puts its answer buttons there
   // instead (App.svelte).
   import Avatar from "./Avatar.svelte";
+  import { profileLink } from "./lib/profilelink.js";
 
   let {
     name = "",
@@ -16,6 +17,7 @@
     since = 0, // ms epoch: the line counts up from here when set
     pulse = true,
     sub = "",
+    fingerprint = "", // whose call: their face opens their profile
   } = $props();
 
   let now = $state(Date.now());
@@ -41,7 +43,9 @@
   <div class="ch-face">
     <span class="ch-wave w1" aria-hidden="true"></span>
     <span class="ch-wave w2" aria-hidden="true"></span>
-    <Avatar {name} {image} {emoji} {color} size={128} />
+    <span use:profileLink={{ fpr: fingerprint, name }}>
+      <Avatar {name} {image} {emoji} {color} size={128} />
+    </span>
   </div>
   <h2 class="ch-name">{name}</h2>
   <p class="ch-status" role="status">

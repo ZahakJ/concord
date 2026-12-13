@@ -674,6 +674,38 @@ export function faceFor(fpr, frozenName = "") {
   };
 }
 
+// personByFpr: someone's card data wherever they are known, not only in the
+// guild that happens to be open. A face in the DM list or a call belongs to a
+// person who need not be in the active guild's roster (Notes open, another
+// guild open), and the profile card used to refuse to open for them. The
+// roster row wins; then a contact's learned profile and what the person's DM
+// carries; the rest of the card's fields are empty, not missing.
+export function personByFpr(fpr) {
+  const mem = memberByFpr(fpr);
+  if (mem || !fpr) return mem;
+  const con = S.contacts.find((c) => c.fingerprint === fpr);
+  const dm = S.guilds.find((g) => g.kind === "dm" && g.dmPeer === fpr);
+  return {
+    fingerprint: fpr,
+    name: nameFor(fpr, dm?.name || ""),
+    username: "",
+    status: "",
+    emoji: con?.emoji || "",
+    color: con?.color || "",
+    avatar: con?.avatar || dm?.dmPeerAvatar || "",
+    banner: "",
+    presence: dm?.dmPeerPresence || "",
+    bio: "",
+    activity: null,
+    games: [],
+    roleIds: [],
+    perms: 0,
+    isSelf: false,
+    online: !!dm?.dmPeerOnline,
+    verified: !!con?.verified,
+  };
+}
+
 // tintFor: a stable plate colour for a name nobody has a profile for.
 //
 // Deterministic (the same person is the same colour on every device and in
