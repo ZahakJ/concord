@@ -335,10 +335,23 @@ func (s *Service) ingestBridgePolicy(guildID string, raw []byte) (bool, error) {
 	if owner == "" || p.Signer != owner {
 		return false, errBridgePolicyNotOwner
 	}
-	// The highest seq seen from each signer, so this device, if it becomes
-	// the owner or is one of the owner's, numbers its next edition past every
-	// one of its own it has seen, held or not.
-	_ = s.store.NoteBridgePolicySeq(guildID, p.Net, p.Signer, p.Seq)
+	// The highest seq seen from each signer. An edition below it is refused,
+	// whatever is held: after ownership goes A -> B -> A every device holds
+	// B's record, which any edition of A's replaces, so without this whoever
+	// kept an old edition of A's would choose which is in force. Read before
+	// the note below raises it. And this device, if it becomes the owner or
+	// is one of the owner's, numbers its next edition past every one of its
+	// own it has seen, held or not.
+	seen, err := s.store.BridgePolicySeqSeen(guildID, p.Net, p.Signer)
+	if err != nil {
+		return false, err
+	}
+	if p.Seq < seen {
+		return false, errBridgePolicyStale
+	}
+	if err := s.store.NoteBridgePolicySeq(guildID, p.Net, p.Signer, p.Seq); err != nil {
+		return false, err
+	}
 	cur, held, err := s.store.BridgePolicy(guildID, p.Net)
 	if err != nil {
 		return false, err
@@ -421,6 +434,14 @@ type BridgePolicyInput struct {
 	State     string       `json:"state"`
 	Rooms     []BridgeRoom `json:"rooms"`
 	Auto      string       `json:"auto"`
+	// Forget names bridges, by fingerprint, to stop believing altogether:
+	// the bridge being replaced is left out of the former list, and a former
+	// one is dropped from it, so none of its rows is drawn as mirrored any
+	// more, past or future. For a bridge replaced because it is no longer
+	// trusted, which must also be removed from the guild. Without it a
+	// replaced bridge stays believed for what it dates before it was
+	// replaced, and it dates its own rows.
+	Forget []string `json:"forget,omitempty"`
 }
 
 // SetBridgePolicy signs and publishes a new edition of the guild's bridge
@@ -460,6 +481,19 @@ func (s *Service) signBridgePolicy(guildID string, key []byte, in BridgePolicyIn
 	if err != nil {
 		return BridgePolicy{}, nil, err
 	}
+	// And from the held record when it is our own, in case the note of its
+	// seq was ever lost.
+	row, held, err := s.store.BridgePolicy(guildID, in.Net)
+	if err != nil {
+		return BridgePolicy{}, nil, err
+	}
+	heldOwn := false
+	if held {
+		if hp, err := decodeBridgePolicy(guildID, row.Raw); err == nil && hp.Signer == self {
+			heldOwn = true
+			seen = max(seen, hp.Seq)
+		}
+	}
 	seq := seen + 1
 	atTop := seq > maxBridgeSeq
 	if atTop {
@@ -475,7 +509,7 @@ func (s *Service) signBridgePolicy(guildID string, key []byte, in BridgePolicyIn
 	p := BridgePolicy{
 		V: bridgePolicyVersion, Guild: guildID, Seq: seq, Bridge: key,
 		Net: in.Net, Space: in.Space, SpaceName: in.SpaceName, State: in.State,
-		Rooms: rooms, Former: formerBridges(cur, key, s.id.PublicKey(), now), Auto: in.Auto,
+		Rooms: rooms, Former: formerBridges(cur, key, s.id.PublicKey(), now, in.Forget), Auto: in.Auto,
 		Signer: self, SignerKey: s.id.PublicKey(),
 	}
 	if p.State == "off" {
@@ -490,9 +524,16 @@ func (s *Service) signBridgePolicy(guildID string, key []byte, in BridgePolicyIn
 	}
 	// At the top seq the next edition cannot count up, and an edition of
 	// ours with the same seq replaces the one held only if its hash is the
-	// greater (ingestBridgePolicy). The nonce changes the bytes until it is,
-	// so the owner is never locked out of his own policy; past the tries the
-	// call fails rather than publish an edition that would not take.
+	// greater (ingestBridgePolicy). The nonce changes the bytes until it is.
+	// That is bounded, not endless: each edition at the top must out-hash
+	// the last, so the room above shrinks by a factor of e per edition on
+	// average, and the tries are spent after about ln(2^16), some eleven
+	// editions. Past the tries the call fails rather than publish an edition
+	// that would not take, and the policy stays as it is. No honest client
+	// reaches 2^53; only the owner's own key can put him there. A held record
+	// someone else signed needs no win, so there is nothing to search for.
+	// Two of the owner's devices both at the top may hold different editions,
+	// and one that beats the local edition may lose elsewhere.
 	var raw []byte
 	for try := 0; ; try++ {
 		if try >= maxPolicyNonceTries {
@@ -510,16 +551,12 @@ func (s *Service) signBridgePolicy(guildID string, key []byte, in BridgePolicyIn
 		if len(raw) > maxBridgePolicyBytes {
 			return BridgePolicy{}, nil, fmt.Errorf("app: the bridge policy is too large")
 		}
-		if !atTop {
+		if !atTop || !heldOwn {
 			break
 		}
-		if row, held, err := s.store.BridgePolicy(guildID, in.Net); err != nil || !held {
+		a, b := sha256.Sum256(raw), sha256.Sum256(row.Raw)
+		if bytes.Compare(a[:], b[:]) > 0 {
 			break
-		} else {
-			a, b := sha256.Sum256(raw), sha256.Sum256(row.Raw)
-			if bytes.Compare(a[:], b[:]) > 0 {
-				break
-			}
 		}
 	}
 	if ok, err := s.ingestBridgePolicy(guildID, raw); err != nil {
@@ -535,19 +572,23 @@ func (s *Service) signBridgePolicy(guildID string, key []byte, in BridgePolicyIn
 // edition the owner signs carries the list: S1 has no other way to keep it. The newest
 // are kept when there are more than maxFormerBridges; a key named as the
 // bridge again leaves the list.
-func formerBridges(cur *BridgePolicy, next, signer []byte, now int64) []FormerBridge {
+func formerBridges(cur *BridgePolicy, next, signer []byte, now int64, forget []string) []FormerBridge {
 	if cur == nil {
 		return nil
 	}
+	drop := make(map[string]bool, len(forget))
+	for _, f := range forget {
+		drop[f] = true
+	}
 	var out []FormerBridge
 	for _, f := range cur.Former {
-		if !bytes.Equal(f.Key, next) && !bytes.Equal(f.Key, cur.Bridge) && !bytes.Equal(f.Key, signer) {
+		if !bytes.Equal(f.Key, next) && !bytes.Equal(f.Key, cur.Bridge) && !bytes.Equal(f.Key, signer) && !drop[identity.FingerprintOf(f.Key)] {
 			out = append(out, f)
 		}
 	}
 	// A bridge account that became the owner is not kept: the owner is
 	// never a bridge, former or not.
-	if !bytes.Equal(cur.Bridge, next) && !bytes.Equal(cur.Bridge, signer) {
+	if !bytes.Equal(cur.Bridge, next) && !bytes.Equal(cur.Bridge, signer) && !drop[identity.FingerprintOf(cur.Bridge)] {
 		out = append(out, FormerBridge{Key: cur.Bridge, Until: now})
 	}
 	if len(out) > maxFormerBridges {
