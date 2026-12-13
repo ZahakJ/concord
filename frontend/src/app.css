@@ -907,6 +907,8 @@
   --fx-ember-hot: #ffd08a;
   --fx-ember-mid: #ffb35a;
   --fx-ember-low: #ff7a2f;
+  /* Fireflies: a pale, warm yellow-green that reads as light on a dark room. */
+  --fx-firefly: #e4f29a;
   /* An edge for an emoji drawn on a pill. Nothing on a dark ground, where
      the palest glyphs are the ones that read best; see the daylight block. */
   --emoji-edge: none;
@@ -926,6 +928,8 @@
   --fx-ember-hot: #a5620b;
   --fx-ember-mid: #8f4a09;
   --fx-ember-low: #7a2c05;
+  /* In daylight a firefly is a small olive-gold body, not a glow. */
+  --fx-firefly: #7d6a08;
   /* The emoji set is drawn for a dark ground, and several of its glyphs are
      mostly white or pale grey — the skull, the ghost, the cloud. On a light
      pill, and worst on the accent-tinted pill of a reaction you made, they
@@ -1316,38 +1320,15 @@
   }
 }
 
-/* ---- Leaves: the one kind with no sheets at all. A tiled gradient has no
-   per-speck rotation, and a leaf that does not turn over as it falls is
-   confetti — so this is the particle engine on its own (lib/fx.js +
-   FxLayer.svelte, the same code the banners and the seasonal rail drift
-   use), which is exactly what that engine is for.
+/* ---- Leaves, petals and fireflies have no sheets and no CSS: they are drawn
+   on the overlay's canvas (lib/ambient.js), because a speck that turns over
+   as it falls cannot be composited by CSS. The reasoning is in themefx.js. */
 
-   The one thing it needs is its own fall keyframe. The engine's `tumble` flag
-   spins each speck's ::before, and Chromium does not composite a transform
-   animation on a pseudo-element: measured on a field of 24 filling the window,
-   that repaints the whole viewport-sized overlay every frame and costs 36% of
-   a core, against 9% for the app sitting idle. Folding the spin into the REAL
-   element's existing fall — one composited transform instead of a composited
-   one plus a main-thread one — is the same motion for 11.4%. (Emoji were not
-   the culprit; a plain drawn shape on the ::before measured 39%. The engine's
-   own tumble is cheap where it is used today, on banner tiles a few dozen
-   pixels across, and is untouched here.) ---- */
-@keyframes fxo-leaf-fall {
-  from {
-    transform: translate3d(calc(var(--dx) * -1), -25%, 0) rotate(0deg);
-  }
-  to {
-    transform: translate3d(var(--dx), 120%, 0) rotate(var(--rot));
-  }
-}
-/* .fx-overlay.fxo-leaves, not .fxo-leaves: the engine's own `.fx-fall .fxp`
-   rule sits further down this file and would otherwise win on source order. */
-.fx-overlay.fxo-leaves .fxp,
-.fx-overlay.fxo-petals .fxp {
-  /* Spin around the glyph itself. .fxp is a zero-width, full-height track, so
-     the default centre origin would swing each leaf through a half-screen arc. */
-  transform-origin: 0 0;
-  animation-name: fxo-leaf-fall;
+/* A window that is not in front, or a tab that is hidden, does not need
+   weather: the sheets hold still (the canvas near field stops itself, see
+   lib/ambient.js). FxOverlay stamps .paused from focus and visibility. */
+.fx-overlay.paused > .fo {
+  animation-play-state: paused;
 }
 
 /* Phones: keep the front sheet and the near field, drop the two behind. Depth
@@ -1378,7 +1359,8 @@
 :root[data-motion="reduced"] .fxo-stars,
 :root[data-motion="reduced"] .fxo-embers,
 :root[data-motion="reduced"] .fxo-leaves,
-:root[data-motion="reduced"] .fxo-petals {
+:root[data-motion="reduced"] .fxo-petals,
+:root[data-motion="reduced"] .fxo-fireflies {
   display: none;
 }
 :root[data-motion="reduced"] .fxo-crt .fo-0,
