@@ -47,7 +47,7 @@ export const slowModeWait = (msg) => {
 const BARE_HTTP = /^HTTP \d{3}$/;
 
 const WRONG_PASSPHRASE =
-  "That passphrase doesn't unlock this device. Check caps lock and try again — if you're sure it's right, this device's keystore file may have been damaged or changed.";
+  "That passphrase doesn't unlock this device. Check Caps Lock and try again. If you're sure it's right, the file that keeps your key on this device may be damaged.";
 
 // Outcomes the core names with a code (internal/bridge CodedError), and the
 // sentence each one is read as. A code is a promise about what happened; the

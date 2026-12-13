@@ -1,7 +1,7 @@
 // The first screen on a phone: the heading top-left, the one action at the
 // bottom in thumb reach and above the keyboard, fields named by their labels
 // without a placeholder repeating them, and a single filled button on the
-// Link screen. On a desktop the same column sits centred in the window.
+// Link screen. On a desktop the column sits centred in the form's half.
 import { test } from "../harness.mjs";
 
 const PHONE = { viewport: { width: 412, height: 915 }, mobile: true };
@@ -51,15 +51,16 @@ test("login on a phone: one action at the bottom, above the keyboard; one filled
   assert.equal(await page.locator(".card button.primary:visible").count(), 1, "one primary on the Link screen");
 });
 
-test("login on a desktop: the column is centred in the window", async ({ world, assert }) => {
+test("login on a desktop: the form is centred in its half, the brand beside it", async ({ world, assert }) => {
   const [alice] = await world.peers(1, { names: ["Alice"] });
   await alice.rpc("Logout");
   const app = await alice.open({ unlock: false });
   const page = app.page;
   await page.goto(`${alice.url}/?t=${alice.token}`, { waitUntil: "domcontentloaded" });
   await page.locator('input[aria-label="Passphrase"]').waitFor();
-  const vp = page.viewportSize();
+  const hero = await page.getByRole("complementary", { name: "About Concord" }).boundingBox();
   const b = await page.getByRole("button", { name: "Unlock", exact: true }).boundingBox();
   const mid = b.x + b.width / 2;
-  assert.ok(Math.abs(mid - vp.width / 2) < 4, `centred (button middle ${mid} of ${vp.width})`);
+  assert.ok(hero && hero.x > mid, "the brand sits on the trailing side of the form");
+  assert.ok(Math.abs(mid - hero.x / 2) < 4, `centred in its half (button middle ${mid} of ${hero.x})`);
 });

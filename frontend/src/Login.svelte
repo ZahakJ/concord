@@ -932,7 +932,7 @@
       : backupPhrase || resumeBackup
         ? "Save your recovery phrase"
         : !checked
-          ? "Concord"
+          ? "One moment"
           : naming
             ? findStep === "waiting"
               ? "Finding your profile"
@@ -1070,21 +1070,21 @@
   </div>
 {/snippet}
 
-{#snippet mark(size)}
+{#snippet mark(size, gid = "lg-ink")}
   <!-- The Concord mark: the delta in the aurora's light on a dark tile, drawn
        inline so the stage needs no image. -->
   <svg class="mark" width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
     <defs>
-      <linearGradient id="lg-ink" x1="0" y1="0" x2="1" y2="1">
+      <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
         <stop offset="0" class="s1" />
         <stop offset="0.55" class="s2" />
         <stop offset="1" class="s3" />
       </linearGradient>
     </defs>
     <rect class="tile" x="1" y="1" width="62" height="62" rx="17" />
-    <rect class="tile-edge" x="1.5" y="1.5" width="61" height="61" rx="16.5" />
+    <rect class="tile-edge" x="1.5" y="1.5" width="61" height="61" rx="16.5" stroke="url(#{gid})" />
     <path
-      fill="url(#lg-ink)"
+      fill="url(#{gid})"
       fill-rule="evenodd"
       transform="translate(6.4 6.6) scale(0.8)"
       d="M32 6C31.1 6 30.6 6.7 30.6 8.2L30.2 17C27.3 17.8 25.2 20.5 25.2 23.8L25.2 27.6L4.6 41.6C3.4 42.4 4.1 44.3 5.5 44L24 40.7C24.7 41.9 25.8 42.8 27.1 43.3L26.2 50.6C26.1 51.6 26.9 52.2 27.7 51.7L30.3 45.9L31 55.2C31 56 31.4 56.4 32 56.4C32.6 56.4 33 56 33 55.2L33.7 45.9L36.3 51.7C37.1 52.2 37.9 51.6 37.8 50.6L36.9 43.3C38.2 42.8 39.3 41.9 40 40.7L58.5 44C59.9 44.3 60.6 42.4 59.4 41.6L38.8 27.6L38.8 23.8C38.8 20.5 36.7 17.8 33.8 17L33.4 8.2C33.4 6.7 32.9 6 32 6ZM28.4 22.3L31 22.3L31 27.2L27.4 27.2L27.4 24.3C27.4 23.3 27.7 22.3 28.4 22.3ZM33 22.3L35.6 22.3C36.3 22.3 36.6 23.3 36.6 24.3L36.6 27.2L33 27.2Z"
@@ -1092,13 +1092,18 @@
   </svg>
 {/snippet}
 
-<!-- The lock and first-run screen: one column, centred in the window, on the
-     theme's own ground. The mark, a title, a line, the fields and ONE action;
-     anything else is behind "Other options". No stage, no decoration. -->
+<!-- The lock and first-run screen. On a desktop, two halves: the form on the
+     theme's own ground, and beside it the brand on the aurora, saying in three
+     lines what Concord is. On a phone, one full-bleed column: the brand at the
+     top, the heading under it, the one action at the bottom in thumb reach.
+     Each screen has ONE action; anything else is behind "Other options".
+     The form comes first in the document, so a screen reader reaches the
+     fields before the brand. -->
 <div class="login">
+  <div class="glow" aria-hidden="true"></div>
   <div class="scroller" onfocusin={keepFieldInView}>
     <div class="stage">
-      <div class="brand" aria-hidden="true">{@render mark(48)}</div>
+      <div class="brand" aria-hidden="true">{@render mark(44)}<span class="brandword">Concord</span></div>
   <form class="card" onsubmit={submit}>
     {#key screen}
     <div class="screen">
@@ -1143,6 +1148,13 @@
     {#if !checked}
       {#if coreMisses === 0}
         <p class="muted" role="status">Starting Concord…</p>
+        <!-- The shape of the screen that is coming, so it arrives into place
+             instead of pushing the page about. -->
+        <div class="skel" aria-hidden="true">
+          <span class="sk-lbl"></span>
+          <span class="sk-field"></span>
+          <span class="sk-btn"></span>
+        </div>
       {:else}
         <div class="core-away" role="status" data-testid="core-away">
           <p class="muted">Can't reach Concord's core. Retrying…</p>
@@ -1759,7 +1771,28 @@
   </form>
     </div>
   </div>
+  <aside class="hero" aria-label="About Concord">
+    <div class="aurora" aria-hidden="true"></div>
+    <div class="hero-in">
+      <div class="hero-brand">{@render mark(56, "lg-ink-hero")}<span class="hero-word">Concord</span></div>
+      <p class="hero-line">Your people, your guilds.<br /><span class="ink">Nobody in between.</span></p>
+      <ul class="hero-points">
+        {@render heroPoint("M4.5 7V5a3.5 3.5 0 0 1 7 0v2 M3.5 7h9v6.5h-9z M8 9.5v1.5", "Sealed end to end", "Messages are locked on your device and open only on theirs.")}
+        {@render heroPoint("M1.5 3.5h8v6h-8z M3 11.5h5 M11 6h3v7.5h-3z", "Kept on your devices", "No company holds your account or your history.")}
+        {@render heroPoint("M5.5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M1.8 13c.4-2.2 1.9-3.6 3.7-3.6s3.3 1.4 3.7 3.6 M11 7.2a1.7 1.7 0 1 0 0-3.4 M11.8 9.6c1.4.3 2.4 1.5 2.7 3.4", "Guilds that belong to their people", "Talk, call and share with the people you choose.")}
+      </ul>
+    </div>
+  </aside>
 </div>
+
+{#snippet heroPoint(icon, title, line)}
+  <li>
+    <span class="hp-ico" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icon} /></svg>
+    </span>
+    <span class="hp-txt"><strong>{title}</strong><span>{line}</span></span>
+  </li>
+{/snippet}
 
 {#if scanning}
   <QRScanner onScan={onScanned} onClose={() => (scanning = false)} />
@@ -1820,35 +1853,182 @@
      One column on the theme's ground, centred in a desktop window and set
      from the top third on a phone, Material-style. The mark, a title, a line,
      the fields, one action, and the rest behind "Other options". */
+  /* Desktop: the form on the leading half, the brand on the trailing one.
+     The form's half is the theme's ground; the brand's is the stage's
+     aurora, the one place outside a launch where the light is allowed. */
   .login {
     position: relative;
     height: 100%;
     overflow: hidden;
     isolation: isolate;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(400px, 44%);
+    grid-template-areas: "form hero";
     background: var(--bg-0);
     color: var(--text);
   }
   .scroller {
+    grid-area: form;
     height: 100%;
+    min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  /* One column, centred in the window: the size of a form, not of a page. */
+  /* One column, centred in its half: the size of a form, not of a page. */
   .stage {
     box-sizing: border-box;
     min-height: 100%;
     width: 100%;
-    max-width: 400px;
+    max-width: 420px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    padding: var(--sp-7) var(--sp-5);
+    padding: var(--sp-7) var(--sp-6);
   }
+  /* The brand over the form only where the hero is not on screen. */
   .brand {
-    display: flex;
-    margin-bottom: var(--sp-5);
+    display: none;
+    align-items: center;
+    gap: var(--sp-3);
+    margin-bottom: var(--sp-6);
     animation: lg-rise var(--dur-reveal) var(--ease-spring) both;
+  }
+  .brandword,
+  .hero-word {
+    font-family: var(--display-font);
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+  .brandword {
+    font-size: var(--fs-display);
+  }
+  .glow {
+    display: none;
+  }
+
+  /* ---- the hero ------------------------------------------------------------ */
+  .hero {
+    grid-area: hero;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    margin: var(--sp-3) var(--sp-3) var(--sp-3) 0;
+    border-radius: var(--radius-xl);
+    background: var(--stage-ground);
+    color: var(--stage-ink);
+    border: 1px solid color-mix(in srgb, var(--stage-ink) 9%, transparent);
+  }
+  .aurora {
+    position: absolute;
+    inset: -20%;
+    z-index: -1;
+    background-image: var(--aurora);
+    will-change: transform;
+    animation: lg-drift 28s ease-in-out infinite alternate;
+    pointer-events: none;
+  }
+  @keyframes lg-drift {
+    from {
+      transform: translate3d(-4%, -3%, 0) scale(1);
+    }
+    to {
+      transform: translate3d(4%, 3%, 0) scale(1.08);
+    }
+  }
+  .hero-in {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-6);
+    padding: var(--sp-7) clamp(var(--sp-6), 5vw, var(--sp-8));
+    max-width: 520px;
+    animation: lg-rise calc(var(--dur-reveal) * 1.3) var(--ease-spring) both;
+  }
+  .hero-brand {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .hero-word {
+    font-size: 26px;
+  }
+  .hero-line {
+    margin: 0;
+    font-family: var(--display-font);
+    font-size: clamp(30px, 2.4vw + 10px, 44px);
+    font-weight: 700;
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+  }
+  .ink {
+    background: var(--aurora-ink);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .hero-points {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+  }
+  .hero-points li {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-3);
+  }
+  .hp-ico {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--stage-ink) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--stage-ink) 12%, transparent);
+    color: var(--stage-ink);
+  }
+  .hp-txt {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 1px;
+  }
+  .hp-txt strong {
+    font-size: var(--fs-body);
+    font-weight: 600;
+  }
+  .hp-txt span {
+    font-size: var(--fs-ui);
+    line-height: 1.5;
+    color: var(--stage-ink-muted);
+  }
+  /* A narrower window: the hero gives the form its room, then goes. */
+  @media (max-width: 1000px) {
+    .login {
+      grid-template-columns: minmax(0, 1fr) minmax(340px, 42%);
+    }
+    .hero-points li:nth-child(3) {
+      display: none;
+    }
+  }
+  @media (max-width: 860px) {
+    .login {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "form";
+    }
+    .hero {
+      display: none;
+    }
+    .brand {
+      display: flex;
+    }
   }
 
   .mark .tile {
@@ -1856,7 +2036,6 @@
   }
   .mark .tile-edge {
     fill: none;
-    stroke: url(#lg-ink);
     stroke-opacity: 0.55;
   }
   .mark .s1 {
@@ -1936,7 +2115,7 @@
   h1 {
     margin: 0 0 var(--sp-1);
     font-family: var(--display-font);
-    font-size: 28px;
+    font-size: 30px;
     font-weight: 600;
     letter-spacing: -0.02em;
     line-height: 1.1;
@@ -1950,10 +2129,81 @@
   .muted {
     color: var(--text-muted);
   }
+  .skel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+  }
+  .skel span {
+    display: block;
+    border-radius: var(--radius-md);
+    background: linear-gradient(
+        100deg,
+        transparent 30%,
+        color-mix(in srgb, var(--text) 7%, transparent) 50%,
+        transparent 70%
+      )
+      0 0 / 200% 100%,
+      color-mix(in srgb, var(--text) 6%, transparent);
+    animation: lg-shimmer 1.6s ease-in-out infinite;
+  }
+  .sk-lbl {
+    width: 92px;
+    height: 12px;
+    margin-top: var(--sp-2);
+  }
+  .sk-field {
+    height: 40px;
+  }
+  .sk-btn {
+    height: 40px;
+    margin-top: var(--sp-3);
+    border-radius: 999px !important;
+  }
+  @keyframes lg-shimmer {
+    from {
+      background-position: 100% 0, 0 0;
+    }
+    to {
+      background-position: -100% 0, 0 0;
+    }
+  }
+  /* The core not answering: a status card, its first line led by a slow
+     pulse that says "still trying" without a spinner's urgency. */
   .core-away {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    margin-top: var(--sp-1);
+    padding: var(--sp-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--bg-3) 35%, transparent);
+  }
+  .core-away > p:first-child {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text);
+    font-weight: 500;
+  }
+  .core-away > p:first-child::before {
+    content: "";
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--warn, #e0a030);
+    animation: lg-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes lg-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  .core-away button {
+    margin-top: var(--sp-2);
   }
   .field-lbl {
     margin: var(--sp-2) 0 -6px;
@@ -2333,7 +2583,30 @@
     .stage {
       max-width: none;
       justify-content: flex-start;
-      padding: calc(var(--safe-top) + 56px) 24px calc(16px + var(--safe-bottom) + var(--kb, 0px));
+      padding: calc(var(--safe-top) + 28px) 24px calc(16px + var(--safe-bottom) + var(--kb, 0px));
+    }
+    .brand {
+      margin-bottom: 36px;
+    }
+    .brandword {
+      font-size: 20px;
+    }
+    /* The aurora as a soft light over the top of the screen, behind the
+       brand: the phone's version of the hero. Fixed to the screen, so a
+       keyboard opening moves nothing. */
+    .glow {
+      display: block;
+      position: absolute;
+      inset: 0 0 auto;
+      height: 340px;
+      z-index: -1;
+      background-image: var(--aurora);
+      background-size: 140% 100%;
+      background-position: 30% 0;
+      opacity: 0.55;
+      -webkit-mask-image: linear-gradient(#000 20%, transparent);
+      mask-image: linear-gradient(#000 20%, transparent);
+      pointer-events: none;
     }
     /* The heading stays top-left; the action sits at the bottom in thumb
        reach. The stage's bottom padding carries the keyboard's height, so
@@ -2345,8 +2618,20 @@
       display: flex;
       flex-direction: column;
     }
-    .screen > .primary {
+    .screen > .primary,
+    .skel {
       margin-top: auto;
+    }
+    .skel {
+      flex: 1 0 auto;
+      justify-content: flex-end;
+    }
+    .sk-lbl,
+    .sk-field {
+      display: none !important;
+    }
+    .sk-btn {
+      height: 48px;
     }
     input,
     .phrase-in {

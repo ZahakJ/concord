@@ -79,7 +79,7 @@ eq(humanError({ offline: true, message: "anything" }), "Concord isn't responding
 const wrong = Object.assign(new Error("app: open identity: identity: wrong passphrase or corrupted keystore"), {
   code: "wrong-passphrase",
 });
-eq(humanError(wrong), "That passphrase doesn't unlock this device. Check caps lock and try again — if you're sure it's right, this device's keystore file may have been damaged or changed.", "wrong passphrase by code, which cannot be told from a damaged keystore");
+eq(humanError(wrong), "That passphrase doesn't unlock this device. Check Caps Lock and try again. If you're sure it's right, the file that keeps your key on this device may be damaged.", "wrong passphrase by code, which cannot be told from a damaged keystore");
 eq(errorField(wrong), "pass", "wrong passphrase is about the passphrase");
 const noKeystore = Object.assign(new Error("This device holds an account's data, but not the keystore that opens it. Nothing was deleted…"), {
   code: "data-without-keystore",
@@ -130,7 +130,7 @@ const silence = console.warn;
 console.warn = () => {}; // the unmapped ones log the raw text; not this test's business
 eq(
   humanError("app: open identity: identity: wrong passphrase or corrupted keystore"),
-  "That passphrase doesn't unlock this device. Check caps lock and try again — if you're sure it's right, this device's keystore file may have been damaged or changed.",
+  "That passphrase doesn't unlock this device. Check Caps Lock and try again. If you're sure it's right, the file that keeps your key on this device may be damaged.",
   "wrong passphrase without a code",
 );
 eq(errorField("open identity: identity: wrong passphrase or corrupted keystore"), "pass", "…and it is about the passphrase");
