@@ -45,6 +45,7 @@ final class NativeNotifier implements concord.EventSink {
     }
 
     static void attach(Context app, Node node) {
+        NativeRing.attach(app, node);
         node.setEventSink(new NativeNotifier(app, node));
     }
 
@@ -61,9 +62,30 @@ final class NativeNotifier implements concord.EventSink {
             dmChannels = null; // membership or channels moved; relearn lazily
             return;
         }
+        // Every call's presence, on screen or not: the native ring keeps its
+        // own count of who is in each DM's room (NativeRing, RingTracker).
+        if ("voice-presence".equals(name)) {
+            exec.execute(() -> handlePresence(data));
+            return;
+        }
         if (!"message".equals(name)) return;
         if (MainActivity.isVisible()) return; // the JS gate owns it while the app is up
         exec.execute(() -> handleMessage(data));
+    }
+
+    private void handlePresence(String data) {
+        try {
+            NativeRing ring = NativeRing.get();
+            if (ring == null) return;
+            JSONObject v = new JSONObject(data);
+            String ch = v.optString("channelId", "");
+            Map<String, String> dms = dmChannelMap();
+            if (dms == null || !dms.containsKey(ch)) return;
+            ring.learn(self(), dms);
+            ring.presence(ch, v.optString("from", ""), v.optString("fingerprint", ""), v.optString("action", ""));
+        } catch (Exception ignored) {
+            // A malformed event must never take the sink down with it.
+        }
     }
 
     private void handleMessage(String data) {

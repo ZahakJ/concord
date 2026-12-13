@@ -145,6 +145,7 @@ public class MainActivity extends BridgeActivity {
     public void onStart() {
         super.onStart();
         visible = true;
+        NativeRing.onVisible();
         ConcordCorePlugin.setForeground(true);
         AppLockTimer.started(this);
     }
@@ -152,6 +153,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onStop() {
         visible = false;
+        NativeRing.onHidden();
         ConcordCorePlugin.setForeground(false);
         // A live call, Concord leaving the screen: "Keep calls going in the
         // background" on, it carries on under its notification; off, it ends
@@ -603,5 +605,6 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         inFront = true;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) holdSecure(false);
+        NativeRing.maybeAskFullScreen(this);
     }
 }

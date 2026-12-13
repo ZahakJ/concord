@@ -97,6 +97,20 @@
              component nothing outside the app can reach makes that safe. -->
         <receiver android:name=".MarkReadReceiver" android:exported="false" />
 
+        <!-- The native ring (NativeRing): the lock-screen call screen and the
+             notification's Decline. Unexported, so only Concord's own
+             PendingIntents reach them; Answer reaches the page in process. -->
+        <activity
+            android:name=".IncomingCallActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <receiver android:name=".RingActionReceiver" android:exported="false" />
+
         <!-- Keeps the P2P node alive in the background so messages arrive. -->
         <service
             android:name=".ConcordForegroundService"
@@ -178,6 +192,8 @@
          the moment the app leaves the screen mid-call. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Incoming calls on the lock screen (NativeRing). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Voice: WebView getUserMedia. Capacitor's BridgeWebChromeClient maps the
          webview's AUDIO/VIDEO_CAPTURE requests to these runtime permissions. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

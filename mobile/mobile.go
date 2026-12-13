@@ -245,6 +245,10 @@ func (n *Node) EngageAppLock() bool { return n.srv.Bridge().EngageAppLock() }
 // finishing, a fresh page after a reload.
 func (n *Node) LeaveAllVoice() { n.srv.Bridge().LeaveAllVoice() }
 
+// DeclineCall says no to a DM call ringing here, for the native incoming-call
+// notification (Bridge.DeclineCall). Answers behind the App Lock gate.
+func (n *Node) DeclineCall(channelID string) error { return n.srv.Bridge().DeclineCall(channelID) }
+
 // SetEventSink registers sink to receive every bridge event alongside the SSE
 // stream. Pass nil to detach. Must be called after Start (it chains the hooks
 // WireSSE installed).
