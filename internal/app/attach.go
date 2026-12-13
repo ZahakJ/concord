@@ -671,8 +671,8 @@ func (s *Service) attachmentCiphertext(channelID, blobID string) ([]byte, error)
 		sum := sha256.Sum256(ct)
 		return hex.EncodeToString(sum[:]) == blobID
 	}
-	fetch := func(ctx, abort context.Context, p peer.ID) ([]byte, error) {
-		return s.host.RequestAttachmentAbortable(ctx, abort, p, req)
+	fetch := func(ctx, abort context.Context, p peer.ID, progress func(int)) ([]byte, error) {
+		return s.host.RequestAttachmentWatched(ctx, abort, p, req, progress)
 	}
 	ct, _, err := raceBlob(s.ctx, s.holders.order(holders, s.host.HasDirect), fetch, verified, &s.holders, raceWidth, raceStagger)
 	if err != nil {

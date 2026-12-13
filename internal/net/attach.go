@@ -62,6 +62,13 @@ func (n *Host) RequestAttachment(ctx context.Context, to peer.ID, request []byte
 // and mid-transfer, when abort is done: a race between holders cancels the
 // losers this way (ctx only bounds how long the peer may take to start).
 func (n *Host) RequestAttachmentAbortable(ctx, abort context.Context, to peer.ID, request []byte) ([]byte, error) {
+	return n.RequestAttachmentWatched(ctx, abort, to, request, nil)
+}
+
+// RequestAttachmentWatched is RequestAttachmentAbortable that calls progress
+// (when not nil) with the count each time bytes of the reply arrive: the race between
+// holders holds off asking another while one is visibly sending.
+func (n *Host) RequestAttachmentWatched(ctx, abort context.Context, to peer.ID, request []byte, progress func(int)) ([]byte, error) {
 	s, err := n.newStream(ctx, to, attachProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("net: open attach stream: %w", err)
@@ -78,5 +85,5 @@ func (n *Host) RequestAttachmentAbortable(ctx, abort context.Context, to peer.ID
 	// The peer must START answering within the caller's context; after that a
 	// large blob may take as long as it keeps moving. The context alone would
 	// cut a 25 MiB file off at fifteen seconds on a slow link.
-	return readFrameProgress(s, MaxAttachResponse, streamDeadline(ctx, streamIdle))
+	return readFrameWatched(s, MaxAttachResponse, streamDeadline(ctx, streamIdle), progress)
 }

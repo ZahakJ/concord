@@ -16,7 +16,7 @@ import (
 // answers after 600 ms, "fast" after 40 ms, "bad" quickly with wrong bytes,
 // "none" quickly with nothing.
 func fakeHolders(kinds map[peer.ID]string, good []byte, started *atomic.Int32) raceFetch {
-	return func(ctx, abort context.Context, p peer.ID) ([]byte, error) {
+	return func(ctx, abort context.Context, p peer.ID, _ func(int)) ([]byte, error) {
 		started.Add(1)
 		wait := func(d time.Duration) error {
 			select {
