@@ -568,6 +568,8 @@ type Service struct {
 	// attachFlight collapses concurrent fetches of one attachment blob (e.g.
 	// the same image rendered several times) into a single network request.
 	attachFlight singleflight.Group
+	// holders scores how members have answered blob requests (blobrace.go).
+	holders holderScores
 	// files is the large-file state: the chunk store, tickets for the local
 	// endpoints, staged files and downloads (largefile.go, filexfer.go).
 	files *largeFiles

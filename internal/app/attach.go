@@ -659,27 +659,30 @@ func (s *Service) attachmentCiphertext(channelID, blobID string) ([]byte, error)
 	}
 
 	req, _ := json.Marshal(attachRequest{BlobID: blobID})
-	// Sequential, not fanned out: parallel multi-megabyte downloads of the
-	// same blob waste bandwidth for no latency win at this scale.
+	var holders []peer.ID
 	for _, p := range s.host.Peers() {
-		if !s.guildHasMember(guildID, s.presence(p).Fingerprint) {
-			continue
+		if s.guildHasMember(guildID, s.presence(p).Fingerprint) {
+			holders = append(holders, p)
 		}
-		ct, err := s.requestBlobFrom(p, req)
-		if err != nil || len(ct) == 0 {
-			continue
-		}
-		sum := sha256.Sum256(ct)
-		if hex.EncodeToString(sum[:]) != blobID {
-			continue // wrong or corrupted bytes; try the next peer
-		}
-		_ = s.store.SaveAttachment(blobID, ct)
-		// A picture of an archive page read here is pinned, so this device
-		// can pass it on (chroniclepins.go).
-		s.pinFetchedChroniclePicture(blobID)
-		return ct, nil
 	}
-	return nil, errNotFound
+	// Raced, best-placed holder first (blobrace.go). The check is the same as
+	// ever: the bytes must hash to the blob ID.
+	verified := func(ct []byte) bool {
+		sum := sha256.Sum256(ct)
+		return hex.EncodeToString(sum[:]) == blobID
+	}
+	fetch := func(ctx, abort context.Context, p peer.ID) ([]byte, error) {
+		return s.host.RequestAttachmentAbortable(ctx, abort, p, req)
+	}
+	ct, _, err := raceBlob(s.ctx, s.holders.order(holders, s.host.HasDirect), fetch, verified, &s.holders, raceWidth, raceStagger)
+	if err != nil {
+		return nil, errNotFound
+	}
+	_ = s.store.SaveAttachment(blobID, ct)
+	// A picture of an archive page read here is pinned, so this device
+	// can pass it on (chroniclepins.go).
+	s.pinFetchedChroniclePicture(blobID)
+	return ct, nil
 }
 
 func (s *Service) requestBlobFrom(p peer.ID, req []byte) ([]byte, error) {
