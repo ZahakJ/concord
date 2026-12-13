@@ -38,6 +38,22 @@ func TestCloneLeavesTheGuildsOwnChannelsAndRolesAlone(t *testing.T) {
 	ch2, _ := a.CreateChannel(g.ID, "memes", "text", "")
 	_ = a.SetChannelMeta(g.ID, ch2.ID, "text", "", 1, "keep it kind")
 
+	// Somebody has written in #general: it is the guild's now, and the
+	// export's #general must not move it or set its topic.
+	var generalID string
+	for _, x := range a.Guilds() {
+		if x.ID == g.ID {
+			for _, c := range x.Channels {
+				if c.Name == "general" {
+					generalID = c.ID
+				}
+			}
+		}
+	}
+	if _, err := a.SendMessage(generalID, "hello, this guild is in use", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
 	dir := filepath.Join(t.TempDir(), "export")
 	_ = os.MkdirAll(dir, 0o755)
 	if err := chronimport.BuildCloneTestExport(dir); err != nil {
@@ -81,6 +97,9 @@ func TestCloneLeavesTheGuildsOwnChannelsAndRolesAlone(t *testing.T) {
 			continue
 		}
 		for _, c := range x.Channels {
+			if c.ID == generalID && (c.Topic != "" || c.Category != "") {
+				t.Errorf("the guild's used #general was given the export's place: topic %q category %q", c.Topic, c.Category)
+			}
 			if c.ID == ch.ID && c.Topic != "OUR house rules" {
 				t.Errorf("existing #rules topic rewritten by the export: %q", c.Topic)
 			}

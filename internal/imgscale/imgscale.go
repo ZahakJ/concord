@@ -39,6 +39,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	_ "image/gif" // Decode reads a GIF's first frame
 	"image/jpeg"
 	"image/png"
 	"time"
@@ -497,4 +498,52 @@ func pngChunk(typ string, data []byte) []byte {
 	out = append(out, typ...)
 	out = append(out, data...)
 	return binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(out[4:]))
+}
+
+// Decode decodes a PNG, JPEG or GIF (its first frame) under the same caps and
+// the same one-at-a-time gate as Process, for a caller that does its own
+// scaling. The header is read first: a picture whose decode would cost more
+// than MaxDecodeBytes is refused with ErrTooLarge before any pixel is made.
+func Decode(ctx context.Context, in []byte) (image.Image, error) {
+	cfg, f, err := image.DecodeConfig(bytes.NewReader(in))
+	if err != nil {
+		return nil, fmt.Errorf("imgscale: header: %w", err)
+	}
+	if f != "png" && f != "jpeg" && f != "gif" {
+		return nil, fmt.Errorf("imgscale: %s is not decoded here", f)
+	}
+	if err := checkCaps(cfg.Width, cfg.Height); err != nil {
+		return nil, err
+	}
+	if decodeBytes(cfg, in, f) > MaxDecodeBytes {
+		return nil, ErrTooLarge
+	}
+	ctx, cancel := context.WithTimeout(ctx, Default.Timeout)
+	defer cancel()
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ErrTimeout
+	}
+	type out struct {
+		img image.Image
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		defer func() { <-sem }()
+		defer func() {
+			if p := recover(); p != nil {
+				done <- out{err: fmt.Errorf("imgscale: decoder panic: %v", p)}
+			}
+		}()
+		img, _, err := image.Decode(bytes.NewReader(in))
+		done <- out{img, err}
+	}()
+	select {
+	case o := <-done:
+		return o.img, o.err
+	case <-ctx.Done():
+		return nil, ErrTimeout
+	}
 }

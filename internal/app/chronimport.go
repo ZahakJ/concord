@@ -687,6 +687,10 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 		if d.match != "" {
 			mapped = d.match
 			res.reused++
+			// A fresh guild's own #general, still as CreateGuild made it,
+			// is the import's to place: an exact clone puts the source's
+			// #general there. Anything the owner has touched is theirs.
+			created = clone != nil && s.pristineChannel(guildID, d.match)
 		} else {
 			created = true
 			catName := d.catRaw
@@ -744,6 +748,41 @@ func (s *Service) buildImportStructure(guildID string, stats *chronimport.Stats,
 
 func foldName(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// pristineChannel reports whether a channel is still exactly as a new guild's
+// default channel is made (domain.NewGuild): a text channel with no category,
+// position, topic, parent, links, forum state, slow mode or access rules, that
+// nobody has written in (system notices aside).
+func (s *Service) pristineChannel(guildID, channelID string) bool {
+	s.mu.RLock()
+	var c domain.Channel
+	found := false
+	if g, ok := s.guilds[guildID]; ok {
+		for _, x := range g.Channels {
+			if x.ID == channelID {
+				c, found = x, true
+			}
+		}
+	}
+	s.mu.RUnlock()
+	if !found || c.ChannelType() != "text" || c.Category != "" || c.Position != 0 || c.Topic != "" ||
+		c.Parent != "" || len(c.Links) > 0 || len(c.ForumTags) > 0 || c.Banner != "" || c.Locked {
+		return false
+	}
+	if s.SlowModeSeconds(guildID, channelID) != 0 || s.channelRestricted(guildID, channelID) {
+		return false
+	}
+	msgs, err := s.store.Messages(channelID, 50)
+	if err != nil {
+		return false
+	}
+	for _, m := range msgs {
+		if m.Kind != "system" {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- emoji ----

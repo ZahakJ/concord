@@ -51,7 +51,7 @@ test("a server export with guild.json imports as the server", async ({ world, as
   const cats = [...(guild.categories || [])].sort((a, b) => a.position - b.position).map((c) => c.name);
   assert.ok(cats.join(",").endsWith("Info,Chat,Empty"), `categories ${cats}`);
   const pos = (n) => guild.channels.find((c) => c.name === n)?.position;
-  assert.ok(pos("rules") < pos("news") && pos("news") < pos("memes") && pos("memes") < pos("help") && pos("help") < pos("Lounge"), "channel order (the guild's own #general stays put)");
+  assert.ok(pos("rules") < pos("news") && pos("news") < pos("memes") && pos("memes") < pos("general") && pos("general") < pos("help") && pos("help") < pos("Lounge"), "channel order (a fresh guild's #general takes the source's place)");
   const help = guild.channels.find((c) => c.name === "help");
   const post = guild.channels.find((c) => c.name === "Crash on start");
   assert.equal(post.parent, help.id, "the forum post is a post of the forum");

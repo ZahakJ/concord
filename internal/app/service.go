@@ -43,6 +43,8 @@ type syncAskFunc func(ctx context.Context, to peer.ID, request []byte) ([]byte, 
 type inviteAskFunc func(ctx context.Context, to peer.AddrInfo, request []byte) ([]byte, error)
 
 type Service struct {
+	// pinIx caches which archive pages hold pins (ChroniclePins).
+	pinIx chroniclePinIndex
 	// ctx is the Service's own lifetime, derived from the caller's in Start and
 	// cancelled first thing in Close. Every background loop, the gossipsub
 	// router and each topic reader hang off it. The caller's context is NOT

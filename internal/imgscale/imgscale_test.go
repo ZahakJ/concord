@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -372,3 +373,22 @@ func BenchmarkPhoto12MP(b *testing.B) {
 }
 
 var _ = jpeg.Decode
+
+// Decode judges the cost from the header and refuses before decoding.
+func TestDecodeRefusesAnExpensiveHeader(t *testing.T) {
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 1, 1)))
+	b := buf.Bytes()
+	binary.BigEndian.PutUint32(b[16:20], 16000)
+	binary.BigEndian.PutUint32(b[20:24], 16000)
+	binary.BigEndian.PutUint32(b[29:33], crc32.ChecksumIEEE(b[12:29]))
+	if _, err := Decode(context.Background(), b); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a 16000x16000 RGBA header: %v", err)
+	}
+	buf.Reset()
+	_ = png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 40, 30)))
+	img, err := Decode(context.Background(), buf.Bytes())
+	if err != nil || img.Bounds().Dx() != 40 {
+		t.Fatalf("a small picture: %v", err)
+	}
+}
