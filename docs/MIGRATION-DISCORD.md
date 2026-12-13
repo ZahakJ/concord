@@ -75,8 +75,12 @@ Not carried, and said so in the dry run: the invite splash, the NSFW mark,
 role icons and hoist (Concord has none of these), Lottie stickers.
 
 Untrusted-input rules: the sidecar is opened with the no-links, no-escape walk
-(`OpenLocalAsset`), read under an 8 MiB cap, decoded entry by entry with count
-caps per kind, and a wrong version is refused. Every picture goes through
+(`OpenLocalAsset`) and read under an 8 MiB cap. Its structure is walked
+without building it; each array's count cap is enforced as the array is
+walked, so an element past the cap is stepped over and never decoded, and
+nested lists (a member's roles, a channel's tags) are capped the same way.
+What a hostile file can make the importer allocate is therefore bounded by the
+caps, not by how many entries it lists. A wrong version is refused. Every picture goes through
 `ReadImageAsset`: the same walk, a byte cap (2 MiB art and stickers, 256 KiB
 emoji), the type from magic bytes, the dimensions from the header capped at
 4096 px (1024 for emoji) before anything decodes it, then `imgmeta.Strip` and

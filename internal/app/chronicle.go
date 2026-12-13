@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -1260,13 +1261,37 @@ func archiveView(m chronicleManifest, msg chronicleMessage, roles map[string]Rol
 // maxChroniclePins bounds the archived pins one channel lists.
 const maxChroniclePins = 250
 
+// chroniclePinIndex remembers, per archive, which pages have been looked at
+// for pins and the pinned messages each held, so the Pins tab opens a page
+// once, not on every visit. A member's pages arrive as they scroll, so a page
+// not held last time is looked at when it is. Keyed by archive id: a new
+// import is a new archive and starts a fresh index.
+type chroniclePinIndex struct {
+	mu      sync.Mutex
+	archive string
+	scanned map[string]bool               // chunk id -> looked at
+	pins    map[string][]chronicleMessage // chunk id -> its pinned messages
+}
+
+func (s *Service) pinIndex(archive string) *chroniclePinIndex {
+	ix := &s.pinIx
+	ix.mu.Lock()
+	if ix.archive != archive {
+		ix.archive = archive
+		ix.scanned = map[string]bool{}
+		ix.pins = map[string][]chronicleMessage{}
+	}
+	return ix // locked; the caller unlocks
+}
+
 // ChroniclePins lists the archived messages that were pinned in the source
 // channels whose history sits under a live channel, newest first, for the
 // Pins tab. Like search it reads only the pages this device holds: the
-// importer holds them all, and a member's list grows as pages arrive.
+// importer holds them all, and a member's list grows as pages arrive. Each
+// page is opened once (chroniclePinIndex).
 func (s *Service) ChroniclePins(guildID, channelID string) ([]ChronicleMessageView, error) {
 	out := []ChronicleMessageView{}
-	m, _, ok := s.guildChronicle(guildID)
+	m, archive, ok := s.guildChronicle(guildID)
 	if !ok {
 		return out, nil
 	}
@@ -1279,33 +1304,43 @@ func (s *Service) ChroniclePins(guildID, channelID string) ([]ChronicleMessageVi
 	if len(sources) == 0 {
 		return out, nil
 	}
-	var refs []chronicleChunkRef
-	for _, r := range m.Chunks {
-		if sources[r.Channel] {
-			refs = append(refs, r)
-		}
-	}
-	sort.Slice(refs, func(i, j int) bool { return refs[i].LastNano > refs[j].LastNano })
-	roles := s.guildRolesSnapshot(guildID)
-	for _, ref := range refs {
-		ct, ok, err := s.store.ChronicleChunkStale(ref.ID)
-		if err != nil || !ok {
+	ix := s.pinIndex(archive)
+	defer ix.mu.Unlock()
+	var pinned []chronicleMessage
+	for _, ref := range m.Chunks {
+		if !sources[ref.Channel] {
 			continue
 		}
-		msgs, err := openChronicleChunk(ct, ref.Keys)
-		if err != nil {
-			continue
-		}
-		for i := len(msgs) - 1; i >= 0; i-- {
-			if msgs[i].Pinned {
-				out = append(out, archiveView(m, msgs[i], roles))
-				if len(out) == maxChroniclePins {
-					return out, nil
+		if !ix.scanned[ref.ID] {
+			ct, held, err := s.store.ChronicleChunkStale(ref.ID)
+			if err != nil || !held {
+				continue // not here yet; looked at once it is
+			}
+			msgs, err := openChronicleChunk(ct, ref.Keys)
+			if err != nil {
+				continue
+			}
+			var p []chronicleMessage
+			for _, msg := range msgs {
+				if msg.Pinned {
+					p = append(p, msg)
 				}
 			}
+			ix.scanned[ref.ID] = true
+			if len(p) > 0 {
+				ix.pins[ref.ID] = p
+			}
 		}
+		pinned = append(pinned, ix.pins[ref.ID]...)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Nano > out[j].Nano })
+	sort.SliceStable(pinned, func(i, j int) bool { return pinned[i].Nano > pinned[j].Nano })
+	if len(pinned) > maxChroniclePins {
+		pinned = pinned[:maxChroniclePins]
+	}
+	roles := s.guildRolesSnapshot(guildID)
+	for _, msg := range pinned {
+		out = append(out, archiveView(m, msg, roles))
+	}
 	return out, nil
 }
 

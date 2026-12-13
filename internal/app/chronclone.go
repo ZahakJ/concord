@@ -2,11 +2,11 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	goimage "image"
 	"image/color"
-	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"strings"
@@ -14,6 +14,7 @@ import (
 	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/imgmeta"
+	"github.com/ZahakJ/concord/internal/imgscale"
 )
 
 // The clone half of an import: what an export's guild sidecar (guild.json)
@@ -149,13 +150,10 @@ func fitImageURI(a chronimport.ImageAsset, side, maxURI int) (string, error) {
 	if a.Subtype == "webp" {
 		return "", fmt.Errorf("a %dx%d WebP is over the cap and this build cannot shrink WebP", a.W, a.H)
 	}
-	var img goimage.Image
-	switch a.Subtype {
-	case "gif":
-		img, err = gif.Decode(bytes.NewReader(raw))
-	default:
-		img, _, err = goimage.Decode(bytes.NewReader(raw))
-	}
+	// Through imgscale's gate: one decode at a time in the process, and the
+	// decode's memory judged from the header first. A 4096x4096 progressive
+	// JPEG costs some 370 MiB to decode, which the gate refuses.
+	img, err := imgscale.Decode(context.Background(), raw)
 	if err != nil {
 		return "", err
 	}

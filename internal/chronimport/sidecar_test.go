@@ -3,9 +3,11 @@ package chronimport
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -182,5 +184,62 @@ func TestReadImageAssetRefusesWhatItShould(t *testing.T) {
 	webp = append(webp, make([]byte, 8)...)
 	if _, err := CheckImage(webp, MaxArtSide); err == nil {
 		t.Error("a 32768x32768 WebP was accepted")
+	}
+}
+
+// An 8 MiB sidecar listing four million entries: past the cap they are stepped
+// over unbuilt, so what decoding allocates is bounded by the caps.
+// (Before streaming, this file allocated about 1.9 GiB.)
+func TestSidecarDecodeAllocationIsBounded(t *testing.T) {
+	var b bytes.Buffer
+	b.WriteString(`{"version":1,"members":[`)
+	for b.Len() < maxSidecarBytes-16 {
+		b.WriteString("0,")
+	}
+	b.WriteString("0]}")
+	var m0, m1 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	sc, err := parseSidecar(b.Bytes())
+	runtime.ReadMemStats(&m1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alloc := (m1.TotalAlloc - m0.TotalAlloc) >> 20
+	t.Logf("dropped %d, allocated %d MiB", sc.Dropped, alloc)
+	if len(sc.Members) != 0 || sc.Dropped < 4_000_000 {
+		t.Fatalf("members %d dropped %d", len(sc.Members), sc.Dropped)
+	}
+	if alloc > 96 {
+		t.Fatalf("decoding allocated %d MiB", alloc)
+	}
+
+	// Past a cap, entries are skipped unbuilt; nested lists are capped too.
+	b.Reset()
+	b.WriteString(`{"version":1,"roles":[`)
+	for i := 0; i < maxSidecarRoles+50; i++ {
+		fmt.Fprintf(&b, `{"id":"r%d","name":"R"},`, i)
+	}
+	b.WriteString(`{"id":"last"}],"members":[{"id":"u","roles":[`)
+	for i := 0; i < 10000; i++ {
+		b.WriteString(`"x",`)
+	}
+	b.WriteString(`"y"]}],"channels":[{"id":"c","appliedTags":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v"]}],"extra":{"deep":[1,2,{"x":3}]}}`)
+	sc, err = parseSidecar(b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Roles) != maxSidecarRoles || sc.Dropped != 51 {
+		t.Fatalf("roles %d dropped %d", len(sc.Roles), sc.Dropped)
+	}
+	if len(sc.Members) != 1 || len(sc.Members[0].Roles) != maxSidecarRoles {
+		t.Fatalf("a member's roles are not capped: %d", len(sc.Members[0].Roles))
+	}
+	if len(sc.Channels) != 1 || len(sc.Channels[0].AppliedTags) != maxSidecarTags {
+		t.Fatalf("applied tags not capped: %+v", sc.Channels)
+	}
+	// Broken syntax fails the file.
+	if _, err := parseSidecar([]byte(`{"version":1,"roles":[{"id":"a"`)); err == nil {
+		t.Fatal("truncated JSON accepted")
 	}
 }

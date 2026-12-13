@@ -152,9 +152,8 @@ func TestCloneImportMakesTheServer(t *testing.T) {
 		t.Fatalf("the thread is not under its channel: %+v", c)
 	}
 	at := func(n string) int { return gg.Channels[byName[n]].Position }
-	// #general is the guild's own (CreateGuild made it) and stays where it
-	// was; the channels the import made follow the source's order.
-	if at("rules") > at("news") || at("news") > at("memes") || at("memes") > at("help") || at("help") > at("Lounge") {
+	// A fresh guild's untouched #general takes the source's #general place.
+	if at("rules") > at("news") || at("news") > at("memes") || at("memes") > at("general") || at("general") > at("help") || at("help") > at("Lounge") {
 		var all []string
 		for _, c := range gg.Channels {
 			all = append(all, fmt.Sprintf("%s@%d", c.Name, c.Position))
@@ -164,8 +163,8 @@ func TestCloneImportMakesTheServer(t *testing.T) {
 	if a.SlowModeSeconds(g.ID, gg.Channels[byName["rules"]].ID) != 10 {
 		t.Fatal("slow mode not kept")
 	}
-	if a.SlowModeSeconds(g.ID, general.ID) != 0 {
-		t.Fatal("the guild's own #general was given the export's settings")
+	if c := ch("general"); c.Cat != "Chat" || c.Topic != "talk here" {
+		t.Fatalf("a fresh guild's #general did not take the source's place: %+v", c)
 	}
 
 	// Guild art.
@@ -231,6 +230,18 @@ func TestCloneImportMakesTheServer(t *testing.T) {
 	pins, _ := a.ChroniclePins(g.ID, general.ID)
 	if len(pins) != 1 || pins[0].ID != "1001" || pins[0].Avatar == "" || pins[0].RoleColor != "#e91e63" {
 		t.Fatalf("pins %+v", pins)
+	}
+	// The second opening reads the pin index, not the pages: a mark left in
+	// the index comes back.
+	if len(a.pinIx.scanned) == 0 {
+		t.Fatal("no pages were indexed for pins")
+	}
+	for id, p := range a.pinIx.pins {
+		p[0].Content = "from the index"
+		a.pinIx.pins[id] = p
+	}
+	if again, _ := a.ChroniclePins(g.ID, general.ID); len(again) != 1 || again[0].Content != "from the index" {
+		t.Fatalf("the second opening reread the pages: %+v", again)
 	}
 	// Nobody became a member, and no member got a role.
 	if got := a.MemberRoleIDs(g.ID, "u1"); len(got) != 0 {

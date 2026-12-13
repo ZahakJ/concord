@@ -1,9 +1,12 @@
 package chronimport
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 )
 
@@ -18,8 +21,9 @@ import (
 //
 // It is untrusted input like every other file in an export. It is opened with
 // the same no-links, no-escape walk as an attachment (OpenLocalAsset), read
-// under a size cap, decoded one entry at a time so one odd entry costs only
-// itself, and held to per-kind count caps. Every path it names is an asset path
+// through a reader that stops at the size cap, and decoded as a stream, one
+// array element at a time, with each count cap enforced while it is read
+// (decodeSidecar); one odd entry costs only itself. Every path it names is an asset path
 // and goes through the same walk again when it is read; every picture is
 // checked by its bytes, not its name (ReadImageAsset).
 
@@ -77,18 +81,18 @@ type SidecarTag struct {
 
 // SidecarChannel is one channel or thread, with Discord's numeric type.
 type SidecarChannel struct {
-	ID               string       `json:"id"`
-	Name             string       `json:"name"`
-	Type             int          `json:"type"`
-	ParentID         string       `json:"parentId"`
-	Position         int          `json:"position"`
-	Topic            string       `json:"topic"`
-	NSFW             bool         `json:"nsfw"`
-	RateLimitPerUser int          `json:"rateLimitPerUser"`
-	AvailableTags    []SidecarTag `json:"availableTags"`
-	AppliedTags      []string     `json:"appliedTags"`
-	Archived         bool         `json:"archived"`
-	Locked           bool         `json:"locked"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Type             int       `json:"type"`
+	ParentID         string    `json:"parentId"`
+	Position         int       `json:"position"`
+	Topic            string    `json:"topic"`
+	NSFW             bool      `json:"nsfw"`
+	RateLimitPerUser int       `json:"rateLimitPerUser"`
+	AvailableTags    TagList   `json:"availableTags"`
+	AppliedTags      TagIDList `json:"appliedTags"`
+	Archived         bool      `json:"archived"`
+	Locked           bool      `json:"locked"`
 }
 
 type SidecarRole struct {
@@ -108,7 +112,7 @@ type SidecarMember struct {
 	Username   string   `json:"username"`
 	GlobalName string   `json:"globalName"`
 	Nickname   string   `json:"nickname"`
-	Roles      []string `json:"roles"`
+	Roles      RoleList `json:"roles"`
 	Avatar     string   `json:"avatar"`
 	Bot        bool     `json:"bot"`
 }
@@ -181,92 +185,298 @@ func LoadSidecar(dir string) (*Sidecar, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chronimport: %s: %w", SidecarName, err)
 	}
-	if len(raw) > maxSidecarBytes {
-		return nil, fmt.Errorf("chronimport: %s is over %d MiB", SidecarName, maxSidecarBytes>>20)
-	}
 	return parseSidecar(raw)
 }
 
+// errSidecarTooBig is the byte cap.
+var errSidecarTooBig = fmt.Errorf("chronimport: %s is over %d MiB", SidecarName, maxSidecarBytes>>20)
+
+// parseSidecar walks the sidecar's top-level object itself rather than
+// handing the whole file to encoding/json. Each array is visited element by
+// element and its count cap is enforced as it is walked: an element under the
+// cap is decoded from its own slice of the file (no copy), one past the cap
+// is stepped over by skipJSONValue and never built. So what a hostile file can
+// make the importer allocate is bounded by the caps, not by how many entries
+// it lists (an 8 MiB list of four million zeros used to cost 1.9 GiB). One
+// element of the wrong shape or without an id is counted in Dropped and costs
+// only itself; broken syntax fails the file.
 func parseSidecar(raw []byte) (*Sidecar, error) {
-	var top struct {
-		Version    int               `json:"version"`
-		Guild      json.RawMessage   `json:"guild"`
-		Categories []json.RawMessage `json:"categories"`
-		Channels   []json.RawMessage `json:"channels"`
-		Roles      []json.RawMessage `json:"roles"`
-		Members    []json.RawMessage `json:"members"`
-		Emojis     []json.RawMessage `json:"emojis"`
-		Stickers   []json.RawMessage `json:"stickers"`
+	if len(raw) > maxSidecarBytes {
+		return nil, errSidecarTooBig
 	}
-	if err := json.Unmarshal(raw, &top); err != nil {
+	bad := func(err error) (*Sidecar, error) {
 		return nil, fmt.Errorf("chronimport: %s is not readable: %w", SidecarName, err)
 	}
-	if top.Version != 1 {
-		return nil, fmt.Errorf("chronimport: %s is version %d; this build reads version 1", SidecarName, top.Version)
-	}
-	sc := &Sidecar{Version: 1}
-	if len(top.Guild) > 0 && json.Unmarshal(top.Guild, &sc.Guild) != nil {
-		sc.Dropped++
-		sc.Guild = SidecarGuild{}
-	}
-	sc.Categories = decodeEntries[SidecarCategory](top.Categories, maxSidecarCategories, &sc.Dropped)
-	sc.Channels = decodeEntries[SidecarChannel](top.Channels, maxSidecarChannels, &sc.Dropped)
-	sc.Roles = decodeEntries[SidecarRole](top.Roles, maxSidecarRoles, &sc.Dropped)
-	sc.Members = decodeEntries[SidecarMember](top.Members, maxSidecarMembers, &sc.Dropped)
-	sc.Emojis = decodeEntries[SidecarEmoji](top.Emojis, maxSidecarEmojis, &sc.Dropped)
-	sc.Stickers = decodeEntries[SidecarSticker](top.Stickers, maxSidecarStickers, &sc.Dropped)
-	for i := range sc.Channels {
-		c := &sc.Channels[i]
-		if len(c.AvailableTags) > maxSidecarTags {
-			c.AvailableTags = c.AvailableTags[:maxSidecarTags]
+	sc := &Sidecar{}
+	version := 0
+	err := walkObject(raw, func(key string, val []byte) error {
+		var err error
+		switch key {
+		case "version":
+			if json.Unmarshal(val, &version) != nil {
+				version = -1
+			}
+		case "guild":
+			var g SidecarGuild
+			if json.Unmarshal(val, &g) != nil {
+				sc.Dropped++
+			} else {
+				sc.Guild = g
+			}
+		case "categories":
+			sc.Categories, err = decodeArray(val, maxSidecarCategories, &sc.Dropped, func(v SidecarCategory) string { return v.ID })
+		case "channels":
+			sc.Channels, err = decodeArray(val, maxSidecarChannels, &sc.Dropped, func(v SidecarChannel) string { return v.ID })
+		case "roles":
+			sc.Roles, err = decodeArray(val, maxSidecarRoles, &sc.Dropped, func(v SidecarRole) string { return v.ID })
+		case "members":
+			sc.Members, err = decodeArray(val, maxSidecarMembers, &sc.Dropped, func(v SidecarMember) string { return v.ID })
+		case "emojis":
+			sc.Emojis, err = decodeArray(val, maxSidecarEmojis, &sc.Dropped, func(v SidecarEmoji) string { return v.ID })
+		case "stickers":
+			sc.Stickers, err = decodeArray(val, maxSidecarStickers, &sc.Dropped, func(v SidecarSticker) string { return v.ID })
 		}
-		if len(c.AppliedTags) > maxSidecarTags {
-			c.AppliedTags = c.AppliedTags[:maxSidecarTags]
-		}
+		return err
+	})
+	if err != nil {
+		return bad(err)
 	}
-	for i := range sc.Members {
-		if len(sc.Members[i].Roles) > maxSidecarRoles {
-			sc.Members[i].Roles = sc.Members[i].Roles[:maxSidecarRoles]
-		}
+	if version != 1 {
+		return nil, fmt.Errorf("chronimport: %s is version %d; this build reads version 1", SidecarName, version)
 	}
+	sc.Version = 1
 	return sc, nil
 }
 
-// decodeEntries decodes each element on its own; one that fails, has no id, or
-// is past the cap is counted in dropped rather than failing the file.
-func decodeEntries[T any](raws []json.RawMessage, max int, dropped *int) []T {
-	out := make([]T, 0, min(len(raws), max))
-	for _, r := range raws {
-		if len(out) == max {
+// decodeArray decodes the first max elements of a JSON array value, keeping
+// those that decode and have an id; the rest are counted and never built. A value that
+// is not an array (null aside) is counted as one dropped entry.
+func decodeArray[T any](val []byte, max int, dropped *int, id func(T) string) ([]T, error) {
+	var out []T
+	seen := 0 // elements looked at, kept or not: the cap bounds the work
+	isArray, err := walkArray(val, func(el []byte) {
+		seen++
+		if seen > max {
 			*dropped++
-			continue
+			return
 		}
 		var v T
-		if json.Unmarshal(r, &v) != nil || strings.TrimSpace(idOf(any(v))) == "" {
+		if json.Unmarshal(el, &v) != nil || strings.TrimSpace(id(v)) == "" {
 			*dropped++
-			continue
+			return
 		}
 		out = append(out, v)
+	})
+	if !isArray && string(val) != "null" {
+		*dropped++
 	}
-	return out
+	return out, err
 }
 
-func idOf(v any) string {
-	switch t := v.(type) {
-	case SidecarCategory:
-		return t.ID
-	case SidecarChannel:
-		return t.ID
-	case SidecarRole:
-		return t.ID
-	case SidecarMember:
-		return t.ID
-	case SidecarEmoji:
-		return t.ID
-	case SidecarSticker:
-		return t.ID
+// cappedList decodes a JSON array of T, keeping at most max elements and
+// stepping over the rest unbuilt. The nested lists of an entry (a member's
+// roles, a channel's tags) use it, so one entry cannot carry a million of
+// anything. An element of the wrong shape is a type error, which drops the
+// entry it is in.
+func cappedList[T any](data []byte, max int) ([]T, error) {
+	data = bytes.TrimSpace(data)
+	if string(data) == "null" {
+		return nil, nil
 	}
-	return ""
+	var out []T
+	var first error
+	isArray, err := walkArray(data, func(el []byte) {
+		if len(out) == max || first != nil {
+			return
+		}
+		var v T
+		if e := json.Unmarshal(el, &v); e != nil {
+			first = e
+			return
+		}
+		out = append(out, v)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !isArray {
+		return nil, &json.UnmarshalTypeError{Value: "non-array", Type: reflect.TypeOf([]T(nil))}
+	}
+	return out, first
+}
+
+// ---- a minimal JSON walker: structure only, values are decoded by callers ----
+
+func skipWS(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+var errJSONSyntax = errors.New("malformed JSON")
+
+// skipJSONValue returns the index just past the value starting at b[i]. It
+// checks structure (balanced brackets, terminated strings) and allocates
+// nothing; whatever is decoded is checked again by encoding/json.
+func skipJSONValue(b []byte, i int) (int, error) {
+	if i >= len(b) {
+		return 0, errJSONSyntax
+	}
+	switch b[i] {
+	case '"':
+		for j := i + 1; j < len(b); j++ {
+			switch b[j] {
+			case '\\':
+				j++
+			case '"':
+				return j + 1, nil
+			}
+		}
+		return 0, errJSONSyntax
+	case '{', '[':
+		depth := 0
+		for j := i; j < len(b); j++ {
+			switch b[j] {
+			case '"':
+				k, err := skipJSONValue(b, j)
+				if err != nil {
+					return 0, err
+				}
+				j = k - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return j + 1, nil
+				}
+			}
+		}
+		return 0, errJSONSyntax
+	default:
+		j := i
+	scalar:
+		for ; j < len(b); j++ {
+			switch b[j] {
+			case ',', ']', '}', ' ', '\t', '\r', '\n':
+				break scalar
+			}
+		}
+		if j == i {
+			return 0, errJSONSyntax
+		}
+		return j, nil
+	}
+}
+
+// walkObject calls fn with each key and the raw bytes of its value.
+func walkObject(b []byte, fn func(key string, val []byte) error) error {
+	i := skipWS(b, 0)
+	if i >= len(b) || b[i] != '{' {
+		return errors.New("not a JSON object")
+	}
+	i = skipWS(b, i+1)
+	if i < len(b) && b[i] == '}' {
+		return trailing(b, i+1)
+	}
+	for {
+		if i >= len(b) || b[i] != '"' {
+			return errJSONSyntax
+		}
+		k, err := skipJSONValue(b, i)
+		if err != nil {
+			return err
+		}
+		var key string
+		if json.Unmarshal(b[i:k], &key) != nil {
+			return errJSONSyntax
+		}
+		i = skipWS(b, k)
+		if i >= len(b) || b[i] != ':' {
+			return errJSONSyntax
+		}
+		v := skipWS(b, i+1)
+		e, err := skipJSONValue(b, v)
+		if err != nil {
+			return err
+		}
+		if err := fn(key, b[v:e]); err != nil {
+			return err
+		}
+		i = skipWS(b, e)
+		if i < len(b) && b[i] == ',' {
+			i = skipWS(b, i+1)
+			continue
+		}
+		if i < len(b) && b[i] == '}' {
+			return trailing(b, i+1)
+		}
+		return errJSONSyntax
+	}
+}
+
+func trailing(b []byte, i int) error {
+	if skipWS(b, i) != len(b) {
+		return errJSONSyntax
+	}
+	return nil
+}
+
+// walkArray calls fn with the raw bytes of each element, or reports false if
+// the value is not an array.
+func walkArray(b []byte, fn func(el []byte)) (bool, error) {
+	i := skipWS(b, 0)
+	if i >= len(b) || b[i] != '[' {
+		return false, nil
+	}
+	i = skipWS(b, i+1)
+	if i < len(b) && b[i] == ']' {
+		return true, nil
+	}
+	for {
+		e, err := skipJSONValue(b, i)
+		if err != nil {
+			return true, err
+		}
+		fn(b[i:e])
+		i = skipWS(b, e)
+		if i < len(b) && b[i] == ',' {
+			i = skipWS(b, i+1)
+			continue
+		}
+		if i < len(b) && b[i] == ']' {
+			return true, nil
+		}
+		return true, errJSONSyntax
+	}
+}
+
+// RoleList is a member's role ids, at most maxSidecarRoles.
+type RoleList []string
+
+func (l *RoleList) UnmarshalJSON(b []byte) error {
+	v, err := cappedList[string](b, maxSidecarRoles)
+	*l = v
+	return err
+}
+
+// TagIDList is a post's applied tag ids, at most maxSidecarTags.
+type TagIDList []string
+
+func (l *TagIDList) UnmarshalJSON(b []byte) error {
+	v, err := cappedList[string](b, maxSidecarTags)
+	*l = v
+	return err
+}
+
+// TagList is a forum's tag palette, at most maxSidecarTags.
+type TagList []SidecarTag
+
+func (l *TagList) UnmarshalJSON(b []byte) error {
+	v, err := cappedList[SidecarTag](b, maxSidecarTags)
+	*l = v
+	return err
 }
 
 // ChannelByID finds a sidecar channel.
