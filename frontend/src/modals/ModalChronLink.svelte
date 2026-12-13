@@ -140,11 +140,17 @@
         {ownerName} confirms it by hand. Members will see the link and that {ownerName} confirmed it.
         Your profile does not change. You can withdraw at any time.
       </p>
+      <p class="published" data-testid="claim-published">
+        <Icon name="info" size={12} />
+        <span>If you are linked, every member of {g?.name || "this guild"} can see the Discord username you type here
+          and the Discord username and user id the export recorded for {picked.name}.</span>
+      </p>
       <label class="fld" for="claim-discord">Your Discord username <span class="opt">optional</span></label>
       <input id="claim-discord" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. malik" bind:value={discord}
         onkeydown={(e) => e.key === "Enter" && ask()} />
       <p class="hint">
-        Helps {ownerName} find you in the old server. It goes with your request and is shown to {ownerName}.
+        Helps {ownerName} find you in the old server. Your request, with it, reaches every member's device; Concord
+        shows a pending request only to {ownerName} and to you.
         {#if !nameOk}<span class="bad">That is not a username Discord allows.</span>{/if}
       </p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
@@ -287,6 +293,23 @@
     gap: var(--sp-1);
     font-size: var(--fs-small);
     color: var(--text-faint);
+  }
+  .published {
+    margin: 0;
+    display: flex;
+    gap: var(--sp-2);
+    align-items: flex-start;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: var(--warn-soft);
+    color: var(--text);
+    font-size: var(--fs-small);
+    line-height: 1.5;
+  }
+  .published :global(svg) {
+    flex-shrink: 0;
+    margin-top: 3px;
+    color: var(--warn-text);
   }
   .consent {
     margin: var(--sp-1) 0;

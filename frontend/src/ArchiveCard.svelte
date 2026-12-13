@@ -120,8 +120,8 @@
     };
   }
 
-  function confirmAsk(claimId) {
-    S.modal = { kind: "migration", guildId: S.activeGuildId, confirm: claimId };
+  function confirmAsk(q) {
+    S.modal = { kind: "migration", guildId: S.activeGuildId, confirm: { member: q.member, claimId: q.claimId } };
   }
 
   function openProfile(e) {
@@ -188,11 +188,19 @@
     {#if cs.note === "declined"}
       <p class="note warn"><Icon name="info" size={12} /> Not confirmed by {ownerName}</p>
     {:else if cs.note === "unlinked"}
-      <p class="note"><Icon name="info" size={12} /> Unlinked by {ownerName}</p>
+      <!-- The owner's unlink lasts until he restores it (2.8). Leaving makes
+           it final, whatever any later edition carries. -->
+      <p class="note" data-testid="arc-unlinked"><Icon name="info" size={12} /> Unlinked by {ownerName}</p>
+      <p class="hint">{ownerName} can restore this link. Leave the persona to end it for good.</p>
     {/if}
-    {#if cs.canClaim}
+    {#if cs.canClaim || cs.note === "unlinked"}
       <div class="acts">
-        <button type="button" class="primary sm" onclick={claim} data-testid="arc-claim">This was me</button>
+        {#if cs.canClaim}
+          <button type="button" class="primary sm" onclick={claim} data-testid="arc-claim">This was me</button>
+        {/if}
+        {#if cs.note === "unlinked"}
+          <button type="button" class="ghost danger sm" disabled={busy} onclick={() => withdraw(cs.noteClaim, true)}>Leave this persona</button>
+        {/if}
       </div>
     {/if}
   {/if}
@@ -200,12 +208,12 @@
   {#if asks.length}
     <div class="asks" data-testid="arc-asks">
       <div class="label">{asks.length === 1 ? "Link request" : `${asks.length} link requests`}</div>
-      {#each asks as q (q.claimId)}
+      {#each asks as q (q.member + q.claimId)}
         {@const f = faceFor(q.member, q.memberName)}
         <div class="ask">
           <Avatar name={f.name} image={f.image} color={f.color} size={24} />
           <span class="ask-name">{q.mine ? "You" : f.name}</span>
-          <button type="button" class="quiet sm" onclick={() => confirmAsk(q.claimId)}>Confirm…</button>
+          <button type="button" class="quiet sm" onclick={() => confirmAsk(q)}>Confirm…</button>
         </div>
       {/each}
     </div>

@@ -3328,21 +3328,21 @@ func (b *Bridge) ChronicleLinkQueue(guildID string) ([]appsvc.LinkRequestView, e
 }
 
 // ChronicleLinkConfirm confirms a pending claim by hand.
-func (b *Bridge) ChronicleLinkConfirm(guildID, claimID, basis, pastedText, messageLink string) error {
+func (b *Bridge) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedText, messageLink string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.ChronicleLinkConfirm(guildID, claimID, basis, pastedText, messageLink)
+	return svc.ChronicleLinkConfirm(guildID, member, claimID, basis, pastedText, messageLink)
 }
 
 // ChronicleLinkDecline turns a pending claim down.
-func (b *Bridge) ChronicleLinkDecline(guildID, claimID string) error {
+func (b *Bridge) ChronicleLinkDecline(guildID, member, claimID string) error {
 	svc, err := b.service()
 	if err != nil {
 		return err
 	}
-	return svc.ChronicleLinkDecline(guildID, claimID)
+	return svc.ChronicleLinkDecline(guildID, member, claimID)
 }
 
 // ChronicleLinkRemove is the owner's unlink of one archived author.
@@ -5366,9 +5366,9 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 	case "ChronicleLinkQueue":
 		return b.ChronicleLinkQueue(argStr(args, 0))
 	case "ChronicleLinkConfirm":
-		return nil, b.ChronicleLinkConfirm(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4))
+		return nil, b.ChronicleLinkConfirm(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5))
 	case "ChronicleLinkDecline":
-		return nil, b.ChronicleLinkDecline(argStr(args, 0), argStr(args, 1))
+		return nil, b.ChronicleLinkDecline(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "ChronicleLinkRemove":
 		return nil, b.ChronicleLinkRemove(argStr(args, 0), argInt(args, 1))
 	case "ChronicleLocateExport":

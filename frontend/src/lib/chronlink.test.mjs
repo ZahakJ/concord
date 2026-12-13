@@ -79,7 +79,8 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
   ok(!cardState({ authorIx: 1, links, mine: [], viewer: "ME", conflict: true }).canClaim, "a persona in conflict is not offered");
   const dec = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "declined" }], viewer: "ME" });
   ok(dec.state === "unclaimed" && dec.note === "declined" && dec.canClaim, "declined, and may claim again");
-  ok(cardState({ authorIx: 1, links, mine: [{ author: 1, state: "unlinked" }], viewer: "ME" }).note === "unlinked", "unlinked by the owner");
+  const unl = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "unlinked", claimId: "c1" }], viewer: "ME" });
+  ok(unl.note === "unlinked" && unl.noteClaim === "c1", "unlinked by the owner, with the claim to leave for good");
   ok(cardState({ authorIx: 1, links, mine: [{ author: 1, state: "withdrawn" }], viewer: "ME" }).note === "", "a withdrawal is not a note");
 }
 

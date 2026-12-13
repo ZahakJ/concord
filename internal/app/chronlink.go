@@ -69,12 +69,18 @@ const (
 	maxLinkUnlinksPerGuild   = 8192
 	maxLinkEvidence          = 4
 	maxLinkDeclined          = 256
-	maxLinkRoles             = 16
-	maxLinkRoleBytes         = 64
-	maxDiscordNameBytes      = 64
-	maxDiscordIDBytes        = 32
-	maxLinkPostBytes         = 100
-	maxLinkGuildIDBytes      = 128
+	// A claim is good for 90 days from the time it signs (and no more than a
+	// day ahead of this clock). Past that no client stores it, so a declined
+	// claim can leave the table's list once it has expired without any
+	// client ever taking it back in.
+	maxLinkClaimAge     = 90 * 24 * 3600
+	maxLinkClaimSkew    = 24 * 3600
+	maxLinkRoles        = 16
+	maxLinkRoleBytes    = 64
+	maxDiscordNameBytes = 64
+	maxDiscordIDBytes   = 32
+	maxLinkPostBytes    = 100
+	maxLinkGuildIDBytes = 128
 
 	// Evidence kinds. Only hand is produced and honoured by this build;
 	// invite and claim are parsed and never count as living evidence.
@@ -110,9 +116,19 @@ func lpString(parts ...[]byte) []byte {
 func portraitHash(avatar string) [32]byte { return sha256.Sum256([]byte(avatar)) }
 
 // claimSigningBytes is the string a member signs to claim a persona (2.2).
-func claimSigningBytes(guildID, name string, portrait [32]byte, claimID, key []byte, discord string) []byte {
-	return lpString([]byte(linkClaimDomain), []byte(guildID), []byte(name), portrait[:], claimID, key, []byte(discord))
+func claimSigningBytes(guildID, name string, portrait [32]byte, claimID, key []byte, discord string, at int64) []byte {
+	var t [8]byte
+	binary.BigEndian.PutUint64(t[:], uint64(at))
+	return lpString([]byte(linkClaimDomain), []byte(guildID), []byte(name), portrait[:], claimID, key, []byte(discord), t[:])
 }
+
+// claimFresh: a claim made at `at` may still be stored at now.
+func claimFresh(at, now int64) bool {
+	return at > 0 && at <= now+maxLinkClaimSkew && now-at <= maxLinkClaimAge
+}
+
+// fprRe is an account fingerprint as identity.FingerprintOf writes it.
+var fprRe = regexp.MustCompile(`^[A-Z2-7]{4}( [A-Z2-7]{4}){7}$`)
 
 // linkCode is the short code a claimant posts in Discord: the first 100 bits
 // of SHA-256 over the code domain, guild id, claim id and account key, in
@@ -184,7 +200,9 @@ type linkClaim struct {
 	Discord   string `json:"discord"`
 	Chronicle string `json:"chronicle"`
 	Author    int    `json:"author"`
-	Sig       []byte `json:"sig"`
+	// At is when the claim was made, in unix seconds, under the signature.
+	At  int64  `json:"at"`
+	Sig []byte `json:"sig"`
 }
 
 func (c linkClaim) idBytes() []byte { b, _ := hex.DecodeString(c.ID); return b }
@@ -197,7 +215,7 @@ func (c linkClaim) portraitBytes() [32]byte {
 }
 
 func (c linkClaim) signingBytes() []byte {
-	return claimSigningBytes(c.Guild, c.Name, c.portraitBytes(), c.idBytes(), c.Key, c.Discord)
+	return claimSigningBytes(c.Guild, c.Name, c.portraitBytes(), c.idBytes(), c.Key, c.Discord, c.At)
 }
 
 func (c linkClaim) code() string { return linkCode(c.Guild, c.idBytes(), c.Key) }
@@ -216,7 +234,7 @@ func decodeLinkClaim(raw []byte) (linkClaim, error) {
 		len(c.Key) != 32 || len(c.Sig) != 64 ||
 		len(c.Name) > maxChronicleNameLen || !utf8.ValidString(c.Name) ||
 		!hex64Re.MatchString(c.Portrait) || !validDiscordName(c.Discord) ||
-		!hex64Re.MatchString(c.Chronicle) || c.Author < 0 || c.Author >= maxChronicleAuthors {
+		!hex64Re.MatchString(c.Chronicle) || c.Author < 0 || c.Author >= maxChronicleAuthors || c.At <= 0 {
 		return linkClaim{}, errors.New("app: link claim failed validation")
 	}
 	if !identity.Verify(c.Key, c.signingBytes(), c.Sig) {
@@ -300,7 +318,8 @@ type linkEvidence struct {
 	ID           string `json:"id,omitempty"`
 	DiscordTyped string `json:"discordTyped,omitempty"`
 	Basis        string `json:"basis,omitempty"`
-	// hand and invite
+	// hand and invite. For hand evidence At is the claim's own signed time,
+	// which the acceptance signature covers.
 	Accept      []byte `json:"accept,omitempty"`
 	At          int64  `json:"at,omitempty"`
 	Confirmed   int64  `json:"confirmed,omitempty"`
@@ -325,17 +344,29 @@ type linkEntry struct {
 // linkTable is the decoded view of the owner's signed table. The record is
 // the bytes; see encodeLinkTable.
 type linkTable struct {
-	V             int         `json:"v"`
-	Guild         string      `json:"guild"`
-	Chronicle     string      `json:"chronicle"`
-	DiscordServer string      `json:"discordServer,omitempty"`
-	Seq           uint64      `json:"seq"`
-	Links         []linkEntry `json:"links"`
-	Declined      []string    `json:"declined,omitempty"`
-	Look          string      `json:"look,omitempty"`
-	Signer        string      `json:"signer"`
-	SignerKey     []byte      `json:"signerKey"`
+	V             int           `json:"v"`
+	Guild         string        `json:"guild"`
+	Chronicle     string        `json:"chronicle"`
+	DiscordServer string        `json:"discordServer,omitempty"`
+	Seq           uint64        `json:"seq"`
+	Links         []linkEntry   `json:"links"`
+	Declined      []linkDecline `json:"declined,omitempty"`
+	Look          string        `json:"look,omitempty"`
+	Signer        string        `json:"signer"`
+	SignerKey     []byte        `json:"signerKey"`
 }
+
+// linkDecline is one claim the owner turned down: the claimant's account
+// fingerprint and the claim id, so that one key's decline never touches
+// another key's claim, and the claim's signed time, after which the entry may
+// be dropped (claimFresh refuses the claim everywhere by then).
+type linkDecline struct {
+	Member string `json:"member"`
+	ID     string `json:"id"`
+	At     int64  `json:"at"`
+}
+
+func (d linkDecline) key() string { return d.Member + "|" + d.ID }
 
 var sigMember = []byte(`,"sig":"`)
 
@@ -413,7 +444,7 @@ func decodeLinkTable(raw []byte) (linkTable, error) {
 		return linkTable{}, errors.New("app: link table over its caps")
 	}
 	for _, d := range t.Declined {
-		if !hex32Re.MatchString(d) {
+		if !hex32Re.MatchString(d.ID) || !fprRe.MatchString(d.Member) || d.At <= 0 {
 			return linkTable{}, errors.New("app: link table failed validation")
 		}
 	}
@@ -459,7 +490,7 @@ func handShapeOK(ev linkEvidence, selfLink bool) bool {
 	if !hex32Re.MatchString(ev.ID) || len(ev.Accept) != 64 || !validDiscordName(ev.DiscordTyped) {
 		return false
 	}
-	if ev.ConfirmedBy != "owner" || ev.Confirmed <= 0 || ev.At < 0 {
+	if ev.ConfirmedBy != "owner" || ev.Confirmed <= 0 || ev.At <= 0 {
 		return false
 	}
 	switch ev.Basis {
@@ -494,8 +525,9 @@ type resolvedLink struct {
 
 // linkView is the table as this device reads it: the living links by author
 // index, the personas shown unlinked because of a conflict, and every claim
-// id the table names (as evidence or declined), which are out of the pending
-// set whatever else is true of them.
+// id the table names as evidence (Named, for every key) and every claim it
+// declines (Declined, by key fingerprint and id), which are out of the
+// pending set whatever else is true of them.
 type linkView struct {
 	TableID   string
 	Table     linkTable
@@ -563,8 +595,7 @@ func (s *Service) guildLinkView(guildID string) linkView {
 		if t, err := decodeLinkTable(row.Raw); err == nil && t.Guild == guildID && t.Signer == owner {
 			v.TableID, v.Table, v.HasTable = row.TableID, t, true
 			for _, d := range t.Declined {
-				v.Named[d] = true
-				v.Declined[d] = true
+				v.Declined[d.key()] = true
 			}
 			for _, e := range t.Links {
 				for _, ev := range e.Evidence {
@@ -611,14 +642,14 @@ func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest,
 		for _, ev := range e.Evidence {
 			// invite and claim evidence are parsed and never living in this
 			// build; an entry resting only on them is no entry.
-			if ev.Kind != evHand || !handShapeOK(ev, selfLink) || declined[ev.ID] {
+			if ev.Kind != evHand || !handShapeOK(ev, selfLink) || declined[fpr+"|"+ev.ID] {
 				continue
 			}
 			if unlinked[fpr+"|"+evHand+"|"+ev.ID] {
 				continue
 			}
 			id, _ := hex.DecodeString(ev.ID)
-			if !identity.Verify(e.Key, claimSigningBytes(guildID, a.Name, ph, id, e.Key, ev.DiscordTyped), ev.Accept) {
+			if !identity.Verify(e.Key, claimSigningBytes(guildID, a.Name, ph, id, e.Key, ev.DiscordTyped, ev.At), ev.Accept) {
 				continue
 			}
 			if !found {
@@ -726,20 +757,31 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 			}
 		}
 	}
+	// Whoever holds the guild now, an edition older than one already seen
+	// from the same signer is refused: ownership going A, B, A must not let
+	// anyone replay an edition A had replaced.
+	if bestSeq, bestID, seen := s.store.LinkTableSeq(guildID, t.Signer); seen {
+		if t.Seq < bestSeq || (t.Seq == bestSeq && id != bestID && id > bestID) {
+			return false
+		}
+	}
 	ok, err := s.store.ReplaceLinkTable(store.LinkTableRow{GuildID: guildID, TableID: id, Signer: t.Signer, Seq: t.Seq, Raw: raw}, prevID)
 	if err != nil || !ok {
 		return false
 	}
+	_ = s.store.NoteLinkTableSeq(guildID, t.Signer, t.Seq, id)
 	// Every claim the table names is out of the pending set for good: as
 	// evidence it is linked, as declined it was turned down. The owner alone
 	// signs tables, so this is his decision to make.
+	// A decline spends that key's claim only, and durably: the mark outlives
+	// the entry's place on the table's list.
 	for _, d := range t.Declined {
-		_ = s.spendClaim(guildID, d, "declined")
+		_ = s.spendClaim(guildID, d.Member, d.ID, "declined")
 	}
 	for _, e := range t.Links {
 		for _, ev := range e.Evidence {
 			if ev.Kind == evHand && hex32Re.MatchString(ev.ID) {
-				_ = s.spendClaim(guildID, ev.ID, "linked")
+				_ = s.spendClaim(guildID, "", ev.ID, "linked")
 			}
 		}
 	}
@@ -751,12 +793,13 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	return true
 }
 
-// spendClaim takes a claim id out of the pending set for good.
-func (s *Service) spendClaim(guildID, claimID, why string) error {
-	if s.store.LinkSpent(guildID, claimID) != "" {
+// spendClaim takes keyFpr's claim out of the pending set for good; an empty
+// keyFpr spends the id for every key.
+func (s *Service) spendClaim(guildID, keyFpr, claimID, why string) error {
+	if s.store.LinkSpent(guildID, keyFpr, claimID) != "" {
 		return nil
 	}
-	return s.store.SpendLinkClaim(guildID, claimID, why)
+	return s.store.SpendLinkClaim(guildID, keyFpr, claimID, why)
 }
 
 // ingestLinkClaim stores a member's claim if all the checks of 2.2 hold.
@@ -775,6 +818,7 @@ var (
 	errClaimAccountCap  = errors.New("app: you have 4 link requests waiting in this guild already")
 	errClaimGuildCap    = errors.New("app: this guild has 256 link requests waiting already")
 	errClaimUnlinkedCap = errors.New("app: you have withdrawn 16 links in this guild, which is the limit")
+	errClaimExpired     = errors.New("app: that claim is too old (or dated ahead): a claim is good for 90 days")
 )
 
 func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) error {
@@ -791,20 +835,20 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 	if a.Name != c.Name || hex.EncodeToString(ph[:]) != c.Portrait {
 		return errClaimAuthor
 	}
-	if s.store.LinkSpent(guildID, c.ID) != "" || s.store.HasLinkUnlink(guildID, fpr, evHand, c.ID) {
+	if !claimFresh(c.At, time.Now().Unix()) {
+		return errClaimExpired
+	}
+	if s.store.LinkSpent(guildID, fpr, c.ID) != "" || s.store.HasLinkUnlink(guildID, fpr, evHand, c.ID) {
 		return errClaimSpent
 	}
-	if v := s.guildLinkView(guildID); v.Named[c.ID] {
+	if v := s.guildLinkView(guildID); v.Named[c.ID] || v.Declined[fpr+"|"+c.ID] {
 		return errClaimSpent
+	}
+	if _, ok, _ := s.store.LinkClaim(guildID, fpr, c.ID); ok {
+		return nil // already held
 	}
 	if s.store.CountLinkUnlinks(guildID, fpr) >= maxLinkUnlinksPerAccount {
 		return errClaimUnlinkedCap
-	}
-	if prev, ok, _ := s.store.LinkClaim(c.ID); ok {
-		if prev.GuildID == guildID && prev.KeyFpr == fpr {
-			return nil // already held
-		}
-		return errClaimSpent // the id is another claim's
 	}
 	saved, err := s.store.SaveLinkClaim(store.LinkClaimRow{ClaimID: c.ID, GuildID: guildID, KeyFpr: fpr, Raw: raw, Created: time.Now().Unix()},
 		maxLinkPendingPerAccount, maxLinkPendingPerGuild)
@@ -838,19 +882,55 @@ func (s *Service) ingestLinkUnlink(guildID string, raw []byte) bool {
 	if !s.linkSeated(guildID, fpr) && !s.store.LinkKeyKnown(guildID, fpr) {
 		return false
 	}
-	saved, err := s.store.SaveLinkUnlink(store.LinkUnlinkRow{GuildID: guildID, KeyFpr: fpr, Kind: u.Kind, Evidence: u.Evidence, Raw: raw},
-		maxLinkUnlinksPerAccount, maxLinkUnlinksPerGuild)
+	row := store.LinkUnlinkRow{GuildID: guildID, KeyFpr: fpr, Kind: u.Kind, Evidence: u.Evidence, Raw: raw}
+	var saved bool
+	if s.unlinkNamesHeld(guildID, fpr, u.Kind, u.Evidence) {
+		// A withdrawal of something this guild holds under that key is the
+		// one promise made to the member, and is stored whatever the caps:
+		// they bound only unlinks that name nothing, which is all an
+		// attacker with fresh keys can mint.
+		saved, err = s.store.SaveLinkUnlinkExempt(row)
+	} else {
+		saved, err = s.store.SaveLinkUnlink(row, maxLinkUnlinksPerAccount, maxLinkUnlinksPerGuild)
+	}
 	if err != nil || !saved {
 		return false
 	}
 	if u.Kind == evHand {
-		if row, ok, _ := s.store.LinkClaim(u.Evidence); ok && row.GuildID == guildID && row.KeyFpr == fpr {
-			_ = s.spendClaim(guildID, u.Evidence, "withdrawn")
+		if _, ok, _ := s.store.LinkClaim(guildID, fpr, u.Evidence); ok {
+			_ = s.spendClaim(guildID, fpr, u.Evidence, "withdrawn")
 		}
 	}
 	_ = s.store.NoteLinkKey(guildID, fpr)
 	s.bumpLinkVersion()
 	return true
+}
+
+// unlinkNamesHeld: the unlink names evidence the held table carries under
+// that key, or a claim held from that key. Such an unlink is exempt from the
+// caps; how many there can be is bounded by what the guild holds.
+func (s *Service) unlinkNamesHeld(guildID, fpr, kind, evidence string) bool {
+	if kind != evHand {
+		return false
+	}
+	if _, ok, _ := s.store.LinkClaim(guildID, fpr, evidence); ok {
+		return true
+	}
+	v := s.guildLinkView(guildID)
+	if !v.HasTable {
+		return false
+	}
+	for _, e := range v.Table.Links {
+		if len(e.Key) != 32 || identity.FingerprintOf(e.Key) != fpr {
+			continue
+		}
+		for _, ev := range e.Evidence {
+			if ev.Kind == evHand && ev.ID == evidence {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---- pending claims ----
@@ -871,18 +951,23 @@ func (s *Service) pendingClaims(guildID string) []pendingClaim {
 		return nil
 	}
 	v := s.guildLinkView(guildID)
+	now := time.Now().Unix()
 	var out []pendingClaim
 	for _, r := range rows {
 		c, err := decodeLinkClaim(r.Raw)
-		if err != nil || c.Guild != guildID || identity.FingerprintOf(c.Key) != r.KeyFpr {
-			_ = s.store.DropLinkClaim(guildID, r.ClaimID)
+		if err != nil || c.Guild != guildID || c.ID != r.ClaimID || identity.FingerprintOf(c.Key) != r.KeyFpr {
+			_ = s.store.DropLinkClaim(guildID, r.KeyFpr, r.ClaimID)
 			continue
 		}
 		if !s.linkSeated(guildID, r.KeyFpr) {
-			_ = s.store.DropLinkClaim(guildID, r.ClaimID)
+			_ = s.store.DropLinkClaim(guildID, r.KeyFpr, r.ClaimID)
 			continue
 		}
-		if v.Named[c.ID] || s.store.HasLinkUnlink(guildID, r.KeyFpr, evHand, c.ID) {
+		if !claimFresh(c.At, now) {
+			_ = s.spendClaim(guildID, r.KeyFpr, c.ID, "expired")
+			continue
+		}
+		if v.Named[c.ID] || v.Declined[r.KeyFpr+"|"+c.ID] || s.store.HasLinkUnlink(guildID, r.KeyFpr, evHand, c.ID) {
 			continue
 		}
 		if c.Chronicle != v.Chronicle {
@@ -923,7 +1008,8 @@ func (s *Service) applySyncedLinks(guildID string, table json.RawMessage, claims
 		changed = true
 	}
 	for i, raw := range unlinks {
-		if i >= maxLinkUnlinksPerGuild {
+		// Exempt unlinks may stand past the guild cap; what they name bounds them.
+		if i >= maxLinkUnlinksPerGuild+maxLinkPendingPerGuild+maxChronicleAuthors*maxLinkEvidence {
 			break
 		}
 		if s.ingestLinkUnlink(guildID, raw) {
@@ -1113,7 +1199,7 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 	c := linkClaim{
 		V: linkVersion, Guild: guildID, ID: hex.EncodeToString(id), Key: s.id.PublicKey(),
 		Name: a.Name, Portrait: hex.EncodeToString(ph[:]), Discord: discord,
-		Chronicle: curID, Author: author,
+		Chronicle: curID, Author: author, At: time.Now().Unix(),
 	}
 	c.Sig = s.id.Sign(c.signingBytes())
 	raw, err := json.Marshal(c)
@@ -1180,11 +1266,11 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 		switch {
 		case s.store.HasLinkUnlink(guildID, self, evHand, mine.ID):
 			state = "withdrawn"
-		case v.Declined[mine.ID]:
+		case v.Declined[self+"|"+mine.ID]:
 			state = "declined"
-		case s.store.LinkSpent(guildID, mine.ID) == "declined":
+		case s.store.LinkSpent(guildID, self, mine.ID) == "declined":
 			state = "declined"
-		case s.store.LinkSpent(guildID, mine.ID) == "linked":
+		case s.store.LinkSpent(guildID, self, mine.ID) == "linked":
 			state = "unlinked"
 		default:
 			continue
@@ -1210,8 +1296,9 @@ func (s *Service) ownClaimLog(guildID string) []linkClaim {
 	return out
 }
 
-// ChronicleLinkWithdraw signs an unlink for one of the viewer's claims,
-// pending or linked. Final: the claim id is dead everywhere for good.
+// ChronicleLinkWithdraw signs an unlink for one of the viewer's claims:
+// pending, linked, or unlinked by the owner (who could otherwise restore it).
+// Final: that claim is dead everywhere for good.
 func (s *Service) ChronicleLinkWithdraw(guildID, claimID string) error {
 	if err := s.mintBarred(guildID); err != nil {
 		return err
@@ -1221,7 +1308,7 @@ func (s *Service) ChronicleLinkWithdraw(guildID, claimID string) error {
 	}
 	self := s.id.Fingerprint()
 	mine := false
-	if row, ok, _ := s.store.LinkClaim(claimID); ok && row.GuildID == guildID && row.KeyFpr == self {
+	if _, ok, _ := s.store.LinkClaim(guildID, self, claimID); ok {
 		mine = true
 	}
 	if !mine {
@@ -1250,7 +1337,7 @@ func (s *Service) ChronicleLinkWithdraw(guildID, claimID string) error {
 	if s.store.HasLinkUnlink(guildID, self, evHand, claimID) {
 		return nil
 	}
-	if s.store.CountLinkUnlinks(guildID, self) >= maxLinkUnlinksPerAccount {
+	if !s.unlinkNamesHeld(guildID, self, evHand, claimID) && s.store.CountLinkUnlinks(guildID, self) >= maxLinkUnlinksPerAccount {
 		return errClaimUnlinkedCap
 	}
 	u := linkUnlink{V: linkVersion, Guild: guildID, DiscordID: "", Key: s.id.PublicKey(), Kind: evHand, Evidence: claimID}
@@ -1422,18 +1509,15 @@ func parseDiscordMessageLink(link string) (server, post string, err error) {
 }
 
 // ChronicleLinkConfirm confirms a pending claim by hand on the basis the
-// owner gives, and publishes the next edition of the table.
-func (s *Service) ChronicleLinkConfirm(guildID, claimID, basis, pastedText, messageLink string) error {
+// owner gives, and publishes the next edition of the table. The claim is
+// named by its member's fingerprint and its id together: two keys may hold
+// claims with one id, and only one of them is the one he looked at.
+func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedText, messageLink string) error {
 	if err := s.requireOwner(guildID); err != nil {
 		return err
 	}
 	pend := s.pendingClaims(guildID)
-	var c *pendingClaim
-	for i := range pend {
-		if pend[i].Claim.ID == claimID {
-			c = &pend[i]
-		}
-	}
+	c := findPending(pend, member, claimID)
 	if c == nil {
 		return fmt.Errorf("app: that claim is not pending (withdrawn, declined, or already confirmed)")
 	}
@@ -1478,7 +1562,7 @@ func (s *Service) ChronicleLinkConfirm(guildID, claimID, basis, pastedText, mess
 	}
 	ev := linkEvidence{
 		Kind: evHand, ID: c.Claim.ID, Accept: c.Claim.Sig, DiscordTyped: c.Claim.Discord,
-		At: c.Created, Confirmed: time.Now().Unix(), ConfirmedBy: "owner", Basis: basis, Post: post,
+		At: c.Claim.At, Confirmed: time.Now().Unix(), ConfirmedBy: "owner", Basis: basis, Post: post,
 	}
 	return s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
 		for i := range t.Links {
@@ -1505,29 +1589,46 @@ func (s *Service) ChronicleLinkConfirm(guildID, claimID, basis, pastedText, mess
 	})
 }
 
-// ChronicleLinkDecline turns a pending claim down: its id goes on the
-// table's declined list.
-func (s *Service) ChronicleLinkDecline(guildID, claimID string) error {
+// findPending is the pending claim member holds with that id, or nil.
+func findPending(pend []pendingClaim, member, claimID string) *pendingClaim {
+	for i := range pend {
+		if pend[i].Claim.ID == claimID && identity.FingerprintOf(pend[i].Claim.Key) == member {
+			return &pend[i]
+		}
+	}
+	return nil
+}
+
+// ChronicleLinkDecline turns a pending claim down: the member's fingerprint,
+// the claim id and the claim's signed time go on the table's declined list.
+// An entry leaves the list only once its claim has expired, so no client can
+// take the claim back in; a list full of claims still fresh refuses the
+// decline (the claims expire on their own).
+func (s *Service) ChronicleLinkDecline(guildID, member, claimID string) error {
 	if err := s.requireOwner(guildID); err != nil {
 		return err
 	}
 	if !hex32Re.MatchString(claimID) {
 		return fmt.Errorf("app: no such claim")
 	}
-	found := false
-	for _, p := range s.pendingClaims(guildID) {
-		if p.Claim.ID == claimID {
-			found = true
-		}
-	}
-	if !found {
+	c := findPending(s.pendingClaims(guildID), member, claimID)
+	if c == nil {
 		return fmt.Errorf("app: that claim is not pending")
 	}
+	d := linkDecline{Member: member, ID: claimID, At: c.Claim.At}
 	return s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
-		t.Declined = append(t.Declined, claimID)
-		if len(t.Declined) > maxLinkDeclined {
-			t.Declined = t.Declined[len(t.Declined)-maxLinkDeclined:]
+		now := time.Now().Unix()
+		kept := t.Declined[:0]
+		for _, x := range t.Declined {
+			if claimFresh(x.At, now) {
+				kept = append(kept, x)
+			}
 		}
+		t.Declined = kept
+		if len(t.Declined) >= maxLinkDeclined {
+			return fmt.Errorf("app: %d claims declined in the last 90 days is the most the link table holds; this one will expire on its own", maxLinkDeclined)
+		}
+		t.Declined = append(t.Declined, d)
 		return nil
 	})
 }
@@ -1573,10 +1674,16 @@ func (s *Service) publishNextTable(guildID string, edit func(*linkTable, chronic
 	if amap, _ := s.loadAuthorMap(guildID); amap != nil && amap.Chronicle == chronID {
 		next.DiscordServer = amap.DiscordServer
 	}
+	// The next edition beats both the table held and every edition this
+	// signer has published, which a device holding a former owner's table
+	// may remember as higher.
+	if best, _, seen := s.store.LinkTableSeq(guildID, next.Signer); seen {
+		next.Seq = best + 1
+	}
 	if row, had, _ := s.store.LinkTable(guildID); had {
-		next.Seq = row.Seq + 1
+		next.Seq = max(next.Seq, row.Seq+1)
 		if cur, err := decodeLinkTable(row.Raw); err == nil && cur.Guild == guildID {
-			next.Declined = append([]string(nil), cur.Declined...)
+			next.Declined = append([]linkDecline(nil), cur.Declined...)
 			next.Look = cur.Look
 			if cur.Signer == next.Signer && cur.Chronicle == chronID {
 				if next.DiscordServer == "" {

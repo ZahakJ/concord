@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/store"
@@ -110,10 +111,16 @@ type syncDigest struct {
 	Chronicles []string `json:"chron,omitempty"`
 	// LinkTable is the held link table's digest; LinkClaims and LinkUnlinks
 	// inventory the claims and unlinks held, one digest each, so a responder
-	// sends only what the requester lacks.
-	LinkTable   string   `json:"lnkT,omitempty"`
-	LinkClaims  []string `json:"lnkC,omitempty"`
-	LinkUnlinks []string `json:"lnkU,omitempty"`
+	// sends only what the requester lacks. Claims are capped at 256 a guild.
+	// Unlinks are not (a withdrawal of something held is stored past every
+	// cap), so past maxDigestLinkUnlinks the inventory is LinkUnlinkBuckets
+	// instead: one digest for each of linkUnlinkBuckets fixed buckets, and the
+	// responder sends every unlink in a bucket that differs. The request stays
+	// the same size however many unlinks a guild holds.
+	LinkTable         string   `json:"lnkT,omitempty"`
+	LinkClaims        []string `json:"lnkC,omitempty"`
+	LinkUnlinks       []string `json:"lnkU,omitempty"`
+	LinkUnlinkBuckets []string `json:"lnkUB,omitempty"`
 }
 
 // maxDigestOps bounds the op inventory. Past it the oldest ops are left out and
@@ -218,6 +225,48 @@ func digestChronicles(raws []json.RawMessage) []string {
 	return out
 }
 
+const (
+	maxDigestLinkUnlinks = 256
+	linkUnlinkBuckets    = 64
+)
+
+// linkUnlinkBucket is the bucket an unlink's digest falls in.
+func linkUnlinkBucket(digest string) int {
+	if len(digest) < 2 {
+		return 0
+	}
+	b, err := hex.DecodeString(digest[:2])
+	if err != nil || len(b) == 0 {
+		return 0
+	}
+	return int(b[0]) % linkUnlinkBuckets
+}
+
+// digestLinkUnlinks is the unlink inventory: one digest per unlink up to
+// maxDigestLinkUnlinks, else nil and the bucket digests.
+func digestLinkUnlinks(raws []json.RawMessage) (each, buckets []string) {
+	if len(raws) <= maxDigestLinkUnlinks {
+		return digestChronicles(raws), nil
+	}
+	return nil, unlinkBucketDigests(raws)
+}
+
+// unlinkBucketDigests hashes each bucket's sorted member digests.
+func unlinkBucketDigests(raws []json.RawMessage) []string {
+	var members [linkUnlinkBuckets][]string
+	for _, raw := range raws {
+		d := digestRaw(raw)
+		i := linkUnlinkBucket(d)
+		members[i] = append(members[i], d)
+	}
+	out := make([]string, linkUnlinkBuckets)
+	for i, m := range members {
+		sort.Strings(m)
+		out[i] = digestRaw([]byte(strings.Join(m, ",")))
+	}
+	return out
+}
+
 // haveList is the requester's inventory of unlinks or of claims.
 func haveList(have *syncDigest, unlinks bool) []string {
 	if have == nil {
@@ -260,7 +309,7 @@ func guildText(g domain.Guild) string { return g.Name + "\x00" + g.Description }
 // same thing" is decided by one function rather than by two that have to be
 // kept agreeing.
 func sourceDigest(src syncSource) *syncDigest {
-	return &syncDigest{
+	d := &syncDigest{
 		GuildText:   digestOf(guildText(src.guild)),
 		GuildIcon:   digestOf(src.guild.Icon),
 		GuildBanner: digestOf(src.guild.Banner),
@@ -274,8 +323,9 @@ func sourceDigest(src syncSource) *syncDigest {
 		Chronicles:  digestChronicles(src.chronicles),
 		LinkTable:   digestLinkTable(src.linkTable),
 		LinkClaims:  digestChronicles(src.linkClaims),
-		LinkUnlinks: digestChronicles(src.linkUnlinks),
 	}
+	d.LinkUnlinks, d.LinkUnlinkBuckets = digestLinkUnlinks(src.linkUnlinks)
+	return d
 }
 
 // syncSourceFor gathers this peer's copy of a guild. Messages are left to the
@@ -575,8 +625,19 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 		for _, h := range set.have {
 			held[h] = true
 		}
+		// A requester past the unlink inventory's bound sent bucket digests:
+		// an unlink is sent when its bucket differs from ours.
+		var theirs, ours []string
+		if set.dst == &out.LinkUnlinks && have != nil && len(have.LinkUnlinkBuckets) == linkUnlinkBuckets {
+			theirs, ours = have.LinkUnlinkBuckets, unlinkBucketDigests(set.raws)
+		}
 		for _, raw := range set.raws {
-			if held[digestRaw(raw)] {
+			d := digestRaw(raw)
+			if theirs != nil {
+				if i := linkUnlinkBucket(d); theirs[i] == ours[i] {
+					continue
+				}
+			} else if held[d] {
 				continue
 			}
 			if !b.take(jsonCost(raw)) {

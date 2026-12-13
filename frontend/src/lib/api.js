@@ -972,9 +972,10 @@ export const api = {
   chronicleLinkMine: (guildID) => call("ChronicleLinkMine", guildID),
   chronicleLinkWithdraw: (guildID, claimID) => call("ChronicleLinkWithdraw", guildID, claimID),
   chronicleLinkQueue: (guildID) => call("ChronicleLinkQueue", guildID),
-  chronicleLinkConfirm: (guildID, claimID, basis, pastedText = "", messageLink = "") =>
-    call("ChronicleLinkConfirm", guildID, claimID, basis, pastedText, messageLink),
-  chronicleLinkDecline: (guildID, claimID) => call("ChronicleLinkDecline", guildID, claimID),
+  // A claim is named by its member's fingerprint and its id together.
+  chronicleLinkConfirm: (guildID, member, claimID, basis, pastedText = "", messageLink = "") =>
+    call("ChronicleLinkConfirm", guildID, member, claimID, basis, pastedText, messageLink),
+  chronicleLinkDecline: (guildID, member, claimID) => call("ChronicleLinkDecline", guildID, member, claimID),
   chronicleLinkRemove: (guildID, author) => call("ChronicleLinkRemove", guildID, author),
   chronicleLocateExport: (guildID, dir) => call("ChronicleLocateExport", guildID, dir),
   chronicleLocatedExport: (guildID) => call("ChronicleLocatedExport", guildID),
