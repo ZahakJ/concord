@@ -22,7 +22,7 @@
   import { S, activeGuild, flash, refreshGuilds, refreshChronicle } from "../lib/state.svelte.js";
   import { acct } from "../lib/pagestore.js";
   import { readRecent, noteRecent, lastFolder, baseName, homeRel } from "../lib/pathpicker.js";
-  import { hasPhonePicker, phonePick } from "../lib/phonepick.js";
+  import { hasPhonePicker, phonePick, releasePhonePick } from "../lib/phonepick.js";
   import { api } from "../lib/api.js";
   import { plural } from "../lib/plural.js";
   import { humanError } from "../lib/errors.js";
@@ -106,6 +106,14 @@
 
   const canNative = $derived(onPhone || !!picker?.native);
 
+  // The phone's copy of a picked export (lib/phonepick.js). Closing the wizard
+  // without an import running deletes it; a running import's copy is deleted
+  // when the run ends (state.svelte.js, "chronicle-import").
+  let phoneCopy = false;
+  $effect(() => () => {
+    if (phoneCopy && !(S.chronImport && !S.chronImportDone && step === "run")) releasePhonePick();
+  });
+
   async function chooseNative(folder) {
     if (opening) return;
     opening = folder ? "folder" : "file";
@@ -114,7 +122,10 @@
       const path = onPhone
         ? await phonePick(folder)
         : await api.chooseImportPath(folder, lastFolder(recent));
-      if (path) await take({ path, file: !folder });
+      if (path) {
+        if (onPhone) phoneCopy = true;
+        await take({ path, file: !folder });
+      }
     } catch (err) {
       scanError = humanError(err);
     } finally {
@@ -155,7 +166,8 @@
     try {
       const res = await api.scanChatExport(path);
       stats = res;
-      recent = noteRecent(acct, path, chosen?.path === path ? chosen.file : /\.json$/i.test(path));
+      // The phone's copy is deleted after use; it is no place to come back to.
+      if (!phoneCopy) recent = noteRecent(acct, path, chosen?.path === path ? chosen.file : /\.json$/i.test(path));
       ui = { ...DEFAULT_UI, exclude: [], source: res?.guild || "" };
       est = null;
       step = "bill";

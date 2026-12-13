@@ -91,14 +91,14 @@ func TestSymlinkEscapeIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Browsing through the link is refused...
-	if _, err := r.List(link); !errors.Is(err, ErrOutside) {
+	if _, err := r.List(link, true); !errors.Is(err, ErrOutside) {
 		t.Fatalf("List through a link out: %v; want ErrOutside", err)
 	}
 	if _, err := r.Resolve(filepath.Join(link, "secret.txt")); !errors.Is(err, ErrOutside) {
 		t.Fatalf("Resolve through a link out: %v; want ErrOutside", err)
 	}
 	// ...and the link is left out of the listing it sits in.
-	l, err := r.List(filepath.Join(base, "home"))
+	l, err := r.List(filepath.Join(base, "home"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestSymlinkEscapeIsRefused(t *testing.T) {
 	if err := os.Symlink("/etc", filepath.Join(base, "home", "etc")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.List(filepath.Join(base, "home", "etc")); !errors.Is(err, ErrOutside) {
+	if _, err := r.List(filepath.Join(base, "home", "etc"), true); !errors.Is(err, ErrOutside) {
 		t.Fatalf("List of a link to /etc: %v; want ErrOutside", err)
 	}
 }
@@ -127,14 +127,14 @@ func TestSymlinkInsideIsFollowed(t *testing.T) {
 	if err := os.Symlink(filepath.Join(base, "mnt", "data"), link); err != nil {
 		t.Fatal(err)
 	}
-	l, err := r.List(link)
+	l, err := r.List(link, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(l.Path, filepath.Join("mnt", "data")) {
 		t.Fatalf("listed %q; want the resolved mount path", l.Path)
 	}
-	home, _ := r.List(filepath.Join(base, "home"))
+	home, _ := r.List(filepath.Join(base, "home"), true)
 	found := false
 	for _, e := range home.Entries {
 		if e.Name == "data" {
@@ -157,10 +157,10 @@ func TestLinkedHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewRules(alias)
-	if _, err := r.List(filepath.Join(alias, "Downloads")); err != nil {
+	if _, err := r.List(filepath.Join(alias, "Downloads"), true); err != nil {
 		t.Fatalf("through the home's own link: %v", err)
 	}
-	if _, err := r.List(filepath.Join(base, "home", "Downloads")); err != nil {
+	if _, err := r.List(filepath.Join(base, "home", "Downloads"), true); err != nil {
 		t.Fatalf("by the real path: %v", err)
 	}
 }
@@ -172,7 +172,7 @@ func TestListingNamesExportsAndNeverReadsFiles(t *testing.T) {
 	if err := os.WriteFile(locked, []byte("12345"), 0o000); err != nil {
 		t.Fatal(err)
 	}
-	l, err := r.List(filepath.Join(base, "home", "Downloads"))
+	l, err := r.List(filepath.Join(base, "home", "Downloads"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestListingNamesExportsAndNeverReadsFiles(t *testing.T) {
 	if l.Parent != filepath.Join(r.Home()) {
 		t.Fatalf("parent %q", l.Parent)
 	}
-	in, err := r.List(filepath.Join(base, "home", "Downloads", "export"))
+	in, err := r.List(filepath.Join(base, "home", "Downloads", "export"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestListingNamesExportsAndNeverReadsFiles(t *testing.T) {
 
 func TestListingAFileListsItsFolder(t *testing.T) {
 	base, r := tree(t)
-	l, err := r.List(filepath.Join(base, "home", "notes.txt"))
+	l, err := r.List(filepath.Join(base, "home", "notes.txt"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,14 +218,14 @@ func TestListingAFileListsItsFolder(t *testing.T) {
 
 func TestRootHasNoParentAndCrumbsStartAtIt(t *testing.T) {
 	base, r := tree(t)
-	l, err := r.List(filepath.Join(base, "home"))
+	l, err := r.List(filepath.Join(base, "home"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if l.Parent != "" {
 		t.Fatalf("a root's parent %q; the browser must not go above it", l.Parent)
 	}
-	l, _ = r.List(filepath.Join(base, "home", "Downloads", "export"))
+	l, _ = r.List(filepath.Join(base, "home", "Downloads", "export"), true)
 	var names []string
 	for _, c := range l.Crumbs {
 		names = append(names, c.Name)
@@ -234,7 +234,7 @@ func TestRootHasNoParentAndCrumbsStartAtIt(t *testing.T) {
 		t.Fatalf("crumbs %v", names)
 	}
 	// Hidden folders are listed but marked, and not probed.
-	l, _ = r.List(filepath.Join(base, "home"))
+	l, _ = r.List(filepath.Join(base, "home"), true)
 	for _, e := range l.Entries {
 		if e.Name == ".cache" && !e.Hidden {
 			t.Fatal(".cache not marked hidden")

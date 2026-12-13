@@ -19,4 +19,14 @@ public class ImportPickTest {
         assertEquals("Guild - general [1].json", ImportPick.safeName("Guild - general [1].json", "x"));
         assertEquals(200, ImportPick.safeName(new String(new char[300]).replace('\0', 'a'), "x").length());
     }
+
+    @Test
+    public void aCopyStopsNearTheSizeTheProviderReported() {
+        long gb = 1L << 30, mb = 1L << 20;
+        assertEquals(100 + mb, ImportPick.copyCap(100, 10 * gb));
+        assertEquals(gb + gb / 64, ImportPick.copyCap(gb, 10 * gb));
+        assertEquals(10 * gb - ImportPick.RESERVE, ImportPick.copyCap(-1, 10 * gb));
+        assertEquals(gb - ImportPick.RESERVE, ImportPick.copyCap(4 * gb, gb));
+        assertEquals(0, ImportPick.copyCap(5, 1));
+    }
 }

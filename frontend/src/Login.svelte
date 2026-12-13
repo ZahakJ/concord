@@ -1,4 +1,5 @@
 <script>
+  import { releasePhonePick } from "./lib/phonepick.js";
   import { onDestroy, onMount } from "svelte";
   import { api } from "./lib/api.js";
   import { S, flash, humanError, setPref } from "./lib/state.svelte.js";
@@ -883,6 +884,7 @@
         if (err?.code !== "erase-pending") throw err;
         flash(err.message, "info");
       }
+      releasePhonePick();
       hasIdentity = false;
       confirmingReset = false;
       resetTyped = "";

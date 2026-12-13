@@ -22,8 +22,10 @@ import java.util.ArrayDeque;
  * (or one document) instead, readable only through the ContentResolver, so the
  * pick is copied into the app's own storage first, under files/import, and the
  * copy's path is what the import wizard is given. One copy is kept at a time:
- * a new pick deletes the last. Nothing outside the picked tree is read, and no
- * storage permission is involved.
+ * a new pick deletes the last, and the copy is deleted (release) once the
+ * import has read it, when the wizard closes without one, at sign-out and
+ * erase, and at every process start. Nothing outside the picked tree is read,
+ * and no storage permission is involved.
  */
 final class ImportPick {
     private ImportPick() {}
@@ -32,12 +34,36 @@ final class ImportPick {
     static final int MAX_FILES = 200_000;
     static final int MAX_DEPTH = 8;
 
+    /** Room left on the disk after a copy, and the slack over a reported size. */
+    static final long RESERVE = 64L << 20;
+
+    /** Copy and release take turns: a release never deletes a copy half made. */
+    private static final Object LOCK = new Object();
+
     static File root(Context ctx) {
         return new File(ctx.getFilesDir(), "import");
     }
 
+    /** Deletes the copy, if there is one. */
+    static void release(Context ctx) {
+        synchronized (LOCK) {
+            deleteTree(root(ctx));
+        }
+    }
+
     /** Copies the picked tree or document and returns the copy's path. */
     static String copy(Context ctx, Uri uri, boolean folder) throws IOException {
+        synchronized (LOCK) {
+            try {
+                return copyLocked(ctx, uri, folder);
+            } catch (IOException | RuntimeException e) {
+                deleteTree(root(ctx)); // no half copy left behind
+                throw e;
+            }
+        }
+    }
+
+    private static String copyLocked(Context ctx, Uri uri, boolean folder) throws IOException {
         File base = root(ctx);
         deleteTree(base);
         if (!base.mkdirs() && !base.isDirectory()) throw new IOException("could not make room for the export");
@@ -45,7 +71,7 @@ final class ImportPick {
         if (!folder) {
             String name = safeName(displayName(cr, uri), "export.json");
             File out = new File(base, name);
-            copyOne(cr, uri, out);
+            copyOne(cr, uri, out, size(cr, uri), base);
             return out.getAbsolutePath();
         }
         String rootId = DocumentsContract.getTreeDocumentId(uri);
@@ -56,7 +82,7 @@ final class ImportPick {
         // rather than failing half way through the disk.
         long[] need = {0, 0};
         walk(cr, uri, rootId, top, 0, need, false);
-        if (need[0] > base.getUsableSpace() - (64L << 20)) {
+        if (need[0] > base.getUsableSpace() - RESERVE) {
             throw new IOException("this export needs " + (need[0] >> 20) + " MB and the phone has "
                 + (base.getUsableSpace() >> 20) + " MB free");
         }
@@ -90,7 +116,7 @@ final class ImportPick {
                 }
                 if (++tally[1] > MAX_FILES) throw new IOException("that export has more than " + MAX_FILES + " files");
                 tally[0] += size;
-                if (write) copyOne(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id), new File(dir, name));
+                if (write) copyOne(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id), new File(dir, name), c.isNull(3) ? -1 : size, dir);
             }
         }
         for (String[] sd : subdirs) {
@@ -100,13 +126,41 @@ final class ImportPick {
         }
     }
 
-    private static void copyOne(ContentResolver cr, Uri from, File to) throws IOException {
+    /**
+     * Copies one document, and stops at the size the provider reported plus a
+     * margin: the space check above trusted that size, and a provider whose
+     * stream runs on past it must not fill the disk. A document of unknown size
+     * is held to the space left.
+     */
+    private static void copyOne(ContentResolver cr, Uri from, File to, long reported, File disk) throws IOException {
+        long cap = copyCap(reported, disk.getUsableSpace());
         try (InputStream in = cr.openInputStream(from); OutputStream out = new FileOutputStream(to)) {
             if (in == null) throw new IOException("could not read " + to.getName());
             byte[] buf = new byte[64 * 1024];
+            long total = 0;
             int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > cap) throw new IOException(to.getName() + " is larger than its provider said");
+                out.write(buf, 0, n);
+            }
         }
+    }
+
+    /** The most bytes copyOne takes: reported size plus a margin, or the free space less the reserve. */
+    static long copyCap(long reported, long usable) {
+        long room = Math.max(0, usable - RESERVE);
+        if (reported < 0) return room;
+        return Math.min(room, reported + Math.max(1L << 20, reported / 64));
+    }
+
+    private static long size(ContentResolver cr, Uri uri) {
+        try (Cursor c = cr.query(uri, new String[] {OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getLong(0);
+        } catch (RuntimeException ignored) {
+            // Unknown: held to the free space.
+        }
+        return -1;
     }
 
     private static String displayName(ContentResolver cr, Uri uri) {

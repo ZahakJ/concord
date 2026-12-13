@@ -1,6 +1,7 @@
 // state.svelte.js — Concord's shared UI state (Svelte 5 runes) and the actions
 // that mutate it. Components import { S, ... } and read/mutate S's properties;
 // api.js stays the only transport layer underneath.
+import { releasePhonePick } from "./phonepick.js";
 import { tick, untrack } from "svelte";
 import { closeGuildSwitcher } from "./guildswitch.svelte.js";
 import { MOM } from "./momentsunseen.svelte.js";
@@ -4751,6 +4752,7 @@ function initEvents() {
     if (!p) return;
     S.chronImport = p;
     if (p.phase !== "done" && p.phase !== "failed") return;
+    releasePhonePick(); // the phone's copy of the export has been read
     let st = null;
     try {
       st = await api.chronicleImportStatus(p.jobId);
@@ -6491,4 +6493,5 @@ export function voiceMembersFor(channelId) {
 export async function signOut() {
   await closeAccountStore();
   await api.logout();
+  await releasePhonePick();
 }

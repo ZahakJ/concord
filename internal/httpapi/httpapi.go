@@ -236,7 +236,17 @@ func (s *Server) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, rpcResponse{Error: "bad request"})
 		return
 	}
-	result, err := s.dispatch(req.Method, req.Args)
+	var result any
+	var err error
+	if req.Method == "ChooseImportPath" && !s.trusted && !sameMachine(r) {
+		err = errNotThisMachine
+	} else {
+		result, err = s.dispatch(req.Method, req.Args)
+	}
+	if info, ok := result.(bridge.PickerInfo); ok && !s.trusted && !sameMachine(r) {
+		info.Native, info.Via = false, ""
+		result = info
+	}
 	// The token this call was authorized with was rotated away while it ran.
 	// Whatever it set up after the rotation's revoke hooks (a device-link
 	// offer, say) is withdrawn by running them again, and its answer, which

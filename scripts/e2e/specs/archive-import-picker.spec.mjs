@@ -69,6 +69,19 @@ test("the import picker: browse, badge, keyboard, containment, a single file, re
     }
     assert.ok(refused, `BrowseDir ${p} was refused`);
   }
+  {
+    let refused = false;
+    try {
+      await alice.rpc("BrowseDir", path.join(home, ".config"));
+    } catch {
+      refused = true;
+    }
+    assert.ok(refused, "a hidden folder is not listed unless hidden names are asked for");
+    const top = await alice.rpc("BrowseDir", home);
+    assert.ok(!top.entries.some((e) => e.name.startsWith(".")), "no hidden names by default");
+    const all = await alice.rpc("BrowseDir", home, true);
+    assert.ok(all.entries.some((e) => e.name === ".config"), "Show hidden lists them");
+  }
 
   const app = await alice.open({ viewport: "desktop" });
   await app.openChannel(g.allChannels[0].name || "general", "Benzene");
@@ -86,6 +99,10 @@ test("the import picker: browse, badge, keyboard, containment, a single file, re
   assert.ok(!names.includes("escape"), `a link to /etc is not listed: ${names}`);
   assert.ok(!names.includes(".config"), "hidden folders stay hidden");
   assert.equal(names[0], "Desktop", `folders first, by name: ${names}`);
+  await d.getByLabel("Show hidden").check();
+  await list.locator(".nm", { hasText: ".config" }).waitFor();
+  await d.getByLabel("Show hidden").uncheck();
+  await waitFor(async () => !(await list.locator(".nm").allInnerTexts()).includes(".config"), { message: ".config hidden again" });
 
   step("the keyboard: type-ahead, Enter opens, the export is badged and first");
   await list.focus();

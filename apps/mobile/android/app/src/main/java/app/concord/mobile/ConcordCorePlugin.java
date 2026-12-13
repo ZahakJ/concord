@@ -77,6 +77,11 @@ public class ConcordCorePlugin extends Plugin {
         // processes the intent after super.onCreate has loaded the plugins),
         // so it can only ever clear leftovers.
         ShareIntake.clearAll(getContext());
+        // A copied chat export a previous run did not get to delete (the app
+        // was killed mid-import). No import runs before this process's page
+        // has started one, so this only ever clears leftovers.
+        final Context ctx0 = getContext();
+        new Thread(() -> ImportPick.release(ctx0), "concord-import-clear").start();
         // A share that arrived before the bridge existed (cold start straight
         // from another app's share sheet) waits here for the first listener.
         java.util.List<JSObject> stashed;
@@ -278,6 +283,16 @@ public class ConcordCorePlugin extends Plugin {
                 call.reject(e.getMessage() != null ? e.getMessage() : "could not copy the export", e);
             }
         }, "concord-import-copy").start();
+    }
+
+    /** The copied export has been read, or is no longer wanted: delete it. */
+    @PluginMethod
+    public void releaseImport(PluginCall call) {
+        final Context ctx = getContext();
+        new Thread(() -> {
+            ImportPick.release(ctx);
+            call.resolve();
+        }, "concord-import-release").start();
     }
 
     /** The page has staged (or given up on) these shared copies: delete them. */

@@ -57,7 +57,7 @@
     loading = true;
     error = "";
     try {
-      const l = await api.browseDir(path || "");
+      const l = await api.browseDir(path || "", showHidden);
       if (mine !== seq) return;
       listing = l;
       filter = "";
@@ -75,6 +75,7 @@
       if (mine !== seq) return;
       error = humanError(err);
       if (!listing && path) open(""); // a remembered folder that has gone: start at home
+      else if (!showHidden && listing && hiddenBelowRoot(listing)) open(listing.crumbs?.[0]?.path || "");
     } finally {
       if (mine === seq) loading = false;
     }
@@ -83,6 +84,17 @@
   $effect(() => {
     open(start);
   });
+
+  // Hidden names come from the core only when asked for, so the toggle
+  // reloads the folder; turning it off inside .config climbs back to the root.
+  function setHidden(on) {
+    showHidden = on;
+    if (listing) open(listing.path);
+  }
+
+  function hiddenBelowRoot(l) {
+    return (l.crumbs || []).slice(1).some((c) => c.name.startsWith("."));
+  }
 
   function up() {
     if (listing?.parent) open(listing.parent, baseName(listing.path));
@@ -196,7 +208,7 @@
       {/each}
     {/if}
     <label class="hidden-tg">
-      <input type="checkbox" bind:checked={showHidden} /> Show hidden
+      <input type="checkbox" checked={showHidden} onchange={(e) => setHidden(e.currentTarget.checked)} /> Show hidden
     </label>
   </nav>
 

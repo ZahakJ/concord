@@ -24,3 +24,19 @@ export async function phonePick(folder) {
   const r = await p.pickImport({ folder: !!folder });
   return (r && typeof r.path === "string" && r.path) || "";
 }
+
+// releasePhonePick deletes the phone's copy of a picked export. The copy is a
+// plain file in app storage, outside the sealed store, so it goes as soon as
+// nothing needs it: the import finished or failed, the wizard closed without
+// one, the account signed out or was erased. (The app also clears it at
+// every start.) Never throws; an APK without the method keeps the copy until
+// the next pick replaces it.
+export async function releasePhonePick() {
+  const p = core();
+  if (!p || typeof p.releaseImport !== "function") return;
+  try {
+    await p.releaseImport();
+  } catch {
+    /* the next start clears it */
+  }
+}

@@ -849,7 +849,7 @@ export const api = {
   // listing, which names things and never reads them.
   importPicker: () => call("ImportPicker"),
   chooseImportPath: (folder, start = "") => call("ChooseImportPath", !!folder, start || ""),
-  browseDir: (path = "") => call("BrowseDir", path || ""),
+  browseDir: (path = "", hidden = false) => call("BrowseDir", path || "", !!hidden),
   canChooseFolder: () => call("CanChooseFolder"),
   chooseFolder: (title = "") => call("ChooseFolder", title),
   scanChatExport: (dir) => call("ScanChatExport", dir),
