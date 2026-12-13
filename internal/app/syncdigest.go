@@ -108,6 +108,12 @@ type syncDigest struct {
 	// entry here spends. One archive is nineteen bytes on the wire, which is
 	// what an idle guild pays for the whole feature.
 	Chronicles []string `json:"chron,omitempty"`
+	// LinkTable is the held link table's digest; LinkClaims and LinkUnlinks
+	// inventory the claims and unlinks held, one digest each, so a responder
+	// sends only what the requester lacks.
+	LinkTable   string   `json:"lnkT,omitempty"`
+	LinkClaims  []string `json:"lnkC,omitempty"`
+	LinkUnlinks []string `json:"lnkU,omitempty"`
 }
 
 // maxDigestOps bounds the op inventory. Past it the oldest ops are left out and
@@ -212,6 +218,25 @@ func digestChronicles(raws []json.RawMessage) []string {
 	return out
 }
 
+// haveList is the requester's inventory of unlinks or of claims.
+func haveList(have *syncDigest, unlinks bool) []string {
+	if have == nil {
+		return nil
+	}
+	if unlinks {
+		return have.LinkUnlinks
+	}
+	return have.LinkClaims
+}
+
+// digestLinkTable is the held table's digest, or "" for none.
+func digestLinkTable(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	return digestRaw(raw)
+}
+
 func digestOps(ops []json.RawMessage) []string {
 	if len(ops) == 0 {
 		return nil
@@ -247,6 +272,9 @@ func sourceDigest(src syncSource) *syncDigest {
 		Stories:     digestStories(src.stories, src.storyDels),
 		GovOps:      digestOps(src.govOps),
 		Chronicles:  digestChronicles(src.chronicles),
+		LinkTable:   digestLinkTable(src.linkTable),
+		LinkClaims:  digestChronicles(src.linkClaims),
+		LinkUnlinks: digestChronicles(src.linkUnlinks),
 	}
 }
 
@@ -277,6 +305,7 @@ func (s *Service) syncSourceFor(guildID string, guild domain.Guild, nowUnix int6
 	if evs, err := s.store.Events(guildID); err == nil {
 		src.events = evs
 	}
+	src.linkTable, src.linkClaims, src.linkUnlinks = s.linkRecordsForSync(guildID)
 	return src
 }
 
@@ -393,7 +422,12 @@ type syncSource struct {
 	// chronicles are owner-signed history-archive manifests, raw. Raw here and
 	// raw all the way out: the signature is over these exact bytes.
 	chronicles []json.RawMessage
-	channels   []syncChannelRows
+	// linkTable, linkClaims and linkUnlinks are the archive-link records,
+	// raw (chronlink.go).
+	linkTable   json.RawMessage
+	linkClaims  []json.RawMessage
+	linkUnlinks []json.RawMessage
+	channels    []syncChannelRows
 	// selfFpr is the responder's own account fingerprint, reqFpr the
 	// certificate-authenticated fingerprint of whoever asked.
 	selfFpr string
@@ -517,6 +551,38 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 				break
 			}
 			out.Chronicles = append(out.Chronicles, raw)
+		}
+	}
+
+	// 3b. Archive links: the owner's table, then unlinks, then claims, each
+	//     against the requester's inventory. Small records, and an unlink is
+	//     the one thing here that must never be starved: a withdrawal a member
+	//     has not heard is a link they still draw.
+	if len(src.linkTable) > 0 && (have == nil || have.LinkTable != digestRaw(src.linkTable)) {
+		if b.take(jsonCost(src.linkTable)) {
+			out.LinkTable = src.linkTable
+		}
+	}
+	for _, set := range []struct {
+		raws []json.RawMessage
+		have []string
+		dst  *[]json.RawMessage
+	}{
+		{src.linkUnlinks, haveList(have, true), &out.LinkUnlinks},
+		{src.linkClaims, haveList(have, false), &out.LinkClaims},
+	} {
+		held := make(map[string]bool, len(set.have))
+		for _, h := range set.have {
+			held[h] = true
+		}
+		for _, raw := range set.raws {
+			if held[digestRaw(raw)] {
+				continue
+			}
+			if !b.take(jsonCost(raw)) {
+				break
+			}
+			*set.dst = append(*set.dst, raw)
 		}
 	}
 

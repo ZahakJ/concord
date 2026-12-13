@@ -182,19 +182,21 @@ export async function runSearch(e) {
   // The panel used to claim ALL CONVERSATIONS and mean "the messages table":
   // 1,981 imported messages, on the screen behind the panel, scrolling
   // perfectly, answered 0 results to three phrases read straight off them.
-  searchArchive(text, my);
+  // `from:me` asks the archive for the personas linked to the reader
+  // (MIGRATION-DISCORD 2.6), which the live store cannot know.
+  searchArchive(text, my, filters.from === "me");
 }
 
 // searchArchive runs the archive pass for the guild on screen. Scoped to that
 // guild because an archive belongs to one — and because that is the guild whose
 // history the reader can see behind the panel and is asking about.
-async function searchArchive(text, my) {
+async function searchArchive(text, my, fromMe = false) {
   const guildId = S.activeGuildId;
   S.searchArchive = null;
   if (!guildId || !S.chronicle?.messages) return;
   S.searchArchiveLoading = true;
   try {
-    const res = await api.searchChronicle(guildId, text);
+    const res = fromMe ? await api.searchChronicleFrom(guildId, text, true) : await api.searchChronicle(guildId, text);
     if (my !== seq) return;
     S.searchArchive = res || null;
   } catch {

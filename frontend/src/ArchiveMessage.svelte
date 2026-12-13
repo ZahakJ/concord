@@ -24,6 +24,7 @@
   // those operations exist for something that was written elsewhere and signed
   // as a block. Copy Text is the one thing that still means something.
   import Avatar from "./Avatar.svelte";
+  import ArchiveCard from "./ArchiveCard.svelte";
   import BotBadge from "./BotBadge.svelte";
   import Icon from "./Icon.svelte";
   import Attachment from "./Attachment.svelte";
@@ -36,7 +37,8 @@
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
   import { splitPlaceholders, archiveToken } from "./lib/chronicle.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor } from "./lib/state.svelte.js";
+  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild } from "./lib/state.svelte.js";
+  import { linkLine, lineText } from "./lib/chronlink.js";
   import { reactionImage } from "./lib/customemoji.js";
   import { longpress } from "./lib/touch.js";
 
@@ -126,6 +128,18 @@
   const roles = $derived((m.roles || []).slice(0, 32));
   let card = $state(false);
 
+  // The persona's link, read live by author index so a link confirmed or
+  // withdrawn anywhere redraws the row. The row keeps the archive's name and
+  // face (2.6): a link adds a mark after the name, nothing else.
+  const link = $derived(m.authorIx >= 0 ? S.chronLinks?.[m.authorIx] || null : null);
+  const linkMine = $derived(!!link && link.member === S.identity?.fingerprint);
+  const linkTitle = $derived.by(() => {
+    if (!link) return "";
+    const g = activeGuild();
+    const owner = g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner";
+    return lineText(linkLine(link, faceFor(link.member).name, owner));
+  });
+
   function rowMenu(e) {
     if (!plain) return;
     openContextMenu(
@@ -177,6 +191,14 @@
         <button type="button" class="sender arc-sender" style:color={nameColor || null}
           aria-expanded={card} onclick={() => (card = !card)}>{m.author || "unknown"}</button>
         {#if m.bot}<BotBadge title="A bot or webhook in the source community" />{/if}
+        {#if link}
+          <!-- The link mark: the persona is linked to a member. Its title is
+               the link line, basis and all; the card says the rest. -->
+          <button type="button" class="arc-linkmark" class:mine={linkMine} title={linkTitle}
+            aria-label={linkMine ? "Linked to you. " + linkTitle : linkTitle} onclick={() => (card = !card)}>
+            <Icon name="link" size={11} />{#if linkMine}<span>you</span>{/if}
+          </button>
+        {/if}
         <!-- No per-row ARCHIVE chip. The import produces one divider that says
              the whole thing once — "imported archive · Jan 2019 – Dec 2021" —
              and the day dividers under it carry pre-2022 dates, so repeating
@@ -190,28 +212,7 @@
         <span class="imported" title="From an imported archive. This name is not a member here.">imported</span>
       </div>
       {#if card}
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-        <div class="arc-card" role="dialog" aria-label="{m.author} in the imported archive" tabindex="-1"
-          onkeydown={(e) => e.key === "Escape" && (card = false)}>
-          <div class="arc-card-head">
-            <Avatar name={m.author || "?"} image={m.avatar || ""} color={tintFor(m.author || "?")} size={44} />
-            <div>
-              <strong style:color={nameColor || null}>{m.author || "unknown"}</strong>
-              <span class="arc-card-sub">From the imported archive. Not a member here.</span>
-            </div>
-            <button type="button" class="arc-card-x" aria-label="Close" onclick={() => (card = false)}><Icon name="close" size={14} /></button>
-          </div>
-          {#if roles.length}
-            <div class="arc-card-label">Roles</div>
-            <div class="arc-roles">
-              {#each roles as r, i (i)}
-                <span class="arc-role"><span class="arc-dot" style:background={hex(r.color) || "var(--text-faint)"}></span>{r.name}</span>
-              {/each}
-            </div>
-          {:else}
-            <div class="arc-card-sub">No roles in the source.</div>
-          {/if}
-        </div>
+        <ArchiveCard authorIx={m.authorIx ?? -1} name={m.author} avatar={m.avatar} {roles} {nameColor} onClose={() => (card = false)} />
       {/if}
     {/if}
 
@@ -351,63 +352,26 @@
   .arc-sender:hover {
     text-decoration: underline;
   }
-  .arc-card {
-    position: relative;
-    z-index: 5;
-    margin: var(--sp-1) 0;
-    max-width: 340px;
-    padding: var(--sp-3);
-    border-radius: var(--radius-md, 10px);
-    background: var(--bg-3);
-    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  }
-  .arc-card-head {
-    display: flex;
-    gap: var(--sp-2);
-    align-items: center;
-  }
-  .arc-card-head > div {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    flex: 1;
-  }
-  .arc-card-sub {
-    font-size: var(--fs-small);
-    color: var(--text-faint);
-  }
-  .arc-card-x {
-    background: none;
-    border: 0;
-    color: var(--text-faint);
-    cursor: pointer;
-    align-self: flex-start;
-  }
-  .arc-card-label {
-    margin: var(--sp-2) 0 var(--sp-1);
-    font-size: var(--fs-small);
-    font-weight: 600;
-    color: var(--text-muted);
-  }
-  .arc-roles {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-  }
-  .arc-role {
+  /* The link mark (MIGRATION-DISCORD 2.6): a small chain after the name,
+     beside "imported". The viewer's own personas say "you". */
+  .arc-linkmark {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: var(--fs-small);
-    background: var(--bg-2);
+    gap: 3px;
+    align-self: center;
+    padding: 1px 6px;
+    border: 0;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+    font-size: var(--fs-micro);
+    font-weight: 600;
+    line-height: 15px;
+    cursor: pointer;
   }
-  .arc-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
+  .arc-linkmark:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .sender {
     font-weight: 600;

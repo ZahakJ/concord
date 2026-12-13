@@ -68,10 +68,16 @@ var metaLanes = map[string]laneClass{
 	"story":            lanePublic,
 	"story_del":        lanePublic,
 	"chronicle":        lanePublic, // owner-signed imported archives; never mapped onto a restricted channel
-	"nickname":         lanePublic,
-	"gov_op":           lanePublic, // the ACL itself is visible to the guild (design 4)
-	"chan_key":         lanePublic, // grants: only the wraps are secret
-	"chan_key_bad":     lanePublic, // names a key id, nothing it opens
+	// Archive links (MIGRATION-DISCORD 2): name an archive author index and a
+	// member, never a Concord channel or its content; the archive itself is
+	// already public to members.
+	"link_table":   lanePublic,
+	"link_claim":   lanePublic,
+	"link_unlink":  lanePublic,
+	"nickname":     lanePublic,
+	"gov_op":       lanePublic, // the ACL itself is visible to the guild (design 4)
+	"chan_key":     lanePublic, // grants: only the wraps are secret
+	"chan_key_bad": lanePublic, // names a key id, nothing it opens
 }
 
 var streamLanes = map[string]laneClass{

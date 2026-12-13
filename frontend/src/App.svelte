@@ -189,6 +189,8 @@
     stats: () => import("./modals/ModalStats.svelte"),
     chronicle: () => import("./modals/ModalChronicle.svelte"),
     chronicleImport: () => import("./modals/ModalChronicleImport.svelte"),
+    migration: () => import("./modals/ModalMigration.svelte"),
+    chronLink: () => import("./modals/ModalChronLink.svelte"),
     blocked: () => import("./modals/ModalBlocked.svelte"),
     requests: () => import("./modals/ModalRequests.svelte"),
     events: () => import("./modals/ModalEvents.svelte"),
@@ -2994,6 +2996,10 @@
     {:else if modalLoadedKind === "chronicle"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "chronicleImport"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "migration"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "chronLink"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "blocked"}
       <ModalView onClose={() => (S.modal = null)} />

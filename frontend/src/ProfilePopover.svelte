@@ -122,6 +122,10 @@
 
   // Anyone with a face anywhere, not only the open guild's roster.
   const mem = $derived(S.profilePopover ? personByFpr(S.profilePopover.fingerprint) : null);
+  // The archive personas linked to this member, in the guild on screen.
+  const personas = $derived(
+    mem?.fingerprint ? Object.values(S.chronLinks || {}).filter((l) => l.member === mem.fingerprint) : [],
+  );
   // Clear per-person editor state when the card switches to a different person.
   $effect(() => {
     S.profilePopover?.fingerprint;
@@ -616,6 +620,14 @@
         {/if}
       </div>
       {#if mem.username}<div class="username muted">{mem.username}</div>{/if}
+      {#each personas as p (p.author)}
+        <!-- MIGRATION-DISCORD 2.6: the archive persona this member is linked
+             to. The profile itself is untouched; this line is the link. -->
+        <button type="button" class="persona-line" data-testid="persona-line"
+          onclick={() => (S.modal = { kind: "chronLink", guildId: S.activeGuildId, author: p.author, name: p.name })}>
+          <Icon name="link" size={12} /> In the archive as <strong>{p.name}</strong>
+        </button>
+      {/each}
       {#if mem.verified && mem.newDevice && !mem.isSelf}
         <!-- Verified, and a device has joined their account since: on its
              chain, so a fact, not a warning. Verifying again clears it. -->
@@ -1129,6 +1141,24 @@
     color: var(--text-muted);
     padding: 1px 6px;
     border-radius: var(--radius-md);
+  }
+  .persona-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: var(--sp-1);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    cursor: pointer;
+  }
+  .persona-line:hover strong {
+    text-decoration: underline;
+  }
+  .persona-line strong {
+    color: var(--text);
   }
   .username {
     font-size: var(--fs-compact);

@@ -174,6 +174,11 @@ type syncPayload struct {
 	// re-encoding on the way past would silently strip whatever a newer peer
 	// added and leave a manifest nobody could verify again.
 	Chronicles []json.RawMessage `json:"chronicles,omitempty"`
+	// LinkTable, LinkClaims and LinkUnlinks are the archive-link records
+	// (chronlink.go), raw, each self-proving. Older builds ignore them.
+	LinkTable   json.RawMessage   `json:"linkTable,omitempty"`
+	LinkClaims  []json.RawMessage `json:"linkClaims,omitempty"`
+	LinkUnlinks []json.RawMessage `json:"linkUnlinks,omitempty"`
 	// Space names the responder's change numbering, and Through says, per
 	// channel, how far through it this payload reached (see syncMarks). Sent
 	// only to a requester that keeps marks; absent from older responders.
@@ -1294,6 +1299,8 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	//
 	// Nothing here is taken on the responder's word — see applySyncedChronicles.
 	s.applySyncedChronicles(guildID, payload.Chronicles)
+	// Archive links after the archive they point into, for the same reason.
+	s.applySyncedLinks(guildID, payload.LinkTable, payload.LinkClaims, payload.LinkUnlinks)
 
 	// Stories: the responder attests NOTHING for these — this payload is just
 	// whatever the serving member's disk says, and "trusted" above only covers

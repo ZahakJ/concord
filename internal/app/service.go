@@ -48,6 +48,10 @@ type Service struct {
 	// medIx is the archive's pictures and files for the Media tab
 	// (chronmedia.go).
 	medIx archiveMediaIndex
+	// linkCache keeps each guild's resolved archive links (chronlink.go), and
+	// linkPublishMu orders the owner's link-table editions on this device.
+	linkCache     linkViewCache
+	linkPublishMu sync.Mutex
 	// ctx is the Service's own lifetime, derived from the caller's in Start and
 	// cancelled first thing in Close. Every background loop, the gossipsub
 	// router and each topic reader hang off it. The caller's context is NOT

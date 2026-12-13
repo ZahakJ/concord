@@ -916,6 +916,11 @@ type ChronicleMessageView struct {
 	// in, the first of them that has one, as Discord does.
 	Roles     []ChronicleRoleView `json:"roles,omitempty"`
 	RoleColor string              `json:"roleColor,omitempty"`
+	// AuthorIx is the author's index in the archive's table, which the
+	// archive card claims by; Link is the persona's link when it has a valid
+	// one (chronlink.go). Display only: a link confers nothing.
+	AuthorIx int                `json:"authorIx"`
+	Link     *ChronicleLinkView `json:"link,omitempty"`
 }
 
 // ChronicleRoleView is one role on an archive author's card.
@@ -1300,9 +1305,10 @@ func (s *Service) archivePageViews(guildID, chronicleID string, m chronicleManif
 	s.noteChroniclePictures(guildID, chronicleID, picked)
 
 	roles := s.guildRolesSnapshot(guildID)
+	links := s.archiveLinks(guildID, m)
 	out := make([]ChronicleMessageView, 0, len(picked))
 	for _, msg := range picked {
-		v := archiveView(m, msg, roles)
+		v := archiveView(m, msg, roles, links)
 		if t, ok := byID[msg.ReplyTo]; ok && msg.ReplyTo != "" {
 			if t.Author >= 0 && t.Author < len(m.Authors) {
 				v.ReplyAuthor = m.Authors[t.Author].Name
@@ -1318,15 +1324,18 @@ func (s *Service) archivePageViews(guildID, chronicleID string, m chronicleManif
 }
 
 // archiveView is one archived message as the UI draws it, without its reply quote.
-func archiveView(m chronicleManifest, msg chronicleMessage, roles map[string]Role) ChronicleMessageView {
+func archiveView(m chronicleManifest, msg chronicleMessage, roles map[string]Role, links map[int]*ChronicleLinkView) ChronicleMessageView {
 	v := ChronicleMessageView{
 		ID: msg.ID, Nano: msg.Nano, Content: msg.Content, ReplyTo: msg.ReplyTo,
 		Reactions: msg.Reactions, Attach: msg.Attach,
 		Pinned: msg.Pinned, Edited: msg.Edited, Bot: msg.Bot,
+		AuthorIx: -1,
 	}
 	if msg.Author >= 0 && msg.Author < len(m.Authors) {
 		v.Author = m.Authors[msg.Author].Name
 		v.Avatar = m.Authors[msg.Author].Avatar
+		v.AuthorIx = msg.Author
+		v.Link = links[msg.Author]
 	}
 	v.Roles, v.RoleColor = archiveRoles(msg.Roles, roles)
 	return v
@@ -1412,8 +1421,9 @@ func (s *Service) ChroniclePins(guildID, channelID string) ([]ChronicleMessageVi
 		pinned = pinned[:maxChroniclePins]
 	}
 	roles := s.guildRolesSnapshot(guildID)
+	links := s.archiveLinks(guildID, m)
 	for _, msg := range pinned {
-		out = append(out, archiveView(m, msg, roles))
+		out = append(out, archiveView(m, msg, roles, links))
 	}
 	return out, nil
 }
@@ -1448,6 +1458,9 @@ type ChronicleSearchHit struct {
 	Avatar  string `json:"avatar,omitempty"`
 	Nano    int64  `json:"nano"`
 	Content string `json:"content"`
+	// AuthorIx and Link as on ChronicleMessageView.
+	AuthorIx int                `json:"authorIx"`
+	Link     *ChronicleLinkView `json:"link,omitempty"`
 }
 
 // ChronicleSearchResult is the hits AND what was actually looked at, because
@@ -1480,9 +1493,16 @@ type ChronicleSearchResult struct {
 // for pages nobody asked to read. What is here is searched; what is not is
 // counted and reported.
 func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSearchResult, error) {
+	return s.SearchChronicleFrom(guildID, query, limit, false)
+}
+
+// SearchChronicleFrom is SearchChronicle, narrowed with fromMe to the
+// personas linked to the viewer (the `from: me` filter). With fromMe an empty
+// query lists those personas' messages.
+func (s *Service) SearchChronicleFrom(guildID, query string, limit int, fromMe bool) (ChronicleSearchResult, error) {
 	out := ChronicleSearchResult{Hits: []ChronicleSearchHit{}}
 	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" || guildID == "" {
+	if (q == "" && !fromMe) || guildID == "" {
 		return out, nil
 	}
 	if limit <= 0 || limit > 200 {
@@ -1493,6 +1513,20 @@ func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSe
 		return out, nil
 	}
 	out.Total = m.Messages
+	links := s.archiveLinks(guildID, m)
+	var mine map[int]bool
+	if fromMe {
+		mine = map[int]bool{}
+		self := s.id.Fingerprint()
+		for ix, l := range links {
+			if l.Member == self {
+				mine[ix] = true
+			}
+		}
+		if len(mine) == 0 {
+			return out, nil
+		}
+	}
 
 	chans := map[string]chronicleChannel{}
 	for _, c := range m.Channels {
@@ -1541,16 +1575,21 @@ func (s *Service) SearchChronicle(guildID, query string, limit int) (ChronicleSe
 		ch := chans[ref.Channel]
 		for i := len(msgs) - 1; i >= 0; i-- {
 			msg := msgs[i]
-			if msg.Content == "" || !containsFold(msg.Content, q) {
+			if mine != nil && !mine[msg.Author] {
+				continue
+			}
+			if q != "" && (msg.Content == "" || !containsFold(msg.Content, q)) {
 				continue
 			}
 			hit := ChronicleSearchHit{
 				ChannelID: ref.Channel, ChannelName: ch.Name, Mapped: ch.Mapped,
-				Nano: msg.Nano, Content: msg.Content,
+				Nano: msg.Nano, Content: msg.Content, AuthorIx: -1,
 			}
 			if msg.Author >= 0 && msg.Author < len(m.Authors) {
 				hit.Author = m.Authors[msg.Author].Name
 				hit.Avatar = m.Authors[msg.Author].Avatar
+				hit.AuthorIx = msg.Author
+				hit.Link = links[msg.Author]
 			}
 			ph.hits = append(ph.hits, hit)
 			if len(ph.hits) >= limit {

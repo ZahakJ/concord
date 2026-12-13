@@ -3261,6 +3261,117 @@ func (b *Bridge) ChroniclePins(guildID, channelID string) ([]appsvc.ChronicleMes
 	return svc.ChroniclePins(guildID, channelID)
 }
 
+// ---- archive links (internal/app/chronlink.go) ----
+
+// SearchChronicleFrom is SearchChronicle narrowed to the viewer's own
+// linked personas when fromMe is set (the `from: me` filter).
+func (b *Bridge) SearchChronicleFrom(guildID, query string, fromMe bool) (appsvc.ChronicleSearchResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.ChronicleSearchResult{}, err
+	}
+	return svc.SearchChronicleFrom(guildID, query, 50, fromMe)
+}
+
+// ChronicleAuthors lists the archive's authors matching query, with links.
+func (b *Bridge) ChronicleAuthors(guildID, query string, limit int) ([]appsvc.ChronicleAuthorView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleAuthors(guildID, query, limit)
+}
+
+// ChronicleLinks is every valid archive link in the guild.
+func (b *Bridge) ChronicleLinks(guildID string) ([]appsvc.ChronicleLinkView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleLinks(guildID)
+}
+
+// ChronicleLinkClaim signs a claim on an archived author.
+func (b *Bridge) ChronicleLinkClaim(guildID, chronicleID string, author int, discordName string) (appsvc.LinkClaimResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LinkClaimResult{}, err
+	}
+	return svc.ChronicleLinkClaim(guildID, chronicleID, author, discordName)
+}
+
+// ChronicleLinkMine is the viewer's own claims and what became of them.
+func (b *Bridge) ChronicleLinkMine(guildID string) ([]appsvc.MyLinkClaim, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleLinkMine(guildID)
+}
+
+// ChronicleLinkWithdraw withdraws one of the viewer's claims, for good.
+func (b *Bridge) ChronicleLinkWithdraw(guildID, claimID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkWithdraw(guildID, claimID)
+}
+
+// ChronicleLinkQueue is the owner's pending claims.
+func (b *Bridge) ChronicleLinkQueue(guildID string) ([]appsvc.LinkRequestView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleLinkQueue(guildID)
+}
+
+// ChronicleLinkConfirm confirms a pending claim by hand.
+func (b *Bridge) ChronicleLinkConfirm(guildID, claimID, basis, pastedText, messageLink string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkConfirm(guildID, claimID, basis, pastedText, messageLink)
+}
+
+// ChronicleLinkDecline turns a pending claim down.
+func (b *Bridge) ChronicleLinkDecline(guildID, claimID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkDecline(guildID, claimID)
+}
+
+// ChronicleLinkRemove is the owner's unlink of one archived author.
+func (b *Bridge) ChronicleLinkRemove(guildID string, author int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkRemove(guildID, author)
+}
+
+// ChronicleLocateExport rebuilds the owner's author map from the export.
+func (b *Bridge) ChronicleLocateExport(guildID, dir string) (appsvc.LocateExportResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LocateExportResult{}, err
+	}
+	return svc.ChronicleLocateExport(guildID, dir)
+}
+
+// ChronicleLocatedExport reports the export the owner located, if any.
+func (b *Bridge) ChronicleLocatedExport(guildID string) (appsvc.LocateExportResult, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.LocateExportResult{}, err
+	}
+	return svc.ChronicleLocatedExport(guildID)
+}
+
 // SetChroniclePinned keeps a guild's archive on this device permanently, or
 // returns its pages to the evictable cache.
 func (b *Bridge) SetChroniclePinned(guildID string, pinned bool) error {
@@ -5240,6 +5351,30 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChooseImportPath(argBool(args, 0), argStr(args, 1))
 	case "BrowseDir":
 		return b.BrowseDir(argStr(args, 0), argBool(args, 1))
+	case "SearchChronicleFrom":
+		return b.SearchChronicleFrom(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "ChronicleAuthors":
+		return b.ChronicleAuthors(argStr(args, 0), argStr(args, 1), argInt(args, 2))
+	case "ChronicleLinks":
+		return b.ChronicleLinks(argStr(args, 0))
+	case "ChronicleLinkClaim":
+		return b.ChronicleLinkClaim(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
+	case "ChronicleLinkMine":
+		return b.ChronicleLinkMine(argStr(args, 0))
+	case "ChronicleLinkWithdraw":
+		return nil, b.ChronicleLinkWithdraw(argStr(args, 0), argStr(args, 1))
+	case "ChronicleLinkQueue":
+		return b.ChronicleLinkQueue(argStr(args, 0))
+	case "ChronicleLinkConfirm":
+		return nil, b.ChronicleLinkConfirm(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4))
+	case "ChronicleLinkDecline":
+		return nil, b.ChronicleLinkDecline(argStr(args, 0), argStr(args, 1))
+	case "ChronicleLinkRemove":
+		return nil, b.ChronicleLinkRemove(argStr(args, 0), argInt(args, 1))
+	case "ChronicleLocateExport":
+		return b.ChronicleLocateExport(argStr(args, 0), argStr(args, 1))
+	case "ChronicleLocatedExport":
+		return b.ChronicleLocatedExport(argStr(args, 0))
 	case "CanChooseFolder":
 		return b.CanChooseFolder(), nil
 	case "ChooseFolder":

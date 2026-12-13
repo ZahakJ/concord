@@ -961,6 +961,23 @@ export const api = {
   searchChronicle: (guildID, query) => call("SearchChronicle", guildID, query),
   // The archived messages the source had pinned in this channel, newest first.
   chroniclePins: (guildID, channelID) => call("ChroniclePins", guildID, channelID),
+  // Archive links (docs/MIGRATION-DISCORD.md 2): a member claims an archived
+  // author, the owner confirms by hand, and every member sees the link with
+  // the basis he recorded.
+  searchChronicleFrom: (guildID, query, fromMe) => call("SearchChronicleFrom", guildID, query, !!fromMe),
+  chronicleAuthors: (guildID, query = "", limit = 200) => call("ChronicleAuthors", guildID, query, limit),
+  chronicleLinks: (guildID) => call("ChronicleLinks", guildID),
+  chronicleLinkClaim: (guildID, chronicleID, author, discordName) =>
+    call("ChronicleLinkClaim", guildID, chronicleID, author, discordName),
+  chronicleLinkMine: (guildID) => call("ChronicleLinkMine", guildID),
+  chronicleLinkWithdraw: (guildID, claimID) => call("ChronicleLinkWithdraw", guildID, claimID),
+  chronicleLinkQueue: (guildID) => call("ChronicleLinkQueue", guildID),
+  chronicleLinkConfirm: (guildID, claimID, basis, pastedText = "", messageLink = "") =>
+    call("ChronicleLinkConfirm", guildID, claimID, basis, pastedText, messageLink),
+  chronicleLinkDecline: (guildID, claimID) => call("ChronicleLinkDecline", guildID, claimID),
+  chronicleLinkRemove: (guildID, author) => call("ChronicleLinkRemove", guildID, author),
+  chronicleLocateExport: (guildID, dir) => call("ChronicleLocateExport", guildID, dir),
+  chronicleLocatedExport: (guildID) => call("ChronicleLocatedExport", guildID),
 };
 
 // Shared SSE connection for the browser transport. EventSource can't set
