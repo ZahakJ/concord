@@ -18,6 +18,7 @@
   // is remembered for the next one.
   import { slide } from "svelte/transition";
   import RailShell from "./RailShell.svelte";
+  import SpeakRingSetting from "./SpeakRingSetting.svelte";
   import Icon from "../Icon.svelte";
   import InfoDot from "./InfoDot.svelte";
   import Menu from "../Menu.svelte";
@@ -740,6 +741,9 @@
       ></video>
     {/if}
   </section>
+
+  <!-- SPEAKING RING: how a speaker is marked, on your own screens. -->
+  <SpeakRingSetting title="Speaking ring" />
 
   <!-- CALLS (Android): whether a call outlives the screen. -->
   {#if S.isMobile && nativeCalls}
