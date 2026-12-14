@@ -9,12 +9,16 @@ import (
 	"github.com/ZahakJ/concord/internal/app"
 )
 
-// concord invites refuses to open a profile the app has open, and says what
-// to do instead (review 28: the CLI beside the GUI).
+// concord invites refuses to open a profile the app has open when there is
+// no launch socket to reach it through, and says what to do instead
+// (review 28: the CLI beside the GUI).
 func TestInvitesRefusesBesideTheApp(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CONCORD_HOME", dir)
 	t.Setenv("CONCORD_PASSPHRASE", "test-pass")
+	// No launch socket to go through: a runtime directory of its own, empty
+	// (and never this user's real one, where a live app may be listening).
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	ks, err := app.KeystorePath()
 	if err != nil {
 		t.Fatal(err)

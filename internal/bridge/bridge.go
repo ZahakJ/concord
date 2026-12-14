@@ -295,6 +295,11 @@ func (b *Bridge) service() (*appsvc.Service, error) {
 	return b.svc, nil
 }
 
+// Service is the open session's service, or an error while the identity is
+// locked. The launch socket's invites route runs the concord command's steps
+// on it (internal/invitesrpc).
+func (b *Bridge) Service() (*appsvc.Service, error) { return b.service() }
+
 // ---- View types (JSON shapes the frontend consumes) ----
 
 type IdentityInfo struct {
