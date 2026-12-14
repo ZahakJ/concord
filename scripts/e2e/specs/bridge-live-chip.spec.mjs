@@ -46,6 +46,7 @@ test("the live chip follows the bridge's status and the owner's pause", async ({
   const strip = b.page.locator(".locked-strip");
   assert.match(await strip.innerText(), /mirrored from Discord/);
   assert.equal(await b.page.locator("form.composer").count(), 0, "a mirror-only channel offered a composer");
+  await assert.rejects(bashir.rpc("SendMessage", general, "a modified client writes anyway", "", ""), /mirrored from Discord/);
 
   step("the bridge publishes a live status; the chip turns live");
   // Each status must be dated after the one before: a second apart.

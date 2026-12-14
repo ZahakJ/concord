@@ -54,7 +54,10 @@ test("a mirrored message is drawn with the Discord mark, and a forged origin is 
     space: SPACE,
     spaceName: "Benzene",
     state: "on",
-    rooms: [{ channel: general, remote: REMOTE, mode: "mirror", local: false, since: Math.floor(Date.now() / 1000) }],
+    // Open to posting here (local), so Bashir may post in it at all: in a
+    // mirror-only room the core takes rows from the bridge and the owner
+    // only (bridge-live-chip.spec.mjs), and the forgery below needs a row.
+    rooms: [{ channel: general, remote: REMOTE, mode: "mirror", local: true, since: Math.floor(Date.now() / 1000) }],
     auto: "ask",
   };
   await assert.rejects(bashir.rpc("SetBridgePolicy", g.id, JSON.stringify({ ...policy, bridge: bashir.fingerprint })), /owner/);
@@ -137,7 +140,7 @@ test("a mirrored message is drawn with the Discord mark, and a forged origin is 
   }
 
   step("the feed: the Discord mark on every mirrored row, none on the forged one");
-  await a.openChannel("general", "Benzene", { readOnly: true });
+  await a.openChannel("general", "Benzene");
   await a.waitForMessage(said[3][2]);
   await a.waitForMessage(forgedText);
   const rowOf = (app, text) => app.page.locator(".msg[data-msg-id]", { has: app.page.locator(".body", { hasText: text }) }).last();
@@ -178,7 +181,7 @@ test("a mirrored message is drawn with the Discord mark, and a forged origin is 
     ];
     for (const [label, opts] of views) {
       const v = await bashir.open(opts);
-      await v.openChannel("general", "Benzene", { readOnly: true });
+      await v.openChannel("general", "Benzene");
       await v.settled();
       await v.waitForMessage(forgedText);
       if (!opts.viewport) await v.page.mouse.move(2, 2);

@@ -47,7 +47,7 @@ func TestNewDiscordChannelJoinsTheMirror(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	id := bridgeChannelID(g.ID, "discord", made)
+	id := a.bridgeChannelID(g.ID, "discord", made)
 	waitFor(t, 30*time.Second, func() bool {
 		p := a.bridgePolicy(g.ID, "discord")
 		return p != nil && slices.ContainsFunc(p.Rooms, func(r BridgeRoom) bool { return r.Remote == made })

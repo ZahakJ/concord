@@ -37,6 +37,8 @@ type client interface {
 	GuildChannels(ctx context.Context, guildID string) ([]discord.Channel, error)
 	Channel(ctx context.Context, channelID string) (*discord.Channel, error)
 	Messages(ctx context.Context, channelID, after string, limit int) ([]discord.Message, error)
+	Message(ctx context.Context, channelID, messageID string) (*discord.Message, error)
+	GuildRoles(ctx context.Context, guildID string) ([]discord.Role, error)
 	Stream(ctx context.Context, intents discord.Intents, sink func(discord.Event), gap func()) error
 }
 
@@ -147,11 +149,26 @@ func (a *Adapter) Describe(ctx context.Context) (mirror.Space, error) {
 	if err != nil {
 		return mirror.Space{}, classify(err)
 	}
+	// What the server's everyone role may do before any channel's
+	// overwrites (review 25, G3). Unknown, every channel counts as private.
+	var everyone uint64
+	everyoneKnown := false
+	if roles, err := a.c.GuildRoles(ctx, a.space); err == nil {
+		for _, r := range roles {
+			if r.ID == a.space {
+				if v, err := strconv.ParseUint(r.Permissions, 10, 64); err == nil {
+					everyone, everyoneKnown = v, true
+				}
+			}
+		}
+	} else {
+		a.logf("discordnet: roles: %v", err)
+	}
 	sp := mirror.Space{ID: g.ID, Name: g.Name}
 	a.mu.Lock()
 	for _, ch := range chs {
 		a.channels[ch.ID] = ch.Name
-		sp.Rooms = append(sp.Rooms, mirror.Room{ID: mirror.RoomID(ch.ID), Name: ch.Name, Kind: roomKind(ch.Type), Private: private(ch, a.space)})
+		sp.Rooms = append(sp.Rooms, mirror.Room{ID: mirror.RoomID(ch.ID), Name: ch.Name, Kind: roomKind(ch.Type), Private: private(ch, a.space, everyone, everyoneKnown)})
 	}
 	a.mu.Unlock()
 	return sp, nil
@@ -361,6 +378,24 @@ func Compare(a, b mirror.Cursor) int {
 
 func (a *Adapter) Compare(x, y mirror.Cursor) int { return Compare(x, y) }
 
+// Gone is true only on Discord's "unknown message" (404, code 10008). A
+// bot that may not read the channel's history gets 403, which is not a
+// delete.
+func (a *Adapter) Gone(ctx context.Context, room mirror.RoomID, id string) (bool, error) {
+	m, err := a.c.Message(ctx, string(room), id)
+	if err == nil {
+		if m.ID != id || m.ChannelID != string(room) {
+			return false, fmt.Errorf("discordnet: asked for %s, answered %s", id, m.ID)
+		}
+		return false, nil
+	}
+	var api *discord.APIError
+	if errors.As(err, &api) && api.Status == 404 && api.Code == 10008 {
+		return true, nil
+	}
+	return false, classify(err)
+}
+
 // discordEpoch is the first millisecond of 2015, where snowflakes count from.
 const discordEpoch = 1420070400000
 
@@ -392,18 +427,34 @@ func roomKind(t int) string {
 	return ""
 }
 
-// private: the server's everyone role (whose id is the server's) is denied
-// View Channel here, so only some members can read it.
-func private(ch discord.Channel, space string) bool {
-	const viewChannel = 1 << 10
+// private: the server's everyone role (whose id is the server's) cannot
+// view the channel, worked out as Discord does it: the role's base
+// permissions, then the channel's overwrite for that role. A server that
+// hides everything from everyone and opens channels to roles has every
+// such channel private. When the base is unknown, every channel is.
+func private(ch discord.Channel, space string, everyone uint64, known bool) bool {
+	const (
+		administrator = 1 << 3
+		viewChannel   = 1 << 10
+	)
+	if !known {
+		return true
+	}
+	if everyone&administrator != 0 {
+		return false
+	}
+	perms := everyone
 	for _, o := range ch.Overwrites {
 		if o.Type == 0 && o.ID == space {
-			if d, err := strconv.ParseUint(o.Deny, 10, 64); err == nil && d&viewChannel != 0 {
+			deny, err1 := strconv.ParseUint(o.Deny, 10, 64)
+			allow, err2 := strconv.ParseUint(o.Allow, 10, 64)
+			if err1 != nil || err2 != nil {
 				return true
 			}
+			perms = perms&^deny | allow
 		}
 	}
-	return false
+	return perms&viewChannel == 0
 }
 
 // ParseToken reads a bot token as pasted (discord.ParseToken), so the

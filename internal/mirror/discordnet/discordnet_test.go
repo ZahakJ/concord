@@ -23,8 +23,24 @@ const (
 )
 
 type fakeClient struct {
-	msgs   []discord.Message
-	events []discord.Event
+	msgs     []discord.Message
+	events   []discord.Event
+	roles    []discord.Role
+	rolesErr error
+	chans    []discord.Channel
+	one      map[string]error // Message: the error for an id; absent, the message
+}
+
+func (f *fakeClient) Message(_ context.Context, ch, id string) (*discord.Message, error) {
+	if err, ok := f.one[id]; ok {
+		return nil, err
+	}
+	m := dmsg(id, 0, userID, "here")
+	m.ChannelID = ch
+	return &m, nil
+}
+func (f *fakeClient) GuildRoles(context.Context, string) ([]discord.Role, error) {
+	return f.roles, f.rolesErr
 }
 
 func (f *fakeClient) Me(context.Context) (*discord.User, error) {
@@ -34,6 +50,9 @@ func (f *fakeClient) Guild(context.Context, string) (*discord.Guild, error) {
 	return &discord.Guild{ID: space, Name: "Benzene"}, nil
 }
 func (f *fakeClient) GuildChannels(context.Context, string) ([]discord.Channel, error) {
+	if f.chans != nil {
+		return f.chans, nil
+	}
 	return []discord.Channel{{ID: room, GuildID: space, Name: "general"}}, nil
 }
 func (f *fakeClient) Channel(_ context.Context, id string) (*discord.Channel, error) {
@@ -189,10 +208,24 @@ func TestRoomKindsAndPrivacy(t *testing.T) {
 			t.Fatalf("type %d: %q, want %q", typ, got, want)
 		}
 	}
-	open := discord.Channel{ID: "1", Overwrites: []discord.Overwrite{{ID: space, Type: 0, Allow: "1024"}}}
-	closed := discord.Channel{ID: "2", Overwrites: []discord.Overwrite{{ID: space, Type: 0, Deny: "1024"}}}
-	roleOnly := discord.Channel{ID: "3", Overwrites: []discord.Overwrite{{ID: "99", Type: 0, Deny: "1024"}}}
-	if private(open, space) || !private(closed, space) || private(roleOnly, space) {
-		t.Fatal("privacy read wrong")
+	const view = 1024
+	open := discord.Channel{ID: "1", Overwrites: []discord.Overwrite{{ID: space, Type: 0, Allow: "1024", Deny: "0"}}}
+	closed := discord.Channel{ID: "2", Overwrites: []discord.Overwrite{{ID: space, Type: 0, Allow: "0", Deny: "1024"}}}
+	roleOnly := discord.Channel{ID: "3", Overwrites: []discord.Overwrite{{ID: "99", Type: 0, Allow: "0", Deny: "1024"}}}
+	plain := discord.Channel{ID: "4"}
+	if private(open, space, view, true) || !private(closed, space, view, true) || private(roleOnly, space, view, true) ||
+		private(plain, space, view, true) {
+		t.Fatal("privacy read wrong on a server where everyone sees by default")
+	}
+	// A server that hides everything from everyone: only a channel that
+	// opens itself to everyone is public.
+	if !private(plain, space, 0, true) || !private(roleOnly, space, 0, true) || private(open, space, 0, true) {
+		t.Fatal("privacy read wrong on a server where everyone sees nothing by default")
+	}
+	if private(plain, space, 1<<3, true) {
+		t.Fatal("an everyone role with Administrator sees everything")
+	}
+	if !private(plain, space, view, false) {
+		t.Fatal("with the base unknown a channel must count as private")
 	}
 }

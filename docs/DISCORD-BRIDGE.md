@@ -574,7 +574,10 @@ room it holds no cursor for, and continues with the next message; after that
 its own cursor rules. A room named without an archive starts at the last
 Discord id before the moment it was named (`since`), whenever the bridge
 first runs, so nothing written between naming it and starting the bridge is
-lost. An archive whose newest page holds no ids gives no cursor; the form
+lost. A cursor of the bridge's own that is further on rules; one behind the
+start belongs to an earlier naming of a room taken out of the policy and
+named again, and the mirror moves to the new start, where an import also
+stops. An archive whose newest page holds no ids gives no cursor; the form
 says so and leaves that channel out. Reading the cursor from the export
 instead (MIGRATION-DISCORD 2.11) is not built yet.
 
@@ -589,11 +592,18 @@ the export holds without an id is placed by its time.
 **Channels made on Discord.** The bridge reads the server's channel list at
 start and every fifteen minutes, and reports in its status each text or
 announcement channel the policy neither names nor declined (`new`, at most
-50). On the owner's devices, with `auto` set to `public`, every one that is
-not private on Discord is added by itself: the channel is made here under an
-id derived from the Discord channel's, so two of the owner's devices make the
-same channel, and the room starts at the Discord channel's own id, before any
-message in it. Private channels, and every channel under `ask`, wait on the
+50). Private means the server's everyone role cannot view it, worked out from
+the role's base permissions and the channel's overwrite for it; when the
+roles cannot be read, every channel counts as private. On the owner's
+devices, with `auto` set to `public`, channels that are not private on
+Discord are added by themselves, at most five a day per device and those of
+one status in one edition of the policy. The channel is made here as a text
+channel (an announcement channel too: see the room rule below) under an id
+derived from the Discord channel's and keyed by the owner's account key, so
+his devices make the same channel and nobody else can take the id first; an
+existing channel under it is used only when the owner made it, at the top
+level, as a text channel. The room starts at the Discord channel's own id,
+before any message in it. Private channels, and every channel under `ask`, wait on the
 Discord page with **Mirror** and **Skip**; a skipped channel goes in the
 policy's `skip` list and is not offered again. Threads and forum posts are
 not carried before S6; a forum is not offered until then. A channel is added
@@ -602,8 +612,12 @@ only while one of the owner's devices is online to sign it.
 **Edits and deletes made while the bridge was off.** After a start, a
 resume and a reconnect that was not a clean resume, each room's last seven
 days up to its cursor are read again, at most 3,000 messages, and compared
-with what was sent: a message Discord no longer has is deleted here, and one
-edited later than the edit last applied is edited here. Not seen: a change to
+with what was sent. One edited later than the edit last applied is edited
+here. An absence from the listing only nominates a message: Discord answers
+a bot that lost Read Message History with an empty success, so a listing
+with nothing in it proves nothing, and a nominated message is deleted here
+only when Discord, asked for it alone, answers "unknown message". One
+re-check deletes at most 40; the rest wait for the next. Not seen: a change to
 a message older than the seven days; past the 3,000th message of the window;
 to a message whose record was pruned (after 30 days); to an imported
 message, which only a new import refreshes; and reactions and pins, which
@@ -614,7 +628,12 @@ built yet.
 Discord · synced 2 min ago*, *Catching up: 3,214 messages in 41 channels*
 (counted as the catch-up applies them; Discord does not say how many are
 left), *Mirror paused*, *Mirror offline · 2 h*. A mirrored channel's header
-carries the same state as a chip, and its composer is replaced by one line:
+carries the same state as a chip. In a room of mode `mirror` not opened to
+posting here (`local`), the core takes posted rows only from the bridge in
+force (and a former bridge for what it dates before it was replaced) and
+from the owner, on the send side and at every receiver, as for an
+announcement channel; rows dated before the room was named are the
+channel's own history and stay. Its composer is replaced by one line:
 *This channel is mirrored from Discord. The conversation is there for now.*
 Both open the Discord page: its state, the channels, and for the owner
 **Pause** or **Resume**, the new channels and what happens to the next ones.
