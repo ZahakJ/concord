@@ -106,10 +106,12 @@ function handleURL(url) {
 }
 
 // openJoinCode puts a personal invite in front of the person: the Join
-// dialog once signed in, or the first-run screen's note before that.
+// dialog once signed in, or the first-run screen's note before that. It
+// never replaces a dialog that is open (any web page can fire the scheme):
+// the invite waits behind it, and App opens it once nothing is open.
 export function openJoinCode(code) {
   if (!code) return;
-  if (S.ready) S.modal = { kind: "join", code };
+  if (S.ready && !S.modal) S.modal = { kind: "join", code };
   else S.pendingJoinCode = code;
 }
 

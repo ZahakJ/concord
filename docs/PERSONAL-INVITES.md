@@ -1711,18 +1711,39 @@ install registers `concord://` for the user (the launcher entry on Linux, the
 per-user Classes key on Windows). The OS starts a second process with the
 link; with Concord running it hands the link over the launch socket and
 exits, and the running core keeps the code in memory and gives it to the page
-once. On Windows the launch socket is a unix socket under
-`%LOCALAPPDATA%\Concord`, whose inherited access list admits only the user,
-SYSTEM and the administrators; it needs Windows 10 1803 or later and has not
-yet been run on a Windows machine (Wine has no unix sockets). Where it cannot
+once. A link must be the process's only argument: anything beside it is
+refused with status 2 before any other flag is read, and the core holds only
+`CP1` followed by 40 to 2045 base64url characters. The desktop (webview)
+build does the same through its single-instance lock, one per profile
+(named from a hash of the data directory): the second process passes its
+arguments to the first and exits, and a cold start holds the link itself;
+`desktop_e2e_test.go` drives that path with the built binary under Xvfb and
+a private D-Bus (`CONCORD_DESKTOP_E2E=1`). A link that arrives while a
+dialog is open waits behind it and opens when nothing else is. On Windows
+the launch socket is a unix socket under `%LOCALAPPDATA%\Concord`, whose
+inherited access list admits only the user, SYSTEM and the administrators;
+Windows has no unix mode bits, so the check there is that the directory
+lies inside the profile and is not a link elsewhere. It needs Windows 10
+1803 or later and has not yet been run on a Windows machine (Wine has no
+unix sockets). Where it cannot
 be served, a link opened while Concord runs is not handed over and pasting it
 still works. Opening a link only fills in the Join dialog; joining takes the
 press. Before an account exists the first-run screen names the invite and
 asks no name, and at the consent a new account takes the persona's name and
-portrait. A redemption that never reached the host is kept as a waiting
-record in the sealed store, retried with backoff from 20 seconds to 5
-minutes and on every return to the foreground, and shown as a nudge that
-does not need a guild; a refusal ends it with a one-word reason. "Join as a
+portrait. If no name arrives that way (the invite failed, the person
+answered No or closed the Join dialog, or the profile refused the persona's
+name), the app asks for one in a sheet with no way out but a name. A
+redemption that never reached the host is kept as a waiting record in the
+sealed store, retried with backoff from 20 seconds to 5 minutes and on
+every return to the foreground, and shown as a nudge that does not need a
+guild; a refusal ends it with a one-word reason. Only the person's press
+writes a waiting record. The wait ends at the code's own expiry, or two
+weeks after the press for a code without one (reason `unreachable`), since
+every attempt tells the link's author that this person is online and from
+where. An attempt finds the record again before writing: if the person put
+the invite away meanwhile, nothing is written back, and a guild the host
+let them into is left. The reason reaches the page as a field (error code
+`personal-invite`, `detail.reason`), never by its wording. "Join as a
 new member" on the "already used" sheet is not built: a personal code
 carries no open-door invite to fall back on. The emulator test drives a
 debug build of the tree through `adb reverse`; from the link to the first

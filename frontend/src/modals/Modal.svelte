@@ -306,6 +306,8 @@
   // Desktop keeps the immediate close: there is no gesture to finish there.
   let closing = $state(false);
   function dismiss() {
+    // A dialog with no onClose (ModalNameAsk) has no way out but its form.
+    if (!onClose) return;
     if (!S.isMobile) return onClose();
     if (closing) return;
     closing = true;
@@ -413,7 +415,7 @@
       <div
         class="sheet-top"
         use:sheetdrag={{
-          enabled: S.isMobile && !closing && !page,
+          enabled: S.isMobile && !closing && !page && !!onClose,
           sheet: () => dialog,
           scrim: () => overlay,
           scroller: () => dialog,
@@ -421,7 +423,7 @@
         }}
         role="presentation"
       >
-        <div class="grip"></div>
+        {#if onClose}<div class="grip"></div>{/if}
         <div class="head">
           {#if canBack || (pageBar && isPanel)}
             <button class="iconbtn back" onclick={canBack ? backPanel : dismiss} aria-label="Back" title="Back">
@@ -440,7 +442,7 @@
               <Icon name="dots" size={18} />
             </button>
           {/if}
-          {#if !(tabPage && !me.hasOtherOfKind) && !(pageBar && isPanel)}
+          {#if onClose && !(tabPage && !me.hasOtherOfKind) && !(pageBar && isPanel)}
             <button class="iconbtn x" onclick={dismiss} aria-label="Close" title="Close · Esc">
               <Icon name="close" size={16} />
             </button>

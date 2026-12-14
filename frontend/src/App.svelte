@@ -94,6 +94,7 @@
     pinvWaitTick,
   } from "./lib/state.svelte.js";
   import { inviteCodeIn, peekInvite } from "./lib/invitetext.js";
+  import { shortFp } from "./lib/restoreprofile.js";
   import { keepsCallsInBackground, backAtRoot, LEFT_CALL_NOTE } from "./lib/callbg.js";
   import { acct, flushOnHide } from "./lib/pagestore.js";
 
@@ -203,6 +204,7 @@
     chronLook: () => import("./modals/ModalLinkLook.svelte"),
     personalInvite: () => import("./modals/ModalPersonalInvite.svelte"),
     inviteUsed: () => import("./modals/ModalInviteUsed.svelte"),
+    nameAsk: () => import("./modals/ModalNameAsk.svelte"),
     blocked: () => import("./modals/ModalBlocked.svelte"),
     requests: () => import("./modals/ModalRequests.svelte"),
     events: () => import("./modals/ModalEvents.svelte"),
@@ -1133,12 +1135,6 @@
     // guild list only exists now, so this is the first moment it can be opened.
     const pending = consumePendingChannel();
     if (pending) jumpToChannel(pending).catch(() => {});
-    // And a personal invite the app was opened with before it was signed in.
-    if (S.pendingJoinCode) {
-      const code = S.pendingJoinCode;
-      S.pendingJoinCode = "";
-      openJoinCode(code);
-    }
     // Likewise a share that arrived before login: the composer exists (or is
     // about to — insertShare retries while it mounts) only from here on.
     if (pendingShareText) {
@@ -2372,29 +2368,18 @@
       // 4.6): its host turned it away, which gets a sheet that leads with
       // what to press on Discord; or its host is away, and Concord keeps
       // trying by itself, which the channel list's nudge then shows.
-      const raw = String(err?.message || err || "");
-      const peek = peekInvite(inviteCodeIn(code) || code.trim());
-      if (peek?.personal) {
-        const guildName = peek.name || "";
-        if (/finish joining as soon as it is/i.test(raw)) {
+      // The core names the case in a field (bridge CodePersonalInvite).
+      const reason = err?.code === "personal-invite" ? err.detail?.reason || "" : "";
+      if (reason) {
+        const guildName = peekInvite(inviteCodeIn(code) || code.trim())?.name || "";
+        if (reason === "waiting") {
           S.modal = null;
           flash(`${guildName || "The guild"}'s host is not reachable right now. Concord will finish joining as soon as it is.`, "info");
           pinvWaitTick.n++;
           return;
         }
-        const reason = /already used/i.test(raw)
-          ? "used"
-          : /has expired/i.test(raw)
-            ? "expired"
-            : /was cancelled/i.test(raw)
-              ? "cancelled"
-              : /invite is not valid/i.test(raw)
-                ? "invalid"
-                : "";
-        if (reason) {
-          S.modal = { kind: "inviteUsed", reason, guildName };
-          return;
-        }
+        S.modal = { kind: "inviteUsed", reason, guildName };
+        return;
       }
       // humanError first (it folds a transport failure's six hundred characters
       // of multiaddrs into one line); the dialog then turns that into a cause
@@ -2402,6 +2387,39 @@
       S.modal = { ...S.modal, error: humanError(err) };
     }
   }
+
+  // A personal invite from a link that arrived while a dialog was open, or
+  // before the session was up, opens once nothing else is (lib/deeplink.js).
+  $effect(() => {
+    if (!S.ready || S.modal || !S.pendingJoinCode) return;
+    const code = S.pendingJoinCode;
+    S.pendingJoinCode = "";
+    openJoinCode(code);
+  });
+
+  // An account made from an invite asked no name, since the persona brings
+  // one at the consent. If none came (the invite failed, the person answered
+  // No, or never pressed Join), ask for one now: no account stays nameless.
+  $effect(() => {
+    void S.guilds.length;
+    void pinvWaitTick.n;
+    if (!S.ready || !S.nameAfterInvite || S.modal || S.pendingJoinCode) return;
+    let stopped = false;
+    (async () => {
+      const list = await api.personalInvites().catch(() => null);
+      if (stopped || !list || list.some((v) => v.state === "pending" || v.state === "waiting")) return;
+      const me = await api.identity().catch(() => null);
+      if (stopped || !me) return;
+      if (me.displayName && me.displayName !== shortFp(me.fingerprint)) {
+        S.nameAfterInvite = false;
+        return;
+      }
+      if (!S.modal) S.modal = { kind: "nameAsk" };
+    })();
+    return () => {
+      stopped = true;
+    };
+  });
 
   async function saveProfile(p) {
     await api.setProfile(
@@ -3078,6 +3096,8 @@
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "inviteUsed"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "nameAsk"}
+      <ModalView />
     {:else if modalLoadedKind === "blocked"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "requests"}
