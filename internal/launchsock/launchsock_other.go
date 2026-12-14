@@ -12,6 +12,9 @@ import (
 // RunDir is where the launch socket's directory goes.
 func RunDir() string {
 	if d := os.Getenv("XDG_RUNTIME_DIR"); d != "" {
+		if RefusedUnderTest(d) {
+			return ""
+		}
 		return d
 	}
 	if runtime.GOOS != "windows" {
@@ -22,6 +25,9 @@ func RunDir() string {
 		return ""
 	}
 	d := filepath.Join(base, "Concord")
+	if RefusedUnderTest(d) {
+		return ""
+	}
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return ""
 	}
