@@ -342,6 +342,9 @@ type Service struct {
 	// (pinvite_retry.go).
 	pinvRetryKick chan struct{}
 	pinvRetryOnce sync.Once
+	// pinvJoinMu orders the person putting a waiting invite away against a
+	// retry attempt writing it (pinvite_retry.go).
+	pinvJoinMu sync.Mutex
 	// doorCaps: what this account's own devices said of the door (door.go).
 	doorCaps doorCapsState
 	sealCaps map[string]map[string]bool

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -48,6 +49,9 @@ type pinvJoin struct {
 	Code string `json:"code,omitempty"`
 	// Reason is why a waiting invite was refused in the end.
 	Reason string `json:"reason,omitempty"`
+	// Expires is the code's own expiry, if it has one; the wait for the
+	// host ends there (pinvite_retry.go).
+	Expires int64 `json:"expires,omitempty"`
 }
 
 func (s *Service) savePinvJoin(j pinvJoin) error {
@@ -82,7 +86,20 @@ func (s *Service) pinvJoinFor(guildID, iid string) (pinvJoin, bool) {
 // JoinPersonalInvite redeems a personal invite: the code, or a link
 // carrying one. A device already seated in the guild binds the persona to
 // its account instead of joining again.
+//
+// A refusal the person should be told about, and the wait for a host that
+// is away, come back as a *PersonalInviteError carrying the reason as a
+// field, so that no screen has to recognise them by their wording.
 func (s *Service) JoinPersonalInvite(code string) (domain.Guild, error) {
+	return s.joinPersonal(code, false)
+}
+
+// joinPersonal is JoinPersonalInvite for the person's press (retry false)
+// and for the retry loop's attempts (retry true). Only a press writes a
+// waiting record; an attempt finds the record gone, if the person put the
+// invite away while it was under way, and then neither writes it back nor
+// keeps a guild it was let into.
+func (s *Service) joinPersonal(code string, retry bool) (domain.Guild, error) {
 	c := PersonalCodeIn(code)
 	if c == "" {
 		return domain.Guild{}, errors.New("app: that is not a personal invite")
@@ -126,12 +143,34 @@ func (s *Service) JoinPersonalInvite(code string) (domain.Guild, error) {
 	} else {
 		g, block, err = s.redeemInviteAs(ic, nil, pers)
 	}
+	if retry && pinvRetryAttemptHook != nil {
+		pinvRetryAttemptHook(err)
+	}
 	if errors.Is(err, errPinvHostUnreachable) {
-		s.holdForHost(c, ic, iid)
-		return domain.Guild{}, hostUnreachable(ic.GuildName)
+		if !retry {
+			if ended := s.holdForHost(c, pc, iid); ended != "" {
+				return domain.Guild{}, &PersonalInviteError{Reason: ended, err: errors.New("app: invite rejected: " + pinvRefuseExpired)}
+			}
+		}
+		return domain.Guild{}, &PersonalInviteError{Reason: pinvReasonWaiting, err: hostUnreachable(ic.GuildName)}
 	}
 	if err != nil {
+		if r := pinvReasonOf(err); r != pinvReasonRefused {
+			return domain.Guild{}, &PersonalInviteError{Reason: r, err: err}
+		}
 		return domain.Guild{}, err
+	}
+	if retry {
+		s.pinvJoinMu.Lock()
+		defer s.pinvJoinMu.Unlock()
+		if prev, ok := s.pinvJoinFor(ic.GuildID, iid); !ok || prev.State != pinvJoinWaiting {
+			// Put away while the attempt was under way: what the host just
+			// let in is not kept.
+			if mode == pinvModeJoin {
+				_ = s.LeaveGuild(ic.GuildID)
+			}
+			return domain.Guild{}, errPinvPutAway
+		}
 	}
 	if block == nil {
 		// Admitted by a host that did not read the personal part: a member
@@ -262,7 +301,10 @@ func (s *Service) PersonalInviteAccept(guildID, iid string) error {
 	if err := s.savePinvJoin(j); err != nil {
 		return err
 	}
-	s.adoptPersona(b)
+	if err := s.adoptPersona(b); err != nil {
+		// The consent stands; the page asks for a name instead.
+		log.Printf("concord/app: the persona's name was not taken as the profile name: %v", err)
+	}
 	s.emitGuildUpdate()
 	return nil
 }
@@ -271,18 +313,23 @@ func (s *Service) PersonalInviteAccept(guildID, iid string) error {
 // consent (PERSONAL-INVITES 4.4 step 4); both stay the member's to change.
 // An account that already has a name keeps its profile as it is. Best effort:
 // the link stands whether or not the profile takes.
-func (s *Service) adoptPersona(b personalBlock) {
+func (s *Service) adoptPersona(b personalBlock) error {
 	// The stored name, not DisplayName, which stands a fingerprint stub in
 	// for a name never set.
 	if stored, _ := s.store.GetSetting("display_name"); strings.TrimSpace(stored) != "" || b.Name == "" {
-		return
+		return nil
 	}
 	p := s.selfProfileFields()
 	p.Name = b.Name
 	if p.Avatar == "" && b.Avatar != "" && validImageDataURI(b.Avatar, maxAvatarBytes) {
 		p.Avatar = b.Avatar
+		if err := s.SetProfile(p); err == nil {
+			return nil
+		}
+		// The portrait may be what the profile refused: the name alone.
+		p.Avatar = ""
 	}
-	_ = s.SetProfile(p)
+	return s.SetProfile(p)
 }
 
 // PersonalInviteDecline is "Join without my history": nothing is sent, and

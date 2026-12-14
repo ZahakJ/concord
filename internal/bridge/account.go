@@ -38,6 +38,7 @@ const (
 	CodeKeystoreBusy        = "keystore-busy"         // another window or process holds the keystore; nothing was deleted; try again
 	CodeNotesArriving       = "notes-arriving"        // no Notes on this device yet; the account's is expected from another device for a few seconds more
 	CodeAppLocked           = "app-locked"            // the App Lock gate is closed; a session is open behind it
+	CodePersonalInvite      = "personal-invite"       // a personal invite was refused or waits for its host; detail.reason says which
 )
 
 // Why a running core has no session, for a window that had one. A fresh
