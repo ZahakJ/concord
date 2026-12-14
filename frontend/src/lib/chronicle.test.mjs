@@ -348,6 +348,12 @@ ok(
   const same = replaceNotice(arc, "Benzene");
   ok(/updates it in place/.test(same) && /reused/.test(same) && !/empty of it/.test(same), "the update says what it does");
   ok(/empty of it/.test(replaceNotice(arc, "Other")), "a different export still warns");
+  const known = { ...arc, discordServer: "1000" };
+  ok(sameExport(known, "Benzene", "1000"), "the same server id is the same export");
+  ok(!sameExport(known, "Benzene", "2000"), "another server id is not, whatever the name");
+  ok(/links/.test(replaceNotice(known, "Benzene", "1000")), "links are promised when the ids agree");
+  ok(!/links/.test(replaceNotice(arc, "Benzene")), "and not when the server is not known");
+  ok(/empty of it/.test(replaceNotice(known, "Benzene", "2000")), "another server keeps the warning");
 }
 
 console.log(fails ? `chronicle.js: ${fails} FAILED` : "chronicle.js: all tests passed");

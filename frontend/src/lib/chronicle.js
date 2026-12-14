@@ -158,11 +158,16 @@ export function policyFor(ui) {
 }
 
 // sameExport reports whether the export being imported is the server the
-// guild's archive came from: the archive's label starts with the export's
-// server name, as the wizard fills it in ("Benzene, imported 13 December").
-export function sameExport(chronicle, exportGuild) {
+// guild's archive came from. When both sides know the Discord server id
+// (the archive from the owner's link table or author map, the export from its
+// files) the ids decide; otherwise the archive's label must start with the
+// export's server name, as the wizard fills it in ("Benzene, imported 13
+// December").
+export function sameExport(chronicle, exportGuild, exportServer = "") {
+  if (!chronicle) return false;
+  if (chronicle.discordServer && exportServer) return chronicle.discordServer === exportServer;
   const g = String(exportGuild || "").trim();
-  return !!chronicle && !!g && String(chronicle.source || "").startsWith(g);
+  return !!g && String(chronicle.source || "").startsWith(g);
 }
 
 // replaceNotice is what the last step says when the guild already carries an
@@ -171,15 +176,20 @@ export function sameExport(chronicle, exportGuild) {
 //
 // Importing the same server again updates the archive in place: the channels
 // and threads are matched by name and reused, nothing is made twice, and a
-// file the archive already holds is kept rather than stored again. Only a
-// different export leaves the first one's channels behind without history.
-export function replaceNotice(chronicle, exportGuild = "") {
+// file the archive already holds is kept rather than stored again. Members'
+// links are carried only when both sides know the server id and it is the
+// same (chronlink_carry.go); the notice promises them only then.
+export function replaceNotice(chronicle, exportGuild = "", exportServer = "") {
   if (!chronicle) return "";
   const name = chronicle.source || "an imported archive";
   const n = chronicle.messages || 0;
   const has = `This guild already carries “${name}” (${fmtCount(n)} ${n === 1 ? "message" : "messages"}).`;
-  if (sameExport(chronicle, exportGuild)) {
-    return `${has} Importing the same server again updates it in place: its channels and threads are reused, nothing is made twice, and files already here are kept rather than stored again. Members' links to their old personas carry over wherever the persona's name and picture are unchanged.`;
+  if (sameExport(chronicle, exportGuild, exportServer)) {
+    const links =
+      chronicle.discordServer && exportServer
+        ? " Members' links to their personas carry over wherever the persona's name and picture are unchanged."
+        : "";
+    return `${has} Importing the same server again updates it in place: its channels and threads are reused, nothing is made twice, and files already here are kept rather than stored again.${links}`;
   }
   return `${has} Importing replaces it: that history stops being readable here, and the channels it created stay, empty of it.`;
 }
@@ -438,9 +448,10 @@ export function resultLines(res) {
   if (res.attachmentsReused > 0)
     out.push(`${fmtCount(res.attachmentsReused)} of them already here from the earlier import, kept rather than stored again`);
   if (res.linksCarried > 0) out.push(`${plural(res.linksCarried, "member link")} carried to the updated archive`);
+  if (res.linksError) out.push(`Members' links not carried yet: ${res.linksError}`);
   if (res.linksDropped > 0)
     out.push(
-      `${plural(res.linksDropped, "member link")} not carried: the persona's name or picture changed in the new export, so the member is asked to claim again`,
+      `${plural(res.linksDropped, "member link")} not carried: the persona's name or picture changed in the new export, or the export is another Discord server, so the member is asked to claim again`,
     );
   if (res.placeholders > 0) out.push(`${fmtCount(res.placeholders)} files named but not carried`);
   if (res.emojiImported > 0) out.push(`${fmtCount(res.emojiImported)} custom emoji`);

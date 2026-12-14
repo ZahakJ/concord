@@ -891,6 +891,9 @@ type ChronicleView struct {
 	ChunksCached    int                    `json:"chunksCached"`
 	CachedBytes     int64                  `json:"cachedBytes"`
 	Pinned          bool                   `json:"pinned"`
+	// DiscordServer is the Discord server id the archive came from, as the
+	// owner's link table or author map records it, or "".
+	DiscordServer string `json:"discordServer,omitempty"`
 }
 
 // ChronicleMessageView is one archived message, with its author resolved from
@@ -1116,6 +1119,13 @@ func (s *Service) ChronicleInfo(guildID string) (ChronicleView, error) {
 		Attachments: m.Attachments, AttachmentBytes: m.AttachBytes,
 		Chunks: len(m.Chunks), ChunksCached: len(held), CachedBytes: cached,
 		Pinned: pinned > 0 && pinned == len(held),
+	}
+	if amap, _ := s.loadAuthorMap(guildID); amap != nil {
+		view.DiscordServer = amap.DiscordServer
+	} else if row, had, _ := s.store.LinkTable(guildID); had {
+		if t, err := decodeLinkTable(row.Raw); err == nil && t.Chronicle == id {
+			view.DiscordServer = t.DiscordServer
+		}
 	}
 	for _, c := range m.Channels {
 		cv := &ChronicleChannelView{ID: c.ID, Name: c.Name, Type: c.Type, Mapped: c.Mapped, Topic: c.Topic}
