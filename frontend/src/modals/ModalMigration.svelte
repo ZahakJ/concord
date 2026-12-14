@@ -1,4 +1,5 @@
 <script>
+  import InfoDot from "./InfoDot.svelte";
   // Migration (docs/MIGRATION-DISCORD.md 2.3, 2.4, 2.11): the owner's side of
   // linking archived authors to members.
   //
@@ -381,9 +382,8 @@
         </p>
       {:else}
         <p class="body faint">
-          Point at the export this archive was made from. Concord reads it again without importing anything and
-          keeps, on this device only, which Discord account wrote as which author: the queue then shows the account
-          the export recorded, and a message link from another server is refused.
+          Point at the export this archive was made from.
+          <InfoDot label="What reading the export does" text="Concord reads it again without importing anything and keeps, on this device only, which Discord account wrote as which author. The queue then shows the account the export recorded, and a message link from another server is refused." />
         </p>
       {/if}
       <div class="pathrow">

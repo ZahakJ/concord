@@ -1,4 +1,5 @@
 <script>
+  import InfoDot from "./InfoDot.svelte";
   // Appearance: everything about how the app looks on THIS device, in one
   // place and in five blocks — the theme, colour and shape, reading, the
   // window's arrangement, motion and effects. Everything is device-local
@@ -213,11 +214,11 @@
       </div>
       <p class="note">
         {#if currentPack}
-          {currentPack.label} brings its own colours, typeface and corners. Light, Dark and Match system go back to
-          Concord's own palette.
+          {currentPack.label} sets its own colours, type and corners.
+          <InfoDot label="About packs" text="Light, Dark and Match system go back to Concord's own palette." />
         {:else}
-          A pack brings its own colours, typeface and corners{shownLight ? ", and the dark ones bring a dark ground" : ""}.
-          Accent, corners and typeface below still override it.
+          A pack sets its own colours, type and corners.
+          <InfoDot label="About packs" text={`${shownLight ? "The dark packs also bring a dark ground. " : ""}Accent, corners and typeface below still override a pack.`} />
         {/if}
       </p>
     </div>

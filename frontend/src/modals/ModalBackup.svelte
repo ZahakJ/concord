@@ -1,4 +1,5 @@
 <script>
+  import InfoDot from "./InfoDot.svelte";
   import Caution from "./Caution.svelte";
   // Backup and restore of the whole account's history.
   //
@@ -105,10 +106,8 @@
   <section>
     <h3>Make a backup</h3>
     <p class="muted small">
-      Every guild and direct message on this device, sealed with a passphrase of
-      its own. It does <b>not</b> contain your identity — that is recovered with
-      your recovery phrase — so restoring it puts your history back on a device
-      you have already signed in to.
+      Your guilds and direct messages, sealed with a passphrase of their own.
+      <InfoDot label="What a backup holds" text="It does not contain your identity: that comes back with your recovery phrase. Restoring a backup puts your history back on a device you have already signed in to." />
     </p>
     <label class="fld">
       <span>Passphrase for the file</span>
