@@ -1,10 +1,146 @@
-# Settings: design note
+# Settings design
+
+This note covers every settings surface: app settings, guild settings,
+panels, sheets, and the search fields inside them. It sets out the
+principles, the kit they are built from, and the order in which the
+surfaces are rebuilt. The inventory behind it (a screenshot of every
+surface on a Pixel-width phone and a 1440 desktop, in light and dark, with
+the problems found in each) is produced by
+`scripts/e2e/specs/phone-settings-tour.spec.mjs`.
+
+The earlier note on the app-settings rebuild (overview, search, section
+cards, danger zones) is kept at the end, under "Appendix". This note
+supersedes it in one place only: on a phone, the overview becomes a list,
+not tiles.
+
+## Principles
+
+1. **One platform at a time.** A phone gets Android's grammar: full-height
+   pages pushed from a list, list rows of 56–72px, a top bar with Back and
+   at most one action, filter chips, long-press for selection, and
+   bottom-up sheets only for short choices. A desktop keeps its rail and
+   page dialog. The two share data, words and the kit; neither is a scaled
+   copy of the other. Use `S.isMobile` to choose between them.
+2. **Rows, not tables or tiles, on a phone.** Every list is built from
+   `ListRow`: a leading avatar or icon, a primary line, an optional
+   secondary line, then trailing meta or a control. Tables (Members) and
+   tile grids are desktop forms.
+3. **Nothing on screen that says nothing.** No placeholder dashes. No
+   footer essays. No purpose line that repeats the row you tapped to get
+   there. If a value is empty, its line is left out. An explanation goes
+   behind an info dot, or in one short line under its control.
+4. **One primary action per surface, where the platform puts it.** On a
+   phone, Save goes in the top bar (or in a single sticky bottom action on
+   a long form), and Cancel is Back. On a desktop, it goes in the dialog
+   footer.
+5. **Destructive actions live on the item's own page,** in a red "Danger
+   zone" section, last, always confirmed. Lists carry no trash icons.
+6. **Selection is a mode.** Long-press (touch) or right-click (desktop
+   list) enters it. `SelectBar` replaces the search: close, the count,
+   All/None, and up to three actions. Back leaves the mode before it
+   leaves the page. Outside the mode, no checkboxes are drawn.
+7. **Filters are chips; settings are controls.** Use chips for three to a
+   dozen filter values. Use `Segmented` for two to four exclusive settings,
+   `Select` for long or rarely changed choices, and `Switch` for on/off,
+   on the row itself.
+8. **Touch, keyboard and safe areas.** Targets are at least 44px (48px on
+   a phone). Every row has a press state, so no affordance depends on
+   hover. Pages pad by `--sa-*`. Anything that sits above the keyboard
+   reads `--kb`, which has a single writer (`lib/kbinset.js`). A search
+   field never takes focus by itself on a phone.
+9. **RTL by construction.** The kit uses logical properties
+   (`margin-inline`, `padding-inline-start`, `inset-inline-end`,
+   `min-block-size`), so an Arabic layout mirrors without extra rules.
+   Pointing icons (chevrons, back) flip under `:dir(rtl)`.
+10. **A copy diet.** Labels say what a thing is, and the design shows how
+    it works. Explanatory paragraphs are deleted; nobody needs a paragraph
+    to learn that roles come with their colour. At most one short hint
+    line, and only where it is truly needed. A rare explanation goes behind
+    a small (i) or into the empty state, never permanently on screen.
+11. **Long lists stay short to the eye.** Roles, channels and members have a
+    search or filter field at the top, compact rows, collapsible groups (by
+    category, or by role), drag to reorder where order matters, and a sticky
+    header. Nothing overflows its container. Lists render windowed for
+    large guilds; each list surface is tested with 200 roles and 500
+    channels.
+12. **Evidence for every change.** Each change gets a before/after pair at
+    Pixel width and 1440, in light and dark, with synthetic data (see
+    Process).
+
+## The kit
+
+The kit lives in `frontend/src/lib/kit/`. `index.js` re-exports the new
+parts together with the existing parts the kit adopts.
+
+| Part | Use | Phone | Desktop |
+|---|---|---|---|
+| `ListRow` | any list item (member, role, channel, device); one secondary line at most | 56px with one line, 64px with two; 40px leading; long-press enters select mode | 44px / 52px; hover; right-click enters select mode |
+| `SectionHeader` | a label over a run of rows, with an optional count and one action | 32px, muted, sentence case | same |
+| `SettingsSection` | a card holding a group of setting rows; `tone="danger"` makes the Danger zone | card | card |
+| `SettingRow` | one setting: switch, link (chevron), value or danger | 56px and up | 44px and up |
+| `Switch` | on/off, on the row | — | — |
+| `Segmented` | two to four exclusive values | full width | inline |
+| `FilterChips` | one-of-n filter that scrolls sideways | 32px chips | 28px chips |
+| `SearchField` | search within a surface, cleared with × | 48px pill | 34px field |
+| `SelectBar` | the select-mode action bar | replaces the search | same |
+| `Select` | a long or rarely changed choice | — | dropdown |
+| `EmptyState` | nothing here yet: an icon, one line, at most one action | centred | centred |
+| `RailShell`, `Modal`, `BottomSheet` | containers: `RailShell` is a page with a rail on desktop and a pushed page on a phone; `BottomSheet` is only for short choices | — | — |
+
+**Container rule (phone).** A settings page is a full-height pushed page
+with a top bar (Back, title, an optional action), and the tab bar is
+hidden. A bottom sheet is for a short choice or a confirmation: at most
+about half the screen, and never a place you navigate within. Today the
+guild pages break this rule, each one a sheet sized to its own content.
+Group 2 below fixes it.
+
+## Surface groups, in order
+
+Each group ships as its own slice to main, with before/after pairs.
+
+1. **Lists with selection:** guild Members (done, e8d4601e, now on the
+   kit), then **Roles and Channels** (search at the top, collapsible
+   category groups, drag to reorder, sticky header, windowed rows, copy cut;
+   tested with 200 roles and 500 channels), then Banned members and the
+   channel member panel (rows to 48px).
+2. **Containers:** guild settings become full-height pushed pages on a
+   phone, matching app settings. The You overview becomes a list on a
+   phone. The purpose line is dropped on a phone.
+3. **Form pages:** Your profile, guild Overview, Channel settings and the
+   role editor. On a phone, Save moves to the top bar and Cancel is Back;
+   destructive actions move to a Danger zone.
+4. **Long-copy pages:** Moderation log, Message history, Privacy & safety
+   and Export. Copy is cut to one line, the rest goes behind info dots,
+   and the log's filter becomes chips.
+5. **Search surfaces:** Jump to becomes a full-screen search on a phone,
+   with its chips on one scrolling row. Settings search and member search
+   use `SearchField`.
+6. **Devices and security:** Your devices lists the devices first and puts
+   linking behind a row. App Lock and Connection get the same pass.
+7. **Modals, conformed to the kit:** Invite and Create (today's redesign
+   kept), Join, and the speaking-ring setting (built by the settings agent,
+   then conformed here).
+8. **Arabic:** an RTL pass over every surface above, with screenshots.
+
+## Process
+
+- Before/after shots at Pixel width and 1440, in light and dark, taken
+  with the e2e screenshot tooling and synthetic data. Copy them to
+  `~/.local/share/concord-bots/jabir/out/` as
+  `<surface>-<before|after>-<phone|desktop>-<light|dark>.png`, with a
+  one-line `<surface>.txt`. Jabir posts them for review; a rejected change
+  is redone.
+- The fast gate, the touched specs and the layout audit on the surface.
+- The desktop must not regress; phone changes stay behind `S.isMobile`.
+
+## Appendix: the app-settings rebuild (earlier note)
+
 
 This note covers the app's own Settings: Account, Your profile, Appearance,
 Notifications & sounds, Voice & video, Privacy & safety, Bookings, Connection
 and Your devices, on desktop and phone. Guild settings are out of scope.
 
-## What was wrong
+### What was wrong
 
 The rail-and-pane layout from the previous rebuild was sound: one constant
 dialog, every destination visible, no resizing between pages. The trouble
@@ -26,7 +162,7 @@ was inside the panes and in finding things.
 - **The rail was a plain list** with a 16px glyph and a thin ink bar for the
   current page, quiet to the point of being hard to scan.
 
-## The target
+### The target
 
 **The overview.** Settings opens on an overview, on the desktop and the
 phone alike: a search box, the account as a card with your name on it, and a
@@ -86,7 +222,7 @@ transitions only. Under reduced motion (`:root[data-motion="reduced"]`)
 transitions are zeroed, so the highlight is a plain tint, and scrolling to a
 result jumps instead of gliding.
 
-## Shared primitives
+### Shared primitives
 
 New files that guild settings and a future Agents page can adopt:
 
@@ -104,7 +240,7 @@ A new page, such as Agents, is an entry in `SETTINGS_GROUPS`
 `SettingsSection` cards, and its titles in `SETTINGS_INDEX`. The rail, the
 phone list and search pick it up from there.
 
-## Not changed
+### Not changed
 
 No security or privacy behaviour and no default. The order of the rail and the
 two confirmation dialogs are as they were. The Account page is its own modal
