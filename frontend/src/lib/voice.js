@@ -18,6 +18,7 @@ import { signalIsFor } from "./callflow.js";
 import { loadDenoiser, makeDenoiseNode, nrValue } from "./denoise.js";
 import { noteAudioRouteChange } from "./sounds.js";
 import { follower, follow, intensity, setLevels } from "./speaklevel.js";
+import { candidateFields, errToken, selectedPair } from "./calllog.js";
 
 
 // How long the mic stays open after a push-to-talk key comes up.
@@ -113,6 +114,7 @@ export class VoiceMesh {
     iceServers,
     forceRelay = false,
     relayFor = null,
+    callLog = null,
     devices = {},
     audio = {},
   }) {
@@ -131,6 +133,9 @@ export class VoiceMesh {
     // pick the same relay; its candidate has the lowest priority, so it is
     // used only when nothing direct connects.
     this.relayFor = relayFor;
+    // callLog(kind, fields): the local call log (lib/calllog.js), never an
+    // address or an SDP.
+    this.callLog = callLog || (() => {});
     this.onRoster = onRoster || (() => {});
     this.onSpeaking = onSpeaking || (() => {});
     // onVideo(key, stream|null, meta): a remote video source appeared/vanished.
@@ -956,6 +961,7 @@ export class VoiceMesh {
       // with it (_attachRelay).
       if (iceRestart && !peer.relay && this.relayFor) peer.relayReady = this._attachRelay(peerId, peer);
       if (iceRestart) {
+        this.callLog("ice.restart", { peer: peerId, n: peer.attempts, state: pc.iceConnectionState, relayKnown: !!peer.relay });
         try {
           pc.restartIce();
         } catch {
@@ -1688,6 +1694,7 @@ export class VoiceMesh {
           return r;
         } catch (err) {
           event(`${method}(${desc?.type || "implicit"}) failed: ${err?.name || ""} ${err?.message || err}`);
+          this.callLog("signal.fail", { peer: peerId, what: desc?.type === "offer" || desc?.type === "answer" ? desc.type : undefined, reason: errToken(err), state: pc.signalingState, err: String(err?.message || "") });
           throw err;
         }
       };
@@ -1695,6 +1702,19 @@ export class VoiceMesh {
     pc.addEventListener("signalingstatechange", () => event(`signaling ${pc.signalingState}`));
     pc.addEventListener("connectionstatechange", () => event(`connection ${pc.connectionState}`));
     pc.addEventListener("iceconnectionstatechange", () => event(`ice ${pc.iceConnectionState}`));
+    // The local call log: how this connection went, by kind and by time.
+    const born = Date.now();
+    const since = () => Date.now() - born;
+    this.callLog("pc.new", { peer: peerId, policy: this.iceTransportPolicy, relayKnown: !!peer.relay, polite: !!peer.polite });
+    pc.addEventListener("connectionstatechange", () => {
+      this.callLog("pc.state", { peer: peerId, state: pc.connectionState, ms: since() });
+      if (pc.connectionState === "connected") {
+        selectedPair(pc).then((p) => p && this.callLog("pair", { peer: peerId, ms: since(), circuit: !!peer.relay?.circuit, ...p }));
+      }
+    });
+    pc.addEventListener("iceconnectionstatechange", () => this.callLog("ice.state", { peer: peerId, state: pc.iceConnectionState, ms: since() }));
+    pc.addEventListener("icegatheringstatechange", () => this.callLog("ice.gather", { peer: peerId, state: pc.iceGatheringState, ms: since() }));
+    pc.addEventListener("icecandidate", (e) => e.candidate && this.callLog("ice.candidate", { peer: peerId, side: "ours", ms: since(), ...candidateFields(e.candidate) }));
     pc.addEventListener("track", (e) =>
       event(`track ${e.track.kind} ${e.track.id} muted=${e.track.muted} streams=${e.streams.map((s) => s.id).join(",")}`),
     );
@@ -1734,9 +1754,13 @@ export class VoiceMesh {
         toPeerId,
         JSON.stringify({ channelId: this.channelId, s: this.sessionId, ...payload }),
       );
-      Promise.resolve(sent).catch((err) => console.warn("voice signal not sent", err));
+      Promise.resolve(sent).catch((err) => {
+        console.warn("voice signal not sent", err);
+        this.callLog("signal.fail", { peer: toPeerId, reason: "not-sent", err: String(err?.message || "") });
+      });
     } catch (err) {
       console.warn("voice signal not sent", err);
+      this.callLog("signal.fail", { peer: toPeerId, reason: "not-sent", err: String(err?.message || "") });
     }
   }
 

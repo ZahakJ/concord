@@ -653,6 +653,8 @@ func (s *Service) noteSignalLost(p peer.ID, err error) {
 		logf = log.Printf
 	}
 	logf("concord/app: call signal not sent: %s", signalFailure(err))
+	reason, _, _ := strings.Cut(signalFailure(err), " (")
+	s.LogCall("signal.fail", map[string]any{"peer": p.String(), "reason": strings.ReplaceAll(reason, " ", "-"), "err": err.Error()})
 }
 
 func (s *Service) announceVoice(topic, channelID, action string) {

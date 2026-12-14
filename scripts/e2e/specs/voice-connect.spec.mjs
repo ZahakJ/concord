@@ -4,6 +4,8 @@
 // ways the first seconds of a real call go wrong: both dialling at once, a
 // microphone slow to open, a node that has just restarted, and signalling
 // that is lost in one direction for a while.
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "../harness.mjs";
 
 const bar = (app) => app.page.locator(".voice-bar");
@@ -83,6 +85,26 @@ test("a fresh 1:1 answered from the ring connects", async ({ world, assert, wait
       timeout: 10000,
       message: `${app.peer.name}'s beat worker to be running`,
     });
+  }
+  // The local call log (internal/calllog) recorded the call on both sides:
+  // the connection, its states and the pair it settled on, by kind. Never an
+  // address, a peer ID, a candidate line or an SDP.
+  for (const app of [a, b]) {
+    const file = path.join(app.peer.home, "calls.log");
+    let lines = [];
+    await waitFor(
+      async () => {
+        lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").filter(Boolean) : [];
+        return lines.some((l) => JSON.parse(l).ev === "pair");
+      },
+      { timeout: 10000, message: `${app.peer.name}'s call log to record the selected pair` },
+    );
+    const evs = new Set(lines.map((l) => JSON.parse(l).ev));
+    for (const ev of ["call.start", "pc.new", "pc.state", "ice.state", "pair"]) assert.ok(evs.has(ev), `${app.peer.name}'s call log has ${ev}: ${[...evs]}`);
+    const text = lines.join("\n");
+    assert.doesNotMatch(text, /\b\d{1,3}(\.\d{1,3}){3}\b/, `no IPv4 address in ${app.peer.name}'s call log`);
+    assert.doesNotMatch(text, /12D3Koo|candidate:|a=fingerprint|ice-pwd|ice-ufrag/, `no peer ID, candidate line or SDP in ${app.peer.name}'s call log`);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, `${app.peer.name}'s call log is owner-only`);
   }
 });
 

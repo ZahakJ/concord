@@ -372,6 +372,11 @@ export const api = {
   // "Carry my own calls through this computer": { available, on }.
   getMediaRelay: () => call("GetMediaRelay"),
   setMediaRelay: (on) => call("SetMediaRelay", on),
+  // The local call log (internal/calllog): on by default, sanitized in the core.
+  getCallLog: () => call("GetCallLog"),
+  setCallLog: (on) => call("SetCallLog", on),
+  clearCallLog: () => call("ClearCallLog"),
+  logCallEvent: (kind, fields) => call("LogCallEvent", kind, fields || {}),
   getListenPort: () => call("GetListenPort"),
   setListenPort: (port) => call("SetListenPort", port),
   session: () => call("Session"),
