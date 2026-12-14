@@ -45,7 +45,10 @@ test("a join link reaches the running app, or the first-run screen", async ({ wo
     }
     await na.page.getByRole("button", { name: "Confirm" }).click();
     await na.page.getByText("A personal invite, made for one person").waitFor({ timeout: 30000 });
-    await na.page.getByRole("button", { name: "Cancel" }).click();
+    // On a phone the Join sheet draws no Cancel (its × and grip close it).
+    const joinSheet = na.page.locator('[role="dialog"]').filter({ hasText: "A personal invite, made for one person" });
+    if (form === "phone") await joinSheet.getByRole("button", { name: "Close" }).first().click();
+    else await na.page.getByRole("button", { name: "Cancel" }).click();
     const ask = na.page.getByTestId("name-ask");
     await ask.waitFor({ timeout: 20000 });
     const sheet = na.page.locator('[role="dialog"]').filter({ has: ask });
