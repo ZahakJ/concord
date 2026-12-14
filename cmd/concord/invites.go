@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/invitesrpc"
+	"github.com/ZahakJ/concord/internal/launchsock"
 )
 
 // concord invites: the owner's side of personal invites
@@ -122,13 +124,12 @@ func runInvites(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	svc, ctx, stop, err := openInvitesProfile(stderr)
+	svc, ctx, stop, remote, err := openInvitesProfile(stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "concord:", err)
 		return 1
 	}
 	defer stop()
-	defer svc.Close()
 	gid := ""
 	if *guild != "" {
 		if gid, err = findGuildID(svc, *guild); err != nil {
@@ -174,7 +175,8 @@ func runInvites(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	// As a send does: linger so a table edition reaches whoever is online.
-	if sub == "revoke" || sub == "reissue" || sub == "confirm" || sub == "events" {
+	// The running app stays online, so a step it took needs no lingering.
+	if !remote && (sub == "revoke" || sub == "reissue" || sub == "confirm" || sub == "events") {
 		select {
 		case <-ctx.Done():
 		case <-time.After(sendLinger):
@@ -242,44 +244,79 @@ func appendJSONLines(path string, vals []any) error {
 	return f.Sync()
 }
 
-func openInvitesProfile(stderr io.Writer) (*app.Service, context.Context, func(), error) {
+// openInvitesProfile opens the profile for the invites commands: alone, or,
+// when the app has it open, through the app's launch socket
+// (internal/invitesrpc), so that the steps run on the app's own state. remote
+// says which.
+func openInvitesProfile(stderr io.Writer) (svc invitesrpc.Backend, ctx context.Context, stop func(), remote bool, err error) {
 	dataDir, err := app.DataDir()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
 	ks, err := app.KeystorePath()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
 	if _, err := os.Stat(ks); err != nil {
-		return nil, nil, nil, fmt.Errorf("no Concord profile in %s", dataDir)
+		return nil, nil, nil, false, fmt.Errorf("no Concord profile in %s", dataDir)
 	}
 	if os.Getenv("CONCORD_LOG") != "1" {
 		log.SetOutput(io.Discard)
 	}
-	// Alone on the profile, or not at all: beside a running app this would
-	// write the guild's link table and its group from a second copy of its
-	// state (review 28). The app's own route for these comes later.
+	// Alone on the profile, or through the app: beside a running app a
+	// second copy of its state would write the guild's link table and its
+	// group (review 28).
 	release, err := app.LockProfile(dataDir)
+	if errors.Is(err, app.ErrProfileInUse) {
+		return openThroughApp(dataDir, err)
+	}
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
 	pass, err := readPassphrase()
 	if err != nil {
 		release()
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	svc, err := app.Start(ctx, serviceConfig(dataDir, pass))
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	s, err := app.Start(ctx, serviceConfig(dataDir, pass))
 	if err != nil {
-		stop()
+		cancel()
 		release()
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
-	return svc, ctx, func() { stop(); release() }, nil
+	return s, ctx, func() { _ = s.Close(); cancel(); release() }, false, nil
 }
 
-func findGuildID(svc *app.Service, ref string) (string, error) {
+// openThroughApp reaches the app holding dataDir over its launch socket.
+// Where there is none (the app listens on a unix socket, or it is a build
+// without one), the refusal inUse stands.
+func openThroughApp(dataDir string, inUse error) (invitesrpc.Backend, context.Context, func(), bool, error) {
+	addr := os.Getenv("CONCORD_WEB_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8787"
+	}
+	client, ok := launchsock.Client(launchsock.RunDir(), addr)
+	if !ok {
+		return nil, nil, nil, false, inUse
+	}
+	// Each step has the time it needs; the launch client's own two seconds
+	// are for a launch code.
+	client.Timeout = 10 * time.Minute
+	pass, err := readPassphrase()
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	c, err := invitesrpc.Dial(ctx, client, dataDir, pass)
+	if err != nil {
+		cancel()
+		return nil, nil, nil, false, err
+	}
+	return c, ctx, cancel, true, nil
+}
+
+func findGuildID(svc invitesrpc.Backend, ref string) (string, error) {
 	var hits []string
 	for _, g := range svc.Guilds() {
 		if g.Kind != "" {
@@ -301,7 +338,7 @@ func findGuildID(svc *app.Service, ref string) (string, error) {
 	return "", fmt.Errorf("%d guilds are named %q; give the guild id", len(hits), ref)
 }
 
-func invitesPlan(svc *app.Service, gid string, minMsgs int64, excludeFile string, w io.Writer) error {
+func invitesPlan(svc invitesrpc.Backend, gid string, minMsgs int64, excludeFile string, w io.Writer) error {
 	exclude := map[string]bool{}
 	if excludeFile != "" {
 		b, err := os.ReadFile(excludeFile)
@@ -368,7 +405,7 @@ func readPlan(path string) ([]app.InviteMintSpec, error) {
 	return out, nil
 }
 
-func invitesMint(svc *app.Service, gid, planFile, outFile string, life time.Duration, linkBase string, w io.Writer) error {
+func invitesMint(svc invitesrpc.Backend, gid, planFile, outFile string, life time.Duration, linkBase string, w io.Writer) error {
 	specs, err := readPlan(planFile)
 	if err != nil {
 		return err
@@ -385,7 +422,7 @@ func invitesMint(svc *app.Service, gid, planFile, outFile string, life time.Dura
 	return err
 }
 
-func invitesStatus(svc *app.Service, gid string, asJSON bool, w io.Writer) error {
+func invitesStatus(svc invitesrpc.Backend, gid string, asJSON bool, w io.Writer) error {
 	rows, err := svc.InvitesStatus(gid)
 	if err != nil {
 		return err
@@ -430,7 +467,7 @@ func invitesStatus(svc *app.Service, gid string, asJSON bool, w io.Writer) error
 	return tw.Flush()
 }
 
-func invitesEvents(svc *app.Service, path string, stdout, stderr io.Writer) error {
+func invitesEvents(svc invitesrpc.Backend, path string, stdout, stderr io.Writer) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -468,7 +505,7 @@ func invitesEvents(svc *app.Service, path string, stdout, stderr io.Writer) erro
 	return nil
 }
 
-func invitesWatch(ctx context.Context, svc *app.Service, gid, outFile string, once bool) error {
+func invitesWatch(ctx context.Context, svc invitesrpc.Backend, gid, outFile string, once bool) error {
 	for {
 		// A removal or table edition that failed earlier is finished here;
 		// a failure now is said and tried again on the next pass.

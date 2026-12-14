@@ -25,7 +25,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -33,10 +32,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ZahakJ/concord/internal/invitesrpc"
+	"github.com/ZahakJ/concord/internal/launchsock"
 )
 
 // unixPrefix marks a CONCORD_WEB_ADDR that is a unix socket path.
@@ -163,15 +164,24 @@ func readPassphraseFile(path string) (string, error) {
 	return s, nil
 }
 
-// runtimeOwnerUID, launchOwnerUID and launchPeerUID are who must own
-// XDG_RUNTIME_DIR, whose launch directory may hold the socket, and who may
-// talk to it: this process's user, all three. Variables only so the tests
-// can stand in for another account at each step.
+// launchPeerUID is who may talk to the launch socket: this process's user.
+// A variable only so the tests can stand in for another account; who must
+// own the directories is launchsock.RuntimeOwnerUID and OwnerUID.
+var launchPeerUID = os.Getuid
+
+// The launch socket's checks, shared with the concord command
+// (internal/launchsock).
 var (
-	runtimeOwnerUID = os.Getuid
-	launchOwnerUID  = os.Getuid
-	launchPeerUID   = os.Getuid
+	checkRuntimeDir    = launchsock.CheckRuntimeDir
+	ownedBy            = launchsock.OwnedBy
+	launchRunDir       = launchsock.RunDir
+	launchDirPrivateOn = launchsock.DirPrivateOn
+	checkProfileDir    = launchsock.CheckProfileDir
+	launchAddrName     = launchsock.AddrName
+	launchClient       = launchsock.Client
 )
+
+func launchOwnerUID() int { return launchsock.OwnerUID() }
 
 // serveLaunchSocket answers GET /code on a unix socket with a fresh launch
 // code (internal/httpapi/launch.go), so a launcher can open the app without
@@ -244,6 +254,15 @@ func serveLaunchSocket(runDir, addr string, mint func() string) (path string, st
 		holdJoinLink(strings.TrimSpace(string(link)))
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// The concord command's invites steps, run on this process's state
+	// while it holds the profile (internal/invitesrpc).
+	mux.HandleFunc(invitesrpc.Path, func(w http.ResponseWriter, r *http.Request) {
+		if invitesRoute == nil {
+			http.NotFound(w, r)
+			return
+		}
+		invitesRoute.ServeHTTP(w, r)
+	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	var once sync.Once
@@ -296,82 +315,9 @@ func openRunning(runDir, addr string) (string, bool) {
 // once the core is up.
 var holdJoinLink func(link string)
 
-// launchClient is an HTTP client for the launch socket of a Concord running
-// on addr, after the same checks openRunning makes; false when there is none.
-func launchClient(runDir, addr string) (*http.Client, bool) {
-	if runDir == "" || strings.HasPrefix(addr, unixPrefix) {
-		return nil, false
-	}
-	if checkRuntimeDir(runDir) != nil {
-		return nil, false
-	}
-	dir := filepath.Join(runDir, "concord")
-	fi, err := os.Lstat(dir)
-	if err != nil || !fi.IsDir() || !ownedBy(fi, launchOwnerUID()) || !launchDirPrivateOn(runtime.GOOS, fi.Mode()) {
-		return nil, false
-	}
-	sock := filepath.Join(dir, "launch-"+launchAddrName(addr)+".sock")
-	si, err := os.Lstat(sock)
-	if err != nil || si.Mode()&os.ModeSocket == 0 || !ownedBy(si, launchOwnerUID()) {
-		return nil, false
-	}
-	return &http.Client{
-		Timeout: 2 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", sock)
-			},
-		},
-	}, true
-}
-
-// launchDirPrivateOn reports whether a launch directory's mode keeps others
-// out. It is a unix check: Go reports every Windows directory as 0777, and
-// there the directory's access list, inherited from the profile, does the
-// work (checkProfileDir).
-func launchDirPrivateOn(goos string, m os.FileMode) bool {
-	if goos == "windows" {
-		return true
-	}
-	return m.Perm()&0o077 == 0
-}
-
-// checkProfileDir refuses a launch directory that is not inside profile, or
-// that is a link to somewhere else: on Windows nothing repeats the ownership
-// and mode checks the unix side makes, and the profile's access list is what
-// keeps other users out.
-func checkProfileDir(dir, profile string) error {
-	if profile == "" {
-		return errors.New("no user profile to serve the launch socket inside")
-	}
-	clean := filepath.Clean(dir)
-	resolved, err := filepath.EvalSymlinks(clean)
-	if err != nil {
-		return err
-	}
-	same := func(a, b string) bool {
-		if runtime.GOOS == "windows" {
-			return strings.EqualFold(a, b)
-		}
-		return a == b
-	}
-	if !same(resolved, clean) {
-		return fmt.Errorf("%s leads elsewhere (%s); not serving the launch socket there", dir, resolved)
-	}
-	base := filepath.Clean(profile)
-	if rb, err := filepath.EvalSymlinks(base); err == nil {
-		base = rb
-	}
-	rel, err := filepath.Rel(base, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return fmt.Errorf("%s is outside the user profile; not serving the launch socket there", dir)
-	}
-	if runtime.GOOS == "windows" && !same(filepath.Join(base, rel), resolved) {
-		return fmt.Errorf("%s is outside the user profile; not serving the launch socket there", dir)
-	}
-	return nil
-}
+// invitesRoute answers the launch socket's invites route; main sets it once
+// the core is up.
+var invitesRoute http.Handler
 
 // sendJoinRunning hands a join link to the Concord running on addr.
 func sendJoinRunning(runDir, addr, link string) bool {
@@ -385,10 +331,4 @@ func sendJoinRunning(runDir, addr, link string) bool {
 	}
 	resp.Body.Close()
 	return resp.StatusCode == http.StatusNoContent
-}
-
-// launchAddrName is a listen address as it appears in the launch socket's
-// file name: 127.0.0.1:8787 → 127.0.0.1_8787.
-func launchAddrName(addr string) string {
-	return strings.NewReplacer(":", "_", "/", "_", "[", "", "]", "").Replace(addr)
 }

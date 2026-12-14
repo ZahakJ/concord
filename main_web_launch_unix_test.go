@@ -3,6 +3,8 @@
 package main
 
 import (
+	"github.com/ZahakJ/concord/internal/launchsock"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,9 +68,9 @@ func TestLaunchSocketRefusesAnUnsafeDirectory(t *testing.T) {
 	})
 	t.Run("another user's runtime dir", func(t *testing.T) {
 		run := shortDir(t)
-		me := runtimeOwnerUID
-		runtimeOwnerUID = func() int { return os.Getuid() + 1 }
-		defer func() { runtimeOwnerUID = me }()
+		me := launchsock.RuntimeOwnerUID
+		launchsock.RuntimeOwnerUID = func() int { return os.Getuid() + 1 }
+		defer func() { launchsock.RuntimeOwnerUID = me }()
 		refused(t, run)
 		if _, err := os.Lstat(filepath.Join(run, "concord")); !os.IsNotExist(err) {
 			t.Fatalf("made %s/concord anyway: %v", run, err)
@@ -102,9 +104,9 @@ func TestLaunchSocketRefusesAnUnsafeDirectory(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(run, "concord"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		me := launchOwnerUID
-		launchOwnerUID = func() int { return os.Getuid() + 1 }
-		defer func() { launchOwnerUID = me }()
+		me := launchsock.OwnerUID
+		launchsock.OwnerUID = func() int { return os.Getuid() + 1 }
+		defer func() { launchsock.OwnerUID = me }()
 		refused(t, run)
 		if fi, _ := os.Stat(filepath.Join(run, "concord")); fi.Mode().Perm() != 0o755 {
 			t.Fatalf("another user's directory was chmodded to %v", fi.Mode().Perm())

@@ -231,11 +231,10 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
     await d.close();
   }
 
-  step("Alice confirms by hand; the mark goes for everyone");
-  await alice.stop();
-  execFileSync(cli, ["invites", "confirm", "--guild", "Benzene", minted.iid], { env });
-  await alice.start();
-  await alice.unlock();
+  step("Alice confirms by hand with her app open; the mark goes for everyone");
+  // The app holds the profile; the command goes through its launch socket
+  // and runs the step on the app's own state (internal/invitesrpc).
+  execFileSync(cli, ["invites", "confirm", "--guild", "Benzene", minted.iid], { env: { ...env, CONCORD_WEB_ADDR: `127.0.0.1:${alice.port}` } });
   for (const p of [bashir, carol]) {
     await waitFor(async () => (await p.rpc("ChronicleLinks", g.id))?.some((l) => l.member === carol.fingerprint && !l.unconfirmed && l.confirmedBy === "owner"),
       { timeout: 90000, message: `${p.name} to see the link confirmed` });

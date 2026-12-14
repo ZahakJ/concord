@@ -24,9 +24,11 @@ import (
 	"syscall"
 	"time"
 
+	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/bridge"
 	"github.com/ZahakJ/concord/internal/cli"
 	"github.com/ZahakJ/concord/internal/httpapi"
+	"github.com/ZahakJ/concord/internal/invitesrpc"
 	"github.com/ZahakJ/concord/internal/pathpick"
 )
 
@@ -160,6 +162,13 @@ func main() {
 	// click; the in-app browser is the fallback (internal/pathpick).
 	b.FindChooser = pathpick.Native
 	holdJoinLink = func(link string) { b.HoldJoinCode(link) }
+	if dataDir, err := appsvc.DataDir(); err == nil {
+		invitesRoute = &invitesrpc.Server{
+			DataDir: dataDir,
+			Backend: func() (invitesrpc.Backend, error) { return b.Service() },
+			Verify:  func(p string) bool { return appsvc.VerifyPassphrase(dataDir, p) },
+		}
+	}
 	if joinLink != "" {
 		b.HoldJoinCode(joinLink)
 	}
