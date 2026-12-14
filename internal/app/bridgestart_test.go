@@ -221,7 +221,10 @@ func TestStatusNewRoomsChecked(t *testing.T) {
 	for name, n := range map[string]BridgeNewRoom{
 		"not an id":     {Remote: "x1", Name: "a", Kind: "text"},
 		"empty name":    {Remote: "1", Name: "", Kind: "text"},
-		"forum":         {Remote: "1", Name: "a", Kind: "forum"},
+		"voice":         {Remote: "1", Name: "a", Kind: "voice"},
+		"tags on text":  {Remote: "1", Name: "a", Kind: "text", Tags: []string{"Bug"}},
+		"tag unclean":   {Remote: "1", Name: "a", Kind: "forum", Tags: []string{"Bug\u202e"}},
+		"tag empty":     {Remote: "1", Name: "a", Kind: "forum", Tags: []string{""}},
 		"unsanitised":   {Remote: "1", Name: "a‮b", Kind: "text"},
 		"name too long": {Remote: "1", Name: strings.Repeat("a", MaxBridgeNewName+1), Kind: "text"},
 	} {
