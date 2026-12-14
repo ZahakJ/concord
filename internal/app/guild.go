@@ -1163,6 +1163,10 @@ func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *pers
 		if probe {
 			return *held, nil
 		}
+		if pers != nil {
+			// A personal invite waits for its host (pinvite_retry.go).
+			return domain.Guild{}, fmt.Errorf("%w: %v", errPinvHostUnreachable, err)
+		}
 		return domain.Guild{}, err
 	}
 	var resp inviteResponse

@@ -338,6 +338,10 @@ type Service struct {
 	// sealCaps records, per account and device (peer id), whether its last
 	// hello said it reads sealed channels (chanaccess_svc.go, D7).
 	sealCapMu sync.Mutex
+	// pinvRetryKick wakes the waiting personal invites' retry loop
+	// (pinvite_retry.go).
+	pinvRetryKick chan struct{}
+	pinvRetryOnce sync.Once
 	// doorCaps: what this account's own devices said of the door (door.go).
 	doorCaps doorCapsState
 	sealCaps map[string]map[string]bool
@@ -1992,6 +1996,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// not correctness.
 	go s.runStoryGCLoop()
 	go s.runRetentionLoop()
+	go s.runPinvRetryLoop()
 	go s.runEphemeralLoop()
 	// The blob index backfill, then, once per device, every deleted body
 	// already at rest and its blobs (deletedbodies.go), which need the index.
