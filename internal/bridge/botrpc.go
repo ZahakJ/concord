@@ -213,7 +213,7 @@ func init() {
 		"ToggleReaction", "TransferOwnership",
 		"TypingEnabled", "UnbanMember", "UnblockUser", "UnbookmarkMessage",
 		"UnhideMessage", "UnmuteMember", "UnreadCounts", "UnreadMessages",
-		"UpdateEvent", "UpsertRole", "GuildDoor", "DoorTakeAdmitFromRoles", "UserMemeImage", "UserMemes",
+		"UpdateEvent", "UpsertRole", "GuildDoor", "DoorTakeAdmitFromRoles", "DoorOriginalGone", "UserMemeImage", "UserMemes",
 		"VerifyFingerprint", "VoiceHeldElsewhere", "VoiceRosters", "VoiceSeats",
 	} {
 		botAllowed[m] = true

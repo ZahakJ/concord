@@ -1677,6 +1677,14 @@ anyone in. "Open in effect" rides the guild list (`door`, `doorOpen`), so
 every member's client shows a banner in the channel and the guild settings
 page **Who can come in** explains it; on the owner's client a device of his on
 an older build turns it on too.
+After review 30: a change of owner (a transfer or an heir's claim) opens the
+door in the fold, since its precondition was checked against the old owner's
+devices; the new owner shuts it again from his own client. An owner's device
+that knows of other devices of its account holds joins from unseated
+accounts after a start until it has applied one sync of the guild, so a door
+shut from another of his devices while it was off is not missed. The owner
+may say the original device, which cannot be unlinked, is gone; the
+statement is withdrawn if that device greets on a build without the door.
 
 **S6. Page serving.** Pages only to seated accounts; the hourly and total
 budget for unconfirmed accounts, lifted on confirmation.

@@ -2933,7 +2933,7 @@ func (s *Service) setOutOfSync(guildID string, stranded bool) {
 // setOutOfSyncClaim raises the flag on a peer's unproven word: an EpochGap
 // or an empty answer naming an epoch past ours, which any member can send.
 // The guild heals as it would for any flag, but the claim alone does not shut
-// this device's door (doorShut): otherwise one member could shut every
+// this device's door (catchingUp): otherwise one member could shut every
 // moderator's door by answering their syncs with a made-up epoch.
 func (s *Service) setOutOfSyncClaim(guildID string) {
 	s.mu.Lock()
@@ -2953,10 +2953,10 @@ func (s *Service) setOutOfSyncClaim(guildID string) {
 	s.mu.Unlock()
 }
 
-// doorShut reports whether this device must not admit anyone to the guild:
+// catchingUp reports whether this device must not admit anyone to the guild:
 // it knows its own state is stale. A flag raised only on a peer's claim does
 // not count; a proven gap does (mintBarred).
-func (s *Service) doorShut(guildID string) bool {
+func (s *Service) catchingUp(guildID string) bool {
 	s.mu.RLock()
 	shut := s.outOfSync[guildID] && !s.outOfSyncClaimed[guildID]
 	s.mu.RUnlock()

@@ -617,6 +617,10 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		// A handover voids any standing heir designation: it was the OLD
 		// owner's trust decision, and the new owner names their own.
 		st.heir = ""
+		// And it opens the door (door.go): the door's precondition was
+		// checked against the old owner's devices, never the new owner's.
+		// The new owner shuts it again from his own client.
+		st.Door = ""
 		st.cutReign(o)
 	case "set_heir":
 		// Only the reigning owner pre-authorizes a successor (or revokes
@@ -651,6 +655,7 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		}
 		*curp = signer
 		st.heir = ""
+		st.Door = "" // as for transfer_owner
 		st.cutReign(o)
 	case "category_create", "category_rename", "category_delete":
 		// AUDIT ONLY, and the same shape as the channel ops below: the category

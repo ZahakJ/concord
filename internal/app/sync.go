@@ -1246,6 +1246,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	}
 	s.ingestGovOpsRaw(guildID, payload.GovOps)
 	s.noteGovResponder(guildID, srcFpr)
+	s.noteGovSynced(guildID)
 	// A device that could not confirm this guild's founder takes it from any
 	// record that verifies against the group id, whoever served it, and from
 	// the log that just arrived (founderpin.go).

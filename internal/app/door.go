@@ -40,6 +40,9 @@ const (
 	// doorNotHost: a personal redemption reached one of the owner's devices
 	// that does not hold the guild's invite registry.
 	doorNotHost = "this device does not host the guild's personal invites; ask the guild's host"
+	// doorCatchingUp: an owner's device that has not caught up with the
+	// guild's log since it started, and so may not know the door is shut.
+	doorCatchingUp = "the guild's owner is catching up; try again in a minute"
 )
 
 // guildDoor is the guild's door setting as folded from governance.
@@ -54,10 +57,19 @@ func (s *Service) guildDoor(guildID string) string {
 // whether the guild seats the requesting account; personal whether the
 // request is a personal redemption, which pinvite.go verifies after this.
 func (s *Service) doorAdmits(guildID, fpr string, personal bool) string {
-	if s.guildDoor(guildID) != doorInvited {
+	owner := s.effectiveOwner(guildID)
+	if fpr == owner || s.guildHasMember(guildID, fpr) {
 		return ""
 	}
-	if fpr == s.effectiveOwner(guildID) || s.guildHasMember(guildID, fpr) {
+	// Review 30 D2. The door op may have been signed on another of the
+	// owner's devices while this one was off; until this device has caught
+	// up with the log once since it started, it cannot know the door is
+	// open, so it admits no newcomer. An owner with one device signed every
+	// door op on it and never waits.
+	if s.ownerDeviceBehind(guildID, owner) {
+		return doorCatchingUp
+	}
+	if s.guildDoor(guildID) != doorInvited {
 		return ""
 	}
 	if !personal {
@@ -67,6 +79,54 @@ func (s *Service) doorAdmits(guildID, fpr string, personal bool) string {
 		return doorNotHost
 	}
 	return ""
+}
+
+// ownerDeviceBehind: this device is the owner's, the owner has other
+// devices, and no sync of the guild has been applied here since the start.
+func (s *Service) ownerDeviceBehind(guildID, owner string) bool {
+	if s.id == nil || owner != s.id.Fingerprint() {
+		return false
+	}
+	s.doorCaps.mu.Lock()
+	synced := s.doorCaps.synced[guildID]
+	s.doorCaps.mu.Unlock()
+	return !synced && s.hasOtherOwnDevices()
+}
+
+// noteGovSynced records that a sync of the guild, with its governance log,
+// was applied on this device.
+func (s *Service) noteGovSynced(guildID string) {
+	s.doorCaps.mu.Lock()
+	defer s.doorCaps.mu.Unlock()
+	if s.doorCaps.synced == nil {
+		s.doorCaps.synced = map[string]bool{}
+	}
+	s.doorCaps.synced[guildID] = true
+}
+
+// hasOtherOwnDevices: this account has a device besides this one, not
+// unlinked. A linked device always has the original besides it.
+func (s *Service) hasOtherOwnDevices() bool {
+	if s.host != nil {
+		if orig, ok := devicePeerID(s.id.PublicKey()); ok && orig != s.host.PeerID() {
+			return true
+		}
+	}
+	selfKey := ""
+	if s.host != nil {
+		if pub, err := s.host.PeerID().ExtractPublicKey(); err == nil {
+			if raw, err := pub.Raw(); err == nil {
+				selfKey = hex.EncodeToString(raw)
+			}
+		}
+	}
+	accountKey := hex.EncodeToString(s.id.PublicKey())
+	for _, r := range s.deviceRegistry() {
+		if r.Revoked == 0 && r.Key != accountKey && r.Key != selfKey {
+			return true
+		}
+	}
+	return false
 }
 
 // DoorView is what the guild's settings and every member's client show of
@@ -87,6 +147,9 @@ type DoorView struct {
 	// the door: on one, the owner's account would admit anyone. Only the
 	// owner's own client fills it.
 	OldDevices []string `json:"oldDevices,omitempty"`
+	// OriginalOld: the original device (the account key, which cannot be
+	// unlinked) is among OldDevices, so the owner may say it is gone.
+	OriginalOld bool `json:"originalOld,omitempty"`
 	// CanSet: this device's account is the owner.
 	CanSet bool `json:"canSet,omitempty"`
 }
@@ -109,6 +172,10 @@ func (s *Service) GuildDoor(guildID string) (DoorView, error) {
 	}
 	v := DoorView{Door: st.Door, CanSet: s.id != nil && owner == s.id.Fingerprint()}
 	for _, fpr := range doorHolders(st, owner) {
+		if s.id != nil && fpr == s.id.Fingerprint() {
+			v.Holders = append(v.Holders, "you")
+			continue
+		}
 		name := s.ProfileName(fpr)
 		if name == "" {
 			name = fpr[:min(8, len(fpr))]
@@ -123,7 +190,7 @@ func (s *Service) GuildDoor(guildID string) (DoorView, error) {
 	sort.Slice(v.Roles, func(i, j int) bool { return v.Roles[i].Name < v.Roles[j].Name })
 	v.OpenInEffect = st.Door == doorInvited && len(v.Holders) > 0
 	if v.CanSet {
-		v.OldDevices = s.ownDevicesWithoutDoor()
+		v.OldDevices, v.OriginalOld = s.ownDevicesWithoutDoor()
 	}
 	return v, nil
 }
@@ -149,6 +216,12 @@ func doorHolders(st GuildState, owner string) []string {
 func (s *Service) SetGuildDoor(guildID, door string) error {
 	if door != "" && door != doorInvited {
 		return errors.New("app: the door is open or invited")
+	}
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	s.mu.RUnlock()
+	if ok && (g.Kind != "" || isNotesGuild(*g, s.PublicKey())) {
+		return errors.New("app: only a guild has a door")
 	}
 	v, err := s.GuildDoor(guildID)
 	if err != nil {
@@ -215,12 +288,24 @@ func (s *Service) DoorTakeAdmitFromRoles(guildID string) error {
 		}
 	}
 	s.mu.RUnlock()
+	// Every role is tried: one that fails leaves the others done, and the
+	// error names what is left.
+	var failed []string
 	for _, r := range roles {
-		if _, err := s.UpsertRole(guildID, r.ID, r.Name, r.Color, Permission(r.Perms)&^PermManageMembers, r.Position); err != nil {
-			return err
+		if err := doorRoleEdit(s, guildID, r, Permission(r.Perms)&^PermManageMembers); err != nil {
+			failed = append(failed, fmt.Sprintf("%s (%v)", r.Name, err))
 		}
 	}
+	if len(failed) > 0 {
+		return fmt.Errorf("app: could not take the permission out of %s", strings.Join(failed, ", "))
+	}
 	return nil
+}
+
+// doorRoleEdit re-issues one role with new permissions; a test replaces it.
+var doorRoleEdit = func(s *Service, guildID string, r Role, perms Permission) error {
+	_, err := s.UpsertRole(guildID, r.ID, r.Name, r.Color, perms, r.Position)
+	return err
 }
 
 // ---- the owner's devices ----
@@ -233,7 +318,14 @@ type doorCapsState struct {
 	mu   sync.Mutex
 	caps map[string]int
 	read bool
+	// originalGone: the owner said the original device is gone (review 30
+	// D3), kept across restarts until that device greets on an old build.
+	originalGone bool
+	// synced: guilds a sync was applied for since this start (D2). Memory.
+	synced map[string]bool
 }
+
+const doorOriginalGoneKey = "door_original_gone"
 
 func (s *Service) loadDoorCapsLocked() {
 	if s.doorCaps.read {
@@ -247,6 +339,9 @@ func (s *Service) loadDoorCapsLocked() {
 	if raw, err := s.store.GetSetting(doorCapsKey); err == nil && raw != "" {
 		_ = json.Unmarshal([]byte(raw), &s.doorCaps.caps)
 	}
+	if raw, err := s.store.GetSetting(doorOriginalGoneKey); err == nil && raw == "1" {
+		s.doorCaps.originalGone = true
+	}
 }
 
 // noteOwnDoorCap records what one of this account's devices said.
@@ -257,6 +352,16 @@ func (s *Service) noteOwnDoorCap(device string, door int) {
 	s.doorCaps.mu.Lock()
 	defer s.doorCaps.mu.Unlock()
 	s.loadDoorCapsLocked()
+	// The original device was said to be gone and has just greeted on a
+	// build that does not know the door: the statement was wrong.
+	if s.doorCaps.originalGone && door < doorVersion {
+		if orig, ok := devicePeerID(s.id.PublicKey()); ok && orig.String() == device {
+			s.doorCaps.originalGone = false
+			if s.store != nil {
+				_ = s.store.SetSetting(doorOriginalGoneKey, "")
+			}
+		}
+	}
 	if s.doorCaps.caps[device] == door {
 		return
 	}
@@ -269,31 +374,37 @@ func (s *Service) noteOwnDoorCap(device string, door int) {
 }
 
 // ownDevicesWithoutDoor names this account's other devices, not unlinked,
-// that have not said they know the door. One never heard from since this
-// build counts: it is the device that would let anyone in. The original
-// device (the account key) is one of them unless it is this one.
-func (s *Service) ownDevicesWithoutDoor() []string {
+// that have not said they know the door, and whether the original device is
+// one of them. One never heard from since this build counts: it is the device
+// that would let anyone in. The original device (the account key) counts
+// unless it is this one or the owner has said it is gone.
+func (s *Service) ownDevicesWithoutDoor() ([]string, bool) {
 	s.doorCaps.mu.Lock()
 	s.loadDoorCapsLocked()
 	caps := make(map[string]int, len(s.doorCaps.caps))
 	for k, v := range s.doorCaps.caps {
 		caps[k] = v
 	}
+	gone := s.doorCaps.originalGone
 	s.doorCaps.mu.Unlock()
 	var self peer.ID
 	if s.host != nil {
 		self = s.host.PeerID()
 	}
 	var out []string
-	check := func(pub []byte, name string) {
+	check := func(pub []byte, name string) bool {
 		id, ok := devicePeerID(pub)
 		if !ok || id == self || caps[id.String()] >= doorVersion {
-			return
+			return false
 		}
 		out = append(out, name)
+		return true
 	}
 	accountKey := hex.EncodeToString(s.id.PublicKey())
-	check(s.id.PublicKey(), "Your original device")
+	original := false
+	if !gone {
+		original = check(s.id.PublicKey(), "Your original device")
+	}
 	for _, r := range s.deviceRegistry() {
 		if r.Revoked > 0 || r.Key == accountKey {
 			continue
@@ -308,7 +419,28 @@ func (s *Service) ownDevicesWithoutDoor() []string {
 		}
 		check(raw, name)
 	}
-	return out
+	return out, original
+}
+
+// DoorOriginalGone records the owner's word that the original device, which
+// cannot be unlinked, is gone, so it no longer keeps the door from shutting.
+// If it still exists on a version that does not know the door, it lets
+// anyone in; the moment it greets on such a version the statement is
+// withdrawn.
+func (s *Service) DoorOriginalGone() error {
+	if s.host != nil {
+		if orig, ok := devicePeerID(s.id.PublicKey()); ok && orig == s.host.PeerID() {
+			return errors.New("app: this is the original device")
+		}
+	}
+	s.doorCaps.mu.Lock()
+	defer s.doorCaps.mu.Unlock()
+	s.loadDoorCapsLocked()
+	s.doorCaps.originalGone = true
+	if s.store != nil {
+		return s.store.SetSetting(doorOriginalGoneKey, "1")
+	}
+	return nil
 }
 
 // DoorSummary is the door for the guild list, cheaply: the setting, and
@@ -326,8 +458,10 @@ func (s *Service) DoorSummary(guildID string) (door string, openInEffect bool) {
 	if len(doorHolders(st, owner)) > 0 {
 		return st.Door, true
 	}
-	if s.id != nil && owner == s.id.Fingerprint() && len(s.ownDevicesWithoutDoor()) > 0 {
-		return st.Door, true
+	if s.id != nil && owner == s.id.Fingerprint() {
+		if old, _ := s.ownDevicesWithoutDoor(); len(old) > 0 {
+			return st.Door, true
+		}
 	}
 	return st.Door, false
 }

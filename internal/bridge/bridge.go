@@ -3659,6 +3659,16 @@ func (b *Bridge) DoorTakeAdmitFromRoles(guildID string) error {
 	return svc.DoorTakeAdmitFromRoles(guildID)
 }
 
+// DoorOriginalGone records that the owner no longer has the account's
+// original device (app/door.go).
+func (b *Bridge) DoorOriginalGone() error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DoorOriginalGone()
+}
+
 // GuildRetention reads the guild-wide policy in seconds (0 = forever).
 func (b *Bridge) GuildRetention(guildID string) (int64, error) {
 	svc, err := b.service()
@@ -5637,6 +5647,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetGuildDoor(argStr(args, 0), argStr(args, 1))
 	case "DoorTakeAdmitFromRoles":
 		return nil, b.DoorTakeAdmitFromRoles(argStr(args, 0))
+	case "DoorOriginalGone":
+		return nil, b.DoorOriginalGone()
 	case "SetRetention":
 		return nil, b.SetRetention(argStr(args, 0), argStr(args, 1), argInt(args, 2))
 	case "GuildRetention":

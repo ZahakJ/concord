@@ -1366,7 +1366,7 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 	// they would fork the group at a dead epoch and drag the joiner onto the
 	// fork. Refusing makes the requester try another committer (heals iterate
 	// candidates), which is strictly better than serving them poison.
-	if s.doorShut(req.GuildID) {
+	if s.catchingUp(req.GuildID) {
 		return json.Marshal(inviteResponse{Error: "inviter is catching up; ask another member"})
 	}
 	// A personal invite (pinvite.go). The consent and a redemption onto a

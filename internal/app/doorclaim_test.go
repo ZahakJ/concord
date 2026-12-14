@@ -18,19 +18,19 @@ func TestAClaimedGapDoesNotShutTheDoor(t *testing.T) {
 	if !s.OutOfSync("g") {
 		t.Fatal("a claimed gap did not raise the flag; the guild would not heal")
 	}
-	if s.doorShut("g") {
+	if s.catchingUp("g") {
 		t.Fatal("a claimed gap shut the door")
 	}
 	// The device's own evidence (a fork it saw, a commit it could not
 	// apply) shuts it, and a later claim does not reopen it.
 	s.setOutOfSync("g", true)
 	s.setOutOfSyncClaim("g")
-	if !s.doorShut("g") {
+	if !s.catchingUp("g") {
 		t.Fatal("a flag on our own evidence left the door open")
 	}
 	// Level again: open.
 	s.setOutOfSync("g", false)
-	if s.doorShut("g") {
+	if s.catchingUp("g") {
 		t.Fatal("the door stayed shut after the flag dropped")
 	}
 }
