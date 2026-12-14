@@ -651,11 +651,23 @@ action of kind `tally` on the bridge's own message: the count of each emoji,
 the bridge's own reaction left out, and whether the message is pinned.
 Every receiver keeps it only from the bridge in force, only on a message
 that bridge sent, in one of its rooms, and only when it is dated after the
-one held; at most 20 emoji, each counted at most 9,999, a custom emoji as
-`:name:` in the pack's spelling. The pin rides the tally rather than the
+one held, and not dated more than five minutes past the receiver's clock
+(newest wins, so a tally from the future would be the last word); at most
+20 emoji, each counted at most 9,999, a custom emoji as `:name:` in the
+pack's spelling, a standard one holding no letter, space or format
+character (a zero-width joiner inside a sequence aside) and not digits
+alone. The pin rides the tally rather than the
 `pin` action, which toggles and asks for Manage messages: a mirrored
 message's pin is Discord's to set, and the bridge already answers for that
-message. The row draws Discord's count and the members' reactions under one
+message, where Manage messages would have given it every member's. Three
+consequences. A moderator who unpins a mirrored message here is overruled
+by the next tally for it. A bridge pins only its own messages, at most 250
+in a room (Discord's own bound on a channel), past which its tallies keep
+their counts and lose the pin. And once a bridge is replaced its messages'
+counts freeze, and a pinned one stays pinned until someone here unpins it:
+the new bridge may tally only its own. A former bridge is still believed
+for the rows it dated before it was replaced, so a bridge replaced because
+it went wrong must also be removed from the guild (`bridgeExpelled`). The row draws Discord's count and the members' reactions under one
 pill per emoji; the pill's card reads *4 on Discord · Malik and Sara here*.
 A tally is drawn only while the row is drawn as mirrored. History sync does
 not carry tallies: a device that joins later learns a message's counts from
@@ -682,7 +694,11 @@ state counts in its channel's line. A forum is offered among the new
 channels with its tags; the owner's device makes it a forum here with a
 palette of the same names, and a post carries the tags whose names match.
 The rule of a mirror-only room holds in its threads: rows and new threads
-from the bridge and the owner only. Tags changed on Discord later, renamed
+from the bridge and the owner only. A thread record names its parent in its
+id and in its `parent` field and is placed by the field, so one under a
+mirror-only room is judged by the room either names; a thread whose id was
+not made under its parent (made by a build before ids carried it) is taken
+elsewhere as before. Tags changed on Discord later, renamed
 threads and closed posts are not followed; they come with S7.
 
 **The re-check, and Re-check this channel.** The re-check after a start now

@@ -428,8 +428,15 @@ func (s *Service) mirrorOnlyRefuses(guildID, channelID, senderFpr string, sent t
 	if p == nil || p.State == "off" {
 		return false
 	}
-	// The room's threads too: a thread is the room's conversation.
+	// The room's threads too: a thread is the room's conversation, found
+	// by the room its id was made under or the one its record names
+	// (review 34, H1).
 	room := roomOf(p, channelID)
+	if room == nil {
+		if parent := s.channelParent(guildID, channelID); parent != "" {
+			room = roomOf(p, parent)
+		}
+	}
 	if room == nil || room.Mode != "mirror" || room.Local {
 		return false
 	}

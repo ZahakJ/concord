@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ZahakJ/concord/internal/chronimport"
@@ -103,4 +104,33 @@ func (s *Service) OpenMirroredThread(parent, threadID, title string, tags []stri
 	}
 	_, err := s.createThreadWith(guildID, parent, title, "", ids, threadID)
 	return err
+}
+
+// threadRecordRefused is the mirror-only rule for a thread record from
+// actor (review 34, H1). A record names its parent twice, in its id
+// (domain.ThreadOf) and in its Parent field, and is placed by the field: one
+// under a mirror-only room is judged by the room either names. A thread
+// whose id was not made under its Parent is still taken elsewhere: builds
+// before ids carried their parent made them so.
+func (s *Service) threadRecordRefused(guildID, actor string, ch domain.Channel) bool {
+	if ch.Type != "thread" {
+		return false
+	}
+	now := time.Now()
+	return s.mirrorOnlyRefuses(guildID, ch.ID, actor, now) ||
+		(ch.Parent != "" && !domain.ThreadOf(ch.ID, ch.Parent) && s.mirrorOnlyRefuses(guildID, ch.Parent, actor, now))
+}
+
+// channelParent is the Parent a held thread's record names, or "".
+func (s *Service) channelParent(guildID, channelID string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if g, ok := s.guilds[guildID]; ok {
+		for _, c := range g.Channels {
+			if c.ID == channelID && c.Type == "thread" {
+				return c.Parent
+			}
+		}
+	}
+	return ""
 }
