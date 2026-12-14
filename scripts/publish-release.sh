@@ -16,6 +16,7 @@
 # Usage:
 #   scripts/publish-release.sh vX.Y.Z [notes-file.md]
 #   scripts/publish-release.sh --dev vX.Y.Z-dev.N [notes-file.md]
+#   --no-rendezvous (before the version) publishes a build that names no node.
 #
 # --dev publishes a build for the Dev update channel: a GitHub PRERELEASE that
 # never becomes "latest", so Stable devices (which read /releases/latest) never
@@ -31,11 +32,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DEV=""
-if [[ "${1:-}" == "--dev" ]]; then
-  DEV=1
+NO_RDV=""
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --dev) DEV=1 ;;
+    --no-rendezvous) NO_RDV="--no-rendezvous" ;;
+    *) echo "error: unknown option $1" >&2; exit 1 ;;
+  esac
   shift
-fi
-VERSION="${1:?usage: publish-release.sh [--dev] vX.Y.Z[-dev.N] [notes-file.md]}"
+done
+VERSION="${1:?usage: publish-release.sh [--dev] [--no-rendezvous] vX.Y.Z[-dev.N] [notes-file.md]}"
 NOTES_FILE="${2:-}"
 RELEASE_REPO="ZahakJ/concord"
 
@@ -55,8 +61,10 @@ if [[ -z "$DEV" ]] && ! grep -q "releases/download/$VERSION/" docs/index.html; t
 fi
 
 # The rendezvous built in to every binary of this release (see the Makefile's
-# RENDEZVOUS). Empty means the release names no node.
-RENDEZVOUS="${RENDEZVOUS:-}"
+# RENDEZVOUS): $RENDEZVOUS, else the repository variable CONCORD_RENDEZVOUS.
+# An empty one is refused unless --no-rendezvous is given: a build that names
+# no node finds nobody on a fresh install (scripts/release-rendezvous.sh).
+RENDEZVOUS=$(scripts/release-rendezvous.sh resolve $NO_RDV)
 RDV_X="-X github.com/ZahakJ/concord/internal/version.Rendezvous=$RENDEZVOUS"
 echo "==> built-in rendezvous: ${RENDEZVOUS:-none}"
 echo "==> building web release binaries ($VERSION)"
@@ -171,6 +179,13 @@ if [[ -n "$DEV" ]]; then
     echo "error: a dev asset still carries the v-prefixed version" >&2
     exit 1
   fi
+fi
+# Every binary and the APK carry each address the release was built with; an
+# APK built apart with another RENDEZVOUS, or none, is caught here. The
+# installer is left out: it holds the desktop exe compressed, and that exe is
+# checked itself.
+if [[ -n "$RENDEZVOUS" ]]; then
+  scripts/release-rendezvous.sh check "$RENDEZVOUS" $(ls -d dist-release/* | grep -vE '\.(md|sig)$|/SHA256SUMS$|/Concord-Setup-')
 fi
 cp WINDOWS.md dist-release/
 (cd dist-release && sha256sum $(ls | grep -v '^SHA256SUMS$') > SHA256SUMS)

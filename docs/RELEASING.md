@@ -140,6 +140,17 @@ git tag v0.9.0 && git push origin main v0.9.0
 scripts/publish-release.sh v0.9.0 notes.md      # notes file is optional
 ```
 
+**The built-in rendezvous.** Every binary and the APK are linked with the
+rendezvous list a fresh install starts from: `$RENDEZVOUS`, or when that is
+unset the repository variable `CONCORD_RENDEZVOUS` (`gh variable get
+CONCORD_RENDEZVOUS`). The script refuses an empty list unless `--no-rendezvous`
+is given, and after building checks that every asset carries each address
+(`scripts/release-rendezvous.sh`). Build the APK with the same list:
+`make android-app VERSION=v0.9.0 RENDEZVOUS="$(gh variable get CONCORD_RENDEZVOUS)"`.
+A build that names no node finds nobody on a fresh install; until 0.69.14 every
+locally published release was one, and only installs with a saved connection
+setting reached the rendezvous.
+
 **Dev builds** go to devices on the Dev update channel (Settings › Account ›
 About & updates). Tag `vX.Y.Z-dev.N`, where `vX.Y.Z` is the release it leads
 up to, and publish with `--dev`:
