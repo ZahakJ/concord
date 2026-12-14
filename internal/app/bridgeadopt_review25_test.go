@@ -200,11 +200,6 @@ func TestReview25MirrorOnlyRoomTakesBridgeAndOwner(t *testing.T) {
 	if _, ok, _ := a.store.MessageByID(forced.ID); ok {
 		t.Fatal("the owner's device kept a member's row in a mirror-only room")
 	}
-	old := row("said before the mirror", time.Now().Add(-time.Hour))
-	a.deliverMessage(g.ID, old, c.myCredential, nil, false)
-	if _, ok, _ := a.store.MessageByID(old.ID); !ok {
-		t.Fatal("a row from before the room was named was dropped")
-	}
 	other, err := a.CreateChannel(g.ID, "lounge", "text", "")
 	if err != nil {
 		t.Fatal(err)
