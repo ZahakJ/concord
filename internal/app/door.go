@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 )
@@ -61,15 +62,17 @@ func (s *Service) doorAdmits(guildID, fpr string, personal bool) string {
 	if fpr == owner || s.guildHasMember(guildID, fpr) {
 		return ""
 	}
-	// Review 30 D2. The door op may have been signed on another of the
-	// owner's devices while this one was off; until this device has caught
-	// up with the log once since it started, it cannot know the door is
-	// open, so it admits no newcomer. An owner with one device signed every
-	// door op on it and never waits.
-	if s.ownerDeviceBehind(guildID, owner) {
-		return doorCatchingUp
-	}
 	if s.guildDoor(guildID) != doorInvited {
+		// Review 30 D2. The door may have been shut on another of the
+		// owner's devices while this one was off; until this device has
+		// caught up with the log once since it started, an open door here
+		// may be out of date, so it holds a newcomer for a moment. Only an
+		// open door is held: a shut one already admits no more than the
+		// owner meant, and a stale shut door at worst delays someone the
+		// owner has since let in, which the hold would only delay further.
+		if s.ownerDeviceBehind(guildID, owner) {
+			return doorCatchingUp
+		}
 		return ""
 	}
 	if !personal {
@@ -81,10 +84,21 @@ func (s *Service) doorAdmits(guildID, fpr string, personal bool) string {
 	return ""
 }
 
+// doorHoldMax bounds the hold. A device whose other devices are off, in a
+// guild with no other member online, may never complete a sync; no device
+// may need another to be on to work, so after this long since the start it
+// goes by what it knows. A shut door signed elsewhere reaches it with the
+// next sync, from any member.
+var doorHoldMax = time.Minute
+
 // ownerDeviceBehind: this device is the owner's, the owner has other
-// devices, and no sync of the guild has been applied here since the start.
+// devices, no sync of the guild has been applied here since the start, and
+// the start was less than doorHoldMax ago.
 func (s *Service) ownerDeviceBehind(guildID, owner string) bool {
 	if s.id == nil || owner != s.id.Fingerprint() {
+		return false
+	}
+	if s.started.IsZero() || time.Since(s.started) >= doorHoldMax {
 		return false
 	}
 	s.doorCaps.mu.Lock()
