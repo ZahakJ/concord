@@ -64,10 +64,13 @@ func TestReview21AnActionOnAnOldMessageDoesNotHoldTheRoom(t *testing.T) {
 			m := w.core.find(mid(6))
 			return m != nil && m.deleted
 		})
-		row, ok, _ := w.st.MirrorSent(tGuild, "discord", mid(3))
-		if !ok || (kind == KindDelete && !row.Deleted) {
-			t.Fatalf("the refused action was not recorded as done: %+v %v", row, ok)
-		}
+		// Deletes in a batch go first, so the later delete can land while
+		// the refused action is still being tried; it is passed over and
+		// recorded after its tries.
+		eventually(t, "the refused action recorded as done", func() bool {
+			row, ok, _ := w.st.MirrorSent(tGuild, "discord", mid(3))
+			return ok && (kind != KindDelete || row.Deleted)
+		})
 	}
 }
 
