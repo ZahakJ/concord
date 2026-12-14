@@ -101,17 +101,23 @@ func TestReview25AbsenceOnlyNominates(t *testing.T) {
 	r.ad = holeyNet{w.net, hide}
 	start(t, r)
 	eventually(t, "the re-check", func() bool { return w.cursor(t) == mid(n+2) })
-	time.Sleep(100 * time.Millisecond)
+	// The re-check deletes one message at a time after the cursor has
+	// moved, so wait for the cap, then give it room to overshoot.
+	deleted := func() int {
+		gone := 0
+		for i := 2; i <= n+1; i++ {
+			if w.core.find(mid(i)).deleted {
+				gone++
+			}
+		}
+		return gone
+	}
+	eventually(t, "the capped deletes", func() bool { return deleted() >= reconcileDeletes })
+	time.Sleep(200 * time.Millisecond)
 	if s := w.core.find(mid(1)); s.deleted {
 		t.Fatal("a message missing only from the listing was deleted")
 	}
-	gone := 0
-	for i := 2; i <= n+1; i++ {
-		if w.core.find(mid(i)).deleted {
-			gone++
-		}
-	}
-	if gone != reconcileDeletes {
+	if gone := deleted(); gone != reconcileDeletes {
 		t.Fatalf("%d deleted in one re-check, want the cap %d", gone, reconcileDeletes)
 	}
 }
