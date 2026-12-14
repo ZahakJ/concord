@@ -8,6 +8,7 @@ package bridge
 
 import (
 	"errors"
+	"regexp"
 	"time"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
@@ -175,11 +176,13 @@ func (b *Bridge) TakeLinkCode() string {
 
 // HoldJoinCode keeps the personal invite from a concord://join link the OS
 // opened (PERSONAL-INVITES 4.3), for the page to take once. Memory only, for
-// linkCodeTTL at most; anything that is not a personal invite is dropped.
-func (b *Bridge) HoldJoinCode(link string) {
+// linkCodeTTL at most. Only what the landing page itself accepts is held,
+// CP1 and 40 to 2045 base64url characters; anything else is dropped. Reports
+// whether the code was kept.
+func (b *Bridge) HoldJoinCode(link string) bool {
 	code := appsvc.PersonalCodeIn(link)
-	if code == "" {
-		return
+	if !wellFormedPersonalCode(code) {
+		return false
 	}
 	b.mu.Lock()
 	b.heldJoinCode, b.heldJoinAt = code, time.Now()
@@ -188,7 +191,18 @@ func (b *Bridge) HoldJoinCode(link string) {
 	if fn != nil {
 		fn()
 	}
+	return true
 }
+
+// wellFormedPersonalCode is the landing page's own pattern for a personal
+// code: CP1 and 40 to 2045 base64url characters. (Go's regexp caps a repeat
+// count at 1000, so the length is checked apart.)
+func wellFormedPersonalCode(c string) bool {
+	n := len(c) - 3
+	return n >= 40 && n <= 2045 && personalCodeRe.MatchString(c)
+}
+
+var personalCodeRe = regexp.MustCompile(`^CP1[A-Za-z0-9_-]+$`)
 
 // TakeJoinCode hands the held personal invite over once, and forgets it.
 func (b *Bridge) TakeJoinCode() string {

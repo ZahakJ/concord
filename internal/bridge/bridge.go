@@ -2348,9 +2348,19 @@ func (b *Bridge) JoinViaInvite(code string) (GuildView, error) {
 	}
 	g, err := svc.JoinViaInvite(code)
 	if err != nil {
-		return GuildView{}, err
+		return GuildView{}, codedJoinError(err)
 	}
 	return guildView(svc, g), nil
+}
+
+// codedJoinError gives a personal invite's refusal, or its wait, the reason
+// as a field the page branches on, never the wording.
+func codedJoinError(err error) error {
+	var pe *appsvc.PersonalInviteError
+	if errors.As(err, &pe) {
+		return &CodedError{Code: CodePersonalInvite, Msg: err.Error(), Detail: map[string]string{"reason": pe.Reason}}
+	}
+	return err
 }
 
 // MessageRequests lists DM invites from strangers that are waiting for a yes.

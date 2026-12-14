@@ -31,23 +31,52 @@ var (
 	pinvRetryMax   = 5 * time.Minute
 )
 
-// holdForHost keeps a code whose host did not answer, to be tried again.
-// An invite this account has already redeemed keeps its record.
-func (s *Service) holdForHost(code string, ic inviteCode, iid string) {
-	// Already waiting: the loop's own attempt failed again, and its backoff
-	// stands. Already redeemed: that record stands.
+// holdForHost keeps a code whose host did not answer, to be tried again. It
+// is called only for the person's own press. An invite this account has
+// already redeemed keeps its record. A code already past its end is not
+// kept, and the reason is returned.
+func (s *Service) holdForHost(code string, pc personalCode, iid string) (ended string) {
+	ic := pc.Invite
+	s.pinvJoinMu.Lock()
+	defer s.pinvJoinMu.Unlock()
+	// Already waiting: the loop's backoff stands. Already redeemed: that
+	// record stands.
 	if prev, ok := s.pinvJoinFor(ic.GuildID, iid); ok && prev.State != pinvJoinFailed {
-		return
+		return ""
 	}
 	j := pinvJoin{
 		Guild: ic.GuildID, GuildName: ic.GuildName, IID: iid, Host: ic.OwnerID, HostAddrs: ic.OwnerAddr,
-		Bootstrap: ic.Bootstrap, State: pinvJoinWaiting, Code: code, At: time.Now().Unix(),
+		Bootstrap: ic.Bootstrap, State: pinvJoinWaiting, Code: code, At: time.Now().Unix(), Expires: pc.Expires,
+	}
+	if r := pinvWaitEnded(j, time.Now()); r != "" {
+		return r
 	}
 	if s.savePinvJoin(j) != nil {
-		return
+		return ""
 	}
 	s.kickPinvRetry()
 	s.emitGuildUpdate()
+	return ""
+}
+
+// pinvMaxWait is how long an invite without an expiry of its own waits for
+// its host. Every attempt dials the addresses the code names, so a wait
+// without end would tell whoever wrote the link when this person is online,
+// and from where, for as long as Concord is installed.
+const pinvMaxWait = 14 * 24 * time.Hour
+
+// pinvWaitEnded is the reason a waiting invite's wait is over at now, or "".
+func pinvWaitEnded(j pinvJoin, now time.Time) string {
+	if j.Expires > 0 {
+		if now.Unix() >= j.Expires {
+			return pinvReasonExpired
+		}
+		return ""
+	}
+	if now.Sub(time.Unix(j.At, 0)) >= pinvMaxWait {
+		return pinvReasonUnreachable
+	}
+	return ""
 }
 
 func (s *Service) kickPinvRetry() {
@@ -85,26 +114,44 @@ func (s *Service) runPinvRetryLoop() {
 }
 
 // retryWaitingInvites tries each waiting invite once, and reports whether
-// any is still waiting.
+// any is still waiting. An attempt writes nothing for a record the person
+// has put away in the meantime.
 func (s *Service) retryWaitingInvites() (waiting bool) {
 	for _, j := range s.pinvJoins() {
 		if j.State != pinvJoinWaiting || j.Code == "" {
 			continue
 		}
-		_, err := s.JoinPersonalInvite(j.Code)
+		if r := pinvWaitEnded(j, time.Now()); r != "" {
+			s.endWait(j, r)
+			continue
+		}
+		_, err := s.joinPersonal(j.Code, true)
+		var pe *PersonalInviteError
 		switch {
-		case err == nil:
-		case errors.Is(err, errPinvHostUnreachable):
+		case err == nil, errors.Is(err, errPinvPutAway):
+		case errors.As(err, &pe) && pe.Reason == pinvReasonWaiting:
 			waiting = true
 		default:
 			// Refused: used, cancelled, expired, invalid. The code is
 			// worth nothing now and is not kept.
-			j.State, j.Code, j.Reason = pinvJoinFailed, "", pinvReasonOf(err)
-			_ = s.savePinvJoin(j)
-			s.emitGuildUpdate()
+			s.endWait(j, pinvReasonOf(err))
 		}
 	}
 	return waiting
+}
+
+// endWait marks a waiting invite failed with reason and forgets its code,
+// unless the person has put it away or it has moved on meanwhile.
+func (s *Service) endWait(j pinvJoin, reason string) {
+	s.pinvJoinMu.Lock()
+	defer s.pinvJoinMu.Unlock()
+	cur, ok := s.pinvJoinFor(j.Guild, j.IID)
+	if !ok || cur.State != pinvJoinWaiting {
+		return
+	}
+	cur.State, cur.Code, cur.Reason = pinvJoinFailed, "", reason
+	_ = s.savePinvJoin(cur)
+	s.emitGuildUpdate()
 }
 
 // hostUnreachable is what the joiner is told while the host is away.
@@ -115,8 +162,40 @@ func hostUnreachable(guildName string) error {
 	return fmt.Errorf("app: %s's host is not reachable right now. Concord will finish joining as soon as it is: %w", guildName, errPinvHostUnreachable)
 }
 
-// The reasons a waiting invite can end refused, as the page words them.
-const pinvReasonUsed = "used"
+// The reasons a personal invite can be refused or end, as the page words
+// them: the host's refusals, the wait, and the wait ending with no answer.
+const (
+	pinvReasonUsed        = "used"
+	pinvReasonExpired     = "expired"
+	pinvReasonWaiting     = "waiting"
+	pinvReasonUnreachable = "unreachable"
+	pinvReasonRefused     = "refused"
+)
+
+// PersonalInviteError is a personal invite's refusal, or its wait for an
+// absent host, with the reason as a field (used, expired, cancelled,
+// invalid, waiting) for the page to branch on.
+type PersonalInviteError struct {
+	Reason string
+	err    error
+}
+
+func (e *PersonalInviteError) Error() string {
+	if e.err == nil {
+		return "app: personal invite: " + e.Reason
+	}
+	return e.err.Error()
+}
+func (e *PersonalInviteError) Unwrap() error { return e.err }
+
+// errPinvPutAway ends a retry attempt whose invite was put away while it
+// was under way.
+var errPinvPutAway = errors.New("app: that invite was put away")
+
+// pinvRetryAttemptHook runs in a retry attempt between the round trip and
+// anything it writes, with the round trip's error; tests use it to put an
+// invite away mid-attempt.
+var pinvRetryAttemptHook func(err error)
 
 // pinvReasonOf names the host's refusal in err in one word.
 func pinvReasonOf(err error) string {
@@ -124,20 +203,22 @@ func pinvReasonOf(err error) string {
 	for refusal, reason := range map[string]string{
 		pinvRefuseUsed:      pinvReasonUsed,
 		pinvRefuseCancelled: "cancelled",
-		pinvRefuseExpired:   "expired",
+		pinvRefuseExpired:   pinvReasonExpired,
 		pinvRefuseInvalid:   "invalid",
 	} {
 		if strings.Contains(msg, refusal) {
 			return reason
 		}
 	}
-	return "refused"
+	return pinvReasonRefused
 }
 
 // PersonalInviteDismiss puts away an invite that is waiting for its host or
 // was refused. Putting a waiting one away stops trying it and forgets its
 // code. A consent, answered or not, is not put away here.
 func (s *Service) PersonalInviteDismiss(guildID, iid string) error {
+	s.pinvJoinMu.Lock()
+	defer s.pinvJoinMu.Unlock()
 	j, ok := s.pinvJoinFor(guildID, iid)
 	if !ok {
 		return errors.New("app: no such invite")
