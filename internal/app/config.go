@@ -39,6 +39,9 @@ type NetConfig struct {
 	// a call's media between this machine and a caller who cannot reach it
 	// directly. On by default, hence the negative: an absent field is on.
 	MediaRelayOff bool `json:"mediaRelayOff,omitempty"`
+	// CallLogOff turns off the local call log (internal/calllog): on unless
+	// the user turned it off.
+	CallLogOff bool `json:"callLogOff,omitempty"`
 }
 
 // validListenPort reports whether p is a port a user can pin. 0 means "off".
@@ -141,6 +144,14 @@ func SavePublicDHT(dataDir string, on bool) error {
 func SaveMediaRelay(dataDir string, on bool) error {
 	c := LoadNetConfig(dataDir)
 	c.MediaRelayOff = !on
+	return SaveNetConfig(dataDir, c)
+}
+
+// SaveCallLog turns the local call log on or off, preserving the rest of the
+// file. The running service is told separately (Service.SetCallLog).
+func SaveCallLog(dataDir string, on bool) error {
+	c := LoadNetConfig(dataDir)
+	c.CallLogOff = !on
 	return SaveNetConfig(dataDir, c)
 }
 

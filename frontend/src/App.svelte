@@ -18,6 +18,7 @@
   import { windowTitle } from "./lib/readstate.js";
   import { flushOutbox } from "./lib/outbox.svelte.js";
   import { VoiceMesh } from "./lib/voice.js";
+  import { throttled } from "./lib/calllog.js";
   import { followDevices } from "./lib/audiodevices.js";
   import {
     peekBeforeJoin,
@@ -155,6 +156,9 @@
   // wanted without waiting. They are all opened by a click, and a click is an
   // eternity next to reading a file that is already on the device, so they are
   // fetched then instead.
+  // The local call log, at most 20 events a second (lib/calllog.js).
+  const callLogSend = throttled((kind, fields) => api.logCallEvent(kind, fields));
+
   const MODAL_LOADERS = {
     create: () => import("./modals/ModalCreate.svelte"),
     channel: () => import("./modals/ModalCreateChannel.svelte"),
@@ -1887,6 +1891,7 @@
       forceRelay = true;
     }
 
+    callLogSend("call.start", { call: channelId, policy: forceRelay ? "relay" : "all" });
     const mesh = new VoiceMesh({
       selfPeerId: S.identity.peerId,
       channelId,
@@ -1896,6 +1901,8 @@
       // what connects a phone behind carrier NAT (internal/mediarelay). Not a
       // third-party server: it is one of the two people in the call.
       relayFor: (peerId) => api.callRelayFor(channelId, peerId),
+      // The local call log (internal/calllog): kinds and timings, never addresses.
+      callLog: callLogSend,
       // This device's chosen hardware + audio knobs (Voice & Video settings).
       devices: {
         mic: S.prefs.micId,

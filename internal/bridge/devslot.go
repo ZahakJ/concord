@@ -66,7 +66,7 @@ func gateAlwaysAllows(method string) bool {
 // gateCallMethod: a call's methods, which pass only while in a call.
 func gateCallMethod(method string) bool {
 	switch method {
-	case "SignalCall", "RelaySignal", "CallIceServers", "CallRelayFor", "VoiceBeat", "VoiceSeats", "SetVoicePeekState":
+	case "SignalCall", "RelaySignal", "CallIceServers", "CallRelayFor", "VoiceBeat", "VoiceSeats", "SetVoicePeekState", "LogCallEvent":
 		return true
 	}
 	return false

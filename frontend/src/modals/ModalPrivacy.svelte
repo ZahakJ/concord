@@ -121,11 +121,35 @@
     }
   }
 
+  // The local call log (internal/calllog): { on, path }.
+  let callLog = $state(null);
+  async function toggleCallLog() {
+    const on = !callLog?.on;
+    try {
+      await api.setCallLog(on);
+      callLog = { ...callLog, on };
+    } catch (err) {
+      flash(humanError(err), "error");
+    }
+  }
+  async function clearCallLog() {
+    try {
+      await api.clearCallLog();
+      flash("The call log was deleted.");
+    } catch (err) {
+      flash(humanError(err), "error");
+    }
+  }
+
   onMount(async () => {
     refreshBio();
     api
       .getMediaRelay()
       .then((r) => (ownRelay = r))
+      .catch(() => {});
+    api
+      .getCallLog()
+      .then((r) => (callLog = r))
       .catch(() => {});
     try {
       const cfg = await api.callIceServers();
@@ -362,6 +386,17 @@
         checked={ownRelay.on}
         onclick={toggleOwnRelay}
       />
+    {/if}
+    {#if callLog}
+      <SettingRow
+        icon="lock"
+        title="Keep a call log on this device"
+        sub={callLog.on ? "On — kept on this device only, at most about 5 MB" : "Off — nothing is recorded"}
+        info="When a call will not connect, this is what lets it be understood afterwards: how each call went through its states, which kinds of path it found (direct, through a relay; private or public, never the address), which relay carried it, what failed and how long each step took. It never records what was said or written, any address, key or token. The file stays on this device, readable only by your account, and replaces its oldest part once it reaches about 5 MB."
+        checked={callLog.on}
+        onclick={toggleCallLog}
+      />
+      <SettingRow icon="trash" title="Delete the call log" sub="Removes everything it holds now" onclick={clearCallLog} />
     {/if}
     {#if mediaRelay === false}
       <Caution

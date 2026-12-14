@@ -91,6 +91,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChroniclePins` | `call` |
 | `ClaimOwnership` | `call` |
 | `ClaimSends` | human only: the app page's own storage and keys |
+| `ClearCallLog` | human only: erases data stored on this device; the operator's housekeeping |
 | `ClearHeir` | `call` |
 | `ConfirmHeld` | `call` |
 | `ConfirmLink` | human only: linking and unlinking this account's devices; one bot is one device |
@@ -135,6 +136,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ForumBoard` | `threads` |
 | `GameSearchEnabled` | `call` |
 | `GetBootstrap` | `call` |
+| `GetCallLog` | human only: a setting of this device the operator chooses |
 | `GetListenPort` | `call` |
 | `GetMediaRelay` | `call` |
 | `GetPublicDHT` | `call` |
@@ -176,6 +178,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `LinkStatus` | human only: linking and unlinking this account's devices; one bot is one device |
 | `LinkWaiting` | human only: linking and unlinking this account's devices; one bot is one device |
 | `LockedAccount` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
+| `LogCallEvent` | human only: calls and voice need a media stack the headless binary does not have |
 | `Login` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `Logout` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `MailboxRecords` | `call` |
@@ -277,6 +280,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetBootstrap` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
 | `SetBootstrapLive` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
 | `SetBridgePolicy` | `call` |
+| `SetCallLog` | human only: a setting of this device the operator chooses |
 | `SetChannelAccess` | `call` |
 | `SetChannelLinks` | `call` |
 | `SetChannelMeta` | `call` |

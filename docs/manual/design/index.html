@@ -1601,6 +1601,17 @@ in the table because it was not simulated here.</p>
 on by default on desktops; a phone never serves. Relaying for friends' calls,
 with the relay named in signalling, is the next stage and will be off by
 default.</p>
+<p><strong>The call log.</strong> Each device keeps a small record of its own calls, so a call
+that would not connect can be understood afterwards from the device alone
+(internal/calllog): states, the kinds of path ICE found (a candidate's type and
+whether its address is private or public, never the address), the relay asked
+for and granted, failures and timings. Peers and calls appear as short hashes
+of their IDs. Every event, from the core or the page, passes one allowlist that
+drops any event or field it does not know, keeps only short tokens, numbers and
+booleans, and strips addresses, URLs, host names and anything token-like from
+error text. The file is <code>calls.log</code> in the config directory, owner-only (0600),
+at most three files of about 1.7 MB. It is on by default and can be turned off
+or deleted in Privacy &amp; safety. Nothing in it leaves the device.</p>
 <hr>
 <h2 id="10-guests-joining-with-no-account"><a class="anchor" href="#10-guests-joining-with-no-account" aria-hidden="true">#</a>10. Guests: joining with no account</h2>
 <p>Sometimes the person you want in a call should not have to install anything: a

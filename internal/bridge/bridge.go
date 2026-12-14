@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"weak"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/calllog"
 	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
@@ -2971,6 +2973,64 @@ func (b *Bridge) CallRelayFor(channelID, peerID string) (*appsvc.CallRelay, erro
 	return svc.CallRelayFor(channelID, peerID)
 }
 
+// LogCallEvent records one call event from the page in the local call log.
+// The log sanitizes it (internal/calllog): unknown events and fields are
+// dropped, addresses and tokens never reach the file.
+func (b *Bridge) LogCallEvent(kind string, fields map[string]any) error {
+	svc, err := b.service()
+	if err != nil {
+		return nil // no account open: nothing to log against, and nothing to tell the page
+	}
+	svc.LogCall(kind, fields)
+	return nil
+}
+
+// CallLogState is the call log's setting and where it lives.
+type CallLogState struct {
+	On   bool   `json:"on"`
+	Path string `json:"path"`
+}
+
+// GetCallLog reports whether the local call log records, and its file.
+func (b *Bridge) GetCallLog() (CallLogState, error) {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return CallLogState{}, err
+	}
+	st := CallLogState{On: !appsvc.LoadNetConfig(dir).CallLogOff, Path: filepath.Join(dir, calllog.FileName)}
+	if svc, err := b.service(); err == nil {
+		st.On = svc.CallLogOn()
+	}
+	return st, nil
+}
+
+// SetCallLog turns the local call log on or off, now and for later launches.
+func (b *Bridge) SetCallLog(on bool) error {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return err
+	}
+	if err := appsvc.SaveCallLog(dir, on); err != nil {
+		return err
+	}
+	if svc, err := b.service(); err == nil {
+		svc.SetCallLog(on)
+	}
+	return nil
+}
+
+// ClearCallLog deletes what the local call log holds.
+func (b *Bridge) ClearCallLog() error {
+	if svc, err := b.service(); err == nil {
+		return svc.ClearCallLog()
+	}
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return err
+	}
+	return calllog.Open(dir, false).Clear()
+}
+
 // CallIceServers returns ICE config (STUN + optional TURN with fresh creds) for
 // starting a call. See internal/app/ice.go.
 func (b *Bridge) CallIceServers() (appsvc.IceConfig, error) {
@@ -5385,6 +5445,14 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.CallIceServers()
 	case "CallRelayFor":
 		return b.CallRelayFor(argStr(args, 0), argStr(args, 1))
+	case "LogCallEvent":
+		return nil, b.LogCallEvent(argStr(args, 0), argAnyMap(args, 1))
+	case "GetCallLog":
+		return b.GetCallLog()
+	case "SetCallLog":
+		return nil, b.SetCallLog(argBool(args, 0))
+	case "ClearCallLog":
+		return nil, b.ClearCallLog()
 	case "MessageVersions":
 		return b.MessageVersions(argStr(args, 0), argStr(args, 1))
 	case "RevealDeleted":
@@ -5789,6 +5857,19 @@ func argStr(args []json.RawMessage, i int) string {
 
 // argStrMap decodes a string->string argument — the archive-page bundle, keyed
 // by content address and base64-encoded because the envelope is JSON.
+// argAnyMap is a JSON object argument, numbers as float64; nil if absent or
+// not an object.
+func argAnyMap(args []json.RawMessage, i int) map[string]any {
+	if i >= len(args) {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(args[i], &m) != nil {
+		return nil
+	}
+	return m
+}
+
 func argStrMap(args []json.RawMessage, i int) map[string]string {
 	if i >= len(args) {
 		return nil

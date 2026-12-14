@@ -202,6 +202,27 @@ func (s *Service) forgetRelayPeer(channelID string, p peer.ID) {
 // disagreement (identify not yet in) costs a relay candidate that pairs with
 // nothing, and the call behaves as it would without a relay.
 func (s *Service) CallRelayFor(channelID, peerID string) (*CallRelay, error) {
+	t0 := time.Now()
+	r, err := s.callRelayFor(channelID, peerID)
+	ev := map[string]any{"peer": peerID, "ms": float64(time.Since(t0).Milliseconds())}
+	switch {
+	case err != nil:
+		ev["result"], ev["err"] = "error", err.Error()
+	case r == nil:
+		ev["result"] = "none"
+	default:
+		ev["result"], ev["circuit"] = "granted", r.Circuit
+		if r.Relay == s.host.PeerID().String() {
+			ev["role"] = "self"
+		} else {
+			ev["role"] = "peer"
+		}
+	}
+	s.LogCall("relay", ev)
+	return r, err
+}
+
+func (s *Service) callRelayFor(channelID, peerID string) (*CallRelay, error) {
 	if strings.HasPrefix(peerID, "guest:") {
 		return nil, nil // a browser guest has no libp2p identity to tunnel over
 	}
