@@ -24,6 +24,7 @@
     activeChannel,
     registerFeed,
     registerFeedReveal,
+    feedLandsOnNew,
     loadArchiveNewer,
     trimLoadedHistory,
     scrollSoon,
@@ -966,7 +967,9 @@
       // cost one whole frame of blank feed on every switch.
       if (n && !hi && feedEl) {
         rebuildCum();
-        updateWindow();
+        // A landing on the NEW divider builds its first window around the
+        // divider, not the bottom screenful it would replace a frame later.
+        if (!(feedLandsOnNew(S.activeChannelId) && revealKey("new"))) updateWindow();
       } else scheduleWindow();
       checkLastRow();
     });
