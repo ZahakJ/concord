@@ -71,10 +71,14 @@ test("phone: the call is shown away from its room and never sits on a page's con
   await reaches(page.locator(".dialog").last().getByRole("button", { name: /^Back/ }).first(), "the page's ‹");
   await shot(a, "band over voice and video");
 
-  step("Guild settings, a page with a ×: the × is under a thumb too");
+  step("Guild settings, a pushed page: its ‹ is under a thumb too");
+  // A pushed page covers the tab bar (docs/SETTINGS-DESIGN.md): leave it by
+  // its ‹ before taking another tab.
+  await page.locator(".dialog").last().getByRole("button", { name: /^Back/ }).first().tap();
+  await page.locator(".dialog").last().waitFor({ state: "detached" }).catch(() => {});
   await page.getByRole("button", { name: /^Guilds/ }).tap();
   await page.getByRole("button", { name: "Guild settings" }).first().tap();
-  await reaches(page.locator(".dialog").last().getByRole("button", { name: "Close" }).first(), "the page's ×");
+  await reaches(page.locator(".dialog").last().getByRole("button", { name: /^Back/ }).first(), "the page's ‹");
   await shot(a, "band over guild settings");
 
   step("The band is the call's pill: a tap puts the page away and opens the call");

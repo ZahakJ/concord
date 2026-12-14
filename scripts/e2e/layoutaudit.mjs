@@ -200,11 +200,23 @@ export function auditLayout(opts) {
       }
     }
     if (phone && !hScroller(c.el)) {
+      // A row resting at the screen's foot while its page still scrolls on
+      // is not touching an edge: the content continues past it. Since a
+      // pushed page covers the tab bar (docs/SETTINGS-DESIGN.md), the page's
+      // scroller reaches the screen bottom and such rows happen by chance.
+      const scroller = (() => {
+        for (let e = c.el.parentElement; e; e = e.parentElement) {
+          const oy = getComputedStyle(e).overflowY;
+          if ((oy === "auto" || oy === "scroll") && e.scrollHeight > e.clientHeight + 1) return e;
+        }
+        return null;
+      })();
+      const moreBelow = !!scroller && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1;
       const sg = [
         ["screen-left", c.r.left, screenEdge],
         ["screen-right", vw - c.r.right, screenEdge],
         ["screen-top", c.r.top - safeTop, edge],
-        ["screen-bottom", vh - safeBottom - c.r.bottom, edge],
+        ...(moreBelow ? [] : [["screen-bottom", vh - safeBottom - c.r.bottom, edge]]),
       ];
       for (const [side, g, min] of sg) {
         if (g < min - 0.5 && g > -2) {
