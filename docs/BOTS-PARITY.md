@@ -59,6 +59,10 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `CanChooseFolder` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CanSaveLargeFile` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CanSelfUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
+| `UpdateChannel` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
+| `SetUpdateChannel` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
+| `CheckBackToStable` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
+| `BackToStable` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `ChangePassphrase` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `ChannelAccess` | `call` |
 | `ChannelMembers` | `call` |

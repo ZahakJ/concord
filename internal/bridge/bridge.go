@@ -5493,6 +5493,14 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.ApplyUpdate()
 	case "CanSelfUpdate":
 		return b.CanSelfUpdate(), nil
+	case "UpdateChannel":
+		return b.UpdateChannel(), nil
+	case "SetUpdateChannel":
+		return nil, b.SetUpdateChannel(argStr(args, 0))
+	case "CheckBackToStable":
+		return b.CheckBackToStable()
+	case "BackToStable":
+		return nil, b.BackToStable()
 	case "RestartApp":
 		return nil, b.RestartApp()
 	case "CheckForUpdate":

@@ -140,6 +140,22 @@ git tag v0.9.0 && git push origin main v0.9.0
 scripts/publish-release.sh v0.9.0 notes.md      # notes file is optional
 ```
 
+**Dev builds** go to devices on the Dev update channel (Settings › Account ›
+About & updates). Tag `vX.Y.Z-dev.N`, where `vX.Y.Z` is the release it leads
+up to, and publish with `--dev`:
+
+```sh
+git tag v0.9.0-dev.1 && git push origin v0.9.0-dev.1
+scripts/publish-release.sh --dev v0.9.0-dev.1
+```
+
+It is built, checksummed and signed like a release, with the same key, and
+published as a prerelease that never becomes "latest", so Stable devices never
+see it. The site is not stamped. Asset names carry the version without the
+`v` (`concord-linux-amd64-0.9.0-dev.1`), which older builds cannot mistake for
+a release. A dev APK needs a `MOBILE_VERSION_CODE` above every earlier build's
+and below the release's, or Android will not install the release over it.
+
 The release notes live in `frontend/src/releases/vX.Y.Z.md`, and that file is
 the notes file to give `publish-release.sh`
 (`scripts/publish-release.sh v0.9.0 frontend/src/releases/v0.9.0.md`). The

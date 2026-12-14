@@ -1,0 +1,327 @@
+package bridge
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	appsvc "github.com/ZahakJ/concord/internal/app"
+)
+
+// The update channel. Stable never sees a prerelease; Dev takes the newest of
+// dev builds and releases by version, a dev build below its own release; a dev
+// build's manifest is held to the same signature as a release's; and the only
+// way down a version is the explicit Back to stable.
+
+// feed is a fake GitHub releases API: /latest, the list, and /tags/<tag>, with
+// each release's SHA256SUMS and signature served beside it.
+type feed struct {
+	latest    ghRelease
+	list      []ghRelease
+	sums, sig map[string][]byte // by tag
+	listHits  atomic.Int32
+	srv       *httptest.Server
+}
+
+func rel(tag string, pre bool, assets ...string) ghRelease {
+	r := ghRelease{TagName: tag, Prerelease: pre, HTMLURL: "https://example.invalid/" + tag}
+	for _, a := range assets {
+		r.Assets = append(r.Assets, struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		}{a, "https://example.invalid/dl/" + a})
+	}
+	return r
+}
+
+func newFeed(t *testing.T) *feed {
+	t.Helper()
+	f := &feed{sums: map[string][]byte{}, sig: map[string][]byte{}}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/releases/latest":
+			_ = json.NewEncoder(w).Encode(f.latest)
+		case p == "/releases":
+			f.listHits.Add(1)
+			_ = json.NewEncoder(w).Encode(f.list)
+		case strings.HasPrefix(p, "/releases/tags/"):
+			tag := strings.TrimPrefix(p, "/releases/tags/")
+			out := map[string]any{"tag_name": tag}
+			var assets []map[string]string
+			if _, ok := f.sums[tag]; ok {
+				assets = append(assets, map[string]string{"name": "SHA256SUMS", "browser_download_url": f.srv.URL + "/files/" + tag + "/SHA256SUMS"})
+			}
+			if _, ok := f.sig[tag]; ok {
+				assets = append(assets, map[string]string{"name": "SHA256SUMS.sig", "browser_download_url": f.srv.URL + "/files/" + tag + "/SHA256SUMS.sig"})
+			}
+			out["assets"] = assets
+			_ = json.NewEncoder(w).Encode(out)
+		case strings.HasPrefix(p, "/files/"):
+			parts := strings.Split(strings.TrimPrefix(p, "/files/"), "/")
+			if len(parts) == 2 && parts[1] == "SHA256SUMS" {
+				_, _ = w.Write(f.sums[parts[0]])
+			} else if len(parts) == 2 && parts[1] == "SHA256SUMS.sig" {
+				_, _ = w.Write(f.sig[parts[0]])
+			} else {
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(f.srv.Close)
+	saved := releaseAPI
+	releaseAPI = f.srv.URL + "/releases"
+	t.Cleanup(func() { releaseAPI = saved })
+	return f
+}
+
+// onChannel keeps the device's channel in a temp dir for one test.
+func onChannel(t *testing.T, ch string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "update-channel")
+	saved := channelFile
+	channelFile = func() (string, error) { return file, nil }
+	t.Cleanup(func() { channelFile = saved })
+	if err := setUpdateChannel(ch); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// withReleaseKey makes this build enforce signatures with a test key.
+func withReleaseKey(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	pub, sk, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := releasePubKeyFile
+	releasePubKeyFile = hex.EncodeToString(pub) + "\n"
+	t.Cleanup(func() { releasePubKeyFile = saved })
+	return sk
+}
+
+func TestVersionOrderAcrossDevAndStable(t *testing.T) {
+	order := []string{"v1.2.9", "v1.3.0-dev.1", "v1.3.0-dev.2", "v1.3.0-dev.10", "v1.3.0", "v1.3.1-dev.1", "v1.3.1"}
+	for i := range order {
+		for j := range order {
+			if got := semverLess(order[i], order[j]); got != (i < j) {
+				t.Errorf("semverLess(%s, %s) = %v, want %v", order[i], order[j], got, i < j)
+			}
+		}
+	}
+	for _, bad := range []string{"v1.3.0-dev", "v1.3.0-dev.0", "v1.3.0-dev.x", "v1.3.0-rc.1", "v1.3.0-dev.1.2", "v1.3.0-dev.+1", "v1.3.0+dev.1", "v1.3.0-DEV.1"} {
+		if isSemver(bad) {
+			t.Errorf("isSemver(%q) = true", bad)
+		}
+	}
+}
+
+func TestStableIgnoresPrereleases(t *testing.T) {
+	onChannel(t, channelStable)
+	f := newFeed(t)
+	f.latest = rel("v1.3.0", false)
+	f.list = []ghRelease{rel("v1.4.0-dev.2", true), rel("v1.3.0", false)}
+
+	if v := checkChannel("v1.2.0", updateChannel()); !v.Available || v.Latest != "v1.3.0" {
+		t.Fatalf("stable from v1.2.0: %+v, want v1.3.0", v)
+	}
+	if v := checkChannel("v1.3.0", updateChannel()); v.Available {
+		t.Fatalf("stable offered %s past the newest release", v.Latest)
+	}
+	if n := f.listHits.Load(); n != 0 {
+		t.Fatalf("stable read the full release list (%d times), where the prereleases are", n)
+	}
+	// Whatever /latest says, a prerelease there is not taken: not one with a
+	// dev tag, and not a release tag someone marked prerelease.
+	for _, r := range []ghRelease{rel("v1.4.0-dev.2", true), rel("v1.4.0-dev.2", false), rel("v1.4.0", true)} {
+		f.latest = r
+		if v := checkChannel("v1.3.0", channelStable); v.Available {
+			t.Fatalf("stable took %+v from /latest", r)
+		}
+	}
+	// A dev build on Stable waits for its own release rather than taking an
+	// older one.
+	f.latest = rel("v1.3.0", false)
+	if v := checkChannel("v1.4.0-dev.2", channelStable); v.Available {
+		t.Fatalf("stable offered a dev build the older %s", v.Latest)
+	}
+	f.latest = rel("v1.4.0", false)
+	if v := checkChannel("v1.4.0-dev.2", channelStable); !v.Available || v.Latest != "v1.4.0" {
+		t.Fatalf("a dev build on stable was not offered its release: %+v", v)
+	}
+}
+
+func TestDevTakesTheNewestOfDevAndStable(t *testing.T) {
+	onChannel(t, channelDev)
+	f := newFeed(t)
+	cases := []struct {
+		name string
+		list []ghRelease
+		cur  string
+		want string // "" = nothing offered
+	}{
+		{"a dev build newer than the release", []ghRelease{rel("v1.3.0", false), rel("v1.4.0-dev.1", true), rel("v1.4.0-dev.2", true)}, "v1.3.0", "v1.4.0-dev.2"},
+		{"the release supersedes its dev builds", []ghRelease{rel("v1.4.0-dev.2", true), rel("v1.4.0", false)}, "v1.4.0-dev.2", "v1.4.0"},
+		{"dev.10 is past dev.9", []ghRelease{rel("v1.4.0-dev.9", true), rel("v1.4.0-dev.10", true)}, "v1.4.0-dev.9", "v1.4.0-dev.10"},
+		{"already on the newest", []ghRelease{rel("v1.4.0-dev.2", true), rel("v1.3.0", false)}, "v1.4.0-dev.2", ""},
+		{"never down to an older release", []ghRelease{rel("v1.3.0", false)}, "v1.4.0-dev.2", ""},
+		{"a dev tag published as a release is nobody's", []ghRelease{rel("v1.3.0", false), rel("v1.5.0-dev.1", false)}, "v1.2.0", "v1.3.0"},
+		{"a release tag marked prerelease is nobody's", []ghRelease{rel("v1.3.0", false), rel("v1.5.0", true)}, "v1.2.0", "v1.3.0"},
+		{"a tag that is no version is skipped", []ghRelease{rel("v1.3.0", false), rel("v9.0.0-rc.1", true), rel("nightly", true)}, "v1.2.0", "v1.3.0"},
+	}
+	for _, c := range cases {
+		f.list = c.list
+		v := checkChannel(c.cur, updateChannel())
+		if c.want == "" {
+			if v.Available {
+				t.Errorf("%s: offered %s", c.name, v.Latest)
+			}
+			continue
+		}
+		if !v.Available || v.Latest != c.want {
+			t.Errorf("%s: got %+v, want %s", c.name, v, c.want)
+		}
+	}
+	// Drafts are not offered either (GitHub hides them from anonymous reads,
+	// and a draft here would be somebody's mistake).
+	d := rel("v1.6.0-dev.1", true)
+	d.Draft = true
+	f.list = []ghRelease{rel("v1.3.0", false), d}
+	if v := checkChannel("v1.3.0", channelDev); v.Available {
+		t.Fatalf("dev offered the draft %s", v.Latest)
+	}
+}
+
+func TestDevBuildSignatureIsCheckedLikeARelease(t *testing.T) {
+	sk := withReleaseKey(t)
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	f := newFeed(t)
+	const tag = "v1.4.0-dev.2"
+	const asset = "concord-linux-amd64-1.4.0-dev.2"
+	sums := []byte("aa11  " + asset + "\n")
+
+	f.sums[tag], f.sig[tag] = sums, ed25519.Sign(other, sums)
+	if _, err := fetchReleaseSumsFor("tags/" + tag); err != errBadReleaseSignature {
+		t.Fatalf("a dev manifest signed by another key: %v, want %v", err, errBadReleaseSignature)
+	}
+	delete(f.sig, tag)
+	if _, err := fetchReleaseSumsFor("tags/" + tag); err != errUnsignedRelease {
+		t.Fatalf("a dev manifest with no signature: %v, want %v", err, errUnsignedRelease)
+	}
+	f.sig[tag] = ed25519.Sign(sk, sums)
+	rs, err := fetchReleaseSumsFor("tags/" + tag)
+	if err != nil {
+		t.Fatalf("a correctly signed dev manifest: %v", err)
+	}
+	if got, err := sumForAsset(rs.sums, asset); err != nil || got != "aa11" {
+		t.Fatalf("sumForAsset = %q, %v", got, err)
+	}
+
+	// The asset is bound to its full version: a genuine dev asset re-uploaded
+	// under its release's tag is refused, here and by builds that predate the
+	// dev channel (they read no version out of a dev asset's name at all).
+	if err := vetReleaseAsset(tag, asset); err != nil {
+		t.Fatalf("the dev asset under its own tag: %v", err)
+	}
+	for _, a := range []string{asset, "concord-linux-amd64-v1.4.0-dev.2"} {
+		if err := vetReleaseAsset("v1.4.0", a); err != errAssetVersionSkew {
+			t.Fatalf("dev asset %s installable as v1.4.0: %v", a, err)
+		}
+	}
+	if old := assetVersionRe.FindString(asset); old != "" {
+		t.Fatalf("a pre-channel build would read %q out of %s", old, asset)
+	}
+	if err := vetReleaseAsset("v1.4.0-dev.3", asset); err != errAssetVersionSkew {
+		t.Fatalf("dev.2 asset installable as dev.3: %v", err)
+	}
+	// And a stable asset is not a dev build.
+	if err := vetReleaseAsset(tag, "concord-linux-amd64-v1.4.0"); err != errAssetVersionSkew {
+		t.Fatalf("a release asset installable as %s: %v", tag, err)
+	}
+}
+
+func TestPeersNeverCarryDevBuilds(t *testing.T) {
+	withReleaseKey(t)
+	nativeTrack(t, false)
+	o := appsvc.ReleaseOffer{PeerID: "p", Version: "v1.4.0-dev.2", Asset: "concord-linux-amd64-1.4.0-dev.2", Size: 1 << 20}
+	for _, cur := range []string{"v1.3.0", "v1.4.0-dev.1"} {
+		if err := vetPeerOffer("linux", "amd64", cur, o); err == nil {
+			t.Fatalf("a peer could hand %s the dev build %s", cur, o.Version)
+		}
+	}
+	ok := appsvc.ReleaseOffer{PeerID: "p", Version: "v1.4.0", Asset: "concord-linux-amd64-v1.4.0", Size: 1 << 20}
+	if err := vetPeerOffer("linux", "amd64", "v1.4.0-dev.2", ok); err != nil {
+		t.Fatalf("a dev build refused its release from a peer: %v", err)
+	}
+}
+
+func TestBackToStable(t *testing.T) {
+	file := onChannel(t, channelDev)
+	f := newFeed(t)
+	f.latest = rel("v1.3.0", false, "concord-linux-amd64-v1.3.0")
+	f.list = []ghRelease{rel("v1.4.0-dev.2", true), f.latest}
+
+	// The ordinary check never goes down, on either channel.
+	for _, ch := range []string{channelDev, channelStable} {
+		if v := checkChannel("v1.4.0-dev.2", ch); v.Available {
+			t.Fatalf("%s offered the downgrade to %s without being asked", ch, v.Latest)
+		}
+	}
+	// Back to stable does, to the newest release, and says so.
+	v := checkBackToStable("v1.4.0-dev.2")
+	if !v.Available || v.Latest != "v1.3.0" || !v.Downgrade || v.Channel != channelStable {
+		t.Fatalf("back to stable: %+v", v)
+	}
+	// It is for dev builds only: a release has nothing to go back to.
+	if v := checkBackToStable("v1.2.0"); v.Available {
+		t.Fatalf("back to stable offered %s to a release", v.Latest)
+	}
+	// ...and it takes releases only, whatever /latest says.
+	f.latest = rel("v1.4.0-dev.3", true)
+	if v := checkBackToStable("v1.4.0-dev.2"); v.Available {
+		t.Fatalf("back to stable took the prerelease %s", v.Latest)
+	}
+	// The newest release past the dev build is an ordinary step up.
+	f.latest = rel("v1.4.0", false)
+	if v := checkBackToStable("v1.4.0-dev.2"); !v.Available || v.Downgrade {
+		t.Fatalf("back to stable onto v1.4.0: %+v", v)
+	}
+
+	// The button itself: the channel is Stable afterwards, on any build.
+	b := &Bridge{}
+	if err := b.BackToStable(); err != nil {
+		t.Fatal(err)
+	}
+	if got := updateChannel(); got != channelStable {
+		t.Fatalf("channel after Back to stable = %q", got)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("the channel file is still there: %v", err)
+	}
+}
+
+func TestChannelFileOnlyDevMeansDev(t *testing.T) {
+	file := onChannel(t, channelStable)
+	for body, want := range map[string]string{"dev\n": channelDev, "dev": channelDev, "Dev": channelStable, "stable": channelStable, "dev2": channelStable, "": channelStable} {
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := updateChannel(); got != want {
+			t.Errorf("file %q reads as %q, want %q", body, got, want)
+		}
+	}
+	if err := setUpdateChannel("nightly"); err == nil {
+		t.Fatal("an unknown channel was accepted")
+	}
+}
