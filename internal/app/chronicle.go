@@ -145,10 +145,13 @@ const (
 // renders it as an offer to wait for Wi-Fi.
 var ErrChronicleMetered = errors.New("app: archive pages are fetched on Wi-Fi only")
 
-// errChronicleChunkMissing means no reachable member could serve a chunk. Kept
+// ErrChronicleUnavailable means no reachable member could serve a chunk. Kept
 // distinct from a decode failure: one is "ask again later", the other is "this
-// archive is damaged".
-var errChronicleChunkMissing = errors.New("app: no reachable member holds that page of the archive")
+// archive is damaged". Exported because it is not a failure the reader can act
+// on: the page exists, and whoever holds it is simply not connected right now.
+// The frontend shows it as a waiting state and asks again when a member
+// connects, rather than as an error.
+var ErrChronicleUnavailable = errors.New("app: no reachable member holds that page of the archive")
 
 // ---- the manifest ----
 
@@ -851,7 +854,7 @@ func (s *Service) fetchChronicleChunk(guildID, chunkID string) ([]byte, error) {
 		_ = s.store.SaveChronicleChunk(chunkID, ct, false)
 		return ct, nil
 	}
-	return nil, errChronicleChunkMissing
+	return nil, ErrChronicleUnavailable
 }
 
 // ---- the service API ----

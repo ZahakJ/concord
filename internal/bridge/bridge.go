@@ -3264,6 +3264,24 @@ func (b *Bridge) ImportArchive(dataB64, passphrase string) (appsvc.ArchiveStats,
 type ChronicleMessagesView struct {
 	Messages []appsvc.ChronicleMessageView `json:"messages"`
 	Metered  bool                          `json:"metered,omitempty"`
+	// Unavailable: no member who holds the page is connected. Not an error
+	// either; the feed waits and asks again when somebody connects.
+	Unavailable bool `json:"unavailable,omitempty"`
+}
+
+// chronicleMessagesView sorts an archive read into the view: the two outcomes
+// that are states rather than failures become fields, and only a real failure
+// stays an error.
+func chronicleMessagesView(msgs []appsvc.ChronicleMessageView, err error) (ChronicleMessagesView, error) {
+	switch {
+	case errors.Is(err, appsvc.ErrChronicleMetered):
+		return ChronicleMessagesView{Metered: true}, nil
+	case errors.Is(err, appsvc.ErrChronicleUnavailable):
+		return ChronicleMessagesView{Unavailable: true}, nil
+	case err != nil:
+		return ChronicleMessagesView{}, err
+	}
+	return ChronicleMessagesView{Messages: msgs}, nil
 }
 
 // AttachChronicle records a signed history archive against a guild. Owner-only.
@@ -3308,13 +3326,7 @@ func (b *Bridge) ChronicleMessages(guildID, channelID string, beforeNano int64, 
 		return ChronicleMessagesView{}, err
 	}
 	msgs, err := svc.ChronicleMessages(guildID, channelID, beforeNano, limit, allowMetered)
-	if errors.Is(err, appsvc.ErrChronicleMetered) {
-		return ChronicleMessagesView{Metered: true}, nil
-	}
-	if err != nil {
-		return ChronicleMessagesView{}, err
-	}
-	return ChronicleMessagesView{Messages: msgs}, nil
+	return chronicleMessagesView(msgs, err)
 }
 
 // ChronicleMessagesAfter is the archive page after a point (app
@@ -3325,13 +3337,7 @@ func (b *Bridge) ChronicleMessagesAfter(guildID, channelID string, afterNano int
 		return ChronicleMessagesView{}, err
 	}
 	msgs, err := svc.ChronicleMessagesAfter(guildID, channelID, afterNano, limit, allowMetered)
-	if errors.Is(err, appsvc.ErrChronicleMetered) {
-		return ChronicleMessagesView{Metered: true}, nil
-	}
-	if err != nil {
-		return ChronicleMessagesView{}, err
-	}
-	return ChronicleMessagesView{Messages: msgs}, nil
+	return chronicleMessagesView(msgs, err)
 }
 
 // SearchChronicle scans the archive pages this device holds, and reports how
