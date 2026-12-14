@@ -75,22 +75,23 @@ func (t overflowTracer) UndeliverableMessage(m *pubsub.Message) {
 		fn(*m.Topic, m.ReceivedFrom)
 	}
 }
-func (overflowTracer) AddPeer(peer.ID, protocol.ID)             {}
-func (overflowTracer) RemovePeer(peer.ID)                       {}
-func (overflowTracer) Join(string)                              {}
-func (overflowTracer) Leave(string)                             {}
-func (overflowTracer) Graft(peer.ID, string)                    {}
-func (overflowTracer) Prune(peer.ID, string)                    {}
-func (overflowTracer) ValidateMessage(*pubsub.Message)          {}
-func (overflowTracer) DeliverMessage(*pubsub.Message)           {}
-func (overflowTracer) RejectMessage(*pubsub.Message, string)    {}
-func (overflowTracer) DuplicateMessage(*pubsub.Message)         {}
-func (overflowTracer) ThrottlePeer(peer.ID)                     {}
-func (overflowTracer) RecvRPC(*pubsub.RPC)                      {}
-func (overflowTracer) SendRPC(*pubsub.RPC, peer.ID)             {}
-func (overflowTracer) DropRPC(*pubsub.RPC, peer.ID)             {}
-func (overflowTracer) OnNewOutboundStream(peer.ID, protocol.ID) {}
-func (overflowTracer) OnClosedOutboundStream(peer.ID)           {}
+func (overflowTracer) AddPeer(peer.ID, protocol.ID)                         {}
+func (overflowTracer) RemovePeer(peer.ID)                                   {}
+func (overflowTracer) Join(string)                                          {}
+func (overflowTracer) Leave(string)                                         {}
+func (overflowTracer) Graft(peer.ID, string)                                {}
+func (overflowTracer) Prune(peer.ID, string)                                {}
+func (overflowTracer) ValidateMessage(*pubsub.Message)                      {}
+func (overflowTracer) DeliverMessage(*pubsub.Message)                       {}
+func (overflowTracer) RejectMessage(*pubsub.Message, string)                {}
+func (overflowTracer) DuplicateMessage(*pubsub.Message)                     {}
+func (overflowTracer) ThrottlePeer(peer.ID)                                 {}
+func (overflowTracer) RecvRPC(*pubsub.RPC)                                  {}
+func (overflowTracer) SendRPC(*pubsub.RPC, peer.ID)                         {}
+func (overflowTracer) SendRPCCompleted(*pubsub.RPC, peer.ID, time.Duration) {}
+func (overflowTracer) DropRPC(*pubsub.RPC, peer.ID)                         {}
+func (overflowTracer) OnNewOutboundStream(peer.ID, protocol.ID)             {}
+func (overflowTracer) OnClosedOutboundStream(peer.ID)                       {}
 
 // TopicHandler receives a decrypted-elsewhere payload published to a topic,
 // along with the peer that authored it.
