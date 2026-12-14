@@ -291,26 +291,30 @@ func (b *Bridge) CheckBackToStable() (UpdateView, error) {
 }
 
 // backToStableFloor is the lowest release Back to stable may install on a dev
-// build cur: the recorded floor (the release the device left for Dev) or,
-// with none, the start of the minor line below cur's (for a vX.0.0 dev build,
-// the start of the previous major's last lines: vX-1.0.0). Without it,
-// whoever answers for the releases endpoint could hand a Dev user who presses
-// the button any release ever signed.
+// build cur: the higher of the recorded floor (the release the device left
+// for Dev) and the start of the minor line below cur's (for a vX.0.0 dev
+// build, vX-1.0.0). The line below alone bounds a device installed as a dev
+// build; the record keeps one that joined recently from going lower than the
+// release it left; and the higher of the two keeps a record from long ago
+// (joined at v1.4.0, now on v1.10.0-dev.3) from opening the way back to it.
+// Without a floor, whoever answers for the releases endpoint could hand a Dev
+// user who presses the button any release ever signed.
 func backToStableFloor(cur, floor string) (semver, bool) {
-	if f, ok := parseSemver(floor); ok && !f.IsDev() {
-		return f, true
-	}
 	c, ok := parseSemver(cur)
 	if !ok {
 		return semver{}, false
 	}
-	if c.Minor > 0 {
-		return semver{Major: c.Major, Minor: c.Minor - 1}, true
+	var line semver
+	switch {
+	case c.Minor > 0:
+		line = semver{Major: c.Major, Minor: c.Minor - 1}
+	case c.Major > 0:
+		line = semver{Major: c.Major - 1}
 	}
-	if c.Major > 0 {
-		return semver{Major: c.Major - 1}, true
+	if f, ok := parseSemver(floor); ok && !f.IsDev() && line.Less(f) {
+		return f, true
 	}
-	return semver{}, true
+	return line, true
 }
 
 func checkBackToStable(cur, floor string) UpdateView {

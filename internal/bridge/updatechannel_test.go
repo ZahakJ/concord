@@ -336,6 +336,10 @@ func TestBackToStableHasAFloor(t *testing.T) {
 	step("recorded: below the release it left", "v1.5.0-dev.2", "v1.4.2", "v1.4.1", false)
 	step("recorded: a later release", "v1.5.0-dev.2", "v1.4.2", "v1.4.3", true)
 	step("a junk record is no record", "v1.5.0-dev.2", "v1.4.2-dev.1", "v1.3.0", false)
+	// The floor is the higher of the two (review 29b): a device that joined
+	// at v1.4.0 and now runs v1.10.0-dev.3 goes no lower than v1.9.
+	step("an old record does not lower the line below", "v1.10.0-dev.3", "v1.4.0", "v1.8.5", false)
+	step("an old record, the line below", "v1.10.0-dev.3", "v1.4.0", "v1.9.0", true)
 
 	// Joining Dev records the release running; the record survives leaving
 	// Dev, and joining from a dev build keeps the one already there.
