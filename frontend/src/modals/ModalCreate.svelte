@@ -135,7 +135,7 @@
   {/if}
 
   <div class="actions">
-    <button class="ghost" onclick={onClose}>Cancel</button>
+    <button class="ghost cancel" onclick={onClose}>Cancel</button>
     <button class="primary" onclick={submit} disabled={!name.trim() || (!!initial && name.trim() === initial)}>{verb}</button>
   </div>
 </Modal>

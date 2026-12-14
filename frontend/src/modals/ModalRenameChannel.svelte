@@ -45,7 +45,7 @@
     <p class="slug-line" role="status">Will be renamed to <strong>#{final}</strong></p>
   {/if}
   <div class="actions">
-    <button class="ghost" onclick={onClose}>Cancel</button>
+    <button class="ghost cancel" onclick={onClose}>Cancel</button>
     <button class="primary" onclick={save} disabled={busy || !final || final === current}>Rename</button>
   </div>
 </Modal>

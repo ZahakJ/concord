@@ -119,7 +119,7 @@
       </p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
       <div class="actions">
-        <button type="button" class="ghost" onclick={onClose}>Cancel</button>
+        <button type="button" class="ghost cancel" onclick={onClose}>Cancel</button>
         <button type="button" class="primary" disabled={sending || !ready} onclick={apply} data-testid="look-apply">
           {sending ? "Applying…" : "Apply"}
         </button>
