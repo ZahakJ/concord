@@ -198,6 +198,9 @@ func launchOwnerUID() int { return launchsock.OwnerUID() }
 // symlink planted there would otherwise have us chmod, and serve from, a
 // directory of someone else's choosing.
 func serveLaunchSocket(runDir, addr string, mint func() string) (path string, stop func(), err error) {
+	if launchsock.RefusedUnderTest(runDir) {
+		return "", nil, errors.New("refusing the session's own runtime directory under go test")
+	}
 	if err := checkRuntimeDir(runDir); err != nil {
 		return "", nil, err
 	}

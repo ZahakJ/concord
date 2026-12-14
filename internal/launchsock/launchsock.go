@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -26,6 +28,32 @@ var (
 	OwnerUID        = os.Getuid
 )
 
+// The runtime directories this process started with: under go test, the
+// developer's live session, where a Concord of theirs may be listening.
+var (
+	startRunDir       = os.Getenv("XDG_RUNTIME_DIR")
+	startLocalAppData = os.Getenv("LOCALAPPDATA")
+)
+
+// RefusedUnderTest reports whether dir is a runtime directory that code under
+// go test never uses: the one the test binary inherited, or this user's
+// /run/user/<uid>. A test that forgot to give a runtime directory of its own
+// would otherwise reach the developer's running Concord through its launch
+// socket. Outside go test it is always false.
+func RefusedUnderTest(dir string) bool {
+	if !testing.Testing() || dir == "" {
+		return false
+	}
+	c := filepath.Clean(dir)
+	if startRunDir != "" && c == filepath.Clean(startRunDir) {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		return startLocalAppData != "" && strings.EqualFold(c, filepath.Join(startLocalAppData, "Concord"))
+	}
+	return c == filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
+}
+
 // UnixPrefix marks a CONCORD_WEB_ADDR that is a unix socket path; such a
 // listener has no launch socket.
 const UnixPrefix = "unix:"
@@ -33,7 +61,7 @@ const UnixPrefix = "unix:"
 // Client is an HTTP client for the launch socket of a Concord running
 // on addr, after the same checks openRunning makes; false when there is none.
 func Client(runDir, addr string) (*http.Client, bool) {
-	if runDir == "" || strings.HasPrefix(addr, UnixPrefix) {
+	if runDir == "" || strings.HasPrefix(addr, UnixPrefix) || RefusedUnderTest(runDir) {
 		return nil, false
 	}
 	if CheckRuntimeDir(runDir) != nil {

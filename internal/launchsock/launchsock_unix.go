@@ -37,4 +37,9 @@ func OwnedBy(fi os.FileInfo, uid int) bool {
 
 // RunDir is where the launch socket's directory goes: XDG_RUNTIME_DIR,
 // or nowhere.
-func RunDir() string { return os.Getenv("XDG_RUNTIME_DIR") }
+func RunDir() string {
+	if d := os.Getenv("XDG_RUNTIME_DIR"); !RefusedUnderTest(d) {
+		return d
+	}
+	return ""
+}

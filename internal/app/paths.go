@@ -25,12 +25,51 @@ const appDir = "concord"
 // directory without CONCORD_HOME set. The default is a real profile.
 var ErrNoHomeUnderTest = errors.New("app: no CONCORD_HOME set under go test; refusing to use the default data directory")
 
+// startConfigDir is the user's config directory as the process started:
+// under go test, the developer's own, where their real profile lives.
+var startConfigDir, _ = os.UserConfigDir()
+
+// insideRealProfile reports whether dir is, or lies inside, the default
+// profile directory of the user the process started as. A test that set
+// CONCORD_HOME there would read, write or erase a real profile.
+func insideRealProfile(dir string) bool {
+	if startConfigDir == "" {
+		return false
+	}
+	real := filepath.Join(startConfigDir, appDir)
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
+	for _, p := range []string{abs, resolvedOr(abs)} {
+		rel, err := filepath.Rel(resolvedOr(real), p)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+		rel, err = filepath.Rel(real, p)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvedOr(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
+
 // DataDir returns Concord's per-user data directory, creating it if needed.
 // It follows OS conventions via os.UserConfigDir (e.g. ~/.config/concord on
 // Linux). CONCORD_HOME overrides it, which is what lets us run several
 // isolated instances on one machine for local multi-peer testing.
 func DataDir() (string, error) {
 	if override := os.Getenv("CONCORD_HOME"); override != "" {
+		if testing.Testing() && insideRealProfile(override) {
+			return "", ErrNoHomeUnderTest
+		}
 		if err := os.MkdirAll(override, 0o700); err != nil {
 			return "", err
 		}
