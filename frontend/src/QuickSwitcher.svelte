@@ -337,7 +337,15 @@
     <!-- A combobox over a listbox: the highlighted result is announced as you
          arrow (aria-activedescendant) while the caret stays in the field. -->
     <div class="qs-input">
-      <Icon name="search" size={20} />
+      {#if S.isMobile}
+        <!-- On a phone this is a full-screen page: Back leaves it, as on every
+             other pushed page; the glass would be a second leading mark. -->
+        <button type="button" class="iconbtn qs-back" aria-label="Back" onclick={() => (S.quickSwitcher = false)}>
+          <Icon name="chevron" size={20} />
+        </button>
+      {:else}
+        <Icon name="search" size={20} />
+      {/if}
       {#if scopeChar}
         <span class="qs-chip">
           {SCOPE_NAME[scopeChar]}
@@ -355,7 +363,7 @@
         bind:this={inputEl}
         bind:value={query}
         oninput={onInput}
-        placeholder={scopeChar ? `Search ${SCOPE_NAME[scopeChar].toLowerCase()}` : "Jump to a conversation, person or action"}
+        placeholder={scopeChar ? `Search ${SCOPE_NAME[scopeChar].toLowerCase()}` : S.isMobile ? "Jump to…" : "Jump to a conversation, person or action"}
         aria-label="Jump to a conversation, person or action"
         onkeydown={onKeydown}
       />
@@ -604,20 +612,61 @@
     font-size: var(--fs-tiny);
     color: var(--text-faint);
   }
-  @media (max-width: 768px) {
-    .overlay {
-      padding-top: var(--safe-top, 0px);
-    }
-    .switcher {
-      width: 100%;
-      max-width: 100%;
-      border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-    }
-    .hit {
-      min-height: 48px;
-    }
-    .hint {
-      display: none;
-    }
+  /* The phone: a full-screen search page, not a card dropped from the top
+     (review section 27, slice 5). The bar is Back and the field; the scopes
+     are one row that scrolls sideways; the results fill what the keyboard
+     leaves. */
+  :global(:root[data-phone]) .overlay {
+    padding-top: 0;
+    background: var(--bg-elevated);
+    animation: none;
+  }
+  :global(:root[data-phone]) .switcher {
+    width: 100%;
+    max-width: 100%;
+    height: calc(100 * var(--dvh, 1vh) - var(--kb, 0px));
+    padding-top: var(--safe-top, 0px);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  :global(:root[data-phone]) .qs-input {
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2) 0 var(--sp-1);
+  }
+  :global(:root[data-phone]) .qs-input input {
+    font-size: var(--fs-body);
+  }
+  .qs-back {
+    flex: none;
+    inline-size: 44px;
+    block-size: 44px;
+  }
+  .qs-back :global(svg) {
+    transform: rotate(180deg);
+  }
+  :global([dir="rtl"]) .qs-back :global(svg) {
+    transform: none;
+  }
+  :global(:root[data-phone]) .scopes {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: var(--sp-3) var(--sp-edge, 16px) var(--sp-1);
+  }
+  :global(:root[data-phone]) .scope {
+    flex: none;
+    height: 32px;
+  }
+  :global(:root[data-phone]) .results {
+    flex: 1;
+    max-height: none;
+    padding-bottom: calc(8px + var(--safe-bottom, 0px));
+  }
+  :global(:root[data-phone]) .hit {
+    min-height: 48px;
+  }
+  :global(:root[data-phone]) .hint {
+    display: none;
   }
 </style>

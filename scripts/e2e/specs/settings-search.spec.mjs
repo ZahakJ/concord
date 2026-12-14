@@ -49,7 +49,7 @@ test("search jumps to a row on another page and lights it (desktop)", async ({ w
 
   step("nothing matching says so");
   await box2.fill("zzqqxx");
-  await app.dialog().getByText("Nothing in Settings matches").waitFor();
+  await app.dialog().getByText("Nothing matches “zzqqxx”").waitFor();
   assert.deepEqual(app.errors, [], app.errors.join("\n"));
 });
 
