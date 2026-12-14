@@ -179,7 +179,7 @@ export function replaceNotice(chronicle, exportGuild = "") {
   const n = chronicle.messages || 0;
   const has = `This guild already carries “${name}” (${fmtCount(n)} ${n === 1 ? "message" : "messages"}).`;
   if (sameExport(chronicle, exportGuild)) {
-    return `${has} Importing the same server again updates it in place: its channels and threads are reused, nothing is made twice, and files already here are kept rather than stored again.`;
+    return `${has} Importing the same server again updates it in place: its channels and threads are reused, nothing is made twice, and files already here are kept rather than stored again. Members' links to their old personas carry over wherever the persona's name and picture are unchanged.`;
   }
   return `${has} Importing replaces it: that history stops being readable here, and the channels it created stay, empty of it.`;
 }
@@ -437,6 +437,11 @@ export function resultLines(res) {
     out.push(`${fmtCount(res.attachmentsSealed)} attachments · ${fmtBytes(res.attachmentBytesSealed)}`);
   if (res.attachmentsReused > 0)
     out.push(`${fmtCount(res.attachmentsReused)} of them already here from the earlier import, kept rather than stored again`);
+  if (res.linksCarried > 0) out.push(`${plural(res.linksCarried, "member link")} carried to the updated archive`);
+  if (res.linksDropped > 0)
+    out.push(
+      `${plural(res.linksDropped, "member link")} not carried: the persona's name or picture changed in the new export, so the member is asked to claim again`,
+    );
   if (res.placeholders > 0) out.push(`${fmtCount(res.placeholders)} files named but not carried`);
   if (res.emojiImported > 0) out.push(`${fmtCount(res.emojiImported)} custom emoji`);
   if (res.skippedByPolicy > 0) out.push(`${fmtCount(res.skippedByPolicy)} left out by the policy`);
