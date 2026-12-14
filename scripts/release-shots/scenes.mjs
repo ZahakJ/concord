@@ -679,6 +679,84 @@ export const SCENES = [
       }
     },
   },
+
+  // ---- 0.69.14 --------------------------------------------------------------
+  {
+    version: "0.69.14",
+    name: "settings-lists",
+    phone: true,
+    async run(k) {
+      const [maya, tomas, lina, jonas, priya] = await k.cast(["maya", "tomas", "lina", "jonas", "priya"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina, jonas, priya], channels: ["mixing", "scripts", "schedule"] });
+      const roles = {};
+      // Each its own position: roles that tie on position come back in no fixed order.
+      const list = [["Producers", "#d9534f"], ["Sound", "#e0803a"], ["Editors", "#3a8ee0"], ["Writers", "#8e5bd9"], ["Guests", "#7a8a99"]];
+      for (const [i, [name, color]] of list.entries()) {
+        roles[name] = await maya.rpc("UpsertRole", g.id, "", name, color, 0, list.length - i);
+      }
+      for (const [who, r] of [[tomas, "Producers"], [tomas, "Sound"], [jonas, "Sound"], [lina, "Editors"], [priya, "Producers"], [lina, "Writers"]]) {
+        await maya.rpc("AssignRole", g.id, who.fingerprint, roles[r], true);
+      }
+      for (const theme of k.THEMES) {
+        for (const phone of [false, true]) {
+          const m = await k.open(maya, { theme, viewport: phone ? "phone" : { width: 1280, height: 820 }, quiet: [g.id] });
+          if (phone) await m.openGuild("Northwind");
+          else await m.openChannel("general", "Northwind");
+          await m.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
+          await m.dialog().getByRole("button", { name: /^Roles/ }).first().click();
+          const d = m.dialog();
+          await d.getByRole("searchbox", { name: "Search roles" }).waitFor();
+          await d.locator(".k-row", { hasText: "Writers" }).first().waitFor();
+          await m.page.evaluate(() => document.activeElement?.blur());
+          let box = { x: 0, y: 0, width: 390, height: 844 };
+          if (!phone) {
+            // The Roles pane: the settings rail runs off the box's foot.
+            const db = await d.boundingBox();
+            const sb = await d.getByRole("searchbox", { name: "Search roles" }).boundingBox();
+            const lb = await d.locator(".k-row").last().boundingBox();
+            const hb = await d.getByRole("heading", { name: "Roles" }).first().boundingBox().catch(() => null);
+            const x = Math.min(sb.x, hb ? hb.x : sb.x) - 24;
+            box = { x, y: db.y, width: db.x + db.width - x, height: lb.y + lb.height + 28 - db.y };
+          }
+          await k.capture(m, "settings-lists", box, { phone, settle: 900 });
+          await m.close();
+        }
+      }
+    },
+  },
+  {
+    version: "0.69.14",
+    name: "eastern-digits",
+    async run(k) {
+      const [maya, lina, tomas] = await k.cast(["maya", "lina", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, lina, tomas], channels: ["design"] });
+      const ch = g.channels.design;
+      await lina.send(ch, "صباح الخير! النسخة الجديدة من الشعار جاهزة");
+      await tomas.send(ch, "Looks great. Can we ship it on the 14th?");
+      await lina.send(ch, "نعم، يوم ١٤ مناسب جدا");
+      await maya.send(ch, "Perfect, I'll book the studio for 10:30");
+      {
+        const w = await k.open(maya, { theme: k.THEMES[0], viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await w.openChannel("design", "Northwind");
+        await w.waitForMessage("book the studio");
+        await w.page.waitForTimeout(1500);
+        await w.close();
+      }
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id], prefs: { easternDigits: true } });
+        await m.openChannel("design", "Northwind");
+        await m.waitForMessage("book the studio");
+        await k.waitFor(async () => /[٠-٩]/.test((await m.page.locator(".msg .time").first().textContent()) || ""), { message: "Eastern digits in the times" });
+        await m.page.waitForTimeout(600);
+        const first = await m.page.locator(".msg", { hasText: "صباح الخير" }).first().boundingBox();
+        const last = await m.page.locator(".msg", { hasText: "book the studio" }).first().boundingBox();
+        const feed = await m.page.locator(".feed").first().boundingBox();
+        const y = first.y - 16;
+        await k.capture(m, "eastern-digits", { x: feed.x, y, width: Math.min(feed.width, 760), height: last.y + last.height + 16 - y }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
