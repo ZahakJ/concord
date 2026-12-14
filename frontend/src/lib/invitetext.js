@@ -30,3 +30,80 @@ export function inviteCodeIn(text) {
   for (const m of t.matchAll(/[A-Za-z0-9_-]{80,}={0,2}/g)) if (m[0].length > best.length) best = m[0];
   return best || t;
 }
+
+function b64url(s) {
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function uvarint(b, i) {
+  let x = 0,
+    s = 1;
+  for (;;) {
+    if (i >= b.length) throw new Error("truncated");
+    const c = b[i++];
+    x += (c & 0x7f) * s;
+    if (c < 0x80) return [x, i];
+    s *= 128;
+  }
+}
+
+// Read the guild id + name straight out of a code, so a screen can
+// show WHERE the invite leads before anything touches the network. Mirrors
+// internal/app/invitecode.go: "CI1" + base64url(flag, gid, name, …) for
+// compact codes, base64url(JSON{g,n,p,…}) for legacy ones. We only peek at
+// the first two fields; the server remains the authority on validity — a
+// decode failure here never blocks joining, it just means no preview.
+export function peekInvite(t) {
+  try {
+    // A personal invite ("CP1", PERSONAL-INVITES 2.2) is a version byte
+    // and then the same body, so the same two fields lead it.
+    const personal = t.startsWith("CP1");
+    if (t.startsWith("CI1") || personal) {
+      let b = b64url(t.slice(3));
+      if (personal) {
+        if (b[0] !== 1) return null;
+        b = b.subarray(1);
+      }
+      const flag = b[0];
+      if (flag !== 0 && flag !== 1) return null;
+      let [len, i] = uvarint(b, 1);
+      if (i + len > b.length) return null;
+      const gid =
+        flag === 1
+          ? Array.from(b.slice(i, i + len), (x) => x.toString(16).padStart(2, "0")).join("")
+          : new TextDecoder().decode(b.slice(i, i + len));
+      i += len;
+      let nlen;
+      [nlen, i] = uvarint(b, i);
+      if (i + nlen > b.length) return null;
+      return { id: gid, name: new TextDecoder().decode(b.slice(i, i + nlen)), personal };
+    }
+    if (t.length > 80 && !/\s/.test(t)) {
+      const j = JSON.parse(new TextDecoder().decode(b64url(t)));
+      if (j && typeof j.g === "string" && j.g && j.p) return { id: j.g, name: j.n || "" };
+    }
+  } catch {
+    /* not a decodable code */
+  }
+  return null;
+}
+
+
+// personalCodeFromURL is the code in a concord://join?c=CP1… link (any case,
+// with or without the slashes), or "".
+export function personalCodeFromURL(url) {
+  const u = String(url || "").trim();
+  if (!/^concord:(\/\/)?join\b/i.test(u)) return "";
+  const q = u.split("?")[1] || "";
+  const m = /(?:^|&)c=([^&#]+)/.exec(q);
+  if (!m) return "";
+  let c = "";
+  try {
+    c = decodeURIComponent(m[1]);
+  } catch {
+    return "";
+  }
+  return /^CP1[A-Za-z0-9_-]{8,2045}$/.test(c) ? c : "";
+}

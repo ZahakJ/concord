@@ -14,6 +14,7 @@
 import { S, jumpToChannel, signOut } from "./state.svelte.js";
 import { api } from "./api.js";
 import { conversationFromURL, isConversationLink } from "./openlink.js";
+import { personalCodeFromURL } from "./invitetext.js";
 
 // linkCodeFrom extracts a link code from scanned/pasted text: a concord://link
 // URL or a raw CL1… code. Returns "" when it's neither.
@@ -67,6 +68,15 @@ function handleURL(url) {
     return;
   }
 
+  // A personal invite (PERSONAL-INVITES 4.3). Opening one does nothing a
+  // person did not choose: it fills in the Join dialog, and joining, then
+  // linking, each take their own press.
+  const join = personalCodeFromURL(u);
+  if (join) {
+    openJoinCode(join);
+    return;
+  }
+
   const code = /^concord:\/\/link/i.test(u) ? linkCodeFrom(u) : "";
   if (!code) return;
   // Stash for the Login screen; it consumes this via $effect. Already signed in
@@ -95,6 +105,24 @@ function handleURL(url) {
   S.pendingLinkCode = code;
 }
 
+// openJoinCode puts a personal invite in front of the person: the Join
+// dialog once signed in, or the first-run screen's note before that.
+export function openJoinCode(code) {
+  if (!code) return;
+  if (S.ready) S.modal = { kind: "join", code };
+  else S.pendingJoinCode = code;
+}
+
+// takeHeldJoin asks the core for a join link the operating system handed
+// it (the desktop's scheme handler, main_web.go), once.
+export async function takeHeldJoin() {
+  try {
+    openJoinCode(await api.takeJoinCode());
+  } catch {
+    /* an older core, or not answering yet */
+  }
+}
+
 // Restore a link code held across the sign-out reload above.
 async function resumeStashedLink() {
   try {
@@ -110,6 +138,7 @@ async function resumeStashedLink() {
 // including the desktop shell, since the sign-out reload is the same there.
 export async function initDeepLinks() {
   resumeStashedLink();
+  takeHeldJoin();
   const app = window.Capacitor?.Plugins?.App;
   if (!app) return;
   try {

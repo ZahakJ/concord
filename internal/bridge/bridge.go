@@ -59,6 +59,12 @@ type Bridge struct {
 	// login screen (pagevalues.go). Guarded by mu.
 	heldLinkCode string
 	heldLinkAt   time.Time
+	// heldJoinCode: a personal invite from a concord://join link the OS
+	// handed this process, waiting for the page (pagevalues.go).
+	heldJoinCode string
+	heldJoinAt   time.Time
+	// OnJoinLink is told that a join link is waiting; the page then takes it.
+	OnJoinLink func()
 	// sendClaims: which open page is sending which waiting message
 	// (pagevalues.go ClaimSends). Memory only.
 	sendClaims map[string]SendClaim
@@ -5192,6 +5198,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, nil
 	case "TakeLinkCode":
 		return b.TakeLinkCode(), nil
+	case "TakeJoinCode":
+		return b.TakeJoinCode(), nil
 	case "SetBootstrap":
 		return nil, b.SetBootstrap(argStr(args, 0))
 	case "SetBootstrapLive":

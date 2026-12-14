@@ -101,15 +101,20 @@ func registerLinux(dir, target, dataHome string) {
 		"Type=Application\n" +
 		"Name=Concord\n" +
 		"Comment=Serverless end-to-end-encrypted chat\n" +
-		"Exec=" + target + "\n" +
+		// %u: a concord:// link the desktop opens arrives as the argument
+		// (PERSONAL-INVITES 4.3), and MimeType claims the scheme for it.
+		"Exec=" + target + " %u\n" +
 		"Icon=" + iconPath + "\n" +
 		"Terminal=false\n" +
 		"Categories=Network;InstantMessaging;\n" +
-		"StartupWMClass=concord\n"
+		"StartupWMClass=concord\n" +
+		"MimeType=x-scheme-handler/concord;\n"
 	_ = os.WriteFile(filepath.Join(appsDir, "concord.desktop"), []byte(desktop), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, ".version"), []byte(version.Version), 0o644)
 	// Refresh menu caches where the tool exists (best-effort, silent).
 	_ = exec.Command("update-desktop-database", appsDir).Run()
+	// And make it the scheme's handler for this user, where the tool exists.
+	_ = exec.Command("xdg-mime", "default", "concord.desktop", "x-scheme-handler/concord").Run()
 }
 
 // uninstallHelp is the --uninstall line of the desktop build's --help.

@@ -249,8 +249,27 @@ func (s *Service) PersonalInviteAccept(guildID, iid string) error {
 	if err := s.savePinvJoin(j); err != nil {
 		return err
 	}
+	s.adoptPersona(b)
 	s.emitGuildUpdate()
 	return nil
+}
+
+// adoptPersona gives a new account the persona's name and portrait at the
+// consent (PERSONAL-INVITES 4.4 step 4); both stay the member's to change.
+// An account that already has a name keeps its profile as it is. Best effort:
+// the link stands whether or not the profile takes.
+func (s *Service) adoptPersona(b personalBlock) {
+	// The stored name, not DisplayName, which stands a fingerprint stub in
+	// for a name never set.
+	if stored, _ := s.store.GetSetting("display_name"); strings.TrimSpace(stored) != "" || b.Name == "" {
+		return
+	}
+	p := s.selfProfileFields()
+	p.Name = b.Name
+	if p.Avatar == "" && b.Avatar != "" && validImageDataURI(b.Avatar, maxAvatarBytes) {
+		p.Avatar = b.Avatar
+	}
+	_ = s.SetProfile(p)
 }
 
 // PersonalInviteDecline is "Join without my history": nothing is sent, and

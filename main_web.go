@@ -75,7 +75,10 @@ Environment:
 ` + appEnvHelp
 
 func main() {
-	if done, code := cli.Parse(flag.NewFlagSet("concord", flag.ContinueOnError), os.Args[1:],
+	// The OS starts the app with a concord:// link as an argument when one is
+	// opened (the scheme is registered at self-install).
+	args, joinLink := cli.SplitJoinLink(os.Args[1:])
+	if done, code := cli.Parse(flag.NewFlagSet("concord", flag.ContinueOnError), args,
 		flavour, usage, os.Stdout, os.Stderr); done {
 		os.Exit(code)
 	}
@@ -89,6 +92,10 @@ func main() {
 	// the launcher used to start a second process, which opened the same
 	// data directory and then failed to bind the port. The running one's
 	// launch socket hands out a fresh code, and the window opens on that.
+	// A join link goes to the running one first, then its window opens.
+	if joinLink != "" {
+		sendJoinRunning(os.Getenv("XDG_RUNTIME_DIR"), addr, joinLink)
+	}
 	if url, ok := openRunning(os.Getenv("XDG_RUNTIME_DIR"), addr); ok {
 		if os.Getenv("CONCORD_NO_OPEN") == "" {
 			openBrowserNow(url)
@@ -151,6 +158,10 @@ func main() {
 	// zenity, osascript, PowerShell). Found on first use, opened only on a
 	// click; the in-app browser is the fallback (internal/pathpick).
 	b.FindChooser = pathpick.Native
+	holdJoinLink = b.HoldJoinCode
+	if joinLink != "" {
+		b.HoldJoinCode(joinLink)
+	}
 	srv := httpapi.NewWith(b, false, httpapi.WithAuthToken(token),
 		httpapi.WithRevoke(func() { _ = b.CancelLinkOffer() }),
 		httpapi.WithTokenRotated(func(rotated string) {
