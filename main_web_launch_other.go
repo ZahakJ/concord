@@ -47,6 +47,10 @@ func checkRuntimeDir(dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("XDG_RUNTIME_DIR %s is not a directory", dir)
 	}
+	if runtime.GOOS == "windows" {
+		home, _ := os.UserHomeDir()
+		return checkProfileDir(dir, home)
+	}
 	return nil
 }
 
