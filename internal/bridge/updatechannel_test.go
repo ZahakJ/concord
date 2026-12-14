@@ -92,7 +92,7 @@ func onChannel(t *testing.T, ch string) string {
 	saved := channelFile
 	channelFile = func() (string, error) { return file, nil }
 	t.Cleanup(func() { channelFile = saved })
-	if err := setUpdateChannel(ch); err != nil {
+	if err := setUpdateChannel(ch, "dev"); err != nil {
 		t.Fatal(err)
 	}
 	return file
@@ -279,22 +279,22 @@ func TestBackToStable(t *testing.T) {
 		}
 	}
 	// Back to stable does, to the newest release, and says so.
-	v := checkBackToStable("v1.4.0-dev.2")
+	v := checkBackToStable("v1.4.0-dev.2", "")
 	if !v.Available || v.Latest != "v1.3.0" || !v.Downgrade || v.Channel != channelStable {
 		t.Fatalf("back to stable: %+v", v)
 	}
 	// It is for dev builds only: a release has nothing to go back to.
-	if v := checkBackToStable("v1.2.0"); v.Available {
+	if v := checkBackToStable("v1.2.0", ""); v.Available {
 		t.Fatalf("back to stable offered %s to a release", v.Latest)
 	}
 	// ...and it takes releases only, whatever /latest says.
 	f.latest = rel("v1.4.0-dev.3", true)
-	if v := checkBackToStable("v1.4.0-dev.2"); v.Available {
+	if v := checkBackToStable("v1.4.0-dev.2", ""); v.Available {
 		t.Fatalf("back to stable took the prerelease %s", v.Latest)
 	}
 	// The newest release past the dev build is an ordinary step up.
 	f.latest = rel("v1.4.0", false)
-	if v := checkBackToStable("v1.4.0-dev.2"); !v.Available || v.Downgrade {
+	if v := checkBackToStable("v1.4.0-dev.2", ""); !v.Available || v.Downgrade {
 		t.Fatalf("back to stable onto v1.4.0: %+v", v)
 	}
 
@@ -307,8 +307,63 @@ func TestBackToStable(t *testing.T) {
 		t.Fatalf("channel after Back to stable = %q", got)
 	}
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
-		t.Fatalf("the channel file is still there: %v", err)
+		t.Fatalf("a device with no floor kept a channel file: %v", err)
 	}
+}
+
+// Review 29, U1. Back to stable goes down one step: to the release the
+// device left when it joined Dev, never below it. A device installed as a
+// dev build, with no such record, goes no further than one minor line below
+// its own.
+func TestBackToStableHasAFloor(t *testing.T) {
+	f := newFeed(t)
+	f.latest = rel("v0.3.0", false, "concord-linux-amd64-v0.3.0")
+
+	step := func(name, cur, floor, latest string, want bool) {
+		t.Helper()
+		f.latest = rel(latest, false, "concord-linux-amd64-"+latest)
+		if v := checkBackToStable(cur, floor); v.Available != want {
+			t.Errorf("%s: %s back to %s (floor %q): available=%v, want %v", name, cur, latest, floor, v.Available, want)
+		}
+	}
+	step("the review's repro: no record, far below", "v1.5.0-dev.2", "", "v0.3.0", false)
+	step("no record, one minor line below", "v1.5.0-dev.2", "", "v1.4.7", true)
+	step("no record, two minor lines below", "v1.5.0-dev.2", "", "v1.3.9", false)
+	step("no record, its own release", "v1.5.0-dev.2", "", "v1.5.0", true)
+	step("no record, x.0 dev: the previous major's line only", "v2.0.0-dev.1", "", "v1.9.3", true)
+	step("no record, x.0 dev: two majors down", "v2.0.0-dev.1", "", "v0.9.3", false)
+	step("recorded: the release it left", "v1.5.0-dev.2", "v1.4.2", "v1.4.2", true)
+	step("recorded: below the release it left", "v1.5.0-dev.2", "v1.4.2", "v1.4.1", false)
+	step("recorded: a later release", "v1.5.0-dev.2", "v1.4.2", "v1.4.3", true)
+	step("a junk record is no record", "v1.5.0-dev.2", "v1.4.2-dev.1", "v1.3.0", false)
+
+	// Joining Dev records the release running; the record survives leaving
+	// Dev, and joining from a dev build keeps the one already there.
+	file := onChannel(t, channelStable)
+	if err := setUpdateChannel(channelDev, "v1.4.2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := channelFloor(); got != "v1.4.2" {
+		t.Fatalf("floor after joining Dev from v1.4.2 = %q", got)
+	}
+	if err := setUpdateChannel(channelStable, "v1.5.0-dev.2"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ch := channelFloor(), updateChannel(); got != "v1.4.2" || ch != channelStable {
+		t.Fatalf("after leaving Dev: floor %q channel %q", got, ch)
+	}
+	if err := setUpdateChannel(channelDev, "v1.5.0-dev.2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := channelFloor(); got != "v1.4.2" {
+		t.Fatalf("rejoining from a dev build moved the floor to %q", got)
+	}
+	// The floor is read by the RPC the button uses.
+	f.latest = rel("v1.4.1", false, "concord-linux-amd64-v1.4.1")
+	if v := checkBackToStable("v1.5.0-dev.2", channelFloor()); v.Available {
+		t.Fatalf("Back to stable went below the recorded floor: %+v", v)
+	}
+	_ = file
 }
 
 func TestChannelFileOnlyDevMeansDev(t *testing.T) {
@@ -321,7 +376,7 @@ func TestChannelFileOnlyDevMeansDev(t *testing.T) {
 			t.Errorf("file %q reads as %q, want %q", body, got, want)
 		}
 	}
-	if err := setUpdateChannel("nightly"); err == nil {
+	if err := setUpdateChannel("nightly", "v1.0.0"); err == nil {
 		t.Fatal("an unknown channel was accepted")
 	}
 }

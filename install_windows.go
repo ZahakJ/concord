@@ -103,40 +103,11 @@ func installedVersion() string {
 	return v
 }
 
-// semverLess mirrors the updater's comparison (vX.Y.Z; anything unparseable
-// compares as "not less", so dev builds always reinstall).
-func semverLess(a, b string) bool {
-	parse := func(v string) ([3]int, bool) {
-		var out [3]int
-		v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-		parts := strings.Split(v, ".")
-		if len(parts) != 3 {
-			return out, false
-		}
-		for i, p := range parts {
-			n := 0
-			for _, c := range p {
-				if c < '0' || c > '9' {
-					return out, false
-				}
-				n = n*10 + int(c-'0')
-			}
-			out[i] = n
-		}
-		return out, true
-	}
-	pa, ok1 := parse(a)
-	pb, ok2 := parse(b)
-	if !ok1 || !ok2 {
-		return false
-	}
-	for i := 0; i < 3; i++ {
-		if pa[i] != pb[i] {
-			return pa[i] < pb[i]
-		}
-	}
-	return false
-}
+// semverLess is version.Less: the updater's ordering, dev builds included
+// (a dev build sorts below its own release), so the downgrade guard holds
+// whichever side is a dev build. Anything unparseable compares as "not
+// less", so an unstamped local build always reinstalls.
+func semverLess(a, b string) bool { return version.Less(a, b) }
 
 // copySelf places our own bytes at target, swapping atomically so it works
 // even when target is a RUNNING instance (rename-the-running-image is legal

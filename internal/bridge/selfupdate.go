@@ -156,7 +156,7 @@ func (b *Bridge) ApplyUpdate() error {
 // installs the newest release in place even when it is older. The channel
 // changes first, so a failed install still leaves the device on Stable.
 func (b *Bridge) BackToStable() error {
-	if err := setUpdateChannel(channelStable); err != nil {
+	if err := setUpdateChannel(channelStable, version.Version); err != nil {
 		return err
 	}
 	if !isDevVersion(version.Version) {
