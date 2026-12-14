@@ -140,6 +140,10 @@ type ChatImportResult struct {
 	// AttachmentsReused is how many files the archive this import replaced
 	// already held, byte for byte, and kept rather than storing again.
 	AttachmentsReused int64 `json:"attachmentsReused"`
+	// LinksCarried and LinksDropped are the owner's link entries carried to
+	// the new archive, and those that could not be (chronlink_carry.go).
+	LinksCarried int `json:"linksCarried"`
+	LinksDropped int `json:"linksDropped"`
 }
 
 // ChatImportStatus is what the polling RPC answers.
@@ -471,9 +475,11 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	// files as that archive holds them, by source message id, so a file that
 	// is already here is reused rather than sealed and stored a second time
 	// (reuse.go).
-	_, prevManifest, hadPrev := s.currentArchive(guildID)
+	prevID, prevManifest, hadPrev := s.currentArchive(guildID)
+	var prevMap *authorMap
 	if hadPrev {
 		acc.prevTokens = s.archiveTokensByMessage(prevManifest)
+		prevMap, _ = s.loadAuthorMap(guildID)
 	}
 	s.setPhase(job, PhaseReading, "", 0, est.Messages)
 	if err := s.readChatExport(job, stats, acc, est.Messages); err != nil {
@@ -509,11 +515,16 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	if err := s.AttachChronicle(guildID, raw, chunks); err != nil {
 		return nil, err
 	}
+	var carry LinkCarry
 	// The archive this one replaced: its pages, and the files only it
 	// named, are let go on this device (reuse.go). Everything the new
 	// archive reused is kept.
 	if hadPrev {
 		s.releaseReplacedArchive(guildID, prevManifest, acc.prevTokens, chunks, acc.blobIDs)
+		if acc.dir != "" {
+			_, _ = s.ChronicleLocateExport(guildID, acc.dir)
+		}
+		carry, _ = s.carryLinksOver(guildID, prevID, prevManifest, prevMap)
 	}
 
 	// What is actually held, not what was written: every picture and file
@@ -538,6 +549,8 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		AttachmentsStored:     int64(stored),
 		AttachmentsMissing:    max(0, int64(len(acc.blobIDs)-stored)),
 		AttachmentsReused:     acc.reused,
+		LinksCarried:          carry.Carried,
+		LinksDropped:          carry.Dropped,
 		AttachmentBytesSealed: acc.sealedBytes,
 		Placeholders:          acc.placeholders,
 		Channels:              len(channels),

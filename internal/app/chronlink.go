@@ -995,6 +995,9 @@ func (s *Service) claimSets(guildID string) (pend, expired []pendingClaim) {
 	}
 	v := s.guildLinkView(guildID)
 	now := time.Now().Unix()
+	var curM chronicleManifest
+	var curID string
+	var haveCur bool
 	for _, r := range rows {
 		c, err := decodeLinkClaim(r.Raw)
 		if err != nil || c.Guild != guildID || c.ID != r.ClaimID || identity.FingerprintOf(c.Key) != r.KeyFpr {
@@ -1009,7 +1012,20 @@ func (s *Service) claimSets(guildID string) (pend, expired []pendingClaim) {
 			continue
 		}
 		if c.Chronicle != v.Chronicle {
-			continue // made against an archive this guild no longer shows
+			// Made against an archive this guild no longer shows: kept only
+			// if that archive was this guild's and the current one has the
+			// claimed persona, byte for byte (chronlink_carry.go).
+			if !haveCur {
+				curM, curID, haveCur = s.guildChronicle(guildID)
+			}
+			moved, ok := c, false
+			if haveCur && curID == v.Chronicle {
+				moved, ok = s.carriedClaim(guildID, c, curM, curID)
+			}
+			if !ok {
+				continue
+			}
+			c = moved
 		}
 		p := pendingClaim{Claim: c, Raw: r.Raw, Created: r.Created}
 		switch {
