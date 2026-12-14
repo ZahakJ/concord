@@ -89,7 +89,10 @@ func vetPeerOffer(goos, goarch, current string, o appsvc.ReleaseOffer) error {
 	if !releaseSigned() {
 		return errPeerNoKey
 	}
-	if !isSemver(current) || !isSemver(o.Version) {
+	// Peers carry releases only. A dev build is signed with the same key, so
+	// the signature cannot tell a Stable device it was not asked for; the
+	// version can, and no peer gets to choose the channel.
+	if !isSemver(current) || !isStableVersion(o.Version) {
 		return errPeerNotSemver
 	}
 	if !semverLess(current, o.Version) {
@@ -319,6 +322,9 @@ var seedMu sync.Mutex
 // bytes (every peer downloads the lot and fails the checksum), and after the
 // restart the size never matches again, so it never seeds at all.
 func recordServableRelease(exe, ver, asset string, rs releaseSums) {
+	if !isStableVersion(ver) {
+		return // dev builds are not passed on to peers (see vetPeerOffer)
+	}
 	dir, err := appsvc.DataDir()
 	if err != nil {
 		return
@@ -370,7 +376,7 @@ func saveServable(dir string, m appsvc.ReleaseManifest) {
 // instead (see installFromPeer).
 func adoptOwnRelease() {
 	cur := version.Version
-	if !isSemver(cur) {
+	if !isStableVersion(cur) {
 		return
 	}
 	dir, err := appsvc.DataDir()

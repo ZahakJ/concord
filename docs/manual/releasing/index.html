@@ -131,6 +131,17 @@ the rare case where you want CI-built Windows and macOS desktop apps.</p>
 <pre data-lang="sh"><code class="language-sh">scripts/stamp-site.sh v0.9.0 &amp;&amp; git commit -am &quot;Point the site at v0.9.0&quot;
 git tag v0.9.0 &amp;&amp; git push origin main v0.9.0
 scripts/publish-release.sh v0.9.0 notes.md      # notes file is optional</code></pre>
+<p><strong>Dev builds</strong> go to devices on the Dev update channel (Settings › Account ›
+About &amp; updates). Tag <code>vX.Y.Z-dev.N</code>, where <code>vX.Y.Z</code> is the release it leads
+up to, and publish with <code>--dev</code>:</p>
+<pre data-lang="sh"><code class="language-sh">git tag v0.9.0-dev.1 &amp;&amp; git push origin v0.9.0-dev.1
+scripts/publish-release.sh --dev v0.9.0-dev.1</code></pre>
+<p>It is built, checksummed and signed like a release, with the same key, and
+published as a prerelease that never becomes &quot;latest&quot;, so Stable devices never
+see it. The site is not stamped. Asset names carry the version without the
+<code>v</code> (<code>concord-linux-amd64-0.9.0-dev.1</code>), which older builds cannot mistake for
+a release. A dev APK needs a <code>MOBILE_VERSION_CODE</code> above every earlier build's
+and below the release's, or Android will not install the release over it.</p>
 <p>The release notes live in <code>frontend/src/releases/vX.Y.Z.md</code>, and that file is
 the notes file to give <code>publish-release.sh</code>
 (<code>scripts/publish-release.sh v0.9.0 frontend/src/releases/v0.9.0.md</code>). The

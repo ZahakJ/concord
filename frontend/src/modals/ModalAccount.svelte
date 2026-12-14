@@ -9,6 +9,7 @@
   import SettingRow from "./SettingRow.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
+  import Segmented from "../Segmented.svelte";
   import { onMount, onDestroy } from "svelte";
   import { api } from "../lib/api.js";
   import { S, flash, openPanel, setPref, signOut } from "../lib/state.svelte.js";
@@ -146,6 +147,40 @@
   let upd = $state({ phase: "idle", percent: 0 }); // backend UpdateProgress
   let restarting = $state(false);
   let pollTimer;
+  // The update channel (internal/bridge/update.go): "stable" or "dev", null
+  // until the core answers (an older core has none, and the row stays away).
+  let channel = $state(null);
+  const devBuild = $derived(/-dev\.\d+$/.test(appVersion));
+  async function pickChannel(ch) {
+    try {
+      await api.setUpdateChannel(ch);
+      channel = ch;
+      updInfo = null;
+      peerInfo = null;
+      if (upd.phase === "idle" || upd.phase === "error") checkNow();
+    } catch (err) {
+      flash(err);
+    }
+  }
+  // Back to stable: the latest release, even when it is older than this dev
+  // build. Where the app can replace itself it installs in place; elsewhere
+  // (Android) the card offers the release to download.
+  async function backToStable() {
+    try {
+      if (canSelf) {
+        await api.backToStable();
+        channel = "stable";
+        poll();
+        return;
+      }
+      await api.setUpdateChannel("stable");
+      channel = "stable";
+      peerInfo = null;
+      updInfo = await api.checkBackToStable();
+    } catch (err) {
+      flash(err);
+    }
+  }
 
   async function checkNow() {
     checking = true;
@@ -250,6 +285,11 @@
       builtInHosts = (await api.getRendezvousSource())?.builtInHosts || [];
     } catch {
       /* ignore */
+    }
+    try {
+      channel = (await api.updateChannel()) || "stable";
+    } catch {
+      /* an older core: no channels */
     }
     try {
       canSelf = !!(await api.canSelfUpdate());
@@ -441,6 +481,29 @@
       <!-- The bar is always in the layout, empty at rest: a card that grows a
            row when a download starts pushes everything under it down the page
            at the exact moment somebody is watching a number. -->
+      {#if canUpdate && channel}
+        <div class="upd-chan">
+          <span class="chan-lbl">Update channel</span>
+          <Segmented
+            size="sm"
+            label="Update channel"
+            value={channel}
+            onChange={pickChannel}
+            disabled={upd.phase === "downloading" || upd.phase === "verifying" || restarting}
+            options={[
+              { value: "stable", label: "Stable" },
+              { value: "dev", label: "Dev" },
+            ]}
+          />
+          {#if devBuild && upd.phase !== "ready"}
+            <button
+              class="upd-btn ghosted back"
+              onclick={backToStable}
+              disabled={upd.phase === "downloading" || upd.phase === "verifying" || restarting}>Back to stable</button
+            >
+          {/if}
+        </div>
+      {/if}
       {#if builtInHosts.length}
         <p class="built-rdv">Built-in rendezvous: {builtInHosts.join(", ")}</p>
       {/if}
@@ -474,6 +537,36 @@
 </RailShell>
 
 <style>
+  .upd-chan {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    margin-top: var(--sp-2);
+    padding-inline-start: calc(16px + var(--sp-5) - var(--sp-2));
+  }
+  .chan-lbl {
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+  }
+  .upd-btn.back {
+    margin-inline-start: auto;
+  }
+  @media (max-width: 768px) {
+    .upd-chan {
+      padding-inline-start: 0;
+      justify-content: space-between;
+    }
+    /* The phone's tap floor lifts each segment to 44px; the track grows with
+       it instead of the chosen segment spilling out of it. */
+    .upd-chan :global(.seg) {
+      height: auto;
+    }
+    .upd-btn.back {
+      flex-basis: 100%;
+      margin-inline-start: 0;
+    }
+  }
   .built-rdv {
     margin: var(--sp-1) 0 0;
     font-size: var(--fs-compact);

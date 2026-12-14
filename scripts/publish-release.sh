@@ -15,19 +15,41 @@
 #
 # Usage:
 #   scripts/publish-release.sh vX.Y.Z [notes-file.md]
+#   scripts/publish-release.sh --dev vX.Y.Z-dev.N [notes-file.md]
+#
+# --dev publishes a build for the Dev update channel: a GitHub PRERELEASE that
+# never becomes "latest", so Stable devices (which read /releases/latest) never
+# see it. It is built, checksummed and signed exactly like a release, with the
+# same key. Its asset names carry the version without the leading "v"
+# (concord-linux-amd64-1.2.0-dev.3): a build from before the dev channel reads
+# "v1.2.0" out of "-v1.2.0-dev.3" and would accept the asset re-uploaded under
+# the v1.2.0 tag; with no "v" it finds no version and refuses it
+# (internal/bridge/update.go, devAssetVersionRe). The Android APK is already
+# named that way (concord-1.2.0-dev.3-android.apk); its versionCode must still
+# be above every earlier build's, and below the release that follows.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:?usage: publish-release.sh vX.Y.Z [notes-file.md]}"
+DEV=""
+if [[ "${1:-}" == "--dev" ]]; then
+  DEV=1
+  shift
+fi
+VERSION="${1:?usage: publish-release.sh [--dev] vX.Y.Z[-dev.N] [notes-file.md]}"
 NOTES_FILE="${2:-}"
 RELEASE_REPO="ZahakJ/concord"
 
-[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: version must look like v0.9.0" >&2; exit 1; }
+if [[ -n "$DEV" ]]; then
+  [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-dev\.[1-9][0-9]*$ ]] || { echo "error: a dev version must look like v0.9.0-dev.1" >&2; exit 1; }
+else
+  [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: version must look like v0.9.0 (dev builds: --dev v0.9.0-dev.1)" >&2; exit 1; }
+fi
 command -v gh >/dev/null || { echo "error: needs the gh CLI, authenticated" >&2; exit 1; }
 
 # The site's download buttons name the version in their URLs, so a release the
 # site was not stamped for leaves the front page offering the previous one.
-if ! grep -q "releases/download/$VERSION/" docs/index.html; then
+# A dev build is not on the site: the site keeps offering the release.
+if [[ -z "$DEV" ]] && ! grep -q "releases/download/$VERSION/" docs/index.html; then
   echo "error: docs/index.html does not link $VERSION; run scripts/stamp-site.sh $VERSION and commit it first" >&2
   exit 1
 fi
@@ -126,6 +148,18 @@ for apk in dist-release/*.apk; do
     fi
   done <<<"$libs"
 done
+# Dev assets drop the "v" from their version stamp (see the header), before
+# anything is checksummed, so SHA256SUMS and its signature name the final files.
+if [[ -n "$DEV" ]]; then
+  for f in dist-release/*"$VERSION"*; do
+    [[ -e "$f" ]] || continue
+    mv -- "$f" "${f//$VERSION/${VERSION#v}}"
+  done
+  if ls dist-release | grep -F -q -- "$VERSION"; then
+    echo "error: a dev asset still carries the v-prefixed version" >&2
+    exit 1
+  fi
+fi
 cp WINDOWS.md dist-release/
 (cd dist-release && sha256sum $(ls | grep -v '^SHA256SUMS$') > SHA256SUMS)
 
@@ -143,16 +177,25 @@ else
 fi
 echo && ls -lh dist-release/ && echo
 
-echo "==> publishing $VERSION to $RELEASE_REPO"
+echo "==> publishing $VERSION to $RELEASE_REPO${DEV:+ (dev prerelease)}"
 # Create the release EMPTY, then upload assets one-by-one with retries.
 # (`gh release create` with assets rolls the whole release back if any single
 # upload hiccups — and large uploads DO hiccup with transient TLS resets.)
+# A dev build is created as a DRAFT prerelease and made visible only once every
+# asset is up, so the Dev channel never sees it half-uploaded; --latest=false
+# keeps "latest" on the release it was on.
+KIND=()
+[[ -n "$DEV" ]] && KIND=(--prerelease --latest=false --draft)
 if ! gh release view "$VERSION" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
   if [[ -n "$NOTES_FILE" ]]; then
-    gh release create "$VERSION" --repo "$RELEASE_REPO" --title "Concord $VERSION" --notes-file "$NOTES_FILE"
+    gh release create "$VERSION" --repo "$RELEASE_REPO" --title "Concord $VERSION" --notes-file "$NOTES_FILE" "${KIND[@]}"
   else
-    gh release create "$VERSION" --repo "$RELEASE_REPO" --title "Concord $VERSION" --notes "Concord $VERSION"
+    gh release create "$VERSION" --repo "$RELEASE_REPO" --title "Concord $VERSION" --notes "Concord $VERSION" "${KIND[@]}"
   fi
+elif [[ -n "$DEV" ]]; then
+  # Re-running onto an existing dev release: it must still be a prerelease.
+  [[ "$(gh release view "$VERSION" --repo "$RELEASE_REPO" --json isPrerelease -q .isPrerelease)" == "true" ]] ||
+    { echo "error: $VERSION exists and is not a prerelease" >&2; exit 1; }
 fi
 for f in dist-release/*; do
   ok=""
@@ -168,4 +211,7 @@ for f in dist-release/*; do
   [[ -n "$ok" ]] || { echo "error: gave up on $(basename "$f")" >&2; exit 1; }
 done
 
+if [[ -n "$DEV" ]]; then
+  gh release edit "$VERSION" --repo "$RELEASE_REPO" --draft=false --prerelease --latest=false
+fi
 echo "done: https://github.com/$RELEASE_REPO/releases/tag/$VERSION (built-in rendezvous: ${RENDEZVOUS:-none})"
