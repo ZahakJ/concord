@@ -50,7 +50,7 @@ func ensureInstalled(uninstallRequested bool) bool {
 	dir := filepath.Join(dataHome, "concord")
 	target := filepath.Join(dir, "concord")
 
-	if exe == target {
+	if runningFromInstallHome(exe, target) {
 		os.Remove(target + ".old") // finished self-update: drop the parked copy
 		if installedVersionLinux(dir) != version.Version {
 			registerLinux(dir, target, dataHome)

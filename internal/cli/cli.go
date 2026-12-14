@@ -64,17 +64,42 @@ func Parse(fs *flag.FlagSet, args []string, flavour, usage string, stdout, stder
 }
 
 // SplitJoinLink takes a concord: URL out of the arguments, the way the OS
-// hands one over when a link is opened (PERSONAL-INVITES 4.3), and returns
-// the rest for the flag parser. Only the first such argument is taken; the
-// app judges what is inside it.
-func SplitJoinLink(args []string) (rest []string, link string) {
-	for i, a := range args {
-		if len(a) >= 8 && strings.EqualFold(a[:8], "concord:") {
-			rest = append(append(rest, args[:i]...), args[i+1:]...)
-			return rest, a
+// hands one over when a link is opened (PERSONAL-INVITES 4.3). A link comes
+// alone: the OS starts the handler as `<exe> "%1"`, and a launcher that does
+// not escape a quote inside the link turns its tail into further arguments,
+// so with a link present any other argument is refused rather than parsed.
+// Without a link the arguments are returned as they are. The app judges what
+// is inside the link.
+func SplitJoinLink(args []string) (rest []string, link string, err error) {
+	for _, a := range args {
+		if isConcordURL(a) {
+			if len(args) != 1 {
+				return nil, "", errors.New("a concord: link must be the only argument")
+			}
+			return nil, a, nil
 		}
 	}
-	return args, ""
+	return args, "", nil
+}
+
+func isConcordURL(a string) bool {
+	return len(a) >= 8 && strings.EqualFold(a[:8], "concord:")
+}
+
+// StartArgs is what a main does with its arguments: a concord: link alone
+// is returned to be held; a link with anything else is refused with status 2;
+// otherwise the flags are parsed as Parse does.
+func StartArgs(fs *flag.FlagSet, args []string, flavour, usage string, stdout, stderr io.Writer) (link string, done bool, code int) {
+	rest, link, err := SplitJoinLink(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "concord: %v\n", err)
+		return "", true, 2
+	}
+	if link != "" {
+		return link, false, 0
+	}
+	done, code = Parse(fs, rest, flavour, usage, stdout, stderr)
+	return "", done, code
 }
 
 // BuiltInRendezvousNote is the --help paragraph naming the rendezvous built in
