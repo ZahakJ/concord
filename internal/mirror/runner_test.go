@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,6 +50,8 @@ type fakeNet struct {
 	pins    map[RoomID][]string
 	threads []Thread
 	reads   int
+	// streamEnd, when set, is called as Stream returns, after its context ends.
+	streamEnd func()
 }
 
 func (f *fakeNet) setState(id string, st MsgState) {
@@ -240,8 +243,12 @@ func (f *fakeNet) Stream(ctx context.Context, sink func(Event), gap func()) erro
 	default:
 		close(f.ready)
 	}
+	end := f.streamEnd
 	f.mu.Unlock()
 	<-ctx.Done()
+	if end != nil {
+		end()
+	}
 	return ctx.Err()
 }
 
@@ -869,4 +876,22 @@ func TestPauseResumeCatchesUp(t *testing.T) {
 	w.core.policy.State = "on"
 	w.core.mu.Unlock()
 	eventually(t, "the catch-up", func() bool { return w.cursor(t) == mid(1) })
+}
+
+// Run returns only once the adapter's Stream has: a runner stopped and
+// started again must not have two streams feeding it, nor a stopped one's
+// stream still delivering.
+func TestRunWaitsForItsStream(t *testing.T) {
+	w := newWorld(t)
+	var ended atomic.Bool
+	w.net.streamEnd = func() {
+		time.Sleep(200 * time.Millisecond)
+		ended.Store(true)
+	}
+	stop := start(t, w.runner(t))
+	<-w.net.ready
+	_ = stop()
+	if !ended.Load() {
+		t.Fatal("Run returned while its stream was still running")
+	}
 }

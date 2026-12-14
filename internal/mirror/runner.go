@@ -334,8 +334,18 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.ctx = ctx
 	r.mu.Unlock()
 
+	// Run returns only once the stream has, so a stopped runner's stream
+	// delivers nothing after Run and a restarted one never has two.
 	streamErr := make(chan error, 1)
-	go func() { streamErr <- r.ad.Stream(ctx, r.sink, r.gap) }()
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		streamErr <- r.ad.Stream(ctx, r.sink, r.gap)
+	}()
+	defer func() {
+		cancel()
+		<-streamDone
+	}()
 
 	r.describe(ctx)
 	lastDescribe := r.now()
