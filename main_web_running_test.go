@@ -71,3 +71,24 @@ func TestOpenRunningRefuses(t *testing.T) {
 		t.Fatal("trusted a launch directory others may enter")
 	}
 }
+
+// A second process started for a concord://join link hands the link to the
+// running one over the launch socket (PERSONAL-INVITES 4.3).
+func TestJoinLinkReachesTheRunningInstance(t *testing.T) {
+	run := shortRunDir(t)
+	_, stop, err := serveLaunchSocket(run, "127.0.0.1:8787", func() string { return strings.Repeat("ab", 16) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	var got string
+	prev := holdJoinLink
+	holdJoinLink = func(link string) { got = link }
+	t.Cleanup(func() { holdJoinLink = prev })
+	if !sendJoinRunning(run, "127.0.0.1:8787", "concord://join?c=CP1abc") || got != "concord://join?c=CP1abc" {
+		t.Fatalf("the running instance got %q", got)
+	}
+	if sendJoinRunning(run, "127.0.0.1:9999", "concord://join?c=CP1abc") {
+		t.Fatal("handed a link to an address nothing listens on")
+	}
+}

@@ -134,6 +134,9 @@ func (s *Server) WireSSE() {
 	// Page values another page of this account wrote (lib/pagestore.js): each
 	// open page takes the change into its own copy.
 	s.b.OnPageValues = func(c bridge.PageValuesChange) { s.broadcast(sseEvent{"page-values", c}) }
+	// The event says only that a join link waits; the code goes to the page
+	// that asks for it, once (TakeJoinCode).
+	s.b.OnJoinLink = func() { s.broadcast(sseEvent{"join-link", nil}) }
 }
 
 // maxRPCBody caps one /rpc request. The largest legal call is a file at the

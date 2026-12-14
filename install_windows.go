@@ -165,6 +165,34 @@ func registerApp(target string) {
 	_ = k.SetStringValue("Publisher", "Concord contributors")
 	_ = k.SetDWordValue("NoModify", 1)
 	_ = k.SetDWordValue("NoRepair", 1)
+	registerScheme(target)
+}
+
+// schemeKeyPath is where this user's concord:// handler is registered: a
+// concord://join link then starts the app with the link as its argument
+// (PERSONAL-INVITES 4.3).
+const schemeKeyPath = `Software\Classes\concord`
+
+func registerScheme(target string) {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, schemeKeyPath, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	_ = k.SetStringValue("", "URL:Concord")
+	_ = k.SetStringValue("URL Protocol", "")
+	cmd, _, err := registry.CreateKey(registry.CURRENT_USER, schemeKeyPath+`\shell\open\command`, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer cmd.Close()
+	_ = cmd.SetStringValue("", fmt.Sprintf(`"%s" "%%1"`, target))
+}
+
+func unregisterScheme() {
+	for _, p := range []string{`\shell\open\command`, `\shell\open`, `\shell`, ``} {
+		_ = registry.DeleteKey(registry.CURRENT_USER, schemeKeyPath+p)
+	}
 }
 
 // uninstallHelp is the --uninstall line of the desktop build's --help.
@@ -181,6 +209,7 @@ func uninstall() {
 		os.Remove(filepath.Join(home, "Desktop", "Concord.lnk"))
 	}
 	_ = registry.DeleteKey(registry.CURRENT_USER, uninstKeyPath)
+	unregisterScheme()
 	// The running exe can't delete itself; a detached (hidden) shell sweeps
 	// the install dir right after we exit.
 	if exe, err := os.Executable(); err == nil {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"time"
 
+	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/store"
 )
 
@@ -169,5 +170,34 @@ func (b *Bridge) TakeLinkCode() string {
 		c = ""
 	}
 	b.heldLinkCode = ""
+	return c
+}
+
+// HoldJoinCode keeps the personal invite from a concord://join link the OS
+// opened (PERSONAL-INVITES 4.3), for the page to take once. Memory only, for
+// linkCodeTTL at most; anything that is not a personal invite is dropped.
+func (b *Bridge) HoldJoinCode(link string) {
+	code := appsvc.PersonalCodeIn(link)
+	if code == "" {
+		return
+	}
+	b.mu.Lock()
+	b.heldJoinCode, b.heldJoinAt = code, time.Now()
+	fn := b.OnJoinLink
+	b.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// TakeJoinCode hands the held personal invite over once, and forgets it.
+func (b *Bridge) TakeJoinCode() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.heldJoinCode
+	if time.Since(b.heldJoinAt) > linkCodeTTL {
+		c = ""
+	}
+	b.heldJoinCode = ""
 	return c
 }

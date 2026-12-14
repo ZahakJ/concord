@@ -7,6 +7,7 @@
   import { samePassphrase } from "./lib/passphrase.js";
   import { hasVisible } from "./lib/profilefields.js";
   import { linkCodeFrom } from "./lib/deeplink.js";
+  import { peekInvite } from "./lib/invitetext.js";
   import { focusOnMount } from "./lib/focus.js";
   import { confettiBurst } from "./lib/burst.js";
   import { bioState, bioMessage, enableBiometric, unlockWithBiometric } from "./lib/biometric.js";
@@ -31,6 +32,10 @@
   let passphrase = $state("");
   let confirmPass = $state("");
   let displayName = $state(""); // asked once, when CREATING a fresh account
+  // A personal invite the app was opened with (PERSONAL-INVITES 4.4): the
+  // screen says so, and asks no name, since the persona brings one at the
+  // consent (the member may change it after).
+  const invitedTo = $derived(S.pendingJoinCode ? peekInvite(S.pendingJoinCode)?.name || "a guild" : "");
   let scanned = $state(false); // a link code came from the QR scanner
   let error = $state("");
   // Which field the error is about ("pass", "confirm", "phrase", "code", or ""
@@ -1723,6 +1728,10 @@
         { label: "Re-link from another device", run: () => ((linking = true), (error = "")) },
       ], "Other options")}
     {:else}
+      {#if invitedTo}
+        <p class="invited" data-testid="first-run-invite">You have a personal invite to <strong>{invitedTo}</strong>.</p>
+        <p class="muted">Choose a passphrase that locks this device. Next comes your recovery phrase, then your invite.</p>
+      {:else}
       <p class="muted">A name people see, and a passphrase that locks this device. Next comes your recovery phrase.</p>
       <!-- Likewise: a brand-new user's very first frame should be the copy
            explaining what they're about to do, not a keyboard covering it. -->
@@ -1740,12 +1749,13 @@
       {#if [...displayName].length >= 24}
         <span class="count">{[...displayName].length}/32</span>
       {/if}
+      {/if}
       <span class="field-lbl" aria-hidden="true">Passphrase</span>
       <PassphraseField label="Choose a passphrase" placeholder="" autocomplete="new-password" meter bind:value={passphrase} invalid={errField === "pass"} />
       <span class="field-lbl" aria-hidden="true">Confirm passphrase</span>
       <PassphraseField label="Confirm passphrase" placeholder="" autocomplete="new-password" bind:value={confirmPass} invalid={errField === "confirm"} />
       <div class="error slot" role="alert">{error}</div>
-      <button class="primary" type="submit" disabled={!hasVisible(displayName) || !passphrase || !confirmPass || busy}>
+      <button class="primary" type="submit" disabled={(!invitedTo && !hasVisible(displayName)) || !passphrase || !confirmPass || busy}>
         {busy ? "Creating…" : "Create account"}
       </button>
       <!-- The two ways in for an account that already exists, linking first.
@@ -2657,5 +2667,14 @@
       position: absolute;
       inset: -10px -6px;
     }
+  }
+  .invited {
+    margin: 0 0 var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    font-size: var(--fs-ui);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
   }
 </style>

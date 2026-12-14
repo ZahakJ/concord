@@ -344,6 +344,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `StrandedData` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `SweepUnstampedAttachments` | human only: erases data stored on this device; the operator's housekeeping |
 | `TakeCall` | human only: calls and voice need a media stack the headless binary does not have |
+| `TakeJoinCode` | human only: a join link the operating system opened on this device; a bot joins with the code itself |
 | `TakeLinkCode` | human only: linking and unlinking this account's devices; one bot is one device |
 | `ToggleReaction` | `react`; polls: `vote` |
 | `TransferOwnership` | `call` |

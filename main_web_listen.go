@@ -226,6 +226,23 @@ func serveLaunchSocket(runDir, addr string, mint func() string) (path string, st
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(w, mint()+"\n")
 	})
+	// A second process the OS started for a concord://join link hands the
+	// link over here and exits (PERSONAL-INVITES 4.3). Only this user's
+	// processes reach the socket; the core keeps a personal invite and
+	// drops anything else.
+	mux.HandleFunc("/join", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		link, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+		if err != nil || holdJoinLink == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		holdJoinLink(strings.TrimSpace(string(link)))
+		w.WriteHeader(http.StatusNoContent)
+	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	var once sync.Once
@@ -246,30 +263,9 @@ func serveLaunchSocket(runDir, addr string, mint func() string) (path string, st
 // the answer must look like a code this program mints (32 hex digits), so a
 // socket that is not ours can at worst fail to open anything.
 func openRunning(runDir, addr string) (string, bool) {
-	if runDir == "" || strings.HasPrefix(addr, unixPrefix) {
+	client, ok := launchClient(runDir, addr)
+	if !ok {
 		return "", false
-	}
-	if checkRuntimeDir(runDir) != nil {
-		return "", false
-	}
-	dir := filepath.Join(runDir, "concord")
-	fi, err := os.Lstat(dir)
-	if err != nil || !fi.IsDir() || !ownedBy(fi, launchOwnerUID()) || fi.Mode().Perm()&0o077 != 0 {
-		return "", false
-	}
-	sock := filepath.Join(dir, "launch-"+launchAddrName(addr)+".sock")
-	si, err := os.Lstat(sock)
-	if err != nil || si.Mode()&os.ModeSocket == 0 || !ownedBy(si, launchOwnerUID()) {
-		return "", false
-	}
-	client := &http.Client{
-		Timeout: 2 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", sock)
-			},
-		},
 	}
 	resp, err := client.Get("http://launch/code")
 	if err != nil {
@@ -293,6 +289,54 @@ func openRunning(runDir, addr string) (string, bool) {
 		}
 	}
 	return "http://" + addr + "/?c=" + code, true
+}
+
+// holdJoinLink is where the launch socket's /join puts a link; main sets it
+// once the core is up.
+var holdJoinLink func(link string)
+
+// launchClient is an HTTP client for the launch socket of a Concord running
+// on addr, after the same checks openRunning makes; false when there is none.
+func launchClient(runDir, addr string) (*http.Client, bool) {
+	if runDir == "" || strings.HasPrefix(addr, unixPrefix) {
+		return nil, false
+	}
+	if checkRuntimeDir(runDir) != nil {
+		return nil, false
+	}
+	dir := filepath.Join(runDir, "concord")
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || !ownedBy(fi, launchOwnerUID()) || fi.Mode().Perm()&0o077 != 0 {
+		return nil, false
+	}
+	sock := filepath.Join(dir, "launch-"+launchAddrName(addr)+".sock")
+	si, err := os.Lstat(sock)
+	if err != nil || si.Mode()&os.ModeSocket == 0 || !ownedBy(si, launchOwnerUID()) {
+		return nil, false
+	}
+	return &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sock)
+			},
+		},
+	}, true
+}
+
+// sendJoinRunning hands a join link to the Concord running on addr.
+func sendJoinRunning(runDir, addr, link string) bool {
+	client, ok := launchClient(runDir, addr)
+	if !ok {
+		return false
+	}
+	resp, err := client.Post("http://launch/join", "text/plain", strings.NewReader(link))
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusNoContent
 }
 
 // launchAddrName is a listen address as it appears in the launch socket's

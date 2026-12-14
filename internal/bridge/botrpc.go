@@ -39,6 +39,7 @@ const (
 	whyIdentity = "identity setup, export, recovery and wiping; the operator does these on the data directory"
 	whyPage     = "the app page's own storage and keys"
 	whyLink     = "linking and unlinking this account's devices; one bot is one device"
+	whyJoinLink = "a join link the operating system opened on this device; a bot joins with the code itself"
 	whyNet      = "network settings; the operator sets CONCORD_BOOTSTRAP and the config files"
 	whyUpdate   = "checking for, replacing and restarting the binary; the operator updates a bot"
 	whyToken    = "issues a token or ticket for the local shell"
@@ -89,6 +90,7 @@ var humanOnly = map[string]string{
 	"SetClientVisible":          whyPage,
 	"HoldLinkCode":              whyLink,
 	"TakeLinkCode":              whyLink,
+	"TakeJoinCode":              whyJoinLink,
 	"LinkOffer":                 whyLink,
 	"CancelLinkOffer":           whyLink,
 	"LinkStatus":                whyLink,

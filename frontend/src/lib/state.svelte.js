@@ -624,6 +624,10 @@ export const S = $state({
   // pendingLinkCode: a device-link code that arrived via a concord:// deep
   // link (OS camera scanned the QR). The Login screen consumes it.
   pendingLinkCode: "",
+  // pendingJoinCode: a personal invite from a concord://join link that
+  // arrived before the session was up (lib/deeplink.js). App opens the Join
+  // dialog with it once ready; the first-run screen says the invite is there.
+  pendingJoinCode: "",
 });
 
 
@@ -4724,6 +4728,9 @@ function initEvents() {
 
   // The account's values another open page wrote (lib/pagestore.js).
   on("page-values", (c) => applyRemoteValues(c, clientID));
+  // The desktop's scheme handler gave the core a concord://join link; the
+  // event carries nothing, and the page takes the code once.
+  on("join-link", () => import("./deeplink.js").then((m) => m.takeHeldJoin()));
   // What was written between the unlock's read and the stream opening, or
   // while it was down, came with no announcement this page heard.
   const rereadValues = () => {

@@ -100,7 +100,7 @@
   import { onRaiseGate } from "./lib/gateraise.js";
   import { fingerprintUsed } from "./lib/passnudge.js";
   import PassNudge from "./PassNudge.svelte";
-  import { initDeepLinks, consumePendingChannel } from "./lib/deeplink.js";
+  import { initDeepLinks, consumePendingChannel, openJoinCode } from "./lib/deeplink.js";
   import { closeSearch } from "./lib/search.js";
   import { armGuildSetup } from "./lib/setup.js";
   import { scaffoldTemplate } from "./lib/guildtemplates.js";
@@ -1130,6 +1130,12 @@
     // guild list only exists now, so this is the first moment it can be opened.
     const pending = consumePendingChannel();
     if (pending) jumpToChannel(pending).catch(() => {});
+    // And a personal invite the app was opened with before it was signed in.
+    if (S.pendingJoinCode) {
+      const code = S.pendingJoinCode;
+      S.pendingJoinCode = "";
+      openJoinCode(code);
+    }
     // Likewise a share that arrived before login: the composer exists (or is
     // about to — insertShare retries while it mounts) only from here on.
     if (pendingShareText) {
@@ -3147,7 +3153,7 @@
     {:else if modalLoadedKind === "devices"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "join"}
-      <ModalView error={S.modal.error} onSubmit={joinGuild} onClose={() => (S.modal = null)} />
+      <ModalView error={S.modal.error} initial={S.modal.code || ""} onSubmit={joinGuild} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "guildInvite"}
       <ModalView invite={S.modal.invite} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "invite"}

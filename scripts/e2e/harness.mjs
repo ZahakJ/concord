@@ -213,7 +213,8 @@ export class Peer {
     fs.appendFileSync(this.log, `\n==== start ${new Date().toISOString()}\n`);
     // peer.bin runs this peer on another build (one stamped with a built-in
     // rendezvous, say); every other peer keeps the world's.
-    this.child = spawnLogged(this.bin || this.world.bin, [], {
+    // peer.args: what the OS would pass, a concord:// link opened, say.
+    this.child = spawnLogged(this.bin || this.world.bin, this.args || [], {
       log: this.log,
       cwd: this.home,
       env: {

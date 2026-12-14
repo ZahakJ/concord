@@ -63,6 +63,20 @@ func Parse(fs *flag.FlagSet, args []string, flavour, usage string, stdout, stder
 	return false, 0
 }
 
+// SplitJoinLink takes a concord: URL out of the arguments, the way the OS
+// hands one over when a link is opened (PERSONAL-INVITES 4.3), and returns
+// the rest for the flag parser. Only the first such argument is taken; the
+// app judges what is inside it.
+func SplitJoinLink(args []string) (rest []string, link string) {
+	for i, a := range args {
+		if len(a) >= 8 && strings.EqualFold(a[:8], "concord:") {
+			rest = append(append(rest, args[:i]...), args[i+1:]...)
+			return rest, a
+		}
+	}
+	return args, ""
+}
+
 // BuiltInRendezvousNote is the --help paragraph naming the rendezvous built in
 // to this copy, or "" for a build with none. Said out loud because that node
 // sees every new user's peer id and network address, and when they are online.
