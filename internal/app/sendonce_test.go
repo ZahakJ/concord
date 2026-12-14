@@ -247,3 +247,47 @@ func TestASaveThatFailsAfterPublishIsStillOneMessage(t *testing.T) {
 		}
 	}
 }
+
+// A sent message waiting on its background save stops counting as unsaved
+// the moment its row is held, by whichever path wrote it: a peer's history
+// can bring our own message back before the background save's next try,
+// which may be a minute off.
+func TestUnsavedEndsWhenTheRowIsHeldByAnotherPath(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	alice := startService(t, ctx)
+	g, err := alice.CreateGuild("disk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := g.Channels[0].ID
+	const body = "sent while the disk was failing"
+	var failing atomic.Bool
+	failing.Store(true)
+	alice.store.InjectSaveFault(func(m domain.Message) error {
+		if failing.Load() && m.Content == body {
+			return errors.New("disk I/O error (10)")
+		}
+		return nil
+	})
+	defer alice.store.InjectSaveFault(nil)
+	first, err := alice.SendMessageOnce(ch, body, "", "", "disk-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := alice.unsavedMessage(first.ID); !ok {
+		t.Fatal("the message is not marked unsaved while its save fails")
+	}
+	// The disk recovers and the row arrives some other way, as history
+	// from a peer would bring it.
+	failing.Store(false)
+	if _, err := alice.store.SaveMessage(first); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := alice.unsavedMessage(first.ID); ok {
+		t.Fatal("the message is still marked unsaved with its row held")
+	}
+}

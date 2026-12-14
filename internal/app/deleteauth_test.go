@@ -235,6 +235,14 @@ func TestInAGroupDMOnlyTheAuthorDeletes(t *testing.T) {
 	c.mu.RLock()
 	groupID := c.guilds[dm.ID].GroupID
 	c.mu.RUnlock()
+	// A frame handed straight to c is read at c's epoch, so a and c must
+	// share one first: three members counted does not mean every commit
+	// that gathered them has reached everyone.
+	waitFor(t, 30*time.Second, func() bool {
+		ea, errA := a.mls.Epoch(ctx, groupID)
+		ec, errC := c.mls.Epoch(ctx, groupID)
+		return errA == nil && errC == nil && ea == ec
+	}, "a and c never reached the same epoch")
 	send := func(signed bool) {
 		t.Helper()
 		frame := domain.Message{
@@ -253,7 +261,9 @@ func TestInAGroupDMOnlyTheAuthorDeletes(t *testing.T) {
 			t.Fatalf("encrypt: %v", err)
 		}
 		if !c.deliverCiphertext(groupID, ct) {
-			t.Fatal("c could not decrypt a frame a encrypted at the shared epoch")
+			ea, _ := a.mls.Epoch(ctx, groupID)
+			ec, _ := c.mls.Epoch(ctx, groupID)
+			t.Fatalf("c could not decrypt a frame a encrypted at the shared epoch (a at %d, c at %d)", ea, ec)
 		}
 	}
 	send(true)
