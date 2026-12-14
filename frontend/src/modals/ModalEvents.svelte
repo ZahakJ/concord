@@ -94,7 +94,7 @@
         ? 'Dentist, deadline, "call mom" — events here are private to you, synced to your own devices, and show up in Your calendar tagged Private.'
         : isDM
           ? `"When are we hopping on?" — put a time on it. Everyone in this chat sees it, and Join drops ${dmEveryone} straight into the call.`
-          : "Game night, standup, the big launch — whatever this crew does together, give it a time and everyone can RSVP right here.",
+          : "Give it a time and everyone can RSVP.",
   );
   let editing = $state(null); // null | draft {id?, title, details, location, start, durMin}
   let showPast = $state(false);
@@ -975,13 +975,7 @@
         {/each}
       {:else}
         {#if !pastEvents.length}
-          <EmptyState icon="calendar" headline={emptyHead} sub={emptyBody}>
-            {#snippet actions()}
-              <button class="primary" onclick={startCreate}>
-                <Icon name="plus" size={13} /> Plan something
-              </button>
-            {/snippet}
-          </EmptyState>
+          <EmptyState icon="calendar" headline={emptyHead} sub={emptyBody} />
         {/if}
       {/each}
       {#if pastEvents.length}

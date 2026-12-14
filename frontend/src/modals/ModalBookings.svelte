@@ -167,7 +167,7 @@
 
   <SettingsSection
     label="Office hours"
-    note="Hours are this computer's local time; visitors see them converted to theirs."
+    info="Hours are this computer's local time; visitors see them converted to theirs."
   >
     {#each windows as w, i (i)}
       <div class="winrow">

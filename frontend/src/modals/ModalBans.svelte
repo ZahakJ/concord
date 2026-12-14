@@ -82,7 +82,6 @@
       compact
       icon="door"
       headline="Nobody banned"
-      sub="A member banned from the member list or their profile shows up here, with the reason, and can be let back in."
     />
   {:else}
     {#if bans.length > 4}

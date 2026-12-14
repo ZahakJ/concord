@@ -108,11 +108,7 @@
 
 <RailShell title="Guild emoji" {onClose}>
   {#if canManage}
-    <p class="muted lead">
-      Upload emoji anyone in this guild can use by typing <code>:name:</code>. Keep them small and
-      square. Animated GIF and WebP keep moving — they're passed through as-is, so they have to
-      arrive under 256&nbsp;KB rather than being shrunk for you.
-    </p>
+    <p class="muted lead">Type <code>:name:</code> to use one. Under 256&nbsp;KB.</p>
   {:else}
     <p class="muted lead">
       Every emoji this guild has. Type <code>:name:</code> in any message to use one.

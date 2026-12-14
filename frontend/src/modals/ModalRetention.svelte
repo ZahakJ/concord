@@ -1,4 +1,5 @@
 <script>
+  import InfoDot from "./InfoDot.svelte";
   // The guild's message-retention policy: how long members keep history before
   // their own copy prunes itself.
   //
@@ -66,11 +67,6 @@
 </script>
 
 <RailShell title="Message history" {onClose}>
-  <p class="intro muted">
-    How long this guild keeps messages. Older ones are removed from each
-    member's device as it comes around to checking — including the bodies of
-    deleted messages that moderators can otherwise still reveal.
-  </p>
 
   <div class="choices" role="radiogroup" aria-label="How long to keep messages">
     {#each OPTIONS as o (o.secs)}
@@ -91,16 +87,13 @@
     {/each}
   </div>
 
-  <div class="notes">
-    <p><Icon name="lock" size={13} /> <b>Pinned and saved messages are never removed.</b> A retention
-      policy is housekeeping for the messages nobody marked; anything you or the guild deliberately
-      kept stays.</p>
-    <p><Icon name="members" size={13} /> <b>This is an agreement, not enforcement.</b> There is no
-      server to make anyone forget. Every honest client prunes its own copy, so members who have
-      been offline catch up when they next open the app — and somebody running a modified client
-      need not forget at all. It protects you against a member's device being lost or seized later,
-      not against the members themselves.</p>
-  </div>
+  <p class="notes muted">
+    Pinned and saved messages are always kept.
+    <InfoDot
+      label="How removal works"
+      text="Each member's device removes older messages as it checks, including the bodies of deleted messages. There is no server to make anyone forget: an honest client prunes its own copy, a modified one need not. It protects against a device being lost or seized later."
+    />
+  </p>
 
   {#if !g?.canManage}
     <p class="muted tiny">Only someone who can manage this guild may change it.</p>

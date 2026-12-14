@@ -109,7 +109,7 @@
        and used to put them in the reverse of that order: a 24-tile animated
        template gallery ate three hundred pixels and the guild's own NAME
        started below the fold. -->
-  <SettingsSection label="Identity" desc="What members see in the rail and at the top of the channel list.">
+  <SettingsSection label="Identity">
   <div class="stack">
   <div class="id-row">
     <!-- The control had no label and no title, and revealed the word "CHANGE"
@@ -157,7 +157,7 @@
   </div>
   </SettingsSection>
 
-  <SettingsSection label="Banner" desc="The picture behind the guild's name at the top of the channel list.">
+  <SettingsSection label="Banner">
 
   <details class="art-fold" bind:open={picking}>
     <summary>

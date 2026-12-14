@@ -122,10 +122,7 @@
           {#if archived > 0}
             <em class="note">Plus {fmtCount(archived)} archived messages this guild imported.</em>
           {/if}
-          <em class="note">
-            Text only — pictures, files and voice notes stay where they are and are named, not
-            copied.
-          </em>
+          <em class="note">Text only.</em>
         </span>
       </div>
     </div>

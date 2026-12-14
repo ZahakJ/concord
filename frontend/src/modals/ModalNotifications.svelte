@@ -209,7 +209,7 @@
     <SettingRow
       icon="bell"
       title="Do Not Disturb"
-      sub="Nothing pings you, mentions included. Badges still count; you stay online."
+      sub="Nothing pings you, mentions included"
       checked={dnd}
       onclick={toggleDnd}
     />

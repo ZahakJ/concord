@@ -229,11 +229,7 @@
       <button class="primary" onclick={newCode}>Show a new code</button>
     </div>
   {:else}
-  <p class="muted">
-    On your other device, choose <strong>“Add this device to my account”</strong> and
-    scan this code (or paste it). It works for two minutes. When the device connects,
-    you confirm it here before anything is sent.
-  </p>
+  <p class="muted">On the other device: <strong>Add this device to my account</strong>, then scan. Valid two minutes.</p>
 
   {#if error}
     <div class="error">{error}</div>
