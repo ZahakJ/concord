@@ -122,6 +122,9 @@ func (s *Service) CreateGuild(name string) (domain.Guild, error) {
 		return domain.Guild{}, err
 	}
 	s.trackGuild(&g)
+	// Founded here: this device holds the guild's whole log, so its door is
+	// not out of date (door.go, D2).
+	s.noteGovSynced(g.ID)
 	return s.offerAfter(g, nil)
 }
 

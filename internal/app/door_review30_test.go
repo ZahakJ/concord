@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
@@ -46,10 +47,12 @@ func TestDoorOpensOnAChangeOfOwner(t *testing.T) {
 
 // D2. An owner's device that has not caught up since it started may not
 // know the door was shut on another of the owner's devices: it holds joins
-// from unseated accounts until a sync has been applied. Seated accounts do
-// not wait; an owner with one device never waits.
+// from unseated accounts at an open door until a sync has been applied, for
+// at most doorHoldMax. Seated accounts do not wait; an owner with one device
+// never waits.
 func TestDoorOwnerDeviceHoldsUntilCaughtUp(t *testing.T) {
 	c := newPinvCast(t)
+	c.o.started = time.Now()
 	carol := c.carol.Fingerprint()
 	if r := c.o.doorAdmits("g1", carol, false); r != "" {
 		t.Fatalf("an owner with one device held a join: %q", r)
@@ -136,5 +139,32 @@ func TestDoorTakeAdmitCarriesOn(t *testing.T) {
 	err := c.o.DoorTakeAdmitFromRoles("g1")
 	if err == nil || !strings.Contains(err.Error(), "Alpha") || len(done) != 1 || done[0] != "Beta" {
 		t.Fatalf("err %v, done %v: want Beta done and Alpha reported", err, done)
+	}
+}
+
+// The hold on an owner's device behind on the log is for an open door only,
+// and it ends: a lone owner, with no peer online to sync from, admits at
+// an open door at once when it has no other device, and after doorHoldMax
+// when another of its devices is off for good. A shut door is never held.
+func TestDoorHoldEndsAndIsForAnOpenDoorOnly(t *testing.T) {
+	c := newPinvCast(t)
+	c.o.started = time.Now()
+	carol := c.carol.Fingerprint()
+	if r := c.o.doorAdmits("g1", carol, false); r != "" {
+		t.Fatalf("a lone owner with an open door held a join: %q", r)
+	}
+	phone := mustID(t)
+	c.o.noteOwnDevice(c.owner.IssueDeviceCertFor(phone.PublicKey(), "Phone", 1), "Phone", "", true)
+	if r := c.o.doorAdmits("g1", carol, false); r != doorCatchingUp {
+		t.Fatalf("just started, behind, open door: %q", r)
+	}
+	c.o.started = time.Now().Add(-doorHoldMax - time.Second)
+	if r := c.o.doorAdmits("g1", carol, false); r != "" {
+		t.Fatalf("an owner whose other device never came back still holds joins: %q", r)
+	}
+	c.o.started = time.Now()
+	c.o.ingestGovOp("g1", doorOp(c.owner, "g1", doorInvited, 1), true)
+	if r := c.o.doorAdmits("g1", carol, false); r != doorRefusal {
+		t.Fatalf("a shut door, behind: %q", r)
 	}
 }

@@ -179,6 +179,9 @@ func runContinueGuard(t *testing.T, c guardCase) {
 	snap := t.TempDir()
 	copyDataDir(t, uDir, snap)
 	u = start(uDir)
+	// Restarted beside the owner's other device, U holds newcomers until it
+	// has caught up with the guild's log (door.go, review 30 D2).
+	waitUntil(t, 90*time.Second, func() bool { return !u.ownerDeviceBehind(g.ID, u.effectiveOwner(g.ID)) }, "U to catch up after its restart")
 
 	q = start(qDir)
 	code, err = u.InviteCode(g.ID)
