@@ -131,6 +131,15 @@ the rare case where you want CI-built Windows and macOS desktop apps.</p>
 <pre data-lang="sh"><code class="language-sh">scripts/stamp-site.sh v0.9.0 &amp;&amp; git commit -am &quot;Point the site at v0.9.0&quot;
 git tag v0.9.0 &amp;&amp; git push origin main v0.9.0
 scripts/publish-release.sh v0.9.0 notes.md      # notes file is optional</code></pre>
+<p><strong>The built-in rendezvous.</strong> Every binary and the APK are linked with the
+rendezvous list a fresh install starts from: <code>$RENDEZVOUS</code>, or when that is
+unset the repository variable <code>CONCORD_RENDEZVOUS</code> (<code>gh variable get CONCORD_RENDEZVOUS</code>). The script refuses an empty list unless <code>--no-rendezvous</code>
+is given, and after building checks that every asset carries each address
+(<code>scripts/release-rendezvous.sh</code>). Build the APK with the same list:
+<code>make android-app VERSION=v0.9.0 RENDEZVOUS=&quot;$(gh variable get CONCORD_RENDEZVOUS)&quot;</code>.
+A build that names no node finds nobody on a fresh install; until 0.69.14 every
+locally published release was one, and only installs with a saved connection
+setting reached the rendezvous.</p>
 <p><strong>Dev builds</strong> go to devices on the Dev update channel (Settings › Account ›
 About &amp; updates). Tag <code>vX.Y.Z-dev.N</code>, where <code>vX.Y.Z</code> is the release it leads
 up to, and publish with <code>--dev</code>:</p>
