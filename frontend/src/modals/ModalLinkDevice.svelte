@@ -18,7 +18,7 @@
   import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
   import Icon from "../Icon.svelte";
-  import { ListRow } from "../lib/kit/index.js";
+  import { ListRow, ListSkeleton, LoadError } from "../lib/kit/index.js";
 
   let { onClose } = $props();
 
@@ -34,6 +34,8 @@
   let known = null; // the list as it was when this dialog opened
   let linked = $state(null); // the device that just linked with this code
   let watch;
+  let listErr = $state("");
+  let listBusy = $state(false);
   async function refresh() {
     try {
       const now = await api.linkedDevices();
@@ -43,8 +45,11 @@
         if (linked) flash(`${linked.name || "Your new device"} is linked`, "success");
       }
       devices = now;
-    } catch {
-      /* locked or older core: the QR still works */
+      listErr = "";
+    } catch (e) {
+      // Locked or older core: linking still works. Said only while there is
+      // no list to show, so a passing hiccup does not blank a good one.
+      if (devices === null) listErr = humanError(e);
     }
   }
   refresh();
@@ -171,6 +176,11 @@
 
 <RailShell title={linking ? "Link a new device" : "Your devices"} here="linkDevice" onBack={linking ? stopLinking : undefined} {onClose}>
   {#if !linking}
+    {#if devices === null && !listErr}
+      <ListSkeleton rows={2} label="Loading your devices" />
+    {:else if devices === null}
+      <LoadError what="your devices" reason={listErr} busy={listBusy} onRetry={async () => ((listBusy = true), await refresh(), (listBusy = false))} />
+    {/if}
     {#if devices?.length}
       <SettingsSection label="Devices">
         <div role="list" aria-label="Your devices">

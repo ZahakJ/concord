@@ -2,12 +2,12 @@
   // Lists a guild's banned members and lets a moderator lift a ban.
   import EmptyState from "../EmptyState.svelte";
   import RailShell from "./RailShell.svelte";
-  import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
   import { S, refreshRightPanel, flash, appLocale, openContextMenu } from "../lib/state.svelte.js";
-  import { ListRow, SearchField, NoResults } from "../lib/kit/index.js";
+  import { ListRow, SearchField, NoResults, ListSkeleton, LoadError } from "../lib/kit/index.js";
   import { api } from "../lib/api.js";
+  import { humanError } from "../lib/errors.js";
 
   let { onClose } = $props();
 
@@ -36,12 +36,14 @@
     );
   });
 
+  let loadErr = $state("");
   async function load() {
     loading = true;
+    loadErr = "";
     try {
       bans = (await api.bans(S.activeGuildId)) || [];
     } catch (err) {
-      flash(err);
+      loadErr = humanError(err);
     } finally {
       loading = false;
     }
@@ -53,18 +55,29 @@
   // The question is raised over this page, not instead of it: swapping
   // S.modal for the confirm took the whole Guild settings window with it, so
   // lifting a ban dropped you back in the channel.
-  let asking = $state(null);
+  // Lifting a ban does not ask: it is taken back from the toast's Undo,
+  // which bans again with the same reason (principle: removing does not ask,
+  // so it can be undone).
   function confirmUnban(b) {
-    asking = b;
+    unban(b);
   }
 
-  async function unban(fpr) {
+  async function unban(b) {
+    const fpr = b.fingerprint;
+    const gid = S.activeGuildId;
     busy = fpr;
     try {
-      await api.unbanMember(S.activeGuildId, fpr);
+      await api.unbanMember(gid, fpr);
       await refreshRightPanel();
-      bans = bans.filter((b) => b.fingerprint !== fpr);
-      flash("Ban lifted", "success");
+      bans = bans.filter((x) => x.fingerprint !== fpr);
+      flash(`Lifted the ban on ${b.name || shortFpr(fpr)}`, "info", {
+        label: "Undo",
+        run: () =>
+          api
+            .banMember(gid, fpr, b.reason || "")
+            .then(() => gid === S.activeGuildId && load())
+            .catch((err) => flash(err)),
+      });
     } catch (err) {
       flash(err);
     } finally {
@@ -95,8 +108,10 @@
 </script>
 
 <RailShell title="Banned members" {onClose}>
-  {#if loading}
-    <p class="muted empty">Loading…</p>
+  {#if loading && !bans.length}
+    <ListSkeleton rows={4} label="Loading bans" />
+  {:else if loadErr}
+    <LoadError what="the ban list" reason={loadErr} onRetry={load} busy={loading} />
   {:else if bans.length === 0}
     <EmptyState
       compact
@@ -129,27 +144,7 @@
     </div>
   {/if}
 </RailShell>
-
-{#if asking}
-  <ConfirmDialog
-    title={`Lift the ban on ${asking.name || shortFpr(asking.fingerprint)}?`}
-    body="They'll be able to join again with an invite. Their old messages are unaffected either way."
-    confirmLabel="Unban"
-    danger={false}
-    onConfirm={() => {
-      const fpr = asking.fingerprint;
-      asking = null;
-      unban(fpr);
-    }}
-    onClose={() => (asking = null)}
-  />
-{/if}
-
 <style>
-  .empty {
-    margin: 0;
-    padding: var(--sp-4) var(--sp-3);
-  }
   .col {
     display: flex;
     flex-direction: column;

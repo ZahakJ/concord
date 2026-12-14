@@ -97,12 +97,18 @@
   async function bulkRole(roleID, add) {
     if (!roleID || !picked.size || busy) return;
     busy = true;
+    const gid = S.activeGuildId;
     let ok = 0;
     const failed = [];
+    // Only those whose standing actually changed are put back by Undo: a
+    // member who already had the role keeps it when a "give" is undone.
+    const changed = [];
     for (const fpr of picked) {
+      const had = (S.members.find((m) => m.fingerprint === fpr)?.roleIds || []).includes(roleID);
       try {
-        await api.assignRole(S.activeGuildId, fpr, roleID, add);
+        await api.assignRole(gid, fpr, roleID, add);
         ok++;
+        if (had !== add) changed.push(fpr);
       } catch (err) {
         failed.push(humanError(err));
       }
@@ -111,7 +117,18 @@
     busy = false;
     picked = new Set();
     if (failed.length) flash(failed[0]);
-    else flash(`${add ? "Gave" : "Took"} ${roleName(roleID)} ${add ? "to" : "from"} ${ok} member${ok === 1 ? "" : "s"}`, "success");
+    else
+      flash(`${add ? "Gave" : "Took"} ${roleName(roleID)} ${add ? "to" : "from"} ${ok} member${ok === 1 ? "" : "s"}`, "info", changed.length ? {
+        label: "Undo",
+        run: async () => {
+          try {
+            for (const fpr of changed) await api.assignRole(gid, fpr, roleID, !add);
+            if (gid === S.activeGuildId) await refreshRightPanel();
+          } catch (err) {
+            flash(err);
+          }
+        },
+      } : null);
   }
 
   // ---- the phone's list ----
