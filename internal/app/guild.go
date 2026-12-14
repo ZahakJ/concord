@@ -76,6 +76,9 @@ type inviteRequest struct {
 	// looks like, removing the live leaf and re-adding it; without a key package
 	// that re-add would fail after the removal and leave the sender out.
 	Probe bool `json:"probe,omitempty"`
+	// Personal redeems a personal invite, or carries the consent that
+	// follows one (pinvite.go). Older committers ignore it.
+	Personal *personalRequest `json:"personal,omitempty"`
 }
 
 // inviteResponse is returned by the owner over the invite stream. Profiles is
@@ -90,6 +93,8 @@ type inviteResponse struct {
 	// committed and there is no Welcome. Only ever sent in reply to a Probe,
 	// which older joiners never send.
 	Member bool `json:"member,omitempty"`
+	// Personal tells a personal invite's redeemer whose persona it is.
+	Personal *personalBlock `json:"personal,omitempty"`
 }
 
 // The two refusals that mean "you are not a member and asking again will not
@@ -923,6 +928,10 @@ func (s *Service) offerAfter(g domain.Guild, err error) (domain.Guild, error) {
 // invite) must honour it — the human just said "I want back in", and it is the
 // only voice allowed to override an earlier "get me out".
 func (s *Service) JoinViaInvite(code string) (domain.Guild, error) {
+	// A personal invite, as a code or as either spelling of its link.
+	if isPersonalInvite(code) {
+		return s.JoinPersonalInvite(code)
+	}
 	ic, err := decodeInviteCode(strings.TrimSpace(code))
 	if err != nil {
 		return domain.Guild{}, err
@@ -1105,6 +1114,19 @@ func (s *Service) joinViaInviteLocked(ic inviteCode) (domain.Guild, error) {
 // "catching up", "not authorized", unknown guild) leaves us holding what we
 // held. Caller holds the guild's join lock.
 func (s *Service) redeemInvite(ic inviteCode, held *domain.Guild) (domain.Guild, error) {
+	g, _, err := s.redeemInviteAs(ic, held, nil)
+	return g, err
+}
+
+// redeemInviteAs is redeemInvite carrying a personal invite's redemption,
+// and returning what the host said about the persona.
+func (s *Service) redeemInviteAs(ic inviteCode, held *domain.Guild, pers *personalRequest) (domain.Guild, *personalBlock, error) {
+	var block *personalBlock
+	g, err := s.redeemInviteBody(ic, held, pers, &block)
+	return g, block, err
+}
+
+func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *personalRequest, blockOut **personalBlock) (domain.Guild, error) {
 	// Every join path ends here, so the guild id is checked here too (a held
 	// or already-known guild is always admitted; see admitsInviteGuild).
 	if held == nil && !s.admitsInviteGuild(ic.GuildID) {
@@ -1129,7 +1151,7 @@ func (s *Service) redeemInvite(ic inviteCode, held *domain.Guild) (domain.Guild,
 	}
 	reqBytes, _ := json.Marshal(inviteRequest{
 		GuildID: ic.GuildID, KeyPackage: kp, Credential: s.myCredential,
-		Profile: s.selfWireProfile(), Probe: probe,
+		Profile: s.selfWireProfile(), Probe: probe, Personal: pers,
 	})
 
 	// Generous timeout: a relayed/hole-punched dial to a NAT'd owner can take a
@@ -1166,6 +1188,16 @@ func (s *Service) redeemInvite(ic inviteCode, held *domain.Guild) (domain.Guild,
 	}
 	if probe && len(resp.Welcome) == 0 {
 		return *held, nil
+	}
+	if pers != nil {
+		// What the host says about the persona is checked before anything is
+		// joined: an answer this device cannot read joins nothing.
+		if resp.Personal != nil {
+			if err := resp.Personal.check(pers.IID); err != nil {
+				return domain.Guild{}, err
+			}
+		}
+		*blockOut = resp.Personal
 	}
 	if probe {
 		// A Welcome in reply to a probe means the committer re-seated us: an
@@ -1337,6 +1369,21 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 	if s.doorShut(req.GuildID) {
 		return json.Marshal(inviteResponse{Error: "inviter is catching up; ask another member"})
 	}
+	// A personal invite (pinvite.go). The consent and a redemption onto a
+	// seated account admit nobody and are answered here; a redemption that
+	// joins runs every gate below, and is spent just before admission.
+	if req.Personal != nil {
+		if refusal := personalShape(&req); refusal != "" {
+			return json.Marshal(inviteResponse{Error: refusal})
+		}
+		fromPeer := len(req.Credential) > 0 && credentialBoundToPeer(req.Credential, from)
+		if len(req.Personal.Accept) > 0 {
+			return json.Marshal(s.handlePersonalAccept(req.GuildID, req, fromPeer))
+		}
+		if req.Personal.Mode == pinvModeBind {
+			return json.Marshal(s.handlePersonalBind(req.GuildID, req, from.String(), fromPeer))
+		}
+	}
 
 	// The leaf we would add keeps the credential inside the key package, not
 	// req.Credential, so the two must be the same before the binding below
@@ -1425,6 +1472,18 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 		return json.Marshal(inviteResponse{Guild: *g, Member: true})
 	}
 
+	// A personal invite's proof, state and spend (PERSONAL-INVITES 1.4
+	// steps 1 to 3 and 5), under the invite's lock until the answer is made.
+	var block *personalBlock
+	if req.Personal != nil {
+		b, release, refusal := s.personalJoin(req, from.String())
+		if refusal != "" {
+			return json.Marshal(inviteResponse{Error: refusal})
+		}
+		defer release()
+		block = b
+	}
+
 	// Queue behind whatever admission is in flight and ride its successor's
 	// commit. One joiner at an idle guild is committed immediately; a wave
 	// commits together (see admission.go, which also owns the stale-leaf retry
@@ -1434,7 +1493,7 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 		return json.Marshal(inviteResponse{Error: refusal})
 	}
 	return json.Marshal(inviteResponse{
-		Welcome: welcome, Guild: *g, Profiles: s.joinRoster(req.GuildID),
+		Welcome: welcome, Guild: *g, Profiles: s.joinRoster(req.GuildID), Personal: block,
 	})
 }
 

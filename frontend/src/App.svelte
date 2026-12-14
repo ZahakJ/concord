@@ -198,6 +198,7 @@
     migration: () => import("./modals/ModalMigration.svelte"),
     chronLink: () => import("./modals/ModalChronLink.svelte"),
     chronLook: () => import("./modals/ModalLinkLook.svelte"),
+    personalInvite: () => import("./modals/ModalPersonalInvite.svelte"),
     blocked: () => import("./modals/ModalBlocked.svelte"),
     requests: () => import("./modals/ModalRequests.svelte"),
     events: () => import("./modals/ModalEvents.svelte"),
@@ -2347,6 +2348,14 @@
         if (S.joinVeil?.leaving) S.joinVeil = null;
       }, 260);
       flash(`You're in ${g?.name || "the guild"}`, "success");
+      // A personal invite let them in and linked nothing yet: ask now
+      // (PERSONAL-INVITES 2.5). An ordinary invite has no pending entry.
+      try {
+        const pending = (await api.personalInvites()).find((v) => v.state === "pending" && v.guild === g?.id);
+        if (pending) S.modal = { kind: "personalInvite", guild: pending.guild, invite: pending };
+      } catch {
+        /* unanswered, it waits; S7 adds the way back to it */
+      }
     } catch (err) {
       S.joinVeil = null;
       // humanError first (it folds a transport failure's six hundred characters

@@ -29,12 +29,17 @@ const (
 )
 
 func encodeInviteCode(ic inviteCode) string {
+	return invitePrefix + base64.RawURLEncoding.EncodeToString(appendInviteBody(make([]byte, 0, 256), ic))
+}
+
+// appendInviteBody is a CI1 code's fields in their compact form, which a
+// personal invite (CP1) also carries verbatim.
+func appendInviteBody(b []byte, ic inviteCode) []byte {
 	// Elide against the bootstrap list as encoded, not as given: an entry the
 	// cap drops can't be an index the decoder resolves.
 	boot := compactcode.DedupeCap(ic.Bootstrap, compactcode.MaxAddrs)
 	kept, circuits := compactcode.ElideCircuits(ic.OwnerAddr, boot)
 	addrs := compactcode.DedupeCap(compactcode.RankAddrs(kept), compactcode.MaxAddrs)
-	b := make([]byte, 0, 256)
 	if raw, err := hex.DecodeString(ic.GuildID); err == nil && ic.GuildID == hex.EncodeToString(raw) {
 		b = append(b, gidHex)
 		b = compactcode.AppendBytes(b, raw)
@@ -46,8 +51,7 @@ func encodeInviteCode(ic inviteCode) string {
 	b = compactcode.AppendPeerID(b, ic.OwnerID)
 	b = compactcode.AppendAddrs(b, addrs)
 	b = compactcode.AppendAddrs(b, boot)
-	b = binary.AppendUvarint(b, circuits)
-	return invitePrefix + base64.RawURLEncoding.EncodeToString(b)
+	return binary.AppendUvarint(b, circuits)
 }
 
 func decodeInviteCode(code string) (inviteCode, error) {
@@ -72,6 +76,16 @@ func decodeInviteV1(s string) (inviteCode, error) {
 		return inviteCode{}, errors.New("app: bad invite code")
 	}
 	r := compactcode.NewReader(raw)
+	ic := readInviteBody(r, false)
+	if r.Err() != nil || ic.GuildID == "" || ic.OwnerID == "" {
+		return inviteCode{}, errors.New("app: bad invite code")
+	}
+	return ic, nil
+}
+
+// readInviteBody reads what appendInviteBody wrote. maskRequired is for a
+// CP1 code, whose circuit mask is always there because fields follow it.
+func readInviteBody(r *compactcode.Reader, maskRequired bool) inviteCode {
 	var ic inviteCode
 	gidFlag := r.Byte()
 	gid := r.Bytes()
@@ -87,12 +101,9 @@ func decodeInviteV1(s string) (inviteCode, error) {
 	// The circuit mask was appended after the first CI1 codes shipped; those
 	// end here and meant "a circuit for every rendezvous".
 	circuits := compactcode.AllCircuits
-	if r.More() {
+	if maskRequired || r.More() {
 		circuits = r.Uvarint()
 	}
-	if r.Err() != nil || ic.GuildID == "" || ic.OwnerID == "" {
-		return inviteCode{}, errors.New("app: bad invite code")
-	}
 	ic.OwnerAddr = compactcode.RestoreCircuits(ic.OwnerAddr, ic.Bootstrap, circuits)
-	return ic, nil
+	return ic
 }

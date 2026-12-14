@@ -3376,6 +3376,34 @@ func (b *Bridge) ChronicleLinkMine(guildID string) ([]appsvc.MyLinkClaim, error)
 	return svc.ChronicleLinkMine(guildID)
 }
 
+// PersonalInvites lists the personal invites this account redeemed, the
+// unanswered first, for the consent screen and the welcome card.
+func (b *Bridge) PersonalInvites() ([]appsvc.PersonalInviteView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.PersonalInvites(), nil
+}
+
+// PersonalInviteAccept signs the consent to a redeemed invite's persona.
+func (b *Bridge) PersonalInviteAccept(guildID, iid string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.PersonalInviteAccept(guildID, iid)
+}
+
+// PersonalInviteDecline is "Join without my history".
+func (b *Bridge) PersonalInviteDecline(guildID, iid string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.PersonalInviteDecline(guildID, iid)
+}
+
 // ChronicleLinkWithdraw withdraws one of the viewer's claims, for good.
 func (b *Bridge) ChronicleLinkWithdraw(guildID, claimID string) error {
 	svc, err := b.service()
@@ -5519,6 +5547,12 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleLinkClaim(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
 	case "ChronicleLinkMine":
 		return b.ChronicleLinkMine(argStr(args, 0))
+	case "PersonalInvites":
+		return b.PersonalInvites()
+	case "PersonalInviteAccept":
+		return nil, b.PersonalInviteAccept(argStr(args, 0), argStr(args, 1))
+	case "PersonalInviteDecline":
+		return nil, b.PersonalInviteDecline(argStr(args, 0), argStr(args, 1))
 	case "ChronicleLinkWithdraw":
 		return nil, b.ChronicleLinkWithdraw(argStr(args, 0), argStr(args, 1))
 	case "ChronicleLinkSetLook":

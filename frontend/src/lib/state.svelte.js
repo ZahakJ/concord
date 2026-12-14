@@ -2193,6 +2193,15 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   S.chronUndo = undo?.available ? undo : null;
 }
 
+// unconfirmedLink is the open guild's persona link of a member that rests
+// only on a personal invite nobody has confirmed (PERSONAL-INVITES 2.7), or
+// null. Every place a member's name is drawn in the guild asks it.
+export function unconfirmedLink(fpr) {
+  if (!fpr) return null;
+  for (const l of Object.values(S.chronLinks || {})) if (l.member === fpr && l.unconfirmed) return l;
+  return null;
+}
+
 // archiveFace is the face an archived row draws for its author (2.10): the
 // archive's own, or, when the persona's member chose their current look and
 // every client rule holds (the core's link.look), the member's current name in

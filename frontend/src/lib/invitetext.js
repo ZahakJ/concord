@@ -18,14 +18,14 @@ export function inviteText(guildName, code) {
 }
 
 // The invite code inside a pasted text: the longest run that looks like one
-// (a compact "CI1…" code, or a legacy base64url code of 80+ characters). The
+// (a compact "CI1…" or personal "CP1…" code, or a legacy base64url code of 80+ characters). The
 // longest, because the guild's name, which the sentence also shows, is inside
 // the code and so always shorter than it. A text with none comes back
 // trimmed, unchanged, for the core to judge.
 export function inviteCodeIn(text) {
   const t = String(text || "").trim();
   let best = "";
-  for (const m of t.matchAll(/CI1[A-Za-z0-9_-]{8,}/g)) if (m[0].length > best.length) best = m[0];
+  for (const m of t.matchAll(/C[IP]1[A-Za-z0-9_-]{8,}/g)) if (m[0].length > best.length) best = m[0];
   if (best) return best;
   for (const m of t.matchAll(/[A-Za-z0-9_-]{80,}={0,2}/g)) if (m[0].length > best.length) best = m[0];
   return best || t;

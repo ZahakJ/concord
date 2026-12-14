@@ -121,7 +121,9 @@
     focusComposer,
     tintFor,
     appLocale,
+    unconfirmedLink,
   } from "./lib/state.svelte.js";
+  import UnconfirmedMark from "./UnconfirmedMark.svelte";
   import { clampToBytes, TITLE_MAX_BYTES } from "./lib/postdraft.js";
   import { humanError } from "./lib/errors.js";
   import { focusOnMount } from "./lib/focus.js";
@@ -1506,6 +1508,7 @@
             >{nameFor(m.sender, m.senderName)}</button
           >
           {#if mem?.bot}<BotBadge />{/if}
+          {#if unconfirmedLink(m.sender)}<UnconfirmedMark persona={unconfirmedLink(m.sender).name} />{/if}
           {#if unattributed}
             <!-- The bridge said this came from Discord and the claim did not
                  check out: the bridge's own row, saying so (3.1 rule 2). -->

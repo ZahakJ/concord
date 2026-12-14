@@ -984,6 +984,9 @@ export const api = {
     call("ChronicleLinkClaim", guildID, chronicleID, author, discordName),
   chronicleLinkMine: (guildID) => call("ChronicleLinkMine", guildID),
   chronicleLinkWithdraw: (guildID, claimID) => call("ChronicleLinkWithdraw", guildID, claimID),
+  personalInvites: () => call("PersonalInvites"),
+  personalInviteAccept: (guildID, iid) => call("PersonalInviteAccept", guildID, iid),
+  personalInviteDecline: (guildID, iid) => call("PersonalInviteDecline", guildID, iid),
   chronicleLinkQueue: (guildID) => call("ChronicleLinkQueue", guildID),
   // A claim is named by its member's fingerprint and its id together.
   chronicleLinkConfirm: (guildID, member, claimID, basis, pastedText = "", messageLink = "") =>

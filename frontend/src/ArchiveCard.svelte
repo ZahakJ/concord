@@ -17,6 +17,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import Switch from "./Switch.svelte";
+  import UnconfirmedMark from "./UnconfirmedMark.svelte";
   import { S, activeGuild, faceFor, flash, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { cardState, linkLine, lineText, postURL } from "./lib/chronlink.js";
@@ -186,6 +187,7 @@
           <Avatar name={member?.name || "?"} image={member?.image || ""} color={member?.color} size={28} />
           <span class="lk-name">{member?.name}{cs.state === "linkedMe" ? " (you)" : ""}</span>
         </button>
+        {#if cs.link.unconfirmed}<UnconfirmedMark persona={name} />{/if}
       </div>
       <p class="lk-line" data-testid="arc-link-line">
         {#each line as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}

@@ -212,6 +212,9 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `PageValues` | human only: the app page's own storage and keys |
 | `PauseLargeFile` | `call` |
 | `PeekVoice` | human only: calls and voice need a media stack the headless binary does not have |
+| `PersonalInviteAccept` | `call` |
+| `PersonalInviteDecline` | `call` |
+| `PersonalInvites` | `call` |
 | `PinMessage` | `pin`, `unpin` |
 | `PostStory` | `call` |
 | `PropsTally` | `call` |

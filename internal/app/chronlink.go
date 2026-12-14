@@ -96,8 +96,8 @@ const (
 	maxLinkPostBytes             = 100
 	maxLinkGuildIDBytes          = 128
 
-	// Evidence kinds. Only hand is produced and honoured by this build;
-	// invite and claim are parsed and never count as living evidence.
+	// Evidence kinds. Hand and invite are produced and honoured by this
+	// build; claim is parsed and never counts as living evidence.
 	evHand   = "hand"
 	evInvite = "invite"
 	evClaim  = "claim"
@@ -395,6 +395,21 @@ func encodeLinkTable(t linkTable, sign func([]byte) []byte) ([]byte, error) {
 	if t.Links == nil {
 		t.Links = []linkEntry{}
 	}
+	// Invite evidence is named by its iid on the wire; the decoded view
+	// copies it into ID so every rule keyed by evidence id reads one field.
+	links := make([]linkEntry, len(t.Links))
+	for i, e := range t.Links {
+		evs := make([]linkEvidence, len(e.Evidence))
+		for j, ev := range e.Evidence {
+			if ev.Kind == evInvite {
+				ev.ID = ""
+			}
+			evs[j] = ev
+		}
+		e.Evidence = evs
+		links[i] = e
+	}
+	t.Links = links
 	body, err := json.Marshal(t)
 	if err != nil {
 		return nil, err
@@ -469,6 +484,13 @@ func decodeLinkTable(raw []byte) (linkTable, error) {
 	if !identity.Verify(t.SignerKey, lpString([]byte(linkTableDomain), body), sig) {
 		return linkTable{}, errors.New("app: link table signature does not verify")
 	}
+	for i := range t.Links {
+		for j := range t.Links[i].Evidence {
+			if ev := &t.Links[i].Evidence[j]; ev.Kind == evInvite && ev.ID == "" {
+				ev.ID = ev.IID
+			}
+		}
+	}
 	return t, nil
 }
 
@@ -530,15 +552,70 @@ func handShapeOK(ev linkEvidence, selfLink bool) bool {
 	return true
 }
 
+// inviteShapeOK is the shape gate for one piece of invite evidence. The
+// confirmation is the owner's word; absent, the link is unconfirmed.
+func inviteShapeOK(ev linkEvidence) bool {
+	if !hex32Re.MatchString(ev.IID) || ev.ID != ev.IID || len(ev.Accept) != 64 || ev.At <= 0 {
+		return false
+	}
+	if ev.Basis != "" || ev.DiscordTyped != "" || ev.Post != "" || ev.Claim != "" {
+		return false
+	}
+	switch ev.ConfirmedBy {
+	case "":
+		return ev.Confirmed == 0
+	case "discord", "owner":
+		return ev.Confirmed > 0
+	}
+	return false
+}
+
+// evidenceLives checks one piece of evidence of entry e against author a: its
+// shape, that its member has not withdrawn it, and its member's signature.
+// Hand evidence is the claim the owner confirmed (MIGRATION-DISCORD 2.4);
+// invite evidence is the consent the member signed after redeeming
+// (PERSONAL-INVITES 1.5), over the Discord account and the author's name
+// and portrait, so the owner can move it to no other author and no other
+// account.
+func evidenceLives(guildID string, t linkTable, e linkEntry, a chronicleAuthor, ev linkEvidence, fpr string, declined, unlinked map[string]bool) bool {
+	ph := portraitHash(a.Avatar)
+	switch ev.Kind {
+	case evHand:
+		if !handShapeOK(ev, bytes.Equal(e.Key, t.SignerKey)) || declined[fpr+"|"+ev.ID] || unlinked[fpr+"|"+evHand+"|"+ev.ID] {
+			return false
+		}
+		id, _ := hex.DecodeString(ev.ID)
+		return identity.Verify(e.Key, claimSigningBytes(guildID, a.Name, ph, id, e.Key, ev.DiscordTyped, ev.At), ev.Accept)
+	case evInvite:
+		if !inviteShapeOK(ev) || unlinked[fpr+"|"+evInvite+"|"+ev.ID] {
+			return false
+		}
+		if t.DiscordServer == "" || e.DiscordID == "" || e.Discord == "" {
+			return false
+		}
+		iid, _ := hex.DecodeString(ev.IID)
+		return identity.Verify(e.Key, acceptSigningBytes(guildID, t.DiscordServer, e.DiscordID, e.Discord, a.Name, ph, iid, e.Key), ev.Accept)
+	}
+	// claim evidence is parsed and never living in this build.
+	return false
+}
+
 // ---- the view every client computes ----
 
 // resolvedLink is one persona's valid link as this client sees it.
 type resolvedLink struct {
-	Author   int
-	Key      []byte
-	KeyFpr   string
-	Entry    linkEntry
-	Evidence linkEvidence // the first living hand evidence
+	Author int
+	Key    []byte
+	KeyFpr string
+	Entry  linkEntry
+	// Evidence is the piece the link is shown by: the first living one that
+	// is confirmed, else the first living one.
+	Evidence linkEvidence
+	// Living is every piece that verifies and is not withdrawn.
+	Living []linkEvidence
+	// Unconfirmed: the link rests only on invites nobody has confirmed
+	// (PERSONAL-INVITES 2.7). Silence never confirms.
+	Unconfirmed bool
 }
 
 // linkView is the table as this device reads it: the living links by author
@@ -642,8 +719,8 @@ func (s *Service) guildLinkView(guildID string) linkView {
 // evidence leave every persona they touch unlinked.
 func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest, unlinked map[string]bool) {
 	type cand struct {
-		e  linkEntry
-		ev linkEvidence
+		e     linkEntry
+		alive []linkEvidence
 	}
 	var living []cand
 	declined := v.Declined
@@ -651,31 +728,17 @@ func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest,
 		if !entryShapeOK(e, len(m.Authors)) {
 			continue
 		}
-		selfLink := bytes.Equal(e.Key, t.SignerKey)
 		fpr := identity.FingerprintOf(e.Key)
 		a := m.Authors[e.Author]
-		ph := portraitHash(a.Avatar)
-		found := false
-		var first linkEvidence
+		var alive []linkEvidence
 		for _, ev := range e.Evidence {
-			// invite and claim evidence are parsed and never living in this
-			// build; an entry resting only on them is no entry.
-			if ev.Kind != evHand || !handShapeOK(ev, selfLink) || declined[fpr+"|"+ev.ID] {
-				continue
-			}
-			if unlinked[fpr+"|"+evHand+"|"+ev.ID] {
-				continue
-			}
-			id, _ := hex.DecodeString(ev.ID)
-			if !identity.Verify(e.Key, claimSigningBytes(guildID, a.Name, ph, id, e.Key, ev.DiscordTyped, ev.At), ev.Accept) {
-				continue
-			}
-			if !found {
-				first, found = ev, true
+			if evidenceLives(guildID, t, e, a, ev, fpr, declined, unlinked) {
+				alive = append(alive, ev)
 			}
 		}
-		if found {
-			living = append(living, cand{e, first})
+		// An entry with no living evidence is no entry (8.3 rule 7).
+		if len(alive) > 0 {
+			living = append(living, cand{e, alive})
 		}
 	}
 	byAuthor := map[int]int{}
@@ -687,15 +750,15 @@ func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest,
 			byDiscord[c.e.DiscordID]++
 		}
 		for _, ev := range c.e.Evidence {
-			if ev.Kind == evHand && ev.ID != "" {
-				byEvidence[ev.ID]++
+			if (ev.Kind == evHand || ev.Kind == evInvite) && ev.ID != "" {
+				byEvidence[ev.Kind+"|"+ev.ID]++
 			}
 		}
 	}
 	for _, c := range living {
 		bad := byAuthor[c.e.Author] > 1 || (c.e.DiscordID != "" && byDiscord[c.e.DiscordID] > 1)
 		for _, ev := range c.e.Evidence {
-			if ev.Kind == evHand && byEvidence[ev.ID] > 1 {
+			if (ev.Kind == evHand || ev.Kind == evInvite) && byEvidence[ev.Kind+"|"+ev.ID] > 1 {
 				bad = true
 			}
 		}
@@ -708,9 +771,16 @@ func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest,
 		if v.Conflicts[c.e.Author] {
 			continue
 		}
+		shown, unconfirmed := c.alive[0], true
+		for _, ev := range c.alive {
+			if evidenceConfirmed(ev) {
+				shown, unconfirmed = ev, false
+				break
+			}
+		}
 		v.Links[c.e.Author] = resolvedLink{
 			Author: c.e.Author, Key: c.e.Key, KeyFpr: identity.FingerprintOf(c.e.Key),
-			Entry: c.e, Evidence: c.ev,
+			Entry: c.e, Evidence: shown, Living: c.alive, Unconfirmed: unconfirmed,
 		}
 	}
 }
@@ -914,6 +984,8 @@ func (s *Service) ingestLinkUnlink(guildID string, raw []byte) bool {
 	if !s.linkSeated(guildID, fpr) && !s.store.LinkKeyKnown(guildID, fpr) {
 		return false
 	}
+	// An invite unlink names the Discord account it was given for; the table
+	// must not hold that evidence under another account.
 	row := store.LinkUnlinkRow{GuildID: guildID, KeyFpr: fpr, Kind: u.Kind, Evidence: u.Evidence, Raw: raw}
 	var saved bool
 	if s.unlinkNamesHeld(guildID, fpr, u.Kind, u.Evidence) {
@@ -933,6 +1005,10 @@ func (s *Service) ingestLinkUnlink(guildID string, raw []byte) bool {
 			_ = s.spendClaim(guildID, fpr, u.Evidence, "withdrawn")
 		}
 	}
+	if u.Kind == evInvite {
+		// On the owner's host this invite is now dead for good too.
+		s.noteInviteWithdrawn(guildID, u.Evidence, fpr)
+	}
 	// Withdrawn evidence is dead for good, and so is any choice about it.
 	_ = s.store.DropLinkLook(guildID, fpr, u.Kind, u.Evidence)
 	_ = s.store.NoteLinkKey(guildID, fpr)
@@ -944,11 +1020,13 @@ func (s *Service) ingestLinkUnlink(guildID string, raw []byte) bool {
 // that key, or a claim held from that key. Such an unlink is exempt from the
 // caps; how many there can be is bounded by what the guild holds.
 func (s *Service) unlinkNamesHeld(guildID, fpr, kind, evidence string) bool {
-	if kind != evHand {
+	if kind != evHand && kind != evInvite {
 		return false
 	}
-	if _, ok, _ := s.store.LinkClaim(guildID, fpr, evidence); ok {
-		return true
+	if kind == evHand {
+		if _, ok, _ := s.store.LinkClaim(guildID, fpr, evidence); ok {
+			return true
+		}
 	}
 	v := s.guildLinkView(guildID)
 	if !v.HasTable {
@@ -959,7 +1037,7 @@ func (s *Service) unlinkNamesHeld(guildID, fpr, kind, evidence string) bool {
 			continue
 		}
 		for _, ev := range e.Evidence {
-			if ev.Kind == evHand && ev.ID == evidence {
+			if ev.Kind == kind && ev.ID == evidence {
 				return true
 			}
 		}
@@ -1087,7 +1165,7 @@ func (s *Service) linkCommitments(guildID, fpr string) int {
 				continue
 			}
 			for _, ev := range e.Evidence {
-				if ev.Kind == evHand && !s.store.HasLinkUnlink(guildID, fpr, evHand, ev.ID) {
+				if (ev.Kind == evHand || ev.Kind == evInvite) && !s.store.HasLinkUnlink(guildID, fpr, ev.Kind, ev.ID) {
 					n++
 				}
 			}
@@ -1237,6 +1315,16 @@ type ChronicleLinkView struct {
 	LookOff bool `json:"lookOff,omitempty"`
 	// Picture: the owner attached the full-size picture to this link (2.9).
 	Picture bool `json:"picture,omitempty"`
+	// Kind is the evidence the link is shown by: hand or invite. Basis is
+	// "invite" for an invite.
+	Kind string `json:"kind"`
+	// Unconfirmed: the link rests only on a personal invite that nobody has
+	// confirmed in Discord or by hand (PERSONAL-INVITES 2.7). Every member
+	// sees it marked wherever the member's name is drawn in the guild.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	// ConfirmedBy is "discord" (the bot saw That's me) or "owner" (by hand)
+	// for an invite; "owner" for hand evidence.
+	ConfirmedBy string `json:"confirmedBy,omitempty"`
 }
 
 func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l resolvedLink, looks lookIndex) *ChronicleLinkView {
@@ -1244,9 +1332,14 @@ func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l
 	if l.Author < len(m.Authors) {
 		name = m.Authors[l.Author].Name
 	}
+	basis := l.Evidence.Basis
+	if l.Evidence.Kind == evInvite {
+		basis = evInvite
+	}
 	out := &ChronicleLinkView{
-		Author: l.Author, Name: name, Member: l.KeyFpr,
-		Basis: l.Evidence.Basis, Confirmed: l.Evidence.Confirmed, Post: l.Evidence.Post,
+		Author: l.Author, Name: name, Member: l.KeyFpr, Kind: l.Evidence.Kind,
+		Unconfirmed: l.Unconfirmed, ConfirmedBy: l.Evidence.ConfirmedBy,
+		Basis: basis, Confirmed: l.Evidence.Confirmed, Post: l.Evidence.Post,
 		Seated: s.linkSeated(guildID, l.KeyFpr), Evidence: l.Evidence.ID,
 		Look: s.lookDrawn(guildID, v, l, looks), LookOff: v.Table.lookArchive(),
 		Picture: linkPictureRe.MatchString(l.Entry.Picture),
@@ -1412,7 +1505,11 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 			continue
 		}
 		seen[l.Evidence.ID] = true
-		out = append(out, MyLinkClaim{ClaimID: l.Evidence.ID, Author: l.Author, Name: m.Authors[l.Author].Name, Avatar: m.Authors[l.Author].Avatar, State: "linked", Discord: l.Evidence.DiscordTyped})
+		discord := l.Evidence.DiscordTyped
+		if l.Evidence.Kind == evInvite {
+			discord = l.Entry.Discord
+		}
+		out = append(out, MyLinkClaim{ClaimID: l.Evidence.ID, Author: l.Author, Name: m.Authors[l.Author].Name, Avatar: m.Authors[l.Author].Avatar, State: "linked", Discord: discord})
 	}
 	// What became of the rest: the claims this device made or held for us.
 	for _, mine := range s.ownClaimLog(guildID) {
@@ -1467,6 +1564,10 @@ func (s *Service) ChronicleLinkWithdraw(guildID, claimID string) error {
 		return fmt.Errorf("app: no such claim")
 	}
 	self := s.id.Fingerprint()
+	// A personal invite's evidence is left the same way, under its own kind.
+	if discordID, ok := s.ownInviteEvidence(guildID, claimID); ok {
+		return s.leaveInvite(guildID, claimID, discordID)
+	}
 	mine := false
 	if _, ok, _ := s.store.LinkClaim(guildID, self, claimID); ok {
 		mine = true
@@ -1904,7 +2005,7 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 					fpr := identity.FingerprintOf(e.Key)
 					var keep []linkEvidence
 					for _, ev := range e.Evidence {
-						if ev.Kind == evHand && unlinked[fpr+"|"+evHand+"|"+ev.ID] {
+						if (ev.Kind == evHand || ev.Kind == evInvite) && unlinked[fpr+"|"+ev.Kind+"|"+ev.ID] {
 							continue
 						}
 						keep = append(keep, ev)
