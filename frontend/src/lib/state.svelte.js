@@ -154,6 +154,11 @@ const BOOT_PREFS = migratePrefs(deviceLook());
 // so the channel list reads the waiting invites at once (ChannelList.svelte).
 export const pinvWaitTick = $state({ n: 0 });
 
+// pinvAnswered: personal invites answered on this page, by iid. The consent
+// sheet marks one as it is answered, so its nudge goes with the sheet rather
+// than with the next read of the invites (ChannelList.svelte).
+export const pinvAnswered = $state({});
+
 export const S = $state({
   ready: false,
   identity: { peerId: "", fingerprint: "", displayName: "" },

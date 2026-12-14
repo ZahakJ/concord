@@ -21,6 +21,18 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const PIXEL = { width: 412, height: 915 };
 
 test("a personal invite lets one person in, asks, and links them unconfirmed", async ({ world, assert, step, waitFor }) => {
+  // The guild's nudge on the phone. The channel list is one step back from a
+  // channel, and the nudge appears once the invites are read for the open
+  // guild, a moment after it opens: wait for the nudge or for the way back to
+  // it, whichever the screen offers first, rather than look once.
+  const toNudge = async (app) => {
+    const nudge = app.page.getByTestId("pinvite-nudge");
+    const back = app.page.getByRole("button", { name: /^Back to (channels|messages)$/ });
+    await waitFor(async () => (await nudge.isVisible()) || (await back.isVisible()), { timeout: 30000, message: "the nudge, or the way back to it" });
+    if (!(await nudge.isVisible())) await app.back();
+    await nudge.waitFor({ timeout: 20000 });
+    return nudge;
+  };
   const out = process.env.SHOTS_OUT || "";
   const pair = async (app, surface, when, form, theme) => {
     if (!out) return;
@@ -127,8 +139,7 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
   await waiting.waitFor({ state: "detached", timeout: 30000 });
   const sheet = c.page.getByTestId("pinvite-consent");
   await c.openGuild("Benzene");
-  const firstNudge = c.page.getByTestId("pinvite-nudge");
-  if (!(await firstNudge.isVisible())) await c.back();
+  const firstNudge = await toNudge(c);
   await firstNudge.getByRole("button", { name: "Answer" }).click({ timeout: 30000 });
 
   step("she is in, nothing is linked, and the sheet asks");
@@ -154,10 +165,7 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
   await bd.openChannel("general", "Benzene");
   await both(bd, "pinvite-nudge", "before", "desktop");
   await c.closeModals();
-  const nudge = c.page.getByTestId("pinvite-nudge");
-  // On the phone the channel list is one step back from the channel.
-  if (!(await nudge.isVisible())) await c.back();
-  await nudge.waitFor({ timeout: 20000 });
+  const nudge = await toNudge(c);
   await both(c, "pinvite-nudge", "after", "phone");
   await nudge.getByRole("button", { name: "Answer" }).click();
   await sheet.waitFor();
@@ -202,6 +210,9 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
   }
   await c.page.getByTestId("pinvite-enter").click();
   await welcome.waitFor({ state: "detached", timeout: 10000 });
+  // The question is answered: its nudge goes with the sheet, not a read of
+  // the invites later.
+  assert.equal(await c.page.getByTestId("pinvite-nudge").count(), 0, "the answered question outlived its sheet");
   for (const p of [alice, bashir, carol]) {
     await waitFor(async () => (await p.rpc("ChronicleLinks", g.id))?.some((l) => l.member === carol.fingerprint && l.unconfirmed && l.basis === "invite"),
       { timeout: 60000, message: `${p.name} to see Carol as Grace, unconfirmed` });

@@ -103,7 +103,7 @@
     leaveGuildLabel,
     confirmLeaveGuild,
     appLocale,
-    pinvWaitTick,
+    pinvAnswered, pinvWaitTick,
   } from "./lib/state.svelte.js";
   import { confirmClaimOwnership } from "./lib/ownership.svelte.js";
   import { requestPermission } from "./lib/notify.js";
@@ -389,7 +389,7 @@
       ? "phrase"
       : pinvAway
         ? "pinvAway"
-        : pinvPending
+        : pinvPending && !pinvAnswered[pinvPending.iid]
         ? "persona"
         : setupWants
         ? "setup"

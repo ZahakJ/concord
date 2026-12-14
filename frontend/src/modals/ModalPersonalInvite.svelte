@@ -13,7 +13,7 @@
   import Modal from "./Modal.svelte";
   import Avatar from "../Avatar.svelte";
   import Icon from "../Icon.svelte";
-  import { S, flash, refreshChronLinks, selectGuild } from "../lib/state.svelte.js";
+  import { S, flash, pinvAnswered, refreshChronLinks, selectGuild } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
 
@@ -60,6 +60,7 @@
     try {
       if (yes) await api.personalInviteAccept(inv.guild, inv.iid);
       else await api.personalInviteDecline(inv.guild, inv.iid);
+      pinvAnswered[inv.iid] = true;
       await refreshChronLinks?.();
       if (yes) {
         welcome = true;
