@@ -11,7 +11,7 @@ import (
 
 func shortRunDir(t *testing.T) string {
 	t.Helper()
-	d, err := os.MkdirTemp("", "cr")
+	d, err := os.MkdirTemp("/tmp", "cr") // short whatever TMPDIR says: a socket path fits in about 100 bytes
 	if err != nil {
 		t.Fatal(err)
 	}
