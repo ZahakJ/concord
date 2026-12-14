@@ -45,7 +45,7 @@
     <input type="datetime-local" bind:value={custom} />
   </label>
   <div class="actions">
-    <button class="ghost" onclick={onClose}>Cancel</button>
+    <button class="ghost cancel" onclick={onClose}>Cancel</button>
     <button class="primary" disabled={!customValid} onclick={() => pick(customAt)}>{cta}</button>
   </div>
 </Modal>

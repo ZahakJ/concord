@@ -58,7 +58,7 @@
     <p class="muted">No text channels to link yet.</p>
   {/if}
   <div class="actions">
-    <button class="ghost" onclick={onClose}>Cancel</button>
+    <button class="ghost cancel" onclick={onClose}>Cancel</button>
     <button class="primary" onclick={save} disabled={busy}>Save</button>
   </div>
 </Modal>

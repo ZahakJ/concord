@@ -90,7 +90,7 @@
   </label>
 
   <div class="actions">
-    <button class="ghost" onclick={onClose}>Cancel</button>
+    <button class="ghost cancel" onclick={onClose}>Cancel</button>
     <button class="primary" onclick={apply} disabled={tooLong}>Mute</button>
   </div>
 </Modal>

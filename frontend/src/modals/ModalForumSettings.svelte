@@ -345,7 +345,7 @@
 
   {#if canManage}
     <div class="actions">
-      <button class="ghost" onclick={onClose}>Cancel</button>
+      <button class="ghost cancel" onclick={onClose}>Cancel</button>
       <button class="primary" disabled={busy || !valid} onclick={saveTags}>Save</button>
     </div>
   {/if}
