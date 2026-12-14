@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -32,6 +33,10 @@ type ArchiveCursor struct {
 	Last  string `json:"last,omitempty"`
 	NoIDs bool   `json:"noIds,omitempty"`
 }
+
+// ErrMirrorOnly is the send side's answer in a room mirrored from Discord
+// (mirrorOnlyRefuses).
+var ErrMirrorOnly = errors.New("app: this channel is mirrored from Discord; only the bridge and the owner post here")
 
 // ErrNoArchive is ArchiveCursors' answer for a guild with no archive.
 var ErrNoArchive = errors.New("app: this guild has no archive")
@@ -157,16 +162,32 @@ func (s *Service) BridgeStatusViewFor(guildID string) *BridgeStatusView {
 }
 
 // bridgeChannelID is the channel here that stands for a remote channel the
-// owner's device added after the mirror started: derived, so two of his
-// devices adding it at once make the same channel.
-func bridgeChannelID(guildID, net, remote string) string {
-	h := sha256.Sum256([]byte("concord-bridge-room/v1\x00" + guildID + "\x00" + net + "\x00" + remote))
-	return hex.EncodeToString(h[:16])
+// owner's device adds after the mirror started. The same on every one of
+// the owner's devices, so two of them adding it at once make one channel;
+// and keyed by a secret only his account key can make, so nobody else can
+// work it out and take the id first (review 25, G2). An Ed25519 signature
+// is deterministic, and the account key is the same on all his devices.
+func (s *Service) bridgeChannelID(guildID, net, remote string) string {
+	key := sha256.Sum256(s.id.Sign([]byte("concord-bridge-room-key/v1\x00" + guildID)))
+	m := hmac.New(sha256.New, key[:])
+	m.Write([]byte(net + "\x00" + remote))
+	return hex.EncodeToString(m.Sum(nil)[:16])
 }
 
 // bridgeAdoptMu keeps one device's additions in order: each is a new
 // edition of the policy built on the one before.
 var bridgeAdoptMu sync.Mutex
+
+// maxAutoAdoptPerDay bounds what the bridge's word alone adds to the guild
+// on one device in a day (review 25, G4). Past it, new channels wait on the
+// Discord page for the owner, who may add any number by hand.
+const maxAutoAdoptPerDay = 5
+
+var autoAdopted struct {
+	sync.Mutex
+	day string
+	n   map[string]int // guild -> today's automatic additions
+}
 
 // AdoptBridgeRoom answers for a channel the bridge reported as new on
 // Discord (BridgeStatus.New). With mirror, it makes the channel here and
@@ -176,6 +197,12 @@ var bridgeAdoptMu sync.Mutex
 func (s *Service) AdoptBridgeRoom(guildID, net, remote string, mirror bool) (BridgePolicy, error) {
 	bridgeAdoptMu.Lock()
 	defer bridgeAdoptMu.Unlock()
+	return s.adoptBridgeRooms(guildID, net, []string{remote}, mirror)
+}
+
+// adoptBridgeRooms is AdoptBridgeRoom for several channels of one status,
+// signed as one edition of the policy. The caller holds bridgeAdoptMu.
+func (s *Service) adoptBridgeRooms(guildID, net string, remotes []string, mirror bool) (BridgePolicy, error) {
 	if !s.IsGuildOwner(guildID, s.id.Fingerprint()) {
 		return BridgePolicy{}, fmt.Errorf("app: only the guild's owner adds a channel to the mirror")
 	}
@@ -183,51 +210,79 @@ func (s *Service) AdoptBridgeRoom(guildID, net, remote string, mirror bool) (Bri
 	if cur == nil || cur.State == "off" {
 		return BridgePolicy{}, fmt.Errorf("app: this guild has no mirror running")
 	}
-	if slices.Contains(cur.Skip, remote) || slices.ContainsFunc(cur.Rooms, func(r BridgeRoom) bool { return r.Remote == remote }) {
-		return *cur, nil
-	}
-	st, ok := s.BridgeStatusFor(guildID)
-	var nr *BridgeNewRoom
-	if ok {
-		for i := range st.New {
-			if st.New[i].Remote == remote {
-				nr = &st.New[i]
-			}
-		}
-	}
-	if nr == nil {
-		return BridgePolicy{}, fmt.Errorf("app: the bridge has not reported that channel")
-	}
+	st, _ := s.BridgeStatusFor(guildID)
 	in := BridgePolicyInput{
 		Bridge: identity.FingerprintOf(cur.Bridge), Net: cur.Net, Space: cur.Space, SpaceName: cur.SpaceName,
 		State: cur.State, Rooms: slices.Clone(cur.Rooms), Skip: slices.Clone(cur.Skip), Auto: cur.Auto,
 	}
-	if !mirror {
-		in.Skip = append(in.Skip, remote)
-		return s.SetBridgePolicy(guildID, in)
-	}
-	id := bridgeChannelID(guildID, net, remote)
-	if !s.guildHasChannel(guildID, id) {
-		if _, err := s.createChannelWithID(guildID, id, nr.Name, nr.Kind, ""); err != nil {
+	changed := false
+	for _, remote := range remotes {
+		if slices.Contains(in.Skip, remote) || slices.ContainsFunc(in.Rooms, func(r BridgeRoom) bool { return r.Remote == remote }) {
+			continue
+		}
+		i := slices.IndexFunc(st.New, func(n BridgeNewRoom) bool { return n.Remote == remote })
+		if i < 0 {
+			return BridgePolicy{}, fmt.Errorf("app: the bridge has not reported that channel")
+		}
+		if !mirror {
+			in.Skip = append(in.Skip, remote)
+			changed = true
+			continue
+		}
+		id := s.bridgeChannelID(guildID, net, remote)
+		if err := s.bridgeRoomChannel(guildID, id, st.New[i].Name); err != nil {
 			return BridgePolicy{}, err
 		}
+		in.Rooms = append(in.Rooms, BridgeRoom{Channel: id, Remote: remote, Mode: "mirror", Since: time.Now().Unix(), From: remote})
+		changed = true
 	}
-	in.Rooms = append(in.Rooms, BridgeRoom{Channel: id, Remote: remote, Mode: "mirror", Since: time.Now().Unix(), From: remote})
+	if !changed {
+		return *cur, nil
+	}
 	return s.SetBridgePolicy(guildID, in)
 }
 
-func (s *Service) guildHasChannel(guildID, channelID string) bool {
+// bridgeRoomChannel makes the channel a new Discord channel is mirrored
+// into, or accepts the one already under its id when it is what this
+// would have made: a top-level text channel whose creation the owner
+// signed (another of his devices got there first). A Discord announcement
+// channel becomes a text channel here: only the bridge and the owner post
+// in a mirror-only room anyway (mirrorOnlyRefuses).
+func (s *Service) bridgeRoomChannel(guildID, id, name string) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	g, ok := s.guilds[guildID]
-	return ok && slices.ContainsFunc(g.Channels, func(c domain.Channel) bool { return c.ID == channelID })
+	var have *domain.Channel
+	if ok {
+		for i := range g.Channels {
+			if g.Channels[i].ID == id {
+				c := g.Channels[i]
+				have = &c
+			}
+		}
+	}
+	owner := s.effectiveOwnerLocked(guildID)
+	made := slices.ContainsFunc(s.govOps[guildID], func(o govOp) bool {
+		return o.Type == "channel_create" && o.ChannelID == id && identity.FingerprintOf(o.Signer) == owner
+	})
+	s.mu.RUnlock()
+	if have == nil {
+		_, err := s.createChannelWithID(guildID, id, name, "text", "")
+		return err
+	}
+	if have.Parent != "" || have.ChannelType() != "text" || !made {
+		return fmt.Errorf("app: the channel under that id is not one the owner made for the mirror")
+	}
+	return nil
 }
 
 // autoAdoptBridgeRooms runs on the owner's devices when a status arrives:
-// with the policy's Auto "public", every channel made on Discord that is
-// not private there is added by itself. Private ones, and every one under
-// "ask", wait on the Discord page for the owner's word.
+// with the policy's Auto "public", channels made on Discord that are not
+// private there are added by themselves, up to maxAutoAdoptPerDay a day,
+// all of one status in one edition. Private ones, the rest of the day's,
+// and every one under "ask" wait on the Discord page for the owner.
 func (s *Service) autoAdoptBridgeRooms(guildID string) {
+	bridgeAdoptMu.Lock()
+	defer bridgeAdoptMu.Unlock()
 	if !s.IsGuildOwner(guildID, s.id.Fingerprint()) {
 		return
 	}
@@ -239,15 +294,35 @@ func (s *Service) autoAdoptBridgeRooms(guildID string) {
 	if !ok {
 		return
 	}
+	autoAdopted.Lock()
+	today := time.Now().UTC().Format("2006-01-02")
+	if autoAdopted.day != today {
+		autoAdopted.day, autoAdopted.n = today, map[string]int{}
+	}
+	room := maxAutoAdoptPerDay - autoAdopted.n[guildID]
+	autoAdopted.Unlock()
+	var pick []string
 	for _, nr := range st.New {
-		if nr.Private {
-			continue
+		if len(pick) >= room {
+			break
 		}
-		if _, err := s.AdoptBridgeRoom(guildID, "discord", nr.Remote, true); err != nil {
-			refusedBridge.noteBecause(1, "new Discord channels", guildID, err.Error())
-			return
+		known := slices.Contains(cur.Skip, nr.Remote) || slices.ContainsFunc(cur.Rooms, func(r BridgeRoom) bool { return r.Remote == nr.Remote })
+		if !nr.Private && !known {
+			pick = append(pick, nr.Remote)
 		}
 	}
+	if len(pick) == 0 {
+		return
+	}
+	if _, err := s.adoptBridgeRooms(guildID, "discord", pick, true); err != nil {
+		refusedBridge.noteBecause(1, "new Discord channels", guildID, err.Error())
+		return
+	}
+	autoAdopted.Lock()
+	if autoAdopted.day == today {
+		autoAdopted.n[guildID] += len(pick)
+	}
+	autoAdopted.Unlock()
 }
 
 // discordEpochMS is the first millisecond of 2015, where Discord's ids count.
@@ -300,4 +375,43 @@ func mirrorOwns(cut, id string, nano int64) bool {
 		return false
 	}
 	return nano/1e6 > int64(c>>22)+discordEpochMS
+}
+
+// mirrorOnlyRefuses is the rule of a mirror-only room, kept like the
+// announcement channel's, on the send side and at every receiver (review
+// 25): in a channel the policy in force names as a room of mode "mirror",
+// not opened to posting here (Local), a posted row is taken only from the
+// bridge in force, from a former bridge for what it dates before it was
+// replaced, and from the guild's owner. Rows dated before the room was
+// named are the channel's own history and are left alone.
+func (s *Service) mirrorOnlyRefuses(guildID, channelID, senderFpr string, sent time.Time) bool {
+	p := s.bridgePolicy(guildID, "discord")
+	if p == nil || p.State == "off" {
+		return false
+	}
+	var room *BridgeRoom
+	for i := range p.Rooms {
+		if p.Rooms[i].Channel == channelID {
+			room = &p.Rooms[i]
+		}
+	}
+	if room == nil || room.Mode != "mirror" || room.Local || sent.Unix() < room.Since {
+		return false
+	}
+	if senderFpr == identity.FingerprintOf(p.Bridge) || senderFpr == s.effectiveOwner(guildID) {
+		return false
+	}
+	for _, f := range p.Former {
+		if senderFpr == identity.FingerprintOf(f.Key) && sent.Unix() <= f.Until {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) guildHasChannel(guildID, channelID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.guilds[guildID]
+	return ok && slices.ContainsFunc(g.Channels, func(c domain.Channel) bool { return c.ID == channelID })
 }

@@ -1932,6 +1932,10 @@ func (s *Service) sendCoreWith(channelID, content, kind, replyTo, guestName, dir
 			return domain.Message{}, fmt.Errorf("app: only moderators can post in an announcement channel")
 		}
 	}
+	// A room mirrored from Discord, send side (mirrorOnlyRefuses).
+	if posted && s.mirrorOnlyRefuses(guildID, channelID, s.id.Fingerprint(), time.Now()) {
+		return domain.Message{}, ErrMirrorOnly
+	}
 	// Slow mode, send side: the composer's countdown should make this error
 	// rare, but the composer is UI and this is the contract. Moderators are
 	// exempt — the interval exists to pace the room, not the people running it.
@@ -3270,6 +3274,15 @@ func (s *Service) createChannelWithID(guildID, id, name, ctype, category string)
 		Type: ctype, Category: category, Position: pos,
 	}
 	s.addChannel(guildID, ch)
+	// addChannel refuses an id bound elsewhere (another guild's channel) or
+	// already held; nothing is announced for a channel this device lacks
+	// (review 25, G2).
+	s.mu.RLock()
+	bound := s.channelToGuild[ch.ID] == guildID
+	s.mu.RUnlock()
+	if !bound {
+		return domain.Channel{}, fmt.Errorf("app: channel id %s is taken", ch.ID)
+	}
 
 	// Announce to members (encrypted so non-members never learn the channel).
 	payload, _ := json.Marshal(guildMeta{Type: "channel_added", Channel: ch})
@@ -4968,6 +4981,11 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 	if guildID != "" && s.channelIsAnnouncement(m.ChannelID) &&
 		!s.memberHasPerm(guildID, senderFpr, PermManageMessages) &&
 		!s.memberHasPerm(guildID, senderFpr, PermManageChannels) {
+		return
+	}
+	// A room mirrored from Discord takes rows from its bridge and the owner
+	// only (mirrorOnlyRefuses).
+	if guildID != "" && s.mirrorOnlyRefuses(guildID, m.ChannelID, senderFpr, m.Sent) {
 		return
 	}
 	// Advisory mute: drop a normal message from a member who is currently muted.

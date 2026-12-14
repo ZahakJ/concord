@@ -60,6 +60,9 @@ const (
 	// with what was sent, up to this many messages a room.
 	reconcileWindow = 7 * 24 * time.Hour
 	reconcileMax    = 3000
+	// At most this many deletes in one re-check, each asked of the network
+	// one by one first; the rest wait for the next re-check (review 25, G1).
+	reconcileDeletes = 40
 	// How often the server's channel list is read for channels made on
 	// Discord since (9.3, "Waiting for you"), and how many are reported.
 	describeEvery = 15 * time.Minute
@@ -116,7 +119,7 @@ type Runner struct {
 	state    string // the policy's: on | paused | off
 	need     map[Problem]bool
 	newRooms []app.BridgeNewRoom // remote rooms the policy neither names nor declined
-	personas map[string]string // pid -> name published this run
+	personas map[string]string   // pid -> name published this run
 
 	// Test hooks.
 	now       func() time.Time
@@ -140,9 +143,9 @@ type room struct {
 	// reconciled: the re-check of 4.5 has run since the last start, resume
 	// or unclean reconnect.
 	reconciled bool
-	caught     int // messages applied by the catch-up in progress
-	last      int64 // unix seconds of the last event applied
-	wake      chan struct{}
+	caught     int   // messages applied by the catch-up in progress
+	last       int64 // unix seconds of the last event applied
+	wake       chan struct{}
 
 	tries map[string]int // failed tries per event; the worker's own
 	ctx   context.Context
@@ -402,10 +405,13 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 			return err
 		}
 		rm.cursor = Cursor(cur)
-		if rm.cursor == "" && from[rm.id] != "" {
+		if from[rm.id] != "" && r.ad.Compare(from[rm.id], rm.cursor) > 0 {
 			// The archive's last message (4.4), or the moment the room was
-			// named: the mirror continues after it, and the cursor is the
-			// bridge's from now.
+			// named: the mirror continues after it. A cursor of the
+			// bridge's own that is further on rules. One that is behind
+			// it belongs to an earlier naming of the room: what was said
+			// between is not the mirror's, and an import stops at the same
+			// point (app.mirrorCuts), so the two still never overlap.
 			if err := r.st.SetMirrorCursor(r.guild, r.net, string(rm.id), string(from[rm.id])); err != nil {
 				return err
 			}
@@ -722,12 +728,30 @@ func (r *Runner) reconcile(ctx context.Context, rm *room) error {
 	if err != nil {
 		return err
 	}
+	// A listing is not proof of a delete. Discord answers a bot that may
+	// not read a channel's history with success and no messages, so a
+	// listing that holds nothing proves nothing, and an absence from one
+	// only nominates a message: it is deleted here when Discord, asked for
+	// it alone, answers that it does not exist (review 25, G1).
+	deletes := 0
 	for _, row := range rows {
 		if row.Deleted {
 			continue
 		}
 		e, ok := seen[row.Mid]
 		if !ok {
+			if len(seen) == 0 || deletes >= reconcileDeletes {
+				continue
+			}
+			gone, err := r.ad.Gone(ctx, rm.id, row.Mid)
+			if err != nil {
+				r.logf("mirror: room %s: re-check of %s: %v", rm.id, row.Mid, err)
+				continue
+			}
+			if !gone {
+				continue
+			}
+			deletes++
 			if err := r.try(rm, Event{Kind: KindDelete, Room: rm.id, ID: row.Mid}, r.applyDelete); err != nil {
 				return err
 			}

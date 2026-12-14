@@ -135,4 +135,8 @@ type Adapter interface {
 	// after every one written before it: where a room mirrored from a
 	// moment starts, and where a re-check of the last days begins (4.5).
 	CursorAt(t time.Time) Cursor
+	// Gone asks for one message and reports true only when the network
+	// answers that it does not exist. Any other answer, an error included,
+	// is not proof of a delete (review 25, G1).
+	Gone(ctx context.Context, room RoomID, id string) (bool, error)
 }

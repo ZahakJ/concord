@@ -43,6 +43,7 @@ type fakeNet struct {
 	fetchErr error
 	fetches  int
 	rooms    []Room // what Describe lists
+	asked    int    // Gone calls
 }
 
 func newFakeNet() *fakeNet {
@@ -124,7 +125,15 @@ func (f *fakeNet) Describe(context.Context) (Space, error) {
 	defer f.mu.Unlock()
 	return Space{ID: tSpace, Rooms: slices.Clone(f.rooms)}, nil
 }
-func (f *fakeNet) Compare(a, b Cursor) int                 { return cmpID(string(a), string(b)) }
+func (f *fakeNet) Compare(a, b Cursor) int { return cmpID(string(a), string(b)) }
+
+// Gone: true when the message is not on the network.
+func (f *fakeNet) Gone(_ context.Context, room RoomID, id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked++
+	return !slices.ContainsFunc(f.msgs[room], func(e Event) bool { return e.ID == id }), nil
+}
 
 // CursorAt: message n is written at 1797120400 s plus n seconds (msg).
 func (f *fakeNet) CursorAt(t time.Time) Cursor {

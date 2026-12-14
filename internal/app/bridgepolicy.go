@@ -103,14 +103,14 @@ type BridgePolicy struct {
 	State     string `json:"state"` // on | paused | off
 	// OffAt is when the owner turned the bridge off (unix seconds), set with
 	// state "off" and only then. Origins dated after it are not honoured.
-	OffAt     int64          `json:"offAt,omitempty"`
+	OffAt int64 `json:"offAt,omitempty"`
 	// PausedAt is when the owner paused the mirror (unix seconds), kept
 	// across editions while it stays paused; zero otherwise, and in a
 	// paused edition signed before it existed. Shown on the chip.
 	PausedAt int64 `json:"pausedAt,omitempty"`
 	// Skip names remote channels the owner declined to mirror, so a
 	// channel made on Discord is offered once, not at every status.
-	Skip []string `json:"skip,omitempty"`
+	Skip      []string       `json:"skip,omitempty"`
 	Rooms     []BridgeRoom   `json:"rooms"`
 	Former    []FormerBridge `json:"former,omitempty"`
 	Auto      string         `json:"auto"` // ask | public | never
@@ -478,6 +478,12 @@ func (s *Service) SetBridgePolicy(guildID string, in BridgePolicyInput) (BridgeP
 	self := s.id.Fingerprint()
 	if owner := s.effectiveOwner(guildID); owner == "" || owner != self {
 		return BridgePolicy{}, fmt.Errorf("app: only the guild's owner can name its bridge")
+	}
+	// A room is a channel of this guild on the signing device (review 25).
+	for _, r := range in.Rooms {
+		if (r.Mode == "mirror" || r.Mode == "twoway") && !s.guildHasChannel(guildID, r.Channel) {
+			return BridgePolicy{}, fmt.Errorf("app: a mirrored room names a channel this guild does not have")
+		}
 	}
 	key := s.memberAccountKey(guildID, in.Bridge)
 	if len(key) != ed25519.PublicKeySize {

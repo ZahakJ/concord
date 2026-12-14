@@ -100,12 +100,12 @@ type ChatImportResult struct {
 	ChronicleID string `json:"chronicleId"`
 	Source      string `json:"source"`
 
-	Imported         int64 `json:"imported"`
-	SkippedByPolicy  int64 `json:"skippedByPolicy"`
+	Imported        int64 `json:"imported"`
+	SkippedByPolicy int64 `json:"skippedByPolicy"`
 	// SkippedMirrored is messages the guild's Discord mirror carries: those
 	// after where it started in a mirrored channel (mirrorCuts). An import
 	// beside a running mirror adds what came before, never a second copy.
-	SkippedMirrored int64 `json:"skippedMirrored,omitempty"`
+	SkippedMirrored  int64 `json:"skippedMirrored,omitempty"`
 	SkippedMalformed int64 `json:"skippedMalformed"`
 	// SkippedDuplicates is messages that two overlapping files of one channel
 	// both held; each is imported once.
@@ -1024,9 +1024,9 @@ type importAccumulator struct {
 	// the import may take; skippedMirrored counts what it left out.
 	mirrorCuts      map[string]string
 	skippedMirrored int64
-	sealed        int
-	sealedBytes   int64
-	placeholders  int64
+	sealed          int
+	sealedBytes     int64
+	placeholders    int64
 }
 
 func (a *importAccumulator) imported64() int64 { return a.count }
