@@ -613,10 +613,10 @@
     font-weight: 400;
   }
 
-  /* Finger-sized rows in the mobile members drawer. */
+  /* Finger-sized rows in the mobile members drawer: 48px, the kit's floor. */
   @media (pointer: coarse) {
     .member {
-      min-height: 46px;
+      min-height: 48px;
       padding: 8px 10px;
       font-size: var(--fs-body);
     }

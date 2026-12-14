@@ -15,7 +15,8 @@
   // has no onTap: a button may not hold another.
   //
   //   primary, secondary  text
-  //   meta                trailing text (a count, a standing, a time)
+  //   meta                trailing text (a count, a standing, a time);
+  //                       metaFaint for a zero, so the column stays whole
   //   chevron             a trailing chevron: this row opens a page
   //   selecting, selected select mode and this row's state
   //   onTap, onLongPress  handlers; onLongPress enters select mode
@@ -30,6 +31,7 @@
     secondary = "",
     meta = "",
     metaTitle = undefined,
+    metaFaint = false,
     chevron = false,
     selecting = false,
     selected = false,
@@ -84,7 +86,7 @@
       <span class="k-1">{primary}</span>
       {#if secondary}<span class="k-2">{secondary}</span>{/if}
     </span>
-    {#if meta}<span class="k-meta" title={metaTitle}>{meta}</span>{/if}
+    {#if meta}<span class="k-meta" class:faint={metaFaint} title={metaTitle}>{meta}</span>{/if}
     {#if trailing && !selecting}<span class="k-trail">{@render trailing()}</span>{/if}
     {#if chevron && !selecting}<span class="k-chev" aria-hidden="true"><Icon name="chevron" size={14} /></span>{/if}
   </svelte:element>
@@ -205,6 +207,9 @@
     flex: none;
     font-size: var(--fs-small);
     color: var(--text-faint);
+  }
+  .k-meta.faint {
+    opacity: 0.55;
   }
   .k-trail {
     flex: none;
