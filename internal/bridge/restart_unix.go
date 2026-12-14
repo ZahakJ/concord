@@ -3,6 +3,7 @@
 package bridge
 
 import (
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -41,13 +42,20 @@ var (
 // can take a while, and a rotation that lands meanwhile (a launch code
 // redeemed twice) must be what the new image takes, not the token it revoked.
 func (b *Bridge) restartInPlace(exe string) {
+	// The unlock is sealed while the session is still open to seal it with
+	// (unlockcarry.go); the store closes after.
+	unlock := b.prepareUnlockCarry()
 	closeForRestart(b) // flush/close the store cleanly before the image swap
 	env, fd := b.carryToken(os.Environ())
-	// No fork from here on, so the pipe crosses into the new image and
+	env, ufd := carryBytes(env, UnlockFDEnv, unlock)
+	zero(unlock)
+	// No fork from here on, so the pipes cross into the new image and
 	// into nothing else (see carryToken).
 	syscall.ForkLock.Lock()
-	if fd >= 0 {
-		_ = inheritFD(fd)
+	for _, f := range []int{fd, ufd} {
+		if f >= 0 {
+			_ = inheritFD(f)
+		}
 	}
 	_ = execImage(exe, os.Args, env)
 	os.Exit(0) // exec failed; exit so a supervisor/user can restart
@@ -88,6 +96,22 @@ func (b *Bridge) carryToken(env []string) (_ []string, fd int) {
 	if tok == "" {
 		return out, -1
 	}
+	return carryBytes(out, TokenFDEnv, []byte(tok))
+}
+
+// carryBytes writes data into a fresh close-on-exec pipe and names its read
+// end in env as name=fd (dropping any name= already there). fd is -1, and env
+// unchanged but for the drop, when data is empty or the pipe fails.
+func carryBytes(env []string, name string, data []byte) (_ []string, fd int) {
+	out := env[:0:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, name+"=") {
+			out = append(out, kv)
+		}
+	}
+	if len(data) == 0 {
+		return out, -1
+	}
 	var p [2]int
 	syscall.ForkLock.RLock()
 	err := syscall.Pipe(p[:])
@@ -99,13 +123,61 @@ func (b *Bridge) carryToken(env []string) (_ []string, fd int) {
 	if err != nil {
 		return out, -1
 	}
-	_, err = syscall.Write(p[1], []byte(tok))
+	n, err := syscall.Write(p[1], data)
 	syscall.Close(p[1])
-	if err != nil {
+	if err != nil || n != len(data) {
 		syscall.Close(p[0])
 		return out, -1
 	}
-	return append(out, TokenFDEnv+"="+strconv.Itoa(p[0])), p[0]
+	return append(out, name+"="+strconv.Itoa(p[0])), p[0]
+}
+
+// ClaimCarriedUnlock opens the session with the unlock a restart carried
+// across the exec (unlockcarry.go), if one did. Called once at startup,
+// before the API serves. It reports whether the node came up unlocked.
+func (b *Bridge) ClaimCarriedUnlock() bool {
+	p := readCarried(UnlockFDEnv, carryLen)
+	if p == nil {
+		return false
+	}
+	if err := b.claimUnlockCarry(p); err != nil {
+		log.Print("concord: the restart's unlock could not be used; unlock with the passphrase")
+		return false
+	}
+	log.Print("concord: unlocked across the restart")
+	return true
+}
+
+// readCarried reads exactly want bytes from the pipe named by env name, closes
+// it, and drops the variable. Like carriedToken in main_web_carry.go: only a
+// pipe is read, once, never waited on, and the descriptor is close-on-exec
+// before anything else happens to it.
+func readCarried(name string, want int) []byte {
+	v := os.Getenv(name)
+	if v == "" {
+		return nil
+	}
+	_ = os.Unsetenv(name)
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 3 {
+		return nil
+	}
+	syscall.CloseOnExec(n)
+	var st syscall.Stat_t
+	if syscall.Fstat(n, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
+		return nil
+	}
+	defer syscall.Close(n)
+	if syscall.SetNonblock(n, true) != nil {
+		return nil
+	}
+	buf := make([]byte, want+1)
+	k, err := syscall.Read(n, buf)
+	if err != nil || k != want {
+		zero(buf)
+		return nil
+	}
+	return buf[:want]
 }
 
 // inheritFD clears close-on-exec on fd, so it crosses the exec that follows.

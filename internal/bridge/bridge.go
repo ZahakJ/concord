@@ -1090,6 +1090,7 @@ func (b *Bridge) Login(passphrase string) error {
 	// EnrolDeviceSecret). It replaces holding the passphrase in the page.
 	b.enrolUntil = time.Now().Add(enrolWindow)
 	b.dropOrphanSlotLocked()
+	b.dropStraySlotLocked() // a restart's one-time slot that was never claimed (unlockcarry.go)
 	return nil
 }
 

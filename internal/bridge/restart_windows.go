@@ -36,3 +36,7 @@ func (b *Bridge) RestartApp() error {
 	})
 	return nil
 }
+
+// ClaimCarriedUnlock: a Windows restart starts a new process with no pipe to
+// hand an unlock across (unlockcarry.go), so it lands on the unlock page.
+func (b *Bridge) ClaimCarriedUnlock() bool { return false }
