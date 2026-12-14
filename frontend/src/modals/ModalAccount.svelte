@@ -297,12 +297,12 @@
        machine it is on, said in that order and nowhere else in the app. -->
   <SettingsSection
     label="Your safety net"
-    desc="No server keeps a copy of your account. These are the whole of your safety net."
+    info="No server keeps a copy of your account. These are the whole of your safety net."
   >
     <SettingRow
       icon="download"
       title="Backup & restore"
-      sub="History lives only on your devices. This is the copy you keep."
+      sub="The copy of your history you keep"
       onclick={() => openPanel("backup")}
     />
     <SettingRow
@@ -344,7 +344,7 @@
     <SettingRow
       icon="lock"
       title="Passphrase"
-      sub="What unlocks Concord on this device. Change it any time."
+      sub="Unlocks Concord on this device"
       onclick={() => (changeOpen = !changeOpen)}
     >
       <span class="reveal" class:open={changeOpen}>{changeOpen ? "Close" : "Change"}</span>
@@ -457,7 +457,7 @@
     <SettingRow
       icon="door"
       title="Sign out"
-      sub="Lock Concord on this device. Your passphrase opens it again."
+      sub="Your passphrase opens it again"
     >
       <button
         class="quiet small-btn signout"

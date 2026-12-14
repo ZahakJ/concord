@@ -15,7 +15,7 @@ test("guild settings: purpose lines, section cards, and the channel's danger zon
 
   step("Overview: its purpose under the title, Identity and Banner on cards");
   await page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
-  await dlg.locator(".page-lead", { hasText: "Name, icon, banner & description" }).waitFor();
+  assert.equal(await dlg.locator(".page-lead").count(), 0, "a guild page still carries a purpose line");
   for (const label of ["Identity", "Banner"]) {
     await dlg.locator(".set-sec .sec-label", { hasText: label }).first().waitFor();
   }

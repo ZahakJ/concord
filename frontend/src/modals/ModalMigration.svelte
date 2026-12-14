@@ -205,7 +205,7 @@
 <RailShell title="Migration" wide {onClose}>
   {#if !S.chronicle}
     <div class="empty-wrap">
-      <EmptyState icon="members" headline="No archive to link" sub="Linking shows members as the authors of an imported archive. Import one first." />
+      <EmptyState icon="members" headline="No archive to link" sub="Import an archive first." />
     </div>
   {:else if req}
     <!-- The confirm sheet. -->

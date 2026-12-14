@@ -28,11 +28,7 @@
       <span class="rdv-chip"><Icon name="globe" size={12} /> Rendezvous sees addresses, never words</span>
     </div>
   </div>
-  <figcaption id="pd-cap">
-    Messages travel from your device to theirs, encrypted so only the people in the conversation can read
-    them. No server keeps a copy. The switches below are the few things that do leave this device, and each
-    one says who learns what.
-  </figcaption>
+  <figcaption id="pd-cap">End to end encrypted. No server keeps a copy.</figcaption>
 </figure>
 
 <style>

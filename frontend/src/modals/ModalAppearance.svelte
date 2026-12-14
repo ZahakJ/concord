@@ -224,7 +224,7 @@
   </SettingsSection>
 
   <SettingsSection label="Colour and shape">
-    <SettingRow title="Accent" sub="Your colour for focus, selection, mentions of you and your reactions. The ring follows your profile colour.">
+    <SettingRow title="Accent" sub="Focus, selection and your mentions">
       <div class="swatches" role="radiogroup" aria-label="Accent colour">
         <button
           class="swatch"
@@ -260,7 +260,7 @@
         ></button>
       </div>
     </SettingRow>
-    <SettingRow title="Corners" sub="How rounded panels, buttons and fields are. Theme follows the pack.">
+    <SettingRow title="Corners" sub="How rounded things are">
       <Segmented
         label="Corner style"
         value={shape}
@@ -268,7 +268,7 @@
         options={SHAPES.map((x) => ({ value: x.id, label: x.label }))}
       />
     </SettingRow>
-    <SettingRow title="Typeface" sub="Theme follows the pack. Every face ships inside the app — none is downloaded.">
+    <SettingRow title="Typeface" sub="Theme follows the pack">
       <Select
         label="Typeface"
         value={font}
@@ -287,7 +287,7 @@
         onChange={(v) => setAppearance("density", v)}
       />
     </SettingRow>
-    <SettingRow title="Interface scale" sub="Everything in the window. Ctrl+= and Ctrl+− work anywhere; Ctrl+0 resets.">
+    <SettingRow title="Interface scale" sub="Ctrl+= and Ctrl+−; Ctrl+0 resets">
       <div class="scale-row">
         <input
           type="range"
@@ -329,7 +329,7 @@
     </SettingRow>
     <SettingRow
       title="Eastern Arabic digits"
-      sub="Times, dates and counts as ١٢:٣٠ rather than 12:30. What people write stays as they wrote it."
+      sub="١٢:٣٠ rather than 12:30"
       checked={easternDigits}
       onclick={() => setAppearance("easternDigits", !easternDigits)}
     />

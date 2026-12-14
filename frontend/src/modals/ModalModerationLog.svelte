@@ -101,12 +101,6 @@
 </script>
 
 <RailShell title="Moderation log" {onClose} wide>
-  <p class="lede">
-    Every role change, removal, ban, mute, channel change and handover in this
-    guild, signed by whoever made it and checked here on your own machine.
-    Nothing was fetched to build this — the record is already on every member's
-    device, which is why every member can read it.
-  </p>
 
   <div class="filters">
     <Segmented
@@ -123,10 +117,10 @@
     <EmptyState
       icon="list"
       headline="Nothing has been decided yet"
-      sub="No roles, removals, bans, mutes or channel changes have happened in this guild. When one does, it will be signed and it will show up here."
+      sub="Signed moderation records appear here."
     />
   {:else if shown.length === 0}
-    <EmptyState compact icon="list" headline="Nothing here yet" sub="Nothing in this part of the log so far. Try another filter." />
+    <EmptyState compact icon="list" headline="Nothing here yet" sub="Try another filter." />
   {:else}
     <ul class="log">
       {#each shown as e (e.hash)}

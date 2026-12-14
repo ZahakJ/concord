@@ -114,7 +114,6 @@
 <RailShell title="Invite people" size="m" {onClose}>
   <GuildHead g={guild}>
     <h3 class="gname">{guild?.name || "This guild"}</h3>
-    <p class="gsub">Send a friend this code: it holds everything they need to join.</p>
   </GuildHead>
 
   <!-- The code, twice: as a QR on its own white card (a dark quiet zone is
@@ -136,7 +135,7 @@
           {copied === "code" ? "Copied" : "Copy"}
         </button>
       </div>
-      <p class="trust"><Icon name="shield" size={13} /> Anyone with this code can join. Share it only with people you trust.</p>
+      <p class="trust"><Icon name="shield" size={13} /> Anyone with this code can join.</p>
       <div class="go">
         <button class="primary" class:ok={copied === "invite"} disabled={!shown} onclick={() => copy("invite")}>
           <Icon name={copied === "invite" ? "check" : "copy"} size={14} />

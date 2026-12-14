@@ -143,10 +143,6 @@
     </section>
   {/if}
 
-  <p class="muted tiny">
-    Both are signed records in the guild's history. Nobody's encryption changes, so messages and
-    calls carry straight through a handover.
-  </p>
 </RailShell>
 
 <style>

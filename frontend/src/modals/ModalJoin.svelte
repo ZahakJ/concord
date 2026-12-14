@@ -148,7 +148,6 @@
         {:else if code.trim().length > 8}
           That doesn't look like a whole code — check you copied all of it.
         {:else}
-          Paste the invite code a friend sent you.
         {/if}
       </span>
     {/if}

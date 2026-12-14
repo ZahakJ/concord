@@ -155,7 +155,8 @@
 
   <SettingsSection
     label="Direct connection"
-    note="Pinning a port publishes this computer's public IP address — to peers, and inside the invite codes you hand out. Applies after a restart."
+    info="Pinning a port publishes this computer's public IP address — to peers, and inside the invite codes you hand out."
+    note="Applies after a restart."
   >
     <SettingRow
       icon="bolt"
@@ -208,7 +209,8 @@
 
   <SettingsSection
     label="Fallback discovery"
-    note="Joining the public network makes your peer ID and IP visible to strangers there. Your messages stay encrypted either way. Applies after a restart."
+    info="Joining the public network makes your peer ID and IP visible to strangers there. Your messages stay encrypted either way."
+    note="Applies after a restart."
   >
     <SettingRow
       icon="search"

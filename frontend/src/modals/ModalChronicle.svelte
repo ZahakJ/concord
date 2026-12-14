@@ -79,7 +79,7 @@
       <EmptyState
         icon="clock"
         headline="No archive here"
-        sub="An archive is a community's older history, imported once and carried by every member as a small index. This guild has never had one attached."
+        sub="Import a chat archive to carry older history."
       />
     </div>
     {#if g?.isOwner}
