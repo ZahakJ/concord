@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/identity"
@@ -46,6 +47,12 @@ const (
 
 var errNoCarry = errors.New("bridge: no unlock carried across the restart")
 
+// installedOlder is set when this process installed a build older than
+// itself (Back to stable). The image a restart then execs may predate the
+// handoff: it would never read the pipe, and would leave the secret in a
+// descriptor its own children inherit. So nothing is carried to it.
+var installedOlder atomic.Bool
+
 // carriesUnlock reports whether this build may carry its unlock across a
 // restart: not on the phones, where the device slot is fingerprint unlock's
 // and must never be borrowed.
@@ -55,7 +62,7 @@ func carriesUnlock() bool { return updateGOOS != "android" && updateGOOS != "ios
 // when there is nothing to carry (locked, behind the gate, a slot already
 // there, or a phone). Called by the outgoing process, before it closes.
 func (b *Bridge) prepareUnlockCarry() []byte {
-	if !carriesUnlock() {
+	if !carriesUnlock() || installedOlder.Load() {
 		return nil
 	}
 	b.mu.Lock()
