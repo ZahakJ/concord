@@ -4136,6 +4136,11 @@ export async function selectChannel(id) {
     // After the flush, not now: the feed resets its window when the channel
     // changes, and that reset (in the same flush) would wipe a reveal placed
     // before it — a channel landing on its NEW divider came up blank.
+    // Since Svelte 5.61 a frame can paint before that tick resolves, so the
+    // feed is told now where this landing goes and builds its first window
+    // around the NEW divider itself (feedLandsOnNew), rather than painting
+    // the bottom screenful first: 63 rows and the divider out of view.
+    pendingNewLanding = hasUnreadHistory() ? id : "";
     tick().then(() => current() && landFeed(id));
   } else {
     S.feedLoading = true;
@@ -4181,15 +4186,28 @@ export async function selectChannel(id) {
   landFeed(id);
 }
 
+// Whether the loaded history holds something someone else wrote after the
+// read anchor: a landing then goes to the NEW divider.
+function hasUnreadHistory() {
+  return (
+    !!S.readAnchor &&
+    S.messages.some((m) => m.kind === "" && m.sender !== S.identity.fingerprint && m.sent > S.readAnchor)
+  );
+}
+
+// The channel whose cached rows are about to land on their NEW divider, for
+// the feed's first window (see the cached path in selectChannel).
+let pendingNewLanding = "";
+export function feedLandsOnNew(id) {
+  return !!id && pendingNewLanding === id;
+}
+
 // landFeed puts a freshly filled feed where the reader should start.
 function landFeed(id) {
+  pendingNewLanding = "";
   // Land on the "NEW" divider when there's unread history, instead of dumping
   // the reader at the bottom past everything they missed.
-  const hasUnread =
-    S.readAnchor &&
-    S.messages.some(
-      (m) => m.kind === "" && m.sender !== S.identity.fingerprint && m.sent > S.readAnchor,
-    );
+  const hasUnread = hasUnreadHistory();
   // Unread beats the stash: catching up on what you missed outranks resuming
   // an old scrollback session.
   if (hasUnread) scrollToNewDivider();
