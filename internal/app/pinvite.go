@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net/url"
 	"runtime"
@@ -39,7 +40,7 @@ import (
 //   - A redemption proof is signed by the invite's key over the guild, the
 //     invite, the host's peer id, the joiner's account key and the mode, so a
 //     captured proof is good for that key at that host and nowhere else.
-//   - The invite is spent before admission, under a lock per invite in this
+//   - The invite is spent before admission, under a striped lock in this
 //     process and a compare-and-swap on the registry row across processes:
 //     two redeemers cannot both pass, and only the key that spent it may
 //     retry.
@@ -80,10 +81,13 @@ const (
 	// what keeps a dead invite dead.
 	pinvPurgeAfter = 30 * 24 * time.Hour
 
-	// Failures (an unknown id, a bad proof) a peer may make in a minute
-	// before it is refused without being looked at, and the same per invite.
-	// A valid proof is never refused for a budget: knowing an id must not let
-	// anyone lock its holder out.
+	// Failures (an unknown id, a bad proof) a peer id may make in a minute
+	// before it is refused without being looked at. Peer ids cost nothing,
+	// so this bounds an honest client's mistakes, not an attacker, who buys
+	// one signature check per request. Failures against an invite are
+	// recorded too but never consulted: a budget per invite would let anyone
+	// who learned an id lock its holder out, so a valid proof is never
+	// refused for any budget.
 	pinvFailBudget = 8
 
 	maxPinvAvatarBytes = 8 << 10
@@ -268,8 +272,12 @@ type pinvRow struct {
 
 	Unlinked   int64  `json:"unlinked,omitempty"`
 	UnlinkedBy string `json:"unlinkedBy,omitempty"`
-	// Removed: the account was put out of the guild over this invite.
-	Removed bool `json:"removed,omitempty"`
+	// RemoveWanted: the account is to be put out of the guild over this
+	// invite ("Not me" on an account this invite seated, or the owner's
+	// revoke --remove). Removed: it was. The registry says what is meant;
+	// reconcileInvites does it, and can be run again until it is done.
+	RemoveWanted bool `json:"removeWanted,omitempty"`
+	Removed      bool `json:"removed,omitempty"`
 
 	Supersedes   string `json:"supersedes,omitempty"`
 	SupersededBy string `json:"supersededBy,omitempty"`
@@ -361,21 +369,22 @@ type pinviteState struct {
 	hostID peer.ID
 	kick   func(guildID, fpr string) error
 	mu     sync.Mutex
-	locks  map[string]*sync.Mutex
-	fails  map[string][]time.Time
+	// locks is a fixed set of stripes, an invite's lock chosen by its id.
+	// A map with an entry per id asked about grew with every made-up id an
+	// outsider sent (review 28 M3); a stripe costs nothing per id. Two ids
+	// may share a stripe, so nothing holds one invite's lock while taking
+	// another's: the registry's compare-and-swap is what keeps rows right,
+	// and the lock only spares this process the swap's retries.
+	locks [pinvLockStripes]sync.Mutex
+	fails map[string][]time.Time
 }
 
+const pinvLockStripes = 64
+
 func (p *pinviteState) lock(iid string) func() {
-	p.mu.Lock()
-	if p.locks == nil {
-		p.locks = map[string]*sync.Mutex{}
-	}
-	m, ok := p.locks[iid]
-	if !ok {
-		m = &sync.Mutex{}
-		p.locks[iid] = m
-	}
-	p.mu.Unlock()
+	h := fnv.New32a()
+	h.Write([]byte(iid))
+	m := &p.locks[h.Sum32()%pinvLockStripes]
 	m.Lock()
 	return m.Unlock
 }
@@ -755,7 +764,11 @@ func (s *Service) handlePersonalBind(guildID string, req inviteRequest, from str
 
 // handlePersonalAccept stores a redeemer's consent and publishes the link
 // (1.5). Only the key that redeemed may consent, and only to what the
-// archive shows for that author now.
+// archive shows for that author now. The row's host is not consulted: a
+// redemption stays good for consent after the registry moved to another
+// device (ImportInviteRegistry kills only the rows still issued), so a
+// person who redeemed before the move can still say yes to the new host.
+// The proof that bound the redemption to the old host was checked then.
 func (s *Service) handlePersonalAccept(guildID string, req inviteRequest, fromPeer bool) inviteResponse {
 	if len(req.Credential) == 0 || !fromPeer {
 		return inviteResponse{Error: "credential does not match caller"}
@@ -808,14 +821,14 @@ func (s *Service) handlePersonalAccept(guildID string, req inviteRequest, fromPe
 		if old == row.IID {
 			continue
 		}
-		unlockOld := s.pinv.lock(old)
+		// Not under its lock: it may share this invite's stripe. The swap
+		// keeps the edit right.
 		_, _ = s.pinvUpdateLocked(old, func(r *pinvRow) error {
 			if r.State == pinvRedeemed && r.Unlinked == 0 {
 				r.Unlinked, r.UnlinkedBy = time.Now().Unix(), "superseded"
 			}
 			return nil
 		})
-		unlockOld()
 	}
 	s.logLinkOp(guildID, "link_add", identity.FingerprintOf(account), block.Name)
 	return inviteResponse{Personal: block}
@@ -931,34 +944,89 @@ func dropInviteEvidence(t *linkTable, drop func(linkEvidence) bool) {
 	t.Links = kept
 }
 
-// unpublishInvite is an edition without the invite's evidence: the owner's
-// unlink, or "Not me" (rules 6 and 8). Evidence of any other kind stays.
-func (s *Service) unpublishInvite(guildID, iid string) error {
-	if !s.inviteEvidenceIn(guildID, iid) {
-		return nil
+// reconcileInvites brings the guild in line with what the registry says
+// (review 28 M2). The owner's remedies write the row first, as the statement
+// of what is meant, and leave the rest to this: the table loses every
+// invite's evidence whose row is dead or disputed (the owner's unlink, "Not
+// me", a superseded or withdrawn invite; rules 4, 6 and 8), it carries every
+// confirmation a row holds, and every account a row asks to have removed is
+// removed. Each step is idempotent, so a step that failed (a table edition
+// colliding with another, a group that was busy) is finished by running it
+// again: at the end of every owner command, on every watch pass, and when an
+// event finds its row already in the state it asks for.
+func (s *Service) reconcileInvites(guildID string) error {
+	rows := map[string]pinvRow{}
+	for _, r := range s.pinvRows(guildID) {
+		rows[r.IID] = r
 	}
-	return s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
-		dropInviteEvidence(t, func(ev linkEvidence) bool { return ev.ID == iid })
-		return nil
-	})
-}
-
-// confirmInviteInTable writes the confirmation into the invite's evidence.
-func (s *Service) confirmInviteInTable(row pinvRow) error {
-	if !s.inviteEvidenceIn(row.Guild, row.IID) {
-		return nil
+	gone := func(ev linkEvidence) bool {
+		r, ok := rows[ev.ID]
+		return ok && (r.dead() || r.Confirm == pinvDisputed)
 	}
-	return s.publishNextTable(row.Guild, func(t *linkTable, _ chronicleManifest) error {
-		for i := range t.Links {
-			for j := range t.Links[i].Evidence {
-				ev := &t.Links[i].Evidence[j]
-				if ev.Kind == evInvite && ev.ID == row.IID {
-					ev.Confirmed, ev.ConfirmedBy = row.ConfirmedAt, row.ConfirmedBy
+	unconfirmedIn := func(ev linkEvidence) bool {
+		r, ok := rows[ev.ID]
+		return ok && r.Confirm == pinvConfirmed && (ev.Confirmed != r.ConfirmedAt || ev.ConfirmedBy != r.ConfirmedBy)
+	}
+	needs := false
+	var dropped []pinvRow
+	for _, e := range s.guildLinkView(guildID).Table.Links {
+		for _, ev := range e.Evidence {
+			if ev.Kind != evInvite {
+				continue
+			}
+			if gone(ev) {
+				needs = true
+				dropped = append(dropped, rows[ev.ID])
+			} else if unconfirmedIn(ev) {
+				needs = true
+			}
+		}
+	}
+	var firstErr error
+	if needs {
+		err := s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
+			dropInviteEvidence(t, gone)
+			for i := range t.Links {
+				for j := range t.Links[i].Evidence {
+					ev := &t.Links[i].Evidence[j]
+					if ev.Kind == evInvite && unconfirmedIn(*ev) {
+						r := rows[ev.ID]
+						ev.Confirmed, ev.ConfirmedBy = r.ConfirmedAt, r.ConfirmedBy
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			firstErr = err
+		} else {
+			for _, r := range dropped {
+				if r.AuthorName != "" {
+					s.logLinkOp(guildID, "link_remove", identity.FingerprintOf(r.RedeemedBy), r.AuthorName)
 				}
 			}
 		}
-		return nil
-	})
+	}
+	for _, r := range rows {
+		if !r.RemoveWanted || r.Removed || len(r.RedeemedBy) == 0 {
+			continue
+		}
+		fpr := identity.FingerprintOf(r.RedeemedBy)
+		if s.guildHasMember(guildID, fpr) {
+			reason := "personal invite unlinked"
+			if r.Confirm == pinvDisputed {
+				reason = "Not me: the Discord account disowned this join"
+			}
+			if err := s.pinvKick(guildID, fpr, reason); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+		}
+		_, _ = s.pinvUpdate(r.IID, func(r *pinvRow) error { r.Removed = true; return nil })
+	}
+	return firstErr
 }
 
 // noteInviteWithdrawn is the owner's registry hearing a member's unlink of

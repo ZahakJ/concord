@@ -46,11 +46,13 @@ const (
 	whyCall     = "calls and voice need a media stack the headless binary does not have"
 	whyHouse    = "erases data stored on this device; the operator's housekeeping"
 	whySetting  = "a setting of this device the operator chooses"
+	whyConsent  = "signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet"
 )
 
 // humanOnly are the methods a bot may not call, with the reason.
 var humanOnly = map[string]string{
 	"EmptyTrash":                whyHouse,
+	"PersonalInviteAccept":      whyConsent,
 	"SweepUnstampedAttachments": whyHouse,
 	"SetGifSearchEnabled":       whySetting,
 	"SetGameSearchEnabled":      whySetting,
@@ -185,7 +187,7 @@ func init() {
 		"MediaSupport", "MeetingExpiry", "Members", "MessageRequests", "Messages",
 		"MessagesBefore", "MessageVersions", "MuteMember", "NetworkStats",
 		"NetworkStatus", "NewDMInvite", "NotesDM", "Nudge", "OpenEventGuests",
-		"PauseLargeFile", "PersonalInviteAccept", "PersonalInviteDecline",
+		"PauseLargeFile", "PersonalInviteDecline",
 		"PersonalInvites", "PinMessage", "PostStory", "PropsTally", "PurgeMessages",
 		"ReachabilityStatus", "ReadmitMember", "ReadReceiptsEnabled", "ReadState",
 		"Receipts", "RecentMedia", "ReleaseMailboxRecord", "RemoveCustomEmoji",

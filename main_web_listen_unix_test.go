@@ -67,4 +67,3 @@ func TestTokenFileModeAndNoWriteThroughSymlink(t *testing.T) {
 		t.Fatalf("token file %q", b)
 	}
 }
-

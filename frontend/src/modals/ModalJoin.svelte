@@ -61,8 +61,15 @@
   // decode failure here never blocks joining, it just means no preview.
   function peek(t) {
     try {
-      if (t.startsWith("CI1")) {
-        const b = b64url(t.slice(3));
+      // A personal invite ("CP1", PERSONAL-INVITES 2.2) is a version byte
+      // and then the same body, so the same two fields lead it.
+      const personal = t.startsWith("CP1");
+      if (t.startsWith("CI1") || personal) {
+        let b = b64url(t.slice(3));
+        if (personal) {
+          if (b[0] !== 1) return null;
+          b = b.subarray(1);
+        }
         const flag = b[0];
         if (flag !== 0 && flag !== 1) return null;
         let [len, i] = uvarint(b, 1);
@@ -75,7 +82,7 @@
         let nlen;
         [nlen, i] = uvarint(b, i);
         if (i + nlen > b.length) return null;
-        return { id: gid, name: new TextDecoder().decode(b.slice(i, i + nlen)) };
+        return { id: gid, name: new TextDecoder().decode(b.slice(i, i + nlen)), personal };
       }
       if (t.length > 80 && !/\s/.test(t)) {
         const j = JSON.parse(new TextDecoder().decode(b64url(t)));
@@ -137,7 +144,11 @@
         {:else if already}
           You're already in this guild.
         {:else}
-          {busy ? "Knocking — whoever made this code lets you in…" : "You're invited — step in."}
+          {busy
+            ? "Knocking — whoever made this code lets you in…"
+            : preview.personal
+              ? "A personal invite, made for one person — step in."
+              : "You're invited — step in."}
         {/if}
       </span>
       </span>

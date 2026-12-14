@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,6 +44,8 @@ type syncAskFunc func(ctx context.Context, to peer.ID, request []byte) ([]byte, 
 type inviteAskFunc func(ctx context.Context, to peer.AddrInfo, request []byte) ([]byte, error)
 
 type Service struct {
+	// releaseProfile lets go of the shared profile lock (profilelock.go).
+	releaseProfile func()
 	// pinIx caches which archive pages hold pins (ChroniclePins).
 	pinIx chroniclePinIndex
 	// forumIx is the opening messages of imported forum posts (forumarchive.go).
@@ -1407,6 +1410,17 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	} else if unlinked {
 		return nil, ErrDeviceUnlinked
 	}
+	// Held for the Service's life, so a command that must be alone on the
+	// profile can tell the app is running (profilelock.go).
+	releaseProfile := func() {}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err == nil {
+		releaseProfile = holdProfile(cfg.DataDir)
+	}
+	defer func() {
+		if svc == nil {
+			releaseProfile()
+		}
+	}()
 	var id *identity.Identity
 	var freshIdentity bool
 	if cfg.DeviceSecret != nil {
@@ -1499,6 +1513,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	}
 
 	s := &Service{
+		releaseProfile:   releaseProfile,
 		linkedDevice:     linked,
 		started:          time.Now(),
 		helloSession:     newHelloSession(),
@@ -3090,6 +3105,9 @@ func (s *Service) closeNow() {
 	}
 	if s.store != nil {
 		_ = s.store.Close()
+	}
+	if s.releaseProfile != nil {
+		s.releaseProfile()
 	}
 }
 

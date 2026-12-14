@@ -164,8 +164,12 @@ func (s *Service) mintOne(guildID string, sp InviteMintSpec, life time.Duration,
 		return InviteOutboxLine{}, err
 	}
 	now := time.Now()
+	// The invites a re-issue supersedes are the chain it replaces, all of
+	// it: an earlier link in the chain still standing does not make this a
+	// second invite for the person (review 28 M1).
+	chain := s.supersededIIDs(pinvRow{Supersedes: supersedes})
 	for _, r := range s.pinvRows(guildID) {
-		if r.DiscordUser != sp.DiscordUser || r.IID == supersedes {
+		if r.DiscordUser != sp.DiscordUser || chain[r.IID] {
 			continue
 		}
 		if (r.State == pinvIssued && !r.dead() && !r.expired(now.Unix())) || (r.State == pinvRedeemed && !r.dead()) {
@@ -383,35 +387,34 @@ func (s *Service) InvitesRevoke(guildID, ref string, remove bool) (InviteStatusV
 			r.State = pinvRevoked
 		case r.State == pinvRedeemed && r.Unlinked == 0:
 			r.Unlinked, r.UnlinkedBy = now, "owner"
+		case r.State == pinvRedeemed:
+			// Unlinked already, by anyone: what is left is the removal,
+			// if he asks for it, and finishing whatever did not happen.
 		default:
-			return errors.New("app: that invite is already cancelled or unlinked")
+			return errors.New("app: that invite is already cancelled")
+		}
+		if remove && r.State == pinvRedeemed {
+			r.RemoveWanted = true
 		}
 		return nil
 	})
 	if err != nil {
 		return InviteStatusView{}, err
 	}
-	if row.State == pinvRedeemed {
-		if err := s.unpublishInvite(guildID, row.IID); err != nil {
-			return InviteStatusView{}, err
-		}
-		if row.AuthorName != "" {
-			s.logLinkOp(guildID, "link_remove", identity.FingerprintOf(row.RedeemedBy), row.AuthorName)
-		}
-		if remove {
-			if err := s.pinvKick(guildID, identity.FingerprintOf(row.RedeemedBy), "personal invite unlinked"); err != nil {
-				return s.statusOf(row, s.guildLinkView(guildID), now), err
-			}
-			row, _ = s.pinvUpdate(row.IID, func(r *pinvRow) error { r.Removed = true; return nil })
-		}
+	rerr := s.reconcileInvites(guildID)
+	if fresh, _, ok := s.pinvLoad(row.IID); ok {
+		row = fresh
 	}
-	return s.statusOf(row, s.guildLinkView(guildID), now), nil
+	return s.statusOf(row, s.guildLinkView(guildID), now), rerr
 }
 
 // InvitesReissue mints a new invite for a person, superseding their newest
-// one (2.8). An invite still out is cancelled. A link from a redeemed one
-// stands until the new one is redeemed and accepted, unless unlink is set
-// ("Unlink and re-issue", for a link in the wrong hands).
+// one and with it the whole chain of invites before it (2.8). The new
+// invite is minted first, so a refused mint changes nothing. Then an invite
+// of the chain still out is cancelled; a link from a redeemed one stands
+// until the new one is redeemed and accepted, unless unlink is set ("Unlink
+// and re-issue", for a link in the wrong hands), which unlinks the redeemed
+// invite in the chain wherever in it that is.
 func (s *Service) InvitesReissue(guildID, discordUser string, unlink bool, life time.Duration, linkBase string) (InviteOutboxLine, error) {
 	if err := s.requireOwner(guildID); err != nil {
 		return InviteOutboxLine{}, err
@@ -420,29 +423,32 @@ func (s *Service) InvitesReissue(guildID, discordUser string, unlink bool, life 
 	if err != nil {
 		return InviteOutboxLine{}, err
 	}
-	switch {
-	case old.State == pinvIssued && !old.Dead:
-		if _, err := s.pinvUpdate(old.IID, func(r *pinvRow) error {
-			if r.State == pinvIssued {
-				r.State = pinvRevoked
-			}
-			return nil
-		}); err != nil {
-			return InviteOutboxLine{}, err
-		}
-	case old.State == pinvRedeemed && old.Unlinked == 0 && unlink:
-		if _, err := s.InvitesRevoke(guildID, old.IID, false); err != nil {
-			return InviteOutboxLine{}, err
-		}
-	}
-	// What the old invite is now decides nothing more: a redemption that won
-	// the race above stands, and the new invite supersedes it either way.
 	line, err := s.mintOne(guildID, InviteMintSpec{DiscordUser: old.DiscordUser, Roles: old.Roles}, life, linkBase, old.IID)
 	if err != nil {
 		return InviteOutboxLine{}, err
 	}
 	_, _ = s.pinvUpdate(old.IID, func(r *pinvRow) error { r.SupersededBy = line.IID; return nil })
-	return line, nil
+	now := time.Now().Unix()
+	var firstErr error
+	for iid := range s.supersededIIDs(pinvRow{Supersedes: old.IID}) {
+		if _, err := s.pinvUpdate(iid, func(r *pinvRow) error {
+			switch {
+			case r.State == pinvIssued && !r.Dead:
+				r.State = pinvRevoked
+			case r.State == pinvRedeemed && r.Unlinked == 0 && unlink:
+				r.Unlinked, r.UnlinkedBy = now, "owner"
+			}
+			return nil
+		}); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	// A redemption that won a race with the cancel above stands; the new
+	// invite supersedes it either way. The table follows the rows.
+	if err := s.reconcileInvites(guildID); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return line, firstErr
 }
 
 // InviteEvent is one line Binary writes (6.1): sent, failed, confirm,
@@ -516,7 +522,12 @@ func (s *Service) ApplyInviteEvent(ev InviteEvent) (string, error) {
 		})
 		return "declined", err
 	case "confirm":
-		row, err := s.pinvUpdate(ev.IID, func(r *pinvRow) error {
+		already := false
+		_, err := s.pinvUpdate(ev.IID, func(r *pinvRow) error {
+			already = r.State == pinvRedeemed && !r.dead() && r.Confirm == pinvConfirmed && keyOK(r)
+			if already {
+				return nil
+			}
 			if r.State != pinvRedeemed || r.dead() || r.Confirm != pinvUnconfirmed || !keyOK(r) {
 				return refuse("only an unconfirmed redemption by the same key is confirmed")
 			}
@@ -526,33 +537,43 @@ func (s *Service) ApplyInviteEvent(ev InviteEvent) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return "confirmed", s.confirmInviteInTable(row)
+		what := "confirmed"
+		if already {
+			what = "already confirmed"
+		}
+		return what, s.reconcileInvites(r.Guild)
 	case "dispute":
-		wasUnconfirmed := false
+		already := false
 		row, err := s.pinvUpdate(ev.IID, func(r *pinvRow) error {
+			already = r.State == pinvRedeemed && r.Confirm == pinvDisputed && keyOK(r)
+			if already {
+				return nil
+			}
 			if r.State != pinvRedeemed || r.Unlinked > 0 || r.Confirm == pinvDisputed || !keyOK(r) {
 				return refuse("only a standing redemption by the same key is disputed")
 			}
-			wasUnconfirmed = r.Confirm == pinvUnconfirmed
+			// R2: out of the guild only if this invite first seated the
+			// account and nobody had confirmed it. Anyone else is the
+			// owner's to remove.
+			r.RemoveWanted = !r.SeatedBefore && r.Confirm == pinvUnconfirmed
 			r.Confirm, r.Unlinked, r.UnlinkedBy = pinvDisputed, now, "dispute"
 			return nil
 		})
 		if err != nil {
 			return "", err
 		}
-		if err := s.unpublishInvite(row.Guild, row.IID); err != nil {
-			return "", err
-		}
-		// R2: out of the guild only if this invite first seated the account
-		// and nobody had confirmed it. Anyone else is the owner's to remove.
-		if !row.SeatedBefore && wasUnconfirmed {
-			if err := s.pinvKick(row.Guild, identity.FingerprintOf(row.RedeemedBy), "Not me: the Discord account disowned this join"); err != nil {
-				return "unlinked", err
+		rerr := s.reconcileInvites(row.Guild)
+		what := "unlinked; the account stays (the owner decides)"
+		if row.RemoveWanted {
+			what = "unlinked and removed"
+			if rerr != nil {
+				what = "unlinked; the removal is retried on the next command or watch pass"
 			}
-			_, _ = s.pinvUpdate(row.IID, func(r *pinvRow) error { r.Removed = true; return nil })
-			return "unlinked and removed", nil
 		}
-		return "unlinked; the account stays (the owner decides)", nil
+		if already {
+			what = "already disputed: " + what
+		}
+		return what, rerr
 	}
 	return "", refuse("unknown event")
 }
@@ -567,17 +588,19 @@ func (s *Service) InvitesConfirm(guildID, iid string) error {
 	if err != nil {
 		return err
 	}
-	row, err := s.pinvUpdate(r.IID, func(r *pinvRow) error {
+	if _, err := s.pinvUpdate(r.IID, func(r *pinvRow) error {
+		if r.State == pinvRedeemed && !r.dead() && r.Confirm == pinvConfirmed {
+			return nil // already: what is left is the table
+		}
 		if r.State != pinvRedeemed || r.dead() || r.Confirm != pinvUnconfirmed {
 			return errors.New("app: only a standing, unconfirmed redemption can be confirmed")
 		}
 		r.Confirm, r.ConfirmedBy, r.ConfirmedAt = pinvConfirmed, "owner", time.Now().Unix()
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-	return s.confirmInviteInTable(row)
+	return s.reconcileInvites(guildID)
 }
 
 // InviteRedeemedEvent is one line for Binary (invites watch): a redemption
@@ -591,6 +614,15 @@ type InviteRedeemedEvent struct {
 	Device      string `json:"device"`
 	Mode        string `json:"mode"`
 	At          int64  `json:"at"`
+}
+
+// InvitesReconcile finishes whatever the registry says and the guild does
+// not show yet (see reconcileInvites). invites watch runs it on every pass.
+func (s *Service) InvitesReconcile(guildID string) error {
+	if err := s.requireOwner(guildID); err != nil {
+		return err
+	}
+	return s.reconcileInvites(guildID)
 }
 
 // InvitesRedeemedSince hands out each redemption once.

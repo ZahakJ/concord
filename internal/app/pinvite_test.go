@@ -619,8 +619,9 @@ func TestPinvEveryDisallowedEventIsRefused(t *testing.T) {
 	if _, err := c.event(InviteEvent{Event: "confirm", IID: redeemed, DiscordUser: "101", Key: carolKey}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.event(InviteEvent{Event: "confirm", IID: redeemed, DiscordUser: "101", Key: carolKey}); err == nil {
-		t.Fatal("confirmed twice")
+	// Twice is "already done", and finishes the table if it was not (M2).
+	if out, err := c.event(InviteEvent{Event: "confirm", IID: redeemed, DiscordUser: "101", Key: carolKey}); err != nil || out != "already confirmed" {
+		t.Fatalf("confirmed twice: %q %v", out, err)
 	}
 	if l := c.o.guildLinkView("g1").Links[1]; l.Unconfirmed || l.Evidence.ConfirmedBy != "discord" {
 		t.Fatalf("That's me did not confirm the link: %+v", l)
@@ -635,8 +636,8 @@ func TestPinvEveryDisallowedEventIsRefused(t *testing.T) {
 	if _, ok := c.o.guildLinkView("g1").Links[1]; ok {
 		t.Fatal("Not me left the link")
 	}
-	if _, err := c.event(InviteEvent{Event: "dispute", IID: redeemed, DiscordUser: "101", Key: carolKey}); err == nil {
-		t.Fatal("disputed twice")
+	if out, err := c.event(InviteEvent{Event: "dispute", IID: redeemed, DiscordUser: "101", Key: carolKey}); err != nil || !strings.HasPrefix(out, "already disputed") || len(c.kicked) != 0 {
+		t.Fatalf("disputed twice: %q %v (removals %d)", out, err, len(c.kicked))
 	}
 	if _, err := c.event(InviteEvent{Event: "confirm", IID: redeemed, DiscordUser: "101", Key: carolKey}); err == nil {
 		t.Fatal("a disputed link was confirmed")
