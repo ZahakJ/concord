@@ -54,6 +54,12 @@ android {
             }
         }
     }
+    // Sideloaded builds (the GitHub APK, debug builds) carry REQUEST_INSTALL_PACKAGES for the in-app updater;
+    // the store bundle, built with -PconcordStore (Makefile), does not. See src/sideload/AndroidManifest.xml.
+    if (!project.hasProperty("concordStore")) {
+        sourceSets.debug.manifest.srcFile 'src/sideload/AndroidManifest.xml'
+        sourceSets.release.manifest.srcFile 'src/sideload/AndroidManifest.xml'
+    }
     buildTypes {
         release {
             minifyEnabled false
