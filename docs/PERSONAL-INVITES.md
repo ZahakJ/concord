@@ -1704,6 +1704,29 @@ CSP blocks an injected fetch; the fragment never reaches a server log; cold
 start from a link on the emulator lands in the channel; the code is never in
 page storage; "already used" shows the Discord instruction first; an
 end-to-end script from link to first rendered archive row with a time budget.
+As built: the landing page is `docs/j/index.html`, one file whose meta CSP
+allows only its own hashed script and style and data: images, with
+no-referrer; it decodes the code in the page and sends nothing. The desktop
+install registers `concord://` for the user (the launcher entry on Linux, the
+per-user Classes key on Windows). The OS starts a second process with the
+link; with Concord running it hands the link over the launch socket and
+exits, and the running core keeps the code in memory and gives it to the page
+once. On Windows the launch socket is a unix socket under
+`%LOCALAPPDATA%\Concord`, whose inherited access list admits only the user,
+SYSTEM and the administrators; it needs Windows 10 1803 or later and has not
+yet been run on a Windows machine (Wine has no unix sockets). Where it cannot
+be served, a link opened while Concord runs is not handed over and pasting it
+still works. Opening a link only fills in the Join dialog; joining takes the
+press. Before an account exists the first-run screen names the invite and
+asks no name, and at the consent a new account takes the persona's name and
+portrait. A redemption that never reached the host is kept as a waiting
+record in the sealed store, retried with backoff from 20 seconds to 5
+minutes and on every return to the foreground, and shown as a nudge that
+does not need a guild; a refusal ends it with a one-word reason. "Join as a
+new member" on the "already used" sheet is not built: a personal code
+carries no open-door invite to fall back on. The emulator test drives a
+debug build of the tree through `adb reverse`; from the link to the first
+archived row took 12.6 s.
 
 **S8. Binary and the panel.** In `go_binary`: send in waves, `/concord` with
 re-issue, the four buttons with bound component ids, the confirmation DM,
