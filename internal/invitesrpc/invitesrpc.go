@@ -7,14 +7,19 @@
 // command's side: what crosses the socket is the step and its answer.
 //
 // The launch socket reaches only this user's processes (internal/launchsock),
-// and the command still asks for the passphrase: the app checks it against
-// the keystore once and answers with a session that lasts while it is used.
-// A command that names another profile than the app's is refused.
+// and the command still asks for the passphrase, but the passphrase never
+// crosses the socket: the command opens the keystore with it itself, and
+// proves it did with a MAC over a nonce the app sends, under a key derived
+// from the unlocked keystore, which the app holds too. Whatever answers at
+// the socket's path learns nothing it can use, and the app runs no key
+// derivation for anyone. The first thing asked is which profile: an app
+// holding another one answers nothing more.
 package invitesrpc
 
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -25,6 +30,8 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,34 +66,63 @@ const maxBody = 4 << 20
 // seconds.
 const sessionIdle = 2 * time.Minute
 
-// maxSessions bounds the sessions held at once.
+// maxSessions bounds the sessions held at once; past it the one used longest
+// ago goes.
 const maxSessions = 16
+
+// nonceLife is how long a hello's nonce may be answered.
+const nonceLife = 30 * time.Second
+
+// maxPause caps the pause after a wrong proof.
+const maxPause = 8 * time.Second
+
+// ProofLabel is what the MAC that opens a session is taken over, with the
+// profile and the app's nonce.
+const proofLabel = "concord invites route: open\x00"
+
+// Proof is the MAC that opens a session: under key (app.InvitesRouteKey),
+// over the profile and the nonce the app sent.
+func Proof(key []byte, profile, nonce string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(proofLabel))
+	m.Write([]byte(profile))
+	m.Write([]byte{0})
+	m.Write([]byte(nonce))
+	return hex.EncodeToString(m.Sum(nil))
+}
 
 // ProfileID names a data directory without saying where it is: the app
 // refuses a command whose profile is not its own.
-func ProfileID(dataDir string) string {
+func ProfileID(dataDir string) string { return profileIDOn(runtime.GOOS, dataDir) }
+
+func profileIDOn(goos, dataDir string) string {
 	d := filepath.Clean(dataDir)
 	if r, err := filepath.EvalSymlinks(d); err == nil {
 		d = r
+	}
+	if goos == "windows" {
+		// One directory, any spelling: Windows paths do not care for case.
+		d = strings.ToLower(d)
 	}
 	h := sha256.Sum256([]byte(d))
 	return hex.EncodeToString(h[:16])
 }
 
 type request struct {
-	Profile    string               `json:"profile"`
-	Passphrase string               `json:"passphrase,omitempty"`
-	Session    string               `json:"session,omitempty"`
-	Op         string               `json:"op"`
-	Guild      string               `json:"guild,omitempty"`
-	Min        int64                `json:"min,omitempty"`
-	Exclude    map[string]bool      `json:"exclude,omitempty"`
-	Specs      []app.InviteMintSpec `json:"specs,omitempty"`
-	Life       time.Duration        `json:"life,omitempty"`
-	LinkBase   string               `json:"linkBase,omitempty"`
-	Ref        string               `json:"ref,omitempty"`
-	Flag       bool                 `json:"flag,omitempty"`
-	Event      *app.InviteEvent     `json:"event,omitempty"`
+	Profile  string               `json:"profile"`
+	Nonce    string               `json:"nonce,omitempty"`
+	Proof    string               `json:"proof,omitempty"`
+	Session  string               `json:"session,omitempty"`
+	Op       string               `json:"op"`
+	Guild    string               `json:"guild,omitempty"`
+	Min      int64                `json:"min,omitempty"`
+	Exclude  map[string]bool      `json:"exclude,omitempty"`
+	Specs    []app.InviteMintSpec `json:"specs,omitempty"`
+	Life     time.Duration        `json:"life,omitempty"`
+	LinkBase string               `json:"linkBase,omitempty"`
+	Ref      string               `json:"ref,omitempty"`
+	Flag     bool                 `json:"flag,omitempty"`
+	Event    *app.InviteEvent     `json:"event,omitempty"`
 }
 
 type response struct {
@@ -102,16 +138,24 @@ type guildRef struct {
 }
 
 // Server answers the route for the app holding dataDir. Backend gives the
-// open session's service, or an error while the app is locked; verify
-// checks a passphrase against the keystore.
+// open session's service, or an error while the app is locked; Key gives the
+// unlocked keystore's route key (app.Service.InvitesRouteKey), or an error
+// while locked.
 type Server struct {
 	DataDir string
 	Backend func() (Backend, error)
-	Verify  func(passphrase string) bool
+	Key     func() ([]byte, error)
 
 	mu       sync.Mutex
-	sessions map[string]time.Time
+	sessions map[string]time.Time // last use
+	nonces   map[string]time.Time // issued
 	now      func() time.Time
+	sleep    func(time.Duration)
+
+	// checking holds one proof check at a time; a second is refused while
+	// one runs, and a wrong one is followed by a pause that grows.
+	checking sync.Mutex
+	wrong    int
 }
 
 func (s *Server) clock() time.Time {
@@ -121,16 +165,97 @@ func (s *Server) clock() time.Time {
 	return time.Now()
 }
 
-// openSession checks the passphrase and returns a new session.
-func (s *Server) openSession(pass string) (string, error) {
-	if pass == "" || s.Verify == nil || !s.Verify(pass) {
-		return "", errors.New("wrong passphrase")
+func (s *Server) pause(d time.Duration) {
+	if s.sleep != nil {
+		s.sleep(d)
+		return
 	}
+	time.Sleep(d)
+}
+
+func randHex() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	tok := hex.EncodeToString(b[:])
+	return hex.EncodeToString(b[:]), nil
+}
+
+// hello issues a nonce for a proof.
+func (s *Server) hello() (string, error) {
+	n, err := randHex()
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nonces == nil {
+		s.nonces = map[string]time.Time{}
+	}
+	now := s.clock()
+	for k, at := range s.nonces {
+		if now.Sub(at) > nonceLife {
+			delete(s.nonces, k)
+		}
+	}
+	dropOldest(s.nonces, maxSessions)
+	s.nonces[n] = now
+	return n, nil
+}
+
+// dropOldest removes the entries of m used longest ago until fewer than
+// limit remain.
+func dropOldest(m map[string]time.Time, limit int) {
+	for len(m) >= limit {
+		oldest, at := "", time.Time{}
+		for k, t := range m {
+			if oldest == "" || t.Before(at) {
+				oldest, at = k, t
+			}
+		}
+		delete(m, oldest)
+	}
+}
+
+// takeNonce reports whether n is a live nonce, and spends it.
+func (s *Server) takeNonce(n string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.nonces[n]
+	if !ok {
+		return false
+	}
+	delete(s.nonces, n)
+	return s.clock().Sub(at) <= nonceLife
+}
+
+var errBusy = errors.New("another command is opening a session; try again")
+
+// openSession checks a proof over a nonce and returns a new session.
+func (s *Server) openSession(nonce, proof string) (string, error) {
+	if !s.checking.TryLock() {
+		return "", errBusy
+	}
+	defer s.checking.Unlock()
+	if !s.takeNonce(nonce) {
+		return "", errors.New("no such greeting; start again")
+	}
+	key, err := s.Key()
+	if err != nil {
+		return "", errLocked
+	}
+	want := Proof(key, ProfileID(s.DataDir), nonce)
+	if subtle.ConstantTimeCompare([]byte(want), []byte(proof)) != 1 {
+		s.wrong++
+		d := time.Duration(1<<min(s.wrong, 6)) * 125 * time.Millisecond
+		s.pause(min(d, maxPause))
+		return "", errors.New("wrong passphrase")
+	}
+	s.wrong = 0
+	tok, err := randHex()
+	if err != nil {
+		return "", err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sessions == nil {
@@ -142,11 +267,29 @@ func (s *Server) openSession(pass string) (string, error) {
 			delete(s.sessions, k)
 		}
 	}
-	if len(s.sessions) >= maxSessions {
-		return "", errors.New("too many commands at once")
-	}
+	dropOldest(s.sessions, maxSessions)
 	s.sessions[tok] = now
 	return tok, nil
+}
+
+var errLocked = errors.New("Concord is running but locked; unlock it first")
+
+// DropSessions ends every session; the app calls it when it locks.
+func (s *Server) DropSessions() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions = nil
+	s.nonces = nil
+}
+
+func (s *Server) closeSession(tok string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.sessions {
+		if subtle.ConstantTimeCompare([]byte(k), []byte(tok)) == 1 {
+			delete(s.sessions, k)
+		}
+	}
 }
 
 // useSession reports whether tok is a live session, and keeps it alive.
@@ -187,9 +330,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, errors.New("the Concord running here has another profile open"))
 		return
 	}
-	if req.Op == "open" {
-		tok, err := s.openSession(req.Passphrase)
+	switch req.Op {
+	case "hello":
+		n, err := s.hello()
+		reply(w, n, err)
+		return
+	case "open":
+		tok, err := s.openSession(req.Nonce, req.Proof)
 		reply(w, tok, err)
+		return
+	case "close":
+		s.closeSession(req.Session)
+		reply(w, nil, nil)
 		return
 	}
 	if !s.useSession(req.Session) {
@@ -198,7 +350,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	be, err := s.Backend()
 	if err != nil {
-		reply(w, nil, errors.New("Concord is running but locked; unlock it first"))
+		s.DropSessions()
+		reply(w, nil, errLocked)
 		return
 	}
 	res, err := do(be, req)
@@ -265,15 +418,35 @@ type Client struct {
 var _ Backend = (*Client)(nil)
 
 // Dial opens a session with the app behind client, for the profile in
-// dataDir.
-func Dial(ctx context.Context, client *http.Client, dataDir, passphrase string) (*Client, error) {
+// dataDir, proving it holds key (app.InvitesRouteKeyFromKeystore, from the
+// passphrase, which stays here). The first request names only the profile.
+func Dial(ctx context.Context, client *http.Client, dataDir string, key []byte) (*Client, error) {
 	c := &Client{http: client, profile: ProfileID(dataDir)}
+	var nonce string
+	if err := c.call(ctx, request{Op: "hello"}, &nonce); err != nil {
+		return nil, err
+	}
+	if len(nonce) != 64 {
+		return nil, errors.New("the running Concord's greeting is not one")
+	}
 	var tok string
-	if err := c.call(ctx, request{Op: "open", Passphrase: passphrase}, &tok); err != nil {
+	if err := c.call(ctx, request{Op: "open", Nonce: nonce, Proof: Proof(key, c.profile, nonce)}, &tok); err != nil {
 		return nil, err
 	}
 	c.session = tok
 	return c, nil
+}
+
+// Close ends the session; the command calls it when it ends.
+func (c *Client) Close() error {
+	if c.session == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := c.call(ctx, request{Op: "close"}, nil)
+	c.session = ""
+	return err
 }
 
 func (c *Client) call(ctx context.Context, q request, out any) error {

@@ -1762,11 +1762,15 @@ As built so far: `concord invites` beside a running app no longer refuses.
 When the app holds the profile, the command sends each step over the app's
 launch socket (`internal/invitesrpc`) and the app runs it on its own state;
 every file the command reads or writes stays on the command's side. The
-command still asks for the passphrase, which the app checks against the
-keystore once and answers with a session that lapses after two minutes
-unused; a command for another profile than the app's is refused. The launch
-socket admits only this user's processes, who could read the keystore
-anyway, so the route widens nothing. The desktop (webview) build serves no
+command still asks for the passphrase, but it never crosses the socket: the
+command opens the keystore with it, and answers a nonce from the app with a
+MAC under a key derived from the account seed, which the unlocked app holds
+too. The first request names only the profile, and an app holding another
+one answers nothing more. The app checks one proof at a time, refusing a
+second meanwhile, and pauses longer after each wrong one. A session lapses
+after two minutes unused, ends when the command does or the app locks, and
+past sixteen the one used longest ago gives way. The launch socket admits
+only this user's processes. The desktop (webview) build serves no
 launch socket, and beside it the command still refuses.
 
 **S9. Whole history.** Priority order, scheduler, default pin, placeholders,
