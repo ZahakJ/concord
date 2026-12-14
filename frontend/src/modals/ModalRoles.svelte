@@ -241,8 +241,9 @@
                 data-role-id={r.id}
                 data-sort-row
                 primary={r.name}
-                meta={n ? String(n) : ""}
-                metaTitle={n ? `${n} ${n === 1 ? "member" : "members"}` : undefined}
+                meta={String(n)}
+                metaFaint={!n}
+                metaTitle={`${n || "No"} ${n === 1 ? "member" : "members"}`}
                 chevron={!sorting}
                 aria-label={sorting ? undefined : `Edit ${r.name}`}
                 onTap={sorting ? undefined : () => edit(r)}

@@ -23,7 +23,7 @@
     openProfilePopover,
   } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
-  import { PERM, has } from "../lib/perms.js";
+  import { PERM, PERM_LIST, has } from "../lib/perms.js";
   import { moderationItems } from "../lib/moderation.svelte.js";
   import { haptic } from "../lib/touch.js";
   import { ListRow, FilterChips, SearchField, SelectBar, ToolButton } from "../lib/kit/index.js";
@@ -157,11 +157,22 @@
     if (rs.length) return rs.join(", ");
     return m.username && m.username !== m.name ? m.username : "";
   };
+  // A permission filter ("Can manage roles") is rarer than a role filter, so
+  // it lives behind More filters; once picked it shows as a chip of its own.
+  const permLabel = (bit) => `Can ${PERM_LIST.find((p) => p.bit === bit)?.label.toLowerCase() || "…"}`;
   const chips = $derived([
     { value: "", label: "Everyone", n: S.members.length },
     { value: "none", label: "No role" },
     ...roles.map((r) => ({ value: r.id, label: r.name, color: r.color })),
+    ...(roleFilter.startsWith("perm:") ? [{ value: roleFilter, label: permLabel(Number(roleFilter.slice(5))) }] : []),
   ]);
+  function moreFilters(el) {
+    openContextMenu(
+      { preventDefault() {} },
+      PERM_LIST.map((p) => ({ label: `Can ${p.label.toLowerCase()}`, onClick: () => (roleFilter = `perm:${p.bit}`) })),
+      { title: "Filter by permission", anchorEl: el },
+    );
+  }
 
   function rowMenu(el, m) {
     const items = moderationItems(m);
@@ -191,7 +202,7 @@
   }
 </script>
 
-<RailShell title="Members" wide {onClose}>
+<RailShell title="Members" wide menu={phone ? PERM_LIST.map((p) => ({ label: `Can ${p.label.toLowerCase()}`, onClick: () => (roleFilter = `perm:${p.bit}`) })) : null} {onClose}>
   {#if selecting}
     <!-- The contextual action bar: it stands where the search was. -->
     <SelectBar count={picked.size} total={rows.length} onAll={toggleAll} onClose={leaveSelect}>
@@ -203,6 +214,7 @@
   {:else}
     <div class="bar">
       <div class="bar-s"><SearchField bind:value={q} label="Search members" /></div>
+      <ToolButton icon="list" label="More filters" aria-haspopup="menu" onclick={(e) => moreFilters(e.currentTarget)} />
       {#if canAssign}<ToolButton icon="check" label="Select" onclick={() => (selectMode = true)} />{/if}
     </div>
   {/if}

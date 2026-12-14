@@ -12,12 +12,51 @@ const ROLES = 200;
 const CATS = 10;
 const PER = 50;
 
+// A studio guild that reads like a real one: five members spread across
+// roles, two admin roles, a moderator, and 188 session roles (clay body, day,
+// sitting) under twelve named ones. Synthetic names only.
+const NAMED = [
+  ["Newcomers", "#8a9bb0", 0],
+  ["Photographers", "#d6b23a", 0],
+  ["Event hosts", "#e05b7a", 0],
+  ["Glaze lab", "#3a9ee0", 0],
+  ["Wheel throwers", "#5bbf6a", 0],
+  ["Kiln crew", "#e0803a", 0],
+  ["Studio leads", "#b05be0", 4],
+  ["Teachers", "#4fb3a9", 0],
+  ["Moderator", "#e0a03a", 35],
+  ["Treasurer", "#7a8f3a", 0],
+  ["Admin", "#e05b5b", 127],
+  ["Founders", "#c0392b", 127],
+];
+const BODIES = ["Raku", "Stoneware", "Porcelain", "Earthenware", "Celadon", "Shino", "Tenmoku", "Ash glaze", "Salt fire"];
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const SITTINGS = ["am", "pm", "late"];
+const HAS = {
+  Bashir: ["Admin", "Kiln crew", "Teachers", "Raku · Tue pm"],
+  Cora: ["Moderator", "Kiln crew", "Wheel throwers", "Event hosts"],
+  Dalia: ["Kiln crew", "Glaze lab", "Studio leads", "Raku · Tue pm", "Celadon · Sat am"],
+  Emre: ["Kiln crew", "Wheel throwers", "Photographers", "Glaze lab", "Newcomers", "Celadon · Sat am"],
+};
+
 test("shots: roles and channels at scale", async ({ world, step, shot, assert, waitFor }) => {
-  const [alice, bashir] = await world.peers(2, { names: ["Alice", "Bashir"] });
-  const g = await world.guild({ name: "Pottery", members: [alice, bashir] });
+  const names = ["Alice", "Bashir", "Cora", "Dalia", "Emre"];
+  const peers = await world.peers(5, { names });
+  const [alice] = peers;
+  const g = await world.guild({ name: "Pottery", members: peers });
   step(`${ROLES} roles`);
+  const ids = {};
+  let pos = 1;
   const hues = ["#e0803a", "#3a9ee0", "#5bbf6a", "#b05be0", "#e05b7a", "#d6b23a"];
-  for (let i = 0; i < ROLES; i++) await alice.rpc("UpsertRole", g.id, "", `Glaze team ${i + 1}`, hues[i % hues.length], 0, i + 1);
+  outer: for (const body of BODIES)
+    for (const day of DAYS)
+      for (const sit of SITTINGS) {
+        if (pos > ROLES - NAMED.length) break outer;
+        const name = `${body} · ${day} ${sit}`;
+        ids[name] = await alice.rpc("UpsertRole", g.id, "", name, hues[pos % hues.length], 0, pos++);
+      }
+  for (const [name, color, perms] of NAMED) ids[name] = await alice.rpc("UpsertRole", g.id, "", name, color, perms, pos++);
+  for (let i = 1; i < peers.length; i++) for (const r of HAS[names[i]] || []) await alice.rpc("AssignRole", g.id, peers[i].fingerprint, ids[r], true);
   step(`${CATS * PER} channels`);
   for (let c = 0; c < CATS; c++) {
     const cat = await alice.rpc("CreateCategory", g.id, `Studio ${c + 1}`);
@@ -62,6 +101,11 @@ test("shots: roles and channels at scale", async ({ world, step, shot, assert, w
           await d.getByRole("button", { name: surface === "Roles" ? "New role" : "New channel" }).waitFor();
           assert.equal(await d.getByRole("button", { name: "Close" }).count(), 0, "a × on a pushed page");
         }
+        if (surface === "Roles") {
+          const kiln = d.locator('.k-row', { hasText: "Kiln crew" }).locator(".k-meta");
+          assert.equal((await kiln.innerText()).trim(), "4", "Kiln crew shows its four members");
+          assert.ok((await d.locator(".admin").count()) >= 2, "the admin roles carry a shield");
+        }
         await save(a, `${lc}-${vp}-${theme}`);
         if (theme === "light" && vp === "phone") {
           await a.page.evaluate(() => (document.documentElement.dir = "rtl"));
@@ -91,8 +135,8 @@ test("shots: roles and channels at scale", async ({ world, step, shot, assert, w
           await sleep(400);
           await save(a, `${lc}-${vp}-open`);
         } else {
-          await search.fill("team 17");
-          await waitFor(async () => (await rows.count()) === 11, { message: "search did not filter roles" });
+          await search.fill("Raku");
+          await waitFor(async () => (await rows.count()) === 21, { message: "search did not filter roles to the 21 Raku sessions" });
           await save(a, `${lc}-${vp}-search`);
           await search.fill("");
         }
@@ -112,8 +156,8 @@ test("shots: roles and channels at scale", async ({ world, step, shot, assert, w
         await save(a, `${lc}-${vp}-reorder`);
         await d.getByRole("button", { name: "Done" }).click();
         if (surface === "Roles") {
-          await search.fill("team 200");
-          await d.getByRole("button", { name: "Edit Glaze team 200" }).click();
+          await search.fill("Admin");
+          await d.getByRole("button", { name: "Edit Admin" }).click();
           await d.getByRole("button", { name: /Delete role/ }).waitFor();
           await save(a, `${lc}-${vp}-editor`);
         }
@@ -137,13 +181,13 @@ test("shots: roles and channels at scale", async ({ world, step, shot, assert, w
         return pos("wheel-2-2") < pos("wheel-2-1") && pos("wheel-2-1") < pos("wheel-2-3");
       }, { message: "moving #wheel-2-1 down one did not reorder" });
     } else {
-      await d.getByRole("button", { name: "Move Glaze team 200", exact: true }).focus();
+      await d.getByRole("button", { name: "Move Founders", exact: true }).focus();
       await a.page.keyboard.press("ArrowDown");
       await waitFor(async () => {
         const rs = await alice.rpc("Roles", g.id);
         const top = rs.sort((x, y) => y.position - x.position).slice(0, 2).map((r) => r.name);
-        return top[0] === "Glaze team 199" && top[1] === "Glaze team 200";
-      }, { message: "moving Glaze team 200 down one did not reorder" });
+        return top[0] === "Admin" && top[1] === "Founders";
+      }, { message: "moving Founders down one did not reorder" });
     }
     await d.getByRole("button", { name: "Done" }).click();
     await a.closeModals().catch(() => {});

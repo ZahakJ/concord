@@ -5,7 +5,8 @@
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
-  import { S, refreshRightPanel, flash, appLocale } from "../lib/state.svelte.js";
+  import { S, refreshRightPanel, flash, appLocale, openContextMenu } from "../lib/state.svelte.js";
+  import { ListRow, SearchField, NoResults } from "../lib/kit/index.js";
   import { api } from "../lib/api.js";
 
   let { onClose } = $props();
@@ -72,6 +73,25 @@
   }
 
   load();
+  // A row's other action (copying the fingerprint) is on a long-press or a
+  // right-click, so the row itself carries one control: Unban.
+  function rowMenu(b, el) {
+    openContextMenu(
+      { preventDefault() {} },
+      [
+        {
+          label: "Copy fingerprint",
+          icon: "copy",
+          onClick: () => {
+            navigator.clipboard?.writeText(b.fingerprint);
+            flash("Fingerprint copied", "success");
+          },
+        },
+        { label: "Unban", icon: "door", onClick: () => confirmUnban(b) },
+      ],
+      { title: b.name || shortFpr(b.fingerprint), anchorEl: el },
+    );
+  }
 </script>
 
 <RailShell title="Banned members" {onClose}>
@@ -84,44 +104,28 @@
       headline="Nobody banned"
     />
   {:else}
-    {#if bans.length > 4}
-      <label class="search">
-        <Icon name="search" size={14} />
-        <input bind:value={q} placeholder="Search name, fingerprint or reason" aria-label="Search bans" />
-      </label>
-    {/if}
-    {#if !rows.length}
-      <p class="muted empty">Nothing here matches that.</p>
-    {/if}
-    <div class="list">
-      {#each rows as b (b.fingerprint)}
-        <div class="ban-row">
-          <Avatar name={b.name || b.fingerprint} size={30} />
-          <span class="who">
-            <span class="ban-name">{b.name || "Unknown"}</span>
-            <button
-              class="fpr"
-              title="Copy the full fingerprint"
-              onclick={() => {
-                navigator.clipboard?.writeText(b.fingerprint);
-                flash("Fingerprint copied", "success");
-              }}
-            >
-              {shortFpr(b.fingerprint)}… <Icon name="copy" size={11} />
-            </button>
-            <!-- Built in JS, not stitched from three template branches: the
-                 newline before an {#if} is swallowed and the line read
-                 "Banned Aug 28, 2026by Amina Sadiq". -->
-            <span class="meta">{banLine(b)}</span>
-            {#if b.reason}
-              <span class="reason">&ldquo;{b.reason}&rdquo;</span>
-            {/if}
-          </span>
-          <button class="quiet sm unban" disabled={busy === b.fingerprint} onclick={() => confirmUnban(b)}>
-            Unban
-          </button>
-        </div>
-      {/each}
+    <div class="col">
+      {#if bans.length > 4}
+        <SearchField bind:value={q} label="Search bans" />
+      {/if}
+      {#if !rows.length}
+        <NoResults query={q} onClear={() => (q = "")} />
+      {/if}
+      <div role="list" aria-label="Banned members">
+        {#each rows as b (b.fingerprint)}
+          <ListRow
+            primary={b.name || "Unknown"}
+            secondary={b.reason ? `“${b.reason}” · ${banLine(b)}` : banLine(b)}
+            data-fpr={b.fingerprint}
+            onLongPress={(el) => rowMenu(b, el)}
+          >
+            {#snippet leading()}<Avatar name={b.name || b.fingerprint} size={40} />{/snippet}
+            {#snippet trailing()}
+              <button class="ghost unban" disabled={busy === b.fingerprint} onclick={() => confirmUnban(b)}>Unban</button>
+            {/snippet}
+          </ListRow>
+        {/each}
+      </div>
     </div>
   {/if}
 </RailShell>
@@ -143,102 +147,17 @@
 
 <style>
   .empty {
-    font-size: var(--fs-ui);
-    padding: 8px 2px;
+    margin: 0;
+    padding: var(--sp-4) var(--sp-3);
   }
-  .list {
+  .col {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    max-height: 420px;
-    overflow-y: auto;
-  }
-  /* One scroller per sheet: a list that scrolls inside a sheet that scrolls
-     makes the sheet feel arbitrarily sticky under a thumb. */
-  @media (pointer: coarse), (max-width: 768px) {
-    .list {
-      max-height: none;
-      overflow-y: visible;
-    }
-  }
-  .search {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 10px;
-    background: var(--bg-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    color: var(--text-faint);
-  }
-  .search input {
-    flex: 1;
-    border: 0;
-    background: transparent;
-    padding: 7px 0;
-  }
-  .search input:focus {
-    outline: none;
-  }
-  .ban-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-    padding: 9px 6px;
-    border-radius: var(--radius-sm);
-  }
-  .who {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .fpr {
-    align-self: flex-start;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    background: none;
-    border: 0;
-    padding: 0;
-    font-family: var(--font-mono, monospace);
-    font-size: var(--fs-small);
-    color: var(--text-faint);
-  }
-  .fpr:hover {
-    color: var(--text);
-  }
-  .meta {
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-  }
-  .reason {
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-    font-style: italic;
-  }
-  .ban-row:hover {
-    background: var(--bg-3);
-  }
-  .ban-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--fs-ui);
+    gap: var(--sp-2);
+    inline-size: 100%;
+    max-inline-size: 640px;
   }
   .unban {
-    align-self: center;
-    padding: 5px 12px;
-    font-size: var(--fs-compact);
-    background: var(--bg-3);
-    color: var(--text);
-    border-radius: var(--radius-sm);
-    flex: none;
-  }
-  .unban:hover,
-  .unban:active {
-    background: var(--accent);
-    color: var(--accent-fg);
+    min-block-size: 36px;
   }
 </style>
