@@ -3,7 +3,7 @@
 // name, and the "You, Brahma and 2 others" wording.
 import { EMOJI_TABLE } from "./emojitable.js";
 import { installFullEmoji, emojiLabel } from "./emoji.js";
-import { reactionName, labelAddsToCode, othersText, reactorOrder, reactorNames, summarise, reactionAria } from "./reactors.js";
+import { reactionName, labelAddsToCode, othersText, reactorOrder, reactorNames, summarise, reactionAria, withTally } from "./reactors.js";
 
 let failures = 0;
 const eq = (got, want, msg) => {
@@ -72,6 +72,18 @@ eq(othersText(3), "3 others", "plural");
 // The accessible name.
 eq(reactionAria("thumbs up", ["You", "Brahma", "Ilyas", "Sina"]), "thumbs up, reacted by You, Brahma and 2 others", "aria");
 eq(reactionAria("fire", []), "fire", "aria with nobody");
+eq(reactionAria("fire", ["Malik", "Sara"], 4), "fire, 4 on Discord, and Malik and Sara here", "aria with Discord's count");
+eq(reactionAria("fire", [], 4), "fire, 4 on Discord", "aria with Discord's count alone");
+
+// A mirrored row: Discord's counts beside members' reactions, one pill per
+// emoji; emoji only Discord has after, most counted first.
+eq(withTally({ "👍": ["a"] }, null), [["👍", ["a"], 0]], "no tally");
+eq(
+  withTally({ "👍": ["a"], "🔥": ["b"] }, { "🔥": 2, ":benzene:": 1, "😂": 5, "x": 0 }),
+  [["👍", ["a"], 0], ["🔥", ["b"], 2], ["😂", [], 5], [":benzene:", [], 1]],
+  "tally merged",
+);
+eq(withTally(null, { "👍": 3 }), [["👍", [], 3]], "Discord's only");
 
 if (failures) {
   console.error(`reactors: ${failures} failure(s)`);

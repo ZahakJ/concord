@@ -143,7 +143,7 @@
   } from "./lib/emoji.js";
   import { reducedMotion } from "./lib/motion.js";
   import { reactionImage } from "./lib/customemoji.js";
-  import { reactionName, labelAddsToCode, reactorNames, reactorOrder, summarise, othersText, reactionAria, sentenceCase } from "./lib/reactors.js";
+  import { reactionName, labelAddsToCode, reactorNames, reactorOrder, summarise, othersText, reactionAria, sentenceCase, withTally } from "./lib/reactors.js";
   import { emojiTable } from "./lib/emojifull.svelte.js";
 
   // `entering` is set by MessageList for the newest appended message only, so
@@ -191,7 +191,10 @@
   // row is on screen pops in, and only a count that changes ticks: the feed is
   // virtualised, so a row scrolled back into view is drawn afresh, and every
   // pill on it used to pop as you read past.
-  const drawnWith = untrack(() => new Map(Object.entries(m.reactions || {}).map(([e, f]) => [e, f.length])));
+  const drawnWith = untrack(() => new Map(withTally(m.reactions, m.mirror?.tally).map(([e, f, n]) => [e, f.length + n])));
+  // Members' reactions, and on a mirrored row the counts on Discord beside
+  // them under one pill per emoji.
+  const rx = $derived(withTally(m.reactions, m.mirror?.tally));
 
   // Who reacted, in full: long-press a pill on a phone, right-click (or the
   // context-menu key) on one at a desk, or the hover card's "N others". The
@@ -1852,9 +1855,9 @@
       {/if}
     {/if}
 
-    {#if !poll && m.reactions && Object.keys(m.reactions).length}
+    {#if !poll && rx.length}
       <div class="reactions" use:reactionAnim>
-        {#each Object.entries(m.reactions) as [emoji, fprs] (emoji)}
+        {#each rx as [emoji, fprs, remote] (emoji)}
           {@const cimg = reactionImage(cemoji, emoji)}
           {@const nm = nameOfReaction(emoji)}
           {@const names = reactorNames(fprs, S.identity.fingerprint, (f) => nameFor(f))}
@@ -1864,7 +1867,7 @@
               class="reaction"
               class:fresh={!drawnWith.has(emoji)}
               class:mine={fprs.includes(S.identity.fingerprint)}
-              aria-label={reactionAria(nm.label, names)}
+              aria-label={reactionAria(nm.label, names, remote)}
               aria-pressed={fprs.includes(S.identity.fingerprint)}
               onclick={(ev) => reactWithBounce(emoji, ev)}
               oncontextmenu={(ev) => whoReacted(emoji, fprs)(ev)}
@@ -1882,7 +1885,9 @@
                 {:else}{emoji}{/if}
               </span>
               <!-- keyed so the count re-mounts (and animates) when it changes -->
-              {#key fprs.length}<span class="rcount" class:ticked={drawnWith.get(emoji) !== fprs.length}>{fprs.length}</span>{/key}
+              {#key fprs.length + remote}<span class="rcount" class:ticked={drawnWith.get(emoji) !== fprs.length + remote}
+                  >{fprs.length + remote}</span
+                >{/key}
             </button>
             <!-- What this is and who put it there, on hover or keyboard focus.
                  The pill's own aria-label already says all of it, so the card
@@ -1899,6 +1904,7 @@
                 </span>
               </span>
               <span class="rw-by">
+                {#if remote}<span class="rw-remote" aria-hidden="true">{remote} on Discord{names.length ? " · " : ""}</span>{/if}
                 <span aria-hidden="true">{who.rest ? `${who.shown.join(", ")} and ` : who.text}</span
                 >{#if who.rest}<button
                     type="button"
@@ -1906,7 +1912,7 @@
                     aria-label="Everyone who reacted with {nm.label}"
                     onclick={(ev) => whoReacted(emoji, fprs)(atControl(ev))}
                   >{othersText(who.rest)}</button
-                  >{/if}
+                  >{/if}{#if remote && names.length}<span aria-hidden="true">{" here"}</span>{/if}
               </span>
             </span>
           </span>
@@ -3081,6 +3087,10 @@
     color: var(--text-muted);
     line-height: 1.4;
     overflow-wrap: anywhere;
+  }
+  .rw-remote {
+    color: var(--text);
+    font-weight: 600;
   }
   .rw-others {
     display: inline;

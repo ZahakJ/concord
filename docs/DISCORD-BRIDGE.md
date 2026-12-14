@@ -607,8 +607,8 @@ level, as a text channel. The room starts at the Discord channel's own id,
 before any message in it. Private channels, and every channel under `ask`, wait on the
 Discord page with **Mirror** and **Skip**; a skipped channel goes in the
 policy's `skip` list and is not offered again. Threads and forum posts are
-not carried before S6; a forum is not offered until then. A channel is added
-only while one of the owner's devices is online to sign it.
+not carried before S6; a forum is not offered until then (5.6). A channel is
+added only while one of the owner's devices is online to sign it.
 
 **Edits and deletes made while the bridge was off.** After a start, a
 resume and a reconnect that was not a clean resume, each room's last seven
@@ -621,9 +621,8 @@ only when Discord, asked for it alone, answers "unknown message". One
 re-check deletes at most 40; the rest wait for the next. Not seen: a change to
 a message older than the seven days; past the 3,000th message of the window;
 to a message whose record was pruned (after 30 days); to an imported
-message, which only a new import refreshes; and reactions and pins, which
-are not carried yet. **Re-check this channel** over a chosen range is not
-built yet.
+message, which only a new import refreshes. Reactions, pins and **Re-check
+this channel** came with S6 (5.6).
 
 **What members see.** The channel list carries the guild's line: *Live from
 Discord · synced 2 min ago*, *Catching up: 3,214 messages in 41 channels*
@@ -644,6 +643,56 @@ Pausing is a new edition of the policy with its time (`pausedAt`); every
 member's chip says so at once, before the bridge's own status does. The
 first notice, the persona link table and the full wizard are not built in
 S5.
+
+### 5.6 As built in S6
+
+**Reactions and pins.** A mirrored message's state on Discord travels as one
+action of kind `tally` on the bridge's own message: the count of each emoji,
+the bridge's own reaction left out, and whether the message is pinned.
+Every receiver keeps it only from the bridge in force, only on a message
+that bridge sent, in one of its rooms, and only when it is dated after the
+one held; at most 20 emoji, each counted at most 9,999, a custom emoji as
+`:name:` in the pack's spelling. The pin rides the tally rather than the
+`pin` action, which toggles and asks for Manage messages: a mirrored
+message's pin is Discord's to set, and the bridge already answers for that
+message. The row draws Discord's count and the members' reactions under one
+pill per emoji; the pill's card reads *4 on Discord · Malik and Sara here*.
+A tally is drawn only while the row is drawn as mirrored. History sync does
+not carry tallies: a device that joins later learns a message's counts from
+the next change or re-check. A build without S6 drops the action unread.
+
+The bridge reads a message's reactions when Discord reports a change, at
+most once a message every five seconds, so a storm of reactions is one or
+two requests and one or two tallies; a tally equal to the last sent is not
+sent. A change of a channel's pins reads the pinned list, and each message
+pinned or unpinned since has its state sent. The bridge keeps the state it
+last sent per message (`mirror_state`), pins for as long as they last.
+
+**Threads and forum posts.** A Discord thread under a mirrored channel, and
+a post in a mirrored forum, becomes a thread under the channel here, opened
+by the bridge when its first message arrives, with the thread's name, under
+an id derived from the Discord thread's with the bridge's key, so a replay
+opens the same thread. Each thread has its own cursor and starts where its
+channel does, so only what was written since the channel was named is
+carried. After a start or an unclean reconnect, the open threads of each
+room and those closed in the last week are found and caught up; a thread
+the gateway names before anything said what it is, is looked up. At most
+200 threads of a room are found at once and 2,000 followed. A thread's
+state counts in its channel's line. A forum is offered among the new
+channels with its tags; the owner's device makes it a forum here with a
+palette of the same names, and a post carries the tags whose names match.
+The rule of a mirror-only room holds in its threads: rows and new threads
+from the bridge and the owner only. Tags changed on Discord later, renamed
+threads and closed posts are not followed; they come with S7.
+
+**The re-check, and Re-check this channel.** The re-check after a start now
+also sets each listed message's reactions and pin, and compares the room's
+pinned list. **Re-check…** on the Discord page (the owner's, per channel)
+signs an edition of the policy whose room carries `recheck`, the time to
+read from (a week to a year back), and `recheckAt`, when he asked. The
+bridge reads the room from that time, at most 20,000 messages, applies the
+deletes, edits, reactions and pins made since, and keeps the request time
+so the same request is done once.
 
 ## 6. Untrusted content and media **[security review]**
 
@@ -1875,7 +1924,7 @@ notice; a plain status page with Pause and Resume. Setup is a short form
 (paste token, pick the server, confirm the channel list read from the
 archive) and the full wizard comes in S8. Reactions, pins, threads and
 structure changes are not yet carried; threads' messages wait in the cursor
-and arrive with S6.
+and arrive with S6 (as built: 5.6).
 Tests: `TestCursorFromArchiveLastPage`, `TestArchiveWithoutIDsAsksForExport`,
 `TestContinueFromArchiveNoGapNoOverlap`
 (a fixture archive and a `discordfake` holding the same server plus 500

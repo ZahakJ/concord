@@ -51,6 +51,17 @@
   const setState = (state) =>
     act(() => api.setBridgeState(guild.id, state), state === "paused" ? "Mirror paused" : "Mirror resumed", "Couldn't change the mirror");
   const setAuto = (auto) => act(() => api.setBridgeAuto(guild.id, auto), "", "Couldn't change it");
+  // Re-check this channel (4.5): the bridge reads it again from the time
+  // chosen and sets right what changed on Discord while nobody listened.
+  let rechecking = $state(""); // channel whose range is being chosen
+  let recheckDays = $state(30);
+  const recheck = (r) =>
+    act(
+      () => api.recheckBridgeRoom(guild.id, r.channel, Number(recheckDays)),
+      `#${channelName(r.channel)} will be re-checked`,
+      "Couldn't ask for a re-check",
+    ).then(() => (rechecking = ""));
+  const recheckAsked = (r) => r.recheckAt && now - r.recheckAt * 1000 < 3600_000;
   const adopt = (n, mirror) =>
     act(() => api.adoptBridgeRoom(guild.id, n.remote, mirror), mirror ? `#${n.name} is mirrored` : "", "Couldn't answer");
 
@@ -123,6 +134,7 @@
         {#each fresh as n (n.remote)}
           <li>
             <span class="name"># {n.name}</span>
+            {#if n.kind === "forum"}<span class="tag kind">Forum{n.tags?.length ? ` · ${n.tags.length} tags` : ""}</span>{/if}
             {#if n.private}<span class="tag">Private on Discord</span>{/if}
             <span class="grow"></span>
             <button class="primary" disabled={busy} onclick={() => adopt(n, true)}>Mirror</button>
@@ -140,9 +152,29 @@
         <li>
           <span class="name"># {channelName(r.channel)}</span>
           <span class="grow"></span>
-          {#if rs?.last}<span class="muted small">{ago(now - rs.last * 1000)} ago</span>{/if}
+          {#if recheckAsked(r)}<span class="muted small">Re-check asked</span>
+          {:else if rs?.last}<span class="muted small">{ago(now - rs.last * 1000)} ago</span>{/if}
           {#if c}<span class="state {c.kind}" title={c.tip}><span class="dot" aria-hidden="true"></span>{c.label}</span>{/if}
+          {#if owner && policy.state !== "off" && r.mode !== "ended" && rechecking !== r.channel}
+            <button class="quiet" disabled={busy} onclick={() => (rechecking = r.channel)}>Re-check…</button>
+          {/if}
         </li>
+        {#if rechecking === r.channel}
+          <li class="recheck">
+            <span class="muted small explain"
+              >Read #{channelName(r.channel)} again from Discord and apply the deletes, edits, reactions and pins made there over</span
+            >
+            <select bind:value={recheckDays} disabled={busy} aria-label="How far back">
+              <option value={7}>the last week</option>
+              <option value={30}>the last month</option>
+              <option value={90}>the last 3 months</option>
+              <option value={365}>the last year</option>
+            </select>
+            <span class="grow"></span>
+            <button class="primary" disabled={busy} onclick={() => recheck(r)}>Re-check</button>
+            <button disabled={busy} onclick={() => (rechecking = "")}>Cancel</button>
+          </li>
+        {/if}
       {/each}
     </ul>
 
@@ -273,6 +305,31 @@
     border-radius: 999px;
     color: var(--warn-text);
     background: color-mix(in srgb, var(--warn) 14%, transparent);
+  }
+  .tag.kind {
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+  }
+  button.quiet {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    padding: 2px var(--sp-2);
+  }
+  button.quiet:hover:not(:disabled) {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+  }
+  .rows li.recheck .explain {
+    flex-basis: 100%;
+  }
+  .rows li.recheck {
+    flex-wrap: wrap;
+    padding: var(--sp-2);
+    border-top: none;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--accent) 6%, transparent);
   }
   .field {
     display: grid;
