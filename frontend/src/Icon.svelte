@@ -158,6 +158,8 @@
     bot: "M8 2v2.4 M4.5 4.4h7a2.2 2.2 0 0 1 2.2 2.2v4.2a2.2 2.2 0 0 1-2.2 2.2h-7a2.2 2.2 0 0 1-2.2-2.2V6.6a2.2 2.2 0 0 1 2.2-2.2z M6 8.4v.6 M10 8.4v.6",
     globe: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M1.5 8h13 M8 1.5c1.8 1.8 2.6 4 2.6 6.5S9.8 12.7 8 14.5 M8 1.5C6.2 3.3 5.4 5.5 5.4 8s.8 4.7 2.6 6.5",
     move: "M8 2.5v11 M5.5 5 8 2.5 10.5 5 M5.5 11 8 13.5l2.5-2.5",
+    // Six dots: the handle a row is dragged by in reorder mode.
+    grip: "M6 4h.01 M10 4h.01 M6 8h.01 M10 8h.01 M6 12h.01 M10 12h.01",
     resize: "M9.5 2.5h4v4 M13.5 2.5l-5 5 M6.5 13.5h-4v-4 M2.5 13.5l5-5",
     texttool: "M3 3.5h10 M8 3.5v9.5 M6 13h4",
     // Invite people: one person with a plus beside them (the place header).

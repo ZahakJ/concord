@@ -7,7 +7,10 @@
   import Icon from "../Icon.svelte";
   import { S, activeGuild, refreshRightPanel, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
-  import { PERM_LIST, PERM_ALL, has } from "../lib/perms.js";
+  import { PERM, PERM_LIST, PERM_ALL, has } from "../lib/perms.js";
+  import { ListRow, SearchField, StickyBar, EmptyState } from "../lib/kit/index.js";
+  import { dragsort } from "../lib/kit/dragsort.js";
+  import { reorderPlan, movableRange } from "../lib/rolesort.js";
 
   let { onClose } = $props();
 
@@ -40,8 +43,8 @@
     const id = editing?.id;
     editing = null;
     await tick();
-    const row = id && document.querySelector(`button.role[data-role-id="${CSS.escape(id)}"]`);
-    (row || document.querySelector("button.role"))?.focus({ preventScroll: true });
+    const row = id && document.querySelector(`.k-row[data-role-id="${CSS.escape(id)}"]`);
+    (row || document.querySelector(".k-row[data-role-id]"))?.focus({ preventScroll: true });
   }
   // A role can only carry permissions its maker holds (the core refuses the
   // rest). Ticking one you lack used to look fine and save nothing.
@@ -94,10 +97,53 @@
     }
   }
 
+  // The list: highest first, searchable, and in reorder mode draggable. A
+  // move rewrites only the roles between the old and new place, reusing their
+  // own position numbers (lib/rolesort.js), so rank is never crossed.
+  const ordered = $derived([...roles].sort((a, b) => b.position - a.position));
+  let q = $state("");
+  const shown = $derived.by(() => {
+    const t = q.trim().toLowerCase();
+    return t ? ordered.filter((r) => r.name.toLowerCase().includes(t)) : ordered;
+  });
+  const holders = $derived.by(() => {
+    const n = new Map();
+    for (const m of S.members || []) for (const id of m.roleIds || []) n.set(id, (n.get(id) || 0) + 1);
+    return n;
+  });
+  const canManage = $derived(!!activeGuild()?.isOwner || has(mine, PERM.MANAGE_ROLES));
+  const myTop = $derived.by(() => {
+    const me = (S.members || []).find((m) => m.fingerprint === S.identity?.fingerprint);
+    return Math.max(0, ...(me?.roleIds || []).map((id) => roles.find((r) => r.id === id)?.position || 0));
+  });
+  let sorting = $state(false);
+  function canDrag(i) {
+    return !!movableRange(ordered, i, { isOwner: !!activeGuild()?.isOwner, top: myTop });
+  }
+  async function moveRole(from, to) {
+    const range = movableRange(ordered, from, { isOwner: !!activeGuild()?.isOwner, top: myTop });
+    if (!range) return;
+    to = Math.max(range[0], Math.min(range[1], to));
+    const plan = reorderPlan(ordered, from, to);
+    if (!plan.length) return;
+    for (const { role, position } of plan) role.position = position;
+    roles = [...roles];
+    busy = true;
+    try {
+      for (const { role, position } of plan) await api.upsertRole(S.activeGuildId, role.id, role.name, role.color, role.perms, position);
+      await refreshRightPanel();
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = false;
+      await load();
+    }
+  }
+
   load();
 </script>
 
-<RailShell title="Roles" {onClose}>
+<RailShell title={editing ? (editing.id ? editing.name || "Role" : "New role") : "Roles"} lead={false} {onClose}>
   {#if editing}
     <div class="editor">
       <div class="field">
@@ -136,6 +182,9 @@
           {/each}
         </div>
       </div>
+      {#if editing.id}
+        <button class="ghost danger del-role" onclick={() => (confirmDel = editing)}><Icon name="trash" size={14} /> Delete role</button>
+      {/if}
       <div class="actions">
         <button class="ghost" onclick={backToList}>Back</button>
         <button class="primary" onclick={save} disabled={!editing.name.trim() || busy}>Save role</button>
@@ -144,26 +193,58 @@
   {:else}
     {#if loading}
       <p class="muted empty">Loading…</p>
+    {:else if !roles.length}
+      <EmptyState icon="spark" headline="No roles yet">
+        {#snippet actions()}
+          {#if canManage}<button class="primary" onclick={newRole}><Icon name="plus" size={14} /> New role</button>{/if}
+        {/snippet}
+      </EmptyState>
     {:else}
-      <!-- The list's own header: how many, and the one way to add another. -->
-      <div class="list-head">
-        <span class="count">{roles.length} {roles.length === 1 ? "role" : "roles"}, highest first</span>
-        <button class="primary new" onclick={newRole}><Icon name="plus" size={13} /> New role</button>
-      </div>
-      <div class="list">
-        {#each roles as r (r.id)}
-          <div class="role-row">
-            <button class="role" data-role-id={r.id} onclick={() => edit(r)}>
-              <span class="swatch" style="background:{r.color || 'var(--text-faint)'}"></span>
-              <span class="role-name">{r.name}</span>
-              <span class="chev" aria-hidden="true"><Icon name="chevron" size={14} /></span>
-            </button>
-            <button class="del" title="Delete role" aria-label="Delete role" onclick={() => (confirmDel = r)}>
-              <Icon name="trash" size={13} />
-            </button>
-          </div>
+      <StickyBar>
+        <div class="bar">
+          {#if sorting}
+            <strong class="bar-t">Drag to reorder</strong>
+            <button class="primary" onclick={() => (sorting = false)}>Done</button>
+          {:else}
+            <div class="bar-s"><SearchField bind:value={q} label="Search roles" /></div>
+            {#if canManage && roles.length > 1}
+              <button class="iconbtn bar-b" aria-label="Reorder roles" title="Reorder" onclick={() => ((sorting = true), (q = ""))}><Icon name="move" size={18} /></button>
+            {/if}
+            {#if canManage}
+              <button class="iconbtn bar-b new" aria-label="New role" title="New role" onclick={newRole}><Icon name="plus" size={18} /></button>
+            {/if}
+          {/if}
+        </div>
+      </StickyBar>
+      <div class="list" role={sorting ? "list" : "group"} aria-label="Roles, highest first">
+        {#each shown as r, i (r.id)}
+          {@const n = holders.get(r.id) || 0}
+          <ListRow
+            class="k-compact"
+            role={sorting ? "listitem" : "button"}
+            aria-label={sorting ? undefined : `Edit ${r.name}`}
+            data-role-id={r.id}
+            data-sort-row
+            primary={r.name}
+            meta={n ? String(n) : ""}
+            metaTitle={n ? `${n} ${n === 1 ? "member" : "members"}` : undefined}
+            onTap={sorting ? undefined : () => edit(r)}
+          >
+            {#snippet leading()}<span class="swatch" style="background:{r.color || 'var(--text-faint)'}"></span>{/snippet}
+            {#snippet trailing()}
+              {#if sorting}
+                {#if canDrag(i)}
+                  <button class="iconbtn grip" aria-label={`Move ${r.name}`} use:dragsort={{ index: i, count: shown.length, onMove: moveRole }}><Icon name="grip" size={18} /></button>
+                {:else}
+                  <span class="locked" title="Ranks above yours"><Icon name="lock" size={14} /></span>
+                {/if}
+              {:else}
+                <span class="chev" aria-hidden="true"><Icon name="chevron" size={14} /></span>
+              {/if}
+            {/snippet}
+          </ListRow>
         {:else}
-          <p class="muted empty">No roles yet. Create one to grant specific permissions.</p>
+          <p class="muted empty">No role matches “{q}”.</p>
         {/each}
       </div>
     {/if}
@@ -188,98 +269,68 @@
   .list {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    max-height: 320px;
-    overflow-y: auto;
+    margin-inline: calc(-1 * var(--sp-3));
   }
-  /* A scroller nested inside a sheet that already scrolls is a thumb trap: a
-     flick starting inside it moves the list, the same flick 4px outside moves
-     the sheet. The sheet's own scroll is enough. */
-  @media (pointer: coarse), (max-width: 768px) {
-    .list {
-      max-height: none;
-      overflow-y: visible;
-    }
+  .list :global(.k-row) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 48px;
   }
-  .list-head {
+  .list :global(.k-row.k-dragging) {
+    position: relative;
+    z-index: 3;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-pop);
+    content-visibility: visible;
+  }
+  .bar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    flex: none;
+    gap: var(--sp-1);
+    min-block-size: 48px;
   }
-  .count {
-    font-size: var(--fs-compact);
-    color: var(--text-muted);
+  .bar-s {
+    flex: 1;
+    min-inline-size: 0;
   }
-  /* List rows split by hairlines; the role's colour is its swatch, the name
-     is in ink like every other name in a list. */
-  .role-row {
-    display: flex;
-    align-items: center;
-    min-height: 40px;
+  .bar-t {
+    flex: 1;
+    font-size: var(--fs-ui);
   }
-  .role-row + .role-row {
-    border-top: 1px solid var(--hairline);
+  .bar-b {
+    inline-size: 44px;
+    block-size: 44px;
   }
-  @media (pointer: fine) {
-    .role-row:hover {
-      background: color-mix(in srgb, var(--bg-3) 60%, transparent);
-    }
-  }
-  .role-row:active {
-    background: var(--bg-3);
+  .swatch {
+    inline-size: 14px;
+    block-size: 14px;
+    margin-inline: 5px;
+    border-radius: 50%;
   }
   .chev {
-    margin-left: auto;
     display: grid;
     color: var(--text-faint);
   }
-  .role {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    background: transparent;
-    color: var(--text);
-    text-align: left;
-    padding: var(--sp-2);
+  :global([dir="rtl"]) .chev {
+    transform: scaleX(-1);
   }
-  .swatch {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    flex-shrink: 0;
+  .grip {
+    inline-size: 44px;
+    block-size: 44px;
+    cursor: grab;
+    color: var(--text-muted);
   }
-  .role-name {
-    font-size: var(--fs-ui);
-    font-weight: 500;
+  .grip:active {
+    cursor: grabbing;
   }
-  .del {
-    background: transparent;
+  .locked {
+    display: grid;
+    inline-size: 44px;
+    place-items: center;
+    color: var(--text-faint);
+  }
+  .del-role {
+    align-self: flex-start;
     color: var(--danger-text);
-    padding: 6px 8px;
-  }
-  /* Hidden-until-hover is a MOUSE affordance. Scoped to (pointer: fine) it
-     stays out of the way on desktop; anywhere else it is permanently visible,
-     because opacity:0 does not remove hit-testing — the old rule left a live,
-     unlabelled delete target floating at the right edge of every role row on a
-     phone, invisible to the person tapping it. */
-  @media (pointer: fine) {
-    .del {
-      opacity: 0;
-    }
-    .role-row:hover .del,
-    .role-row:focus-within .del {
-      opacity: 1;
-    }
-  }
-  .del:active {
-    background: color-mix(in srgb, var(--danger) 18%, transparent);
-    border-radius: var(--radius-sm);
-  }
-  .new {
-    flex: none;
   }
   .editor {
     display: flex;

@@ -22,13 +22,11 @@ test("guild settings: purpose lines, section cards, and the channel's danger zon
   assert.ok(await dlg.locator(".set-sec .card input").first().isVisible(), "the guild name is not on the Identity card");
   await shot(a, "overview");
 
-  step("Channels: its purpose, and each category on a card");
+  step("Channels: a searchable list, no purpose paragraph");
   await dlg.getByRole("button", { name: /^Channels/ }).click();
-  await dlg.locator(".page-lead").first().waitFor();
-  const cards = dlg.locator(".set-sec");
-  await cards.first().waitFor();
-  assert.ok((await cards.count()) >= 1);
-  await cards.locator('[data-channel="general"]').waitFor();
+  await dlg.getByRole("searchbox", { name: "Search channels" }).waitFor();
+  assert.equal(await dlg.locator(".page-lead").count(), 0, "the Channels list still carries a purpose line");
+  await dlg.locator('[data-channel="general"]').waitFor();
   await shot(a, "channels");
 
   step("the channel editor: About, Messages, and a Danger zone whose Delete confirms");

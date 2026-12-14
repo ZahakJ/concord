@@ -1,25 +1,22 @@
 <script>
   // Guild settings › Channels: every channel in the guild, in the order the
-  // sidebar draws them, under their categories. Each row says what the
-  // channel is and who can see it, moves up and down within its category,
-  // and opens the channel editor (ModalChannelSettings) — the same editor the
-  // channel's own menu opens — on General or on Access. Deleting is in the
-  // editor and on the row.
+  // sidebar draws them, under collapsible categories, with a sticky search.
+  // A row is the channel's glyph and name, and a lock when not everyone can
+  // see it; a tap opens the channel editor (ModalChannelSettings), where
+  // deleting lives. Reorder mode drags a row within its category. Large
+  // guilds open with the categories folded (docs/SETTINGS-DESIGN.md).
   //
   // Threads are left out: they belong to their forum, not to this list.
   import RailShell from "./RailShell.svelte";
-  import SettingsSection from "./SettingsSection.svelte";
   import Icon from "../Icon.svelte";
-  import { S, activeGuild, refreshGuilds, flash, reorderChannel } from "../lib/state.svelte.js";
-  import { api } from "../lib/api.js";
+  import { S, activeGuild, reorderChannel } from "../lib/state.svelte.js";
   import { PERM, has } from "../lib/perms.js";
-  import { tooltip } from "../lib/tooltip.js";
+  import { ListRow, SearchField, StickyBar, SectionHeader, dragsort } from "../lib/kit/index.js";
 
   let { onClose } = $props();
 
   const g = $derived(activeGuild());
   const canManage = $derived(!!g && (g.isOwner || has(g.myPerms || 0, PERM.MANAGE_CHANNELS)));
-  const accessOn = $derived(!!g?.channelAccess);
 
   const byPos = (a, b) => (a.position || 0) - (b.position || 0);
   const groups = $derived.by(() => {
@@ -31,39 +28,35 @@
   });
 
   const glyph = (c) => (c.type === "voice" ? "speaker" : c.type === "forum" ? "forum" : c.type === "announcement" ? "megaphone" : "hash");
-  const accessLabel = (c) => (c.restricted ? (c.access ? c.access[0].toUpperCase() + c.access.slice(1) : "Restricted") : "Everyone");
+
+  // Only a restricted channel says who can see it; open is the default.
+  const accessLabel = (c) => (c.access ? c.access[0].toUpperCase() + c.access.slice(1) : "Restricted");
+  let q = $state("");
+  let sorting = $state(false);
+  const total = $derived(groups.reduce((n, grp) => n + grp.channels.length, 0));
+  // Folded categories, by id. A guild past 40 channels opens folded.
+  let folded = $state(null);
+  $effect(() => {
+    if (folded === null && g) folded = new Set(total > 40 ? groups.filter((grp) => grp.id).map((grp) => grp.id) : []);
+  });
+  const isOpen = (grp) => !!q.trim() || !folded?.has(grp.id);
+  function toggle(grp) {
+    const f = new Set(folded);
+    f.has(grp.id) ? f.delete(grp.id) : f.add(grp.id);
+    folded = f;
+  }
+  const visible = $derived.by(() => {
+    const t = q.trim().toLowerCase().replace(/^#/, "");
+    if (!t) return groups;
+    return groups.map((grp) => ({ ...grp, channels: grp.channels.filter((c) => c.name.toLowerCase().includes(t)) })).filter((grp) => grp.channels.length);
+  });
 
   function edit(c, tab = "general") {
     S.modalStack = [...S.modalStack, S.modal];
     S.modal = { kind: "channelSettings", channel: c, tab, from: "guildChannels" };
   }
-  async function move(c, grp, d) {
-    const i = grp.channels.findIndex((x) => x.id === c.id);
-    const j = i + d;
-    if (j < 0 || j >= grp.channels.length) return;
-    await reorderChannel(c, grp.id, j);
-  }
-  function remove(c) {
-    const here = S.modal;
-    const stack = S.modalStack;
-    S.modalStack = [...stack, here];
-    S.modal = {
-      kind: "confirm",
-      title: `Delete #${c.name}?`,
-      body: "This removes the channel and its messages for everyone.",
-      confirmLabel: "Delete",
-      onConfirm: async () => {
-        try {
-          await api.deleteChannel(g.id, c.id);
-          await refreshGuilds();
-          flash(`#${c.name} deleted`, "success");
-        } catch (err) {
-          flash(err);
-        }
-        S.modalStack = stack;
-        S.modal = here;
-      },
-    };
+  function moveIn(grp) {
+    return (from, to) => reorderChannel(grp.channels[from], grp.id, to);
   }
   function addChannel() {
     S.modalStack = [];
@@ -71,218 +64,121 @@
   }
 </script>
 
-<RailShell title="Channels" {onClose}>
-  <div class="intro">
-    <!-- What the page is for is the line under its title (RailShell); this
-         only says how the list is laid out. -->
-    <p>In sidebar order. Open a channel to edit it.</p>
-    {#if canManage}
-      <button class="ghost add" onclick={addChannel}><Icon name="plus" size={14} /> New channel</button>
-    {/if}
-  </div>
-
-  {#each groups as grp (grp.id)}
-    <!-- One card per category, the app settings' SettingsSection, so guild
-         settings and app settings read as one system. -->
-    <SettingsSection label={grp.name}>
-      {#if !grp.channels.length}
-        <p class="empty-cat">No channels in this category.</p>
+<RailShell title="Channels" lead={false} {onClose}>
+  <StickyBar>
+    <div class="bar">
+      {#if sorting}
+        <strong class="bar-t">Drag to reorder</strong>
+        <button class="primary" onclick={() => (sorting = false)}>Done</button>
+      {:else}
+        <div class="bar-s"><SearchField bind:value={q} label="Search channels" /></div>
+        {#if canManage && total > 1}
+          <button class="iconbtn bar-b" aria-label="Reorder channels" title="Reorder" onclick={() => ((sorting = true), (q = ""))}><Icon name="move" size={18} /></button>
+        {/if}
+        {#if canManage}
+          <button class="iconbtn bar-b" aria-label="New channel" title="New channel" onclick={addChannel}><Icon name="plus" size={18} /></button>
+        {/if}
       {/if}
-      <ul class="rows" aria-label={grp.name}>
-        {#each grp.channels as c, i (c.id)}
-          <li class="row" data-channel={c.name}>
-            <button class="main" onclick={() => edit(c)} aria-label={`Edit #${c.name}`}>
-              <span class="glyph"><Icon name={glyph(c)} size={15} /></span>
-              <span class="text">
-                <span class="name">{c.name}</span>
-                {#if c.topic}<span class="topic">{c.topic}</span>{/if}
-              </span>
-            </button>
-            {#if accessOn || c.restricted}
-              <button
-                class="access"
-                class:restricted={c.restricted}
-                use:tooltip={`Who can see #${c.name}`}
-                aria-label={`Who can see #${c.name}: ${accessLabel(c)}`}
-                onclick={() => edit(c, "access")}
-              >
-                <Icon name={c.restricted ? "lock" : "globe"} size={11} />
-                <span class="access-text">{accessLabel(c)}</span>
-              </button>
-            {/if}
-            {#if canManage}
-              <span class="tools">
-                <button class="iconbtn" aria-label={`Move #${c.name} up`} disabled={i === 0} use:tooltip={"Move up"} onclick={() => move(c, grp, -1)}>
-                  <span class="up"><Icon name="chevron" size={14} /></span>
-                </button>
-                <button
-                  class="iconbtn"
-                  aria-label={`Move #${c.name} down`}
-                  disabled={i === grp.channels.length - 1}
-                  use:tooltip={"Move down"}
-                  onclick={() => move(c, grp, 1)}
-                >
-                  <span class="down"><Icon name="chevron" size={14} /></span>
-                </button>
-                <button class="iconbtn danger-ic" aria-label={`Delete #${c.name}`} use:tooltip={"Delete"} onclick={() => remove(c)}>
-                  <Icon name="trash" size={14} />
-                </button>
-              </span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    </SettingsSection>
+    </div>
+  </StickyBar>
+
+  <div class="groups">
+  {#each visible as grp (grp.id)}
+    {@const open = isOpen(grp)}
+    <section class="grp">
+      {#if grp.id || visible.length > 1}
+        <SectionHeader label={grp.name} count={grp.channels.length} expanded={open} onToggle={q.trim() ? undefined : () => toggle(grp)} controls={`chs-${grp.id || "none"}`} />
+      {/if}
+      {#if open}
+        <div class="rows" role={sorting ? "list" : "group"} id={`chs-${grp.id || "none"}`} aria-label={grp.name}>
+          {#each grp.channels as c, i (c.id)}
+            <ListRow
+              class="k-compact"
+              role={sorting ? "listitem" : "button"}
+              data-channel={c.name}
+              data-sort-row
+              primary={c.name}
+              meta={c.restricted ? accessLabel(c) : ""}
+              aria-label={sorting ? undefined : `Edit #${c.name}`}
+              onTap={sorting ? undefined : () => edit(c)}
+            >
+              {#snippet leading()}<Icon name={c.restricted ? "lock" : glyph(c)} size={16} />{/snippet}
+              {#snippet trailing()}
+                {#if sorting}
+                  <button class="iconbtn grip" aria-label={`Move #${c.name}`} use:dragsort={{ index: i, count: grp.channels.length, onMove: moveIn(grp) }}
+                    ><Icon name="grip" size={18} /></button
+                  >
+                {/if}
+              {/snippet}
+            </ListRow>
+          {:else}
+            <p class="none">Empty</p>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {:else}
+    <p class="none">No channel matches “{q}”.</p>
   {/each}
+  </div>
 </RailShell>
 
 <style>
-  .intro {
+  .bar {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
-    padding-bottom: var(--sp-2);
+    gap: var(--sp-1);
+    min-block-size: 48px;
   }
-  .intro p {
+  .bar-s {
     flex: 1;
-    margin: 0;
-    font-size: var(--fs-compact);
-    color: var(--text-muted);
+    min-inline-size: 0;
   }
-  .intro strong {
-    color: var(--text);
-    font-weight: 600;
-  }
-  .add {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .empty-cat {
-    margin: 0;
-    padding: var(--sp-1) var(--sp-2);
-    font-size: var(--fs-small);
-    color: var(--text-faint, var(--text-muted));
-  }
-  /* On the section's card, which is the box; the rows reach its edges. */
-  .rows {
-    list-style: none;
-    margin-inline: calc(-1 * var(--sp-4));
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .rows:empty {
-    display: none;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: 52px;
-    padding: 0 var(--sp-3) 0 var(--sp-2);
-  }
-  .row + .row {
-    border-top: 1px solid var(--hairline);
-  }
-  .row:hover {
-    background: color-mix(in srgb, var(--text) 5%, transparent);
-  }
-  .main {
+  .bar-t {
     flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    align-self: stretch;
-    padding: 0 var(--sp-3);
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: var(--text);
-    font-weight: 400;
-    text-align: start;
-    cursor: pointer;
-  }
-  .glyph {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 28px;
-    height: 28px;
-    border-radius: var(--radius-sm, 6px);
-    color: var(--text-muted);
-    background: color-mix(in srgb, var(--text) 7%, transparent);
-  }
-  .text {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .name {
     font-size: var(--fs-ui);
-    font-weight: 500;
   }
-  .topic {
-    font-size: var(--fs-small);
+  .bar-b,
+  .grip {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+  .grip {
+    cursor: grab;
     color: var(--text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
-  .access {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 220px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 22px;
-    padding: 0 9px 0 7px;
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--text-muted);
-    font-size: var(--fs-small);
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .access.restricted {
-    color: var(--text);
-    border-color: color-mix(in srgb, var(--accent) 35%, var(--hairline));
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
-  }
-  .access.restricted :global(svg) {
-    color: var(--accent);
-  }
-  .access :global(svg) {
-    flex: none;
-  }
-  .access-text {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .tools {
-    flex: none;
+  .groups {
     display: flex;
-    align-items: center;
-    gap: 2px;
+    flex-direction: column;
   }
-  .up,
-  .down {
-    display: inline-flex;
+  .grp + .grp {
+    border-block-start: 1px solid var(--border);
   }
-  .up {
-    transform: rotate(-90deg);
+  .grp {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
   }
-  .down {
-    transform: rotate(90deg);
+  .rows {
+    display: flex;
+    flex-direction: column;
+    margin-inline: calc(-1 * var(--sp-3));
   }
-  .danger-ic:hover {
-    color: var(--danger-text, var(--danger));
+  .rows :global(.k-row) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 48px;
+  }
+  .rows :global(.k-row.k-dragging) {
+    position: relative;
+    z-index: 3;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-pop);
+    content-visibility: visible;
+  }
+  .none {
+    margin: 0;
+    padding: var(--sp-2) var(--sp-3);
+    color: var(--text-faint);
+    font-size: var(--fs-compact);
   }
 </style>
