@@ -94,9 +94,9 @@ func main() {
 	// launch socket hands out a fresh code, and the window opens on that.
 	// A join link goes to the running one first, then its window opens.
 	if joinLink != "" {
-		sendJoinRunning(os.Getenv("XDG_RUNTIME_DIR"), addr, joinLink)
+		sendJoinRunning(launchRunDir(), addr, joinLink)
 	}
-	if url, ok := openRunning(os.Getenv("XDG_RUNTIME_DIR"), addr); ok {
+	if url, ok := openRunning(launchRunDir(), addr); ok {
 		if os.Getenv("CONCORD_NO_OPEN") == "" {
 			openBrowserNow(url)
 		}
@@ -216,12 +216,13 @@ func main() {
 	}
 	// A launcher asks this socket for a fresh code each time it opens the app
 	// (`curl --unix-socket <sock> http://launch/code`), so nothing needs to
-	// scrape a log for a way in. Without XDG_RUNTIME_DIR (macOS, Windows, a
+	// scrape a log for a way in. On Windows it lives under %LOCALAPPDATA%
+	// (main_web_launch_other.go). Without XDG_RUNTIME_DIR elsewhere (macOS, a
 	// system service, an ssh session without a login manager) there is none,
 	// and the window opened at start is the only way in short of a restart or a
 	// pinned token.
 	launchSock := ""
-	if run := os.Getenv("XDG_RUNTIME_DIR"); run != "" && !isSock {
+	if run := launchRunDir(); run != "" && !isSock {
 		if p, stopLaunch, err := serveLaunchSocket(run, addr, srv.MintLaunchCode); err != nil {
 			fmt.Fprintln(os.Stderr, "concord: launch socket:", err)
 		} else {

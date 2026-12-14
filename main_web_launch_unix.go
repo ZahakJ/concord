@@ -34,3 +34,10 @@ func ownedBy(fi os.FileInfo, uid int) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	return ok && int(st.Uid) == uid
 }
+
+// launchRunDir is where the launch socket's directory goes: XDG_RUNTIME_DIR,
+// or nowhere.
+func launchRunDir() string { return os.Getenv("XDG_RUNTIME_DIR") }
+
+// restrictMode sets the owner-only modes the launch socket relies on.
+func restrictMode(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
