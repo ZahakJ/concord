@@ -318,6 +318,7 @@ test-fast:
 	go vet ./...
 	go test -short -race -count=1 -parallel $(TEST_PAR) -timeout 15m ./...
 	cd frontend && npm test
+	bash scripts/release-rendezvous.test.sh
 
 # Nightly, and before a release: every Go test under the race detector, the
 # frontend tests, and the browser suite.
