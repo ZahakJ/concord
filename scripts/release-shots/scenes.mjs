@@ -542,6 +542,143 @@ export const SCENES = [
       }
     },
   },
+
+  // ---- 0.69.13 --------------------------------------------------------------
+  {
+    version: "0.69.13",
+    name: "login",
+    phone: true,
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      await maya.rpc("Logout");
+      for (const theme of k.THEMES) {
+        for (const phone of [false, true]) {
+          // Not k.open: its settings go to the account's sealed store, and the
+          // account is locked here. The login screen wears the device's look.
+          const m = await maya.open({ viewport: phone ? "phone" : { width: 1280, height: 800 }, scale: 2, colorScheme: theme, unlock: false });
+          m.theme = theme;
+          await m.ctx.addInitScript((t) => localStorage.setItem("concord.look.theme", t), theme);
+          await m.page.goto(`${maya.url}/?t=${maya.token}`, { waitUntil: "domcontentloaded" });
+          await m.page.addStyleTag({ content: "*{caret-color:transparent!important}" }).catch(() => {});
+          await m.page.locator('input[aria-label="Passphrase"]').waitFor();
+          await m.page.waitForTimeout(900); // the screen's arrival settles
+          await m.page.evaluate(() => document.activeElement?.blur());
+          await k.capture(m, "login", phone ? { x: 0, y: 0, width: 390, height: 844 } : { x: 0, y: 0, width: 1280, height: 800 }, { phone, settle: 600 });
+          await m.close();
+        }
+      }
+    },
+  },
+  {
+    version: "0.69.13",
+    name: "arabic",
+    async run(k) {
+      const [maya, lina, tomas] = await k.cast(["maya", "lina", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, lina, tomas], channels: ["design"] });
+      const ch = g.channels.design;
+      await lina.send(ch, "ميزان for a scale app is honestly elite");
+      await tomas.send(ch, "Agreed. Does it mean balance?");
+      await lina.send(ch, "نعم، يعني balance أو scale، وهو اسم قديم جدا");
+      await lina.send(ch, "ذهبنا إلى المدرسة مع أحمد أمس لنريه التصميم");
+      await maya.send(ch, "And what did Ahmed think?");
+      await lina.send(ch, "أحمد قال إن الشعار rocks 😄");
+      // Read once first, so no "New" line runs through the picture.
+      {
+        const w = await k.open(maya, { theme: k.THEMES[0], viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await w.openChannel("design", "Northwind");
+        await w.waitForMessage("أحمد قال");
+        await w.page.waitForTimeout(1500);
+        await w.close();
+      }
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await m.openChannel("design", "Northwind");
+        await m.waitForMessage("أحمد قال");
+        await m.page.waitForTimeout(600);
+        // The conversation: lines that mix Arabic and English, each read the
+        // way most of its letters go.
+        const first = await m.page.locator(".msg", { hasText: "ميزان for a scale" }).first().boundingBox();
+        const last = await m.page.locator(".msg", { hasText: "أحمد قال" }).first().boundingBox();
+        const feed = await m.page.locator(".feed").first().boundingBox();
+        const y = first.y - 16;
+        await k.capture(m, "arabic", { x: feed.x, y, width: Math.min(feed.width, 760), height: last.y + last.height + 16 - y }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.13",
+    name: "current-look",
+    async run(k) {
+      const [maya, lina, tomas] = await k.cast(["maya", "lina", "tomas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, lina, tomas] });
+      const dir = path.join(k.world.dir, "night-owls-export");
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: ROOT, stdio: "ignore" });
+      for (const [file, look] of [["u1", "priya"], ["u2", "jonas"]]) {
+        fs.writeFileSync(path.join(dir, "assets", "avatars", `${file}.png`), Buffer.from(avatarURI(look, 128).split(",")[1], "base64"));
+      }
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+      await k.waitFor(async () => {
+        const st = await maya.rpc("ChronicleImportStatus", job);
+        if (st && !st.running && st.error) throw Object.assign(new Error(st.error), { fatal: true });
+        return st && !st.running && st.finished;
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      for (const p of [lina, tomas]) await k.waitFor(async () => (await p.rpc("ChronicleInfo", g.id))?.id, { timeout: 60000, message: `${p.name} to have the archive` });
+      const chron = await maya.rpc("ChronicleInfo", g.id);
+      const grace = (await maya.rpc("ChronicleAuthors", g.id, "", 50)).find((a) => a.name === "Grace");
+      await maya.rpc("ChronicleLocateExport", g.id, dir);
+      const req = await lina.rpc("ChronicleLinkClaim", g.id, chron.id, grace.index, "grace");
+      await k.waitFor(async () => ((await maya.rpc("ChronicleLinkQueue", g.id)) || []).some((q) => q.member === lina.fingerprint), { message: "Lina's request" });
+      await maya.rpc("ChronicleLinkConfirm", g.id, lina.fingerprint, req.claimId, "word", "", "");
+      await k.waitFor(async () => ((await lina.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Grace"), { timeout: 60000, message: "Lina linked" });
+      await lina.rpc("ChronicleLinkSetLook", g.id, grace.index, true);
+      await k.waitFor(async () => ((await tomas.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Grace" && l.look), { timeout: 60000, message: "Tomás to draw Lina's look" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(tomas, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        const asOn = m.page.getByTestId("arc-imported-as").first();
+        await asOn.waitFor({ timeout: 30000 });
+        const row = m.page.locator(".msg.arc", { has: m.page.getByTestId("arc-imported-as") }).first();
+        await row.scrollIntoViewIfNeeded();
+        await row.locator(".arc-sender").click();
+        await m.page.locator(".arc-card").first().waitFor();
+        await m.page.waitForTimeout(600);
+        // The linked row and its card; the fixture's test pictures below stay out.
+        const rb = await row.locator(".msg-head").boundingBox();
+        const cb = await m.page.locator(".arc-card").first().boundingBox();
+        const feed = await m.page.locator(".feed").first().boundingBox();
+        const y = rb.y - 14;
+        await k.capture(m, "current-look", { x: feed.x, y, width: cb.x + cb.width + 40 - feed.x, height: cb.y + cb.height + 4 - y }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.13",
+    name: "members-sheet",
+    async run(k) {
+      const [maya, tomas, lina, jonas, priya] = await k.cast(["maya", "tomas", "lina", "jonas", "priya"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina, jonas, priya] });
+      const sound = await maya.rpc("UpsertRole", g.id, "", "Sound", "#e0803a", 0, 1);
+      const edit = await maya.rpc("UpsertRole", g.id, "", "Editors", "#3a8ee0", 0, 1);
+      await maya.rpc("AssignRole", g.id, tomas.fingerprint, sound, true);
+      await maya.rpc("AssignRole", g.id, jonas.fingerprint, sound, true);
+      await maya.rpc("AssignRole", g.id, lina.fingerprint, edit, true);
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: "phone", quiet: [g.id] });
+        await m.openGuild("Northwind");
+        await m.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
+        await m.dialog().getByRole("button", { name: /^Members/ }).first().click();
+        const dlg = m.dialog();
+        await dlg.getByRole("textbox", { name: "Search members" }).waitFor();
+        await dlg.getByText("Editors").first().waitFor();
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "members-sheet", { x: 0, y: 0, width: 390, height: 844 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
