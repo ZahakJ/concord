@@ -336,6 +336,8 @@ type Stats struct {
 	// Guild is the community name the export recorded, used as the default
 	// source label on the manifest.
 	Guild string `json:"guild"`
+	// GuildID is the Discord server id the export's files name, or "".
+	GuildID string `json:"guildId,omitempty"`
 
 	Files      int         `json:"files"`
 	FileErrors []FileError `json:"fileErrors,omitempty"`
@@ -470,6 +472,9 @@ func ScanChatExport(dir string) (*Stats, error) {
 		head := func(h Header) error {
 			if st.Guild == "" {
 				st.Guild = strings.TrimSpace(h.Guild.Name)
+			}
+			if st.GuildID == "" && discordSnowflake(h.Guild.ID) {
+				st.GuildID = h.Guild.ID
 			}
 			ckey := h.Channel.ID
 			if ckey == "" {
@@ -837,4 +842,17 @@ func max64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+// discordSnowflake reports whether id looks like a Discord id.
+func discordSnowflake(id string) bool {
+	if len(id) < 15 || len(id) > 21 {
+		return false
+	}
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

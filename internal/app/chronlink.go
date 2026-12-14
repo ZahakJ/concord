@@ -1641,7 +1641,9 @@ func (s *Service) confirmConflicts(guildID string, c linkClaim, pend []pendingCl
 		}
 	}
 	for _, p := range pend {
-		if p.Claim.ID != c.ID && p.Claim.Author == c.Author {
+		// Another member's request: a member's own second request (a claim
+		// made again, say after a re-import) is no conflict with itself.
+		if !bytes.Equal(p.Claim.Key, c.Key) && p.Claim.Author == c.Author {
 			w = append(w, "Another member has also asked for this archived author.")
 			break
 		}
@@ -1860,11 +1862,19 @@ func (s *Service) ChronicleLinkRemove(guildID string, author int) error {
 // dead evidence (withdrawn, or no longer verifying) dropped, so the owner's
 // own client never re-publishes a withdrawal.
 func (s *Service) publishNextTable(guildID string, edit func(*linkTable, chronicleManifest) error) error {
+	_, err := s.publishNextTableCarry(guildID, edit)
+	return err
+}
+
+// publishNextTableCarry is publishNextTable, reporting what it carried from
+// a table made for an earlier archive (chronlink_carry.go).
+func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, chronicleManifest) error) (LinkCarry, error) {
+	var carry LinkCarry
 	s.linkPublishMu.Lock()
 	defer s.linkPublishMu.Unlock()
 	m, chronID, ok := s.guildChronicle(guildID)
 	if !ok {
-		return fmt.Errorf("app: this guild has no archive")
+		return carry, fmt.Errorf("app: this guild has no archive")
 	}
 	next := linkTable{V: linkVersion, Guild: guildID, Chronicle: chronID, Seq: 1,
 		Signer: s.id.Fingerprint(), SignerKey: s.id.PublicKey(), Links: []linkEntry{}}
@@ -1905,22 +1915,34 @@ func (s *Service) publishNextTable(guildID string, edit func(*linkTable, chronic
 					e.Evidence = keep
 					next.Links = append(next.Links, e)
 				}
+			} else if cur.Signer == next.Signer {
+				// The table names an earlier archive of this guild: this
+				// edition is the first for the new one, and carries what can
+				// be carried honestly.
+				if prev, held := s.chronicleByID(guildID, cur.Chronicle); held {
+					links, c, err := s.carryEntries(guildID, cur, prev, m)
+					if err != nil {
+						return carry, err
+					}
+					next.Links = append(next.Links, links...)
+					carry = c
+				}
 			}
 		}
 	}
 	if err := edit(&next, m); err != nil {
-		return err
+		return LinkCarry{}, err
 	}
 	raw, err := encodeLinkTable(next, s.id.Sign)
 	if err != nil {
-		return err
+		return LinkCarry{}, err
 	}
 	if !s.ingestLinkTable(guildID, raw) {
-		return fmt.Errorf("app: the new link table did not verify")
+		return LinkCarry{}, fmt.Errorf("app: the new link table did not verify")
 	}
 	s.publishLinkRecord(guildID, "link_table", raw)
 	s.emitGuildUpdate()
-	return nil
+	return carry, nil
 }
 
 // archiveLinks is the guild's links by author index, for an archive page,

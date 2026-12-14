@@ -144,6 +144,9 @@ type ChatImportResult struct {
 	// the new archive, and those that could not be (chronlink_carry.go).
 	LinksCarried int `json:"linksCarried"`
 	LinksDropped int `json:"linksDropped"`
+	// LinksError is why the links could not be carried now, or "". They are
+	// carried by the next link table the owner's device makes.
+	LinksError string `json:"linksError,omitempty"`
 }
 
 // ChatImportStatus is what the polling RPC answers.
@@ -459,6 +462,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 
 	// ---- reading ----
 	acc := &importAccumulator{
+		source:   dir,
 		dir:      root,
 		assets:   assets,
 		policy:   policy,
@@ -475,11 +479,9 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	// files as that archive holds them, by source message id, so a file that
 	// is already here is reused rather than sealed and stored a second time
 	// (reuse.go).
-	prevID, prevManifest, hadPrev := s.currentArchive(guildID)
-	var prevMap *authorMap
+	_, prevManifest, hadPrev := s.currentArchive(guildID)
 	if hadPrev {
 		acc.prevTokens = s.archiveTokensByMessage(prevManifest)
-		prevMap, _ = s.loadAuthorMap(guildID)
 	}
 	s.setPhase(job, PhaseReading, "", 0, est.Messages)
 	if err := s.readChatExport(job, stats, acc, est.Messages); err != nil {
@@ -512,19 +514,23 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 
 	// ---- attaching ----
 	s.setPhase(job, PhaseAttaching, "", 0, int64(len(chunks)))
-	if err := s.AttachChronicle(guildID, raw, chunks); err != nil {
+	// The archive and its author map land together, under the lock that
+	// orders link-table editions, so no edition is ever made for the new
+	// archive without the map its links are carried by (chronlink_carry.go).
+	if err := s.attachWithAuthorMap(guildID, raw, chunks, acc); err != nil {
 		return nil, err
 	}
 	var carry LinkCarry
+	var carryErr error
 	// The archive this one replaced: its pages, and the files only it
 	// named, are let go on this device (reuse.go). Everything the new
 	// archive reused is kept.
 	if hadPrev {
 		s.releaseReplacedArchive(guildID, prevManifest, acc.prevTokens, chunks, acc.blobIDs)
-		if acc.dir != "" {
-			_, _ = s.ChronicleLocateExport(guildID, acc.dir)
-		}
-		carry, _ = s.carryLinksOver(guildID, prevID, prevManifest, prevMap)
+		// The first link table for the new archive carries the old one's
+		// links (publishNextTable); the import makes it now rather than at
+		// the owner's next confirm.
+		carry, carryErr = s.carryLinksNow(guildID)
 	}
 
 	// What is actually held, not what was written: every picture and file
@@ -551,6 +557,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		AttachmentsReused:     acc.reused,
 		LinksCarried:          carry.Carried,
 		LinksDropped:          carry.Dropped,
+		LinksError:            errText(carryErr),
 		AttachmentBytesSealed: acc.sealedBytes,
 		Placeholders:          acc.placeholders,
 		Channels:              len(channels),
@@ -966,6 +973,7 @@ func imageSubtypeOf(path string) string {
 // and size rules live, and splitting them to save memory nobody has run out of
 // would be trading a real invariant for a hypothetical one.
 type importAccumulator struct {
+	source string // the folder or file the owner chose
 	dir    string // where the channel files are
 	assets string // where their attachments, avatars and stickers may be read
 	policy chronimport.Policy
@@ -982,6 +990,11 @@ type importAccumulator struct {
 	prevTokens map[string][]string
 	prevUsed   map[string]bool
 	reused     int64
+	// mapEntries is the owner's author map of the archive being built, one
+	// entry per author index (chronlink_locate.go), and server the Discord
+	// server id the export's files name; both saved with the archive.
+	mapEntries []authorMapEntry
+	server     string
 	// blobIDs is every picture and file the import stored, checked against
 	// the store at the end so the result reports what is actually held.
 	blobIDs []string
@@ -1049,6 +1062,7 @@ func (a *importAccumulator) authorIndex(au chronimport.Author, avatar func() str
 		if a.overflow == 0 {
 			a.authors = append(a.authors, chronicleAuthor{Name: "someone"})
 			a.overflow = len(a.authors) - 1
+			a.mapEntries = append(a.mapEntries, authorMapEntry{Index: a.overflow, Name: "someone", Display: "someone"})
 		}
 		a.seen[k] = a.overflow
 		return a.overflow
@@ -1060,6 +1074,7 @@ func (a *importAccumulator) authorIndex(au chronimport.Author, avatar func() str
 	a.authors = append(a.authors, chronicleAuthor{Name: name, Avatar: avatar()})
 	i := len(a.authors) - 1
 	a.seen[k] = i
+	a.mapEntries = append(a.mapEntries, authorMapEntry{Index: i, Key: k, Name: au.Name, Display: au.Display(), Bot: au.IsBot, Avatar: au.AvatarURL})
 	return i
 }
 
@@ -1077,7 +1092,12 @@ func (s *Service) readChatExport(job *chatImportJob, stats *chronimport.Stats,
 		}
 		for _, rel := range pc.source.Files {
 			path := filepath.Join(acc.dir, rel)
-			_, err := chronimport.Walk(path, nil, func(m *chronimport.Message) error {
+			_, err := chronimport.Walk(path, func(h chronimport.Header) error {
+				if acc.server == "" && discordIDRe.MatchString(h.Guild.ID) {
+					acc.server = h.Guild.ID
+				}
+				return nil
+			}, func(m *chronimport.Message) error {
 				s.appendImported(acc, pc, m)
 				if acc.count%chatImportProgressEvery == 0 {
 					s.setPhase(job, PhaseReading, pc.source.Name, acc.count, total)
@@ -1137,9 +1157,17 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 		return
 	}
 
+	author := acc.authorIndex(m.Author, func() string { return s.importedAvatar(acc.assets, m.Author) })
+	if author < len(acc.mapEntries) {
+		e := &acc.mapEntries[author]
+		e.Messages++
+		if f := nano / 1e9; e.First == 0 || f < e.First {
+			e.First = f
+		}
+	}
 	cm := chronicleMessage{
 		ID:      m.ID,
-		Author:  acc.authorIndex(m.Author, func() string { return s.importedAvatar(acc.assets, m.Author) }),
+		Author:  author,
 		Nano:    nano,
 		Content: content,
 		Attach:  tokens,

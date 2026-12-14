@@ -646,7 +646,7 @@
     {#if diskLine(est)}
       <p class="note" class:err={diskShort(est)} role="note" data-testid="disk-line">{diskLine(est)}</p>
     {/if}
-    {#if S.chronicle}<p class="note" role="note">{replaceNotice(S.chronicle, stats?.guild)}</p>{/if}
+    {#if S.chronicle}<p class="note" role="note">{replaceNotice(S.chronicle, stats?.guild, stats?.guildId)}</p>{/if}
     <div class="actions">
       <button class="ghost" onclick={() => (step = "bill")}>Back</button>
       <button
@@ -654,7 +654,7 @@
         disabled={starting || !est?.messages || diskShort(est)}
         onclick={() => (S.chronicle ? (askReplace = true) : start())}
       >
-        {#if starting}<span class="spin"></span> Starting…{:else}{S.chronicle ? (sameExport(S.chronicle, stats?.guild) ? "Update the archive…" : "Replace and import…") : "Import"}{/if}
+        {#if starting}<span class="spin"></span> Starting…{:else}{S.chronicle ? (sameExport(S.chronicle, stats?.guild, stats?.guildId) ? "Update the archive…" : "Replace and import…") : "Import"}{/if}
       </button>
     </div>
   {:else}
@@ -721,14 +721,14 @@
 
 {#if askReplace && S.chronicle}
   <ConfirmDialog
-    title={sameExport(S.chronicle, stats?.guild)
+    title={sameExport(S.chronicle, stats?.guild, stats?.guildId)
       ? `Update “${S.chronicle.source || "the imported archive"}”?`
       : `Replace “${S.chronicle.source || "the imported archive"}”?`}
-    body={sameExport(S.chronicle, stats?.guild)
-      ? replaceNotice(S.chronicle, stats?.guild)
+    body={sameExport(S.chronicle, stats?.guild, stats?.guildId)
+      ? replaceNotice(S.chronicle, stats?.guild, stats?.guildId)
       : `${replaceNotice(S.chronicle)} This can't be undone.`}
-    confirmLabel={sameExport(S.chronicle, stats?.guild) ? "Update the archive" : "Replace and import"}
-    danger={!sameExport(S.chronicle, stats?.guild)}
+    confirmLabel={sameExport(S.chronicle, stats?.guild, stats?.guildId) ? "Update the archive" : "Replace and import"}
+    danger={!sameExport(S.chronicle, stats?.guild, stats?.guildId)}
     onConfirm={() => {
       askReplace = false;
       start();
