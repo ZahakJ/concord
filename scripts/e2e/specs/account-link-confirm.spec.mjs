@@ -18,6 +18,9 @@ async function shot(world, app, name) {
 // "Copy code instead" button puts it on the clipboard.
 async function showCode(app) {
   const dlg = await app.openSettings("Your devices");
+  // No code is up until it is asked for: the page opens on the device list.
+  if (await dlg.getByRole("button", { name: "Copy code instead" }).count()) throw new Error("a link code was minted before it was asked for");
+  await dlg.getByRole("button", { name: /^Link a new device/ }).click();
   const copy = dlg.getByRole("button", { name: "Copy code instead" });
   await copy.waitFor();
   await copy.click();

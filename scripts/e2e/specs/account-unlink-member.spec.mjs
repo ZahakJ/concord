@@ -18,7 +18,7 @@ test("an ordinary member unlinks a device: success, where it is still listed, an
   const app = await bashir.open();
   const dlg = await app.openSettings("Your devices");
   // A linked device is listed by its platform, and only the other one has the button.
-  await dlg.locator("li", { hasText: "Linux desktop" }).getByRole("button", { name: "Unlink" }).click();
+  await dlg.getByRole("listitem").filter({ hasText: "Linux desktop" }).getByRole("button", { name: "Unlink" }).click();
   const confirm = app.dialog();
   assert.ok((await confirm.innerText()).includes("Anywhere else it stays listed"), "the confirmation does not say the device can stay listed");
   await confirm.getByRole("button", { name: "Unlink", exact: true }).click();
