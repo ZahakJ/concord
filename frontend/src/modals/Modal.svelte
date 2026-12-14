@@ -45,6 +45,7 @@
   import { haptic } from "../lib/touch.js";
   import { sheetdrag, playExit } from "../lib/sheet.js";
   import Icon from "../Icon.svelte";
+  import { openContextMenu } from "../lib/state.svelte.js";
   // `wide` widens the desktop dialog for content that benefits from the room
   // (sectioned settings); `size="xl"` makes it a large workspace (the advanced
   // composer). The mobile sheet presentation ignores both.
@@ -64,7 +65,24 @@
   // `boxed` is the railed box with no rail in it: the settings overview, which
   // must be exactly the size of the pages it opens onto so that going from
   // the tiles to a page moves nothing but the contents.
-  let { title, subtitle = "", onClose, wide = false, size = "", rail = null, boxed = false, children } = $props();
+  // `pushed`: on a phone this panel is a full-height page pushed over the
+  // shell, with the PageBar (Back, title, one action, an overflow) and no
+  // grip or ×: a settings page is somewhere you go, not a sheet you brush
+  // away (docs/SETTINGS-DESIGN.md, container rule). `action` is the page's one
+  // action (a snippet); `menu` is its overflow ([{ label, icon, onClick }]).
+  let {
+    title,
+    subtitle = "",
+    onClose,
+    wide = false,
+    size = "",
+    rail = null,
+    boxed = false,
+    pushed = false,
+    action = undefined,
+    menu = null,
+    children,
+  } = $props();
   const railed = $derived(!!rail && !S.isMobile);
   const solo = $derived(boxed && !rail && !S.isMobile);
   const sz = $derived(
@@ -77,8 +95,13 @@
   // page that stops at the tab bar, so the bar stays on screen and lit, with
   // no grip, no × and no dim; the other tabs and the system back are the ways
   // out. Only the outermost panel — a confirm raised over it is a sheet.
-  const tabPage = $derived(S.isMobile && !!S.modal?.tab);
-  const page = $derived((!!rail || boxed || tabPage) && S.isMobile);
+  // Only the shell's own stamps count: ModalChannelSettings keeps its
+  // General/Access tab in the same field, and was taken for a tab page.
+  const tabPage = $derived(S.isMobile && (S.modal?.tab === "you" || S.modal?.tab === "inbox"));
+  const page = $derived((!!rail || boxed || tabPage || pushed) && S.isMobile);
+  // The PageBar: a pushed page (not a tab's own root) always has Back, which
+  // closes when there is nothing to go back to, and never a ×.
+  const pageBar = $derived(page && !tabPage);
   let dialog = $state(null);
   let titleEl = $state(null);
   // TalkBack/VoiceOver announce a dialog by its label; without an id to point
@@ -400,13 +423,24 @@
       >
         <div class="grip"></div>
         <div class="head">
-          {#if canBack}
-            <button class="iconbtn back" onclick={backPanel} aria-label="Back" title="Back">
-              <Icon name="chevron" size={16} />
+          {#if canBack || (pageBar && isPanel)}
+            <button class="iconbtn back" onclick={canBack ? backPanel : dismiss} aria-label="Back" title="Back">
+              <Icon name="chevron" size={pageBar ? 20 : 16} />
             </button>
           {/if}
           <h3 id={titleId} tabindex="-1" bind:this={titleEl} data-cursive={cursive(title)}>{title}</h3>
-          {#if !(tabPage && !me.hasOtherOfKind)}
+          {#if action && isPanel}{@render action()}{/if}
+          {#if menu?.length && isPanel}
+            <button
+              class="iconbtn more"
+              aria-label="More options"
+              title="More"
+              onclick={(e) => openContextMenu({ preventDefault() {}, clientX: 0, clientY: 0, currentTarget: e.currentTarget }, menu, { anchorEl: e.currentTarget })}
+            >
+              <Icon name="dots" size={18} />
+            </button>
+          {/if}
+          {#if !(tabPage && !me.hasOtherOfKind) && !(pageBar && isPanel)}
             <button class="iconbtn x" onclick={dismiss} aria-label="Close" title="Close · Esc">
               <Icon name="close" size={16} />
             </button>
@@ -615,7 +649,8 @@
     outline: none;
   }
   h3 {
-    margin: 0 auto 0 0;
+    margin: 0;
+    margin-inline-end: auto;
     min-width: 0;
     font-family: var(--display-font);
     font-size: calc(var(--fs-title) + 1px);
@@ -635,11 +670,15 @@
     color: var(--text-muted);
   }
   .back {
-    margin-left: calc(-1 * var(--sp-2));
+    margin-inline-start: calc(-1 * var(--sp-2));
   }
   .back :global(svg) {
     transform: rotate(180deg);
   }
+  :global([dir="rtl"]) .back :global(svg) {
+    transform: none;
+  }
+
   .x {
     flex: none;
   }

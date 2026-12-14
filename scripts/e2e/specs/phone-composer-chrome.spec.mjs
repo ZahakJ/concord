@@ -69,12 +69,15 @@ test("phone: the Attach panel fits, Formatting is one row, and Layout is not off
   const card = p.page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio").first();
   assert.equal(await card.evaluate((e) => getComputedStyle(e).alignItems), "stretch");
 
-  step("A page drilled into from the You tab keeps the tab bar, lit, and has no ×");
-  const you = p.page.locator('nav[aria-label="Sections"]').getByRole("button", { name: /^You/ });
-  await you.waitFor({ state: "visible" });
-  assert.equal(await you.getAttribute("aria-current"), "page");
-  assert.equal(await p.page.locator(".dialog").last().getByRole("button", { name: "Close" }).count(), 0, "a × beside the ‹");
-  await shot(p, "appearance inside the You tab");
-  await you.tap();
+  step("A page drilled into from the You tab is a pushed page: Back, no ×, over the tab bar");
+  const dlg = p.page.locator(".dialog").last();
+  assert.equal(await dlg.getByRole("button", { name: "Close" }).count(), 0, "a × on a pushed page");
+  const box = await dlg.boundingBox();
+  const vh = p.page.viewportSize().height;
+  assert.ok(box.y + box.height >= vh - 1, `the page stops short of the screen's foot (${box.y + box.height} of ${vh})`);
+  await shot(p, "appearance pushed over the You tab");
+  await dlg.getByRole("button", { name: "Back" }).first().tap();
   await p.page.getByRole("button", { name: /^Appearance/ }).first().waitFor({ state: "visible" });
+  const you = p.page.locator('nav[aria-label="Sections"]').getByRole("button", { name: /^You/ });
+  assert.equal(await you.getAttribute("aria-current"), "page");
 });
