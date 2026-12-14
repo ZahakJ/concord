@@ -45,11 +45,11 @@
   .k-shb:active {
     background: var(--bg-hover);
   }
-  @media (pointer: fine) {
-    .k-shb:hover {
-      background: var(--bg-hover);
-    }
+  :global(:root:not([data-phone])) .k-shb:hover {
+    background: var(--bg-hover);
   }
+
+
   .k-chev {
     display: grid;
     color: var(--text-faint);

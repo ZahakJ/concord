@@ -407,11 +407,11 @@
     border-color: var(--accent);
     color: var(--accent-fg);
   }
-  @media (pointer: fine) {
-    .perm:hover .box {
-      border-color: var(--accent);
-    }
+  :global(:root:not([data-phone])) .perm:hover .box {
+    border-color: var(--accent);
   }
+
+
   .perm-text {
     display: flex;
     flex-direction: column;

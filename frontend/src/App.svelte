@@ -275,6 +275,13 @@
     void [S.activeChannelId, activeChannel()?.restricted, activeChannel()?.access, S.members.length];
     refreshChannelSeers();
   });
+  // The one platform switch, readable from CSS: the settings kit keys its
+  // phone sizes on :root[data-phone], never on (pointer: fine), so a touch
+  // laptop or a phone with a mouse gets one layout, not a mixture
+  // (docs/SETTINGS-DESIGN.md, principle 1).
+  $effect(() => {
+    document.documentElement.toggleAttribute("data-phone", !!S.isMobile);
+  });
   $effect(() => {
     if (S.callStage) voiceStage.want((err) => islandFailed(err, () => (S.callStage = false)));
   });

@@ -20,7 +20,10 @@ not tiles.
    at most one action, filter chips, long-press for selection, and
    bottom-up sheets only for short choices. A desktop keeps its rail and
    page dialog. The two share data, words and the kit; neither is a scaled
-   copy of the other. Use `S.isMobile` to choose between them.
+   copy of the other. `S.isMobile` chooses, and nothing else: App.svelte
+   mirrors it as `:root[data-phone]`, and the kit's CSS keys on that
+   attribute, never on `(pointer: fine)`, so a touch laptop or a phone with a
+   mouse gets one layout, not a mixture.
 2. **Rows, not tables or tiles, on a phone.** Every list is built from
    `ListRow`: a leading avatar or icon, a primary line, an optional
    secondary line, then trailing meta or a control. Tables (Members) and
@@ -65,9 +68,26 @@ not tiles.
     header. Nothing overflows its container. Lists render windowed for
     large guilds; each list surface is tested with 200 roles and 500
     channels.
-12. **Evidence for every change.** Each change gets a before/after pair at
-    Pixel width and 1440, in light and dark, with synthetic data (see
-    Process).
+12. **Alignment and rhythm.** One grid per page: one leading column (the
+    search glass, row icons, section chevrons and the title's text all start
+    on it), one trailing column (meta, chevrons, controls), the same inline
+    inset for the bar and the rows, and 12–16px from the title to the first
+    control. Nothing is centred that the rest of the page aligns to an edge.
+13. **Width on the desktop.** A list or reading column runs at most about
+    640px inside the dialog. A one-fact row is not stretched across 900px;
+    if a list needs the width, it gets real columns.
+14. **Density with content.** What principle 3 leaves must carry the facts
+    a person scans for: counts, state, restriction, kind. A role row shows
+    its member count and an admin mark; a channel row its kind and a lock.
+    Minimal is not empty. Lists past about twenty rows are compact (48px on
+    a phone, 40px on desktop); shorter lists use the 56px row.
+15. **States.** Every list surface has its loading, empty, no-results,
+    error and offline states, and its modes (search results, an open group,
+    reorder, select). Each is designed, not left to fall out of the code.
+16. **Evidence for every change.** Each change gets a before/after pair at
+    Pixel width and 1440, in light and dark, plus an RTL frame, with
+    synthetic data. A list surface also shows its states (principle 15).
+    RTL is a gate on every slice, not a pass at the end.
 
 ## The kit
 
