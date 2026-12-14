@@ -19,6 +19,7 @@
   let view = $state(null);
   let busy = $state(false);
   let confirmStrip = $state(false);
+  let confirmGone = $state(false);
 
   async function load() {
     try {
@@ -52,6 +53,20 @@
     busy = true;
     try {
       await api.doorTakeAdmitFromRoles(S.activeGuildId);
+      await refreshGuilds();
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = false;
+      load();
+    }
+  }
+
+  async function originalGone() {
+    confirmGone = false;
+    busy = true;
+    try {
+      await api.doorOriginalGone();
       await refreshGuilds();
     } catch (err) {
       flash(err);
@@ -131,7 +146,11 @@
               {list(view.oldDevices)} {view.oldDevices.length === 1 ? "has" : "have"} not run a version that knows the door,
               and would let anyone in. Open Concord on {view.oldDevices.length === 1 ? "it" : "them"} once, or unlink
               {view.oldDevices.length === 1 ? "it" : "them"} in Settings.
+              {#if view.originalOld}Your original device cannot be unlinked; if you no longer have it, say so.{/if}
             </span>
+            {#if view.originalOld}
+              <button class="act" disabled={busy} onclick={() => (confirmGone = true)}>I no longer have it</button>
+            {/if}
           </div>
         {/if}
       </div>
@@ -148,11 +167,22 @@
     {/if}
 
     <p class="note">
-      While the door is shut, only you can admit, kick or ban: the three share one permission.
-      {#if !view.canSet}Only the owner can change this.{/if}
+      While the door is shut, only {view.canSet ? "you" : "the owner"} can admit, kick or ban: the three share one permission.
+      {#if !view.canSet}Only the owner can change this. Whether one of the owner's own devices runs an older version, only the owner's app can
+        tell; this page says what this device can see.{/if}
     </p>
   {/if}
 </RailShell>
+
+{#if confirmGone}
+  <ConfirmDialog
+    title="You no longer have your original device?"
+    body="It will stop keeping the door from shutting. If it still exists and runs a version of Concord that does not know the door, it lets anyone in. If it ever connects on such a version, Concord takes this back."
+    confirmLabel="I no longer have it"
+    onConfirm={originalGone}
+    onClose={() => (confirmGone = false)}
+  />
+{/if}
 
 {#if confirmStrip}
   <ConfirmDialog

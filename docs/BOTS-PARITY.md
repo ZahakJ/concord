@@ -120,6 +120,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `DiscardMailboxRecord` | `call` |
 | `DiscardStagedFile` | `attach` |
 | `DismissSeatNotices` | human only: linking and unlinking this account's devices; one bot is one device |
+| `DoorOriginalGone` | `call` |
 | `DoorTakeAdmitFromRoles` | `call` |
 | `DownloadLargeFile` | `call` |
 | `EditAttachment` | `call` |
