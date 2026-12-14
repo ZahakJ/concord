@@ -192,6 +192,7 @@
     bridge: () => import("./modals/ModalBridge.svelte"),
     backup: () => import("./modals/ModalBackup.svelte"),
     retention: () => import("./modals/ModalRetention.svelte"),
+    door: () => import("./modals/ModalDoor.svelte"),
     stats: () => import("./modals/ModalStats.svelte"),
     chronicle: () => import("./modals/ModalChronicle.svelte"),
     chronicleImport: () => import("./modals/ModalChronicleImport.svelte"),
@@ -3021,6 +3022,8 @@
     {:else if modalLoadedKind === "backup"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "retention"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "door"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "stats"}
       <ModalView onClose={() => (S.modal = null)} />

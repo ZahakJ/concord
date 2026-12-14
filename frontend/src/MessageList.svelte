@@ -50,6 +50,7 @@
     postParentOf,
     setPref,
     appLocale,
+    openGuildPage,
   } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { PERM, has } from "./lib/perms.js";
@@ -1573,6 +1574,18 @@
       if this device has the wrong owner, leave the guild and join it again.
     </span>
     <button class="oos-act" onclick={resolveOwnerConflict}>Keep the owner I know</button>
+  </div>
+{:else if activeGuild()?.doorOpen}
+  <!-- The door is shut (app/door.go), but someone besides the owner may
+       still admit members, or, on the owner's client, one of the owner's
+       devices runs a version that does not know the door. Either lets
+       anyone with the guild's address in. -->
+  <div class="oos-banner" role="status">
+    <span class="oos-dot"></span>
+    <span class="oos-text" title="This guild admits only people it invited, but someone can still let anyone in.">
+      The door is open in effect
+    </span>
+    <button class="oos-act" onclick={() => openGuildPage("door")}>See why</button>
   </div>
 {:else if activeGuild()?.heldLate}
   <!-- For the owner: access records signed by a former owner reached this

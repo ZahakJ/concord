@@ -310,3 +310,24 @@ func (s *Service) ownDevicesWithoutDoor() []string {
 	}
 	return out
 }
+
+// DoorSummary is the door for the guild list, cheaply: the setting, and
+// whether it is open in effect. On the owner's client a device of his on a
+// build that does not know the door counts too, since that device admits
+// anyone.
+func (s *Service) DoorSummary(guildID string) (door string, openInEffect bool) {
+	s.mu.RLock()
+	st := s.govState[guildID]
+	owner := s.effectiveOwnerLocked(guildID)
+	s.mu.RUnlock()
+	if st.Door != doorInvited {
+		return st.Door, false
+	}
+	if len(doorHolders(st, owner)) > 0 {
+		return st.Door, true
+	}
+	if s.id != nil && owner == s.id.Fingerprint() && len(s.ownDevicesWithoutDoor()) > 0 {
+		return st.Door, true
+	}
+	return st.Door, false
+}

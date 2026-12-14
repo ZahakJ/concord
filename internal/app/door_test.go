@@ -165,6 +165,9 @@ func TestDoorPreconditionAndOpenInEffect(t *testing.T) {
 		if v, _ := s.GuildDoor("g1"); !v.OpenInEffect {
 			t.Fatalf("a grant under a shut door is not open in effect on every client: %+v", v)
 		}
+		if _, open := s.DoorSummary("g1"); !open {
+			t.Fatal("the guild list does not show the door open in effect")
+		}
 	}
 }
 
@@ -188,7 +191,16 @@ func TestDoorWaitsForTheOwnersOtherDevices(t *testing.T) {
 	if len(v.OldDevices) != 1 || v.OldDevices[0] != "Phone" {
 		t.Fatalf("after the original device knew the door: %+v", v.OldDevices)
 	}
+	// Shut, and the phone then said hello on an older build: the owner's
+	// guild list shows the door open in effect.
+	c.o.ingestGovOp("g1", doorOp(c.owner, "g1", doorInvited, 1), true)
+	if _, open := c.o.DoorSummary("g1"); !open {
+		t.Fatal("an owner's device on an older build does not show the door open in effect")
+	}
 	c.o.noteOwnDoorCap(ph.String(), doorVersion)
+	if _, open := c.o.DoorSummary("g1"); open {
+		t.Fatal("the door shows open in effect with every device knowing it")
+	}
 	v, _ = c.o.GuildDoor("g1")
 	if err := doorPrecondition(v); err != nil {
 		t.Fatalf("every device knows the door, yet: %v", err)

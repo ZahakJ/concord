@@ -408,6 +408,11 @@ type GuildView struct {
 	Heir      string `json:"heir,omitempty"`
 	CanManage bool   `json:"canManage"` // viewer may invite/kick/ban here
 	MyPerms   uint32 `json:"myPerms"`   // viewer's effective permission bitmask
+	// Door is who may come in: "" anyone with a code, "invited" only those the
+	// guild invited. DoorOpen: it is invited, yet someone may still admit
+	// anyone (app/door.go).
+	Door     string `json:"door,omitempty"`
+	DoorOpen bool   `json:"doorOpen,omitempty"`
 	// ChannelAccess: this build can change channel access (the flag is on and
 	// this is a guild, not a DM or meeting). Showing a restricted channel's
 	// record needs no flag.
@@ -4506,6 +4511,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		name = nv.name
 	}
 
+	door, doorOpen := svc.DoorSummary(g.ID)
 	return GuildView{
 		ID: g.ID, Name: name, Kind: g.Kind, DMPeer: dmPeer, IsOwner: svc.IsOwner(g.ID),
 		OwnerFingerprint: svc.GuildOwnerFingerprint(g.ID),
@@ -4521,8 +4527,9 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		DMPreviewAt:      dmPreviewAt,
 		CanManage:        svc.CanManageMembers(g.ID),
 		MyPerms:          uint32(svc.MemberPermission(g.ID, svc.Fingerprint())),
-		ChannelAccess:    appsvc.ChannelAccessEnabled() && g.Kind == "",
-		Icon:             g.Icon, Banner: g.Banner, Description: g.Description,
+		Door:             door, DoorOpen: doorOpen,
+		ChannelAccess: appsvc.ChannelAccessEnabled() && g.Kind == "",
+		Icon:          g.Icon, Banner: g.Banner, Description: g.Description,
 		Channels: channels, Categories: cats, Emoji: emoji, OutOfSync: svc.OutOfSync(g.ID) || svc.CannotRepairHere(g.ID),
 		Evicted: svc.EvictedFrom(g.ID), EvictedReason: svc.EvictedReason(g.ID),
 		SeatFlags: svc.SeatFlags(g.ID), SeatNotices: svc.SeatNotices(g.ID),
