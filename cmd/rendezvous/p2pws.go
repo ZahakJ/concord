@@ -1,12 +1,16 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	ma "github.com/multiformats/go-multiaddr"
@@ -115,12 +119,89 @@ func withP2PWS(target string, next http.Handler) http.Handler {
 	})
 }
 
+// Every caller through the door would otherwise reach the node from
+// 127.0.0.1, and the node's limits that count by address (libp2p's
+// connections per address, the relay's reservations per address) would count
+// all of them as one device: the door would serve 16 devices behind NAT in
+// all, and one person with 16 throwaway identities could take every slot.
+// So the gateway, the only place that knows the caller, dials the listener
+// from a loopback source address of the caller's own: 127.x.y.z from a keyed
+// hash of the caller's address (clientIP: Fly-Client-IP behind fly). The key
+// is random per process, so nobody can pick an address that collides with
+// another caller's. Linux binds any address in 127.0.0.0/8 without setup.
+var doorKey = func() []byte {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		panic(err)
+	}
+	return k
+}()
+
+// doorSource is the loopback address the door dials from for caller.
+func doorSource(caller string) net.IP {
+	m := hmac.New(sha256.New, doorKey)
+	m.Write([]byte(caller))
+	h := m.Sum(nil)
+	// 127.1.0.1 to 127.254.255.254: never 127.0.0.1 itself, never a .0 or .255.
+	return net.IPv4(127, 1+h[0]%254, h[1], 1+h[2]%254)
+}
+
+// doorCaller names the caller for the door's per-caller limits and source
+// address. A variable only for the tests, whose callers all come from one
+// address.
+var doorCaller = clientIP
+
+// The door's own caps on concurrent connections, so it cannot use up the
+// descriptors the guest gateway needs: per caller (one public address: a
+// household, or an office's guest Wi-Fi with many people behind it) and in
+// all. Past either, 503.
+var (
+	doorPerCaller = 32
+	doorTotal     = 512
+)
+
+type doorLimit struct {
+	mu    sync.Mutex
+	total int
+	by    map[string]int
+}
+
+var door = &doorLimit{by: map[string]int{}}
+
+// take reserves a connection for caller, or reports false at a cap.
+func (d *doorLimit) take(caller string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.total >= doorTotal || d.by[caller] >= doorPerCaller {
+		return false
+	}
+	d.total++
+	d.by[caller]++
+	return true
+}
+
+func (d *doorLimit) give(caller string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.total--
+	if d.by[caller]--; d.by[caller] <= 0 {
+		delete(d.by, caller)
+	}
+}
+
 // spliceP2PWS hands the connection to the listener: the request as it came,
 // then bytes both ways until either side closes. The listener answers the
 // upgrade itself. The server's read and write deadlines are cleared, as
 // gorilla does for the guest socket; libp2p keeps its own liveness.
 func spliceP2PWS(target string, w http.ResponseWriter, r *http.Request) {
-	back, err := net.DialTimeout("tcp", target, 5*time.Second)
+	caller := doorCaller(r)
+	if !door.take(caller) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer door.give(caller)
+	d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: &net.TCPAddr{IP: doorSource(caller)}}
+	back, err := d.Dial("tcp", target)
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
