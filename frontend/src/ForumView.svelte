@@ -58,6 +58,8 @@
     relTime,
     absTime,
     isPending,
+    pendingLabel,
+    PENDING_PATIENCE_MS,
     tileFor,
     SCRIM_FLOOR,
     hueOfCss,
@@ -85,6 +87,17 @@
   // per forum, per device, never broadcast. localStorage can hold anything, so
   // everything that comes out of it goes through normalizeBoardPrefs.
   let prefs = $state(normalizeBoardPrefs(null));
+  // When this board first saw each post pending, and a clock that ticks only
+  // while one is, so a card that waits too long changes its line once.
+  const pendingSince = new Map();
+  let pendingNow = $state(Date.now());
+  $effect(() => {
+    const ids = (board?.posts || []).filter(isPending).map((p) => p.id);
+    for (const id of ids) if (!pendingSince.has(id)) pendingSince.set(id, Date.now());
+    if (!ids.length) return;
+    const t = setInterval(() => (pendingNow = Date.now()), PENDING_PATIENCE_MS / 4);
+    return () => clearInterval(t);
+  });
   const savePrefs = (patch) => (prefs = writeBoardPrefs(forum.id, patch, prefs));
 
   // ---- board data ---------------------------------------------------------
@@ -885,8 +898,11 @@
                    separate gossip frames, so this state is normal and brief. It
                    says what is happening instead of claiming "0 replies · just
                    now" or a post by nobody. -->
-              <p class="pend"><span class="pend-bar"></span><span class="pend-bar short"></span></p>
-              <div class="meta"><span class="muted">Syncing this post…</span></div>
+              {@const label = pendingLabel(pendingSince.get(p.id) ?? pendingNow, pendingNow)}
+              {#if pendingNow - (pendingSince.get(p.id) ?? pendingNow) < PENDING_PATIENCE_MS}
+                <p class="pend"><span class="pend-bar"></span><span class="pend-bar short"></span></p>
+              {/if}
+              <div class="meta"><span class="muted">{label}</span></div>
             {:else}
               {#if pv.text}
                 <p class="excerpt">{pv.text}</p>

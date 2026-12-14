@@ -18,6 +18,8 @@ import {
   resolveTags,
   boardStats,
   isPending,
+  pendingLabel,
+  PENDING_PATIENCE_MS,
   postPreview,
   firstImage,
   relTime,
@@ -473,6 +475,11 @@ t("boardStats counts what the header prints", () => {
   ]);
   assert.deepEqual(s, { total: 5, unanswered: 2, pinned: 1, closed: 1 });
   assert.deepEqual(boardStats([]), { total: 0, unanswered: 0, pinned: 0, closed: 0 });
+});
+
+t("a pending card stops saying it is syncing after a while", () => {
+  assert.equal(pendingLabel(0, 1000), "Syncing this post…");
+  assert.match(pendingLabel(0, PENDING_PATIENCE_MS + 1), /hasn't reached this device yet/);
 });
 
 t("isPending is exactly 'no opening message yet'", () => {

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // forum.go turns a forum channel from a list of titles into a board you can
@@ -853,6 +854,13 @@ func (s *Service) ForumBoard(guildID, forumID string) (ForumBoard, error) {
 	stats, err := s.store.PostStatsFor(ids)
 	if err != nil {
 		return ForumBoard{}, err
+	}
+	// Imported posts: their opening message is in the archive (forumarchive.go).
+	if stats == nil {
+		stats = map[string]store.PostStats{}
+	}
+	for id, st := range s.archivePostStats(guildID, ids, stats) {
+		stats[id] = st
 	}
 
 	out := make([]ForumPost, 0, len(posts))

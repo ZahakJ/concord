@@ -169,6 +169,20 @@ export function boardStats(posts) {
 // not "a post by nobody at the epoch".
 export const isPending = (p) => !p?.created;
 
+// PENDING_PATIENCE_MS is how long a pending card says "Syncing this post…".
+// The two frames normally land within a second of each other; past this the
+// opening message is not on its way from anyone reachable now, and the card
+// says that instead of animating forever.
+export const PENDING_PATIENCE_MS = 20000;
+
+// pendingLabel is a pending card's line, given when this board first saw the
+// post pending and the time now.
+export function pendingLabel(firstSeen, now) {
+  return now - firstSeen < PENDING_PATIENCE_MS
+    ? "Syncing this post…"
+    : "Its first message hasn't reached this device yet. It will appear when someone who has it is online.";
+}
+
 // ---- card preview --------------------------------------------------------
 
 // The backend's excerpt is the opening message's RAW text with whitespace

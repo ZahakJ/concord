@@ -45,6 +45,8 @@ type inviteAskFunc func(ctx context.Context, to peer.AddrInfo, request []byte) (
 type Service struct {
 	// pinIx caches which archive pages hold pins (ChroniclePins).
 	pinIx chroniclePinIndex
+	// forumIx is the opening messages of imported forum posts (forumarchive.go).
+	forumIx archiveForumIndex
 	// medIx is the archive's pictures and files for the Media tab
 	// (chronmedia.go).
 	medIx archiveMediaIndex
