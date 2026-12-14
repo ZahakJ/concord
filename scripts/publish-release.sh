@@ -25,8 +25,8 @@
 # "v1.2.0" out of "-v1.2.0-dev.3" and would accept the asset re-uploaded under
 # the v1.2.0 tag; with no "v" it finds no version and refuses it
 # (internal/bridge/update.go, devAssetVersionRe). The Android APK is already
-# named that way (concord-1.2.0-dev.3-android.apk); its versionCode must still
-# be above every earlier build's, and below the release that follows.
+# named that way (concord-1.2.0-dev.3-android.apk), and its versionCode is
+# computed so that it sits below the release that follows (version-code.mjs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -116,15 +116,27 @@ else
 fi
 
 # Android: ship the sideload APK when it's been built for THIS version
-# (`make android-app VERSION=vX.Y.Z MOBILE_VERSION_CODE=<monotonic int>`).
+# (`make android-app VERSION=vX.Y.Z`, which computes the versionCode).
 # Missing APK is a loud warning, not a failure — but don't let Android
 # silently fall out of releases again.
 APK="apps/mobile/android/app/build/outputs/apk/release/concord-${VERSION#v}-android.apk"
 if [[ -f "$APK" ]]; then
+  # The APK's versionCode must be the one computed from the version
+  # (scripts/version-code.mjs): a dev APK at or above its release's code would
+  # leave every Dev user on Android unable to install that release.
+  want=$(node scripts/version-code.mjs "$VERSION")
+  AAPT2=$(command -v aapt2 || ls -1d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1 || true)
+  [[ -n "$AAPT2" && -x "$AAPT2" ]] || { echo "error: aapt2 is needed to read $APK's versionCode" >&2; exit 1; }
+  got=$("$AAPT2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+  if [[ "$got" != "$want" ]]; then
+    echo "error: $APK has versionCode '${got}', but $VERSION is $want; rebuild with: make android-app VERSION=$VERSION" >&2
+    exit 1
+  fi
+  echo "==> APK versionCode $got"
   cp "$APK" dist-release/
   echo "==> including $(basename "$APK")"
 else
-  echo "!!! NO ANDROID APK for $VERSION — run: make android-app VERSION=$VERSION RENDEZVOUS=\"$RENDEZVOUS\" MOBILE_VERSION_CODE=<n>" >&2
+  echo "!!! NO ANDROID APK for $VERSION — run: make android-app VERSION=$VERSION RENDEZVOUS=\"$RENDEZVOUS\"" >&2
 fi
 
 # No asset may carry the e2e suite's test methods (build tag e2ehooks), which

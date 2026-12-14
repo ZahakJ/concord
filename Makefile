@@ -168,14 +168,14 @@ ios-core:
 # Release signing is supplied out-of-band (keystore / provisioning profile); an
 # unconfigured build still produces an unsigned artifact for testing.
 # MOBILE_VERSION_NAME strips a leading "v" from VERSION (v0.6.0 -> 0.6.0) for
-# the store-required numeric versionName; MOBILE_VERSION_CODE is a monotonic int
-# the caller must supply. It has no useful default: Play rejects any upload
-# whose code is not strictly greater than the last one, and the old default of 1
-# meant a release built without the variable produced a bundle that could only
-# ever be uploaded once — silently, with nothing in the build log to say so.
-# The convention is minor*100 + patch (v0.57.0 -> 5700).
+# the store-required numeric versionName. The versionCode must never go down:
+# Play rejects any upload whose code is not strictly greater than the last one,
+# and Android installs a sideloaded APK only over a lower code.
+# It is computed from VERSION by scripts/version-code.mjs (v0.70.0 -> 700099,
+# v0.70.0-dev.2 -> 700002), so a dev build always sits below its release and
+# the codes never go down; a MOBILE_VERSION_CODE given by hand must equal it.
 MOBILE_VERSION_NAME := $(patsubst v%,%,$(VERSION))
-MOBILE_VERSION_CODE ?= 0
+MOBILE_VERSION_CODE ?=
 
 # Windows version resource, stamped from the same tag (see the `release` target).
 # WIN_PATCH is empty unless VERSION splits into three dot-separated parts, so an
@@ -191,14 +191,10 @@ WIN_STAMP    = $(if $(WIN_PATCH),\
 	-file-version "$(WIN_VERSION).0" -product-version "$(WIN_VERSION)")
 
 android-app: frontend android-core
-	@case "$(MOBILE_VERSION_CODE)" in \
-		''|*[!0-9]*) ok=no ;; \
-		*) [ "$(MOBILE_VERSION_CODE)" -gt 1 ] && ok=yes || ok=no ;; \
-	esac; \
-	if [ "$$ok" != yes ]; then \
-		echo "make: MOBILE_VERSION_CODE='$(MOBILE_VERSION_CODE)' is not a usable release code." >&2; \
-		echo "      Pass a monotonic integer, by convention minor*100+patch:" >&2; \
-		echo "      make android-app VERSION=$(VERSION) MOBILE_VERSION_CODE=5700" >&2; \
+	@want=$$(node scripts/version-code.mjs "$(VERSION)") || { \
+		echo "make: android-app needs VERSION=vX.Y.Z or vX.Y.Z-dev.N" >&2; exit 1; }; \
+	if [ -n "$(MOBILE_VERSION_CODE)" ] && [ "$(MOBILE_VERSION_CODE)" != "$$want" ]; then \
+		echo "make: MOBILE_VERSION_CODE=$(MOBILE_VERSION_CODE), but $(VERSION) is $$want (scripts/version-code.mjs)." >&2; \
 		exit 1; \
 	fi
 	cd apps/mobile && npm ci && npx cap sync android
@@ -208,14 +204,14 @@ android-app: frontend android-core
 	node scripts/check-capacitor-jsi.test.mjs && node scripts/check-capacitor-jsi.mjs
 	cd apps/mobile/android && ./gradlew bundleRelease \
 		-PconcordVersionName=$(MOBILE_VERSION_NAME) \
-		-PconcordVersionCode=$(MOBILE_VERSION_CODE)
+		-PconcordVersionCode=$$(node $(CURDIR)/scripts/version-code.mjs "$(VERSION)")
 	@echo "built apps/mobile/android/app/build/outputs/bundle/release/app-release.aab"
 	# Sideloadable APK for direct distribution (GitHub Release download).
 	# arm64-only: every phone since ~2017; halves the size vs universal.
 	cd apps/mobile/android && ./gradlew assembleRelease \
 		-PconcordAbi=arm64-v8a \
 		-PconcordVersionName=$(MOBILE_VERSION_NAME) \
-		-PconcordVersionCode=$(MOBILE_VERSION_CODE)
+		-PconcordVersionCode=$$(node $(CURDIR)/scripts/version-code.mjs "$(VERSION)")
 	# The built APK, jars included: addJavascriptInterface only where it can't run (scripts/check-apk-jsi.mjs).
 	node scripts/check-apk-jsi.test.mjs
 	node scripts/check-apk-jsi.mjs apps/mobile/android/app/build/outputs/apk/release/app-release.apk

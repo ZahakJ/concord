@@ -14,7 +14,8 @@
   import { api } from "../lib/api.js";
   import { S, flash, openPanel, setPref, signOut } from "../lib/state.svelte.js";
   import { haptic } from "../lib/touch.js";
-  import { selfUpdateAllowed } from "../lib/installsource.js";
+  import { selfUpdateAllowed, platform } from "../lib/installsource.js";
+  import { backToStableOffer, RETURNS_NOTE } from "../lib/updatechannel.js";
   import PassphraseField from "../PassphraseField.svelte";
   import { samePassphrase } from "../lib/passphrase.js";
   import { errorField, humanError } from "../lib/errors.js";
@@ -151,6 +152,7 @@
   // until the core answers (an older core has none, and the row stays away).
   let channel = $state(null);
   const devBuild = $derived(/-dev\.\d+$/.test(appVersion));
+  const leaveDev = $derived(backToStableOffer({ devBuild, platform: platform() }));
   async function pickChannel(ch) {
     try {
       await api.setUpdateChannel(ch);
@@ -495,7 +497,9 @@
               { value: "dev", label: "Dev" },
             ]}
           />
-          {#if devBuild && upd.phase !== "ready"}
+          {#if leaveDev === "note" && channel === "stable"}
+            <span class="chan-note">{RETURNS_NOTE}</span>
+          {:else if leaveDev === "button" && upd.phase !== "ready"}
             <button
               class="upd-btn ghosted back"
               onclick={backToStable}
@@ -551,6 +555,10 @@
   }
   .upd-btn.back {
     margin-inline-start: auto;
+  }
+  .chan-note {
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
   }
   @media (max-width: 768px) {
     .upd-chan {

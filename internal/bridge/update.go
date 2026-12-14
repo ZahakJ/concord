@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -57,21 +56,52 @@ var channelFile = func() (string, error) {
 	return filepath.Join(dir, "update-channel"), nil
 }
 
-// updateChannel is this device's channel. Anything but the exact word "dev"
-// (no file, an unreadable one, junk) is Stable.
-func updateChannel() string {
+// The channel file holds the channel word on its first line and, on the
+// second, the release the device was running when it joined Dev: the floor
+// Back to stable may not go below (review 29, U1). The floor outlives leaving
+// Dev, so it is still there when the button is pressed.
+
+// readChannelFile returns the file's two lines, "" for what is missing.
+func readChannelFile() (word, floor string) {
 	f, err := channelFile()
 	if err != nil {
-		return channelStable
+		return "", ""
 	}
 	b, err := os.ReadFile(f)
-	if err != nil || strings.TrimSpace(string(b)) != channelDev {
-		return channelStable
+	if err != nil {
+		return "", ""
 	}
-	return channelDev
+	lines := strings.Split(string(b), "\n")
+	word = strings.TrimSpace(lines[0])
+	if len(lines) > 1 {
+		floor = strings.TrimSpace(lines[1])
+	}
+	return word, floor
 }
 
-func setUpdateChannel(ch string) error {
+// updateChannel is this device's channel. Anything but the exact word "dev"
+// on the first line (no file, an unreadable one, junk) is Stable.
+func updateChannel() string {
+	if w, _ := readChannelFile(); w == channelDev {
+		return channelDev
+	}
+	return channelStable
+}
+
+// channelFloor is the release recorded when the device joined Dev, or "" when
+// there is none (or what is there is not a release version).
+func channelFloor() string {
+	_, floor := readChannelFile()
+	if !isStableVersion(floor) {
+		return ""
+	}
+	return floor
+}
+
+// setUpdateChannel switches the channel. running is the version running now:
+// joining Dev from a release records it as the floor; joining from a dev
+// build keeps the floor already recorded, if any.
+func setUpdateChannel(ch, running string) error {
 	if ch != channelStable && ch != channelDev {
 		return errors.New("unknown update channel")
 	}
@@ -79,13 +109,21 @@ func setUpdateChannel(ch string) error {
 	if err != nil {
 		return err
 	}
-	if ch == channelStable {
+	floor := channelFloor()
+	if ch == channelDev && isStableVersion(running) {
+		floor = running
+	}
+	if ch == channelStable && floor == "" {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	return os.WriteFile(f, []byte(channelDev+"\n"), 0o600)
+	body := ch + "\n"
+	if floor != "" {
+		body += floor + "\n"
+	}
+	return os.WriteFile(f, []byte(body), 0o600)
 }
 
 // UpdateChannel is this device's update channel: "stable" or "dev".
@@ -94,7 +132,7 @@ func (b *Bridge) UpdateChannel() string { return updateChannel() }
 // SetUpdateChannel switches the channel. Leaving Dev installs nothing by
 // itself: a dev build stays until a newer release arrives, or until the user
 // asks for BackToStable.
-func (b *Bridge) SetUpdateChannel(ch string) error { return setUpdateChannel(ch) }
+func (b *Bridge) SetUpdateChannel(ch string) error { return setUpdateChannel(ch, version.Version) }
 
 // UpdateView is the notifier payload the UI renders as a dismissible banner.
 type UpdateView struct {
@@ -135,10 +173,10 @@ type ghRelease struct {
 // else's doing) and is offered to nobody.
 func releaseFits(ch string, r ghRelease) bool {
 	v, ok := parseSemver(r.TagName)
-	if !ok || r.TagName != strings.TrimSpace(r.TagName) || r.Draft || r.Prerelease != v.isDev() {
+	if !ok || r.TagName != strings.TrimSpace(r.TagName) || r.Draft || r.Prerelease != v.IsDev() {
 		return false
 	}
-	return ch == channelDev || !v.isDev()
+	return ch == channelDev || !v.IsDev()
 }
 
 // pickRelease is the release a channel would take from a list: the newest by
@@ -244,21 +282,50 @@ func checkChannel(cur, ch string) UpdateView {
 }
 
 // CheckBackToStable is what BackToStable would install: the newest release,
-// offered only to a dev build, older than it or not. The one path that may
-// go down a version, and only on the user's explicit word; everything after
-// the choice (the asset binding, the signature, the checksum) is the same as
-// for any update.
+// offered only to a dev build, older than it or not, but never below its
+// floor. The one path that may go down a version, and only on the user's
+// explicit word; everything after the choice (the asset binding, the
+// signature, the checksum) is the same as for any update.
 func (b *Bridge) CheckBackToStable() (UpdateView, error) {
-	return checkBackToStable(version.Version), nil
+	return checkBackToStable(version.Version, channelFloor()), nil
 }
 
-func checkBackToStable(cur string) UpdateView {
+// backToStableFloor is the lowest release Back to stable may install on a dev
+// build cur: the recorded floor (the release the device left for Dev) or,
+// with none, the start of the minor line below cur's (for a vX.0.0 dev build,
+// the start of the previous major's last lines: vX-1.0.0). Without it,
+// whoever answers for the releases endpoint could hand a Dev user who presses
+// the button any release ever signed.
+func backToStableFloor(cur, floor string) (semver, bool) {
+	if f, ok := parseSemver(floor); ok && !f.IsDev() {
+		return f, true
+	}
+	c, ok := parseSemver(cur)
+	if !ok {
+		return semver{}, false
+	}
+	if c.Minor > 0 {
+		return semver{Major: c.Major, Minor: c.Minor - 1}, true
+	}
+	if c.Major > 0 {
+		return semver{Major: c.Major - 1}, true
+	}
+	return semver{}, true
+}
+
+func checkBackToStable(cur, floor string) UpdateView {
+	none := UpdateView{Available: false, Current: cur, Channel: channelStable}
 	if !isDevVersion(cur) {
-		return UpdateView{Available: false, Current: cur, Channel: channelStable}
+		return none
 	}
 	r, ok := latestStable()
 	if !ok {
-		return UpdateView{Available: false, Current: cur, Channel: channelStable}
+		return none
+	}
+	min, ok1 := backToStableFloor(cur, floor)
+	tag, ok2 := parseSemver(r.TagName)
+	if !ok1 || !ok2 || tag.Less(min) {
+		return none
 	}
 	v := viewOf(cur, channelStable, r)
 	v.Available = true
@@ -413,95 +480,21 @@ func assetVersion(name string) string {
 	return assetVersionRe.FindString(name)
 }
 
-// --- versions: strictly vMAJOR.MINOR.PATCH, or vMAJOR.MINOR.PATCH-dev.N -----
-// A dedicated dep (golang.org/x/mod/semver) is an option but overkill: our tags
-// are vX.Y.Z for releases and vX.Y.Z-dev.N for dev builds. Every other
-// pre-release or build-metadata form is rejected (parses to "not a version" ->
-// treated as "no update", which is the safe default).
+// --- versions: internal/version holds the parser and the ordering ---------
+// (vX.Y.Z for releases, vX.Y.Z-dev.N for dev builds), shared with both
+// desktop installers so every downgrade guard orders versions the same way.
 
-// semver is a parsed version. dev is 0 for a release and N >= 1 for
-// vX.Y.Z-dev.N, which sorts below vX.Y.Z (and above vX.Y.(Z-1)).
-type semver struct{ major, minor, patch, dev int }
+type semver = version.Semver
 
-func (v semver) isDev() bool { return v.dev > 0 }
+func parseSemver(v string) (semver, bool) { return version.Parse(v) }
 
-func isSemver(v string) bool { _, ok := parseSemver(v); return ok }
+func isSemver(v string) bool { _, ok := version.Parse(v); return ok }
 
 // isDevVersion reports whether v is a well-formed dev version.
-func isDevVersion(v string) bool { p, ok := parseSemver(v); return ok && p.isDev() }
+func isDevVersion(v string) bool { p, ok := version.Parse(v); return ok && p.IsDev() }
 
 // isStableVersion reports whether v is a well-formed release version.
-func isStableVersion(v string) bool { p, ok := parseSemver(v); return ok && !p.isDev() }
+func isStableVersion(v string) bool { p, ok := version.Parse(v); return ok && !p.IsDev() }
 
-func parseSemver(v string) (semver, bool) {
-	var out semver
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if core, dev, found := strings.Cut(v, "-"); found {
-		n, ok := strings.CutPrefix(dev, "dev.")
-		if !ok {
-			return semver{}, false
-		}
-		d, ok := parseNum(n)
-		if !ok || d < 1 {
-			return semver{}, false
-		}
-		out.dev = d
-		v = core
-	}
-	parts := strings.Split(v, ".")
-	if len(parts) != 3 {
-		return semver{}, false
-	}
-	nums := [3]*int{&out.major, &out.minor, &out.patch}
-	for i, p := range parts {
-		n, ok := parseNum(p)
-		if !ok {
-			return semver{}, false
-		}
-		*nums[i] = n
-	}
-	return out, true
-}
-
-// parseNum takes a plain run of decimal digits, nothing else: no sign, no
-// spaces, no "+1" (strconv.Atoi alone would take "+1").
-func parseNum(s string) (int, bool) {
-	if s == "" || len(s) > 9 {
-		return 0, false
-	}
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.Atoi(s)
-	return n, err == nil
-}
-
-// semverLess reports whether a < b. A dev build sorts below its own release
-// (v1.2.0-dev.3 < v1.2.0) and above the release before it. Anything
-// unparseable => false, so a malformed tag or a "dev" current version never
-// triggers an update prompt.
-func semverLess(a, b string) bool {
-	pa, ok1 := parseSemver(a)
-	pb, ok2 := parseSemver(b)
-	if !ok1 || !ok2 {
-		return false
-	}
-	return pa.less(pb)
-}
-
-func (a semver) less(b semver) bool {
-	for _, d := range [][2]int{{a.major, b.major}, {a.minor, b.minor}, {a.patch, b.patch}} {
-		if d[0] != d[1] {
-			return d[0] < d[1]
-		}
-	}
-	if a.dev == b.dev {
-		return false
-	}
-	if a.dev == 0 || b.dev == 0 {
-		return b.dev == 0 // the release is above every dev build of it
-	}
-	return a.dev < b.dev
-}
+// semverLess reports whether a < b (see version.Less).
+func semverLess(a, b string) bool { return version.Less(a, b) }

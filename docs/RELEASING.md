@@ -153,8 +153,8 @@ It is built, checksummed and signed like a release, with the same key, and
 published as a prerelease that never becomes "latest", so Stable devices never
 see it. The site is not stamped. Asset names carry the version without the
 `v` (`concord-linux-amd64-0.9.0-dev.1`), which older builds cannot mistake for
-a release. A dev APK needs a `MOBILE_VERSION_CODE` above every earlier build's
-and below the release's, or Android will not install the release over it.
+a release. Its APK's versionCode is computed so that it sits below the release's
+(see below).
 
 The release notes live in `frontend/src/releases/vX.Y.Z.md`, and that file is
 the notes file to give `publish-release.sh`
@@ -256,7 +256,7 @@ transient TLS reset.
 Build the APK before running the publish script, for the same tag:
 
 ```sh
-make android-app VERSION=v0.9.0 MOBILE_VERSION_CODE=900
+make android-app VERSION=v0.9.0
 ```
 
 This produces both the Play bundle (`app-release.aab`, all ABIs) and an
@@ -264,10 +264,13 @@ arm64-only sideload APK named `concord-0.9.0-android.apk`, which is what the
 publish script picks up. arm64-only covers every phone since roughly 2017 and
 halves the download.
 
-`MOBILE_VERSION_CODE` is a plain integer that must never decrease across
-releases; Play rejects an upload whose code is not higher than the last one.
-Deriving it from the tag keeps that automatic: minor × 100 + patch, so v0.55.0
-is 5500 and v0.55.1 is 5501.
+The versionCode must never decrease: Play rejects an upload whose code is
+not higher than the last one, and Android installs a sideloaded APK only over
+a lower code. `scripts/version-code.mjs` computes it from the tag, and the
+build and the publish script refuse any other: major × 1000000 + minor × 10000
++ patch × 100, plus N for `-dev.N` and 99 for the release, so v0.70.0-dev.2 is
+700002 and v0.70.0 is 700099. Every dev build sits below its release, and every
+code is above the old minor × 100 + patch scheme.
 
 The x86 ABIs need a patched `modernc.org/libc`, because Android's seccomp filter
 denies the legacy x86_64 path syscalls it uses and the process dies with SIGSYS
