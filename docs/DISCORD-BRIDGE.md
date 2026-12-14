@@ -596,7 +596,8 @@ announcement channel the policy neither names nor declined (`new`, at most
 the role's base permissions and the channel's overwrite for it; when the
 roles cannot be read, every channel counts as private. On the owner's
 devices, with `auto` set to `public`, channels that are not private on
-Discord are added by themselves, at most five a day per device and those of
+Discord are added by themselves, at most five a day per device (the count
+kept in the device's store, so a restart does not reset it) and those of
 one status in one edition of the policy. The channel is made here as a text
 channel (an announcement channel too: see the room rule below) under an id
 derived from the Discord channel's and keyed by the owner's account key, so
@@ -632,8 +633,10 @@ carries the same state as a chip. In a room of mode `mirror` not opened to
 posting here (`local`), the core takes posted rows only from the bridge in
 force (and a former bridge for what it dates before it was replaced) and
 from the owner, on the send side and at every receiver, as for an
-announcement channel; rows dated before the room was named are the
-channel's own history and stay. Its composer is replaced by one line:
+announcement channel, whatever a row's date: the date is the sender's to
+choose, so a member's row dated before the room was named would slip into
+the channel's past. Rows a device held before the policy arrived keep their
+place in its store. Its composer is replaced by one line:
 *This channel is mirrored from Discord. The conversation is there for now.*
 Both open the Discord page: its state, the channels, and for the owner
 **Pause** or **Resume**, the new channels and what happens to the next ones.

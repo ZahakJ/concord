@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -183,12 +184,6 @@ var bridgeAdoptMu sync.Mutex
 // Discord page for the owner, who may add any number by hand.
 const maxAutoAdoptPerDay = 5
 
-var autoAdopted struct {
-	sync.Mutex
-	day string
-	n   map[string]int // guild -> today's automatic additions
-}
-
 // AdoptBridgeRoom answers for a channel the bridge reported as new on
 // Discord (BridgeStatus.New). With mirror, it makes the channel here and
 // adds the room, starting from the channel's own id, which is older than
@@ -294,13 +289,8 @@ func (s *Service) autoAdoptBridgeRooms(guildID string) {
 	if !ok {
 		return
 	}
-	autoAdopted.Lock()
 	today := time.Now().UTC().Format("2006-01-02")
-	if autoAdopted.day != today {
-		autoAdopted.day, autoAdopted.n = today, map[string]int{}
-	}
-	room := maxAutoAdoptPerDay - autoAdopted.n[guildID]
-	autoAdopted.Unlock()
+	room := maxAutoAdoptPerDay - s.autoAdoptUsed(guildID, today)
 	var pick []string
 	for _, nr := range st.New {
 		if len(pick) >= room {
@@ -318,11 +308,7 @@ func (s *Service) autoAdoptBridgeRooms(guildID string) {
 		refusedBridge.noteBecause(1, "new Discord channels", guildID, err.Error())
 		return
 	}
-	autoAdopted.Lock()
-	if autoAdopted.day == today {
-		autoAdopted.n[guildID] += len(pick)
-	}
-	autoAdopted.Unlock()
+	s.noteAutoAdopted(guildID, today, len(pick))
 }
 
 // discordEpochMS is the first millisecond of 2015, where Discord's ids count.
@@ -382,8 +368,13 @@ func mirrorOwns(cut, id string, nano int64) bool {
 // 25): in a channel the policy in force names as a room of mode "mirror",
 // not opened to posting here (Local), a posted row is taken only from the
 // bridge in force, from a former bridge for what it dates before it was
-// replaced, and from the guild's owner. Rows dated before the room was
-// named are the channel's own history and are left alone.
+// replaced, and from the guild's owner. Whatever their date: the date is
+// the sender's to choose, so a member's row dated before the room was named
+// would slip into the channel's past. Like an announcement channel and a
+// closed post, the rule holds for every row that arrives after the policy
+// does; rows a device held before keep their place in its store, and a
+// device that syncs the channel later does not take a member's rows from
+// before the mirror.
 func (s *Service) mirrorOnlyRefuses(guildID, channelID, senderFpr string, sent time.Time) bool {
 	p := s.bridgePolicy(guildID, "discord")
 	if p == nil || p.State == "off" {
@@ -395,7 +386,7 @@ func (s *Service) mirrorOnlyRefuses(guildID, channelID, senderFpr string, sent t
 			room = &p.Rooms[i]
 		}
 	}
-	if room == nil || room.Mode != "mirror" || room.Local || sent.Unix() < room.Since {
+	if room == nil || room.Mode != "mirror" || room.Local {
 		return false
 	}
 	if senderFpr == identity.FingerprintOf(p.Bridge) || senderFpr == s.effectiveOwner(guildID) {
@@ -415,3 +406,29 @@ func (s *Service) guildHasChannel(guildID, channelID string) bool {
 	g, ok := s.guilds[guildID]
 	return ok && slices.ContainsFunc(g.Channels, func(c domain.Channel) bool { return c.ID == channelID })
 }
+
+// autoAdoptUsed is how many channels were added automatically in a guild
+// on day, from this device's store, so a restart does not reset the bound.
+func (s *Service) autoAdoptUsed(guildID, day string) int {
+	v, err := s.store.GetSetting(autoAdoptKey + guildID)
+	if err != nil {
+		return maxAutoAdoptPerDay // unreadable: add nothing by itself
+	}
+	d, n, ok := strings.Cut(v, " ")
+	if !ok || d != day {
+		return 0
+	}
+	c, err := strconv.Atoi(n)
+	if err != nil || c < 0 {
+		return maxAutoAdoptPerDay
+	}
+	return c
+}
+
+// noteAutoAdopted counts n more for day.
+func (s *Service) noteAutoAdopted(guildID, day string, n int) {
+	_ = s.store.SetSetting(autoAdoptKey+guildID, day+" "+strconv.Itoa(s.autoAdoptUsed(guildID, day)+n))
+}
+
+// autoAdoptKey prefixes the setting that holds a guild's count.
+const autoAdoptKey = "bridge-auto-adopted/"
