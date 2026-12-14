@@ -64,8 +64,10 @@ type BridgeRoomStatus struct {
 type BridgeNewRoom struct {
 	Remote  string `json:"remote"`
 	Name    string `json:"name"`
-	Kind    string `json:"kind"` // text | announcement
+	Kind    string `json:"kind"` // text | announcement | forum
 	Private bool   `json:"private,omitempty"`
+	// Tags are a forum's tag names, made into its palette here.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // MaxBridgeNewName bounds a new room's name, in runes.
@@ -132,8 +134,16 @@ func validBridgeStatus(st BridgeStatus, guildID string) bool {
 	}
 	seenNew := map[string]bool{}
 	for _, n := range st.New {
-		if !snowflakeRe.MatchString(n.Remote) || seenNew[n.Remote] || (n.Kind != "text" && n.Kind != "announcement") {
+		if !snowflakeRe.MatchString(n.Remote) || seenNew[n.Remote] || (n.Kind != "text" && n.Kind != "announcement" && n.Kind != "forum") {
 			return false
+		}
+		if len(n.Tags) > maxForumTags || (n.Kind != "forum" && len(n.Tags) > 0) {
+			return false
+		}
+		for _, t := range n.Tags {
+			if t == "" || BridgeTagName(t) != t {
+				return false
+			}
 		}
 		if n.Name == "" || utf8.RuneCountInString(n.Name) > MaxBridgeNewName || chronimport.SanitizeName(n.Name) != n.Name {
 			return false
@@ -343,6 +353,10 @@ type MirrorState interface {
 	MirrorSkipped(guild string) ([]store.MirrorSkip, error)
 	AddMirrorBytes(guild, day, author string, n int64) error
 	MirrorBytes(guild, day, author string) (total, mine int64, err error)
+	MirrorState(guild, net, mid string) (store.MirrorStateRow, bool, error)
+	SetMirrorState(r store.MirrorStateRow) error
+	MirrorPinnedInRoom(guild, net, room string) ([]string, error)
+	PruneMirrorState(cutoff int64) error
 }
 
 // BridgeState is the bridge runner's state, in this account's sealed store.

@@ -5956,6 +5956,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.SetBridgeAuto(argStr(args, 0), argStr(args, 1))
 	case "AdoptBridgeRoom":
 		return b.AdoptBridgeRoom(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "RecheckBridgeRoom":
+		return b.RecheckBridgeRoom(argStr(args, 0), argStr(args, 1), argInt(args, 2))
 	default:
 		if e2eDispatch != nil {
 			if v, ok, err := e2eDispatch(b, method, args); ok {

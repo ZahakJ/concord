@@ -21,6 +21,8 @@ func (s *Service) applyAction(m domain.Message) error {
 		return s.applyEdit(m.ID, m.ReplyTo, m.Content, m.Sender, m.RowSig, m.Dir)
 	case "pin":
 		return s.applyPin(m.ID, m.ReplyTo, m.Sender, m.ChannelID)
+	case "tally":
+		return s.applyTally(m)
 	}
 	return nil
 }

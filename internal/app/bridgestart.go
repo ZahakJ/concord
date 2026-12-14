@@ -140,6 +140,40 @@ func (s *Service) SetBridgeAuto(guildID, net, auto string) (BridgePolicy, error)
 	})
 }
 
+// maxRecheckDays bounds how far back "Re-check this channel" reaches.
+const maxRecheckDays = 365
+
+// RecheckBridgeRoom asks the bridge to read a mirrored channel again over
+// its last days (4.5, "Re-check this channel"): what was deleted, edited,
+// pinned or reacted to on Discord while nobody was listening is set right.
+// Owner only; a new edition of the policy.
+func (s *Service) RecheckBridgeRoom(guildID, net, channelID string, days int) (BridgePolicy, error) {
+	if !s.IsGuildOwner(guildID, s.id.Fingerprint()) {
+		return BridgePolicy{}, fmt.Errorf("app: only the guild's owner re-checks a channel")
+	}
+	if days < 1 || days > maxRecheckDays {
+		return BridgePolicy{}, fmt.Errorf("app: a re-check reaches back 1 to %d days", maxRecheckDays)
+	}
+	cur := s.bridgePolicy(guildID, net)
+	if cur == nil || cur.State == "off" {
+		return BridgePolicy{}, fmt.Errorf("app: this guild has no mirror running")
+	}
+	rooms := slices.Clone(cur.Rooms)
+	i := slices.IndexFunc(rooms, func(r BridgeRoom) bool { return r.Channel == channelID })
+	if i < 0 || rooms[i].Mode == "ended" {
+		return BridgePolicy{}, fmt.Errorf("app: that channel is not mirrored")
+	}
+	now := time.Now().Unix()
+	if cur.Rooms[i].RecheckAt >= now {
+		now = cur.Rooms[i].RecheckAt + 1
+	}
+	rooms[i].Recheck, rooms[i].RecheckAt = max(now-int64(days)*86400, 1), now
+	return s.SetBridgePolicy(guildID, BridgePolicyInput{
+		Bridge: identity.FingerprintOf(cur.Bridge), Net: cur.Net, Space: cur.Space, SpaceName: cur.SpaceName,
+		State: cur.State, Rooms: rooms, Skip: cur.Skip, Auto: cur.Auto,
+	})
+}
+
 // BridgeStatusView is what a member's client is shown of the bridge's
 // newest status: enough for the chip (9.4) and the status page (9.3).
 type BridgeStatusView struct {
@@ -225,7 +259,7 @@ func (s *Service) adoptBridgeRooms(guildID, net string, remotes []string, mirror
 			continue
 		}
 		id := s.bridgeChannelID(guildID, net, remote)
-		if err := s.bridgeRoomChannel(guildID, id, st.New[i].Name); err != nil {
+		if err := s.bridgeRoomChannel(guildID, id, st.New[i].Name, st.New[i].Kind, st.New[i].Tags); err != nil {
 			return BridgePolicy{}, err
 		}
 		in.Rooms = append(in.Rooms, BridgeRoom{Channel: id, Remote: remote, Mode: "mirror", Since: time.Now().Unix(), From: remote})
@@ -243,7 +277,11 @@ func (s *Service) adoptBridgeRooms(guildID, net string, remotes []string, mirror
 // signed (another of his devices got there first). A Discord announcement
 // channel becomes a text channel here: only the bridge and the owner post
 // in a mirror-only room anyway (mirrorOnlyRefuses).
-func (s *Service) bridgeRoomChannel(guildID, id, name string) error {
+func (s *Service) bridgeRoomChannel(guildID, id, name, kind string, tags []string) error {
+	ctype := "text"
+	if kind == "forum" {
+		ctype = "forum"
+	}
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
 	var have *domain.Channel
@@ -261,10 +299,20 @@ func (s *Service) bridgeRoomChannel(guildID, id, name string) error {
 	})
 	s.mu.RUnlock()
 	if have == nil {
-		_, err := s.createChannelWithID(guildID, id, name, "text", "")
-		return err
+		if _, err := s.createChannelWithID(guildID, id, name, ctype, ""); err != nil {
+			return err
+		}
+		if ctype == "forum" {
+			// The remote forum's tags, so its posts carry theirs.
+			if pal := bridgeForumTags(id, tags); len(pal) > 0 {
+				if _, err := s.SetForumTags(guildID, id, pal); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
-	if have.Parent != "" || have.ChannelType() != "text" || !made {
+	if have.Parent != "" || have.ChannelType() != ctype || !made {
 		return fmt.Errorf("app: the channel under that id is not one the owner made for the mirror")
 	}
 	return nil
@@ -380,12 +428,8 @@ func (s *Service) mirrorOnlyRefuses(guildID, channelID, senderFpr string, sent t
 	if p == nil || p.State == "off" {
 		return false
 	}
-	var room *BridgeRoom
-	for i := range p.Rooms {
-		if p.Rooms[i].Channel == channelID {
-			room = &p.Rooms[i]
-		}
-	}
+	// The room's threads too: a thread is the room's conversation.
+	room := roomOf(p, channelID)
 	if room == nil || room.Mode != "mirror" || room.Local {
 		return false
 	}

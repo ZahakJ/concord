@@ -122,6 +122,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"ReadmitMember":               {{"guildID", "string"}, {"fingerprint", "string"}},
 	"Receipts":                    {{"channelID", "string"}},
 	"RecentMedia":                 {{"limit", "int"}},
+	"RecheckBridgeRoom":           {{"guildID", "string"}, {"channelID", "string"}, {"days", "int"}},
 	"ReleaseMailboxRecord":        {{"id", "int64"}},
 	"RemoveCustomEmoji":           {{"guildID", "string"}, {"name", "string"}},
 	"RemoveGuildGif":              {{"guildID", "string"}, {"id", "string"}},

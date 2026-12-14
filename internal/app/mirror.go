@@ -308,6 +308,9 @@ type MirrorView struct {
 	// unseen). Drawn as the bridge's own message, with a mark saying so (3.1
 	// rule 2).
 	Unattributed bool `json:"unattributed,omitempty"`
+	// Tally is the count of each reaction on the remote (3.4), drawn beside
+	// the reactions of members here.
+	Tally map[string]int `json:"tally,omitempty"`
 }
 
 // MirrorRole is a persona's display role, resolved against the guild's roles.
@@ -430,6 +433,7 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 		}
 		out[c.m.ID] = v
 	}
+	s.mirrorTallies(out)
 	return out
 }
 

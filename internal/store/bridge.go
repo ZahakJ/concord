@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
 )
@@ -112,6 +113,31 @@ CREATE TABLE IF NOT EXISTS mirror_sent (
   PRIMARY KEY (guild, net, mid)
 );
 CREATE INDEX IF NOT EXISTS idx_mirror_sent_room ON mirror_sent(guild, net, room);
+CREATE TABLE IF NOT EXISTS mirror_state (
+  guild    TEXT NOT NULL,
+  net      TEXT NOT NULL,
+  mid      TEXT NOT NULL,
+  room     TEXT NOT NULL,
+  state    TEXT NOT NULL,
+  pinned   INTEGER NOT NULL DEFAULT 0,
+  at       INTEGER NOT NULL,
+  PRIMARY KEY (guild, net, mid)
+);
+CREATE INDEX IF NOT EXISTS idx_mirror_state_pinned ON mirror_state(guild, net, room, pinned);
+CREATE TABLE IF NOT EXISTS message_tallies (
+  id   TEXT PRIMARY KEY,
+  t    INTEGER NOT NULL,
+  enc  BLOB NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS message_tallies_on_delete AFTER DELETE ON messages
+BEGIN
+  DELETE FROM message_tallies WHERE id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS message_tallies_on_tombstone AFTER UPDATE OF deleted ON messages
+WHEN NEW.deleted != 0
+BEGIN
+  DELETE FROM message_tallies WHERE id = NEW.id;
+END;
 CREATE TABLE IF NOT EXISTS bridge_status (
   guild_id  TEXT PRIMARY KEY,
   at        INTEGER NOT NULL,
@@ -785,4 +811,137 @@ func (s *Store) MirrorBytes(guild, day, author string) (total, mine int64, err e
 	err = s.db.QueryRow(`SELECT COALESCE(SUM(bytes), 0), COALESCE(SUM(CASE WHEN author = ? THEN bytes END), 0)
 		FROM mirror_budget WHERE guild = ? AND day = ?`, author, guild, day).Scan(&total, &mine)
 	return total, mine, err
+}
+
+// ---- the state of mirrored messages: reaction counts and pins (3.4) ----
+
+// SetMessageTally keeps a mirrored message's tally, sealed, when t (the
+// tally's time, unix nanoseconds) is after the one held: a replayed or
+// reordered tally changes nothing. It reports whether it was kept.
+func (s *Store) SetMessageTally(id string, t int64, raw []byte) (bool, error) {
+	enc, err := s.sealBlob(raw)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.db.Exec(`INSERT INTO message_tallies (id, t, enc)
+		SELECT id, ?, ? FROM messages WHERE id = ? AND deleted = 0
+		ON CONFLICT(id) DO UPDATE SET t = excluded.t, enc = excluded.enc WHERE excluded.t > message_tallies.t`,
+		t, enc, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// MessageTallies returns the tally held for each of ids that has one.
+func (s *Store) MessageTallies(ids []string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for len(ids) > 0 {
+		n := min(len(ids), 400)
+		batch := ids[:n]
+		ids = ids[n:]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := s.db.Query(`SELECT id, enc FROM message_tallies WHERE id IN (?`+
+			strings.Repeat(",?", len(batch)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var enc []byte
+			if err := rows.Scan(&id, &enc); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if raw, err := s.openBlob(enc); err == nil {
+				out[id] = raw
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// SetPinnedLive sets a message's pinned flag outright, and reports whether
+// it changed. A deleted message stays as it is.
+func (s *Store) SetPinnedLive(id string, pinned bool) (bool, error) {
+	v := 0
+	if pinned {
+		v = 1
+	}
+	res, err := s.db.Exec(`UPDATE messages SET pinned = ?, updated = ? WHERE id = ? AND deleted = 0 AND pinned != ?`, v, time.Now().UnixNano(), id, v)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// MirrorStateRow is the state of one remote message the bridge last sent:
+// its tally as sent, and whether it is pinned.
+type MirrorStateRow struct {
+	Guild, Net, Mid, Room string
+	State                 string
+	Pinned                bool
+	At                    int64
+}
+
+// MirrorState returns the state last sent for a remote message.
+func (s *Store) MirrorState(guild, net, mid string) (MirrorStateRow, bool, error) {
+	r := MirrorStateRow{Guild: guild, Net: net, Mid: mid}
+	var pinned int
+	err := s.db.QueryRow(`SELECT room, state, pinned, at FROM mirror_state WHERE guild = ? AND net = ? AND mid = ?`, guild, net, mid).
+		Scan(&r.Room, &r.State, &pinned, &r.At)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	if err != nil {
+		return r, false, err
+	}
+	r.Pinned = pinned != 0
+	return r, true, nil
+}
+
+// SetMirrorState records the state sent for a remote message.
+func (s *Store) SetMirrorState(r MirrorStateRow) error {
+	pinned := 0
+	if r.Pinned {
+		pinned = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO mirror_state (guild, net, mid, room, state, pinned, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(guild, net, mid) DO UPDATE SET state = excluded.state, pinned = excluded.pinned, at = excluded.at`,
+		r.Guild, r.Net, r.Mid, r.Room, r.State, pinned, r.At)
+	return err
+}
+
+// MirrorPinnedInRoom lists the remote messages of a room last sent as
+// pinned.
+func (s *Store) MirrorPinnedInRoom(guild, net, room string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT mid FROM mirror_state WHERE guild = ? AND net = ? AND room = ? AND pinned = 1`, guild, net, room)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var mid string
+		if err := rows.Scan(&mid); err != nil {
+			return nil, err
+		}
+		out = append(out, mid)
+	}
+	return out, rows.Err()
+}
+
+// PruneMirrorState drops states written before cutoff (unix seconds) that
+// are not pinned: a pin is kept, so an unpin however late is seen.
+func (s *Store) PruneMirrorState(cutoff int64) error {
+	_, err := s.db.Exec(`DELETE FROM mirror_state WHERE at < ? AND pinned = 0`, cutoff)
+	return err
 }

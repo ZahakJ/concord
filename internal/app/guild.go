@@ -2277,7 +2277,7 @@ func actionKey(sender []byte, id string) string {
 // one its ReplyTo names) instead of being stored as a row of its own.
 func isMessageAction(kind string) bool {
 	switch kind {
-	case "delete", "reaction", "edit", "pin":
+	case "delete", "reaction", "edit", "pin", "tally":
 		return true
 	}
 	return false
@@ -3904,6 +3904,17 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 // the tags they picked (validated against the forum's own palette, which we
 // certainly hold on this path).
 func (s *Service) CreateThread(guildID, forumID, title, firstMessage string, tagIDs []string) (domain.Channel, error) {
+	return s.createThreadWith(guildID, forumID, title, firstMessage, tagIDs, domain.NewThreadID(forumID))
+}
+
+// createThreadWith is CreateThread under a thread id made for forumID.
+func (s *Service) createThreadWith(guildID, forumID, title, firstMessage string, tagIDs []string, threadID string) (domain.Channel, error) {
+	if !domain.ThreadOf(threadID, forumID) {
+		return domain.Channel{}, fmt.Errorf("app: that thread id is not of that channel")
+	}
+	if s.mirrorOnlyRefuses(guildID, threadID, s.id.Fingerprint(), time.Now()) {
+		return domain.Channel{}, ErrMirrorOnly
+	}
 	// Asked first: the opening message would be refused below and the post
 	// announced without it, title and all, as a success (see sendAsWith).
 	if err := s.mintBarred(guildID); err != nil {
@@ -3955,7 +3966,7 @@ func (s *Service) CreateThread(guildID, forumID, title, firstMessage string, tag
 	// channel is read only by who may read that channel, and the record's
 	// parent is unsigned, so no record can say otherwise.
 	ch := domain.Channel{
-		ID: domain.NewThreadID(forumID), GuildID: guildID, Name: title, Type: "thread", Parent: forumID,
+		ID: threadID, GuildID: guildID, Name: title, Type: "thread", Parent: forumID,
 		Tags: sanitizePostTags(tagIDs),
 	}
 	restricted := s.channelRestricted(guildID, forumID)
@@ -4363,6 +4374,11 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// Refuse to bind a channel ID that already belongs to another guild — a
 		// stray/hostile channel_added must not hijack an existing mapping.
 		if g, ok := s.channelGuild(m.Channel.ID); ok && g != guildID {
+			return
+		}
+		// A thread under a mirror-only room is opened by its bridge or the
+		// owner only, as its rows are posted (mirrorOnlyRefuses).
+		if m.Channel.Type == "thread" && s.mirrorOnlyRefuses(guildID, m.Channel.ID, actor, time.Now()) {
 			return
 		}
 		m.Channel.GuildID = guildID
@@ -4960,7 +4976,7 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 	if len(m.Sig) == 0 {
 		fpr := accountFingerprintOf(m.Sender)
 		switch {
-		case flagged, m.Kind == "reaction", m.Kind == "edit", m.Kind == "pin":
+		case flagged, m.Kind == "reaction", m.Kind == "edit", m.Kind == "pin", m.Kind == "tally":
 			refusedUnsigned.noteBecause(1, "live messages", fpr, "that carried no author signature")
 			return
 		case s.seenSigning(fpr):

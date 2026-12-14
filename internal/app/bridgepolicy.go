@@ -79,6 +79,12 @@ type BridgeRoom struct {
 	// the owner wanted only what is new. The bridge reads it once, for a room
 	// it has no cursor for; after that its own cursor rules.
 	From string `json:"from,omitempty"`
+	// Recheck asks the bridge to read the room again from this time (unix
+	// seconds) to now and set right what changed there while nobody was
+	// listening (4.5, "Re-check this channel"); RecheckAt is when the owner
+	// asked, so the bridge does each request once.
+	Recheck   int64 `json:"recheck,omitempty"`
+	RecheckAt int64 `json:"recheckAt,omitempty"`
 }
 
 // FormerBridge is a bridge the owner replaced. Its origins written at or
@@ -224,6 +230,9 @@ func validBridgePolicy(p BridgePolicy, guildID string) bool {
 			return false
 		}
 		if r.From != "" && !snowflakeRe.MatchString(r.From) {
+			return false
+		}
+		if (r.Recheck == 0) != (r.RecheckAt == 0) || r.Recheck < 0 || r.Recheck > r.RecheckAt || r.RecheckAt > maxBridgeTime {
 			return false
 		}
 		switch r.Mode {

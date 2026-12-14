@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/discord"
 	"github.com/ZahakJ/concord/internal/mirror"
 )
@@ -26,9 +27,25 @@ const (
 	typeReply   = 19
 )
 
-// intents is what the text mirror reads: guilds (channels), messages and
-// their content. Members and reactions join with later slices.
-const intents = discord.IntentGuilds | discord.IntentGuildMessages | discord.IntentMessageContent
+// intents is what the mirror reads: guilds (channels and threads),
+// messages and their content, and reactions (3.4). Members join with a
+// later slice.
+const intents = discord.IntentGuilds | discord.IntentGuildMessages | discord.IntentMessageContent | discord.IntentGuildMessageReactions
+
+// Channel types: threads (announcement, public, private) and a forum.
+const (
+	typeAnnouncementThread = 10
+	typePublicThread       = 11
+	typePrivateThread      = 12
+	typeForum              = 15
+)
+
+func isThread(t int) bool {
+	return t == typeAnnouncementThread || t == typePublicThread || t == typePrivateThread
+}
+
+// archivedPages bounds the pages of closed threads read for one room.
+const archivedPages = 5
 
 // client is the part of *discord.Client the adapter uses.
 type client interface {
@@ -39,6 +56,9 @@ type client interface {
 	Messages(ctx context.Context, channelID, after string, limit int) ([]discord.Message, error)
 	Message(ctx context.Context, channelID, messageID string) (*discord.Message, error)
 	GuildRoles(ctx context.Context, guildID string) ([]discord.Role, error)
+	Pins(ctx context.Context, channelID string) ([]discord.Message, error)
+	ActiveThreads(ctx context.Context, guildID string) ([]discord.Channel, error)
+	ArchivedThreads(ctx context.Context, channelID, before string) ([]discord.Channel, bool, error)
 	Stream(ctx context.Context, intents discord.Intents, sink func(discord.Event), gap func()) error
 }
 
@@ -54,8 +74,12 @@ type Adapter struct {
 	logf  func(string, ...any)
 
 	mu       sync.Mutex
-	self     string            // the bot's own user id
-	channels map[string]string // channel id -> name, for <#id>
+	self     string                       // the bot's own user id
+	channels map[string]string            // channel id -> name, for <#id>
+	kinds    map[string]int               // channel id -> Discord type
+	threads  map[string]string            // thread id -> the channel it is under
+	tags     map[string]map[string]string // forum id -> tag id -> name
+	finding  map[string]bool              // channels being looked up
 }
 
 // New is the adapter for the Discord server space, holding tok.
@@ -72,13 +96,16 @@ func New(tok discord.Token, space string, logf func(string, ...any)) (*Adapter, 
 }
 
 func newAdapter(c client, space string, logf func(string, ...any)) *Adapter {
-	return &Adapter{c: c, files: mirror.NewDownloader(FileHosts), space: space, logf: logf, channels: map[string]string{}}
+	return &Adapter{
+		c: c, files: mirror.NewDownloader(FileHosts), space: space, logf: logf, channels: map[string]string{},
+		kinds: map[string]int{}, threads: map[string]string{}, tags: map[string]map[string]string{}, finding: map[string]bool{},
+	}
 }
 
 func (a *Adapter) Network() string { return "discord" }
 
 func (a *Adapter) Caps() mirror.Caps {
-	return mirror.Caps{History: true, Edits: true, Deletes: true, MaxText: 2000}
+	return mirror.Caps{History: true, Edits: true, Deletes: true, Reactions: true, Threads: true, Pins: true, MaxText: 2000}
 }
 
 // problem is a fatal error with its code of 9.5.
@@ -167,8 +194,12 @@ func (a *Adapter) Describe(ctx context.Context) (mirror.Space, error) {
 	sp := mirror.Space{ID: g.ID, Name: g.Name}
 	a.mu.Lock()
 	for _, ch := range chs {
-		a.channels[ch.ID] = ch.Name
-		sp.Rooms = append(sp.Rooms, mirror.Room{ID: mirror.RoomID(ch.ID), Name: ch.Name, Kind: roomKind(ch.Type), Private: private(ch, a.space, everyone, everyoneKnown)})
+		a.learn(&ch)
+		rm := mirror.Room{ID: mirror.RoomID(ch.ID), Name: ch.Name, Kind: roomKind(ch.Type), Private: private(ch, a.space, everyone, everyoneKnown)}
+		for _, t := range ch.AvailableTags {
+			rm.Tags = append(rm.Tags, t.Name)
+		}
+		sp.Rooms = append(sp.Rooms, rm)
 	}
 	a.mu.Unlock()
 	return sp, nil
@@ -190,10 +221,57 @@ func (a *Adapter) Latest(ctx context.Context, room mirror.RoomID) (mirror.Cursor
 	return mirror.Cursor(ch.ID), nil
 }
 
-// History is the messages after a cursor, oldest first.
+// learn keeps what the adapter needs of a channel or thread. The caller
+// holds a.mu.
+func (a *Adapter) learn(ch *discord.Channel) {
+	if ch.GuildID != "" && ch.GuildID != a.space {
+		return
+	}
+	a.channels[ch.ID] = ch.Name
+	a.kinds[ch.ID] = ch.Type
+	if isThread(ch.Type) && ch.ParentID != "" {
+		a.threads[ch.ID] = ch.ParentID
+	}
+	if ch.Type == typeForum {
+		t := make(map[string]string, len(ch.AvailableTags))
+		for _, tag := range ch.AvailableTags {
+			t[tag.ID] = tag.Name
+		}
+		a.tags[ch.ID] = t
+	}
+}
+
+// kind is a channel's Discord type, asked of Discord when not yet known.
+func (a *Adapter) kind(ctx context.Context, id string) (int, error) {
+	a.mu.Lock()
+	k, ok := a.kinds[id]
+	a.mu.Unlock()
+	if ok {
+		return k, nil
+	}
+	ch, err := a.c.Channel(ctx, id)
+	if err != nil {
+		return 0, classify(err)
+	}
+	if ch.ID != id || ch.GuildID != a.space {
+		return 0, fmt.Errorf("discordnet: channel %s is not in the server", id)
+	}
+	a.mu.Lock()
+	a.learn(ch)
+	a.mu.Unlock()
+	return ch.Type, nil
+}
+
+// History is the messages after a cursor, oldest first. A forum has none
+// of its own: its posts are threads.
 func (a *Adapter) History(ctx context.Context, room mirror.RoomID, after mirror.Cursor, max int) ([]mirror.Event, mirror.Cursor, bool, error) {
 	if after == "" {
 		after = mirror.Cursor(room)
+	}
+	if k, err := a.kind(ctx, string(room)); err != nil {
+		return nil, after, false, err
+	} else if k == typeForum {
+		return nil, after, true, nil
 	}
 	self, err := a.me(ctx)
 	if err != nil {
@@ -210,7 +288,9 @@ func (a *Adapter) History(ctx context.Context, room mirror.RoomID, after mirror.
 		if m.ChannelID != string(room) || Compare(mirror.Cursor(m.ID), after) <= 0 {
 			return nil, after, false, fmt.Errorf("discordnet: history answered outside what was asked")
 		}
-		evs = append(evs, a.event(m, self))
+		e := a.event(m, self)
+		e.HasState, e.Counts, e.Pinned = true, counts(m.Reactions), m.Pinned
+		evs = append(evs, e)
 		next = mirror.Cursor(m.ID)
 	}
 	return evs, next, len(ms) < max, nil
@@ -235,22 +315,93 @@ func (a *Adapter) Stream(ctx context.Context, sink func(mirror.Event), gap func(
 			return
 		}
 		for _, ev := range a.convert(e, self) {
+			if ev.Kind != mirror.KindThread && ev.Parent == "" && !a.known(string(ev.Room)) {
+				// A channel not seen yet: a thread made before this
+				// connection. It is looked up; its room then catches up.
+				go a.find(ctx, string(ev.Room), sink)
+				continue
+			}
 			sink(ev)
 		}
 	}, gap)
 	return classify(err)
 }
 
+// known reports whether a channel or thread was seen.
+func (a *Adapter) known(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.kinds[id]
+	return ok
+}
+
+// find looks up a channel the gateway named before anything said what it
+// is, and reports it when it is a thread of the server.
+func (a *Adapter) find(ctx context.Context, id string, sink func(mirror.Event)) {
+	a.mu.Lock()
+	if a.finding[id] || len(a.finding) > 64 {
+		a.mu.Unlock()
+		return
+	}
+	a.finding[id] = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.finding, id)
+		a.mu.Unlock()
+	}()
+	if _, err := a.kind(ctx, id); err != nil {
+		a.logf("discordnet: channel %s: %v", id, err)
+		return
+	}
+	a.mu.Lock()
+	parent := a.threads[id]
+	a.mu.Unlock()
+	if parent != "" {
+		sink(mirror.Event{Kind: mirror.KindThread, Room: mirror.RoomID(id), Parent: mirror.RoomID(parent)})
+	}
+}
+
+// parent is the channel a thread is under, "" for a channel.
+func (a *Adapter) parent(id string) mirror.RoomID {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return mirror.RoomID(a.threads[id])
+}
+
 // convert turns one dispatch into the runner's events; what is not about
 // this server's messages is none.
 func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 	switch e.Type {
+	case "THREAD_CREATE", "THREAD_UPDATE":
+		ch, err := discord.DecodeChannel(e.Data)
+		if err != nil || ch.GuildID != a.space || !isThread(ch.Type) || ch.ParentID == "" {
+			return nil
+		}
+		a.mu.Lock()
+		a.learn(ch)
+		a.mu.Unlock()
+		return []mirror.Event{{Kind: mirror.KindThread, Room: mirror.RoomID(ch.ID), Parent: mirror.RoomID(ch.ParentID)}}
+	case "MESSAGE_REACTION_ADD", "MESSAGE_REACTION_REMOVE", "MESSAGE_REACTION_REMOVE_ALL", "MESSAGE_REACTION_REMOVE_EMOJI":
+		p, err := discord.DecodeMessagePointer(e.Data)
+		if err != nil || p.GuildID != a.space || p.MessageID == "" {
+			return nil
+		}
+		return []mirror.Event{{Kind: mirror.KindReact, Room: mirror.RoomID(p.ChannelID), ID: p.MessageID, Parent: a.parent(p.ChannelID)}}
+	case "CHANNEL_PINS_UPDATE":
+		p, err := discord.DecodeMessagePointer(e.Data)
+		if err != nil || p.GuildID != a.space {
+			return nil
+		}
+		return []mirror.Event{{Kind: mirror.KindPins, Room: mirror.RoomID(p.ChannelID), Parent: a.parent(p.ChannelID)}}
 	case "MESSAGE_CREATE":
 		m, err := discord.DecodeMessage(e.Data)
 		if err != nil || m.GuildID != a.space {
 			return nil
 		}
-		return []mirror.Event{a.event(m, self)}
+		ev := a.event(m, self)
+		ev.Parent = a.parent(m.ChannelID)
+		return []mirror.Event{ev}
 	case "MESSAGE_UPDATE":
 		u, err := discord.DecodeMessageUpdate(e.Data)
 		if err != nil || u.GuildID != a.space || u.Content == nil || u.EditedTimestamp == "" {
@@ -262,7 +413,7 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 		}
 		return []mirror.Event{{
 			Kind: mirror.KindEdit, Room: mirror.RoomID(u.ChannelID), ID: u.ID,
-			Text: a.text(*u.Content, u.Mentions), Edited: at,
+			Text: a.text(*u.Content, u.Mentions), Edited: at, Parent: a.parent(u.ChannelID),
 		}}
 	case "MESSAGE_DELETE", "MESSAGE_DELETE_BULK":
 		d, err := discord.DecodeMessageDelete(e.Data)
@@ -275,11 +426,147 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 		}
 		out := make([]mirror.Event, 0, len(ids))
 		for _, id := range ids {
-			out = append(out, mirror.Event{Kind: mirror.KindDelete, Room: mirror.RoomID(d.ChannelID), ID: id})
+			out = append(out, mirror.Event{Kind: mirror.KindDelete, Room: mirror.RoomID(d.ChannelID), ID: id, Parent: a.parent(d.ChannelID)})
 		}
 		return out
 	}
 	return nil
+}
+
+// counts are a message's reactions as a tally counts them: per emoji, the
+// bot's own left out (it reacts only to relay, 8.x), a custom emoji by its
+// name as the pack spells it.
+func counts(rs []discord.Reaction) map[string]int {
+	out := map[string]int{}
+	for _, r := range rs {
+		n := r.Count
+		if r.Me {
+			n--
+		}
+		if n <= 0 {
+			continue
+		}
+		label := r.Emoji.Name
+		if r.Emoji.ID != "" {
+			name := chronimport.SanitizeEmojiName(r.Emoji.Name)
+			if name == "" {
+				continue
+			}
+			label = ":" + name + ":"
+		}
+		if label != "" {
+			out[label] += n
+		}
+	}
+	return out
+}
+
+// State reads a message's reactions and pin.
+func (a *Adapter) State(ctx context.Context, room mirror.RoomID, id string) (mirror.MsgState, error) {
+	m, err := a.c.Message(ctx, string(room), id)
+	if err != nil {
+		return mirror.MsgState{}, classify(err)
+	}
+	if m.ID != id || m.ChannelID != string(room) {
+		return mirror.MsgState{}, fmt.Errorf("discordnet: asked for %s, answered %s", id, m.ID)
+	}
+	return mirror.MsgState{Counts: counts(m.Reactions), Pinned: m.Pinned}, nil
+}
+
+// Pinned lists a channel's pinned messages.
+func (a *Adapter) Pinned(ctx context.Context, room mirror.RoomID) ([]string, error) {
+	ms, err := a.c.Pins(ctx, string(room))
+	if err != nil {
+		return nil, classify(err)
+	}
+	out := make([]string, 0, len(ms))
+	for _, m := range ms {
+		if m.ChannelID == string(room) {
+			out = append(out, m.ID)
+		}
+	}
+	return out, nil
+}
+
+// Thread reads a thread: its name, the channel it is under, and a forum
+// post's tags by name.
+func (a *Adapter) Thread(ctx context.Context, id mirror.RoomID) (mirror.Thread, error) {
+	ch, err := a.c.Channel(ctx, string(id))
+	if err != nil {
+		return mirror.Thread{}, classify(err)
+	}
+	if ch.ID != string(id) || ch.GuildID != a.space || !isThread(ch.Type) || ch.ParentID == "" {
+		return mirror.Thread{}, fmt.Errorf("discordnet: %s is not a thread of the server", id)
+	}
+	a.mu.Lock()
+	a.learn(ch)
+	_, forumKnown := a.tags[ch.ParentID]
+	a.mu.Unlock()
+	if len(ch.AppliedTags) > 0 && !forumKnown {
+		if _, err := a.kind(ctx, ch.ParentID); err != nil {
+			return mirror.Thread{}, err
+		}
+	}
+	return a.threadOf(ch), nil
+}
+
+func (a *Adapter) threadOf(ch *discord.Channel) mirror.Thread {
+	th := mirror.Thread{ID: mirror.RoomID(ch.ID), Parent: mirror.RoomID(ch.ParentID), Name: ch.Name}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, t := range ch.AppliedTags {
+		if n, ok := a.tags[ch.ParentID][t]; ok {
+			th.Tags = append(th.Tags, n)
+		}
+	}
+	return th
+}
+
+// Threads lists a channel's open threads, and those closed at or after
+// since, a few pages back.
+func (a *Adapter) Threads(ctx context.Context, room mirror.RoomID, since time.Time) ([]mirror.Thread, error) {
+	active, err := a.c.ActiveThreads(ctx, a.space)
+	if err != nil {
+		return nil, classify(err)
+	}
+	var out []mirror.Thread
+	keep := func(chs []discord.Channel) {
+		for i := range chs {
+			ch := &chs[i]
+			if ch.GuildID != "" && ch.GuildID != a.space || !isThread(ch.Type) || ch.ParentID != string(room) {
+				continue
+			}
+			ch.GuildID = a.space
+			a.mu.Lock()
+			a.learn(ch)
+			a.mu.Unlock()
+			out = append(out, a.threadOf(ch))
+		}
+	}
+	keep(active)
+	before := ""
+	for range archivedPages {
+		chs, more, err := a.c.ArchivedThreads(ctx, string(room), before)
+		if err != nil {
+			// A channel without closed threads to list (no permission, a
+			// kind that has none) is not a failure of the open ones.
+			a.logf("discordnet: closed threads of %s: %v", room, err)
+			break
+		}
+		keep(chs)
+		last := ""
+		for _, ch := range chs {
+			if md := ch.ThreadMetadata; md != nil && md.ArchiveTimestamp != "" {
+				last = md.ArchiveTimestamp
+			}
+		}
+		at, perr := time.Parse(time.RFC3339Nano, last)
+		if !more || last == "" || perr != nil || at.Before(since) {
+			break
+		}
+		before = last
+	}
+	return out, nil
 }
 
 // event is a message as the runner's event.
@@ -413,8 +700,8 @@ func CursorAt(t time.Time) mirror.Cursor {
 }
 
 // roomKind maps a Discord channel type to what it becomes here; "" is not
-// carried. 0 text, 5 announcement, 15 forum (threads, 10 to 12, are rooms
-// of their own and arrive with S6).
+// carried. 0 text, 5 announcement, 15 forum. Threads, 10 to 12, are not
+// rooms: they are carried under the room they belong to.
 func roomKind(t int) string {
 	switch t {
 	case 0:
