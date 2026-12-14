@@ -97,6 +97,19 @@ export const GUILD_GROUPS = [
         gate: (g) => !!g?.canManage,
       },
       {
+        // Not gated: when the door is shut but someone may still let anyone
+        // in, every member is told, and this is where it is explained.
+        kind: "door",
+        title: "Who can come in",
+        icon: "door",
+        sub: (g) =>
+          g?.doorOpen
+            ? "Shut, but open in effect"
+            : g?.door === "invited"
+              ? "Only people this guild invited"
+              : "Anyone with an invite code",
+      },
+      {
         // Not gated: the log is already on every member's disk, so hiding the
         // screen would hide the record from the people it is about and from
         // nobody else.

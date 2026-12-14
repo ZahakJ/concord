@@ -1667,6 +1667,16 @@ served; a second device of a seated account is admitted; the door cannot be
 turned on while another account holds the permission or an owner device is on
 an older build; granting the permission while `invited` raises the warning
 everywhere; a revoked personal link cannot enter.
+*As built:* the setting is the governance op `door` (`Name` "" or
+`invited`), the owner's alone and bound to its guild like the membership ops
+(`internal/app/door.go`). The rule runs in `handleInviteRequest` after the ban
+and kick checks. Each build says `door: 1` in its hello; the owner's client
+keeps what each of his devices last said, by peer id, and counts a device it
+has never heard say so, the original device included, as one that would let
+anyone in. "Open in effect" rides the guild list (`door`, `doorOpen`), so
+every member's client shows a banner in the channel and the guild settings
+page **Who can come in** explains it; on the owner's client a device of his on
+an older build turns it on too.
 
 **S6. Page serving.** Pages only to seated accounts; the hourly and total
 budget for unconfirmed accounts, lifted on confirmation.
