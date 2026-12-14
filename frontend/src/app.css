@@ -3126,6 +3126,23 @@ textarea {
   unicode-bidi: isolate;
 }
 
+/* No tracking inside joined scripts. Arabic letters connect, and WebKit (the
+   Linux and Apple builds) spaces each one apart: 0.04em of tracking is a visible
+   break in every word on a dense screen, and the 0.1em class of label tracking
+   tears a word into letters. Text that may be Arabic carries data-cursive (see
+   lib/bidi.js cursive); a message line with right-to-left letters is a .bidi-ln;
+   an author-tagged lang is honoured too. !important because the rules this
+   overrides are component-scoped and more specific: no Latin tracking rule is
+   meant to reach Arabic. */
+.bidi-ln,
+.bidi-ln *,
+[data-cursive],
+[data-cursive] *,
+:lang(ar),
+:lang(ar) * {
+  letter-spacing: 0 !important;
+}
+
 /* Code is left-to-right in every language. Left to the paragraph heuristic an
    Arabic comment or string would flip a whole snippet, moving the punctuation
    that ends each line to the wrong side of it. */

@@ -1,4 +1,5 @@
 <script>
+  import { cursive } from "../lib/bidi.js";
   // RichEditor — the writing surface both modal composers are built on: the
   // advanced composer (a message) and the forum-post composer (a post's opening
   // message). One surface, so a formatting toolbar exists in exactly TWO places
@@ -966,7 +967,7 @@
               <Avatar name={me.name} emoji={me.emoji} color={me.color} image={me.avatar} size={38} />
               <div class="pcol">
                 <div class="phead"><span class="pname">{me.name || "You"}</span><span class="ptime">now</span></div>
-                {#if previewTitle}<div class="ptitle">{previewTitle}</div>{/if}
+                {#if previewTitle}<div class="ptitle" data-cursive={cursive(previewTitle)}>{previewTitle}</div>{/if}
                 {#if hasBody}
                   <!-- The SAME renderer the feed uses, with the same mention and
                        emoji tables — the only way a preview can be trusted. -->

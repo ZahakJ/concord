@@ -1,4 +1,5 @@
 <script>
+  import { cursive } from "../lib/bidi.js";
   // The overview: what Settings opens on, on a desktop and on a phone.
   //
   // A search box first, because most people who open Settings came for one
@@ -94,7 +95,7 @@
             />
           </span>
           <span class="who-text">
-            <span class="who-name">{name}</span>
+            <span class="who-name" data-cursive={cursive(name)}>{name}</span>
             <span class="who-sub">
               <Icon name="shield" size={12} />
               <span class="title">Account</span>
@@ -110,7 +111,7 @@
             <button class="tile" data-settings-door={it.title} style:--hue={it.hue} onclick={() => go(it.kind)}>
               <span class="glyph" aria-hidden="true"><Icon name={it.icon} size={S.isMobile ? 18 : 20} /></span>
               <span class="t">
-                <span class="title">{it.title}</span>
+                <span class="title" data-cursive={cursive(it.title)}>{it.title}</span>
                 <span class="sub">{it.sub}</span>
               </span>
             </button>

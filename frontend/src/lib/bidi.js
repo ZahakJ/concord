@@ -82,3 +82,16 @@ export function draftDir(text) {
   }
   return dir;
 }
+
+// Scripts whose letters join: Arabic, Syriac, NKo, Mandaic, Mongolian, Adlam,
+// Hanifi Rohingya. Letter-spacing puts a gap inside every joined word of these
+// (WebKit, which draws the Linux and Apple builds, spaces each letter; recent
+// Chromium skips cursive runs). So any element whose text may be in one of them
+// wears data-cursive, and app.css zeroes the tracking there.
+const CURSIVE =
+  /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mandaic}\p{Script=Mongolian}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}]/u;
+
+// cursive returns true, or null so a Svelte attribute bound to it is left off.
+export function cursive(text) {
+  return (!!text && CURSIVE.test(text)) || null;
+}

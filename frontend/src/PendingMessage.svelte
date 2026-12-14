@@ -1,4 +1,5 @@
 <script>
+  import { cursive } from "./lib/bidi.js";
   // One message on its way out: dimmed, with a clock where the timestamp will
   // be, and in the exact place the real row is about to appear.
   //
@@ -107,7 +108,7 @@
       {#if entry.caption}<div class="pbody">{previewText(entry.caption)}</div>{/if}
     {:else if html}
       <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-      <div class="pbody" class:jumbo>{@html html}</div>
+      <div class="pbody" data-cursive={cursive(shown)} class:jumbo>{@html html}</div>
     {:else if !linkOnly}
       <div class="pbody muted">{previewText(entry.body || "")}</div>
     {/if}

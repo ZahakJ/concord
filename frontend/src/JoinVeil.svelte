@@ -5,6 +5,7 @@
   // the two things a green room actually answers — then fades out over the
   // already-rendered room so you land mid-step. Driven by S.joinVeil =
   // { title, leaving? }; the card that started the join owns the lifecycle.
+  import { cursive } from "./lib/bidi.js";
   import Avatar from "./Avatar.svelte";
   import { S, selfMember } from "./lib/state.svelte.js";
   import { syncLayer } from "./lib/navstack.svelte.js";
@@ -34,7 +35,7 @@
   <div class="veil" class:leaving={S.joinVeil.leaving} role="status" aria-live="polite">
     <div class="inner">
       <Avatar name={me.name} emoji={me.emoji} color={me.color} image={me.avatar} size={64} />
-      <div class="line">{S.joinVeil.title ? `Joining “${S.joinVeil.title}”…` : "Joining…"}</div>
+      <div class="line" data-cursive={cursive(S.joinVeil.title)}>{S.joinVeil.title ? `Joining “${S.joinVeil.title}”…` : "Joining…"}</div>
       <div class="foot">
         {#if slow}Still knocking — someone inside has to let you in…{:else}as {me.name || "you"}
           · end-to-end encrypted{/if}

@@ -37,6 +37,7 @@
 </script>
 
 <script>
+  import { cursive } from "../lib/bidi.js";
   import { onDestroy, onMount, tick } from "svelte";
   import { S, modalNav, backPanel } from "../lib/state.svelte.js";
   import { layer } from "../lib/navstack.svelte.js";
@@ -404,7 +405,7 @@
               <Icon name="chevron" size={16} />
             </button>
           {/if}
-          <h3 id={titleId} tabindex="-1" bind:this={titleEl}>{title}</h3>
+          <h3 id={titleId} tabindex="-1" bind:this={titleEl} data-cursive={cursive(title)}>{title}</h3>
           {#if !(tabPage && !me.hasOtherOfKind)}
             <button class="iconbtn x" onclick={dismiss} aria-label="Close" title="Close · Esc">
               <Icon name="close" size={16} />
