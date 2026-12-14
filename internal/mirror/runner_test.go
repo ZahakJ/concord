@@ -44,6 +44,56 @@ type fakeNet struct {
 	fetches  int
 	rooms    []Room // what Describe lists
 	asked    int    // Gone calls
+	// What State, Pinned and Threads answer; reads counts State calls.
+	state   map[string]MsgState
+	pins    map[RoomID][]string
+	threads []Thread
+	reads   int
+}
+
+func (f *fakeNet) setState(id string, st MsgState) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state == nil {
+		f.state = map[string]MsgState{}
+	}
+	f.state[id] = st
+}
+
+func (f *fakeNet) State(_ context.Context, room RoomID, id string) (MsgState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	return f.state[id], nil
+}
+
+func (f *fakeNet) Pinned(_ context.Context, room RoomID) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.pins[room]), nil
+}
+
+func (f *fakeNet) Thread(_ context.Context, id RoomID) (Thread, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.threads {
+		if t.ID == id {
+			return t, nil
+		}
+	}
+	return Thread{}, errors.New("no such thread")
+}
+
+func (f *fakeNet) Threads(_ context.Context, room RoomID, _ time.Time) ([]Thread, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []Thread
+	for _, t := range f.threads {
+		if t.Parent == room {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
 
 func newFakeNet() *fakeNet {
@@ -165,6 +215,9 @@ func (f *fakeNet) History(_ context.Context, room RoomID, after Cursor, max int)
 	var out []Event
 	for _, e := range f.msgs[room] {
 		if cmpID(e.ID, string(after)) > 0 {
+			// A listing shows each message's reactions and pin.
+			st := f.state[e.ID]
+			e.HasState, e.Counts, e.Pinned = true, st.Counts, st.Pinned
 			out = append(out, e)
 		}
 	}
@@ -212,6 +265,55 @@ type fakeCore struct {
 	policy  app.BridgePolicy
 	sealed  [][]byte // file bytes sealed, in order
 	sealErr error
+	tallies []tallySent
+	opened  map[string]threadOpened // thread id here -> how it was opened
+}
+
+type tallySent struct {
+	channel, target string
+	t               app.MirrorTally
+}
+
+type threadOpened struct {
+	parent, title string
+	tags          []string
+	n             int
+}
+
+func (c *fakeCore) SendMirrorTally(channelID, targetID string, t app.MirrorTally, sendID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tallies = append(c.tallies, tallySent{channelID, targetID, t})
+	return nil
+}
+
+func (c *fakeCore) OpenMirroredThread(parent, threadID, title string, tags []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.opened == nil {
+		c.opened = map[string]threadOpened{}
+	}
+	o := c.opened[threadID]
+	if o.n == 0 {
+		o = threadOpened{parent: parent, title: title, tags: tags}
+	}
+	o.n++
+	c.opened[threadID] = o
+	return nil
+}
+
+// lastTally is the newest tally sent for a message here, and how many.
+func (c *fakeCore) lastTally(target string) (app.MirrorTally, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var t app.MirrorTally
+	n := 0
+	for _, s := range c.tallies {
+		if s.target == target {
+			t, n = s.t, n+1
+		}
+	}
+	return t, n
 }
 
 func (c *fakeCore) SealMirroredFile(guildID, dir, name, display string, poolMax int64) (string, int, error) {
