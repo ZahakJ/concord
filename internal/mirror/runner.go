@@ -55,6 +55,15 @@ const (
 	statusChanged = time.Minute
 	statusEvery   = 5 * time.Minute
 	sentKeep      = 30 * 24 * time.Hour
+	// The re-check of 4.5: after a start, a resume or a reconnect that was
+	// not a clean resume, each room's last week is read again and compared
+	// with what was sent, up to this many messages a room.
+	reconcileWindow = 7 * 24 * time.Hour
+	reconcileMax    = 3000
+	// How often the server's channel list is read for channels made on
+	// Discord since (9.3, "Waiting for you"), and how many are reported.
+	describeEvery = 15 * time.Minute
+	maxNewRooms   = 50
 	keptInstances = 8
 	// maxTries is how often one event is tried before it is passed over,
 	// with "passed-over" in the status, so one event the core keeps
@@ -106,6 +115,7 @@ type Runner struct {
 	space    string
 	state    string // the policy's: on | paused | off
 	need     map[Problem]bool
+	newRooms []app.BridgeNewRoom // remote rooms the policy neither names nor declined
 	personas map[string]string // pid -> name published this run
 
 	// Test hooks.
@@ -127,6 +137,10 @@ type room struct {
 	catching  bool
 	failed    bool
 	cursor    Cursor
+	// reconciled: the re-check of 4.5 has run since the last start, resume
+	// or unclean reconnect.
+	reconciled bool
+	caught     int // messages applied by the catch-up in progress
 	last      int64 // unix seconds of the last event applied
 	wake      chan struct{}
 
@@ -272,6 +286,8 @@ func (r *Runner) Run(ctx context.Context) error {
 	streamErr := make(chan error, 1)
 	go func() { streamErr <- r.ad.Stream(ctx, r.sink, r.gap) }()
 
+	r.describe(ctx)
+	lastDescribe := r.now()
 	tick := time.NewTicker(r.tick)
 	defer tick.Stop()
 	recheck := time.NewTicker(recheckEvery)
@@ -306,7 +322,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			pub(true)
 			return err
 		case <-recheck.C:
-			r.gap()
+			r.catchAll(false)
 		case <-tick.C:
 			if err := r.guard(); err != nil {
 				return err
@@ -315,6 +331,10 @@ func (r *Runner) Run(ctx context.Context) error {
 				return err
 			}
 			_ = r.st.PruneMirrorSent(r.now().Add(-sentKeep).Unix())
+			if r.now().Sub(lastDescribe) >= describeEvery {
+				r.describe(ctx)
+				lastDescribe = r.now()
+			}
 			pub(false)
 		}
 	}
@@ -337,9 +357,19 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 		return ErrNotBridge
 	}
 	want := map[RoomID]string{}
+	from := map[RoomID]Cursor{}
 	for _, rm := range p.Rooms {
 		if rm.Mode == "mirror" || rm.Mode == "twoway" {
 			want[RoomID(rm.Remote)] = rm.Channel
+			switch {
+			case rm.From != "":
+				from[RoomID(rm.Remote)] = Cursor(rm.From)
+			case rm.Since > 0:
+				// No archive: the mirror owns what was written from the
+				// moment the owner named the room, whenever the bridge
+				// first runs; and a later import stops at the same point.
+				from[RoomID(rm.Remote)] = r.ad.CursorAt(time.Unix(rm.Since, 0))
+			}
 		}
 	}
 	r.mu.Lock()
@@ -372,6 +402,15 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 			return err
 		}
 		rm.cursor = Cursor(cur)
+		if rm.cursor == "" && from[rm.id] != "" {
+			// The archive's last message (4.4), or the moment the room was
+			// named: the mirror continues after it, and the cursor is the
+			// bridge's from now.
+			if err := r.st.SetMirrorCursor(r.guild, r.net, string(rm.id), string(from[rm.id])); err != nil {
+				return err
+			}
+			rm.cursor = from[rm.id]
+		}
 		wctx, cancel := context.WithCancel(ctx)
 		rm.cancel, rm.ctx = cancel, wctx
 		go r.work(wctx, rm)
@@ -423,7 +462,11 @@ func (r *Runner) sink(e Event) {
 }
 
 // gap marks every room for a catch-up (4.4).
-func (r *Runner) gap() {
+func (r *Runner) gap() { r.catchAll(true) }
+
+// catchAll has every room catch up; with recheck, also re-read its last
+// days for edits and deletes it may have missed (4.5).
+func (r *Runner) catchAll(recheck bool) {
 	r.mu.Lock()
 	rooms := make([]*room, 0, len(r.rooms))
 	for _, rm := range r.rooms {
@@ -433,6 +476,9 @@ func (r *Runner) gap() {
 	for _, rm := range rooms {
 		rm.mu.Lock()
 		rm.needCatch = true
+		if recheck {
+			rm.reconciled = false
+		}
 		rm.mu.Unlock()
 		rm.poke()
 	}
@@ -512,10 +558,19 @@ func (r *Runner) step(ctx context.Context, rm *room) error {
 	if catch {
 		err := r.catchUp(ctx, rm)
 		rm.mu.Lock()
-		rm.catching = false
+		rm.catching, rm.caught = false, 0
+		again := !rm.reconciled
 		rm.mu.Unlock()
 		if err != nil {
 			return r.requeue(rm, batch, err)
+		}
+		if again {
+			if err := r.reconcile(ctx, rm); err != nil {
+				return r.requeue(rm, batch, err)
+			}
+			rm.mu.Lock()
+			rm.reconciled = true
+			rm.mu.Unlock()
 		}
 	}
 	// A message created and deleted while it waited here is never sent:
@@ -583,8 +638,8 @@ func (r *Runner) requeue(rm *room, rest []Event, err error) error {
 }
 
 // catchUp applies every message after the cursor, a page at a time (4.4,
-// step 2). A room with no cursor starts from its newest message: the
-// owner wanted only what is new (S5 sets cursors from an archive).
+// step 2). A room with no cursor, and none from the archive (syncPolicy),
+// starts from its newest message: the owner wanted only what is new.
 func (r *Runner) catchUp(ctx context.Context, rm *room) error {
 	if rm.cursor == "" {
 		c, err := r.ad.Latest(ctx, rm.id)
@@ -608,6 +663,9 @@ func (r *Runner) catchUp(ctx context.Context, rm *room) error {
 			if err := r.try(rm, e, r.applyMessage); err != nil {
 				return err
 			}
+			rm.mu.Lock()
+			rm.caught++
+			rm.mu.Unlock()
 		}
 		if r.ad.Compare(next, rm.cursor) > 0 {
 			if err := r.st.SetMirrorCursor(r.guild, r.net, string(rm.id), string(next)); err != nil {
@@ -619,6 +677,114 @@ func (r *Runner) catchUp(ctx context.Context, rm *room) error {
 			return nil
 		}
 	}
+}
+
+// reconcile is the re-check of 4.5: it reads the room's messages of the
+// last week, up to the cursor, and compares them with the sent rows of the
+// same stretch. A row whose message Discord no longer has is deleted here;
+// a message edited after the edit last applied is edited here. What it
+// cannot see: a change to a message older than the window or than the
+// sent rows kept (30 days), past the reconcileMax newest of the window
+// (counted from its start), or to an imported (archived) message; and
+// reactions and pins, not yet carried.
+func (r *Runner) reconcile(ctx context.Context, rm *room) error {
+	from := r.ad.CursorAt(r.now().Add(-reconcileWindow))
+	if r.ad.Compare(from, rm.cursor) >= 0 {
+		return nil
+	}
+	seen := map[string]Event{}
+	cur, upto := from, rm.cursor
+	for n := 0; ; {
+		evs, next, done, err := r.ad.History(ctx, rm.id, cur, pageSize)
+		if err != nil {
+			return err
+		}
+		past := false
+		for _, e := range evs {
+			if r.ad.Compare(Cursor(e.ID), rm.cursor) > 0 {
+				past = true
+				break
+			}
+			seen[e.ID] = e
+			n++
+		}
+		if past || done || len(evs) == 0 || r.ad.Compare(next, cur) <= 0 {
+			break
+		}
+		cur = next
+		if n >= reconcileMax {
+			// Only as far as was read: past it, an absence proves nothing.
+			upto = cur
+			break
+		}
+	}
+	rows, err := r.st.MirrorSentInRoom(r.guild, r.net, string(rm.id), string(from), string(upto))
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.Deleted {
+			continue
+		}
+		e, ok := seen[row.Mid]
+		if !ok {
+			if err := r.try(rm, Event{Kind: KindDelete, Room: rm.id, ID: row.Mid}, r.applyDelete); err != nil {
+				return err
+			}
+			continue
+		}
+		if e.Kind == KindMessage && !e.Skip && editedMS(e) > row.Edited {
+			e.Kind = KindEdit
+			if err := r.try(rm, e, r.applyEdit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// describe reads the server's channel list and keeps, for the status, the
+// rooms of a kind that is carried that the policy neither names nor
+// declined: channels made on Discord since (9.3). The owner's device adds
+// them, by itself when the owner said so (Auto "public"), or asks him.
+func (r *Runner) describe(ctx context.Context) {
+	sp, err := r.ad.Describe(ctx)
+	if err != nil {
+		r.logf("mirror: describe: %v", err)
+		return
+	}
+	p := r.core.MirrorPolicy(r.guild, r.net)
+	if p == nil {
+		return
+	}
+	known := map[string]bool{}
+	for _, rm := range p.Rooms {
+		known[rm.Remote] = true
+	}
+	for _, id := range p.Skip {
+		known[id] = true
+	}
+	var out []app.BridgeNewRoom
+	for _, rm := range sp.Rooms {
+		// Forum posts are threads, carried with S6; a forum waits for them.
+		if known[string(rm.ID)] || (rm.Kind != "text" && rm.Kind != "announcement") {
+			continue
+		}
+		name := chronimport.SanitizeName(rm.Name)
+		if name == "" {
+			name = "channel"
+		}
+		if rs := []rune(name); len(rs) > app.MaxBridgeNewName {
+			name = string(rs[:app.MaxBridgeNewName])
+		}
+		out = append(out, app.BridgeNewRoom{Remote: string(rm.ID), Name: name, Kind: rm.Kind, Private: rm.Private})
+		if len(out) == maxNewRooms {
+			break
+		}
+	}
+	r.mu.Lock()
+	r.newRooms = out
+	r.mu.Unlock()
 }
 
 // commit is step 4 of 4.3: the sent row and the cursor, together.
@@ -850,6 +1016,7 @@ func (r *Runner) status() app.BridgeStatus {
 	for n := range r.need {
 		st.Need = append(st.Need, string(n))
 	}
+	st.New = slices.Clone(r.newRooms)
 	rooms := make([]*room, 0, len(r.rooms))
 	for _, rm := range r.rooms {
 		rooms = append(rooms, rm)
@@ -861,7 +1028,7 @@ func (r *Runner) status() app.BridgeStatus {
 	}
 	for _, rm := range rooms {
 		rm.mu.Lock()
-		rs := app.BridgeRoomStatus{State: "live", Last: rm.last, Behind: len(rm.inbox)}
+		rs := app.BridgeRoomStatus{State: "live", Last: rm.last, Behind: len(rm.inbox), Caught: rm.caught}
 		switch {
 		case st.State == "paused" || st.State == "stopped":
 			rs.State = st.State
@@ -884,7 +1051,12 @@ func (r *Runner) status() app.BridgeStatus {
 // statusSig is what decides "something changed" for the publish rate.
 func statusSig(st app.BridgeStatus) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%v|", st.State, st.Need)
+	caught := 0
+	for _, rs := range st.Rooms {
+		caught += rs.Caught
+	}
+	// Catch-up progress counts as a change every 500 messages.
+	fmt.Fprintf(&b, "%s|%v|%d|%d|", st.State, st.Need, len(st.New), caught/500)
 	keys := make([]string, 0, len(st.Rooms))
 	for k := range st.Rooms {
 		keys = append(keys, k)

@@ -116,6 +116,7 @@
   import { syncLayer } from "./lib/navstack.svelte.js";
   import { api } from "./lib/api.js";
   import { tooltip } from "./lib/tooltip.js";
+  import { stateLine } from "./lib/bridgechip.js";
   import { RADAR, liveChannelSet } from "./lib/radar.svelte.js";
   import { PERM, has } from "./lib/perms.js";
   import { LEVELS, levelLabel } from "./lib/notifs.js";
@@ -1394,6 +1395,17 @@
       },
     ]);
   }
+  // The guild's Discord mirror in one line (docs/DISCORD-BRIDGE.md 9.4):
+  // live and when it last synced, or how far the catch-up has come.
+  let bridgeNow = $state(Date.now());
+  const bridgeLine = $derived(
+    S.bridge ? stateLine(S.bridge.policy, S.bridge.status, bridgeNow, activeGuild()?.isOwner ? "You" : "The owner") : null,
+  );
+  $effect(() => {
+    if (!bridgeLine) return;
+    const t = setInterval(() => (bridgeNow = Date.now()), 30_000);
+    return () => clearInterval(t);
+  });
 </script>
 
 <nav class="cols" aria-label="Guilds and channels" bind:clientWidth={colW}>
@@ -1527,6 +1539,14 @@
       </span>
     {/if}
   </div>
+
+  {#if bridgeLine}
+    <button class="bridge-row {bridgeLine.kind}" use:tooltip={bridgeLine.tip} onclick={() => (S.modal = { kind: "bridge" })}>
+      <span class="bridge-dot" aria-hidden="true"></span>
+      <span class="bridge-lbl">{bridgeLine.label}</span>
+      {#if bridgeLine.synced}<span class="bridge-when">{bridgeLine.synced}</span>{/if}
+    </button>
+  {/if}
 
   <!-- Drag-to-reorder is a pointer-only enhancement; keyboard users reorder via
        the row menu's "Move to…", so the drag handlers stay off the a11y tree. -->
@@ -3689,6 +3709,64 @@
   .reach-pop p {
     margin: 0 0 var(--sp-2);
     line-height: 1.45;
+  }
+  .bridge-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: none;
+    margin: 0 10px var(--sp-2);
+    padding: 5px 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    font: inherit;
+    font-size: var(--fs-small);
+    text-align: left;
+    cursor: pointer;
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+    min-width: 0;
+  }
+  .bridge-row .bridge-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .bridge-lbl {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .bridge-when {
+    margin-left: auto;
+    flex: none;
+    opacity: 0.8;
+  }
+  .bridge-row.live {
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 12%, transparent);
+  }
+  .bridge-row.waiting,
+  .bridge-row.problem {
+    color: var(--warn-text);
+    background: color-mix(in srgb, var(--warn) 14%, transparent);
+  }
+  .bridge-row.offline .bridge-dot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px currentColor;
+  }
+  .bridge-row.catching .bridge-dot {
+    background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+    box-shadow: inset 0 0 0 1.5px currentColor;
+  }
+  .bridge-row.paused .bridge-dot {
+    border-radius: 0;
+    width: 6px;
+    background: linear-gradient(90deg, currentColor 33%, transparent 33% 66%, currentColor 66%);
   }
   .jump-row {
     display: flex;

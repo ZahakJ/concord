@@ -565,6 +565,64 @@ its own (S12) and is needed only for the third row of 5.1. Until it exists a
 gap over the threshold is still mirrored on the live path, at the paced rate
 and with a warning of how long it will take; nothing is skipped.
 
+### 5.5 As built in S5
+
+**Where the mirror starts.** The owner's device reads the newest page of each
+archived channel and signs the highest Discord id on it into the room as
+`from` (`ArchiveCursors`, `BridgeRoom.From`). The bridge reads it once, for a
+room it holds no cursor for, and continues with the next message; after that
+its own cursor rules. A room named without an archive starts at the last
+Discord id before the moment it was named (`since`), whenever the bridge
+first runs, so nothing written between naming it and starting the bridge is
+lost. An archive whose newest page holds no ids gives no cursor; the form
+says so and leaves that channel out. Reading the cursor from the export
+instead (MIGRATION-DISCORD 2.11) is not built yet.
+
+**Imports beside the mirror.** In every channel the policy carries, an import
+keeps only messages at or before where the mirror took over: `from`, or the
+id of the moment in `since`. The mirror has every message after it. The two
+share Discord's message ids as their key, so an import made again while the
+mirror runs refreshes the history before that point and adds no second copy
+of anything mirrored (`SkippedMirrored` counts what it left out). A message
+the export holds without an id is placed by its time.
+
+**Channels made on Discord.** The bridge reads the server's channel list at
+start and every fifteen minutes, and reports in its status each text or
+announcement channel the policy neither names nor declined (`new`, at most
+50). On the owner's devices, with `auto` set to `public`, every one that is
+not private on Discord is added by itself: the channel is made here under an
+id derived from the Discord channel's, so two of the owner's devices make the
+same channel, and the room starts at the Discord channel's own id, before any
+message in it. Private channels, and every channel under `ask`, wait on the
+Discord page with **Mirror** and **Skip**; a skipped channel goes in the
+policy's `skip` list and is not offered again. Threads and forum posts are
+not carried before S6; a forum is not offered until then. A channel is added
+only while one of the owner's devices is online to sign it.
+
+**Edits and deletes made while the bridge was off.** After a start, a
+resume and a reconnect that was not a clean resume, each room's last seven
+days up to its cursor are read again, at most 3,000 messages, and compared
+with what was sent: a message Discord no longer has is deleted here, and one
+edited later than the edit last applied is edited here. Not seen: a change to
+a message older than the seven days; past the 3,000th message of the window;
+to a message whose record was pruned (after 30 days); to an imported
+message, which only a new import refreshes; and reactions and pins, which
+are not carried yet. **Re-check this channel** over a chosen range is not
+built yet.
+
+**What members see.** The channel list carries the guild's line: *Live from
+Discord · synced 2 min ago*, *Catching up: 3,214 messages in 41 channels*
+(counted as the catch-up applies them; Discord does not say how many are
+left), *Mirror paused*, *Mirror offline · 2 h*. A mirrored channel's header
+carries the same state as a chip, and its composer is replaced by one line:
+*This channel is mirrored from Discord. The conversation is there for now.*
+Both open the Discord page: its state, the channels, and for the owner
+**Pause** or **Resume**, the new channels and what happens to the next ones.
+Pausing is a new edition of the policy with its time (`pausedAt`); every
+member's chip says so at once, before the bridge's own status does. The
+first notice, the persona link table and the full wizard are not built in
+S5.
+
 ## 6. Untrusted content and media **[security review]**
 
 Everything that arrives from Discord was written by people who are not

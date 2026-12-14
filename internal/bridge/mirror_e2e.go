@@ -18,7 +18,7 @@ import (
 // are bytes in every binary built with the tag (a switch on short constants
 // compiles to integer compares): the release targets grep for them and refuse
 // such a binary.
-var e2eHookNames = []string{"E2ESendMirrored", "E2EForgeMirrored", "E2EPublishPersona"}
+var e2eHookNames = []string{"E2ESendMirrored", "E2EForgeMirrored", "E2EPublishPersona", "E2EPublishBridgeStatus"}
 
 func init() {
 	e2eDispatch = func(b *Bridge, method string, args []json.RawMessage) (any, bool, error) {
@@ -54,6 +54,16 @@ func init() {
 				return nil, true, err
 			}
 			return nil, true, svc.PublishPersona(argStr(args, 0), in)
+		case "E2EPublishBridgeStatus":
+			svc, err := b.service()
+			if err != nil {
+				return nil, true, err
+			}
+			var st appsvc.BridgeStatus
+			if err := json.Unmarshal([]byte(argStr(args, 0)), &st); err != nil {
+				return nil, true, err
+			}
+			return nil, true, svc.PublishBridgeStatus(st)
 		}
 		return nil, false, nil
 	}

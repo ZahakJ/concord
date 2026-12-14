@@ -73,6 +73,12 @@ type BridgeRoom struct {
 	Local   bool   `json:"local"`
 	Since   int64  `json:"since"`
 	Until   int64  `json:"until,omitempty"`
+	// From is the remote id of the last message the guild's archive holds
+	// for this room, read from the archive's newest page on the owner's
+	// device (4.4): the mirror starts with the message after it. Empty when
+	// the owner wanted only what is new. The bridge reads it once, for a room
+	// it has no cursor for; after that its own cursor rules.
+	From string `json:"from,omitempty"`
 }
 
 // FormerBridge is a bridge the owner replaced. Its origins written at or
@@ -98,6 +104,13 @@ type BridgePolicy struct {
 	// OffAt is when the owner turned the bridge off (unix seconds), set with
 	// state "off" and only then. Origins dated after it are not honoured.
 	OffAt     int64          `json:"offAt,omitempty"`
+	// PausedAt is when the owner paused the mirror (unix seconds), kept
+	// across editions while it stays paused; zero otherwise, and in a
+	// paused edition signed before it existed. Shown on the chip.
+	PausedAt int64 `json:"pausedAt,omitempty"`
+	// Skip names remote channels the owner declined to mirror, so a
+	// channel made on Discord is offered once, not at every status.
+	Skip []string `json:"skip,omitempty"`
 	Rooms     []BridgeRoom   `json:"rooms"`
 	Former    []FormerBridge `json:"former,omitempty"`
 	Auto      string         `json:"auto"` // ask | public | never
@@ -152,6 +165,9 @@ func validBridgePolicy(p BridgePolicy, guildID string) bool {
 	if p.SpaceName == "" || chronimport.SanitizeName(p.SpaceName) != p.SpaceName {
 		return false
 	}
+	if p.PausedAt < 0 || p.PausedAt > maxBridgeTime || (p.State != "paused" && p.PausedAt != 0) {
+		return false
+	}
 	switch p.State {
 	case "on", "paused":
 		if p.OffAt != 0 {
@@ -185,8 +201,15 @@ func validBridgePolicy(p BridgePolicy, guildID string) bool {
 	default:
 		return false
 	}
-	if len(p.Rooms) > maxBridgeRooms {
+	if len(p.Rooms) > maxBridgeRooms || len(p.Skip) > maxBridgeRooms {
 		return false
+	}
+	seenSkip := make(map[string]bool, len(p.Skip))
+	for _, id := range p.Skip {
+		if !snowflakeRe.MatchString(id) || seenSkip[id] {
+			return false
+		}
+		seenSkip[id] = true
 	}
 	seenCh := make(map[string]bool, len(p.Rooms))
 	seenRemote := make(map[string]bool, len(p.Rooms))
@@ -194,10 +217,13 @@ func validBridgePolicy(p BridgePolicy, guildID string) bool {
 		if !validEntityID(r.Channel) || seenCh[r.Channel] {
 			return false
 		}
-		if !snowflakeRe.MatchString(r.Remote) || seenRemote[r.Remote] {
+		if !snowflakeRe.MatchString(r.Remote) || seenRemote[r.Remote] || seenSkip[r.Remote] {
 			return false
 		}
 		if r.Since < 0 || r.Since > maxBridgeTime {
+			return false
+		}
+		if r.From != "" && !snowflakeRe.MatchString(r.From) {
 			return false
 		}
 		switch r.Mode {
@@ -442,6 +468,8 @@ type BridgePolicyInput struct {
 	// replaced bridge stays believed for what it dates before it was
 	// replaced, and it dates its own rows.
 	Forget []string `json:"forget,omitempty"`
+	// Skip: remote channels declined (BridgePolicy.Skip).
+	Skip []string `json:"skip,omitempty"`
 }
 
 // SetBridgePolicy signs and publishes a new edition of the guild's bridge
@@ -509,7 +537,7 @@ func (s *Service) signBridgePolicy(guildID string, key []byte, in BridgePolicyIn
 	p := BridgePolicy{
 		V: bridgePolicyVersion, Guild: guildID, Seq: seq, Bridge: key,
 		Net: in.Net, Space: in.Space, SpaceName: in.SpaceName, State: in.State,
-		Rooms: rooms, Former: formerBridges(cur, key, s.id.PublicKey(), now, in.Forget), Auto: in.Auto,
+		Rooms: rooms, Skip: in.Skip, Former: formerBridges(cur, key, s.id.PublicKey(), now, in.Forget), Auto: in.Auto,
 		Signer: self, SignerKey: s.id.PublicKey(),
 	}
 	if p.State == "off" {
@@ -517,6 +545,12 @@ func (s *Service) signBridgePolicy(guildID string, key []byte, in BridgePolicyIn
 		p.OffAt = now
 		if cur != nil && cur.State == "off" && cur.OffAt > 0 {
 			p.OffAt = cur.OffAt
+		}
+	}
+	if p.State == "paused" {
+		p.PausedAt = now
+		if cur != nil && cur.State == "paused" && cur.PausedAt > 0 {
+			p.PausedAt = cur.PausedAt
 		}
 	}
 	if !validBridgePolicy(p, guildID) {
@@ -605,7 +639,9 @@ type BridgePolicyView struct {
 	SpaceName string       `json:"spaceName"`
 	State     string       `json:"state"`
 	OffAt     int64        `json:"offAt,omitempty"`
+	PausedAt  int64        `json:"pausedAt,omitempty"`
 	Rooms     []BridgeRoom `json:"rooms"`
+	Skip      []string     `json:"skip,omitempty"`
 	Former    []FormerView `json:"former,omitempty"`
 	Auto      string       `json:"auto"`
 	Signer    string       `json:"signer"`
@@ -627,7 +663,7 @@ func (s *Service) BridgePolicyFor(guildID, net string) *BridgePolicyView {
 	}
 	v := &BridgePolicyView{
 		Seq: p.Seq, Bridge: identity.FingerprintOf(p.Bridge), Net: p.Net, SpaceName: p.SpaceName,
-		State: p.State, OffAt: p.OffAt, Rooms: append([]BridgeRoom(nil), p.Rooms...), Auto: p.Auto, Signer: p.Signer,
+		State: p.State, OffAt: p.OffAt, PausedAt: p.PausedAt, Rooms: append([]BridgeRoom(nil), p.Rooms...), Skip: append([]string(nil), p.Skip...), Auto: p.Auto, Signer: p.Signer,
 	}
 	for _, f := range p.Former {
 		v.Former = append(v.Former, FormerView{Bridge: identity.FingerprintOf(f.Key), Until: f.Until})

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/discord"
 	"github.com/ZahakJ/concord/internal/mirror"
@@ -158,5 +160,39 @@ func TestFetchOnlyFromFileHosts(t *testing.T) {
 		if _, err := a.Fetch(context.Background(), mirror.MediaRef{URL: u}, io.Discard, 1); !errors.Is(err, mirror.ErrHostRefused) {
 			t.Fatalf("%s: %v", u, err)
 		}
+	}
+}
+
+// TestCursorAtAgreesWithTheImport: the bridge starts a room named without
+// an archive at CursorAt(since), and an import beside it stops at the same
+// id (app.discordIDAt, whose test holds the same number).
+func TestCursorAtAgreesWithTheImport(t *testing.T) {
+	if got := CursorAt(time.Unix(1797120400, 0)); got != "1581462323199999999" {
+		t.Fatalf("CursorAt = %s", got)
+	}
+	// A message in that very millisecond is after it; one a millisecond
+	// before is not.
+	at := uint64(1797120400000-discordEpoch) << 22
+	if Compare(mirror.Cursor(fmt.Sprint(at)), CursorAt(time.Unix(1797120400, 0))) <= 0 ||
+		Compare(mirror.Cursor(fmt.Sprint(at-1<<22)), CursorAt(time.Unix(1797120400, 0))) > 0 {
+		t.Fatal("CursorAt does not split the millisecond")
+	}
+	if CursorAt(time.Unix(0, 0)) != "0" {
+		t.Fatal("before Discord's epoch")
+	}
+}
+
+func TestRoomKindsAndPrivacy(t *testing.T) {
+	const space = "1101234567890123456"
+	for typ, want := range map[int]string{0: "text", 2: "", 4: "", 5: "announcement", 11: "", 15: "forum"} {
+		if got := roomKind(typ); got != want {
+			t.Fatalf("type %d: %q, want %q", typ, got, want)
+		}
+	}
+	open := discord.Channel{ID: "1", Overwrites: []discord.Overwrite{{ID: space, Type: 0, Allow: "1024"}}}
+	closed := discord.Channel{ID: "2", Overwrites: []discord.Overwrite{{ID: space, Type: 0, Deny: "1024"}}}
+	roleOnly := discord.Channel{ID: "3", Overwrites: []discord.Overwrite{{ID: "99", Type: 0, Deny: "1024"}}}
+	if private(open, space) || !private(closed, space) || private(roleOnly, space) {
+		t.Fatal("privacy read wrong")
 	}
 }

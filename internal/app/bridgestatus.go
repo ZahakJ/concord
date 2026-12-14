@@ -9,7 +9,9 @@ import (
 	"regexp"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/store"
 )
@@ -51,7 +53,26 @@ type BridgeRoomStatus struct {
 	State  string `json:"state"`
 	Last   int64  `json:"last,omitempty"`
 	Behind int    `json:"behind,omitempty"`
+	// Caught is how many messages the catch-up in progress has applied.
+	Caught int `json:"caught,omitempty"`
 }
+
+// BridgeNewRoom is a remote channel the policy neither names nor declined:
+// made on Discord since the mirror started (9.3). The owner's device adds
+// it (AdoptBridgeRoom), by itself when the policy's Auto is "public" and
+// the channel is not private.
+type BridgeNewRoom struct {
+	Remote  string `json:"remote"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"` // text | announcement
+	Private bool   `json:"private,omitempty"`
+}
+
+// MaxBridgeNewName bounds a new room's name, in runes.
+const MaxBridgeNewName = 100
+
+// maxBridgeNewRooms bounds the list in one status.
+const maxBridgeNewRooms = 50
 
 // BridgeStatus is the record.
 type BridgeStatus struct {
@@ -64,6 +85,7 @@ type BridgeStatus struct {
 	Last     int64                       `json:"last,omitempty"`
 	Rooms    map[string]BridgeRoomStatus `json:"rooms,omitempty"`
 	Need     []string                    `json:"need,omitempty"`
+	New      []BridgeNewRoom             `json:"new,omitempty"`
 }
 
 type bridgeStatusRecord struct {
@@ -100,9 +122,23 @@ func validBridgeStatus(st BridgeStatus, guildID string) bool {
 		return false
 	}
 	for ch, r := range st.Rooms {
-		if !validEntityID(ch) || !bridgeStates[r.State] || r.Last < 0 || r.Last > maxBridgeTime || r.Behind < 0 || r.Behind > 1<<30 {
+		if !validEntityID(ch) || !bridgeStates[r.State] || r.Last < 0 || r.Last > maxBridgeTime || r.Behind < 0 || r.Behind > 1<<30 ||
+			r.Caught < 0 || r.Caught > 1<<30 {
 			return false
 		}
+	}
+	if len(st.New) > maxBridgeNewRooms {
+		return false
+	}
+	seenNew := map[string]bool{}
+	for _, n := range st.New {
+		if !snowflakeRe.MatchString(n.Remote) || seenNew[n.Remote] || (n.Kind != "text" && n.Kind != "announcement") {
+			return false
+		}
+		if n.Name == "" || utf8.RuneCountInString(n.Name) > MaxBridgeNewName || chronimport.SanitizeName(n.Name) != n.Name {
+			return false
+		}
+		seenNew[n.Remote] = true
 	}
 	seen := map[string]bool{}
 	for _, n := range st.Need {
@@ -226,6 +262,7 @@ func (s *Service) applyBridgeStatusMeta(guildID string, m guildMeta) {
 	}
 	if ok {
 		s.emitGuildUpdate()
+		go s.autoAdoptBridgeRooms(guildID)
 	}
 }
 
@@ -300,6 +337,7 @@ type MirrorState interface {
 	SetMirrorCursor(guild, net, room, cursor string) error
 	MirrorSent(guild, net, mid string) (store.MirrorSentRow, bool, error)
 	MirrorCommit(r store.MirrorSentRow, cursor string) error
+	MirrorSentInRoom(guild, net, room, after, upto string) ([]store.MirrorSentRow, error)
 	PruneMirrorSent(cutoff int64) error
 	AddMirrorSkipped(k store.MirrorSkip) error
 	MirrorSkipped(guild string) ([]store.MirrorSkip, error)

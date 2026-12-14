@@ -102,6 +102,10 @@ type ChatImportResult struct {
 
 	Imported         int64 `json:"imported"`
 	SkippedByPolicy  int64 `json:"skippedByPolicy"`
+	// SkippedMirrored is messages the guild's Discord mirror carries: those
+	// after where it started in a mirrored channel (mirrorCuts). An import
+	// beside a running mirror adds what came before, never a second copy.
+	SkippedMirrored int64 `json:"skippedMirrored,omitempty"`
 	SkippedMalformed int64 `json:"skippedMalformed"`
 	// SkippedDuplicates is messages that two overlapping files of one channel
 	// both held; each is imported once.
@@ -474,6 +478,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		read:     map[string]bool{},
 		byChannel: make(map[string][]chronicleMessage,
 			len(plan.channels)),
+		mirrorCuts: s.mirrorCuts(guildID),
 	}
 	// Importing again into a guild that carries an archive: each message's
 	// files as that archive holds them, by source message id, so a file that
@@ -548,6 +553,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		Source:                source,
 		Imported:              acc.imported64(),
 		SkippedByPolicy:       acc.skippedPolicy,
+		SkippedMirrored:       acc.skippedMirrored,
 		SkippedMalformed:      stats.Malformed,
 		SkippedDuplicates:     stats.Duplicates,
 		SkippedNotices:        stats.Notices,
@@ -1014,6 +1020,10 @@ type importAccumulator struct {
 
 	count         int64
 	skippedPolicy int64
+	// mirrorCuts is, per source channel the mirror carries, the last id
+	// the import may take; skippedMirrored counts what it left out.
+	mirrorCuts      map[string]string
+	skippedMirrored int64
 	sealed        int
 	sealedBytes   int64
 	placeholders  int64
@@ -1137,6 +1147,10 @@ func (s *Service) appendImported(acc *importAccumulator, pc *plannedChannel, m *
 	}
 	if !acc.policy.InRange(nano) {
 		acc.skippedPolicy++
+		return
+	}
+	if cut, ok := acc.mirrorCuts[pc.source.ID]; ok && mirrorOwns(cut, m.ID, nano) {
+		acc.skippedMirrored++
 		return
 	}
 

@@ -694,11 +694,17 @@ export class App {
     return this;
   }
 
-  async openChannel(name, guild) {
+  // readOnly: the channel has no composer (one mirrored from Discord), so
+  // what is waited for is its read-only line instead.
+  async openChannel(name, guild, { readOnly = false } = {}) {
     if (guild) await this.openGuild(guild);
     const re = new RegExp(`^\\s*#?\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`);
     const row = this.page.locator(".channel").filter({ hasText: re }).first();
     await row.click();
+    if (readOnly) {
+      await this.page.locator(".locked-strip").first().waitFor({ timeout: 15000 });
+      return this;
+    }
     await waitFor(async () => (await this.composer().getAttribute("placeholder"))?.includes(name), {
       timeout: 15000,
       message: `the composer to target #${name}`,

@@ -15,6 +15,7 @@
   import { applyFormat as formatField, chordFor, isFormatBarChord, replaceRange } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
   import { setPostLocked } from "./lib/postactions.svelte.js";
+  import { mirrorOnlyNote } from "./lib/bridgechip.js";
   import { sendText as outSendText, sendAttachment as outSendAttachment } from "./lib/outbox.svelte.js";
   import { nativePicture } from "./lib/postdraft.js";
   import { makePoster } from "./lib/poster.js";
@@ -247,6 +248,7 @@
     return () => clearTimeout(muteTimer);
   });
   const muted = $derived(myMutedUntil > mutedNow);
+  const mirrorNote = $derived(S.bridge ? mirrorOnlyNote(S.bridge.policy, ch?.id) : "");
   const lockedNote = $derived.by(() => {
     if (evicted === "banned") return "You were banned from this guild.";
     if (evicted) return "You're no longer a member of this guild.";
@@ -257,7 +259,8 @@
     // every honest app refuses the post, so the composer does not pretend.
     if (ch?.readOnly) return "You can read but not post here";
     if (!canPostHere) return "Only moderators can post here";
-    return "";
+    // Mirrored from Discord and not open to posting here (DISCORD-BRIDGE 9.4).
+    return mirrorNote;
   });
 
   // Touch layout: hide the desktop formatting toolbar (it can't hover-reveal on
@@ -2469,7 +2472,7 @@
          replaces is the same height, so the feed does not jump when you walk
          into one. -->
     <div class="locked-strip" role="status">
-      <Icon name={evicted ? "door" : closedPost ? "lock" : muted ? "micOff" : ch?.readOnly ? "eye" : "megaphone"} size={14} />
+      <Icon name={evicted ? "door" : closedPost ? "lock" : muted ? "micOff" : ch?.readOnly || mirrorNote ? "eye" : "megaphone"} size={14} />
       <span>{lockedNote}</span>
       {#if closedPost && canReopen}
         <button class="primary reopen" onclick={reopenPost}>Reopen</button>

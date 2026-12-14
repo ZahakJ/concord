@@ -3231,6 +3231,13 @@ func (s *Service) SetNickname(guildID, nick string) error {
 // the other members so they add it too. ctype is "" (text), "voice", or
 // "announcement"; category is a category ID or "".
 func (s *Service) CreateChannel(guildID, name, ctype, category string) (domain.Channel, error) {
+	return s.createChannelWithID(guildID, domain.NewID(), name, ctype, category)
+}
+
+// createChannelWithID is CreateChannel under a given id: the bridge's rooms
+// take derived ids (bridgeChannelID), so two of the owner's devices adding
+// the same Discord channel make one channel, not two.
+func (s *Service) createChannelWithID(guildID, id, name, ctype, category string) (domain.Channel, error) {
 	if err := s.mintBarred(guildID); err != nil { // see issueGovOp
 		return domain.Channel{}, err
 	}
@@ -3259,7 +3266,7 @@ func (s *Service) CreateChannel(guildID, name, ctype, category string) (domain.C
 	}
 
 	ch := domain.Channel{
-		ID: domain.NewID(), GuildID: guildID, Name: strings.TrimSpace(name),
+		ID: id, GuildID: guildID, Name: strings.TrimSpace(name),
 		Type: ctype, Category: category, Position: pos,
 	}
 	s.addChannel(guildID, ch)
