@@ -139,7 +139,7 @@ test("who can see a channel: one clear editor, the header says it, the member li
   });
   await page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
   await dlg.getByRole("button", { name: /^Channels/ }).click();
-  const list = dlg.locator(".groups");
+  const list = dlg.locator(".col");
   await list.locator('[data-channel="random"]').waitFor();
   assert.match(await list.locator('[data-channel="general"] .k-meta').innerText(), /Everyone except bots/);
   await page.waitForTimeout(300);
@@ -151,7 +151,7 @@ test("who can see a channel: one clear editor, the header says it, the member li
   const gi = before.indexOf("general");
   const ri = before.indexOf("random");
   assert.ok(gi >= 0 && ri >= 0, `both listed: ${before}`);
-  await dlg.getByRole("button", { name: "Reorder channels" }).click();
+  await dlg.getByRole("button", { name: "Reorder", exact: true }).click();
   await list.getByRole("button", { name: "Move #general", exact: true }).focus();
   if (gi < ri) {
     await page.keyboard.press("ArrowDown");
@@ -204,7 +204,7 @@ test("who can see a channel: one clear editor, the header says it, the member li
   await l.closeModals();
   await l.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
   await l.dialog().getByRole("button", { name: /^Channels/ }).click();
-  await l.dialog().locator(".rows").first().waitFor();
+  await l.dialog().locator(".col .k-row").first().waitFor();
   await l.page.waitForTimeout(300);
   await shot(l, "light guild channels");
 });

@@ -23,10 +23,10 @@
     openProfilePopover,
   } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
-  import { PERM, PERM_LIST, has } from "../lib/perms.js";
+  import { PERM, has } from "../lib/perms.js";
   import { moderationItems } from "../lib/moderation.svelte.js";
   import { haptic } from "../lib/touch.js";
-  import { ListRow, FilterChips, SearchField, SelectBar } from "../lib/kit/index.js";
+  import { ListRow, FilterChips, SearchField, SelectBar, ToolButton } from "../lib/kit/index.js";
   import { syncLayer } from "../lib/navstack.svelte.js";
 
   let { onClose } = $props();
@@ -39,7 +39,6 @@
   let sortDir = $state(1);
   let roleFilter = $state(""); // "" all · a role id · "none" · a permission bit
   let picked = $state(new Set());
-  let bulkRoleID = $state("");
   let busy = $state(false);
 
   const roles = $derived(S.roles || []);
@@ -121,8 +120,15 @@
   // mode, entered by a long-press, with an action bar in place of the search;
   // outside it a tap opens the member's actions and no checkbox is drawn.
   const phone = $derived(S.isMobile);
-  const selecting = $derived(phone && picked.size > 0);
-  syncLayer("members-select", () => selecting, () => (picked = new Set()));
+  // Select mode: a long-press on a phone, the Select button on desktop. The
+  // checkbox column and the action bar exist only while it is on.
+  let selectMode = $state(false);
+  const selecting = $derived(picked.size > 0 || selectMode);
+  function leaveSelect() {
+    picked = new Set();
+    selectMode = false;
+  }
+  syncLayer("members-select", () => selecting, leaveSelect);
   function longRow(m, el) {
     if (!canAssign) return rowMenu(el, m);
     haptic("medium");
@@ -188,65 +194,19 @@
 <RailShell title="Members" wide {onClose}>
   {#if selecting}
     <!-- The contextual action bar: it stands where the search was. -->
-    <SelectBar count={picked.size} total={rows.length} onAll={toggleAll} onClose={() => (picked = new Set())}>
+    <SelectBar count={picked.size} total={rows.length} onAll={toggleAll} onClose={leaveSelect}>
       <button class="k-act" disabled={busy || !roles.length} onclick={(e) => roleMenu(e.currentTarget, true)}>Give role</button>
       <button class="k-act" disabled={busy || !roles.length} onclick={(e) => roleMenu(e.currentTarget, false)}>Take role</button>
     </SelectBar>
   {:else if phone}
     <SearchField bind:value={q} label="Search members" />
   {:else}
-  <div class="bar">
-    <label class="search">
-      <Icon name="search" size={14} />
-      <input
-        bind:value={q}
-        placeholder="Search name or fingerprint"
-        aria-label="Search members"
-        data-no-initial-focus
-      />
-    </label>
-    <div class="filt">
-      <Select
-        label="Filter members"
-        value={roleFilter}
-        onPick={(v) => (roleFilter = v)}
-        options={[
-          { value: "", label: `Everyone (${S.members.length})` },
-          { value: "none", label: "No role" },
-          ...roles.map((r) => ({ value: r.id, label: r.name })),
-          ...PERM_LIST.map((p) => ({ value: `perm:${p.bit}`, label: `Can ${p.label.toLowerCase()}` })),
-        ]}
-      />
-    </div>
-  </div>
-
-  {/if}
-  {#if phone}
-  <!-- Kept under the action bar too, so the sheet does not jump. -->
-    <FilterChips label="Filter members" options={chips} value={roleFilter} onPick={(v) => (roleFilter = v)} />
-  {/if}
-
-  {#if canAssign && picked.size > 0 && !phone}
-    <!-- The bulk bar only exists while a selection does; a permanently parked
-         row of disabled controls reads as broken. -->
-    <div class="bulk" role="group" aria-label="Bulk role actions">
-      <strong>{picked.size} selected</strong>
-      <Select
-        label="Role to grant or revoke"
-        placeholder="Choose a role…"
-        value={bulkRoleID}
-        onPick={(v) => (bulkRoleID = v)}
-        options={[{ value: "", label: "Choose a role…" }, ...roles.map((r) => ({ value: r.id, label: r.name }))]}
-      />
-      <button class="primary" disabled={busy || !bulkRoleID} onclick={() => bulkRole(bulkRoleID, true)}>
-        Grant
-      </button>
-      <button class="ghost" disabled={busy || !bulkRoleID} onclick={() => bulkRole(bulkRoleID, false)}>
-        Revoke
-      </button>
-      <button class="ghost" onclick={() => (picked = new Set())}>Clear</button>
+    <div class="bar">
+      <div class="bar-s"><SearchField bind:value={q} label="Search members" /></div>
+      {#if canAssign}<ToolButton icon="check" label="Select" onclick={() => (selectMode = true)} />{/if}
     </div>
   {/if}
+  <FilterChips label="Filter members" options={chips} value={roleFilter} onPick={(v) => (roleFilter = v)} />
 
   {#if !rows.length}
     <p class="muted empty">
@@ -280,7 +240,7 @@
       <table class="tbl">
         <thead>
           <tr>
-            {#if canAssign}
+            {#if canAssign && selecting}
               <th class="pick">
                 <input
                   type="checkbox"
@@ -294,13 +254,13 @@
             <th><button class="sortbtn" onclick={() => sortBy("roles")}>Roles{sortKey === "roles" ? (sortDir > 0 ? " ↑" : " ↓") : ""}</button></th>
             <th><button class="sortbtn" onclick={() => sortBy("rank")}>Standing{sortKey === "rank" ? (sortDir > 0 ? " ↑" : " ↓") : ""}</button></th>
             <th class="fpr"><button class="sortbtn" onclick={() => sortBy("fpr")}>Fingerprint{sortKey === "fpr" ? (sortDir > 0 ? " ↑" : " ↓") : ""}</button></th>
-            <th class="act">Actions</th>
+            <th class="act"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
           {#each rows as m (m.fingerprint)}
             <tr class:sel={picked.has(m.fingerprint)} data-menu-row>
-              {#if canAssign}
+              {#if canAssign && selecting}
                 <td class="pick">
                   <input
                     type="checkbox"
@@ -329,8 +289,6 @@
                       <span class="pill" style="--rc:{r.color || 'var(--accent)'}">{r.name}</span>
                     {/if}
                   {/each}
-                {:else}
-                  <span class="none">—</span>
                 {/if}
               </td>
               <td class="rank">
@@ -375,70 +333,19 @@
     gap: var(--sp-2);
     align-items: center;
   }
+  .bar-s {
+    flex: 1;
+    min-inline-size: 0;
+  }
   /* Fixed, not content-sized: a picker that resizes the search box beside it
      every time you change the filter is a moving target. */
-  .filt {
-    flex: none;
-    width: 172px;
-  }
   /* Same species as the filter beside it (Select's .pick) and as every other
      field: a recessed well, quiet hairline. The inner <input> must not wear
      the global 3px accent halo — that halo plus this label's own border was
      a selected-looking ring around the search the moment the dialog opened
      (Modal focuses the first field). */
-  .search {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: 32px;
-    padding: 0 12px;
-    background: var(--bg-input);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    color: var(--text-faint);
-    transition:
-      border-color var(--dur-standard) ease,
-      background var(--dur-standard) ease;
-  }
-  .search:focus-within {
-    border-color: var(--accent-hover);
-  }
-  .search input {
-    flex: 1;
-    width: auto;
-    min-width: 0;
-    border: 0;
-    background: transparent;
-    box-shadow: none;
-    padding: 7px 0;
-  }
-  .search input:focus,
-  .search input:focus-visible {
-    outline: none;
-    border: 0;
-    box-shadow: none;
-    background: transparent;
-  }
-  .bulk {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-    padding: 8px 10px;
-    background: var(--bg-3);
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-small);
-  }
   /* The role picker in the bulk bar is one control among four in a tight row;
      it takes the width it needs and no more. */
-  .bulk :global(.menu-root) {
-    min-width: 160px;
-  }
-  .bulk button {
-    padding: 5px 11px;
-    font-size: var(--fs-small);
-  }
   /* The scroller is the WRAPPER, not the table: `overflow` on a flex child
      zeroes its automatic minimum size, which is how a table inside a sheet
      collapsed to an 8px sliver once before.
@@ -515,11 +422,6 @@
   @media (max-width: 768px) {
     .bar {
       flex-wrap: wrap;
-    }
-    .search,
-    .filt {
-      flex: 1 1 100%;
-      width: 100%;
     }
   }
   table {
@@ -611,9 +513,6 @@
     border-radius: 50%;
     background: var(--rc);
     vertical-align: 1px;
-  }
-  .none {
-    color: var(--text-faint);
   }
   .badge {
     display: inline-block;

@@ -2,7 +2,7 @@
   // StickyBar — the bar that stays at the top of a long list while it scrolls
   // (docs/SETTINGS-DESIGN.md §Kit): search, filters, the list's one action.
   // It pins just under the dialog's own title strip, whatever that strip's
-  // height is on this platform.
+  // height is on this platform, and starts 12px under it (the pane's gap).
   let { children } = $props();
 
   function pin(node) {
@@ -27,7 +27,7 @@
     flex-direction: column;
     gap: var(--sp-2);
     margin-inline: calc(-1 * var(--dlg-pad, var(--sp-4)));
-    padding-block: var(--sp-2);
+    padding-block: 0 var(--sp-2);
     padding-inline: var(--dlg-pad, var(--sp-4));
     background: var(--bg-elevated);
   }

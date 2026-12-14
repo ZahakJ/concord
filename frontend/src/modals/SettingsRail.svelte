@@ -123,11 +123,14 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-4) var(--sp-3);
+    padding: var(--sp-4) var(--sp-3) var(--sp-6);
     background: color-mix(in srgb, var(--bg-1) 55%, var(--bg-elevated));
     border-right: 1px solid var(--hairline);
     overflow-y: auto;
     overscroll-behavior: contain;
+    /* Fade the scroll edge, so a rail longer than the box says it goes on. */
+    -webkit-mask-image: linear-gradient(to top, transparent 0, black var(--sp-6));
+    mask-image: linear-gradient(to top, transparent 0, black var(--sp-6));
   }
   .who {
     display: flex;

@@ -1,10 +1,13 @@
 <script>
   // SelectBar — the contextual action bar of select mode (docs/SETTINGS-
   // DESIGN.md §Kit). It stands where the search was: close, the count, then
-  // the actions (text buttons, at most three, plus All/None). Back leaves the
-  // mode before it leaves the page (the caller registers the layer).
+  // at most two text actions plus All/None; anything further goes in `more`
+  // (an overflow menu), so the bar fits 390px in German or Arabic. Back
+  // leaves the mode before it leaves the page (the caller registers the
+  // layer).
   import Icon from "../../Icon.svelte";
-  let { count, total, onAll, onClose, children } = $props();
+  import { openContextMenu } from "../state.svelte.js";
+  let { count, total, onAll, onClose, more = null, children } = $props();
 </script>
 
 <div class="k-cab" role="toolbar" aria-label="Selection">
@@ -12,6 +15,9 @@
   <strong class="k-cnt">{count} selected</strong>
   {#if onAll}<button class="k-act" onclick={onAll}>{count === total ? "None" : "All"}</button>{/if}
   {@render children?.()}
+  {#if more?.length}
+    <button class="k-x" aria-label="More actions" onclick={(e) => openContextMenu({ preventDefault() {} }, more, { anchorEl: e.currentTarget })}><Icon name="dots" size={18} /></button>
+  {/if}
 </div>
 
 <style>

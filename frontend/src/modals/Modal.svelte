@@ -556,8 +556,10 @@
   .dialog.railed {
     --dlg-pad: var(--sp-6);
     width: 900px;
-    height: min(700px, calc(90 * var(--vh)));
-    height: min(700px, calc(90 * var(--dvh)));
+    /* 800 at a 900px window: the guild rail's last entry used to be cut
+       mid-glyph at 700 (docs/SETTINGS-DESIGN.md, nothing overflows). */
+    height: min(800px, calc(90 * var(--vh)));
+    height: min(800px, calc(90 * var(--dvh)));
     max-height: none;
     padding: 0;
     gap: 0;

@@ -31,6 +31,13 @@ test("settings inventory", async ({ world, step, log }) => {
         if (out) {
           fs.mkdirSync(out, { recursive: true });
           await page.screenshot({ path: path.join(out, f) });
+          // RTL is a gate on every slice: one mirrored frame per phone surface.
+          if (vp === "phone" && theme === "light") {
+            await page.evaluate(() => (document.documentElement.dir = "rtl"));
+            await sleep(200);
+            await page.screenshot({ path: path.join(out, `${group}--${slug(name)}--phone-rtl.png`) });
+            await page.evaluate(() => (document.documentElement.dir = ""));
+          }
         }
       };
       const tryIt = async (group, name, fn) => {
