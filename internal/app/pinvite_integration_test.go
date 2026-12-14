@@ -79,9 +79,8 @@ func TestPinvRedeemWithTheHostOfflineThenTheWholeWay(t *testing.T) {
 	// The host goes away. The redeem fails, says so, and waits for the host
 	// with the code in the sealed store, not in plain settings (4.6).
 	_ = owner.Close()
-	prevRetry := pinvRetryFirst
-	pinvRetryFirst = time.Second
-	t.Cleanup(func() { pinvRetryFirst = prevRetry })
+	prevRetry := setPinvRetryFirst(time.Second)
+	t.Cleanup(func() { setPinvRetryFirst(prevRetry) })
 	carolDir := t.TempDir()
 	carol := startServiceInDir(t, ctx, carolDir)
 	_, err = carol.JoinViaInvite(lines[0].URL)

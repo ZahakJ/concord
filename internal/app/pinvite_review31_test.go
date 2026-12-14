@@ -45,9 +45,8 @@ func TestPinvRetryRespectsPuttingAway(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping networked integration test in -short mode")
 	}
-	prevFirst := pinvRetryFirst
-	pinvRetryFirst = time.Hour // only this test's own calls retry
-	t.Cleanup(func() { pinvRetryFirst = prevFirst; pinvRetryAttemptHook = nil })
+	prevFirst := setPinvRetryFirst(time.Hour) // only this test's own calls retry
+	t.Cleanup(func() { setPinvRetryFirst(prevFirst); pinvRetryAttemptHook.Store(nil) })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -81,9 +80,10 @@ func TestPinvRetryRespectsPuttingAway(t *testing.T) {
 	}
 
 	// An attempt in flight when she puts it away.
-	pinvRetryAttemptHook = func(error) { _ = carol.PersonalInviteDismiss(g.ID, iid) }
+	dismiss := func(error) { _ = carol.PersonalInviteDismiss(g.ID, iid) }
+	pinvRetryAttemptHook.Store(&dismiss)
 	carol.retryWaitingInvites()
-	pinvRetryAttemptHook = nil
+	pinvRetryAttemptHook.Store(nil)
 	if p := carol.PersonalInvites(); len(p) != 0 {
 		t.Fatalf("an attempt in flight wrote back the invite she put away: %+v", p)
 	}
@@ -95,16 +95,17 @@ func TestPinvRetryRespectsPuttingAway(t *testing.T) {
 	}
 	owner = startServiceInDirListening(t, ctx, ownerDir, listen)
 	// Put away only once an attempt has got through to the host.
-	pinvRetryAttemptHook = func(err error) {
+	putAway := func(err error) {
 		if err == nil {
 			_ = carol.PersonalInviteDismiss(g.ID, iid)
 		}
 	}
+	pinvRetryAttemptHook.Store(&putAway)
 	waitUntil(t, 60*time.Second, func() bool {
 		carol.retryWaitingInvites()
 		return len(carol.PersonalInvites()) == 0
 	}, "the retry never got through to the host")
-	pinvRetryAttemptHook = nil
+	pinvRetryAttemptHook.Store(nil)
 	if p := carol.PersonalInvites(); len(p) != 0 {
 		t.Fatalf("an invite put away during a successful attempt was kept: %+v", p)
 	}
