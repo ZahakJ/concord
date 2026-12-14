@@ -3,7 +3,9 @@
 // holding a dead one: its event stream was refused, which an EventSource never
 // retries, and the page sat on "Installing update" for good. Now the token is
 // carried across the exec and a page whose stream comes back from a different
-// run of the core reloads by itself.
+// run of the core reloads by itself. The unlock is carried too
+// (internal/bridge/unlockcarry.go): the page comes back to the app, not to
+// the passphrase.
 //
 // The peer runs WITHOUT a pinned token (the harness normally pins one, which
 // would survive the exec in the environment and hide the bug).
@@ -27,17 +29,16 @@ test("an open page recovers by itself from a restart in place", async ({ world, 
   step("the core re-executes itself, as after a self-update");
   await bashir.rpc("RestartApp");
 
-  step("the page reloads by itself onto the restarted core, and opens with the token it held");
+  step("the page reloads by itself onto the restarted core, unlocked, with the token it held");
   await waitFor(async () => !(await b.page.evaluate(() => !!window.__beforeRestart).catch(() => true)), {
     timeout: 30000,
     message: "the open page to reload by itself",
   });
-  const pass = b.page.locator('input[aria-label="Passphrase"]');
-  await pass.waitFor({ timeout: 30000 });
-  await shot(b, "back at the passphrase after the restart");
-  await pass.fill(bashir.passphrase);
-  await pass.press("Enter");
   await b.page.locator('nav[aria-label="Guilds"], nav[aria-label="Sections"]').first().waitFor({ timeout: 45000 });
+  await shot(b, "back in the app after the restart, no passphrase asked");
+  assert.equal(await b.page.locator('input[aria-label="Passphrase"]').count(), 0, "the restart asked for the passphrase");
+  assert.equal((await bashir.rpc("SessionState")).unlocked, true, "the restarted core is unlocked");
+  assert.equal(fs.existsSync(path.join(bashir.home, "restart-slot")), false, "the one-time slot was removed");
 
   const bootAfter = await bashir.rpc("BootID");
   const tokenAfter = fs.readFileSync(tokenFile, "utf8").trim();

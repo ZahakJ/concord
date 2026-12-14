@@ -33,6 +33,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `AppLock` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `ApplyPeerUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `ApplyUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
+| `CancelUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `AppVersion` | `call` |
 | `ArchiveCursors` | `call` |
 | `AssignRole` | `call` |
