@@ -1,4 +1,5 @@
 <script>
+  import { cursive } from "./lib/bidi.js";
   import { own } from "./lib/lookup.js";
   // The forum BOARD. A post is a real channel (type "thread", parent = the
   // forum), so it already has encryption, unread badges and mutes; what this
@@ -566,7 +567,7 @@
       <div class="hero-title">
         <span class="hero-glyph"><Icon name="forum" size={18} /></span>
         <div class="hero-words">
-          <h1>{forum.name}</h1>
+          <h1 data-cursive={cursive(forum.name)}>{forum.name}</h1>
           <p class="hero-topic">
             {forum.topic || "Every post is its own thread — ask, answer, and it stays tidy."}
           </p>

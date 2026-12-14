@@ -1,4 +1,5 @@
 <script>
+  import { cursive } from "./lib/bidi.js";
   // The face of a call that is not a room yet, on a phone: calling someone,
   // being called, or waiting for them to come back. One person, large, with a
   // soft pulse while it rings; their name; and one line that says what is
@@ -47,7 +48,7 @@
       <Avatar {name} {image} {emoji} {color} size={128} />
     </span>
   </div>
-  <h2 class="ch-name">{name}</h2>
+  <h2 class="ch-name" data-cursive={cursive(name)}>{name}</h2>
   <p class="ch-status" role="status">
     {status}{#if elapsed}<span class="ch-time">{elapsed}</span>{/if}
   </p>

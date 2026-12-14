@@ -19,6 +19,7 @@
   // the thing you should do next and gives you nothing to press is a sign, not
   // a door. `meta` is a snippet too (a faint line under the actions, usually
   // with an icon).
+  import { cursive } from "./lib/bidi.js";
   import Icon from "./Icon.svelte";
 
   let { icon = "diamond", headline, sub = "", compact = false, center = false, actions, meta } = $props();
@@ -26,7 +27,7 @@
 
 <div class="empty" class:compact class:center>
   <div class="mark" aria-hidden="true"><Icon name={icon} size={compact ? 16 : 26} /></div>
-  <h3>{headline}</h3>
+  <h3 data-cursive={cursive(headline)}>{headline}</h3>
   {#if sub}<p>{sub}</p>{/if}
   {#if actions}<div class="acts">{@render actions()}</div>{/if}
   {#if meta}<div class="meta">{@render meta()}</div>{/if}

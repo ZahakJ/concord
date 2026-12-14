@@ -19,6 +19,7 @@
 </script>
 
 <script>
+  import { cursive, lineDir } from "./lib/bidi.js";
   import { acct } from "./lib/pagestore.js";
   // The sidebar (§2.3): the place header, the shortcut strip, the jump row,
   // the one nudge, the place's list (channels by category, or your
@@ -1425,7 +1426,7 @@
         <span class="ph-icon" class:hasicon={!!g.icon} class:moments={own(MOM.unseen, g.id) > 0} title={own(MOM.unseen, g.id) ? "New moments: right-click the guild's name, then View moments" : undefined}>
           {#if g.icon}<img src={g.icon} alt="" />{:else}<GuildMark {g} size={13} />{/if}
         </span>
-        <span class="ph-name"><bdi>{g.name}</bdi></span>
+        <span class="ph-name" data-cursive={cursive(g.name)} dir={lineDir(g.name) || null}><bdi>{g.name}</bdi></span>
         {#if ownsPlace(g)}<OwnerMark size={12} label={ownerLabel(g)} />{/if}
         {#if strip}<span class="ph-chev" aria-hidden="true"><Icon name="chevron" size={14} /></span>{/if}
       </button>
@@ -3563,6 +3564,9 @@
     font-size: var(--fs-title);
     font-weight: 600;
     letter-spacing: -0.01em;
+    /* An Arabic name takes dir=rtl so the ellipsis eats its END (the left)
+       rather than its first letters; it still sits at the left like the rest. */
+    text-align: left;
   }
   .ph-chev {
     flex: none;

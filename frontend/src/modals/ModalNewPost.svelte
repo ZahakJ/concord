@@ -1,4 +1,5 @@
 <script>
+  import { cursive } from "../lib/bidi.js";
   // New forum post. A post IS a thread channel under the forum, so this dialog
   // creates the channel (title + tags) and posts the opening message that gives
   // the post its author, its excerpt and its first content.
@@ -214,6 +215,7 @@
       <input
         dir="auto"
         class="titleinput"
+        data-cursive={cursive(title)}
         value={title}
         oninput={onTitle}
         placeholder="What's this post about?"

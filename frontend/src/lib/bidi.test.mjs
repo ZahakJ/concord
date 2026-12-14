@@ -1,4 +1,4 @@
-import { lineDir, draftDir, hasRtl } from "./bidi.js";
+import { lineDir, draftDir, hasRtl, cursive } from "./bidi.js";
 import { renderMarkdown } from "./markdown.js";
 
 let failures = 0;
@@ -65,6 +65,21 @@ const t0 = performance.now();
 for (let i = 0; i < 200; i++) renderMarkdown(long);
 const per = (performance.now() - t0) / 200;
 check(`a 40-line mixed message renders in under 2 ms (${per.toFixed(3)} ms)`, per < 2);
+
+// cursive: which text loses letter-spacing (joined scripts only).
+for (const [text, want] of [
+  ["مرحبا", true],
+  ["Team ميزان", true],
+  ["ܫܠܡܐ", true], // Syriac
+  ["ᠮᠣᠩᠭᠣᠯ", true], // Mongolian
+  ["שלום", null], // Hebrew does not join: its tracking is harmless
+  ["General", null],
+  ["١٢٣", true], // Arabic-Indic digits are Arabic script; harmless either way
+  ["", null],
+  [undefined, null],
+]) {
+  check(`cursive(${JSON.stringify(text)}) is ${want}`, cursive(text) === want, cursive(text));
+}
 
 if (failures) {
   console.error(`bidi: ${failures} failure(s)`);

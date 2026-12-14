@@ -1,4 +1,5 @@
 <script>
+  import { cursive } from "./lib/bidi.js";
   // A conversation's media panel: what was shared in it, in four kinds —
   // photos and videos as a square grid, files, links and voice messages as
   // rows — newest first under month headings. Photos, videos, files and
@@ -819,7 +820,7 @@
   <section class="gal" class:phone={S.isMobile} aria-label="Shared in {place}">
     <header class="gal-top">
       <div class="gal-title">
-        <h2 class="gal-name"><bdi>{place}</bdi></h2>
+        <h2 class="gal-name" data-cursive={cursive(place)}><bdi>{place}</bdi></h2>
         <p class="gal-count" aria-live="polite">{countLine}</p>
       </div>
       <div class="gal-acts">
