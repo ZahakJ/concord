@@ -24,6 +24,7 @@
     tintFor,
     flash,
     archiveFace,
+    appLocale,
   } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { PERM, has } from "./lib/perms.js";
@@ -51,7 +52,7 @@
     return () => (live = false);
   });
   function arcDate(nano) {
-    return new Date(Math.floor(nano / 1e6)).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+    return new Date(Math.floor(nano / 1e6)).toLocaleDateString(appLocale(), { year: "numeric", month: "short", day: "numeric" });
   }
   function jumpToArchived(id) {
     const el = document.querySelector(`[data-arc-id="${CSS.escape(id || "")}"]`);

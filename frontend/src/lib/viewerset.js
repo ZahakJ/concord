@@ -5,6 +5,9 @@
 // others without closing, so each registers what the viewer needs under its
 // frame element, and the opener looks its neighbours up by the frames the row
 // holds. A WeakMap, so a frame that leaves the DOM takes its entry with it.
+
+import { numLocale } from "./numerals.js";
+
 const entries = new WeakMap();
 
 export function registerFrame(el, entry) {
@@ -28,5 +31,5 @@ export function whenLabel(iso, clock, now = new Date()) {
   if (diff === 1) return `Yesterday at ${t}`;
   const opts = { day: "numeric", month: "short" };
   if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
-  return `${d.toLocaleDateString(undefined, opts)} at ${t}`;
+  return `${d.toLocaleDateString(numLocale(), opts)} at ${t}`;
 }

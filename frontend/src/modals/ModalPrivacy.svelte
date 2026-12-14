@@ -26,7 +26,7 @@
     LOCK_WINDOWS,
   } from "../lib/biometric.js";
   import { humanError } from "../lib/errors.js";
-  import { S, setPref, flash, setOffDeviceSearch } from "../lib/state.svelte.js";
+  import { S, setPref, flash, setOffDeviceSearch, appLocale } from "../lib/state.svelte.js";
   import { refreshReadReceiptsSetting } from "../lib/receipts.svelte.js";
 
   let { onClose } = $props();
@@ -457,7 +457,7 @@
       <div class="mbx-rec">
         <div class="mbx-text">
           <span class="mbx-who">{r.account.slice(0, 9)}</span>
-          {new Date(r.at).toLocaleString()} · {r.text || "(no text)"}
+          {new Date(r.at).toLocaleString(appLocale())} · {r.text || "(no text)"}
         </div>
         <div class="bio-actions">
           <button class="primary" type="button" onclick={() => mailboxAct(api.releaseMailboxRecord, r.id)}>Let in</button>
@@ -475,7 +475,7 @@
         <div class="mbx-rec">
           <div class="mbx-text">
             <span class="mbx-who">{r.account.slice(0, 9)}</span>
-            {new Date(r.at).toLocaleString()}
+            {new Date(r.at).toLocaleString(appLocale())}
           </div>
           <button class="quiet" type="button" onclick={() => mailboxAct(api.discardMailboxRecord, r.id)}>Dismiss</button>
         </div>

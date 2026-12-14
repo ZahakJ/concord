@@ -37,7 +37,7 @@
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
   import { splitPlaceholders, archiveToken } from "./lib/chronicle.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild, archiveFace } from "./lib/state.svelte.js";
+  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild, archiveFace, appLocale } from "./lib/state.svelte.js";
   import { linkLine, lineText } from "./lib/chronlink.js";
   import { reactionImage } from "./lib/customemoji.js";
   import { longpress } from "./lib/touch.js";
@@ -81,7 +81,7 @@
   const stampFull = $derived.by(() => {
     const d = new Date((Number(m.nano) || 0) / 1e6);
     if (isNaN(d)) return "";
-    return d.toLocaleString([], {
+    return d.toLocaleString(appLocale(), {
       year: "numeric",
       month: "short",
       day: "numeric",
@@ -93,7 +93,7 @@
   const stamp = $derived.by(() => {
     const d = new Date((Number(m.nano) || 0) / 1e6);
     if (isNaN(d)) return "";
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...clockOpts() });
+    return d.toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() });
   });
 
   const plain = $derived(bodyText || missing.map((f) => f.name).join(", "));
@@ -102,7 +102,7 @@
   const editedFull = $derived.by(() => {
     if (!m.edited) return "";
     const d = new Date((Number(m.edited) || 0) / 1e6);
-    return isNaN(d) ? "Edited" : `Edited ${d.toLocaleString([], { dateStyle: "medium", timeStyle: "short", ...clockOpts() })}`;
+    return isNaN(d) ? "Edited" : `Edited ${d.toLocaleString(appLocale(), { dateStyle: "medium", timeStyle: "short", ...clockOpts() })}`;
   });
 
   // A reply quotes what it answers, as a live reply does. The core resolved the

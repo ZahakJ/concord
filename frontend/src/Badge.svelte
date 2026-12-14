@@ -16,8 +16,9 @@
   // the surface token, e.g. "var(--bg-1)"), for a badge laid over a tile or an
   // icon. `label` is the accessible name; without one the mark is decoration
   // and hidden from assistive tech (say the count in the row's own name).
+  import { appLocale } from "./lib/state.svelte.js";
   let { count = 0, dot = false, muted = false, max = 99, ring = "", label = "" } = $props();
-  const text = $derived(count > max ? `${max}+` : String(count));
+  const text = $derived(count > max ? `${max.toLocaleString(appLocale())}+` : Number(count).toLocaleString(appLocale()));
 </script>
 
 {#if dot}

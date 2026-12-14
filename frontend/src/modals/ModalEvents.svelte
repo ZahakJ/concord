@@ -17,7 +17,7 @@
   import EventCard from "../EventCard.svelte";
   import { fly, slide } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
-  import { S, flash } from "../lib/state.svelte.js";
+  import { S, flash, appLocale } from "../lib/state.svelte.js";
   import { api, on } from "../lib/api.js";
   import {
     EV,
@@ -119,12 +119,12 @@
   // ---- month grid ----
   let month = $state(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   let pageDir = $state(1); // which way the fresh month slides in from
-  const monthName = $derived(month.toLocaleDateString([], { month: "long" }));
+  const monthName = $derived(month.toLocaleDateString(appLocale(), { month: "long" }));
   const monthYear = $derived(month.getFullYear());
-  const monthLabel = $derived(month.toLocaleDateString([], { month: "long", year: "numeric" }));
+  const monthLabel = $derived(month.toLocaleDateString(appLocale(), { month: "long", year: "numeric" }));
   // Monday-start; 2024-01-01 is a Monday, so it mints locale day initials.
   const dayNames = [...Array(7)].map((_, i) =>
-    new Date(2024, 0, 1 + i).toLocaleDateString([], { weekday: "narrow" }),
+    new Date(2024, 0, 1 + i).toLocaleDateString(appLocale(), { weekday: "narrow" }),
   );
   const cells = $derived.by(() => {
     const lead = (month.getDay() + 6) % 7;
@@ -229,7 +229,7 @@
   const tzName = (() => {
     try {
       const z = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const abbr = new Intl.DateTimeFormat([], { timeZoneName: "short" })
+      const abbr = new Intl.DateTimeFormat(appLocale(), { timeZoneName: "short" })
         .formatToParts(new Date())
         .find((p) => p.type === "timeZoneName")?.value;
       return abbr ? `${z} (${abbr})` : z;
@@ -456,8 +456,8 @@
     if (!editing) return "";
     if (isNaN(draftAt)) return "Pick a time";
     const d = new Date(draftAt);
-    const day = d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-    const t = (x) => x.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const day = d.toLocaleDateString(appLocale(), { weekday: "short", month: "short", day: "numeric" });
+    const t = (x) => x.toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit" });
     // A disabled Create button always explains itself — unreachable in
     // practice (local pre-selects a channel), cheap insurance regardless.
     const tail = editing.mode === "local" && !editing.locationChannelId ? " · pick a channel" : "";
@@ -485,7 +485,7 @@
     const now = new Date();
     if (selectedDay) {
       const t = at(new Date(selectedDay), 18);
-      const lbl = new Date(t).toLocaleDateString([], { weekday: "short" });
+      const lbl = new Date(t).toLocaleDateString(appLocale(), { weekday: "short" });
       push(`That evening (${lbl} 6 PM)`, t);
     }
     push("Tonight 7 PM", at(now, 19));
@@ -503,7 +503,7 @@
   // organizer is actually setting up, and the weekday falls straight out of
   // the start time.
   const draftWeekday = $derived(
-    isNaN(draftAt) ? "" : new Date(draftAt).toLocaleDateString([], { weekday: "long" }),
+    isNaN(draftAt) ? "" : new Date(draftAt).toLocaleDateString(appLocale(), { weekday: "long" }),
   );
   function pickChip(ms) {
     editing.start = toLocalInput(ms);
@@ -940,7 +940,7 @@
                 aria-label="{c.key}{c.count ? `, ${c.count} event${c.count === 1 ? '' : 's'}` : ''}"
                 onclick={() => pickDay(c.key)}
               >
-                <span class="dn">{c.n}</span>
+                <span class="dn">{c.n.toLocaleString(appLocale())}</span>
                 <span class="chipstack" aria-hidden="true">
                   {#each c.titles.slice(0, 2) as t, i (i)}
                     <span class="evchip" class:live={c.live && i === 0}>{t}</span>

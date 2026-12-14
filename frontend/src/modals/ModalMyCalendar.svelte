@@ -16,7 +16,7 @@
   import EmptyState from "../EmptyState.svelte";
   import EventCard from "../EventCard.svelte";
   import { fly } from "svelte/transition";
-  import { S, clockOpts, flash, refreshGuilds, openContextMenu, startMeeting } from "../lib/state.svelte.js";
+  import { S, clockOpts, flash, refreshGuilds, openContextMenu, startMeeting, appLocale } from "../lib/state.svelte.js";
   import { api, on } from "../lib/api.js";
   import {
     EV,
@@ -102,12 +102,12 @@
   const srcOf = (g) => (isNotesLike(g) ? "notes" : g.kind === "dm" ? "dm" : "guild");
   let month = $state(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   let pageDir = $state(1); // which way the fresh month slides in from
-  const monthName = $derived(month.toLocaleDateString([], { month: "long" }));
+  const monthName = $derived(month.toLocaleDateString(appLocale(), { month: "long" }));
   const monthYear = $derived(month.getFullYear());
-  const monthLabel = $derived(month.toLocaleDateString([], { month: "long", year: "numeric" }));
+  const monthLabel = $derived(month.toLocaleDateString(appLocale(), { month: "long", year: "numeric" }));
   // Monday-start; 2024-01-01 is a Monday, so it mints locale day initials.
   const dayNames = [...Array(7)].map((_, i) =>
-    new Date(2024, 0, 1 + i).toLocaleDateString([], { weekday: "narrow" }),
+    new Date(2024, 0, 1 + i).toLocaleDateString(appLocale(), { weekday: "narrow" }),
   );
   const cells = $derived.by(() => {
     const lead = (month.getDay() + 6) % 7;
@@ -190,10 +190,10 @@
   }
 
   // ---- masthead ----
-  const mastDay = $derived(new Date(now * 1000).toLocaleDateString([], { weekday: "long" }));
-  const mastDate = $derived(new Date(now * 1000).toLocaleDateString([], { month: "long", day: "numeric" }));
+  const mastDay = $derived(new Date(now * 1000).toLocaleDateString(appLocale(), { weekday: "long" }));
+  const mastDate = $derived(new Date(now * 1000).toLocaleDateString(appLocale(), { month: "long", day: "numeric" }));
   const fmtClock = (u) =>
-    new Date(u * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...clockOpts() });
+    new Date(u * 1000).toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit", ...clockOpts() });
   // Next: the first thing left TODAY — a live one wins and reads "Now".
   const nextUp = $derived.by(() => {
     const todays = upcoming.filter(({ ev }) => dayKey(ev.startUnix) === todayKey && !isPast(ev, now));
@@ -341,7 +341,7 @@
               aria-label="{c.key}{c.count ? `, ${c.count} event${c.count === 1 ? '' : 's'}` : ''}"
               onclick={() => pickDay(c.key)}
             >
-              <span class="dn">{c.n}</span>
+              <span class="dn">{c.n.toLocaleString(appLocale())}</span>
               <span class="dots" aria-hidden="true">
                 {#each c.dots as d, i (i)}
                   <span class="dot {d.cls}" style={d.tint ? `background:${d.tint}` : ""}></span>

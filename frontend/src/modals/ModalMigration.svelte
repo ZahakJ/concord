@@ -18,7 +18,7 @@
   import EmptyState from "../EmptyState.svelte";
   import Segmented from "../Segmented.svelte";
   import Switch from "../Switch.svelte";
-  import { S, activeGuild, faceFor, flash, refreshChronLinks, refreshChronicle, tintFor } from "../lib/state.svelte.js";
+  import { S, activeGuild, faceFor, flash, refreshChronLinks, refreshChronicle, tintFor, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { codeMatch, confirmReady, lineText, linkLine, parseMessageLink } from "../lib/chronlink.js";
   import { plural } from "../lib/plural.js";
@@ -197,7 +197,7 @@
     }
   }
 
-  const since = (unix) => (unix ? new Date(unix * 1000).toLocaleDateString([], { month: "short", year: "numeric" }) : "");
+  const since = (unix) => (unix ? new Date(unix * 1000).toLocaleDateString(appLocale(), { month: "short", year: "numeric" }) : "");
   const short = (f) => (f ? f.replace(/\s+/g, "").slice(0, 12).replace(/(.{4})/g, "$1 ").trim() : "");
   const ownerName = $derived(g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "you");
 </script>

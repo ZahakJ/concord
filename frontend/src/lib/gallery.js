@@ -6,6 +6,7 @@
 // are rows too, and only the rows near the viewport are mounted. Everything
 // here is arithmetic on plain data so it can be tested without a page.
 
+import { numLocale } from "./numerals.js";
 import { fileLabel } from "./attachments.js";
 import { showUnsignedMark } from "./unsigned.js";
 
@@ -86,7 +87,7 @@ export function monthKey(sent) {
 export function monthLabel(sent, now = new Date()) {
   const d = new Date(sent);
   const opts = d.getFullYear() === now.getFullYear() ? { month: "long" } : { month: "long", year: "numeric" };
-  return d.toLocaleDateString(undefined, opts);
+  return d.toLocaleDateString(numLocale(), opts);
 }
 
 // columnsFor: three across a phone held upright, five on its side; on a

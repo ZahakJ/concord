@@ -5,7 +5,7 @@
   import { unlinkReport } from "../lib/unlinkresult.js";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import InfoDot from "./InfoDot.svelte";
-  import { S, activeGuild, flash } from "../lib/state.svelte.js";
+  import { S, activeGuild, flash, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { haptic } from "../lib/touch.js";
   import { reducedMotion } from "../lib/motion.js";
@@ -57,7 +57,7 @@
   const weekTotal = $derived((activity?.perWeek || []).reduce((n, x) => n + x, 0));
   const weekLabel = (i) => {
     const d = new Date((activity.weekStartUnix + i * 7 * 86400) * 1000);
-    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    return d.toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
   };
   const peopleMax = $derived(Math.max(1, ...((activity?.people || []).map((p) => p.messages))));
   // Polyline over the weekly bars. x sits on each bar's centre so the line
@@ -81,7 +81,7 @@
   // Count from zero when the panel opens. The bars grow in CSS; the headline
   // would look frozen next to them if it printed the final number immediately.
   function countUp(node, n) {
-    const fmt = (x) => Math.round(x).toLocaleString();
+    const fmt = (x) => Math.round(x).toLocaleString(appLocale());
     const target = Number(n) || 0;
     if (noMotion || target === 0) {
       node.textContent = fmt(target);
@@ -196,7 +196,7 @@
     return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
   }
   function fmtDate(sec) {
-    return sec ? new Date(sec * 1000).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : "—";
+    return sec ? new Date(sec * 1000).toLocaleDateString(appLocale(), { month: "short", day: "numeric", year: "numeric" }) : "—";
   }
   // "just now" / "14m ago" / a date. A device list is read to answer "when was
   // that thing last here", which an absolute timestamp makes you do arithmetic
@@ -319,7 +319,7 @@
             class="stip"
             style="--x: {((hoverWeek + 0.5) / activity.perWeek.length) * 100}%"
           >
-            <b>{activity.perWeek[hoverWeek].toLocaleString()}</b>
+            <b>{activity.perWeek[hoverWeek].toLocaleString(appLocale())}</b>
             <span>{weekLabel(hoverWeek)}</span>
           </div>
         {/if}
@@ -396,7 +396,7 @@
              count alone, which contradicted the Archive panel three rows away
              when a guild had imported history. -->
         <p class="muted tiny note">
-          Plus {activity.archived.toLocaleString()} imported messages in this guild's archive, which the
+          Plus {activity.archived.toLocaleString(appLocale())} imported messages in this guild's archive, which the
           numbers above do not count.
         </p>
       {/if}
@@ -437,7 +437,7 @@
     <strong class="label">{guild?.kind === "dm" ? "This conversation" : guild?.name || "This guild"}</strong>
     {#if gs}
       <div class="grid">
-        <div class="stat"><span class="k">Messages</span><span class="v">{gs.messages.toLocaleString()}</span></div>
+        <div class="stat"><span class="k">Messages</span><span class="v">{gs.messages.toLocaleString(appLocale())}</span></div>
         <div class="stat"><span class="k">Message data</span><span class="v">{fmtBytes(gs.messageBytes)}</span></div>
         <div class="stat"><span class="k">Members</span><span class="v">{gs.members}</span></div>
         <div class="stat"><span class="k">Channels</span><span class="v">{gs.channels}</span></div>

@@ -30,7 +30,7 @@
   import EmptyState from "./EmptyState.svelte";
   import GalleryViewer from "./GalleryViewer.svelte";
   import { api, on } from "./lib/api.js";
-  import { S, nameFor, fmtClock, jumpToMessage, jumpToArchived, openContextMenu, flash } from "./lib/state.svelte.js";
+  import { S, nameFor, fmtClock, jumpToMessage, jumpToArchived, openContextMenu, flash, appLocale } from "./lib/state.svelte.js";
   import { humanError } from "./lib/errors.js";
   import {
     cachedAttachment,
@@ -113,7 +113,7 @@
       () => {},
     );
   }
-  const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+  const plural = (n, one, many) => `${n.toLocaleString(appLocale())} ${n === 1 ? one : many}`;
   const countLine = $derived.by(() => {
     if (tab === "links") return linksLoaded ? plural(linkItems.length, "link", "links") : "";
     if (!counts) return "";
@@ -760,7 +760,7 @@
   const DAY = { month: "short", day: "numeric" };
   const dayOf = (iso) => {
     try {
-      return new Date(iso).toLocaleDateString(undefined, DAY);
+      return new Date(iso).toLocaleDateString(appLocale(), DAY);
     } catch {
       return "";
     }

@@ -15,6 +15,7 @@
     clockOpts,
     setPref,
     archiveFace,
+    appLocale,
   } from "./lib/state.svelte.js";
   import { removeChip, closeSearch, insertFilter, FILTERS } from "./lib/search.js";
   import { plainSnippet } from "./lib/snippet.js";
@@ -59,7 +60,7 @@
 
   function fmtTime(iso) {
     try {
-      return new Date(iso).toLocaleString([], {
+      return new Date(iso).toLocaleString(appLocale(), {
         month: "short",
         day: "numeric",
         hour: "2-digit",
@@ -146,7 +147,7 @@
 
   function fmtNano(nano) {
     try {
-      return new Date(Number(nano) / 1e6).toLocaleString([], {
+      return new Date(Number(nano) / 1e6).toLocaleString(appLocale(), {
         year: "numeric",
         month: "short",
         day: "numeric",
@@ -303,7 +304,7 @@
                  large — and saying nothing about it would be the old lie in a
                  new place. -->
             <p class="sp-arc-note">
-              {unsearched.toLocaleString()} of {(arc.total || 0).toLocaleString()} archived messages
+              {unsearched.toLocaleString(appLocale())} of {(arc.total || 0).toLocaleString(appLocale())} archived messages
               aren't on this device, so they weren't searched.
               {#if arc.truncated}The search stopped early on this one.{/if}
             </p>

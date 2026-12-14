@@ -5,11 +5,13 @@
 // a message from last March and one from this March wore the same label, so an
 // old thread scrolled into view read as recent.
 
+import { numLocale } from "./numerals.js";
+
 const DAY = 86400000;
 
 // dayLabel(day, now, locale): `day` is anything Date accepts (the feed passes
 // Date#toDateString keys); `now` is injectable for tests.
-export function dayLabel(day, now = new Date(), locale = []) {
+export function dayLabel(day, now = new Date(), locale = numLocale()) {
   const d = new Date(day);
   if (isNaN(d)) return "";
   const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();

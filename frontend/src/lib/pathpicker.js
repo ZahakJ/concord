@@ -4,6 +4,7 @@
 //
 // Plain JS, no Svelte: the node tests import it.
 
+import { numLocale } from "./numerals.js";
 import { fmtBytes } from "./chronicle.js";
 
 // Rows a filter leaves. Hidden rows only when asked for, or when the filter
@@ -39,13 +40,13 @@ export function rowDate(sec, now = Date.now()) {
   const d = new Date(sec * 1000);
   const n = new Date(now);
   if (d.toDateString() === n.toDateString()) {
-    return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    return d.toLocaleTimeString(numLocale(), { hour: "numeric", minute: "2-digit" });
   }
   const opts =
     d.getFullYear() === n.getFullYear()
       ? { month: "short", day: "numeric" }
       : { month: "short", day: "numeric", year: "numeric" };
-  return d.toLocaleDateString(undefined, opts);
+  return d.toLocaleDateString(numLocale(), opts);
 }
 
 // Whether a row can be the answer: an export folder, any folder, or a .json

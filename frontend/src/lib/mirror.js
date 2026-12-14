@@ -17,6 +17,8 @@
 //     or the bridge was turned off, or none at all. Drawn as the bridge's own
 //     message, marked.
 
+import { numLocale } from "./numerals.js";
+
 // The mark's words. Exported so the tests can hold the row to them.
 export const MIRROR_MARK_LABEL = "Mirrored from Discord";
 export const UNATTRIBUTED_LABEL = "Could not be attributed";
@@ -69,7 +71,7 @@ export function originalTime(m) {
 
 // mirrorTip is the full line under the mark and the time: where it came from
 // and when it was written there.
-export function mirrorTip(m, fmt = (d) => d.toLocaleString()) {
+export function mirrorTip(m, fmt = (d) => d.toLocaleString(numLocale())) {
   if (!isMirrored(m)) return "";
   const where = m.mirror.space ? ` server ${m.mirror.space}` : "";
   return `Mirrored from the Discord${where} · written ${fmt(originalTime(m))}`;

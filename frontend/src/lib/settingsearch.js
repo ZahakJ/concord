@@ -43,6 +43,7 @@ export const SETTINGS_INDEX = [
   { kind: "appearance", title: "Underline links", keys: "links accessibility" },
   { kind: "appearance", title: "Colour names by role", keys: "color role names" },
   { kind: "appearance", title: "Clock", keys: "time 24 hour 12 hour timestamp format" },
+  { kind: "appearance", title: "Eastern Arabic digits", keys: "numbers numerals hindi arabic indic digits ٠١٢٣ أرقام" },
   { kind: "appearance", title: "Layout", keys: "sidebar rail navigation" },
   { kind: "appearance", title: "Motion", keys: "animation reduce reduced motion" },
   { kind: "appearance", title: "Sweeping highlights", keys: "effects shimmer" },

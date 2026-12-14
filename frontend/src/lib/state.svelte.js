@@ -58,6 +58,7 @@ import { forgetAttachments } from "./attachments.js";
 import { createFeedCache, reconcileFeed } from "./feedcache.js";
 import { dropMessage, withHidden, HIDE_TITLE, HIDE_BODY } from "./hidden.js";
 import { formatClock } from "./clockfmt.js";
+import { localeFor, setEasternDigits } from "./numerals.js";
 import { watchReceipts } from "./receipts.svelte.js";
 import { isBlankText } from "./compose.js";
 import { arrange, canPin, movePin, chatIdOf } from "./chatlist.js";
@@ -443,6 +444,9 @@ export const S = $state({
     // Ctrl+= / Ctrl+- / Ctrl+0 step it; a slider lives in Appearance.
     uiScale: 1,
     clock: "system", // "system" | "12" | "24" — timestamp hour format
+    // Eastern Arabic digits (٠١٢٣) in the times, dates and counts the app
+    // prints; never in what people write. lib/numerals.js.
+    easternDigits: false,
     memberPanel: true, // show the right-hand member panel (toggle with Ctrl+U)
     // Chosen call hardware (see lib/devices.js). "" = whatever the OS picked,
     // which is also what a stored id falls back to when that device is gone.
@@ -1290,6 +1294,9 @@ export function toggleMute(channelId) {
 // clockOpts turns the clock pref into Intl options ({} = follow the locale).
 // Reading S.prefs.clock makes any $derived/template that calls it reactive.
 export function clockOpts() {
+  // Read, not used: every time format spreads clockOpts, so this makes all of
+  // them re-render when Eastern digits are switched (lib/numerals.js).
+  void S.prefs.easternDigits;
   const c = S.prefs.clock;
   if (c === "12") return { hour12: true };
   if (c === "24") return { hour12: false };
@@ -1306,10 +1313,18 @@ export function clockOpts() {
 // grouped rows change height under the cursor.
 export function fmtClock(iso) {
   try {
-    return formatClock(iso, S.prefs.clock);
+    return formatClock(iso, S.prefs.clock, appLocale());
   } catch {
     return "";
   }
+}
+
+// appLocale is the locales argument for every Intl call that prints one of the
+// app's own numbers: undefined (the reader's locale) unless Eastern digits are
+// on. Reading S.prefs makes any $derived/template that calls it reactive; the
+// plain libs read the same setting through numerals.js numLocale.
+export function appLocale() {
+  return localeFor(S.prefs.easternDigits === true);
 }
 
 // toggleMemberPanel flips the right-hand member panel (Ctrl/Cmd+U).
@@ -3148,6 +3163,7 @@ function rememberBootPaint() {
 
 export function applyAppearance() {
   const el = document.documentElement;
+  setEasternDigits(S.prefs.easternDigits === true);
   // Appearance › Motion, or the OS asking: one attribute every stylesheet and
   // every scripted animation reads (lib/motion.js).
   el.dataset.motion = motionMode(S.prefs.motion);

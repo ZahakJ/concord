@@ -109,6 +109,7 @@
   // are off / "sidebar", so a missing key reads as the default.
   const roleNames = $derived(S.prefs.roleNameColors === true);
   const underline = $derived(S.prefs.underlineLinks === true);
+  const easternDigits = $derived(S.prefs.easternDigits === true);
   const osReduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
   // What is in force, not what the pref says: when the OS asks for less
   // motion it wins, and the control shows that rather than a "Full" that is
@@ -326,6 +327,12 @@
         ]}
       />
     </SettingRow>
+    <SettingRow
+      title="Eastern Arabic digits"
+      sub="Times, dates and counts as ١٢:٣٠ rather than 12:30. What people write stays as they wrote it."
+      checked={easternDigits}
+      onclick={() => setAppearance("easternDigits", !easternDigits)}
+    />
   </SettingsSection>
 
   <!-- How the window is arranged. Each card draws the arrangement in the app's
