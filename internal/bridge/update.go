@@ -2,13 +2,20 @@ package bridge
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
+	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/version"
 )
 
@@ -27,6 +34,68 @@ var NativeBuild bool
 
 var updateClient = &http.Client{Timeout: 6 * time.Second}
 
+// releaseAPI is the releases endpoint of updateRepo. A variable only so tests
+// can point it at a local server.
+var releaseAPI = "https://api.github.com/repos/" + updateRepo + "/releases"
+
+// Update channels. Stable is every install's default and is offered releases
+// only: GitHub's /releases/latest, which never names a prerelease or a draft.
+// Dev also takes prereleases tagged vX.Y.Z-dev.N, published with the same key
+// and verified exactly the same way.
+const (
+	channelStable = "stable"
+	channelDev    = "dev"
+)
+
+// channelFile is where this device keeps its channel. A variable so tests can
+// keep it in a temp dir.
+var channelFile = func() (string, error) {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "update-channel"), nil
+}
+
+// updateChannel is this device's channel. Anything but the exact word "dev"
+// (no file, an unreadable one, junk) is Stable.
+func updateChannel() string {
+	f, err := channelFile()
+	if err != nil {
+		return channelStable
+	}
+	b, err := os.ReadFile(f)
+	if err != nil || strings.TrimSpace(string(b)) != channelDev {
+		return channelStable
+	}
+	return channelDev
+}
+
+func setUpdateChannel(ch string) error {
+	if ch != channelStable && ch != channelDev {
+		return errors.New("unknown update channel")
+	}
+	f, err := channelFile()
+	if err != nil {
+		return err
+	}
+	if ch == channelStable {
+		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(f, []byte(channelDev+"\n"), 0o600)
+}
+
+// UpdateChannel is this device's update channel: "stable" or "dev".
+func (b *Bridge) UpdateChannel() string { return updateChannel() }
+
+// SetUpdateChannel switches the channel. Leaving Dev installs nothing by
+// itself: a dev build stays until a newer release arrives, or until the user
+// asks for BackToStable.
+func (b *Bridge) SetUpdateChannel(ch string) error { return setUpdateChannel(ch) }
+
 // UpdateView is the notifier payload the UI renders as a dismissible banner.
 type UpdateView struct {
 	Available bool   `json:"available"`
@@ -41,66 +110,160 @@ type UpdateView struct {
 	// Asset is the matched asset's filename, shown so the user knows what they're
 	// getting (it carries the version, e.g. concord-desktop-windows-v0.6.0.exe).
 	Asset string `json:"asset"`
+	// Channel is the channel the check was made on.
+	Channel string `json:"channel"`
+	// Downgrade marks a BackToStable target older than the running build.
+	Downgrade bool `json:"downgrade,omitempty"`
 }
 
-// CheckForUpdate polls the public dist repo's latest release and compares its
-// tag against the build-stamped version. It needs no session (works on the login
-// screen), and any network/parse/non-200 error is a soft no-op (Available=false)
-// so it is invisible offline or when rate-limited.
-func (b *Bridge) CheckForUpdate() (UpdateView, error) {
-	cur := version.Version
-	if !isSemver(cur) {
-		// Unstamped dev/local builds never nag.
-		return UpdateView{Available: false, Current: cur}, nil
-	}
+// ghRelease is the part of a GitHub release the updater reads.
+type ghRelease struct {
+	TagName    string `json:"tag_name"`
+	HTMLURL    string `json:"html_url"`
+	Body       string `json:"body"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	Assets     []struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+	} `json:"assets"`
+}
 
-	req, err := http.NewRequest(http.MethodGet,
-		"https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
+// releaseFits reports whether a release may be offered on a channel. The
+// prerelease flag and the tag must agree: a dev tag published as a release,
+// or a release tag marked prerelease, is a publishing mistake (or somebody
+// else's doing) and is offered to nobody.
+func releaseFits(ch string, r ghRelease) bool {
+	v, ok := parseSemver(r.TagName)
+	if !ok || r.TagName != strings.TrimSpace(r.TagName) || r.Draft || r.Prerelease != v.isDev() {
+		return false
+	}
+	return ch == channelDev || !v.isDev()
+}
+
+// pickRelease is the release a channel would take from a list: the newest by
+// version among those that fit it. ok is false when none does.
+func pickRelease(ch string, rels []ghRelease) (ghRelease, bool) {
+	var best ghRelease
+	found := false
+	for _, r := range rels {
+		if !releaseFits(ch, r) {
+			continue
+		}
+		if !found || semverLess(best.TagName, r.TagName) {
+			best, found = r, true
+		}
+	}
+	return best, found
+}
+
+// getJSON fetches one releases endpoint. Any failure is an error; the callers
+// turn it into "no update".
+func getJSON(url string, into any) error {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return UpdateView{Available: false, Current: cur}, nil
+		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "concord-updater")
-
 	resp, err := updateClient.Do(req)
 	if err != nil {
-		return UpdateView{Available: false, Current: cur}, nil
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return UpdateView{Available: false, Current: cur}, nil
+		return fmt.Errorf("release lookup: HTTP %d", resp.StatusCode)
 	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(into)
+}
 
-	var rel struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-		Body    string `json:"body"`
-		Assets  []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		} `json:"assets"`
+// latestStable is the newest release: GitHub's /releases/latest, held to
+// releaseFits as well, so a prerelease there is still not taken.
+func latestStable() (ghRelease, bool) {
+	var r ghRelease
+	if err := getJSON(releaseAPI+"/latest", &r); err != nil {
+		return ghRelease{}, false
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return UpdateView{Available: false, Current: cur}, nil
+	if !releaseFits(channelStable, r) {
+		return ghRelease{}, false
 	}
+	return r, true
+}
 
+// latestOn is the release a channel offers now.
+func latestOn(ch string) (ghRelease, bool) {
+	if ch != channelDev {
+		return latestStable()
+	}
+	var rels []ghRelease
+	if err := getJSON(releaseAPI+"?per_page=30", &rels); err != nil {
+		return ghRelease{}, false
+	}
+	return pickRelease(channelDev, rels)
+}
+
+func viewOf(cur, ch string, r ghRelease) UpdateView {
 	dl, asset := matchAsset(runtime.GOOS, func() []assetRef {
-		out := make([]assetRef, len(rel.Assets))
-		for i, a := range rel.Assets {
+		out := make([]assetRef, len(r.Assets))
+		for i, a := range r.Assets {
 			out[i] = assetRef{Name: a.Name, URL: a.URL}
 		}
 		return out
 	}())
-
 	return UpdateView{
-		Available: semverLess(cur, rel.TagName),
-		Current:   cur,
-		Latest:    rel.TagName,
-		URL:       rel.HTMLURL,
-		Notes:     rel.Body,
-		Download:  dl,
-		Asset:     asset,
-	}, nil
+		Current:  cur,
+		Latest:   r.TagName,
+		URL:      r.HTMLURL,
+		Notes:    r.Body,
+		Download: dl,
+		Asset:    asset,
+		Channel:  ch,
+	}
+}
+
+// CheckForUpdate asks the device's channel for its newest build and compares
+// it against the build-stamped version. It needs no session (works on the
+// login screen), and any network/parse/non-200 error is a soft no-op
+// (Available=false) so it is invisible offline or when rate-limited.
+func (b *Bridge) CheckForUpdate() (UpdateView, error) {
+	return checkChannel(version.Version, updateChannel()), nil
+}
+
+func checkChannel(cur, ch string) UpdateView {
+	if !isSemver(cur) {
+		// Unstamped dev/local builds never nag.
+		return UpdateView{Available: false, Current: cur, Channel: ch}
+	}
+	r, ok := latestOn(ch)
+	if !ok {
+		return UpdateView{Available: false, Current: cur, Channel: ch}
+	}
+	v := viewOf(cur, ch, r)
+	v.Available = semverLess(cur, r.TagName)
+	return v
+}
+
+// CheckBackToStable is what BackToStable would install: the newest release,
+// offered only to a dev build, older than it or not. The one path that may
+// go down a version, and only on the user's explicit word; everything after
+// the choice (the asset binding, the signature, the checksum) is the same as
+// for any update.
+func (b *Bridge) CheckBackToStable() (UpdateView, error) {
+	return checkBackToStable(version.Version), nil
+}
+
+func checkBackToStable(cur string) UpdateView {
+	if !isDevVersion(cur) {
+		return UpdateView{Available: false, Current: cur, Channel: channelStable}
+	}
+	r, ok := latestStable()
+	if !ok {
+		return UpdateView{Available: false, Current: cur, Channel: channelStable}
+	}
+	v := viewOf(cur, channelStable, r)
+	v.Available = true
+	v.Downgrade = semverLess(r.TagName, cur)
+	return v
 }
 
 type assetRef struct{ Name, URL string }
@@ -231,45 +394,114 @@ func namedArch(name string) string {
 // what lets a downloaded file be bound to the version it claims to be.
 var assetVersionRe = regexp.MustCompile(`v[0-9]+\.[0-9]+\.[0-9]+`)
 
-// assetVersion returns the vX.Y.Z tag embedded in an asset filename, or "".
-func assetVersion(name string) string { return assetVersionRe.FindString(name) }
+// devAssetVersionRe is the stamp of a dev build's asset. Dev assets are
+// published WITHOUT the leading "v" (concord-linux-amd64-1.2.0-dev.3; see
+// scripts/publish-release.sh --dev) so that a build which predates the dev
+// channel, whose assetVersionRe would read "v1.2.0" out of
+// "...-v1.2.0-dev.3", finds no stamp at all and refuses the asset. Otherwise a
+// genuine, signed dev asset re-uploaded under the stable tag v1.2.0 would pass
+// that build's vetReleaseAsset. This build reads the dev stamp with or
+// without the "v", so it binds a dev asset to its full version either way.
+var devAssetVersionRe = regexp.MustCompile(`(?:^|[^0-9.])([0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+)(?:[^0-9]|$)`)
 
-// --- tiny semver, strictly vMAJOR.MINOR.PATCH -----------------------------
+// assetVersion returns the version embedded in an asset filename, vX.Y.Z or
+// vX.Y.Z-dev.N, or "".
+func assetVersion(name string) string {
+	if m := devAssetVersionRe.FindStringSubmatch(name); m != nil {
+		return "v" + m[1]
+	}
+	return assetVersionRe.FindString(name)
+}
+
+// --- versions: strictly vMAJOR.MINOR.PATCH, or vMAJOR.MINOR.PATCH-dev.N -----
 // A dedicated dep (golang.org/x/mod/semver) is an option but overkill: our tags
-// are strictly vX.Y.Z. Pre-release / build metadata is intentionally rejected
-// (parses to "not semver" -> treated as "no update", which is the safe default).
+// are vX.Y.Z for releases and vX.Y.Z-dev.N for dev builds. Every other
+// pre-release or build-metadata form is rejected (parses to "not a version" ->
+// treated as "no update", which is the safe default).
+
+// semver is a parsed version. dev is 0 for a release and N >= 1 for
+// vX.Y.Z-dev.N, which sorts below vX.Y.Z (and above vX.Y.(Z-1)).
+type semver struct{ major, minor, patch, dev int }
+
+func (v semver) isDev() bool { return v.dev > 0 }
 
 func isSemver(v string) bool { _, ok := parseSemver(v); return ok }
 
-func parseSemver(v string) ([3]int, bool) {
-	var out [3]int
+// isDevVersion reports whether v is a well-formed dev version.
+func isDevVersion(v string) bool { p, ok := parseSemver(v); return ok && p.isDev() }
+
+// isStableVersion reports whether v is a well-formed release version.
+func isStableVersion(v string) bool { p, ok := parseSemver(v); return ok && !p.isDev() }
+
+func parseSemver(v string) (semver, bool) {
+	var out semver
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if core, dev, found := strings.Cut(v, "-"); found {
+		n, ok := strings.CutPrefix(dev, "dev.")
+		if !ok {
+			return semver{}, false
+		}
+		d, ok := parseNum(n)
+		if !ok || d < 1 {
+			return semver{}, false
+		}
+		out.dev = d
+		v = core
+	}
 	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
-		return out, false
+		return semver{}, false
 	}
+	nums := [3]*int{&out.major, &out.minor, &out.patch}
 	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
-			return out, false
+		n, ok := parseNum(p)
+		if !ok {
+			return semver{}, false
 		}
-		out[i] = n
+		*nums[i] = n
 	}
 	return out, true
 }
 
-// semverLess reports whether a < b (both vX.Y.Z). Anything unparseable => false,
-// so a malformed tag or a "dev" current version never triggers an update prompt.
+// parseNum takes a plain run of decimal digits, nothing else: no sign, no
+// spaces, no "+1" (strconv.Atoi alone would take "+1").
+func parseNum(s string) (int, bool) {
+	if s == "" || len(s) > 9 {
+		return 0, false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
+}
+
+// semverLess reports whether a < b. A dev build sorts below its own release
+// (v1.2.0-dev.3 < v1.2.0) and above the release before it. Anything
+// unparseable => false, so a malformed tag or a "dev" current version never
+// triggers an update prompt.
 func semverLess(a, b string) bool {
 	pa, ok1 := parseSemver(a)
 	pb, ok2 := parseSemver(b)
 	if !ok1 || !ok2 {
 		return false
 	}
-	for i := 0; i < 3; i++ {
-		if pa[i] != pb[i] {
-			return pa[i] < pb[i]
+	return pa.less(pb)
+}
+
+func (a semver) less(b semver) bool {
+	for _, d := range [][2]int{{a.major, b.major}, {a.minor, b.minor}, {a.patch, b.patch}} {
+		if d[0] != d[1] {
+			return d[0] < d[1]
 		}
 	}
-	return false
+	if a.dev == b.dev {
+		return false
+	}
+	if a.dev == 0 || b.dev == 0 {
+		return b.dev == 0 // the release is above every dev build of it
+	}
+	return a.dev < b.dev
 }

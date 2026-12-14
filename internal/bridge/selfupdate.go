@@ -148,13 +148,34 @@ func (b *Bridge) ApplyUpdate() error {
 	if !ok {
 		return nil // already running
 	}
-	go b.runUpdate(run)
+	go b.runUpdate(run, b.CheckForUpdate)
 	return nil
 }
 
-func (b *Bridge) runUpdate(run *updateRun) {
-	// Re-resolve the latest release fresh (don't trust a stale banner).
-	cv, err := b.CheckForUpdate()
+// BackToStable puts this device on the Stable channel and, on a dev build,
+// installs the newest release in place even when it is older. The channel
+// changes first, so a failed install still leaves the device on Stable.
+func (b *Bridge) BackToStable() error {
+	if err := setUpdateChannel(channelStable); err != nil {
+		return err
+	}
+	if !isDevVersion(version.Version) {
+		return nil
+	}
+	run, ok := b.beginUpdate(true)
+	if !ok {
+		return nil // already running
+	}
+	go b.runUpdate(run, b.CheckBackToStable)
+	return nil
+}
+
+// runUpdate installs the build resolve names. resolve is CheckForUpdate, or
+// CheckBackToStable for the one explicit downgrade; from there on the two are
+// the same path, with the same checks.
+func (b *Bridge) runUpdate(run *updateRun, resolve func() (UpdateView, error)) {
+	// Re-resolve fresh (don't trust a stale banner).
+	cv, err := resolve()
 	if err != nil || !cv.Available {
 		run.fail("no update available")
 		return
@@ -196,7 +217,10 @@ func (b *Bridge) runUpdate(run *updateRun) {
 	// Verify the release's SIGNED SHA256SUMS, then the file against it — fail
 	// closed at both steps.
 	run.set(UpdateProgress{Phase: "verifying", Percent: 100, Version: cv.Latest})
-	rs, err := fetchReleaseSums()
+	// The manifest of the release the asset came from, named by its tag:
+	// "latest" could have moved since, and on Dev it is not even the release
+	// being installed.
+	rs, err := fetchReleaseSumsFor("tags/" + cv.Latest)
 	if err != nil {
 		os.Remove(tmp)
 		run.fail("verify: %v", err)
@@ -387,18 +411,14 @@ func fetchSmall(url string) ([]byte, error) {
 // the pair that has to travel together for either half to mean anything.
 type releaseSums struct{ sums, sig []byte }
 
-// fetchReleaseSums pulls the SIGNED SHA256SUMS from the latest release and
-// verifies it. Returning the raw pair (not just one hash) is what lets the
-// same manifest be re-served to peers afterwards.
-func fetchReleaseSums() (releaseSums, error) {
-	return fetchReleaseSumsFor("latest")
-}
-
-// fetchReleaseSumsFor fetches the manifest of a specific release: "latest", or
-// "tags/vX.Y.Z" to name one.
+// fetchReleaseSumsFor pulls the SIGNED SHA256SUMS of one release, named
+// "tags/vX.Y.Z" (or "tags/vX.Y.Z-dev.N"), and verifies it. Returning the raw
+// pair (not just one hash) is what lets the same manifest be re-served to
+// peers afterwards. A dev build's manifest is held to exactly the same key
+// and the same checks as a release's.
 func fetchReleaseSumsFor(ref string) (releaseSums, error) {
 	req, err := http.NewRequest(http.MethodGet,
-		"https://api.github.com/repos/"+updateRepo+"/releases/"+ref, nil)
+		releaseAPI+"/"+ref, nil)
 	if err != nil {
 		return releaseSums{}, err
 	}
