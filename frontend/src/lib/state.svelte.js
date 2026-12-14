@@ -150,6 +150,10 @@ function rememberLook() {
 }
 const BOOT_PREFS = migratePrefs(deviceLook());
 
+// pinvWaitTick: bumped when a personal invite starts waiting for its host,
+// so the channel list reads the waiting invites at once (ChannelList.svelte).
+export const pinvWaitTick = $state({ n: 0 });
+
 export const S = $state({
   ready: false,
   identity: { peerId: "", fingerprint: "", displayName: "" },
@@ -4949,7 +4953,12 @@ function initEvents() {
     refreshNetStatus();
   });
 
-  on("guild-updated", () => scheduleRefresh({ guilds: true, panel: true }));
+  on("guild-updated", () => {
+    scheduleRefresh({ guilds: true, panel: true });
+    // A personal invite that started or stopped waiting for its host says so
+    // this way too; the channel list reads them again.
+    pinvWaitTick.n++;
+  });
 
   // A chat-export import reports itself every few hundred messages. The wizard
   // draws the bar from S.chronImport; this handler exists so that the run

@@ -193,7 +193,7 @@ func init() {
 		"MediaSupport", "MeetingExpiry", "Members", "MessageRequests", "Messages",
 		"MessagesBefore", "MessageVersions", "MuteMember", "NetworkStats",
 		"NetworkStatus", "NewDMInvite", "NotesDM", "Nudge", "OpenEventGuests",
-		"PauseLargeFile", "PersonalInviteDecline",
+		"PauseLargeFile", "PersonalInviteDecline", "PersonalInviteDismiss",
 		"PersonalInvites", "PinMessage", "PostStory", "PropsTally", "PurgeMessages",
 		"ReachabilityStatus", "ReadmitMember", "ReadReceiptsEnabled", "ReadState",
 		"Receipts", "RecentMedia", "ReleaseMailboxRecord", "RemoveCustomEmoji",

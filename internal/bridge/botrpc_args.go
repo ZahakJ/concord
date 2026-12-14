@@ -113,6 +113,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"OpenEventGuests":             {{"guildID", "string"}, {"eventID", "string"}, {"autoAdmit", "bool"}},
 	"PauseLargeFile":              {{"token", "string"}},
 	"PersonalInviteDecline":       {{"guildID", "string"}, {"iid", "string"}},
+	"PersonalInviteDismiss":       {{"guildID", "string"}, {"iid", "string"}},
 	"PinMessage":                  {{"channelID", "string"}, {"messageID", "string"}, {"sendID", "string"}},
 	"PostStory":                   {{"guildIDs", "[]string"}, {"preset", "string"}, {"caption", "string"}},
 	"PropsTally":                  {{"guildID", "string"}},

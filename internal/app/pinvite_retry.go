@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -98,7 +99,7 @@ func (s *Service) retryWaitingInvites() (waiting bool) {
 		default:
 			// Refused: used, cancelled, expired, invalid. The code is
 			// worth nothing now and is not kept.
-			j.State, j.Code, j.Reason = pinvJoinFailed, "", err.Error()
+			j.State, j.Code, j.Reason = pinvJoinFailed, "", pinvReasonOf(err)
 			_ = s.savePinvJoin(j)
 			s.emitGuildUpdate()
 		}
@@ -112,4 +113,41 @@ func hostUnreachable(guildName string) error {
 		guildName = "The guild"
 	}
 	return fmt.Errorf("app: %s's host is not reachable right now. Concord will finish joining as soon as it is: %w", guildName, errPinvHostUnreachable)
+}
+
+// The reasons a waiting invite can end refused, as the page words them.
+const pinvReasonUsed = "used"
+
+// pinvReasonOf names the host's refusal in err in one word.
+func pinvReasonOf(err error) string {
+	msg := err.Error()
+	for refusal, reason := range map[string]string{
+		pinvRefuseUsed:      pinvReasonUsed,
+		pinvRefuseCancelled: "cancelled",
+		pinvRefuseExpired:   "expired",
+		pinvRefuseInvalid:   "invalid",
+	} {
+		if strings.Contains(msg, refusal) {
+			return reason
+		}
+	}
+	return "refused"
+}
+
+// PersonalInviteDismiss puts away an invite that is waiting for its host or
+// was refused. Putting a waiting one away stops trying it and forgets its
+// code. A consent, answered or not, is not put away here.
+func (s *Service) PersonalInviteDismiss(guildID, iid string) error {
+	j, ok := s.pinvJoinFor(guildID, iid)
+	if !ok {
+		return errors.New("app: no such invite")
+	}
+	if j.State != pinvJoinWaiting && j.State != pinvJoinFailed {
+		return errors.New("app: that invite has been redeemed; answer it instead")
+	}
+	if err := s.store.DeletePInviteJoin(guildID, iid); err != nil {
+		return err
+	}
+	s.emitGuildUpdate()
+	return nil
 }

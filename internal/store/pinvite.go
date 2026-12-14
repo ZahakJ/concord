@@ -172,6 +172,13 @@ func (s *Store) SavePInviteJoin(guildID, iid string, plain []byte, created int64
 	return err
 }
 
+// DeletePInviteJoin forgets one of the joiner's records. Absent is not an
+// error.
+func (s *Store) DeletePInviteJoin(guildID, iid string) error {
+	_, err := s.db.Exec(`DELETE FROM pinvite_joins WHERE guild_id = ? AND iid = ?`, guildID, iid)
+	return err
+}
+
 // PInviteJoins returns the joiner's records, newest first, at most 64.
 func (s *Store) PInviteJoins() ([]PInviteRow, error) {
 	rows, err := s.db.Query(`SELECT guild_id, iid, sealed FROM pinvite_joins ORDER BY created DESC, iid LIMIT 64`)

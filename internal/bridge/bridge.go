@@ -3415,6 +3415,15 @@ func (b *Bridge) PersonalInviteDecline(guildID, iid string) error {
 	return svc.PersonalInviteDecline(guildID, iid)
 }
 
+// PersonalInviteDismiss puts away an invite waiting for its host or refused.
+func (b *Bridge) PersonalInviteDismiss(guildID, iid string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.PersonalInviteDismiss(guildID, iid)
+}
+
 // ChronicleLinkWithdraw withdraws one of the viewer's claims, for good.
 func (b *Bridge) ChronicleLinkWithdraw(guildID, claimID string) error {
 	svc, err := b.service()
@@ -5617,6 +5626,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.PersonalInviteAccept(argStr(args, 0), argStr(args, 1))
 	case "PersonalInviteDecline":
 		return nil, b.PersonalInviteDecline(argStr(args, 0), argStr(args, 1))
+	case "PersonalInviteDismiss":
+		return nil, b.PersonalInviteDismiss(argStr(args, 0), argStr(args, 1))
 	case "ChronicleLinkWithdraw":
 		return nil, b.ChronicleLinkWithdraw(argStr(args, 0), argStr(args, 1))
 	case "ChronicleLinkSetLook":
