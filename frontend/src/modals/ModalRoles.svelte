@@ -9,8 +9,9 @@
   import Icon from "../Icon.svelte";
   import { S, activeGuild, refreshRightPanel, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
+  import { humanError } from "../lib/errors.js";
   import { PERM, PERM_LIST, PERM_ALL, has } from "../lib/perms.js";
-  import { ListRow, SearchField, StickyBar, EmptyState, WindowList, ReorderBar, NoResults, ToolButton, TextRow } from "../lib/kit/index.js";
+  import { ListRow, SearchField, StickyBar, EmptyState, WindowList, ReorderBar, NoResults, ToolButton, TextRow, ListSkeleton, LoadError } from "../lib/kit/index.js";
   import { dragsort } from "../lib/kit/dragsort.js";
   import { reorderPlan, movableRange } from "../lib/rolesort.js";
 
@@ -21,12 +22,14 @@
   let editing = $state(null); // { id, name, color, perms, position }
   let busy = $state(false);
 
+  let loadErr = $state("");
   async function load() {
     loading = true;
+    loadErr = "";
     try {
       roles = (await api.roles(S.activeGuildId)) || [];
     } catch (err) {
-      flash(err);
+      loadErr = humanError(err);
     } finally {
       loading = false;
     }
@@ -198,8 +201,10 @@
       </div>
     </div>
   {:else}
-    {#if loading}
-      <p class="muted empty">Loading…</p>
+    {#if loading && !roles.length}
+      <ListSkeleton rows={8} label="Loading roles" />
+    {:else if loadErr}
+      <LoadError what="roles" reason={loadErr} onRetry={load} busy={loading} />
     {:else if !roles.length}
       <EmptyState icon="spark" headline="No roles yet">
         {#snippet actions()}
@@ -271,10 +276,6 @@
 {/if}
 
 <style>
-  .empty {
-    font-size: var(--fs-ui);
-    padding: 6px 2px;
-  }
   .col {
     display: flex;
     flex-direction: column;
