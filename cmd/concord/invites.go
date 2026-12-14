@@ -303,17 +303,23 @@ func openThroughApp(dataDir string, inUse error) (invitesrpc.Backend, context.Co
 	// Each step has the time it needs; the launch client's own two seconds
 	// are for a launch code.
 	client.Timeout = 10 * time.Minute
+	// The passphrase opens the keystore here and never crosses the socket:
+	// the app is shown only a proof made with the key it unlocks.
 	pass, err := readPassphrase()
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
+	key, err := app.InvitesRouteKeyFromKeystore(dataDir, pass)
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	c, err := invitesrpc.Dial(ctx, client, dataDir, pass)
+	c, err := invitesrpc.Dial(ctx, client, dataDir, key)
 	if err != nil {
 		cancel()
 		return nil, nil, nil, false, err
 	}
-	return c, ctx, cancel, true, nil
+	return c, ctx, func() { _ = c.Close(); cancel() }, true, nil
 }
 
 func findGuildID(svc invitesrpc.Backend, ref string) (string, error) {

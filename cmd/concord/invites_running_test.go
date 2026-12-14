@@ -50,7 +50,7 @@ func runningApp(t *testing.T, dir, addr string) *app.Service {
 	mux.Handle(invitesrpc.Path, &invitesrpc.Server{
 		DataDir: dir,
 		Backend: func() (invitesrpc.Backend, error) { return svc, nil },
-		Verify:  func(p string) bool { return app.VerifyPassphrase(dir, p) },
+		Key:     func() ([]byte, error) { return svc.InvitesRouteKey(), nil },
 	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
@@ -80,7 +80,8 @@ func TestInvitesGoThroughTheRunningApp(t *testing.T) {
 		t.Fatalf("status output: %q", out.String())
 	}
 
-	// The passphrase is still the command's to give.
+	// The passphrase is still the command's to give, and it opens the
+	// keystore on the command's side.
 	t.Setenv("CONCORD_PASSPHRASE", "not-it")
 	out.Reset()
 	errb.Reset()
@@ -92,10 +93,12 @@ func TestInvitesGoThroughTheRunningApp(t *testing.T) {
 	other := t.TempDir()
 	t.Setenv("CONCORD_HOME", other)
 	t.Setenv("CONCORD_PASSPHRASE", "test-pass")
-	ks, _ := app.KeystorePath()
-	if err := os.WriteFile(ks, []byte("{}"), 0o600); err != nil {
+	// A real profile of its own there, so the command opens its keystore.
+	o, err := app.Start(context.Background(), app.Config{DataDir: other, Passphrase: "test-pass", DisableMDNS: true})
+	if err != nil {
 		t.Fatal(err)
 	}
+	_ = o.Close()
 	release, err := app.LockProfile(other)
 	if err != nil {
 		t.Fatal(err)

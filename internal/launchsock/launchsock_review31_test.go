@@ -1,6 +1,4 @@
-//go:build !wails
-
-package main
+package launchsock
 
 import (
 	"os"
@@ -12,13 +10,13 @@ import (
 // there refuses every socket directory; it is a unix check. On unix a
 // directory others may enter is still refused.
 func TestLaunchDirModeIsAUnixCheck(t *testing.T) {
-	if !launchDirPrivateOn("windows", os.ModeDir|0o777) {
+	if !DirPrivateOn("windows", os.ModeDir|0o777) {
 		t.Fatal("a Windows directory refused for mode bits it always reports")
 	}
-	if launchDirPrivateOn("linux", os.ModeDir|0o755) {
+	if DirPrivateOn("linux", os.ModeDir|0o755) {
 		t.Fatal("a unix directory others may enter was accepted")
 	}
-	if !launchDirPrivateOn("linux", os.ModeDir|0o700) {
+	if !DirPrivateOn("linux", os.ModeDir|0o700) {
 		t.Fatal("an owner-only unix directory was refused")
 	}
 }
@@ -35,21 +33,21 @@ func TestLaunchDirInsideTheProfile(t *testing.T) {
 	if err := os.MkdirAll(inside, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkProfileDir(inside, profile); err != nil {
+	if err := CheckProfileDir(inside, profile); err != nil {
 		t.Fatalf("a directory inside the profile: %v", err)
 	}
 	elsewhere, _ := filepath.EvalSymlinks(t.TempDir())
-	if err := checkProfileDir(elsewhere, profile); err == nil {
+	if err := CheckProfileDir(elsewhere, profile); err == nil {
 		t.Fatal("a directory outside the profile was accepted")
 	}
 	link := filepath.Join(profile, "AppData", "Local", "Linked")
 	if err := os.Symlink(elsewhere, link); err != nil {
 		t.Skip(err)
 	}
-	if err := checkProfileDir(link, profile); err == nil {
+	if err := CheckProfileDir(link, profile); err == nil {
 		t.Fatal("a link inside the profile pointing elsewhere was accepted")
 	}
-	if err := checkProfileDir(profile+"-other", profile); err == nil {
+	if err := CheckProfileDir(profile+"-other", profile); err == nil {
 		t.Fatal("a sibling whose name starts like the profile was accepted")
 	}
 }

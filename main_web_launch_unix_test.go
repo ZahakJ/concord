@@ -3,12 +3,12 @@
 package main
 
 import (
-	"github.com/ZahakJ/concord/internal/launchsock"
-
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ZahakJ/concord/internal/launchsock"
 )
 
 // The launch socket goes only into a runtime directory this user owns and

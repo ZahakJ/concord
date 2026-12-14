@@ -163,10 +163,25 @@ func main() {
 	b.FindChooser = pathpick.Native
 	holdJoinLink = func(link string) { b.HoldJoinCode(link) }
 	if dataDir, err := appsvc.DataDir(); err == nil {
-		invitesRoute = &invitesrpc.Server{
+		route := &invitesrpc.Server{
 			DataDir: dataDir,
 			Backend: func() (invitesrpc.Backend, error) { return b.Service() },
-			Verify:  func(p string) bool { return appsvc.VerifyPassphrase(dataDir, p) },
+			Key: func() ([]byte, error) {
+				svc, err := b.Service()
+				if err != nil {
+					return nil, err
+				}
+				return svc.InvitesRouteKey(), nil
+			},
+		}
+		invitesRoute = route
+		// A lock ends every session the command holds.
+		prevEnd := b.OnSessionEnd
+		b.OnSessionEnd = func() {
+			route.DropSessions()
+			if prevEnd != nil {
+				prevEnd()
+			}
 		}
 	}
 	if joinLink != "" {
