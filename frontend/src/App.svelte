@@ -91,7 +91,9 @@
     setPref,
     refreshChannelSeers,
     signOut,
+    pinvWaitTick,
   } from "./lib/state.svelte.js";
+  import { inviteCodeIn, peekInvite } from "./lib/invitetext.js";
   import { keepsCallsInBackground, backAtRoot, LEFT_CALL_NOTE } from "./lib/callbg.js";
   import { acct, flushOnHide } from "./lib/pagestore.js";
 
@@ -200,6 +202,7 @@
     chronLink: () => import("./modals/ModalChronLink.svelte"),
     chronLook: () => import("./modals/ModalLinkLook.svelte"),
     personalInvite: () => import("./modals/ModalPersonalInvite.svelte"),
+    inviteUsed: () => import("./modals/ModalInviteUsed.svelte"),
     blocked: () => import("./modals/ModalBlocked.svelte"),
     requests: () => import("./modals/ModalRequests.svelte"),
     events: () => import("./modals/ModalEvents.svelte"),
@@ -2365,6 +2368,34 @@
       }
     } catch (err) {
       S.joinVeil = null;
+      // A personal invite has two answers of its own (PERSONAL-INVITES 2.10,
+      // 4.6): its host turned it away, which gets a sheet that leads with
+      // what to press on Discord; or its host is away, and Concord keeps
+      // trying by itself, which the channel list's nudge then shows.
+      const raw = String(err?.message || err || "");
+      const peek = peekInvite(inviteCodeIn(code) || code.trim());
+      if (peek?.personal) {
+        const guildName = peek.name || "";
+        if (/finish joining as soon as it is/i.test(raw)) {
+          S.modal = null;
+          flash(`${guildName || "The guild"}'s host is not reachable right now. Concord will finish joining as soon as it is.`, "info");
+          pinvWaitTick.n++;
+          return;
+        }
+        const reason = /already used/i.test(raw)
+          ? "used"
+          : /has expired/i.test(raw)
+            ? "expired"
+            : /was cancelled/i.test(raw)
+              ? "cancelled"
+              : /invite is not valid/i.test(raw)
+                ? "invalid"
+                : "";
+        if (reason) {
+          S.modal = { kind: "inviteUsed", reason, guildName };
+          return;
+        }
+      }
       // humanError first (it folds a transport failure's six hundred characters
       // of multiaddrs into one line); the dialog then turns that into a cause
       // and a next step (lib/joinerror.js), never the raw string.
@@ -3044,6 +3075,8 @@
     {:else if modalLoadedKind === "chronLook"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "personalInvite"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "inviteUsed"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "blocked"}
       <ModalView onClose={() => (S.modal = null)} />

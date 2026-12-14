@@ -204,8 +204,11 @@ type PersonalInviteView struct {
 	SAS         string     `json:"sas"`
 	Mode        string     `json:"mode"`
 	State       string     `json:"state"`
-	At          int64      `json:"at"`
-	OwnerName   string     `json:"ownerName,omitempty"`
+	// Reason is why an invite that waited for its host was refused in the
+	// end: used, cancelled, expired, invalid or refused.
+	Reason    string `json:"reason,omitempty"`
+	At        int64  `json:"at"`
+	OwnerName string `json:"ownerName,omitempty"`
 }
 
 // PersonalInvites lists this account's redeemed invites, the unanswered
@@ -216,7 +219,7 @@ func (s *Service) PersonalInvites() []PersonalInviteView {
 		v := PersonalInviteView{
 			Guild: j.Guild, GuildName: j.GuildName, IID: j.IID, Name: j.Block.Name, Avatar: j.Block.Avatar,
 			DiscordName: j.Block.DiscordName, Messages: j.Block.Messages, First: j.Block.First, Roles: j.Block.Roles,
-			SAS: j.Block.SAS, Mode: j.Block.Mode, State: j.State, At: j.At,
+			SAS: j.Block.SAS, Mode: j.Block.Mode, State: j.State, At: j.At, Reason: j.Reason,
 		}
 		if o := s.effectiveOwner(j.Guild); o != "" {
 			v.OwnerName = s.ProfileName(o)

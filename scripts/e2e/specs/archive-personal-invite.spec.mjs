@@ -87,8 +87,6 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
   execFileSync(cli, ["invites", "mint", "--guild", "Benzene", "--plan", path.join(work, "plan.tsv"), "--out", path.join(work, "outbox.jsonl")], { env });
   const minted = JSON.parse(fs.readFileSync(path.join(work, "outbox.jsonl"), "utf8").trim().split("\n")[0]);
   assert.ok(minted.url.includes("#c=CP1"), `a personal link: ${minted.url}`);
-  await alice.start();
-  await alice.unlock();
 
   step("Carol pastes the link into the Join dialog");
   const pasted = `Grace, this is for you: ${minted.url}`;
@@ -104,20 +102,34 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
   await box.fill(pasted);
   await c.page.getByText("A personal invite, made for one person").waitFor();
   await both(c, "pinvite-consent", "before", "phone");
-  // Alice has just come back; until she holds her relay reservation again
-  // the dialog says her code's owner is not reachable, and Carol tries again.
-  const sheet = c.page.getByTestId("pinvite-consent");
-  await waitFor(async () => {
-    if (await sheet.count()) return true;
-    const join = c.dialog().getByRole("button", { name: "Join", exact: true });
-    if ((await join.count()) && (await join.isEnabled())) await join.click().catch(() => {});
-    await c.page.waitForTimeout(3000);
-    return (await sheet.count()) > 0;
-  }, { timeout: 120000, interval: 500, message: "Carol's redeem to go through" }).catch(async (e) => {
+
+  step("Alice's host is down: Concord says so and waits for it (4.6)");
+  await c.dialog().getByRole("button", { name: "Join", exact: true }).click();
+  const waiting = c.page.getByTestId("pinvite-waiting");
+  await waiting.waitFor({ timeout: 60000 }).catch(async (e) => {
     const said = await c.page.locator(".modal, [role=dialog]").allInnerTexts().catch(() => []);
-    const pend = await carol.rpc("PersonalInvites").catch((x) => String(x));
-    throw new Error(`${e.message}; on screen ${JSON.stringify(said).slice(0, 400)}; pending ${JSON.stringify(pend).slice(0, 300)}`);
+    throw new Error(`no waiting nudge; on screen ${JSON.stringify(said).slice(0, 400)}; ${e.message}`);
   });
+  assert.ok((await waiting.innerText()).includes("Benzene"), "the waiting nudge names the guild");
+  await both(c, "pinvite-waiting", "after", "phone");
+  await cd.page.getByTestId("pinvite-waiting").waitFor({ timeout: 20000 });
+  await cd.page.mouse.move(900, 300);
+  await both(cd, "pinvite-waiting", "after", "desktop");
+
+  step("Alice comes back; Concord finishes joining by itself");
+  await alice.start();
+  await alice.unlock();
+  await waitFor(async () => (await carol.rpc("PersonalInvites"))?.some((v) => v.state === "pending"), {
+    timeout: 180000,
+    interval: 1000,
+    message: "the waiting invite to go through once Alice is back",
+  });
+  await waiting.waitFor({ state: "detached", timeout: 30000 });
+  const sheet = c.page.getByTestId("pinvite-consent");
+  await c.openGuild("Benzene");
+  const firstNudge = c.page.getByTestId("pinvite-nudge");
+  if (!(await firstNudge.isVisible())) await c.back();
+  await firstNudge.getByRole("button", { name: "Answer" }).click({ timeout: 30000 });
 
   step("she is in, nothing is linked, and the sheet asks");
   try {
@@ -174,6 +186,22 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
   step("she says yes; everyone sees her as Grace, unconfirmed");
   await c.page.getByTestId("pinvite-accept").click();
   await sheet.waitFor({ state: "detached", timeout: 30000 });
+  // In its place, the welcome card (4.4): the count, the first day, and the
+  // code Discord is about to show.
+  const welcome = c.page.getByTestId("pinvite-welcome");
+  await welcome.waitFor({ timeout: 30000 });
+  assert.ok((await welcome.innerText()).includes(sas), "the welcome card shows the check code");
+  await both(c, "pinvite-welcome", "after", "phone");
+  if (out) {
+    // The same card at desktop width, in the same window.
+    await c.page.setViewportSize({ width: 1440, height: 900 });
+    await c.page.waitForTimeout(600);
+    await both(c, "pinvite-welcome", "after", "desktop");
+    await c.page.setViewportSize(PIXEL);
+    await c.page.waitForTimeout(400);
+  }
+  await c.page.getByTestId("pinvite-enter").click();
+  await welcome.waitFor({ state: "detached", timeout: 10000 });
   for (const p of [alice, bashir, carol]) {
     await waitFor(async () => (await p.rpc("ChronicleLinks", g.id))?.some((l) => l.member === carol.fingerprint && l.unconfirmed && l.basis === "invite"),
       { timeout: 60000, message: `${p.name} to see Carol as Grace, unconfirmed` });
@@ -183,6 +211,25 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
   await ap.page.getByTestId("unconfirmed-mark").first().waitFor({ timeout: 30000 });
   await both(ap, "pinvite-mark", "after", "phone");
   assert.equal(await c.page.getByTestId("pinvite-nudge").count(), 0, "the answered question is gone");
+
+  step("someone else opens the spent link: the Discord instruction comes first (2.10)");
+  const [dave] = await world.peers(1, { names: ["Dave"] });
+  for (const [form, viewport, mobile] of [["phone", PIXEL, true], ["desktop", "desktop", false]]) {
+    const d = await dave.open(mobile ? { viewport, mobile: true, scale: 2 } : { viewport });
+    await d.switcherAction("Join with an invite code");
+    await d.page.locator('textarea[placeholder="Paste invite code here…"]').fill(pasted);
+    await d.dialog().getByRole("button", { name: "Join", exact: true }).click();
+    const used = d.page.getByTestId("pinvite-used");
+    await used.waitFor({ timeout: 60000 });
+    const lead = d.page.getByTestId("pinvite-used-lead");
+    assert.equal((await lead.innerText()).trim(), "This invite was already used by someone else.");
+    // First in the sheet, and the instruction straight after it.
+    const order = await used.evaluate((el) => [...el.querySelectorAll("[data-testid]")].map((x) => x.dataset.testid));
+    assert.deepEqual(order.slice(0, 2), ["pinvite-used-lead", "pinvite-used-discord"], `the sheet's order: ${order}`);
+    assert.ok((await d.page.getByTestId("pinvite-used-discord").innerText()).includes("Not me"));
+    await both(d, "pinvite-used", "after", form);
+    await d.close();
+  }
 
   step("Alice confirms by hand; the mark goes for everyone");
   await alice.stop();

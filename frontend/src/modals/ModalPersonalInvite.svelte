@@ -13,7 +13,7 @@
   import Modal from "./Modal.svelte";
   import Avatar from "../Avatar.svelte";
   import Icon from "../Icon.svelte";
-  import { S, flash, refreshChronLinks } from "../lib/state.svelte.js";
+  import { S, flash, refreshChronLinks, selectGuild } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
 
@@ -22,6 +22,8 @@
   let inv = $state(start.invite || null);
   let err = $state("");
   let sending = $state("");
+  // After "Yes": the welcome card (4.4), in place of the question.
+  let welcome = $state(false);
 
   $effect(() => {
     if (inv) return;
@@ -39,6 +41,16 @@
     const d = new Date(inv.first * 1000);
     return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   });
+  const firstDay = $derived(
+    inv?.first ? new Date(inv.first * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "",
+  );
+
+  async function enter() {
+    const g = inv?.guild;
+    onClose?.();
+    if (g && S.activeGuildId !== g) await selectGuild(g).catch(() => {});
+  }
+
   const count = $derived(inv ? `${Number(inv.messages || 0).toLocaleString()} message${inv.messages === 1 ? "" : "s"}` : "");
 
   async function answer(yes) {
@@ -49,7 +61,11 @@
       if (yes) await api.personalInviteAccept(inv.guild, inv.iid);
       else await api.personalInviteDecline(inv.guild, inv.iid);
       await refreshChronLinks?.();
-      flash(yes ? `You're ${inv.name} in ${inv.guildName || "the guild"}` : "Joined without your history", "success");
+      if (yes) {
+        welcome = true;
+        return;
+      }
+      flash("Joined without your history", "success");
       onClose?.();
     } catch (e) {
       err = humanError(e);
@@ -59,8 +75,43 @@
   }
 </script>
 
-<Modal title="Is this you?" subtitle={inv?.guildName ? `An invite to ${inv.guildName}` : ""} {onClose}>
-  {#if inv}
+<Modal
+  title={welcome ? "Welcome back" : "Is this you?"}
+  subtitle={inv?.guildName ? (welcome ? inv.guildName : `An invite to ${inv.guildName}`) : ""}
+  {onClose}
+>
+  {#if inv && welcome}
+    <div class="pi" data-testid="pinvite-welcome">
+      <div class="who">
+        <Avatar name={inv.name} image={inv.avatar || ""} size={56} />
+        <div class="who-text">
+          <span class="pname">{inv.name}</span>
+          <span class="dname">@{inv.discordName}</span>
+        </div>
+      </div>
+      <p class="ask">
+        {#if inv.messages > 0}
+          <strong>{Number(inv.messages).toLocaleString()}</strong> of your messages are here.
+          {#if firstDay}Your first was on {firstDay}.{/if}
+        {:else}
+          Your history is here, under your name.
+        {/if}
+      </p>
+      <div class="sas">
+        <span class="sas-label">Check code</span>
+        <span class="digits">{inv.sas}</span>
+        <span class="sas-hint"
+          >Your Discord account has been sent a message with this code. Until you press <strong>That's me</strong> there,
+          members see your link as unconfirmed.</span
+        >
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" onclick={enter} data-testid="pinvite-enter">
+          Open {inv.guildName || "the guild"}
+        </button>
+      </div>
+    </div>
+  {:else if inv}
     <div class="pi" data-testid="pinvite-consent">
       <div class="who">
         <Avatar name={inv.name} image={inv.avatar || ""} size={56} />

@@ -103,6 +103,7 @@
     leaveGuildLabel,
     confirmLeaveGuild,
     appLocale,
+    pinvWaitTick,
   } from "./lib/state.svelte.js";
   import { confirmClaimOwnership } from "./lib/ownership.svelte.js";
   import { requestPermission } from "./lib/notify.js";
@@ -351,10 +352,44 @@
     };
   });
 
+  // Invites that never reached a guild: waiting for their host, or turned
+  // away by it after waiting (PERSONAL-INVITES 4.6, 2.10). Not tied to the
+  // open guild, since there is no guild yet. Read again while one waits.
+  let pinvAway = $state(null);
+  $effect(() => {
+    void S.guilds.length;
+    void pinvWaitTick.n;
+    if (S.modal) return;
+    let stopped = false;
+    let timer;
+    const read = () =>
+      api
+        .personalInvites()
+        .then((list) => {
+          if (stopped) return;
+          const l = list || [];
+          pinvAway = l.find((v) => v.state === "failed") || l.find((v) => v.state === "waiting") || null;
+          if (pinvAway?.state === "waiting") timer = setTimeout(read, 5000);
+        })
+        .catch(() => {});
+    read();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  });
+  function dismissAway() {
+    const v = pinvAway;
+    pinvAway = null;
+    if (v) api.personalInviteDismiss(v.guild, v.iid).catch(() => {});
+  }
+
   const nudgeNow = $derived(
     S.prefs.backupPending && !phraseLater.on
       ? "phrase"
-      : pinvPending
+      : pinvAway
+        ? "pinvAway"
+        : pinvPending
         ? "persona"
         : setupWants
         ? "setup"
@@ -1623,6 +1658,25 @@
           onDismiss={() => (phraseLater.on = true)}
         >
           <strong>Write down your recovery phrase.</strong> It is the only way back into this account.
+        </Nudge>
+      </div>
+    {:else if nudgeNow === "pinvAway" && pinvAway.state === "waiting"}
+      <div class="nudge-row" data-testid="pinvite-waiting">
+        <Nudge icon="clock" onDismiss={dismissAway} dismissLabel="Stop trying">
+          <strong>Joining {pinvAway.guildName || "the guild"}.</strong> Its host is not reachable right now. Concord will finish
+          joining as soon as it is.
+        </Nudge>
+      </div>
+    {:else if nudgeNow === "pinvAway"}
+      <div class="nudge-row" data-testid="pinvite-failed">
+        <Nudge
+          icon="alert"
+          action="What now"
+          onAction={() =>
+            (S.modal = { kind: "inviteUsed", reason: pinvAway.reason, guildName: pinvAway.guildName, guild: pinvAway.guild, iid: pinvAway.iid })}
+          onDismiss={dismissAway}
+        >
+          <strong>Your invite to {pinvAway.guildName || "the guild"} {pinvAway.reason === "used" ? "was already used" : "can't be used"}.</strong>
         </Nudge>
       </div>
     {:else if nudgeNow === "persona"}

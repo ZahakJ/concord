@@ -883,6 +883,7 @@ export const api = {
   doorTakeAdmitFromRoles: (guildID) => call("DoorTakeAdmitFromRoles", guildID),
   doorOriginalGone: () => call("DoorOriginalGone"),
   takeJoinCode: () => call("TakeJoinCode"),
+  personalInviteDismiss: (guildID, iid) => call("PersonalInviteDismiss", guildID, iid),
   guildRetention: (guildID) => call("GuildRetention", guildID),
   unmuteMember: (guildID, fingerprint) => call("UnmuteMember", guildID, fingerprint),
   bans: (guildID) => call("Bans", guildID),
