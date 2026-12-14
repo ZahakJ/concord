@@ -104,6 +104,7 @@ import {
   syncPeekState,
 } from "./peekroom.js";
 import { ANIMATED_PACKS, groundOf, migratePrefs, packIdOrDefault } from "./packs.js";
+import { applySpeakRing } from "./speakring.js";
 import {
   acct,
   onAccountOpen,
@@ -402,6 +403,10 @@ export const S = $state({
     // dark. Settings saved before this default changed kept "dark" with them
     // (accountPrefs below), so nobody's look flips under them.
     theme: "system",
+    // The speaking ring, on this device (lib/speakring.js): "" for the
+    // presence green or a #rrggbb, and glow | solid | pulse.
+    speakColor: "",
+    speakStyle: "glow",
     accent: "",
     // A soft blip when a message lands in the channel already on screen. OFF:
     // a chime for something you are looking at is a notification nobody asked
@@ -3187,6 +3192,7 @@ export function applyAppearance() {
   else delete el.dataset.shape;
   if (S.prefs.font) el.dataset.font = S.prefs.font;
   else delete el.dataset.font;
+  applySpeakRing(el, S.prefs);
   // Accent precedence: explicit preset > theme pack's own accent (CSS) >
   // profile color. An inline --accent would defeat the pack's palette, so
   // clear it when the pack should win.

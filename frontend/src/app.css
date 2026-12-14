@@ -3365,7 +3365,9 @@ textarea {
    Reduced motion: the ring appears and stays; nothing follows the voice. */
 .speak-ring {
   --lvl: 0;
-  --speak: var(--presence-on); /* the call tiles' green (VoicePanel) */
+  /* the call tiles' green (VoicePanel), or the colour chosen in Settings ›
+     Voice & video › Speaking ring (--speak-pick, lib/speakring.js) */
+  --speak: var(--speak-pick, var(--presence-on));
   position: relative;
   border-radius: 50%;
   /* The ring goes under the face's own marks (the presence dot, a mute
@@ -3396,9 +3398,35 @@ textarea {
 .speak-ring.speaking::after {
   opacity: min(1, calc(var(--lvl) * 4));
 }
+/* The ring's style (data-speak-style, lib/speakring.js). Glow is the above.
+   Solid is the ring alone. Pulse holds the ring whole while the gate is open
+   and beats the glow on its own clock instead of the voice's. */
+:root[data-speak-style="solid"] .speak-ring.speaking::before {
+  opacity: 0;
+}
+:root[data-speak-style="pulse"] .speak-ring.speaking::after {
+  opacity: 1;
+}
+:root[data-speak-style="pulse"] .speak-ring.speaking::before {
+  opacity: 0.9;
+  transform: none;
+  animation: speak-pulse 1.1s ease-in-out infinite;
+}
+@keyframes speak-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.16);
+  }
+}
 :root[data-motion="reduced"] .speak-ring.speaking::before {
   opacity: 0;
   transform: none;
+  animation: none;
 }
 :root[data-motion="reduced"] .speak-ring.speaking::after {
   opacity: 1;

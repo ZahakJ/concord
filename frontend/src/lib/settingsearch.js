@@ -64,6 +64,7 @@ export const SETTINGS_INDEX = [
   { kind: "devices", title: "Mic activation", keys: "push to talk voice activity ptt" },
   { kind: "devices", title: "Speaker", keys: "output headphones audio" },
   { kind: "devices", title: "Camera", keys: "webcam video" },
+  { kind: "devices", title: "Speaking ring", keys: "speaking ring colour color glow pulse talking indicator" },
   { kind: "devices", title: "Advanced audio", keys: "noise suppression gate echo boost quality" },
 
   // ---- Privacy & safety ----

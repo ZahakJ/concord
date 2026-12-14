@@ -2045,7 +2045,7 @@
   .tile,
   .focus-frame,
   .rail-item {
-    --speak: var(--presence-on);
+    --speak: var(--speak-pick, var(--presence-on));
     --lvl: 0;
   }
   .ring,
@@ -3178,6 +3178,35 @@
   :global(:root[data-motion="reduced"]) .focus-frame.speaking .halo {
     opacity: 1;
     transform: none;
+  }
+  /* The ring's style (Settings › Voice & video › Speaking ring): Solid is the
+     ring alone; Pulse holds the ring and beats the glow and halo on a clock. */
+  :global(:root[data-speak-style="solid"]) .glow,
+  :global(:root[data-speak-style="solid"]) .halo {
+    display: none;
+  }
+  :global(:root[data-speak-style="pulse"]) .speaking > .ring,
+  :global(:root[data-speak-style="pulse"]) .focus-frame.speaking .ring {
+    opacity: 1;
+  }
+  :global(:root[data-speak-style="pulse"]) .speaking > .glow,
+  :global(:root[data-speak-style="pulse"]) .focus-frame.speaking .glow,
+  :global(:root[data-speak-style="pulse"]) .speaking .halo,
+  :global(:root[data-speak-style="pulse"]) .focus-frame.speaking .halo {
+    animation: speak-beat 1.1s ease-in-out infinite;
+  }
+  @keyframes speak-beat {
+    0%,
+    100% {
+      opacity: 0.2;
+    }
+    50% {
+      opacity: 0.9;
+    }
+  }
+  :global(:root[data-motion="reduced"]) .glow,
+  :global(:root[data-motion="reduced"]) .halo {
+    animation: none;
   }
   :global(:root[data-motion="reduced"]) .ctl.callbtn:hover,
   :global(:root[data-motion="reduced"]) .tile:hover {

@@ -527,16 +527,19 @@
     border: 2px solid transparent;
   }
   .ring.speaking {
-    border-color: var(--ok);
+    border-color: var(--speak-pick, var(--ok));
     animation: speak-ring 1.1s ease-in-out infinite;
+  }
+  :global(:root[data-speak-style="solid"]) .ring.speaking {
+    animation: none;
   }
   @keyframes speak-ring {
     0%,
     100% {
-      box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 40%, transparent);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--speak-pick, var(--ok)) 40%, transparent);
     }
     50% {
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--speak-pick, var(--ok)) 22%, transparent);
     }
   }
   :global(:root[data-motion="reduced"]) .ring.speaking {
