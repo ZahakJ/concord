@@ -304,13 +304,11 @@
   .msg:not(.compact) {
     margin-top: var(--msg-gap, 16px);
   }
+  /* A word, not a pill: the seam above already says the whole history was
+     imported, so this only has to tell "Ada" apart from a member called Ada. */
   .imported {
     font-size: var(--fs-micro);
     color: var(--text-faint);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0 5px;
-    line-height: 15px;
   }
   :global(:root[data-density="compact"]) .av-slot,
   :global(:root[data-density="compact"]) .gutter {

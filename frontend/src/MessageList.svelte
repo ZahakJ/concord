@@ -1260,8 +1260,8 @@
   // about it: setting scrollTop to 0 when it is already 0 fires no event.
   //
   // So the feed fills itself until there is something to scroll. The guards are
-  // the same three that stop the scroll handler (in flight, exhausted, metered
-  // refusal), and the effect re-runs on archiveRows, so it walks forward one
+  // the same three that stop the scroll handler (in flight, exhausted, waiting
+  // for a holder), and the effect re-runs on archiveRows, so it walks forward one
   // page at a time and then stops on its own.
   $effect(() => {
     // Deps, read plainly so the effect re-runs as each of them settles.
@@ -1273,16 +1273,26 @@
       S.feedLoading ||
       S.archiveLoading ||
       S.archiveReachedStart ||
-      S.archiveMetered;
+      S.archiveWaiting;
     if (blocked) return;
     untrack(() => {
       // After the frame: the live rows that just arrived have to be laid out
       // before "can this scroll?" means anything.
       tick().then(() => {
-        if (!feedEl || S.archiveLoading || S.archiveReachedStart || S.archiveMetered) return;
+        if (!feedEl || S.archiveLoading || S.archiveReachedStart || S.archiveWaiting) return;
         if (feedEl.scrollHeight > feedEl.clientHeight + 240) return;
-        pageBack(() => loadArchiveOlder(false));
+        pageBack(() => loadArchiveOlder());
       });
+    });
+  });
+
+  // A member connected while the feed was waiting for an archive page: ask
+  // again, holding the reader's place as any page back does.
+  $effect(() => {
+    if (!S.archiveRetry) return;
+    untrack(() => {
+      if (!S.archiveWaiting || S.archiveLoading || !arcChan) return;
+      pageBack(() => loadArchiveOlder());
     });
   });
 
@@ -1365,16 +1375,16 @@
       return;
     }
     // Live history has run out and this channel has an archive above it: keep
-    // going, into pages fetched from whoever holds them. A metered refusal
-    // stops here until the reader answers the card offering to fetch anyway.
+    // going, into pages fetched from whoever holds them. While no holder is
+    // connected the feed waits; the presence event asks again.
     if (
       S.feedReachedStart &&
       arcChan &&
       !S.archiveLoading &&
       !S.archiveReachedStart &&
-      !S.archiveMetered
+      !S.archiveWaiting
     ) {
-      await pageBack(() => loadArchiveOlder(false));
+      await pageBack(() => loadArchiveOlder());
     }
   }
 
@@ -1863,16 +1873,12 @@
          the state of the fetch that would bring more. -->
     {#if S.archiveLoading}
       <div class="older-loading"><span class="ol-spin"></span> Loading archived messages…</div>
-    {:else if S.archiveMetered}
-      <!-- Not a failure — a decision the reader gets to make. Archive pages are
-           fetched from other members, and this connection is billed by the
-           byte, so nothing was downloaded. -->
-      <div class="arc-metered">
-        <span class="am-ic"><Icon name="devices" size={14} /></span>
-        <span class="am-text">Archive pages load on Wi-Fi</span>
-        <button class="am-go" onclick={() => pageBack(() => loadArchiveOlder(true))}>
-          Load anyway
-        </button>
+    {:else if S.archiveWaiting}
+      <!-- Not a failure: the page exists, and the member who holds it is not
+           connected. It loads by itself when one is. -->
+      <div class="arc-waiting" data-testid="archive-waiting" role="status">
+        <span class="aw-dot" aria-hidden="true"></span>
+        Waiting for a member who holds this part of the archive
       </div>
     {:else if S.archiveReachedStart}
       <div class="feed-start arc">This is the beginning of the archive.</div>
@@ -2846,16 +2852,14 @@
   .arc-divider::after {
     background: linear-gradient(to left, transparent, var(--border));
   }
+  /* A label on the rule, not a pill: the seam is wayfinding, and the day
+     dividers on either side of it already carry the weight. */
   .arc-divider span {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px 12px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-    border-radius: 999px;
+    font-size: var(--fs-micro);
+    font-weight: 500;
     text-align: center;
   }
   /* Day dividers inside the archive are quieter than live ones: they are
@@ -2865,54 +2869,33 @@
     color: var(--text-faint);
     font-weight: 500;
   }
-  /* The metered offer. Deliberately not red and not a warning triangle: nothing
-     has gone wrong, the app has simply declined to spend somebody's data
-     without asking. */
-  .arc-metered {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    align-self: center;
-    max-width: 100%;
-    margin: var(--sp-3) 0 var(--sp-1);
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
-    color: var(--text-muted);
-    font-size: var(--fs-compact);
-  }
-  .am-ic {
-    display: inline-flex;
+  /* Waiting for a holder. One quiet line where the next page will appear:
+     not red and not a card, because nothing is wrong and nothing is asked of
+     the reader. The dot breathes so the line reads as live, not stuck. */
+  .arc-waiting {
+    margin: var(--sp-3) var(--sp-4) var(--sp-1);
+    text-wrap: balance;
     color: var(--text-faint);
-    flex-shrink: 0;
+    font-size: var(--fs-small);
+    text-align: center;
   }
-  .am-text {
-    min-width: 0;
+  .aw-dot {
+    display: inline-block;
+    vertical-align: middle;
+    margin: 0 var(--sp-2) 2px 0;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-faint);
+    animation: aw-breathe 2.4s ease-in-out infinite;
   }
-  .am-go {
-    flex-shrink: 0;
-    padding: var(--sp-1) var(--sp-3);
-    border-radius: 999px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-    background: transparent;
-    color: var(--accent-hover);
-    font-size: var(--fs-compact);
-    font-weight: 600;
-  }
-  @media (pointer: fine) {
-    .am-go:hover {
-      background: var(--accent-soft);
+  @keyframes aw-breathe {
+    50% {
+      opacity: 0.25;
     }
   }
-  @media (pointer: coarse), (max-width: 768px) {
-    .am-go {
-      min-height: var(--tap-min);
-      padding-inline: var(--sp-3);
-    }
-    .arc-metered {
-      flex-wrap: wrap;
-    }
+  :global(:root[data-motion="reduced"]) .aw-dot {
+    animation: none;
   }
   @keyframes att-spin {
     to {

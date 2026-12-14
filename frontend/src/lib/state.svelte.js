@@ -271,9 +271,10 @@ export const S = $state({
   // scroll-up pagination as loadingOlder/feedReachedStart, one channel at a
   // time, and is reset by every channel switch.
   //
-  // archiveMetered is not an error state: it means a page was NOT fetched
-  // because the connection is billed by the byte, and the reader is offered
-  // the choice rather than having it made for them.
+  // archiveWaiting is not an error state either: the page above exists, but
+  // no member who holds it is connected right now. The feed says so in place
+  // and asks again when a member connects (the "presence" event bumps
+  // archiveRetry); nothing polls.
   chronicle: null,
   // The active guild's Discord bridge: { policy, status } or null
   // (docs/DISCORD-BRIDGE.md 9.4). Refreshed with the archive.
@@ -299,7 +300,8 @@ export const S = $state({
   archiveRows: [],
   archiveLoading: false,
   archiveReachedStart: false,
-  archiveMetered: false,
+  archiveWaiting: false,
+  archiveRetry: 0,
   // archiveNewerGap: the archive rows on screen are a window opened at a
   // point in the middle (jumpToArchived), and later archived messages sit
   // between them and the live history.
@@ -2135,7 +2137,7 @@ function clearArchive() {
   S.archiveRows = [];
   S.archiveLoading = false;
   S.archiveReachedStart = false;
-  S.archiveMetered = false;
+  S.archiveWaiting = false;
   S.archiveNewerGap = false;
 }
 
@@ -2249,26 +2251,25 @@ export function archiveChannel() {
 // Returns how many rows were prepended, so the feed can restore scroll by the
 // exact height the content grew — the same contract loadOlder has.
 //
-// allowMetered is the reader's explicit "yes, on cellular" and is never assumed:
-// the default call reports the refusal instead of spending the data.
-export async function loadArchiveOlder(allowMetered = false) {
+// Pages are fetched as the reader scrolls, on any connection: a page is read
+// because somebody scrolled to it, which is as explicit as asking gets. (The
+// backend still refuses a billed connection unless told, hence the true.)
+export async function loadArchiveOlder() {
   const guildID = S.activeGuildId;
   const chan = archiveChannel();
   if (!guildID || !chan || S.archiveLoading || S.archiveReachedStart) return 0;
-  if (S.archiveMetered && !allowMetered) return 0;
   S.archiveLoading = true;
   let prepended = 0;
   try {
     // The cursor is the oldest row we hold; nothing yet means "start at the
     // newest", which the backend spells 0.
     const before = S.archiveRows.length ? S.archiveRows[0].nano : 0;
-    const page = await api.chronicleMessages(guildID, chan.id, before, 100, allowMetered);
+    const page = await api.chronicleMessages(guildID, chan.id, before, 100, true);
     if (S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
-    if (page?.metered) {
-      S.archiveMetered = true;
-      return 0;
-    }
-    S.archiveMetered = false;
+    // Nobody connected holds this page. Not the end of history and not an
+    // error: wait in place, and ask again when a member connects.
+    S.archiveWaiting = !!page?.unavailable;
+    if (S.archiveWaiting) return 0;
     const older = page?.messages || [];
     if (older.length === 0) {
       S.archiveReachedStart = true;
@@ -2299,19 +2300,18 @@ export async function loadArchiveOlder(allowMetered = false) {
 // loadArchiveNewer reads on below a window jumpToArchived opened: the next
 // page after the newest archive row on screen. Appended below the reader, so
 // nothing on screen moves.
-export async function loadArchiveNewer(allowMetered = false) {
+export async function loadArchiveNewer() {
   const guildID = S.activeGuildId;
   const chan = archiveChannel();
   if (!guildID || !chan || S.archiveLoading || !S.archiveNewerGap || !S.archiveRows.length) return 0;
   S.archiveLoading = true;
   try {
     const after = S.archiveRows[S.archiveRows.length - 1].nano;
-    const page = await api.chronicleMessagesAfter(guildID, chan.id, after, 100, allowMetered);
+    const page = await api.chronicleMessagesAfter(guildID, chan.id, after, 100, true);
     if (S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
-    if (page?.metered) {
-      S.archiveMetered = true;
-      return 0;
-    }
+    // Nobody connected holds the next page: the button stays, and works once
+    // its holder is back.
+    if (page?.unavailable) return 0;
     const newer = page?.messages || [];
     const have = new Set(S.archiveRows.map((r) => r.id).filter(Boolean));
     const fresh = newer.filter((r) => !r.id || !have.has(r.id));
@@ -4978,6 +4978,8 @@ function initEvents() {
     // DM/rail dots stale — "right in the guild, wrong in the DM".
     scheduleRefresh({ panel: true, guilds: true });
     refreshNetStatus();
+    // A member who connected may hold the archive page the feed is waiting on.
+    if (S.archiveWaiting && !S.archiveLoading) S.archiveRetry++;
   });
 
   on("guild-updated", () => {
