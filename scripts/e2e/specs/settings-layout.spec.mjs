@@ -25,7 +25,10 @@ test("a layout picked in Appearance holds across a reload", async ({ world, asse
 
   step("the palette offers the two layouts and no Compact");
   await a.page.keyboard.press("Control+k");
-  await a.page.keyboard.type("layout");
+  // Typed before the palette's field had focus, the word was lost.
+  const pal = a.page.getByRole("combobox", { name: /Jump to/ });
+  await pal.waitFor();
+  await pal.fill("layout");
   await a.page.getByRole("option", { name: /Layout: Sidebar/ }).first().waitFor();
   assert.equal(await a.page.getByRole("option", { name: /Layout: Compact/ }).count(), 0, "no Compact layout");
   await a.page.getByRole("option", { name: /Layout: Sidebar/ }).first().click();
