@@ -398,9 +398,14 @@ func (w *world) cursor(t *testing.T) string {
 	return c
 }
 
+// eventually waits for cond. The runner commits each message on its own,
+// cursor and sent row together (4.3), and on a disk rather than a tmpfs
+// each commit is an fsync: a catch-up of 500 messages took 11 s on a loaded
+// SSD, past the 5 s this used to allow. The deadline is a minute, so a
+// slow disk cannot fail a test whose waits are all for real progress.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
