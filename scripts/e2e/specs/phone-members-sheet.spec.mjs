@@ -3,7 +3,7 @@
 // line, filter chips in place of a dropdown, no placeholder dashes and no
 // footer essay. Checkboxes exist only in select mode, entered by a long-press,
 // with a contextual action bar that gives or takes a role from the selection.
-// The desktop table is untouched.
+// The desktop keeps its table, with chips and a select mode.
 import { test, sleep } from "../harness.mjs";
 
 async function openMembers(a, phone) {
@@ -16,7 +16,7 @@ async function openMembers(a, phone) {
   await sleep(400);
 }
 
-test("phone: the Members sheet is a native list with long-press select mode", async ({ world, assert, step, shot }) => {
+test("phone: the Members sheet is a native list with long-press select mode", async ({ world, assert, step, shot, waitFor }) => {
   const [alice, bashir, cora, dan] = await world.peers(4, { names: ["Alice", "Bashir", "Cora", "Dan"] });
   const g = await world.guild({ name: "Pottery", members: [alice, bashir, cora, dan] });
   const crew = await alice.rpc("UpsertRole", g.id, "", "Kiln crew", "#e0803a", 0, 1);
@@ -55,7 +55,7 @@ test("phone: the Members sheet is a native list with long-press select mode", as
       assert.match(await cab.innerText(), /1 selected/);
       await rows.filter({ hasText: "Dan" }).click();
       assert.match(await cab.innerText(), /2 selected/);
-      assert.equal(await dlg.locator('.m-row [aria-checked="true"]').count(), 2);
+      assert.equal(await dlg.locator('.m-row[aria-pressed="true"]').count(), 2);
       await shot(a, "members select mode");
       await cab.getByRole("button", { name: "Give role" }).click();
       await a.page.getByRole("menuitem", { name: "Kiln crew" }).click();
@@ -72,15 +72,25 @@ test("phone: the Members sheet is a native list with long-press select mode", as
       await cab.waitFor();
       await cab.getByRole("button", { name: "Leave select mode" }).click();
       await cab.waitFor({ state: "detached" });
-      assert.equal(await dlg.locator('input[type="checkbox"]:visible, .m-row [aria-checked]').count(), 0);
+      assert.equal(await dlg.locator('input[type="checkbox"]:visible, .m-row[aria-pressed], .m-row .k-check').count(), 0);
     }
     await a.close();
   }
 
-  step("desktop keeps its table");
+  step("desktop: a table, chips, no placeholders, checkboxes only in select mode");
   const d = await alice.open({ viewport: "desktop" });
   await openMembers(d, false);
-  await d.dialog().locator("table.tbl").waitFor();
-  assert.equal(await d.dialog().locator(".m-row").count(), 0);
+  const dd = d.dialog();
+  await dd.locator("table.tbl").waitFor();
+  assert.equal(await dd.locator(".m-row").count(), 0);
+  await dd.getByRole("radiogroup", { name: "Filter members" }).waitFor();
+  assert.ok(!(await dd.locator("table.tbl").innerText()).includes("—"), "a dash in the table");
+  assert.equal(await dd.getByRole("checkbox").count(), 0, "checkboxes drawn outside select mode");
   await shot(d, "members desktop");
+  await dd.getByRole("button", { name: "Select", exact: true }).click();
+  await dd.getByRole("toolbar", { name: "Selection" }).waitFor();
+  assert.ok((await dd.getByRole("checkbox").count()) > 0, "no checkboxes in select mode");
+  await shot(d, "members desktop select");
+  await dd.getByRole("button", { name: "Leave select mode" }).click();
+  await waitFor(async () => (await dd.getByRole("checkbox").count()) === 0, { message: "select mode did not end" });
 });

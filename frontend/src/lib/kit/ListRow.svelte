@@ -2,25 +2,35 @@
   // ListRow — the one list row (docs/SETTINGS-DESIGN.md §Kit).
   //
   // Leading (avatar or icon), a primary line, an optional secondary line, and
-  // trailing meta or a control. 56px with one line, 64px with two (phone),
-  // 44/52px on desktop. In select mode the leading slot becomes a check and a
-  // tap toggles; a long-press (touch) or a right-click asks to enter it.
-  // Logical properties throughout, so it mirrors in RTL. class="k-compact"
-  // makes a one-line row 48px (40px on desktop), for long lists.
+  // trailing meta, a chevron or a control. 56px with one line and 64px with
+  // two on a phone, 44/52px on desktop; class="k-compact" makes a one-line row
+  // 48px (40px on desktop), the rule for lists past about twenty rows. In
+  // select mode the leading slot becomes a check and a tap toggles; a
+  // long-press (touch) or a right-click asks to enter it. Logical properties
+  // throughout, so it mirrors in RTL.
+  //
+  // A row that does something (onTap) is a <button> inside the list item, so
+  // assistive technology announces it as one; in select mode it is a toggle
+  // (aria-pressed). A row with its own control in `trailing` (a drag handle)
+  // has no onTap: a button may not hold another.
   //
   //   primary, secondary  text
-  //   meta                trailing text (standing, a count, a time)
+  //   meta                trailing text (a count, a standing, a time)
+  //   chevron             a trailing chevron: this row opens a page
   //   selecting, selected select mode and this row's state
   //   onTap, onLongPress  handlers; onLongPress enters select mode
-  //   danger              a destructive row (red text, no leading tint)
+  //   danger              a destructive row
   //   leading, trailing   snippets
+  //   ...rest             data-* and aria-* go on the row itself
   import { longpress } from "../touch.js";
+  import Icon from "../../Icon.svelte";
 
   let {
     primary,
     secondary = "",
     meta = "",
     metaTitle = undefined,
+    chevron = false,
     selecting = false,
     selected = false,
     danger = false,
@@ -45,40 +55,54 @@
   }
 </script>
 
-<div
-  class="k-row {cls}"
-  class:two={!!secondary}
-  class:sel={selected}
-  class:danger
-  role="listitem"
-  tabindex={onTap ? 0 : undefined}
-  data-menu-row
-  use:longpress={{ handler: long }}
-  oncontextmenu={onLongPress ? (e) => (e.preventDefault(), long(e)) : undefined}
-  onclick={onTap ? tap : undefined}
-  onkeydown={onTap ? (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onTap(e.currentTarget, e)) : undefined}
-  {...rest}
->
-  {#if selecting}
-    <span class="k-check" role="checkbox" aria-checked={selected} aria-label={label ? `Select ${label}` : "Select"}>
-      {#if selected}
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
-      {/if}
+<div class="k-li" role="listitem">
+  <svelte:element
+    this={onTap ? "button" : "div"}
+    type={onTap ? "button" : undefined}
+    class="k-row {cls}"
+    class:two={!!secondary}
+    class:sel={selected}
+    class:act={!!onTap}
+    class:danger
+    aria-pressed={onTap && selecting ? selected : undefined}
+    data-menu-row
+    use:longpress={{ handler: long }}
+    oncontextmenu={onLongPress ? (e) => (e.preventDefault(), long(e)) : undefined}
+    onclick={onTap ? tap : undefined}
+    {...rest}
+  >
+    {#if selecting}
+      <span class="k-check" aria-hidden="true">
+        {#if selected}
+          <svg viewBox="0 0 16 16" width="16" height="16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+        {/if}
+      </span>
+    {:else if leading}
+      <span class="k-lead">{@render leading()}</span>
+    {/if}
+    <span class="k-txt">
+      <span class="k-1">{primary}</span>
+      {#if secondary}<span class="k-2">{secondary}</span>{/if}
     </span>
-  {:else if leading}
-    <span class="k-lead">{@render leading()}</span>
-  {/if}
-  <span class="k-txt">
-    <span class="k-1">{primary}</span>
-    {#if secondary}<span class="k-2">{secondary}</span>{/if}
-  </span>
-  {#if meta}<span class="k-meta" title={metaTitle}>{meta}</span>{/if}
-  {#if trailing && !selecting}<span class="k-trail">{@render trailing()}</span>{/if}
+    {#if meta}<span class="k-meta" title={metaTitle}>{meta}</span>{/if}
+    {#if trailing && !selecting}<span class="k-trail">{@render trailing()}</span>{/if}
+    {#if chevron && !selecting}<span class="k-chev" aria-hidden="true"><Icon name="chevron" size={14} /></span>{/if}
+  </svelte:element>
 </div>
 
 <style>
+  .k-li {
+    display: flex;
+    flex-direction: column;
+  }
   .k-row {
     position: relative;
+    inline-size: 100%;
+    margin: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: start;
     display: flex;
     align-items: center;
     gap: var(--sp-4);
@@ -90,7 +114,7 @@
     -webkit-tap-highlight-color: transparent;
     transition: background var(--dur-quick) ease;
   }
-  .k-row[tabindex] {
+  .k-row.act {
     cursor: pointer;
   }
   .k-row.two {
@@ -111,12 +135,12 @@
   :global(:root:not([data-phone])) .k-row.two {
     min-block-size: 52px;
   }
-  :global(:root:not([data-phone])) .k-row[tabindex]:hover {
+  :global(:root:not([data-phone])) .k-row.act:hover {
     background: var(--bg-hover);
   }
 
 
-  .k-row[tabindex]:active,
+  .k-row.act:active,
   .k-row:global(.lp-press) {
     background: var(--bg-hover);
   }
@@ -186,5 +210,13 @@
     flex: none;
     display: flex;
     align-items: center;
+  }
+  .k-chev {
+    flex: none;
+    display: grid;
+    color: var(--text-faint);
+  }
+  :global([dir="rtl"]) .k-chev {
+    transform: scaleX(-1);
   }
 </style>

@@ -8,7 +8,7 @@
   import { S, activeGuild, refreshRightPanel, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { PERM, PERM_LIST, PERM_ALL, has } from "../lib/perms.js";
-  import { ListRow, SearchField, StickyBar, EmptyState } from "../lib/kit/index.js";
+  import { ListRow, SearchField, StickyBar, EmptyState, WindowList, ReorderBar, NoResults, ToolButton } from "../lib/kit/index.js";
   import { dragsort } from "../lib/kit/dragsort.js";
   import { reorderPlan, movableRange } from "../lib/rolesort.js";
 
@@ -117,6 +117,15 @@
     return Math.max(0, ...(me?.roleIds || []).map((id) => roles.find((r) => r.id === id)?.position || 0));
   });
   let sorting = $state(false);
+  const phone = $derived(S.isMobile);
+  const isAdmin = (r) => (r.perms & PERM_ALL) === PERM_ALL;
+  function startSort() {
+    sorting = true;
+    q = "";
+  }
+  // On a phone the page's one action is New role, in the PageBar, and
+  // Reorder sits in its overflow; the desktop labels both in the bar.
+  const pageMenu = $derived(!editing && phone && canManage && roles.length > 1 && !sorting ? [{ label: "Reorder roles", icon: "move", onClick: startSort }] : null);
   function canDrag(i) {
     return !!movableRange(ordered, i, { isOwner: !!activeGuild()?.isOwner, top: myTop });
   }
@@ -143,7 +152,16 @@
   load();
 </script>
 
-<RailShell title={editing ? (editing.id ? editing.name || "Role" : "New role") : "Roles"} lead={false} {onClose}>
+{#snippet newAction()}
+  <button class="iconbtn" aria-label="New role" title="New role" onclick={newRole}><Icon name="plus" size={20} /></button>
+{/snippet}
+
+<RailShell
+  title={editing ? (editing.id ? editing.name || "Role" : "New role") : "Roles"}
+  action={!editing && phone && canManage && !sorting ? newAction : undefined}
+  menu={pageMenu}
+  {onClose}
+>
   {#if editing}
     <div class="editor">
       <div class="field">
@@ -200,52 +218,53 @@
         {/snippet}
       </EmptyState>
     {:else}
-      <StickyBar>
-        <div class="bar">
+      <div class="col">
+        <StickyBar>
           {#if sorting}
-            <strong class="bar-t">Drag to reorder</strong>
-            <button class="primary" onclick={() => (sorting = false)}>Done</button>
+            <ReorderBar what="roles" onDone={() => (sorting = false)} />
           {:else}
-            <div class="bar-s"><SearchField bind:value={q} label="Search roles" /></div>
-            {#if canManage && roles.length > 1}
-              <button class="iconbtn bar-b" aria-label="Reorder roles" title="Reorder" onclick={() => ((sorting = true), (q = ""))}><Icon name="move" size={18} /></button>
-            {/if}
-            {#if canManage}
-              <button class="iconbtn bar-b new" aria-label="New role" title="New role" onclick={newRole}><Icon name="plus" size={18} /></button>
-            {/if}
-          {/if}
-        </div>
-      </StickyBar>
-      <div class="list" role={sorting ? "list" : "group"} aria-label="Roles, highest first">
-        {#each shown as r, i (r.id)}
-          {@const n = holders.get(r.id) || 0}
-          <ListRow
-            class="k-compact"
-            role={sorting ? "listitem" : "button"}
-            aria-label={sorting ? undefined : `Edit ${r.name}`}
-            data-role-id={r.id}
-            data-sort-row
-            primary={r.name}
-            meta={n ? String(n) : ""}
-            metaTitle={n ? `${n} ${n === 1 ? "member" : "members"}` : undefined}
-            onTap={sorting ? undefined : () => edit(r)}
-          >
-            {#snippet leading()}<span class="swatch" style="background:{r.color || 'var(--text-faint)'}"></span>{/snippet}
-            {#snippet trailing()}
-              {#if sorting}
-                {#if canDrag(i)}
-                  <button class="iconbtn grip" aria-label={`Move ${r.name}`} use:dragsort={{ index: i, count: shown.length, onMove: moveRole }}><Icon name="grip" size={18} /></button>
-                {:else}
-                  <span class="locked" title="Ranks above yours"><Icon name="lock" size={14} /></span>
-                {/if}
-              {:else}
-                <span class="chev" aria-hidden="true"><Icon name="chevron" size={14} /></span>
+            <div class="bar">
+              <div class="bar-s"><SearchField bind:value={q} label="Search roles" /></div>
+              {#if !phone && canManage}
+                {#if roles.length > 1}<ToolButton icon="move" label="Reorder" onclick={startSort} />{/if}
+                <ToolButton icon="plus" label="New role" primary onclick={newRole} />
               {/if}
+            </div>
+          {/if}
+        </StickyBar>
+        {#if shown.length}
+          <WindowList items={shown} key={(r) => r.id} height={() => (phone ? 48 : 40)} overscan={sorting ? 1e9 : 600} label="Roles, highest first" role="list">
+            {#snippet row(r, i)}
+              {@const n = holders.get(r.id) || 0}
+              <ListRow
+                class="k-compact"
+                data-role-id={r.id}
+                data-sort-row
+                primary={r.name}
+                meta={n ? String(n) : ""}
+                metaTitle={n ? `${n} ${n === 1 ? "member" : "members"}` : undefined}
+                chevron={!sorting}
+                aria-label={sorting ? undefined : `Edit ${r.name}`}
+                onTap={sorting ? undefined : () => edit(r)}
+              >
+                {#snippet leading()}<span class="swatch" style="background:{r.color || 'var(--text-faint)'}"></span>{/snippet}
+                {#snippet trailing()}
+                  {#if !sorting && isAdmin(r)}
+                    <span class="admin" title="Every permission"><Icon name="shield" size={14} /></span>
+                  {:else if sorting}
+                    {#if canDrag(i)}
+                      <button class="iconbtn grip" aria-label={`Move ${r.name}`} use:dragsort={{ index: i, count: shown.length, onMove: moveRole }}><Icon name="grip" size={18} /></button>
+                    {:else}
+                      <span class="locked" title="Ranks above yours"><Icon name="lock" size={14} /></span>
+                    {/if}
+                  {/if}
+                {/snippet}
+              </ListRow>
             {/snippet}
-          </ListRow>
+          </WindowList>
         {:else}
-          <p class="muted empty">No role matches “{q}”.</p>
-        {/each}
+          <NoResults query={q} onClear={() => (q = "")} />
+        {/if}
       </div>
     {/if}
   {/if}
@@ -266,21 +285,17 @@
     font-size: var(--fs-ui);
     padding: 6px 2px;
   }
-  .list {
+  .col {
     display: flex;
     flex-direction: column;
-    margin-inline: calc(-1 * var(--sp-3));
+    inline-size: 100%;
+    max-inline-size: 640px;
   }
-  .list :global(.k-row) {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 48px;
-  }
-  .list :global(.k-row.k-dragging) {
+  .col :global(.k-row.k-dragging) {
     position: relative;
     z-index: 3;
     background: var(--bg-elevated);
     box-shadow: var(--shadow-pop);
-    content-visibility: visible;
   }
   .bar {
     display: flex;
@@ -292,26 +307,15 @@
     flex: 1;
     min-inline-size: 0;
   }
-  .bar-t {
-    flex: 1;
-    font-size: var(--fs-ui);
-  }
-  .bar-b {
-    inline-size: 44px;
-    block-size: 44px;
-  }
   .swatch {
     inline-size: 14px;
     block-size: 14px;
     margin-inline: 5px;
     border-radius: 50%;
   }
-  .chev {
+  .admin {
     display: grid;
-    color: var(--text-faint);
-  }
-  :global([dir="rtl"]) .chev {
-    transform: scaleX(-1);
+    color: var(--text-muted);
   }
   .grip {
     inline-size: 44px;

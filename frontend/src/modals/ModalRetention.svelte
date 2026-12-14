@@ -112,11 +112,6 @@
 {/if}
 
 <style>
-  .intro {
-    font-size: var(--fs-ui);
-    line-height: 1.5;
-    margin: 0 0 12px;
-  }
   .lbl {
     display: flex;
     flex-direction: column;
@@ -132,16 +127,6 @@
     display: flex;
     flex-direction: column;
     gap: 9px;
-  }
-  .notes p {
-    margin: 0;
-    font-size: var(--fs-tiny);
-    line-height: 1.55;
-    color: var(--text-muted);
-  }
-  .notes b {
-    color: var(--text);
-    font-weight: 600;
   }
   .tiny {
     font-size: var(--fs-tiny);

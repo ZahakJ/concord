@@ -11,7 +11,7 @@
   import Icon from "../Icon.svelte";
   import { S, activeGuild, reorderChannel } from "../lib/state.svelte.js";
   import { PERM, has } from "../lib/perms.js";
-  import { ListRow, SearchField, StickyBar, SectionHeader, dragsort } from "../lib/kit/index.js";
+  import { ListRow, SearchField, StickyBar, SectionHeader, dragsort, WindowList, ReorderBar, NoResults, ToolButton } from "../lib/kit/index.js";
 
   let { onClose } = $props();
 
@@ -55,6 +55,26 @@
     S.modalStack = [...S.modalStack, S.modal];
     S.modal = { kind: "channelSettings", channel: c, tab, from: "guildChannels" };
   }
+  const phone = $derived(S.isMobile);
+  function startSort() {
+    sorting = true;
+    q = "";
+  }
+  const pageMenu = $derived(phone && canManage && total > 1 && !sorting ? [{ label: "Reorder channels", icon: "move", onClick: startSort }] : null);
+  // One flat list for the window: a header per category (uncategorised
+  // channels come first and have none), then its rows when it is open.
+  const flat = $derived.by(() => {
+    const out = [];
+    for (const grp of visible) {
+      const open = isOpen(grp);
+      if (grp.id) out.push({ k: "h:" + grp.id, h: true, grp, open });
+      if (!open) continue;
+      grp.channels.forEach((c, i) => out.push({ k: c.id, c, grp, i }));
+      if (grp.id && !grp.channels.length) out.push({ k: "e:" + grp.id, e: true });
+    }
+    return out;
+  });
+  const rowH = $derived(phone ? 48 : 40);
   function moveIn(grp) {
     return (from, to) => reorderChannel(grp.channels[from], grp.id, to);
   }
@@ -64,120 +84,111 @@
   }
 </script>
 
-<RailShell title="Channels" lead={false} {onClose}>
-  <StickyBar>
-    <div class="bar">
-      {#if sorting}
-        <strong class="bar-t">Drag to reorder</strong>
-        <button class="primary" onclick={() => (sorting = false)}>Done</button>
-      {:else}
-        <div class="bar-s"><SearchField bind:value={q} label="Search channels" /></div>
-        {#if canManage && total > 1}
-          <button class="iconbtn bar-b" aria-label="Reorder channels" title="Reorder" onclick={() => ((sorting = true), (q = ""))}><Icon name="move" size={18} /></button>
-        {/if}
-        {#if canManage}
-          <button class="iconbtn bar-b" aria-label="New channel" title="New channel" onclick={addChannel}><Icon name="plus" size={18} /></button>
-        {/if}
-      {/if}
-    </div>
-  </StickyBar>
+{#snippet newAction()}
+  <button class="iconbtn" aria-label="New channel" title="New channel" onclick={addChannel}><Icon name="plus" size={20} /></button>
+{/snippet}
 
-  <div class="groups">
-  {#each visible as grp (grp.id)}
-    {@const open = isOpen(grp)}
-    <section class="grp">
-      {#if grp.id || visible.length > 1}
-        <SectionHeader label={grp.name} count={grp.channels.length} expanded={open} onToggle={q.trim() ? undefined : () => toggle(grp)} controls={`chs-${grp.id || "none"}`} />
+<RailShell title="Channels" action={phone && canManage && !sorting ? newAction : undefined} menu={pageMenu} {onClose}>
+  <div class="col">
+    <StickyBar>
+      {#if sorting}
+        <ReorderBar what="channels" onDone={() => (sorting = false)} />
+      {:else}
+        <div class="bar">
+          <div class="bar-s"><SearchField bind:value={q} label="Search channels" /></div>
+          {#if !phone && canManage}
+            {#if total > 1}<ToolButton icon="move" label="Reorder" onclick={startSort} />{/if}
+            <ToolButton icon="plus" label="New channel" primary onclick={addChannel} />
+          {/if}
+        </div>
       {/if}
-      {#if open}
-        <div class="rows" role={sorting ? "list" : "group"} id={`chs-${grp.id || "none"}`} aria-label={grp.name}>
-          {#each grp.channels as c, i (c.id)}
+    </StickyBar>
+    {#if flat.length}
+      <WindowList items={flat} key={(it) => it.k} height={(it) => (it.h ? 40 : it.e ? 36 : rowH)} overscan={sorting ? 1e9 : 600} label="Channels" role="list">
+        {#snippet row(it)}
+          {#if it.h}
+            <div class="hd" role="listitem">
+              <SectionHeader
+                label={it.grp.name}
+                count={it.grp.channels.length}
+                expanded={it.open}
+                onToggle={q.trim() ? undefined : () => toggle(it.grp)}
+              />
+            </div>
+          {:else if it.e}
+            <p class="none" role="listitem">Empty</p>
+          {:else}
+            {@const c = it.c}
             <ListRow
               class="k-compact"
-              role={sorting ? "listitem" : "button"}
               data-channel={c.name}
               data-sort-row
               primary={c.name}
               meta={c.restricted ? accessLabel(c) : ""}
+              chevron={!sorting}
               aria-label={sorting ? undefined : `Edit #${c.name}`}
               onTap={sorting ? undefined : () => edit(c)}
             >
-              {#snippet leading()}<Icon name={c.restricted ? "lock" : glyph(c)} size={16} />{/snippet}
+              {#snippet leading()}<Icon name={glyph(c)} size={16} />{/snippet}
               {#snippet trailing()}
                 {#if sorting}
-                  <button class="iconbtn grip" aria-label={`Move #${c.name}`} use:dragsort={{ index: i, count: grp.channels.length, onMove: moveIn(grp) }}
+                  <button class="iconbtn grip" aria-label={`Move #${c.name}`} use:dragsort={{ index: it.i, count: it.grp.channels.length, onMove: moveIn(it.grp) }}
                     ><Icon name="grip" size={18} /></button
                   >
+                {:else if c.restricted}
+                  <span class="lock" title="Not everyone can see this"><Icon name="lock" size={13} /></span>
                 {/if}
               {/snippet}
             </ListRow>
-          {:else}
-            <p class="none">Empty</p>
-          {/each}
-        </div>
-      {/if}
-    </section>
-  {:else}
-    <p class="none">No channel matches “{q}”.</p>
-  {/each}
+          {/if}
+        {/snippet}
+      </WindowList>
+    {:else}
+      <NoResults query={q} onClear={() => (q = "")} />
+    {/if}
   </div>
 </RailShell>
 
 <style>
+  .col {
+    display: flex;
+    flex-direction: column;
+    inline-size: 100%;
+    max-inline-size: 640px;
+  }
   .bar {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
-    min-block-size: 48px;
+    gap: var(--sp-2);
   }
   .bar-s {
     flex: 1;
     min-inline-size: 0;
   }
-  .bar-t {
-    flex: 1;
-    font-size: var(--fs-ui);
-  }
-  .bar-b,
   .grip {
     inline-size: 44px;
     block-size: 44px;
-  }
-  .grip {
     cursor: grab;
     color: var(--text-muted);
   }
-  .groups {
-    display: flex;
-    flex-direction: column;
+  .hd {
+    box-shadow: inset 0 1px 0 var(--border);
   }
-  .grp + .grp {
-    border-block-start: 1px solid var(--border);
-  }
-  .grp {
-    display: flex;
-    flex-direction: column;
-    min-inline-size: 0;
-  }
-  .rows {
-    display: flex;
-    flex-direction: column;
-    margin-inline: calc(-1 * var(--sp-3));
-  }
-  .rows :global(.k-row) {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 48px;
-  }
-  .rows :global(.k-row.k-dragging) {
+  .col :global(.k-row.k-dragging) {
     position: relative;
     z-index: 3;
     background: var(--bg-elevated);
     box-shadow: var(--shadow-pop);
-    content-visibility: visible;
+  }
+  .lock {
+    display: grid;
+    color: var(--text-muted);
   }
   .none {
     margin: 0;
     padding: var(--sp-2) var(--sp-3);
+    min-block-size: 36px;
+    box-sizing: border-box;
     color: var(--text-faint);
     font-size: var(--fs-compact);
   }

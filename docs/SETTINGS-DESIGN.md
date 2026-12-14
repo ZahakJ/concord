@@ -96,53 +96,47 @@ parts together with the existing parts the kit adopts.
 
 | Part | Use | Phone | Desktop |
 |---|---|---|---|
-| `ListRow` | any list item (member, role, channel, device); one secondary line at most | 56px with one line, 64px with two; 40px leading; long-press enters select mode | 44px / 52px; hover; right-click enters select mode |
-| `SectionHeader` | a label over a run of rows, with an optional count and one action | 32px, muted, sentence case | same |
-| `SettingsSection` | a card holding a group of setting rows; `tone="danger"` makes the Danger zone | card | card |
-| `SettingRow` | one setting: switch, link (chevron), value or danger | 56px and up | 44px and up |
-| `Switch` | on/off, on the row | — | — |
-| `Segmented` | two to four exclusive values | full width | inline |
+| PageBar (`Modal` with `pushed`, `action`, `menu`) | the bar of a pushed page: Back, the title, one action, an overflow | 52px; Back closes at the root; no grip, no × | the dialog header |
+| `ListRow` | any list item; a row that does something is a `<button>` inside the list item; `chevron` when it opens a page | 56px (one line), 64px (two), 48px compact | 44px, 52px, 40px compact |
+| `WindowList` | renders only the rows near the viewport (known row heights) | — | — |
+| `SectionHeader` | a label over a run of rows, its count at the trailing edge; with `onToggle` a disclosure | 40px | 40px |
+| `SearchField` | search within a surface, cleared with ×; the kit's radius, never a pill | 48px | 34px |
 | `FilterChips` | one-of-n filter that scrolls sideways | 32px chips | 28px chips |
-| `SearchField` | search within a surface, cleared with × | 48px pill | 34px field |
-| `SelectBar` | the select-mode action bar | replaces the search | same |
-| `Select` | a long or rarely changed choice | — | dropdown |
-| `EmptyState` | nothing here yet: an icon, one line, at most one action | centred | centred |
-| `RailShell`, `Modal`, `BottomSheet` | containers: `RailShell` is a page with a rail on desktop and a pushed page on a phone; `BottomSheet` is only for short choices | — | — |
+| `SelectBar` | the select-mode bar: close, count, All/None, two actions, then an overflow (`more`) | replaces the search | same |
+| `ReorderBar` | the reorder-mode bar: what is being moved, and Done | replaces the search | same |
+| `ToolButton` | a labelled toolbar button (`primary` for the surface's one action) | — (the PageBar action instead) | 34px |
+| `NoResults` | a search that found nothing: the query and Clear search | — | — |
+| `StickyBar` | the bar that pins under the title strip, 12px below it | — | — |
+| `dragsort` | drag a row by its handle, or move it with the arrow keys | — | — |
+| `InfoDot` | the long explanation, behind an (i) | sheet | popover |
+| `SettingsSection`, `SettingRow`, `Switch`, `Segmented`, `Select`, `EmptyState` | settings cards and rows, controls, nothing-here-yet | — | — |
+| `RailShell`, `Modal`, `BottomSheet` | containers: `RailShell` is a railed dialog on desktop and a pushed page on a phone (`sheet` keeps a short flow a sheet); `BottomSheet` is only for short choices | — | — |
+
+Still to add: a sticky bottom action and a text field row for long forms
+(group 4), and an undo toast.
 
 **Container rule (phone).** A settings page is a full-height pushed page
-with a top bar (Back, title, an optional action), and the tab bar is
-hidden. A bottom sheet is for a short choice or a confirmation: at most
-about half the screen, and never a place you navigate within. Today the
-guild pages break this rule, each one a sheet sized to its own content.
-Group 2 below fixes it.
+with the PageBar, over the tab bar. A tab's own root (You, Inbox) keeps the
+tab bar. A bottom sheet is for a short choice or a confirmation: at most
+about half the screen, and never a place you navigate within.
 
 ## Surface groups, in order
 
-Each group ships as its own slice to main, with before/after pairs.
+The order Fable's critique set (review section 27). Each slice ships to
+main with before/after pairs and an RTL frame.
 
-1. **Lists with selection:** guild Members (done, e8d4601e, now on the
-   kit), then **Roles and Channels** (search at the top, collapsible
-   category groups, drag to reorder, sticky header, windowed rows, copy cut;
-   tested with 200 roles and 500 channels), then Banned members and the
-   channel member panel (rows to 48px).
-2. **Containers:** guild settings become full-height pushed pages on a
-   phone, matching app settings. The You overview becomes a list on a
-   phone. The purpose line is dropped on a phone.
-3. **Form pages:** Your profile, guild Overview, Channel settings and the
-   role editor. On a phone, Save moves to the top bar and Cancel is Back;
-   destructive actions move to a Danger zone.
-4. **Long-copy pages:** Moderation log, Message history, Privacy & safety
-   and Export. Copy is cut to one line, the rest goes behind info dots,
-   and the log's filter becomes chips.
-5. **Search surfaces:** Jump to becomes a full-screen search on a phone,
-   with its chips on one scrolling row. Settings search and member search
-   use `SearchField`.
-6. **Devices and security:** Your devices lists the devices first and puts
-   linking behind a row. App Lock and Connection get the same pass.
-7. **Modals, conformed to the kit:** Invite and Create (today's redesign
-   kept), Join, and the speaking-ring setting (built by the settings agent,
-   then conformed here).
-8. **Arabic:** an RTL pass over every surface above, with screenshots.
+1. **Containers and the PageBar** (done).
+2. **The copy diet,** everywhere, in one sweep (done; the inventory's
+   "Text to cut" table).
+3. **Lists:** Members, Roles and Channels in the new container: rows that
+   carry content, a 640px column on desktop, labelled desktop actions and
+   the phone PageBar action, one leading column, one search field, windowed
+   rows, every state shot; then Banned members and the channel member panel.
+4. **Form pages,** including the role editor: Save in the PageBar on a
+   phone, Cancel is Back, a Danger zone last.
+5. **Search surfaces:** Jump to as a full-screen search on a phone.
+6. **Devices and security, then the modals** (Invite, Create, Join, the
+   speaking-ring setting).
 
 ## Process
 
