@@ -48,14 +48,14 @@
       background var(--dur-quick) ease,
       color var(--dur-quick) ease;
   }
-  @media (pointer: fine) {
-    .k-chip {
-      min-block-size: 28px;
-    }
-    .k-chip:hover {
-      color: var(--text);
-    }
+  :global(:root:not([data-phone])) .k-chip {
+    min-block-size: 28px;
   }
+  :global(:root:not([data-phone])) .k-chip:hover {
+    color: var(--text);
+  }
+
+
   .k-chip[aria-checked="true"] {
     border-color: transparent;
     background: var(--accent-soft);

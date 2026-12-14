@@ -28,13 +28,13 @@
     color: var(--text-faint);
     transition: border-color var(--dur-standard) ease;
   }
-  @media (pointer: fine) {
-    .k-search {
-      min-block-size: 34px;
-      border-radius: var(--radius-md);
-      padding-inline: var(--sp-3) 2px;
-    }
+  :global(:root:not([data-phone])) .k-search {
+    min-block-size: 34px;
+    border-radius: var(--radius-md);
+    padding-inline: var(--sp-3) 2px;
   }
+
+
   .k-search:focus-within {
     border-color: var(--accent-hover);
   }
@@ -61,10 +61,10 @@
     background: none;
     color: var(--text-muted);
   }
-  @media (pointer: fine) {
-    .k-clear {
-      inline-size: 28px;
-      block-size: 28px;
-    }
+  :global(:root:not([data-phone])) .k-clear {
+    inline-size: 28px;
+    block-size: 28px;
   }
+
+
 </style>

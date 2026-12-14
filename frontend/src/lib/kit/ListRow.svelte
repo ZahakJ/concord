@@ -101,21 +101,21 @@
     min-block-size: 48px;
     padding-block: var(--sp-1);
   }
-  @media (pointer: fine) {
-    .k-row:global(.k-compact):not(.two) {
-      min-block-size: 40px;
-    }
-    .k-row {
-      min-block-size: 44px;
-      padding-block: 6px;
-    }
-    .k-row.two {
-      min-block-size: 52px;
-    }
-    .k-row[tabindex]:hover {
-      background: var(--bg-hover);
-    }
+  :global(:root:not([data-phone])) .k-row:global(.k-compact):not(.two) {
+    min-block-size: 40px;
   }
+  :global(:root:not([data-phone])) .k-row {
+    min-block-size: 44px;
+    padding-block: 6px;
+  }
+  :global(:root:not([data-phone])) .k-row.two {
+    min-block-size: 52px;
+  }
+  :global(:root:not([data-phone])) .k-row[tabindex]:hover {
+    background: var(--bg-hover);
+  }
+
+
   .k-row[tabindex]:active,
   .k-row:global(.lp-press) {
     background: var(--bg-hover);
@@ -143,12 +143,12 @@
     border: 2px solid var(--border-strong);
     color: var(--accent-fg);
   }
-  @media (pointer: fine) {
-    .k-check {
-      inline-size: 28px;
-      block-size: 28px;
-    }
+  :global(:root:not([data-phone])) .k-check {
+    inline-size: 28px;
+    block-size: 28px;
   }
+
+
   .k-row.sel .k-check {
     border-color: transparent;
     background: var(--accent);
