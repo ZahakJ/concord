@@ -42,8 +42,8 @@ resolve() {
   printf '%s\n' "$v"
 }
 
-carries() { # file addr: does this file (or stdin when file is -) hold addr
-  if [[ "$1" == - ]]; then grep -q -a -F -- "$2"; else grep -q -a -F -- "$2" "$1"; fi
+carries() { # file addr: does this file hold addr
+  grep -q -a -F -- "$2" "$1"
 }
 
 check() {
@@ -56,11 +56,18 @@ check() {
     if [[ "$f" == *.apk ]]; then
       libs=$(unzip -Z1 "$f" | grep -E '^lib/.*libgojni\.so$' || true)
       [[ -n "$libs" ]] || { echo "error: $f has no libgojni.so to check" >&2; bad=1; continue; }
+      # Each library is read out to a file first: grep -q on a pipe stops at
+      # the first match, and under pipefail the unzip it cut off fails the
+      # check of a library that does carry the address.
+      local tmp
+      tmp=$(mktemp)
       while IFS= read -r lib; do
+        unzip -p "$f" "$lib" >"$tmp"
         for a in "${addrs[@]}"; do
-          unzip -p "$f" "$lib" | carries - "$a" || { echo "error: $f ($lib) does not carry $a" >&2; bad=1; }
+          carries "$tmp" "$a" || { echo "error: $f ($lib) does not carry $a" >&2; bad=1; }
         done
       done <<<"$libs"
+      rm -f "$tmp"
     else
       for a in "${addrs[@]}"; do
         carries "$f" "$a" || { echo "error: $f does not carry $a" >&2; bad=1; }

@@ -36,11 +36,14 @@ if "$S" check "$A" "$T/none" 2>/dev/null; then fail "a file with none accepted";
 # An APK: its compressed libgojni.so is read out.
 mkapk() { # name content
   python3 - "$T/$1" "$2" <<'EOF'
-import sys, zipfile
+import os, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("classes.dex", "dex")
     if sys.argv[2] != "-":
-        z.writestr("lib/arm64-v8a/libgojni.so", ("pad" * 4000) + sys.argv[2] + ("pad" * 4000))
+        # The list early in a library much larger than a pipe's buffer, as in
+        # a real libgojni.so: a check that stops reading at the first match
+        # must not fail for it.
+        z.writestr("lib/arm64-v8a/libgojni.so", b"pad" * 4000 + sys.argv[2].encode() + os.urandom(4 << 20))
 EOF
 }
 mkapk good.apk "$A,$B"
