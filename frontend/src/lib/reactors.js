@@ -76,9 +76,28 @@ export const othersText = (rest) => `${rest} ${rest === 1 ? "other" : "others"}`
 // guild emoji, as nothing at all.
 // Takes the label rather than the emoji so a caller that already named it
 // (and re-renders when the name improves) does not name it twice.
-export function reactionAria(label, names) {
+export function reactionAria(label, names, remote = 0) {
   const who = summarise(names).text;
+  if (remote > 0) return who ? `${label}, ${remote} on Discord, and ${who} here` : `${label}, ${remote} on Discord`;
   return who ? `${label}, reacted by ${who}` : label;
+}
+
+// withTally is a row's reactions with the counts a mirrored message has on
+// Discord (docs/DISCORD-BRIDGE.md 3.4): one entry per emoji, [emoji, the
+// fingerprints of members here, the count on Discord], members' first in
+// the order they came, then the emoji only Discord has, most counted first.
+export function withTally(reactions, tally) {
+  const out = Object.entries(reactions || {}).map(([e, f]) => [e, f, 0]);
+  if (!tally) return out;
+  const at = new Map(out.map((r, i) => [r[0], i]));
+  const rest = [];
+  for (const [e, n] of Object.entries(tally)) {
+    if (!(n > 0)) continue;
+    if (at.has(e)) out[at.get(e)][2] = n;
+    else rest.push([e, [], n]);
+  }
+  rest.sort((a, b) => b[2] - a[2] || (a[0] < b[0] ? -1 : 1));
+  return out.concat(rest);
 }
 
 // Unicode's names are lower case ("face with tears of joy"); a label line
