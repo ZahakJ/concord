@@ -3215,6 +3215,8 @@
       <ModalView invite={S.modal.invite} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "invite"}
       <ModalView code={S.modal.code} guildId={S.modal.guildId} onCopy={copy} onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "update"}
+      <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "verify"}
       <ModalView fingerprint={S.modal.fingerprint} name={S.modal.name} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "confirm"}

@@ -932,13 +932,13 @@ export const modalNav = { dir: 0, lateral: false };
 // were on is pushed onto S.modalStack: without a stack, a three-deep path
 // (Settings → Privacy → Blocked) forgets its middle step and the second Back
 // has nowhere to go.
-export function openPanel(kind, from) {
+export function openPanel(kind, from, extra = null) {
   modalNav.dir = 1;
   // A page drilled into from a phone tab's own page (You → Appearance) is a
   // pushed page over the tab bar, with the PageBar's Back as its one way out
   // (docs/SETTINGS-DESIGN.md, container rule); the tab's root keeps the bar.
   if (S.modal) S.modalStack = [...S.modalStack, S.modal];
-  S.modal = { kind, from };
+  S.modal = { kind, from, ...(extra || {}) };
 }
 
 // switchPanel moves BETWEEN the pages of a railed surface — the settings rail,
