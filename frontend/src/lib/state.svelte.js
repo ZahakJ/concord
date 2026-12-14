@@ -632,6 +632,10 @@ export const S = $state({
   // arrived before the session was up (lib/deeplink.js). App opens the Join
   // dialog with it once ready; the first-run screen says the invite is there.
   pendingJoinCode: "",
+  // nameAfterInvite: this account was made on the first-run screen of an
+  // invite, which asks no name. If the persona's name never arrives (the
+  // invite failed, or the person answered No), App asks for one.
+  nameAfterInvite: false,
 });
 
 

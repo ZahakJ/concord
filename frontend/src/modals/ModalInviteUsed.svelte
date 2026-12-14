@@ -24,12 +24,15 @@
     used: "This invite was already used by someone else.",
     expired: "This invite has expired.",
     cancelled: "This invite was cancelled.",
+    unreachable: `${guild === "the guild" ? "The guild" : guild}'s host never came back, so Concord stopped trying.`,
   }[reason] || "This invite can't be used.";
 
   const request = $derived(
     reason === "used"
       ? `Could you send me a new Concord invite to ${guild}? The one I had was already used by someone else.`
-      : `Could you send me a new Concord invite to ${guild}? The one I had ${reason === "expired" ? "expired" : "no longer works"}.`,
+      : reason === "unreachable"
+        ? `Could you send me a new Concord invite to ${guild}? Its host was never online while I tried the last one.`
+        : `Could you send me a new Concord invite to ${guild}? The one I had ${reason === "expired" ? "expired" : "no longer works"}.`,
   );
 
   async function copyRequest() {

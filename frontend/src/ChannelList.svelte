@@ -1676,7 +1676,10 @@
             (S.modal = { kind: "inviteUsed", reason: pinvAway.reason, guildName: pinvAway.guildName, guild: pinvAway.guild, iid: pinvAway.iid })}
           onDismiss={dismissAway}
         >
-          <strong>Your invite to {pinvAway.guildName || "the guild"} {pinvAway.reason === "used" ? "was already used" : "can't be used"}.</strong>
+          <strong
+            >Your invite to {pinvAway.guildName || "the guild"}
+            {pinvAway.reason === "used" ? "was already used" : pinvAway.reason === "unreachable" ? "never reached its host" : "can't be used"}.</strong
+          >
         </Nudge>
       </div>
     {:else if nudgeNow === "persona"}

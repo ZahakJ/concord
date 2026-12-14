@@ -823,6 +823,9 @@
             await api.setProfile(nm, "", "", "", "");
           } catch {}
         }
+        // Made from an invite with no name asked: the persona brings one at
+        // the consent; if it never comes, App asks for one (nameAfterInvite).
+        if (invitedTo && !nm) S.nameAfterInvite = true;
         // Brand-new account: show the recovery phrase as an explicit save
         // step. If reveal fails for any reason, don't trap them at the door.
         try {
