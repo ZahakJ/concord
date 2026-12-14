@@ -210,6 +210,18 @@ func TestReimportReusesStoredFiles(t *testing.T) {
 	first := importResult(t, a, g.ID, dir)
 	_, oldID, _ := a.guildChronicle(g.ID)
 	oldM, _, _ := a.guildChronicle(g.ID)
+	// A link's full-size picture and a mirrored Discord file not yet in a
+	// stored message are import pins of the guild that no archive names
+	// (ownerLinkPicture and mirrorfiles.go seal them so). A re-import must
+	// leave them alone.
+	var others []string
+	for _, b := range []string{"a link's picture", "a mirrored Discord file"} {
+		id, _, err := a.sealImportedBlob(g.ID, []byte(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		others = append(others, id)
+	}
 	before := blobs()
 	// A manifest's time is in seconds, and the guild's archive is the newest;
 	// a real re-import is minutes after the first.
@@ -225,6 +237,9 @@ func TestReimportReusesStoredFiles(t *testing.T) {
 	}
 	if after := blobs(); after != before {
 		t.Fatalf("the device held %d blobs before the second import and %d after", before, after)
+	}
+	if n, err := a.store.BlobsStored(others); err != nil || n != len(others) {
+		t.Fatalf("the re-import deleted files no archive named: %d of %d left (%v)", n, len(others), err)
 	}
 	_, newID, _ := a.guildChronicle(g.ID)
 	if newID == oldID {

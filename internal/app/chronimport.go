@@ -513,7 +513,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	// named, are let go on this device (reuse.go). Everything the new
 	// archive reused is kept.
 	if hadPrev {
-		s.releaseReplacedArchive(guildID, prevManifest, chunks, acc.blobIDs)
+		s.releaseReplacedArchive(guildID, prevManifest, acc.prevTokens, chunks, acc.blobIDs)
 	}
 
 	// What is actually held, not what was written: every picture and file
