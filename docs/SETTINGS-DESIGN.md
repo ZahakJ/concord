@@ -51,7 +51,9 @@ not tiles.
 9. **RTL by construction.** The kit uses logical properties
    (`margin-inline`, `padding-inline-start`, `inset-inline-end`,
    `min-block-size`), so an Arabic layout mirrors without extra rules.
-   Pointing icons (chevrons, back) flip under `:dir(rtl)`.
+   Pointing icons (chevrons, back) flip under `[dir="rtl"]` on the root;
+   the build rewrites `:dir()` into a language list, so the kit keys on the
+   attribute.
 10. **A copy diet.** Labels say what a thing is, and the design shows how
     it works. Explanatory paragraphs are deleted; nobody needs a paragraph
     to learn that roles come with their colour. At most one short hint

@@ -139,25 +139,28 @@ test("who can see a channel: one clear editor, the header says it, the member li
   });
   await page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
   await dlg.getByRole("button", { name: /^Channels/ }).click();
-  const list = dlg.locator(".rows");
+  const list = dlg.locator(".groups");
   await list.locator('[data-channel="random"]').waitFor();
-  assert.match(await list.locator('[data-channel="general"] .access').innerText(), /Everyone except bots/);
+  assert.match(await list.locator('[data-channel="general"] .k-meta').innerText(), /Everyone except bots/);
   await page.waitForTimeout(300);
   await shot(a, "dark guild channels");
 
   step("move general below random, and back");
-  const order = async () => list.locator("li.row").evaluateAll((els) => els.map((e) => e.dataset.channel));
+  const order = async () => list.locator(".k-row").evaluateAll((els) => els.map((e) => e.dataset.channel));
   const before = await order();
   const gi = before.indexOf("general");
   const ri = before.indexOf("random");
   assert.ok(gi >= 0 && ri >= 0, `both listed: ${before}`);
+  await dlg.getByRole("button", { name: "Reorder channels" }).click();
+  await list.getByRole("button", { name: "Move #general", exact: true }).focus();
   if (gi < ri) {
-    await list.getByRole("button", { name: "Move #general down" }).click();
+    await page.keyboard.press("ArrowDown");
     await waitFor(async () => (await order()).indexOf("general") > (await order()).indexOf("random"), { message: "general did not move down" });
   } else {
-    await list.getByRole("button", { name: "Move #general up" }).click();
+    await page.keyboard.press("ArrowUp");
     await waitFor(async () => (await order()).indexOf("general") < (await order()).indexOf("random"), { message: "general did not move up" });
   }
+  await dlg.getByRole("button", { name: "Done" }).click();
 
   step("edit #general's topic from Guild settings: the same editor, rail kept");
   await list.getByRole("button", { name: "Edit #general" }).click();
@@ -173,11 +176,12 @@ test("who can see a channel: one clear editor, the header says it, the member li
   await dlg.getByRole("radiogroup", { name: "Who can read" }).waitFor();
   await shot(a, "dark editor from guild settings");
 
-  step("delete #random from its row");
+  step("delete #random from its editor's danger zone");
   await page.keyboard.press("Escape");
   await list.locator('[data-channel="random"]').waitFor();
-  await list.getByRole("button", { name: "Delete #random" }).click();
-  await a.dialog().getByRole("button", { name: "Delete", exact: true }).click();
+  await list.getByRole("button", { name: "Edit #random" }).click();
+  await dlg.locator(".set-sec.danger").getByRole("button", { name: "Delete channel" }).click();
+  await a.dialog().getByRole("button", { name: /^Delete/ }).last().click();
   await waitFor(async () => !((await alice.guilds()).find((x) => x.id === g.id)?.channels || []).some((c) => c.name === "random"), {
     message: "random was not deleted",
   });

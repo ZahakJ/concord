@@ -31,7 +31,7 @@
   import { onMount } from "svelte";
   import { guildItem, guildRailFor, onGuildTrail } from "../lib/guildnav.js";
 
-  let { title, onClose, here = null, wide = false, size = "", children } = $props();
+  let { title, onClose, here = null, wide = false, size = "", lead: showLead = true, children } = $props();
 
   // Read once, at mount, like the entrance direction: a dialog must not grow or
   // lose a rail underneath somebody because the trail changed behind it.
@@ -82,7 +82,7 @@
 
 {#if hub || at}
   <Modal {title} {onClose} {rail}>
-    {#if lead}
+    {#if lead && showLead}
       <div class="page-lead" class:tiled={!!page}>
         {#if page}<span class="lead-tile" style:--hue={page.hue} aria-hidden="true"><Icon name={page.icon} size={18} /></span>{/if}
         <p>{lead}</p>
