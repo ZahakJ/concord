@@ -394,6 +394,28 @@ func (s *Store) SaveBridgePersona(r BridgePersonaRow) (bool, error) {
 	return n > 0, nil
 }
 
+// SeedBridgePersonasForTest stores persona records in one transaction, as
+// SaveBridgePersona would one at a time. Tests only: filling a guild to the
+// persona cap one commit at a time is minutes under the race detector.
+func (s *Store) SeedBridgePersonasForTest(rows []BridgePersonaRow) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	st, err := tx.Prepare(`INSERT INTO bridge_personas (guild_id, net, pid, seq, signer, raw, dg, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	for _, r := range rows {
+		if _, err := st.Exec(r.GuildID, r.Net, r.PID, r.Seq, r.Signer, r.Raw, r.DG, r.At); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // PersonaDigest is one persona record's sync digest, without the record.
 type PersonaDigest struct{ PID, DG string }
 

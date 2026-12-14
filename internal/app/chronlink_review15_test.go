@@ -113,13 +113,7 @@ func TestChronLinkFullUnlinkCapStillTakesWithdrawals(t *testing.T) {
 	table := tableRaw(t, c.o)
 	for _, s := range []*Service{c.a, c.b, c.o} {
 		s.ingestLinkTable("g1", table)
-		for i := 0; i < maxLinkUnlinksPerGuild; i++ {
-			ok, err := s.store.SaveLinkUnlink(store.LinkUnlinkRow{GuildID: "g1", KeyFpr: fmt.Sprintf("sybil-%d", i/16),
-				Kind: evHand, Evidence: fmt.Sprintf("%032x", i), Raw: []byte("x")}, maxLinkUnlinksPerAccount, maxLinkUnlinksPerGuild)
-			if err != nil || !ok {
-				t.Fatalf("fill %d: %v %v", i, ok, err)
-			}
-		}
+		fillUnlinkTable(t, s, "g1")
 	}
 	if err := c.a.ChronicleLinkWithdraw("g1", r.ClaimID); err != nil {
 		t.Fatalf("Leave this persona failed with the cap full: %v", err)

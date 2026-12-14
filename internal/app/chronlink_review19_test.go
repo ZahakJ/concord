@@ -99,22 +99,8 @@ func TestReview15AFullUnlinkTableBlocksALeave(t *testing.T) {
 	c.a.ingestLinkTable("g1", table)
 	c.b.ingestLinkTable("g1", table)
 	// 512 accounts with 16 unlinks each: what 512 joins with fresh keys leave behind.
-	// Seeded in one transaction: 16k capped inserts take minutes under -race.
-	rows := make([]store.LinkUnlinkRow, maxLinkUnlinksPerGuild)
-	for i := range rows {
-		rows[i] = store.LinkUnlinkRow{GuildID: "g1", KeyFpr: fmt.Sprintf("sybil-%d", i/16),
-			Kind: evHand, Evidence: fmt.Sprintf("%032x", i), Raw: []byte("x")}
-	}
 	for _, s := range []*Service{c.a, c.b} {
-		if err := s.store.SeedLinkUnlinksForTest(rows); err != nil {
-			t.Fatal(err)
-		}
-		// The table is full: the next capped unlink is refused.
-		ok, err := s.store.SaveLinkUnlink(store.LinkUnlinkRow{GuildID: "g1", KeyFpr: "sybil-extra",
-			Kind: evHand, Evidence: "extra", Raw: []byte("x")}, maxLinkUnlinksPerAccount, maxLinkUnlinksPerGuild)
-		if err != nil || ok {
-			t.Fatalf("the seeded table is not full: %v %v", ok, err)
-		}
+		fillUnlinkTable(t, s, "g1")
 	}
 	if err := c.a.ChronicleLinkWithdraw("g1", r.ClaimID); err != nil {
 		t.Fatalf("Alice's withdrawal was refused with the unlink table full: %v", err)
@@ -166,5 +152,27 @@ func TestReview15AnOldEditionReturnsAfterOwnershipComesBack(t *testing.T) {
 	}
 	if got := linkedTo(c.b, 0); got != "" {
 		t.Fatalf("the replayed edition linked %s again", got)
+	}
+}
+
+// fillUnlinkTable fills a guild's unlink table to the cap, as 512 accounts
+// with 16 unlinks each (what 512 joins with fresh keys leave behind), in one
+// transaction: 8192 capped inserts one commit at a time take minutes under
+// -race. It then checks the table really is full: the next capped unlink is
+// refused.
+func fillUnlinkTable(t *testing.T, s *Service, guild string) {
+	t.Helper()
+	rows := make([]store.LinkUnlinkRow, maxLinkUnlinksPerGuild)
+	for i := range rows {
+		rows[i] = store.LinkUnlinkRow{GuildID: guild, KeyFpr: fmt.Sprintf("sybil-%d", i/16),
+			Kind: evHand, Evidence: fmt.Sprintf("%032x", i), Raw: []byte("x")}
+	}
+	if err := s.store.SeedLinkUnlinksForTest(rows); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := s.store.SaveLinkUnlink(store.LinkUnlinkRow{GuildID: guild, KeyFpr: "sybil-extra",
+		Kind: evHand, Evidence: "extra", Raw: []byte("x")}, maxLinkUnlinksPerAccount, maxLinkUnlinksPerGuild)
+	if err != nil || ok {
+		t.Fatalf("the seeded unlink table is not full: %v %v", ok, err)
 	}
 }
