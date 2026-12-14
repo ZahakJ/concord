@@ -31,7 +31,7 @@ func TestLaunchSocketRefusesAnUnsafeDirectory(t *testing.T) {
 	}
 	// t.TempDir's names are long, and a socket path must fit in 108 bytes.
 	shortDir := func(t *testing.T) string {
-		d, err := os.MkdirTemp("", "lr")
+		d, err := os.MkdirTemp("/tmp", "lr") // under /tmp whatever TMPDIR says
 		if err != nil {
 			t.Fatal(err)
 		}

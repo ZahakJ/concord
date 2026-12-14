@@ -32,7 +32,7 @@ func TestLaunchSocketAnswersOnlyItsOwnUser(t *testing.T) {
 
 	me := launchPeerUID
 	launchPeerUID = func() int { return os.Getuid() + 1 }
-	path, stop, err := serveLaunchSocket(t.TempDir(), "127.0.0.1:8787", func() string { return "fresh" })
+	path, stop, err := serveLaunchSocket(socketDir(t), "127.0.0.1:8787", func() string { return "fresh" })
 	launchPeerUID = me
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestLaunchSocketAnswersOnlyItsOwnUser(t *testing.T) {
 		t.Fatalf("a caller of another uid got %q (%v)", got, err)
 	}
 
-	path2, stop2, err := serveLaunchSocket(t.TempDir(), "127.0.0.1:8788", func() string { return "fresh" })
+	path2, stop2, err := serveLaunchSocket(socketDir(t), "127.0.0.1:8788", func() string { return "fresh" })
 	if err != nil {
 		t.Fatal(err)
 	}

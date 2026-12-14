@@ -52,7 +52,7 @@ func TestStartupLineNamesTheLaunchSocket(t *testing.T) {
 // It sits in a directory only this user can enter, the socket itself is
 // owner-only, and it goes when the process does.
 func TestLaunchSocketMintsCodesForTheOwnerOnly(t *testing.T) {
-	run := t.TempDir()
+	run := socketDir(t)
 	path, stop, err := serveLaunchSocket(run, "127.0.0.1:8787", func() string { return "fresh" })
 	if err != nil {
 		t.Fatal(err)
@@ -85,4 +85,18 @@ func TestLaunchSocketMintsCodesForTheOwnerOnly(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("socket still there after stop: %v", err)
 	}
+}
+
+// socketDir is a fresh directory for a unix socket. A socket path must fit in
+// about 100 bytes, and t.TempDir() under a long TMPDIR (a build tree, a
+// scratch disk) does not: bind fails with "invalid argument". So sockets get
+// a short directory under /tmp, whatever TMPDIR says.
+func socketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "cl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
 }
