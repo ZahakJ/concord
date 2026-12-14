@@ -111,6 +111,13 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <receiver android:name=".RingActionReceiver" android:exported="false" />
 
+        <!-- The system's answer to an in-app update (UpdateInstaller): the
+             confirmation screen to show, or how the install ended. Unexported:
+             only the PackageInstaller, holding Concord's own PendingIntent,
+             reaches it. The permission it needs, REQUEST_INSTALL_PACKAGES, is
+             declared in src/sideload/ and so only in sideloaded builds. -->
+        <receiver android:name=".UpdateResultReceiver" android:exported="false" />
+
         <!-- Keeps the P2P node alive in the background so messages arrive. -->
         <service
             android:name=".ConcordForegroundService"

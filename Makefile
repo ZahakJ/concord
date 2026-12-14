@@ -202,7 +202,7 @@ android-app: frontend android-core
 	# and MessageHandler's old-WebView fallbacks throw; Gradle's preBuild runs the same check.
 	node scripts/patch-capacitor.mjs
 	node scripts/check-capacitor-jsi.test.mjs && node scripts/check-capacitor-jsi.mjs
-	cd apps/mobile/android && ./gradlew bundleRelease \
+	cd apps/mobile/android && ./gradlew bundleRelease -PconcordStore \
 		-PconcordVersionName=$(MOBILE_VERSION_NAME) \
 		-PconcordVersionCode=$$(node $(CURDIR)/scripts/version-code.mjs "$(VERSION)")
 	@echo "built apps/mobile/android/app/build/outputs/bundle/release/app-release.aab"

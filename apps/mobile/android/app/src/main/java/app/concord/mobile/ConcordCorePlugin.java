@@ -441,6 +441,75 @@ public class ConcordCorePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    // ---- in-app update (UpdateInstaller) ----
+    //
+    // The core downloads and verifies the APK; these hand it to the system. The page can ask for an install but
+    // cannot name the file: UpdateInstaller reads the staged path and hash from the core.
+
+    private static final java.util.concurrent.ExecutorService UPDATE_EXEC =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "concord-update-install");
+            t.setDaemon(true);
+            return t;
+        });
+
+    /** Resolves {canInstall}: whether "Install unknown apps" is on for Concord. */
+    @PluginMethod
+    public void updateInstallState(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("canInstall", UpdateInstaller.canInstall(getContext()));
+        call.resolve(ret);
+    }
+
+    /** Opens Concord's own "Install unknown apps" switch in system settings. */
+    @PluginMethod
+    public void openInstallPermission(PluginCall call) {
+        try {
+            Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + getContext().getPackageName()));
+            getActivity().startActivity(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Could not open the setting");
+        }
+    }
+
+    /**
+     * Checks and commits the staged update. Resolves {status, message}: "started" (the system takes it from here;
+     * the outcome arrives as an "updateInstall" event), "needs-permission", or "failed" with the reason. Refused on
+     * a Play install, which must not update itself (installerSource).
+     */
+    @PluginMethod
+    public void installUpdate(PluginCall call) {
+        if ("com.android.vending".equals(installerPackage())) {
+            call.reject("This copy of Concord updates through the store it came from.");
+            return;
+        }
+        Context ctx = getContext().getApplicationContext();
+        UPDATE_EXEC.execute(() -> {
+            UpdateInstaller.Outcome o;
+            try {
+                o = UpdateInstaller.install(ctx);
+            } catch (Throwable e) {
+                o = new UpdateInstaller.Outcome("failed", "The install did not start.");
+            }
+            JSObject ret = new JSObject();
+            ret.put("status", o.status);
+            ret.put("message", o.message);
+            call.resolve(ret);
+        });
+    }
+
+    /** The system's answer to an update session, for the page (UpdateResultReceiver). */
+    static void emitUpdateInstall(String status, String message) {
+        ConcordCorePlugin p = instance;
+        if (p == null) return;
+        JSObject d = new JSObject();
+        d.put("status", status);
+        d.put("message", message == null ? "" : message);
+        p.notifyListeners("updateInstall", d, true);
+    }
+
     private String installerPackage() {
         try {
             Context ctx = getContext();
