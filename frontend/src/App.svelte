@@ -2354,7 +2354,7 @@
         const pending = (await api.personalInvites()).find((v) => v.state === "pending" && v.guild === g?.id);
         if (pending) S.modal = { kind: "personalInvite", guild: pending.guild, invite: pending };
       } catch {
-        /* unanswered, it waits; S7 adds the way back to it */
+        /* unanswered, it waits in the channel list's nudge row */
       }
     } catch (err) {
       S.joinVeil = null;
@@ -3033,6 +3033,8 @@
     {:else if modalLoadedKind === "chronLink"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "chronLook"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "personalInvite"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "blocked"}
       <ModalView onClose={() => (S.modal = null)} />

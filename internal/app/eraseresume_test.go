@@ -31,11 +31,14 @@ func filesIn(t *testing.T, dir string) []string {
 	return out
 }
 
-// onlyLockLeft fails unless nothing but the keystore lock file is left.
+// onlyLockLeft fails unless nothing but the lock files is left: the
+// keystore's and the profile's, empty files that are never removed, since
+// removing one while another process waits on it would let the two lock
+// different files.
 func onlyLockLeft(t *testing.T, dir, when string) {
 	t.Helper()
 	for _, f := range filesIn(t, dir) {
-		if f != "keystore.json.lock" {
+		if f != "keystore.json.lock" && f != profileLockName {
 			t.Fatalf("%s: %s is still here (all: %v)", when, f, filesIn(t, dir))
 		}
 	}

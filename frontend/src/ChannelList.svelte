@@ -321,10 +321,42 @@
   function markLayoutHintSeen() {
     if (!S.prefs.layoutHintSeen) setPref("layoutHintSeen", true);
   }
+  // A personal invite redeemed and not yet answered (PERSONAL-INVITES 2.5):
+  // closing the consent sheet chooses nothing, so the question waits here,
+  // in this guild, until it is answered either way. Read again whenever the
+  // guild changes or a dialog closes (the sheet itself, most often).
+  // A guild joined in another window can show up here a moment before the
+  // joining window has written the invite down, so an empty answer is asked
+  // again twice, a few seconds apart.
+  let pinvPending = $state(null);
+  $effect(() => {
+    const gid = S.activeGuildId;
+    void S.guilds.length;
+    if (!gid || S.modal) return;
+    let stopped = false;
+    const timers = [];
+    const read = (again) =>
+      api
+        .personalInvites()
+        .then((list) => {
+          if (stopped || S.activeGuildId !== gid) return;
+          pinvPending = (list || []).find((v) => v.state === "pending" && v.guild === gid) || null;
+          if (!pinvPending && again.length) timers.push(setTimeout(() => read(again.slice(1)), again[0]));
+        })
+        .catch(() => {});
+    read([2000, 6000]);
+    return () => {
+      stopped = true;
+      timers.forEach(clearTimeout);
+    };
+  });
+
   const nudgeNow = $derived(
     S.prefs.backupPending && !phraseLater.on
       ? "phrase"
-      : setupWants
+      : pinvPending
+        ? "persona"
+        : setupWants
         ? "setup"
         : soleAdmin
           ? "heir"
@@ -1591,6 +1623,16 @@
           onDismiss={() => (phraseLater.on = true)}
         >
           <strong>Write down your recovery phrase.</strong> It is the only way back into this account.
+        </Nudge>
+      </div>
+    {:else if nudgeNow === "persona"}
+      <div class="nudge-row" data-testid="pinvite-nudge">
+        <Nudge
+          icon="link"
+          action="Answer"
+          onAction={() => (S.modal = { kind: "personalInvite", guild: pinvPending.guild, invite: pinvPending })}
+        >
+          <strong>Are you {pinvPending.name}?</strong> Your invite was made for them.
         </Nudge>
       </div>
     {:else if nudgeNow === "heir"}

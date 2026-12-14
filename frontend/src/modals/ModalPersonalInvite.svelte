@@ -90,7 +90,7 @@
       </div>
 
       <p class="note">
-        <Icon name="info" size={12} />
+        <span class="note-ic" aria-hidden="true"><Icon name="info" size={15} /></span>
         <span>Until someone confirms it in Discord, your name carries an <em>unconfirmed</em> mark. Your profile is not
           changed. You can leave the persona later; leaving is for good.</span>
       </p>
@@ -196,6 +196,11 @@
     margin: 0;
     font-size: var(--fs-sm);
     color: var(--text-muted);
+  }
+  .note-ic {
+    display: inline-flex;
+    flex: none;
+    margin-top: 2px;
   }
   .err {
     color: var(--danger);

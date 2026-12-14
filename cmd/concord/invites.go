@@ -151,9 +151,16 @@ func runInvites(args []string, stdout, stderr io.Writer) int {
 		}
 	case "reissue":
 		var line app.InviteOutboxLine
-		if line, err = svc.InvitesReissue(gid, pos[0], *unlink, life, *linkBase); err == nil {
-			err = appendJSONLines(*outFile, []any{line})
-			fmt.Fprintf(stdout, "re-issued for %s as %s\n", line.DiscordUser, line.IID)
+		// A minted invite is written out even when what follows the mint
+		// failed: the line is its only copy, and the rest is reconciled
+		// by the next command or watch pass.
+		line, err = svc.InvitesReissue(gid, pos[0], *unlink, life, *linkBase)
+		if line.IID != "" {
+			if werr := appendJSONLines(*outFile, []any{line}); werr != nil {
+				err = werr
+			} else {
+				fmt.Fprintf(stdout, "re-issued for %s as %s\n", line.DiscordUser, line.IID)
+			}
 		}
 	case "confirm":
 		err = svc.InvitesConfirm(gid, pos[0])
@@ -250,17 +257,26 @@ func openInvitesProfile(stderr io.Writer) (*app.Service, context.Context, func()
 	if os.Getenv("CONCORD_LOG") != "1" {
 		log.SetOutput(io.Discard)
 	}
+	// Alone on the profile, or not at all: beside a running app this would
+	// write the guild's link table and its group from a second copy of its
+	// state (review 28). The app's own route for these comes later.
+	release, err := app.LockProfile(dataDir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	pass, err := readPassphrase()
 	if err != nil {
+		release()
 		return nil, nil, nil, err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	svc, err := app.Start(ctx, serviceConfig(dataDir, pass))
 	if err != nil {
 		stop()
+		release()
 		return nil, nil, nil, err
 	}
-	return svc, ctx, stop, nil
+	return svc, ctx, func() { stop(); release() }, nil
 }
 
 func findGuildID(svc *app.Service, ref string) (string, error) {
@@ -454,6 +470,11 @@ func invitesEvents(svc *app.Service, path string, stdout, stderr io.Writer) erro
 
 func invitesWatch(ctx context.Context, svc *app.Service, gid, outFile string, once bool) error {
 	for {
+		// A removal or table edition that failed earlier is finished here;
+		// a failure now is said and tried again on the next pass.
+		if err := svc.InvitesReconcile(gid); err != nil {
+			fmt.Fprintln(os.Stderr, "concord invites watch:", err)
+		}
 		evs, err := svc.InvitesRedeemedSince(gid)
 		if err != nil {
 			return err
