@@ -29,7 +29,7 @@ test("phone: a channel's Members button lists who can read that channel", async 
   // The channel's own panel (tabs Members/Pins/Media), not the settings
   // sheet with its search box and role filter.
   await page.getByRole("tab", { name: "Members" }).first().waitFor();
-  assert.equal(await page.getByRole("textbox", { name: "Search members" }).count(), 0, "the guild-wide settings sheet opened");
+  assert.equal(await page.getByRole("searchbox", { name: "Search members" }).count(), 0, "the guild-wide settings sheet opened");
   const open = await page.locator("body").innerText();
   for (const n of ["Alice", "Bashir", "Cora", "Dan"]) assert.match(open, new RegExp(n), `${n} missing from #general`);
   await page.getByRole("button", { name: "Back to the conversation" }).first().click();

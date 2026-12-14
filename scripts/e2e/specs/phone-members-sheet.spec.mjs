@@ -12,7 +12,7 @@ async function openMembers(a, phone) {
   else await a.openChannel("general", "Pottery");
   await page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
   await a.dialog().getByRole("button", { name: /^Members/ }).first().click();
-  await a.dialog().getByRole("textbox", { name: "Search members" }).waitFor();
+  await a.dialog().getByRole("searchbox", { name: "Search members" }).or(a.dialog().getByRole("textbox", { name: "Search members" })).waitFor();
   await sleep(400);
 }
 
