@@ -7,13 +7,15 @@
 //    object added that way is injected into every frame, the sandboxed YouTube and link-card iframes included, and
 //    setCookie(domain, value) would let a third-party frame set cookies for any domain. Concord's frontend uses
 //    neither (native-bridge.js checks `typeof … !== 'undefined'` first), so load() skips the call and keeps the rest.
+//    Since 8.7 setCookie does nothing while the plugin is off, but the object still reaches every frame, so the
+//    patch stays.
 //
 //   node scripts/patch-capacitor.mjs [apps/mobile/node_modules]
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "8.5.2";
+export const VERSION = "8.7.1";
 const MARK = "// concord-patch: no addJavascriptInterface (scripts/patch-capacitor.mjs)";
 const THROW = 'throw new IllegalStateException("concord-patch: no bridge for a WebView without WEB_MESSAGE_LISTENER (WebViewGate)");';
 // [file, exact upstream line, replacement, how many times it occurs]
