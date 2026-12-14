@@ -4,11 +4,13 @@
   import { tick } from "svelte";
   import RailShell from "./RailShell.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
+  import SettingRow from "./SettingRow.svelte";
   import Icon from "../Icon.svelte";
   import { S, activeGuild, refreshRightPanel, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { PERM, PERM_LIST, PERM_ALL, has } from "../lib/perms.js";
-  import { ListRow, SearchField, StickyBar, EmptyState, WindowList, ReorderBar, NoResults, ToolButton } from "../lib/kit/index.js";
+  import { ListRow, SearchField, StickyBar, EmptyState, WindowList, ReorderBar, NoResults, ToolButton, TextRow } from "../lib/kit/index.js";
   import { dragsort } from "../lib/kit/dragsort.js";
   import { reorderPlan, movableRange } from "../lib/rolesort.js";
 
@@ -160,51 +162,38 @@
   title={editing ? (editing.id ? editing.name || "Role" : "New role") : "Roles"}
   action={!editing && phone && canManage && !sorting ? newAction : undefined}
   menu={pageMenu}
+  onBack={editing ? backToList : undefined}
   {onClose}
 >
   {#if editing}
-    <div class="editor">
-      <div class="field">
-        <span class="muted" id="role-name-lbl">Role name</span>
-        <div class="name-row">
-          <input type="color" bind:value={editing.color} aria-label="Role colour" title="Role colour" />
-          <input
-            bind:value={editing.name}
-            maxlength="32"
-            placeholder="e.g. Moderator"
-            aria-labelledby="role-name-lbl"
+    <div class="editor col">
+      <SettingsSection label="Role">
+        <TextRow label="Name" bind:value={editing.name} maxlength={32} placeholder="Moderator">
+          {#snippet leading()}
+            <input class="well" type="color" bind:value={editing.color} aria-label="Role colour" title="Role colour" />
+          {/snippet}
+        </TextRow>
+      </SettingsSection>
+      <SettingsSection label="Permissions">
+        {#each PERM_LIST as p (p.bit)}
+          {@const on = has(editing.perms, p.bit)}
+          {@const locked = !on && !has(mine, p.bit)}
+          <SettingRow
+            title={p.label}
+            sub={locked ? "You can only grant permissions you have" : p.hint}
+            checked={on}
+            disabled={locked}
+            onclick={() => togglePerm(p.bit)}
           />
-        </div>
-      </div>
-      <div class="field">
-        <span class="muted">Permissions</span>
-        <div class="perms">
-          {#each PERM_LIST as p (p.bit)}
-            {@const on = has(editing.perms, p.bit)}
-            {@const locked = !on && !has(mine, p.bit)}
-            <button
-              type="button"
-              class="perm"
-              class:on
-              role="checkbox"
-              aria-checked={on}
-              disabled={locked}
-              onclick={() => togglePerm(p.bit)}
-            >
-              <span class="box" aria-hidden="true"><Icon name="check" size={12} /></span>
-              <span class="perm-text">
-                <strong>{p.label}</strong>
-                <span class="muted tiny">{locked ? "You can only grant permissions you have" : p.hint}</span>
-              </span>
-            </button>
-          {/each}
-        </div>
-      </div>
+        {/each}
+      </SettingsSection>
       {#if editing.id}
-        <button class="ghost danger del-role" onclick={() => (confirmDel = editing)}><Icon name="trash" size={14} /> Delete role</button>
+        <SettingsSection label="Danger zone" tone="danger">
+          <SettingRow icon="trash" title="Delete role" danger onclick={() => (confirmDel = editing)} />
+        </SettingsSection>
       {/if}
       <div class="actions">
-        <button class="ghost" onclick={backToList}>Back</button>
+        <button class="ghost" onclick={backToList}>Cancel</button>
         <button class="primary" onclick={save} disabled={!editing.name.trim() || busy}>Save role</button>
       </div>
     </div>
@@ -333,96 +322,13 @@
     place-items: center;
     color: var(--text-faint);
   }
-  .del-role {
-    align-self: flex-start;
-    color: var(--danger-text);
-  }
   .editor {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
+    gap: 0;
   }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    text-align: left;
-  }
-  .name-row {
-    display: flex;
-    gap: var(--sp-2);
-    align-items: center;
-  }
-  .name-row input[type="color"] {
-    width: 38px;
-    height: 34px;
+  .editor :global(.well) {
+    inline-size: 44px;
+    block-size: 44px;
     padding: 2px;
     flex-shrink: 0;
-  }
-  .name-row input:not([type="color"]) {
-    flex: 1;
-  }
-  .perms {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .perm {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    background: var(--bg-3);
-    border: 1px solid transparent;
-    color: var(--text);
-    text-align: left;
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-  }
-  .perm:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-  .perm.on {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-  }
-  /* The unticked state has to be DRAWN. This row used to mark "on" with a ✓
-     glyph in a 16px column and "off" with 16px of nothing, on a --bg-3 ground
-     that reads as the dialog's own surface — so seven permissions looked like
-     seven paragraphs, and the only way to learn they were controls was to
-     click one. An empty box says "this is a thing you tick" before it says
-     anything about its state. */
-  .box {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 18px;
-    height: 18px;
-    border-radius: 5px;
-    background: var(--bg-1);
-    border: 1.5px solid color-mix(in srgb, var(--border) 90%, var(--text-faint));
-    color: transparent;
-    transition:
-      background var(--dur-quick) ease,
-      border-color var(--dur-quick) ease,
-      color var(--dur-quick) ease;
-  }
-  .perm.on .box {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-fg);
-  }
-  :global(:root:not([data-phone])) .perm:hover .box {
-    border-color: var(--accent);
-  }
-
-
-  .perm-text {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .tiny {
-    font-size: var(--fs-small);
   }
 </style>

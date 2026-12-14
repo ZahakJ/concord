@@ -19,10 +19,10 @@ test("role editor locks permissions the editor lacks", async ({ world, assert, s
   await b.page.locator(".cm[role=menu]").getByText("Guild settings", { exact: true }).click();
   await b.page.getByRole("button", { name: /^Roles/ }).first().click();
   await b.page.getByRole("button", { name: /New role/ }).first().click();
-  const sync = b.page.getByRole("checkbox", { name: /Sync host/ });
+  const sync = b.page.getByRole("switch", { name: /Sync host/ });
   await sync.waitFor({ state: "visible" });
   await shot(b, "role editor");
   assert.equal(await sync.isDisabled(), true);
-  assert.equal(await b.page.getByRole("checkbox", { name: /Manage channels/ }).isDisabled(), false);
-  assert.match(await sync.innerText(), /only grant permissions you have/);
+  assert.equal(await b.page.getByRole("switch", { name: /Manage channels/ }).isDisabled(), false);
+  assert.match(await b.page.locator("label.row", { has: sync }).innerText(), /only grant permissions you have/);
 });

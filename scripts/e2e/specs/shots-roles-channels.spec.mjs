@@ -160,8 +160,12 @@ test("shots: roles and channels at scale", async ({ world, step, shot, assert, w
           await d.getByRole("button", { name: "Edit Admin" }).click();
           await d.getByRole("button", { name: /Delete role/ }).waitFor();
           await save(a, `${lc}-${vp}-editor`);
+          // The editor is a level of its own: Escape steps back to the list.
+          await a.page.keyboard.press("Escape");
+          await d.getByRole("button", { name: "Edit Admin" }).waitFor();
+          assert.equal(await d.getByRole("button", { name: /Delete role/ }).count(), 0, "Escape left the role editor open");
         }
-        await a.closeModals().catch(() => {});
+        await a.reload();
       }
       await a.close();
     }
