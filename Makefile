@@ -22,7 +22,7 @@ VERSION ?= dev
 RENDEZVOUS ?=
 RDV_X := -X github.com/ZahakJ/concord/internal/version.Rendezvous=$(RENDEZVOUS)
 
-.PHONY: docs gui gui-dev web cli rendezvous frontend test race test-fast test-full e2e-udp-blocked fmt clean release-keygen \
+.PHONY: docs gui gui-dev web cli rendezvous frontend test race test-fast test-full e2e-udp-blocked e2e-https-only fmt clean release-keygen \
         peers rendezvous-run dev-clean help release icons banner native \
         android-core ios-core android-app ios-app e2e
 
@@ -295,6 +295,11 @@ e2e: frontend
 # UDP packet (scripts/e2e/udp-blocked.sh); touches nothing outside it.
 e2e-udp-blocked: frontend
 	scripts/e2e/udp-blocked.sh node scripts/e2e/run.mjs voice-udp-blocked $(E2E_ARGS)
+
+# The same call on a network that lets nothing out but tcp/443: the cores meet
+# the rendezvous through its guest gateway's WebSocket door.
+e2e-https-only: frontend
+	E2E_NET=https-only scripts/e2e/udp-blocked.sh node scripts/e2e/run.mjs voice-udp-blocked $(E2E_ARGS)
 
 # Remove all local test data / binaries created by `make peers`.
 dev-clean:

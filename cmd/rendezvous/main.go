@@ -53,6 +53,12 @@ Environment:
   CONCORD_PUBLIC_HOST        public hostname; prints the address to share and
                              names the TURN realm and guest gateway origin
   CONCORD_GUEST_PORT         guest gateway HTTP port (default 8080)
+  CONCORD_P2P_WS_PORT        loopback port of the libp2p WebSocket listener
+                             the guest gateway hands "/" upgrades to, for
+                             HTTPS-only networks (default 4002)
+  CONCORD_P2P_WS_PUBLIC_PORT port of the TLS front devices dial for it
+                             (default 443)
+  CONCORD_P2P_WS_ADDR        the whole address to announce for it instead
   CONCORD_STUN_PORT          UDP port of the STUN responder (off when unset)
   CONCORD_STUN_LISTEN        address the STUN responder binds
   CONCORD_TURN_SECRET        turns the TURN relay on (off when unset)
@@ -94,6 +100,8 @@ func run() error {
 	listen := []string{
 		"/ip4/0.0.0.0/tcp/" + port,
 		"/ip4/0.0.0.0/udp/" + port + "/quic-v1",
+		// libp2p over the guest gateway's HTTPS port (p2pws.go).
+		p2pWSListen(p2pWSPort()),
 	}
 
 	id, err := relayIdentity()
@@ -121,6 +129,7 @@ func run() error {
 	h, err := libp2p.New(
 		libp2p.Identity(priv),
 		libp2p.ListenAddrStrings(listen...),
+		libp2p.AddrsFactory(p2pWSAddrs(p2pWSPublic(os.Getenv("CONCORD_PUBLIC_HOST")))),
 		libp2p.Security(noise.ID, noise.New),
 		libp2p.EnableRelayService(relay.WithResources(relayRes)),
 		libp2p.EnableNATService(),
@@ -216,7 +225,8 @@ func run() error {
 	if host := os.Getenv("CONCORD_PUBLIC_HOST"); host != "" {
 		fmt.Println("\n>>> SHARE THIS ADDRESS WITH YOUR FRIENDS <<<")
 		fmt.Printf("  /dns/%s/tcp/%s/p2p/%s\n", host, port, h.ID())
-		fmt.Printf("  /dns/%s/udp/%s/quic-v1/p2p/%s\n\n", host, port, h.ID())
+		fmt.Printf("  /dns/%s/udp/%s/quic-v1/p2p/%s\n", host, port, h.ID())
+		fmt.Printf("  %s/p2p/%s   (HTTPS-only networks)\n\n", p2pWSPublic(host), h.ID())
 	}
 
 	fmt.Println("Local bootstrap addresses:")
