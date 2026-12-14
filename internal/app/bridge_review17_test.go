@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // Review 17 of the Discord bridge's slice S1: a policy no later edition could
@@ -225,11 +227,24 @@ func TestReview17FormerPersonasDoNotFillTheCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := func(i int) string { return strings.Repeat("0", 28) + hex4(i) }
-	for i := 0; i < maxPersonas; i++ {
+	// The bridge's records, each one signed and stored as ingestPersona
+	// stores it, seeded in one transaction (8192 commits take minutes under
+	// -race). The first goes through ingestPersona itself.
+	first := signPersona(t, w.bridge, Persona{V: 1, Guild: mgGuild, Net: "discord", Pid: pid(0), Seq: 1, Name: "Somebody"})
+	if ok, err := w.s.ingestPersona(mgGuild, first, time.Now()); !ok {
+		t.Fatalf("persona 0: %v", err)
+	}
+	rows := make([]store.BridgePersonaRow, 0, maxPersonas-1)
+	for i := 1; i < maxPersonas; i++ {
 		raw := signPersona(t, w.bridge, Persona{V: 1, Guild: mgGuild, Net: "discord", Pid: pid(i), Seq: 1, Name: "Somebody"})
-		if ok, err := w.s.ingestPersona(mgGuild, raw, time.Now()); !ok {
-			t.Fatalf("persona %d: %v", i, err)
-		}
+		rows = append(rows, store.BridgePersonaRow{GuildID: mgGuild, Net: "discord", PID: pid(i), Seq: 1,
+			Signer: w.bridge.PublicKey(), Raw: raw, DG: digestRaw(raw), At: time.Now().Unix()})
+	}
+	if err := w.s.store.SeedBridgePersonasForTest(rows); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := w.s.store.CountBridgePersonas(mgGuild); n != maxPersonas {
+		t.Fatalf("seeded %d personas, want %d", n, maxPersonas)
 	}
 	second := mustID(t)
 	if _, _, err := w.s.signBridgePolicy(mgGuild, second.PublicKey(), w.input("on")); err != nil {

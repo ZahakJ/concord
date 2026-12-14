@@ -580,12 +580,15 @@ func TestPersonaCapsAndRate(t *testing.T) {
 		t.Fatalf("an older persona replayed: ok=%v err=%v", ok, err)
 	}
 	// The guild-wide cap.
+	// Seeded in one transaction: 8192 commits take minutes under -race.
+	rows := make([]store.BridgePersonaRow, 0, maxPersonas)
 	for i := 0; i < maxPersonas; i++ {
 		pid := hmacHex16([]byte("k"), itoa(i))
-		if _, err := w.s.store.SaveBridgePersona(store.BridgePersonaRow{GuildID: mgGuild, Net: "discord", PID: pid, Seq: 1,
-			Signer: w.bridge.PublicKey(), Raw: []byte("{}"), DG: pid[:16], At: now.Unix()}); err != nil {
-			t.Fatal(err)
-		}
+		rows = append(rows, store.BridgePersonaRow{GuildID: mgGuild, Net: "discord", PID: pid, Seq: 1,
+			Signer: w.bridge.PublicKey(), Raw: []byte("{}"), DG: pid[:16], At: now.Unix()})
+	}
+	if err := w.s.store.SeedBridgePersonasForTest(rows); err != nil {
+		t.Fatal(err)
 	}
 	p := persona(1, "One Too Many")
 	p.Pid = strings.Repeat("cd", 16)
