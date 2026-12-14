@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // Review 23. EmptyTrash with a guild this device does not know, or a guild
@@ -20,6 +21,18 @@ func TestEmptyTrashNeverTakesAnUnknownGuildForTheDevice(t *testing.T) {
 	m, err := s.SendMessage(ch, "still revealable", "", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A fresh service clears deleted bodies once, in the background, after
+	// the blob index backfill; a mark made before that lands loses its text.
+	// Wait for it, so the setup is what the test says.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if v, _ := s.store.GetSetting(deletedBodiesClearedKey); v != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("setup: the one-time clear of deleted bodies never ran")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	// As a moderator's device holds a deleted message: marked, text kept
 	// for reveal until the trash is emptied.

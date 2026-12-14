@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/chronimport"
+	"github.com/ZahakJ/concord/internal/store"
 	"golang.org/x/crypto/nacl/secretbox"
 )
 
@@ -130,9 +132,12 @@ func tokenKeys(tok string) []byte {
 
 // releaseReplacedArchive lets go of what only the replaced archive held on
 // this device: its pages no longer named by the new one return to the page
-// cache, and the files only it named are deleted (store
-// ReleaseImportPinsExcept). keep is every file the new archive names.
-func (s *Service) releaseReplacedArchive(guildID string, prev chronicleManifest, newChunks map[string][]byte, keep []string) {
+// cache, and the files its pages named that the new archive does not
+// (keep) are released (store ReleaseImportPinsOf). Only those: the guild's
+// other import pins, a link's picture or a mirrored Discord file, are no
+// archive's to release. While the blob index is still being built the
+// release waits for it, in the background.
+func (s *Service) releaseReplacedArchive(guildID string, prev chronicleManifest, prevTokens map[string][]string, newChunks map[string][]byte, keep []string) {
 	var old []string
 	for _, ref := range prev.Chunks {
 		if _, still := newChunks[ref.ID]; !still {
@@ -142,5 +147,48 @@ func (s *Service) releaseReplacedArchive(guildID string, prev chronicleManifest,
 	if len(old) > 0 {
 		_ = s.store.PinChronicleChunks(old, false)
 	}
-	_, _ = s.store.ReleaseImportPinsExcept(guildID, keep)
+	kept := make(map[string]bool, len(keep))
+	for _, id := range keep {
+		kept[id] = true
+	}
+	seen := map[string]bool{}
+	var drop []string
+	for _, toks := range prevTokens {
+		for _, tok := range toks {
+			id := tokenBlobID(tok)
+			if id == "" || kept[id] || seen[id] {
+				continue
+			}
+			seen[id] = true
+			drop = append(drop, id)
+		}
+	}
+	if len(drop) == 0 {
+		return
+	}
+	release := func() bool {
+		gone, err := s.store.ReleaseImportPinsOf(guildID, drop)
+		if err == store.ErrBlobRefsIncomplete {
+			return false
+		}
+		s.removeReleasedFiles(gone)
+		return true
+	}
+	if release() {
+		return
+	}
+	go func() {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-t.C:
+				if release() {
+					return
+				}
+			}
+		}
+	}()
 }

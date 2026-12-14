@@ -175,47 +175,39 @@ func SetAttachmentCapForTest(n int64) (restore func()) {
 	return func() { maxAttachmentStore = old }
 }
 
-// ReleaseImportPinsExcept is for an archive replaced by a new import into the
-// same guild: it takes back guildID's import pins on every blob not in keep
-// (the files the new archive names), and deletes each such blob that nothing
-// else keeps: no other guild's import pin, no reader's archive pin, no held
-// message, no scheduled send, no guild GIF pack. Nothing is banned: this is
-// not a removal, and a later import may store the same picture again. It
+// ReleaseImportPinsOf is for an archive replaced by a new import into the
+// same guild: drop is the files the replaced archive's pages named that the
+// new archive does not. It takes back guildID's import pins on exactly those
+// blobs, and deletes each that nothing else keeps: no other guild's import
+// pin, no reader's archive pin, no held message, no scheduled send, no guild
+// GIF pack. Other import pins of the guild (a link's picture, a mirrored
+// Discord file) are never in drop and are untouched. Nothing is banned: this
+// is not a removal, and a later import may store the same picture again.
+//
+// A held message is known by the blob index, so nothing is released while
+// the index is incomplete (ErrBlobRefsIncomplete); the caller retries. It
 // returns the deleted ids.
-func (s *Store) ReleaseImportPinsExcept(guildID string, keep []string) ([]string, error) {
+func (s *Store) ReleaseImportPinsOf(guildID string, drop []string) ([]string, error) {
+	if len(drop) == 0 {
+		return nil, nil
+	}
+	if !s.BlobRefsComplete() {
+		return nil, ErrBlobRefsIncomplete
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	keepSet := make(map[string]bool, len(keep))
-	for _, id := range keep {
-		keepSet[id] = true
-	}
-	rows, err := tx.Query(`SELECT blob_id FROM import_pins WHERE guild_id = ?`, guildID)
-	if err != nil {
-		return nil, err
-	}
-	var drop []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if !keepSet[id] {
-			drop = append(drop, id)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	var queued map[string]bool
 	var deleted []string
 	for _, id := range drop {
-		if _, err := tx.Exec(`DELETE FROM import_pins WHERE guild_id = ? AND blob_id = ?`, guildID, id); err != nil {
+		res, err := tx.Exec(`DELETE FROM import_pins WHERE guild_id = ? AND blob_id = ?`, guildID, id)
+		if err != nil {
 			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue // not this guild's import pin: not the release's to touch
 		}
 		var kept int
 		if err := tx.QueryRow(`SELECT
