@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS mirror_sent (
   files    BLOB,
   PRIMARY KEY (guild, net, mid)
 );
+CREATE INDEX IF NOT EXISTS idx_mirror_sent_room ON mirror_sent(guild, net, room);
 CREATE TABLE IF NOT EXISTS bridge_status (
   guild_id  TEXT PRIMARY KEY,
   at        INTEGER NOT NULL,
@@ -566,6 +567,32 @@ func (s *Store) MirrorSent(guild, net, mid string) (MirrorSentRow, bool, error) 
 		r.Files = string(b)
 	}
 	return r, true, nil
+}
+
+// MirrorSentInRoom returns the rows of a room whose remote ids are after
+// after and at or before upto, both decimal ids compared as numbers. The
+// files are left out: the re-check (4.5) reads only edit times and deletes.
+func (s *Store) MirrorSentInRoom(guild, net, room, after, upto string) ([]MirrorSentRow, error) {
+	rows, err := s.db.Query(`SELECT mid, edited, deleted, at FROM mirror_sent
+		WHERE guild = ? AND net = ? AND room = ?
+		  AND (length(mid) > length(?) OR (length(mid) = length(?) AND mid > ?))
+		  AND (length(mid) < length(?) OR (length(mid) = length(?) AND mid <= ?))`,
+		guild, net, room, after, after, after, upto, upto, upto)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MirrorSentRow
+	for rows.Next() {
+		r := MirrorSentRow{Guild: guild, Net: net, Room: room}
+		var del int
+		if err := rows.Scan(&r.Mid, &r.Edited, &del, &r.At); err != nil {
+			return nil, err
+		}
+		r.Deleted = del != 0
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // MirrorCommit records r and, when cursor is not "", moves r.Room's cursor

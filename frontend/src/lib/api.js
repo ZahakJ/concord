@@ -831,6 +831,14 @@ export const api = {
   // fetched; call again with allowMetered to override.
   attachChronicle: (guildID, manifestB64, chunksB64) => call("AttachChronicle", guildID, manifestB64, chunksB64),
   chronicleInfo: (guildID) => call("ChronicleInfo", guildID),
+  // The Discord bridge (docs/DISCORD-BRIDGE.md 9.3, 9.4).
+  bridgePolicy: (guildID) => call("BridgePolicy", guildID, "discord"),
+  bridgeStatus: (guildID) => call("BridgeStatus", guildID),
+  setBridgePolicy: (guildID, policy) => call("SetBridgePolicy", guildID, JSON.stringify(policy)),
+  setBridgeState: (guildID, state) => call("SetBridgeState", guildID, state),
+  archiveCursors: (guildID) => call("ArchiveCursors", guildID),
+  setBridgeAuto: (guildID, auto) => call("SetBridgeAuto", guildID, auto),
+  adoptBridgeRoom: (guildID, remote, mirror) => call("AdoptBridgeRoom", guildID, remote, !!mirror),
   chronicleMessages: (guildID, channelID, beforeNano, limit, allowMetered) =>
     call("ChronicleMessages", guildID, channelID, beforeNano, limit, allowMetered),
   // chronicleMessagesAfter: the page after a point, in reading order, for

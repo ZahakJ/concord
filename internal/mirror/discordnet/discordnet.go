@@ -151,7 +151,7 @@ func (a *Adapter) Describe(ctx context.Context) (mirror.Space, error) {
 	a.mu.Lock()
 	for _, ch := range chs {
 		a.channels[ch.ID] = ch.Name
-		sp.Rooms = append(sp.Rooms, mirror.Room{ID: mirror.RoomID(ch.ID), Name: ch.Name})
+		sp.Rooms = append(sp.Rooms, mirror.Room{ID: mirror.RoomID(ch.ID), Name: ch.Name, Kind: roomKind(ch.Type), Private: private(ch, a.space)})
 	}
 	a.mu.Unlock()
 	return sp, nil
@@ -360,6 +360,51 @@ func Compare(a, b mirror.Cursor) int {
 }
 
 func (a *Adapter) Compare(x, y mirror.Cursor) int { return Compare(x, y) }
+
+// discordEpoch is the first millisecond of 2015, where snowflakes count from.
+const discordEpoch = 1420070400000
+
+// CursorAt is the snowflake of the first id of t's millisecond, less one:
+// every message written at or after t is after it.
+func (a *Adapter) CursorAt(t time.Time) mirror.Cursor { return CursorAt(t) }
+
+// CursorAt is Adapter.CursorAt, for callers without an adapter.
+func CursorAt(t time.Time) mirror.Cursor {
+	ms := t.UnixMilli() - discordEpoch
+	if ms <= 0 {
+		return "0"
+	}
+	return mirror.Cursor(strconv.FormatUint(uint64(ms)<<22-1, 10))
+}
+
+// roomKind maps a Discord channel type to what it becomes here; "" is not
+// carried. 0 text, 5 announcement, 15 forum (threads, 10 to 12, are rooms
+// of their own and arrive with S6).
+func roomKind(t int) string {
+	switch t {
+	case 0:
+		return "text"
+	case 5:
+		return "announcement"
+	case 15:
+		return "forum"
+	}
+	return ""
+}
+
+// private: the server's everyone role (whose id is the server's) is denied
+// View Channel here, so only some members can read it.
+func private(ch discord.Channel, space string) bool {
+	const viewChannel = 1 << 10
+	for _, o := range ch.Overwrites {
+		if o.Type == 0 && o.ID == space {
+			if d, err := strconv.ParseUint(o.Deny, 10, 64); err == nil && d&viewChannel != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // ParseToken reads a bot token as pasted (discord.ParseToken), so the
 // bridge command need not import the Discord client itself.

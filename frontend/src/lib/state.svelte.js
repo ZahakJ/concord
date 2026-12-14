@@ -266,6 +266,9 @@ export const S = $state({
   // because the connection is billed by the byte, and the reader is offered
   // the choice rather than having it made for them.
   chronicle: null,
+  // The active guild's Discord bridge: { policy, status } or null
+  // (docs/DISCORD-BRIDGE.md 9.4). Refreshed with the archive.
+  bridge: null,
   // The archive's links by author index, the viewer's own claims, and (for
   // the owner) the pending claims to confirm: refreshChronLinks.
   chronLinks: {},
@@ -2138,6 +2141,26 @@ export async function refreshChronicle(guildID = S.activeGuildId) {
   if (S.activeGuildId !== guildID) return;
   S.chronicle = view && view.id ? view : null;
   refreshChronLinks(guildID);
+  refreshBridge(guildID);
+}
+
+// refreshBridge loads the active guild's bridge policy and newest status,
+// for the live chip, the read-only composer and the status page. A guild
+// without a bridge is the ordinary answer, so failures are silent.
+export async function refreshBridge(guildID = S.activeGuildId) {
+  if (!guildID) {
+    S.bridge = null;
+    return;
+  }
+  let policy = null;
+  let status = null;
+  try {
+    [policy, status] = await Promise.all([api.bridgePolicy(guildID), api.bridgeStatus(guildID)]);
+  } catch {
+    policy = null;
+  }
+  if (S.activeGuildId !== guildID) return;
+  S.bridge = policy ? { policy, status: status || null } : null;
 }
 
 // refreshChronLinks loads the archive's links and the viewer's own claims
@@ -3713,6 +3736,7 @@ export async function selectGuild(id, { browse = false } = {}) {
   // matches archived channels by mapped id, and two guilds' ids do not collide
   // but "no archive yet" briefly reading as "the last guild's archive" would.
   S.chronicle = null;
+  S.bridge = null;
   const g = S.guilds.find((x) => x.id === id);
   if (g && g.channels.length) {
     await raisedFor(setBrowsing, browse, () => selectChannel(channelToResume(g)));

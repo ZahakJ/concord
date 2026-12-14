@@ -43,6 +43,66 @@ func (b *Bridge) SetBridgePolicy(guildID, policyJSON string) (*appsvc.BridgePoli
 	return svc.BridgePolicyFor(guildID, p.Net), nil
 }
 
+// BridgeStatus returns the newest status of the guild's bridge, or nil.
+func (b *Bridge) BridgeStatus(guildID string) (*appsvc.BridgeStatusView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.BridgeStatusViewFor(guildID), nil
+}
+
+// SetBridgeState pauses ("paused") or resumes ("on") the mirror. Owner only.
+func (b *Bridge) SetBridgeState(guildID, state string) (*appsvc.BridgePolicyView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	p, err := svc.SetBridgeState(guildID, "discord", state)
+	if err != nil {
+		return nil, err
+	}
+	return svc.BridgePolicyFor(guildID, p.Net), nil
+}
+
+// ArchiveCursors reads where the guild's archive ends in each Discord
+// channel, for the mirror to start after. Owner only.
+func (b *Bridge) ArchiveCursors(guildID string) ([]appsvc.ArchiveCursor, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ArchiveCursors(guildID)
+}
+
+// AdoptBridgeRoom mirrors (mirror true) or declines a channel the bridge
+// reported as new on Discord. Owner only.
+func (b *Bridge) AdoptBridgeRoom(guildID, remote string, mirror bool) (*appsvc.BridgePolicyView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	p, err := svc.AdoptBridgeRoom(guildID, "discord", remote, mirror)
+	if err != nil {
+		return nil, err
+	}
+	return svc.BridgePolicyFor(guildID, p.Net), nil
+}
+
+// SetBridgeAuto sets what happens to channels made on Discord: "public",
+// "ask" or "never". Owner only.
+func (b *Bridge) SetBridgeAuto(guildID, auto string) (*appsvc.BridgePolicyView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	p, err := svc.SetBridgeAuto(guildID, "discord", auto)
+	if err != nil {
+		return nil, err
+	}
+	return svc.BridgePolicyFor(guildID, p.Net), nil
+}
+
 // e2eDispatch answers methods that exist only in a build made for the e2e
 // suite (mirror_e2e.go, build tag e2ehooks). nil in every other build.
 var e2eDispatch func(b *Bridge, method string, args []json.RawMessage) (any, bool, error)

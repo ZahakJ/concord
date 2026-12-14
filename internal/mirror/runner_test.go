@@ -42,6 +42,7 @@ type fakeNet struct {
 	files    map[string][]byte // URL -> bytes
 	fetchErr error
 	fetches  int
+	rooms    []Room // what Describe lists
 }
 
 func newFakeNet() *fakeNet {
@@ -118,8 +119,21 @@ func (f *fakeNet) Caps() Caps      { return Caps{History: true, Edits: true, Del
 func (f *fakeNet) Check(context.Context) ([]Problem, error) {
 	return nil, nil
 }
-func (f *fakeNet) Describe(context.Context) (Space, error) { return Space{ID: tSpace}, nil }
+func (f *fakeNet) Describe(context.Context) (Space, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return Space{ID: tSpace, Rooms: slices.Clone(f.rooms)}, nil
+}
 func (f *fakeNet) Compare(a, b Cursor) int                 { return cmpID(string(a), string(b)) }
+
+// CursorAt: message n is written at 1797120400 s plus n seconds (msg).
+func (f *fakeNet) CursorAt(t time.Time) Cursor {
+	n := (t.UnixMilli() - 1797120400000 + 999) / 1000
+	if n < 1 {
+		return "0"
+	}
+	return Cursor(mid(int(n) - 1))
+}
 func (f *fakeNet) Latest(_ context.Context, room RoomID) (Cursor, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

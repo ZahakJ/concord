@@ -137,7 +137,7 @@ test("a mirrored message is drawn with the Discord mark, and a forged origin is 
   }
 
   step("the feed: the Discord mark on every mirrored row, none on the forged one");
-  await a.openChannel("general", "Benzene");
+  await a.openChannel("general", "Benzene", { readOnly: true });
   await a.waitForMessage(said[3][2]);
   await a.waitForMessage(forgedText);
   const rowOf = (app, text) => app.page.locator(".msg[data-msg-id]", { has: app.page.locator(".body", { hasText: text }) }).last();
@@ -178,7 +178,7 @@ test("a mirrored message is drawn with the Discord mark, and a forged origin is 
     ];
     for (const [label, opts] of views) {
       const v = await bashir.open(opts);
-      await v.openChannel("general", "Benzene");
+      await v.openChannel("general", "Benzene", { readOnly: true });
       await v.settled();
       await v.waitForMessage(forgedText);
       if (!opts.viewport) await v.page.mouse.move(2, 2);

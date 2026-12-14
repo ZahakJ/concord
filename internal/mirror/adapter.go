@@ -89,6 +89,12 @@ type Problem string
 type Room struct {
 	ID   RoomID
 	Name string
+	// Kind is what a room of this kind becomes here: "text", "announcement"
+	// or "forum"; "" for a kind that is not carried (voice, a category).
+	Kind string
+	// Private: not everyone on the remote can read it (7.3). Never
+	// mirrored without the owner's word.
+	Private bool
 }
 
 // Space is the remote space: what Describe reports.
@@ -125,4 +131,8 @@ type Adapter interface {
 	Latest(ctx context.Context, room RoomID) (Cursor, error)
 	// Compare orders two cursors: <0, 0 or >0. "" is before everything.
 	Compare(a, b Cursor) int
+	// CursorAt is a cursor before every message written at or after t and
+	// after every one written before it: where a room mirrored from a
+	// moment starts, and where a re-check of the last days begins (4.5).
+	CursorAt(t time.Time) Cursor
 }

@@ -189,6 +189,7 @@
     game: () => import("./modals/ModalGame.svelte"),
     compose: () => import("./modals/ModalCompose.svelte"),
     disappear: () => import("./modals/ModalDisappear.svelte"),
+    bridge: () => import("./modals/ModalBridge.svelte"),
     backup: () => import("./modals/ModalBackup.svelte"),
     retention: () => import("./modals/ModalRetention.svelte"),
     stats: () => import("./modals/ModalStats.svelte"),
@@ -2998,6 +2999,8 @@
         onClose={() => (S.modal = null)}
       />
     {:else if modalLoadedKind === "disappear"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "bridge"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "backup"}
       <ModalView onClose={() => (S.modal = null)} />

@@ -5814,6 +5814,16 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.BridgePolicy(argStr(args, 0), argStr(args, 1))
 	case "SetBridgePolicy":
 		return b.SetBridgePolicy(argStr(args, 0), argStr(args, 1))
+	case "BridgeStatus":
+		return b.BridgeStatus(argStr(args, 0))
+	case "SetBridgeState":
+		return b.SetBridgeState(argStr(args, 0), argStr(args, 1))
+	case "ArchiveCursors":
+		return b.ArchiveCursors(argStr(args, 0))
+	case "SetBridgeAuto":
+		return b.SetBridgeAuto(argStr(args, 0), argStr(args, 1))
+	case "AdoptBridgeRoom":
+		return b.AdoptBridgeRoom(argStr(args, 0), argStr(args, 1), argBool(args, 2))
 	default:
 		if e2eDispatch != nil {
 			if v, ok, err := e2eDispatch(b, method, args); ok {
