@@ -210,7 +210,7 @@
   // The download, its progress and the last step live in the update dialog
   // (ModalUpdate); the card only opens it.
   function updateNow() {
-    S.modal = { kind: "update", start: true, info: updInfo };
+    openPanel("update", "account", { start: true, info: updInfo });
   }
   async function updateFromPeer() {
     try {

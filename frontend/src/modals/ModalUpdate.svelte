@@ -33,7 +33,7 @@
   let prog = $state({ phase: "idle", percent: 0 });
   let install = $state(null); // the Android installer's word, see updateStage
   let installMsg = $state("");
-  let checking = $state(!info);
+  let checking = $state(true);
   const stage = $derived(updateStage(prog, install));
   const version = $derived(prog.version || info?.latest || "");
   const notes = $derived((info?.notes || "").trim());
