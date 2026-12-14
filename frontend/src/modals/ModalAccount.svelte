@@ -15,6 +15,7 @@
   import { S, flash, openPanel, setPref, signOut } from "../lib/state.svelte.js";
   import { haptic } from "../lib/touch.js";
   import { selfUpdateAllowed, platform } from "../lib/installsource.js";
+  import { restartIntoNewBuild } from "../lib/appupdate.js";
   import { backToStableOffer, RETURNS_NOTE } from "../lib/updatechannel.js";
   import PassphraseField from "../PassphraseField.svelte";
   import { samePassphrase } from "../lib/passphrase.js";
@@ -206,13 +207,10 @@
     }
     checking = false;
   }
-  async function updateNow() {
-    try {
-      await api.applyUpdate();
-      poll();
-    } catch (err) {
-      flash(err);
-    }
+  // The download, its progress and the last step live in the update dialog
+  // (ModalUpdate); the card only opens it.
+  function updateNow() {
+    S.modal = { kind: "update", start: true, info: updInfo };
   }
   async function updateFromPeer() {
     try {
@@ -235,46 +233,9 @@
       }
     }, 450);
   }
-  // Restart the backend into the new binary, wait for the NEW version to be
-  // the one answering, then reload. Two subtleties make this seamless:
-  //  - a full-bleed curtain (S.restarting, App.svelte) goes up first, so the
-  //    outgoing version's UI — update banner and all — is never visible while
-  //    the old process winds down;
-  //  - the poll compares AppVersion instead of merely waiting for an answer,
-  //    so a reply from the not-yet-dead OLD process can't trigger a premature
-  //    reload into the old frontend.
   async function restartNow() {
     restarting = true;
-    const before = appVersion;
-    // The core's run, too: a restart in place can come back as the same
-    // version (a reinstall, a test build), and waiting for a new version
-    // string then held the curtain up until the deadline.
-    const bootBefore = await api.bootId().catch(() => "");
-    S.restarting = true; // raise the curtain
-    S.modal = null;
-    try {
-      await api.restartApp();
-    } catch {
-      /* the connection may drop mid-response — that IS the restart */
-    }
-    const t0 = Date.now();
-    const timer = setInterval(async () => {
-      try {
-        const boot = bootBefore ? await api.bootId().catch(() => "") : "";
-        const v = await api.appVersion();
-        if ((v && v !== before) || (boot && boot !== bootBefore)) {
-          clearInterval(timer);
-          location.reload();
-          return;
-        }
-      } catch {
-        /* backend mid-swap — keep waiting */
-      }
-      if (Date.now() - t0 > 45000) {
-        clearInterval(timer);
-        location.reload(); // give up gracefully; worst case the old UI returns
-      }
-    }, 600);
+    await restartIntoNewBuild();
   }
 
   onMount(async () => {
@@ -303,11 +264,6 @@
     }
     // The boot-time check may already know an update exists; surface it.
     if (S.update?.available) updInfo = S.update;
-    // Arriving from the update banner's "Update now": start installing right
-    // away (when this build can self-swap) — one click, zero ceremony.
-    if (S.modal?.startUpdate && updInfo?.available && canSelf && upd.phase === "idle") {
-      updateNow();
-    }
   });
 
   onDestroy(() => clearInterval(pollTimer));
@@ -438,6 +394,8 @@
               Downloading {upd.version}… {upd.percent}%
             {:else if upd.phase === "verifying"}
               Verifying {upd.version}…
+            {:else if upd.phase === "ready" && upd.install === "android"}
+              {upd.version} is downloaded and verified, ready to install.
             {:else if upd.phase === "ready"}
               {upd.version} installed — restart to finish.
             {:else if upd.phase === "error"}
@@ -449,6 +407,8 @@
               {peerInfo.peers === 1 ? "a peer" : `${peerInfo.peers} peers`} on your network.
             {:else if updInfo}
               You're on the latest version.
+            {:else if canSelf && platform() === "android"}
+              Updates download and verify in the app; Android asks you once to confirm the install.
             {:else if canSelf}
               Updates install in place — one click, no downloads to juggle.
             {:else}
@@ -461,6 +421,8 @@
             <button class="upd-btn" disabled>Restarting…</button>
           {:else if upd.phase === "downloading" || upd.phase === "verifying"}
             <button class="upd-btn" disabled>{upd.percent}%</button>
+          {:else if upd.phase === "ready" && upd.install === "android"}
+            <button class="upd-btn" onclick={updateNow}>Install</button>
           {:else if upd.phase === "ready"}
             <button class="upd-btn" onclick={restartNow}>Restart now</button>
           {:else if updInfo?.available && canSelf}

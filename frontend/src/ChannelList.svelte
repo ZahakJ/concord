@@ -1752,7 +1752,7 @@
         <Nudge
           icon="download"
           action="Update"
-          onAction={() => (S.modal = { kind: "account", startUpdate: true })}
+          onAction={() => (S.modal = { kind: "update", start: true })}
           onDismiss={dismissUpdate}
         >
           <strong>Concord {S.update.latest}</strong> is ready (you have {S.update.current}).
