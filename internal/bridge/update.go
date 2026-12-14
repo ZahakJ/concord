@@ -241,7 +241,7 @@ func latestOn(ch string) (ghRelease, bool) {
 }
 
 func viewOf(cur, ch string, r ghRelease) UpdateView {
-	dl, asset := matchAsset(runtime.GOOS, func() []assetRef {
+	dl, asset := matchAsset(updateGOOS, func() []assetRef {
 		out := make([]assetRef, len(r.Assets))
 		for i, a := range r.Assets {
 			out[i] = assetRef{Name: a.Name, URL: a.URL}
@@ -347,6 +347,9 @@ type assetRef struct{ Name, URL string }
 // are further narrowed by architecture. Matches on keywords, not exact names,
 // so version-stamped filenames still resolve. Returns ("","") if nothing fits.
 func matchAsset(goos string, assets []assetRef) (url, name string) {
+	if goos == "android" {
+		return matchAPK(assets) // the one APK name, exactly (apkupdate.go)
+	}
 	osKey, archKey := platformKeys(goos, runtime.GOARCH)
 	if osKey == "" {
 		return "", ""
@@ -381,10 +384,10 @@ func matchAsset(goos string, assets []assetRef) (url, name string) {
 
 // platformKeys maps a GOOS/GOARCH pair to the tokens our release filenames
 // carry (see the Makefile `release` target and scripts/publish-release.sh).
-// Android resolves to the sideload APK (concord-X.Y.Z-android.apk): the app
-// can't swap itself there, but the update card deep-links the download and
-// Android's installer upgrades in place (same signing key). An empty osKey
-// means "no build for this OS".
+// Android resolves to the sideload APK (concord-X.Y.Z-android.apk), which the
+// app downloads, verifies and hands to the system installer (apkupdate.go);
+// matchAsset takes it by its exact name. An empty osKey means "no build for
+// this OS".
 func platformKeys(goos, goarch string) (osKey, archKey string) {
 	osKey = map[string]string{
 		"windows": "windows",

@@ -23,9 +23,9 @@ func (b *Bridge) RestartApp() error {
 	if err != nil {
 		return err
 	}
-	// After a self-update the running image was renamed to <exe>.old and the
-	// OS reports that name; the fresh binary sits at the original path.
-	exe = strings.TrimSuffix(exe, ".old")
+	// After a self-update the running image was renamed to <exe>.bak (<exe>.old
+	// before) and the OS reports that name; the fresh binary sits at the original path.
+	exe = strings.TrimSuffix(strings.TrimSuffix(exe, ".old"), ".bak")
 	time.AfterFunc(400*time.Millisecond, func() {
 		b.Close()
 		cmd := exec.Command(exe, os.Args[1:]...)

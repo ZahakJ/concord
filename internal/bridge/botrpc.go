@@ -110,6 +110,7 @@ var humanOnly = map[string]string{
 	"SetMetered":                whyNet,
 	"UpdateState":               whyUpdate,
 	"ApplyUpdate":               whyUpdate,
+	"CancelUpdate":              whyUpdate,
 	"ApplyPeerUpdate":           whyUpdate,
 	"RestartApp":                whyUpdate,
 	"CheckForUpdate":            whyUpdate,

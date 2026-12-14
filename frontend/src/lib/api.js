@@ -594,6 +594,7 @@ export const api = {
   checkBackToStable: () => call("CheckBackToStable"),
   backToStable: () => call("BackToStable"),
   applyUpdate: () => call("ApplyUpdate"),
+  cancelUpdate: () => call("CancelUpdate"),
   updateState: () => call("UpdateState"),
   restartApp: () => call("RestartApp"),
   setGames: (games) => call("SetGames", games),
