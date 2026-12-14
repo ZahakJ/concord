@@ -338,7 +338,9 @@ type Service struct {
 	// sealCaps records, per account and device (peer id), whether its last
 	// hello said it reads sealed channels (chanaccess_svc.go, D7).
 	sealCapMu sync.Mutex
-	sealCaps  map[string]map[string]bool
+	// doorCaps: what this account's own devices said of the door (door.go).
+	doorCaps doorCapsState
+	sealCaps map[string]map[string]bool
 	// headsPending: governance heads named by grants that this node has not
 	// folded yet, with when to stop waiting for each (chankeys.go, P1).
 	headsPending  map[string]map[string]pendingHead

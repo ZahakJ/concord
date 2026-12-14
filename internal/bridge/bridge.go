@@ -3623,6 +3623,37 @@ func (b *Bridge) SetRetention(guildID, channelID string, seconds int) error {
 	return svc.SetRetention(guildID, channelID, int64(seconds))
 }
 
+// GuildDoor reads the guild's door: who may come in, and what keeps it
+// shut (app/door.go).
+func (b *Bridge) GuildDoor(guildID string) (appsvc.DoorView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.DoorView{}, err
+	}
+	return svc.GuildDoor(guildID)
+}
+
+// SetGuildDoor sets the door to "" (anyone with an invite code) or
+// "invited". The owner's alone; shutting it needs the owner to be the only
+// account that may admit members.
+func (b *Bridge) SetGuildDoor(guildID, door string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetGuildDoor(guildID, door)
+}
+
+// DoorTakeAdmitFromRoles takes the permission to admit members out of every
+// role that carries it.
+func (b *Bridge) DoorTakeAdmitFromRoles(guildID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.DoorTakeAdmitFromRoles(guildID)
+}
+
 // GuildRetention reads the guild-wide policy in seconds (0 = forever).
 func (b *Bridge) GuildRetention(guildID string) (int64, error) {
 	svc, err := b.service()
@@ -5593,6 +5624,12 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ImportChatExport(argStr(args, 0), argStr(args, 1), argImportPolicy(args, 2))
 	case "ChronicleImportStatus":
 		return b.ChronicleImportStatus(argStr(args, 0))
+	case "GuildDoor":
+		return b.GuildDoor(argStr(args, 0))
+	case "SetGuildDoor":
+		return nil, b.SetGuildDoor(argStr(args, 0), argStr(args, 1))
+	case "DoorTakeAdmitFromRoles":
+		return nil, b.DoorTakeAdmitFromRoles(argStr(args, 0))
 	case "SetRetention":
 		return nil, b.SetRetention(argStr(args, 0), argStr(args, 1), argInt(args, 2))
 	case "GuildRetention":

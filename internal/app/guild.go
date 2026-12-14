@@ -1447,6 +1447,13 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 	if s.isRemoved(req.GuildID, accountFingerprintOf(req.Credential)) {
 		return json.Marshal(inviteResponse{Error: removedRefusal})
 	}
+	// The door (door.go). Under "invited" only an account the guild seats,
+	// or a personal redemption that pinvite.go verifies below, goes further.
+	// A heal and a probe are from seated accounts and pass; a new device of
+	// a seated account passes, the seat being by account.
+	if refusal := s.doorAdmits(req.GuildID, accountFingerprintOf(req.Credential), req.Personal != nil); refusal != "" {
+		return json.Marshal(inviteResponse{Error: refusal})
+	}
 	// A heal from someone our tree has never seated. The way that happens is a
 	// member who had already been thrown out — still holding the old epoch's
 	// keys and a client that let them — welcoming a newcomer onto that dead

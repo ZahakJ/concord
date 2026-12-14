@@ -205,7 +205,7 @@ func init() {
 		"SetChannelLinks", "SetChannelMeta", "SetChatArchived", "SetChatPinned",
 		"SetChatPinOrder", "SetChatTimer", "SetChroniclePinned", "SetDMIcon",
 		"SetForumBanner", "SetForumTags", "SetGames",
-		"SetGuestLinkHistory", "SetGuildProfile", "SetHeir",
+		"SetGuestLinkHistory", "SetGuildDoor", "SetGuildProfile", "SetHeir",
 		"SetMemberNickname", "SetNickname", "SetPostLocked",
 		"SetPostPinned", "SetPostSolved", "SetPostTags", "SetProfile",
 		"SetReadReceiptsEnabled", "SetRetention", "SetRichPresence", "SetSlowMode",
@@ -213,7 +213,7 @@ func init() {
 		"ToggleReaction", "TransferOwnership",
 		"TypingEnabled", "UnbanMember", "UnblockUser", "UnbookmarkMessage",
 		"UnhideMessage", "UnmuteMember", "UnreadCounts", "UnreadMessages",
-		"UpdateEvent", "UpsertRole", "UserMemeImage", "UserMemes",
+		"UpdateEvent", "UpsertRole", "GuildDoor", "DoorTakeAdmitFromRoles", "UserMemeImage", "UserMemes",
 		"VerifyFingerprint", "VoiceHeldElsewhere", "VoiceRosters", "VoiceSeats",
 	} {
 		botAllowed[m] = true

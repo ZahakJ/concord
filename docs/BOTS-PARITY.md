@@ -120,6 +120,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `DiscardMailboxRecord` | `call` |
 | `DiscardStagedFile` | `attach` |
 | `DismissSeatNotices` | human only: linking and unlinking this account's devices; one bot is one device |
+| `DoorTakeAdmitFromRoles` | `call` |
 | `DownloadLargeFile` | `call` |
 | `EditAttachment` | `call` |
 | `EditMessage` | `edit` |
@@ -150,6 +151,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `GifSearchStatus` | `call` |
 | `GovernanceLog` | `call` |
 | `GuestLinkHistory` | `call` |
+| `GuildDoor` | `call` |
 | `GuildGifs` | `call` |
 | `GuildInsights` | `call` |
 | `GuildRetention` | `call` |
@@ -306,6 +308,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetGameSearchEnabled` | human only: a setting of this device the operator chooses |
 | `SetGifSearchEnabled` | human only: a setting of this device the operator chooses |
 | `SetGuestLinkHistory` | `call` |
+| `SetGuildDoor` | `call` |
 | `SetGuildProfile` | `call` |
 | `SetHeir` | `call` |
 | `SetLargeFileCeiling` | human only: a setting of this device the operator chooses |

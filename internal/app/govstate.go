@@ -74,7 +74,7 @@ type govOp struct {
 	// Type discriminates the op. Two families:
 	//   ENFORCING — role_upsert | role_delete | role_assign | ban | unban |
 	//     mute | unmute | remove_member | readmit | transfer_owner | set_heir |
-	//     claim_heir | slow_mode | retention
+	//     claim_heir | slow_mode | retention | door
 	//   AUDIT-ONLY — channel_create | channel_rename | channel_delete |
 	//     channel_move | channel_topic | category_create | category_rename | category_delete |
 	//     guild_rename | emoji_add | emoji_remove | link_add | link_remove
@@ -168,6 +168,12 @@ type GuildState struct {
 	// slow mode: each honest client prunes its own copy, and no client can
 	// reach into anyone else's. The UI has to say so.
 	Retention map[string]int64
+	// Door is who may come in (PERSONAL-INVITES 2.9): "" for anyone holding
+	// an invite code, doorInvited for seated accounts and verified personal
+	// redemptions only. Only the owner sets it. A build that does not know it
+	// does not apply it; what keeps such a build from admitting anyone is the
+	// precondition SetGuildDoor enforces (door.go).
+	Door string
 	// ChanAccess is each restricted channel's access record (chanaccess.go);
 	// a channel with no entry is open. Bots is the moderator-set bot mark.
 	// Both are folded only from ops bound to this guild (guildID).
@@ -569,6 +575,26 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		default:
 			st.Retention[o.ChannelID] = o.Seconds
 		}
+	case "door":
+		// The owner's alone, and bound to this guild: an op the owner signed
+		// for another of his guilds must not shut or open this one.
+		if !isOwner || st.guildID == "" || o.Color != guildBinding(st.guildID) {
+			return false
+		}
+		switch o.Name {
+		case "":
+			if st.Door == "" {
+				return false
+			}
+			st.Door = ""
+		case doorInvited:
+			if st.Door == doorInvited {
+				return false
+			}
+			st.Door = doorInvited
+		default:
+			return false
+		}
 	case "transfer_owner":
 		// Only the reigning owner abdicates — nobody else's signature moves
 		// the crown, no matter how the op reached us. Transfer-to-self is a
@@ -717,6 +743,7 @@ func removeStr(s []string, v string) []string {
 
 var boundMembershipOps = map[string]bool{
 	"ban": true, "unban": true, "readmit": true, "remove_member": true, "role_assign": true,
+	"door": true,
 }
 
 // membershipBinding is what a membership op issued in guildID carries in

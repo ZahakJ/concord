@@ -63,6 +63,10 @@ type helloFrame struct {
 	// Absent from an older build, which is how a restricted channel's settings
 	// count the members who cannot read it yet (D7). Sent with Credential.
 	ChanSeal int `json:"chanSeal,omitempty"`
+	// Door is the door version this build applies (door.go). Absent from an
+	// older build, which is how the owner's client refuses to shut the door
+	// while one of his devices would still let anyone in.
+	Door int `json:"door,omitempty"`
 	// Revoked, when present, tells the peer that the device it just introduced
 	// has been unlinked from this account. Only ever sent to a device of OUR
 	// account, and only carrying a revocation OUR account key signed — see
@@ -228,6 +232,7 @@ func (s *Service) greet(p peer.ID) {
 		Name:         s.deviceLabel(),
 		AppVersion:   version.Version,
 		ChanSeal:     chanSealVersion,
+		Door:         doorVersion,
 		GuildInvites: s.guildInvitesFor(p),
 		Profile:      offer,
 		Left:         s.leftGuildsFor(p),
@@ -361,6 +366,7 @@ func (s *Service) handleHello(_ context.Context, from peer.ID, req []byte) ([]by
 		out.Credential, out.Name = s.myCredential, s.deviceLabel()
 		out.AppVersion = version.Version
 		out.ChanSeal = chanSealVersion
+		out.Door = doorVersion
 	}
 	return marshalHello(out)
 }
@@ -597,6 +603,11 @@ func (s *Service) ingestHelloFrom(from peer.ID, raw []byte, asked bool) {
 	before := s.presence(from).Fingerprint
 	s.learnDeviceCert(f.Credential)
 	s.noteChanSealCap(accountFingerprintOf(f.Credential), from.String(), f.ChanSeal >= chanSealVersion)
+	// The original device dials with the bare account key, a linked one with
+	// a certificate; both are ours when the account is.
+	if accountFingerprintOf(f.Credential) == s.id.Fingerprint() {
+		s.noteOwnDoorCap(from.String(), f.Door)
+	}
 	if isDevice {
 		// If it's one of OURS, write it down — so this recognition survives
 		// restarts even when the device's leaf is in no roster we can read.
