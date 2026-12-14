@@ -267,7 +267,7 @@ halves the download.
 The versionCode must never decrease: Play rejects an upload whose code is
 not higher than the last one, and Android installs a sideloaded APK only over
 a lower code. `scripts/version-code.mjs` computes it from the tag, and the
-build and the publish script refuse any other: major × 1000000 + minor × 10000
+build and the publish script refuse any other: major × 10000000 + minor × 10000
 + patch × 100, plus N for `-dev.N` and 99 for the release, so v0.70.0-dev.2 is
 700002 and v0.70.0 is 700099. Every dev build sits below its release, and every
 code is above the old minor × 100 + patch scheme.
