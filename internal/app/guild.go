@@ -2208,12 +2208,28 @@ func (s *Service) saveOwnLater(msg domain.Message) {
 	}
 }
 
-// unsavedMessage is a sent message whose row is still being written.
+// unsavedMessage is a sent message whose row is still being written, or an
+// action still being applied. One whose row is held, by whichever path wrote
+// it (a peer's history can bring it back before the background save's next
+// try), or whose action is applied, is done, and is dropped here.
 func (s *Service) unsavedMessage(id string) (domain.Message, bool) {
 	s.unsavedMu.Lock()
 	defer s.unsavedMu.Unlock()
 	m, ok := s.unsaved[id]
-	return m, ok
+	if !ok {
+		return m, false
+	}
+	var held bool
+	if isMessageAction(m.Kind) {
+		held, _ = s.store.ActionApplied(actionKey(s.PublicKey(), id))
+	} else {
+		_, held, _ = s.store.MessageByID(id)
+	}
+	if held {
+		delete(s.unsaved, id)
+		return domain.Message{}, false
+	}
+	return m, true
 }
 
 // markReadThroughOwn moves the read mark up to a message we just sent, so our
