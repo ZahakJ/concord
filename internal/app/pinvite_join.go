@@ -42,6 +42,12 @@ type pinvJoin struct {
 	State      string        `json:"state"`
 	At         int64         `json:"at"`
 	AcceptedAt int64         `json:"acceptedAt,omitempty"`
+	// Code is the invite itself, kept only while its host is not reachable
+	// (pinvite_retry.go); it is dropped once the invite is redeemed or
+	// refused. Sealed with the record; never shown to the page.
+	Code string `json:"code,omitempty"`
+	// Reason is why a waiting invite was refused in the end.
+	Reason string `json:"reason,omitempty"`
 }
 
 func (s *Service) savePinvJoin(j pinvJoin) error {
@@ -120,6 +126,10 @@ func (s *Service) JoinPersonalInvite(code string) (domain.Guild, error) {
 	} else {
 		g, block, err = s.redeemInviteAs(ic, nil, pers)
 	}
+	if errors.Is(err, errPinvHostUnreachable) {
+		s.holdForHost(c, ic, iid)
+		return domain.Guild{}, hostUnreachable(ic.GuildName)
+	}
 	if err != nil {
 		return domain.Guild{}, err
 	}
@@ -132,7 +142,7 @@ func (s *Service) JoinPersonalInvite(code string) (domain.Guild, error) {
 		Guild: ic.GuildID, GuildName: g.Name, IID: iid, Host: ic.OwnerID, HostAddrs: ic.OwnerAddr, Bootstrap: ic.Bootstrap,
 		Block: *block, State: pinvJoinPending, At: time.Now().Unix(),
 	}
-	if prev, ok := s.pinvJoinFor(ic.GuildID, iid); ok && prev.State != pinvJoinPending {
+	if prev, ok := s.pinvJoinFor(ic.GuildID, iid); ok && prev.State != pinvJoinPending && prev.State != pinvJoinWaiting && prev.State != pinvJoinFailed {
 		// The same invite opened again after it was answered: the answer stands.
 		j.State, j.AcceptedAt = prev.State, prev.AcceptedAt
 	}
@@ -161,7 +171,7 @@ func (s *Service) personalRoundTrip(ic inviteCode, pers *personalRequest) (*pers
 	defer cancel()
 	raw, err := s.host.RequestInvite(ctx, host, req)
 	if err != nil {
-		return nil, fmt.Errorf("app: the guild's host is not reachable right now: %w", err)
+		return nil, fmt.Errorf("%w: %v", errPinvHostUnreachable, err)
 	}
 	var resp inviteResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {

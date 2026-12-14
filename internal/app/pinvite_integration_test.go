@@ -1,9 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -72,14 +76,29 @@ func TestPinvRedeemWithTheHostOfflineThenTheWholeWay(t *testing.T) {
 		t.Fatalf("the outbox link %q holds no code", lines[0].URL)
 	}
 
-	// The host goes away. The redeem fails, and says so.
+	// The host goes away. The redeem fails, says so, and waits for the host
+	// with the code in the sealed store, not in plain settings (4.6).
 	_ = owner.Close()
-	carol := startService(t, ctx)
-	if _, err := carol.JoinViaInvite(lines[0].URL); err == nil {
-		t.Fatal("a personal invite was redeemed with its host offline")
+	prevRetry := pinvRetryFirst
+	pinvRetryFirst = time.Second
+	t.Cleanup(func() { pinvRetryFirst = prevRetry })
+	carolDir := t.TempDir()
+	carol := startServiceInDir(t, ctx, carolDir)
+	_, err = carol.JoinViaInvite(lines[0].URL)
+	if err == nil || !strings.Contains(err.Error(), "finish joining as soon as it is") {
+		t.Fatalf("a personal invite with its host offline: %v", err)
 	}
-	if len(carol.PersonalInvites()) != 0 {
-		t.Fatal("a failed redeem left a pending invite behind at the joiner")
+	if p := carol.PersonalInvites(); len(p) != 1 || p[0].State != "waiting" {
+		t.Fatalf("the waiting invite at the joiner: %+v", p)
+	}
+	for _, f := range []string{"concord.db", "concord.db-wal"} {
+		raw, err := os.ReadFile(filepath.Join(carolDir, f))
+		if err != nil && f == "concord.db" {
+			t.Fatalf("no store to look in: %v", err)
+		}
+		if bytes.Contains(raw, []byte(code[:40])) {
+			t.Fatalf("the waiting invite's code is readable in %s", f)
+		}
 	}
 
 	// Back at the same address: nothing was spent.
@@ -88,18 +107,12 @@ func TestPinvRedeemWithTheHostOfflineThenTheWholeWay(t *testing.T) {
 		t.Fatalf("the invite after a redeem with the host away: %+v", st)
 	}
 
-	// Redeem: in, and nothing linked yet. Carol's failed dial left the host
-	// in her dial backoff for a few seconds; she tries again, as a person
-	// would, until it clears.
-	var rerr error
-	for deadline := time.Now().Add(45 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
-		if _, rerr = carol.JoinViaInvite(code); rerr == nil {
-			break
-		}
-	}
-	if rerr != nil {
-		t.Fatalf("carol redeems: %v", rerr)
-	}
+	// Redeem: Concord finishes it by itself once the host is back, and
+	// nothing is linked yet.
+	waitUntil(t, 90*time.Second, func() bool {
+		p := carol.PersonalInvites()
+		return len(p) == 1 && p[0].State == "pending"
+	}, "the waiting invite was never redeemed once the host came back")
 	waitMembers(t, 30*time.Second, 3, owner, carol)
 	pend := carol.PersonalInvites()
 	if len(pend) != 1 || pend[0].State != "pending" || pend[0].IID != iid || pend[0].Name != "ada" {
