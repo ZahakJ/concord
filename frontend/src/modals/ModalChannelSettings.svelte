@@ -13,6 +13,7 @@
   // could not find channel editing in Guild settings, and two editors would
   // have drifted.
   import RailShell from "./RailShell.svelte";
+  import { TextRow } from "../lib/kit/index.js";
   import SettingsSection from "./SettingsSection.svelte";
   import Select from "../Select.svelte";
   import Icon from "../Icon.svelte";
@@ -205,18 +206,24 @@
          its messages, and deleting it in a danger zone of its own. -->
     <SettingsSection label="About">
     <div class="form">
-      <label class="fld">
-        <span class="lbl">Name</span>
-        <input bind:value={name} maxlength="80" placeholder="channel-name" disabled={!canManage} />
-        {#if !isVoice && name.trim() && finalName !== name.trim()}
-          <span class="hint">Saved as <strong>#{finalName}</strong></span>
-        {/if}
-      </label>
+      <TextRow
+        label="Name"
+        bind:value={name}
+        maxlength={80}
+        placeholder="channel-name"
+        readonly={!canManage}
+        hint={!isVoice && name.trim() && finalName !== name.trim() ? `Saved as #${finalName}` : ""}
+      />
       {#if !isVoice}
-        <label class="fld">
-          <span class="lbl">Topic</span>
-          <textarea bind:value={topic} rows="3" maxlength="1024" placeholder="What's this channel about?" disabled={!canManage}></textarea>
-        </label>
+        <TextRow
+          label="Topic"
+          bind:value={topic}
+          multiline
+          maxlength={1024}
+          placeholder="What's this channel about?"
+          readonly={!canManage}
+          empty="No topic"
+        />
       {/if}
       {#if !isThread}
         <div class="fld">

@@ -81,6 +81,7 @@
     pushed = false,
     action = undefined,
     menu = null,
+    onBack = undefined,
     children,
   } = $props();
   const railed = $derived(!!rail && !S.isMobile);
@@ -318,8 +319,11 @@
   // What Escape and the phone's back button do. One rung of the panel trail if
   // there is one, otherwise close for real — the same two behaviours the header
   // already offers as ‹ and ✕, so the keyboard cannot disagree with the buttons.
+  // `onBack`: a page with a level of its own (the role editor inside Roles)
+  // takes Back, Escape and the system back one step within itself first.
   function unwind() {
-    if (canBack) backPanel();
+    if (onBack) onBack();
+    else if (canBack) backPanel();
     else dismiss();
   }
 
@@ -398,6 +402,7 @@
     class:page
     class:tabpage={tabPage && !me.hasOtherOfKind}
     class:scrolls
+    class:pagebar={pageBar}
     class:lateral
     class:continuing
     class:deeper={enterDir === 1}
@@ -425,8 +430,8 @@
       >
         {#if onClose}<div class="grip"></div>{/if}
         <div class="head">
-          {#if canBack || (pageBar && isPanel)}
-            <button class="iconbtn back" onclick={canBack ? backPanel : dismiss} aria-label="Back" title="Back">
+          {#if onBack || canBack || (pageBar && isPanel)}
+            <button class="iconbtn back" onclick={onBack || (canBack ? backPanel : dismiss)} aria-label="Back" title="Back">
               <Icon name="chevron" size={pageBar ? 20 : 16} />
             </button>
           {/if}
@@ -890,6 +895,23 @@
     }
     .dialog :global(input[type="range"]) {
       min-height: var(--tap-min);
+    }
+    /* A pushed page's footer is its one action, full width and sticky at
+       the foot: Cancel is the PageBar's Back (docs/SETTINGS-DESIGN.md,
+       principle 4), so a ghost Cancel/Close/Back beside it is not drawn. */
+    /* …and on a short form it sits at the page's foot, not under the last
+       field: the pane fills the page so the footer's margin-top: auto works. */
+    .dialog.pagebar.railed > .pane {
+      flex: 1 0 auto;
+    }
+    .dialog.pagebar > :global(.actions) {
+      margin-top: auto;
+    }
+    .dialog.pagebar :global(.actions > button.ghost) {
+      display: none;
+    }
+    .dialog.pagebar :global(.actions > button.primary) {
+      flex: 1;
     }
     /* The footer on a sheet: flush on the safe-area inset, the full width. */
     .dialog :global(.actions) {

@@ -105,6 +105,7 @@ parts together with the existing parts the kit adopts.
 | `SelectBar` | the select-mode bar: close, count, All/None, two actions, then an overflow (`more`) | replaces the search | same |
 | `ReorderBar` | the reorder-mode bar: what is being moved, and Done | replaces the search | same |
 | `ToolButton` | a labelled toolbar button (`primary` for the surface's one action) | — (the PageBar action instead) | 34px |
+| `TextRow` | a form page's labelled field: label above, one hint or error line under, read-only as plain text, `multiline` for a textarea | 44px field | 36px field |
 | `NoResults` | a search that found nothing: the query and Clear search | — | — |
 | `StickyBar` | the bar that pins under the title strip, 12px below it | — | — |
 | `dragsort` | drag a row by its handle, or move it with the arrow keys | — | — |
@@ -112,8 +113,13 @@ parts together with the existing parts the kit adopts.
 | `SettingsSection`, `SettingRow`, `Switch`, `Segmented`, `Select`, `EmptyState` | settings cards and rows, controls, nothing-here-yet | — | — |
 | `RailShell`, `Modal`, `BottomSheet` | containers: `RailShell` is a railed dialog on desktop and a pushed page on a phone (`sheet` keeps a short flow a sheet); `BottomSheet` is only for short choices | — | — |
 
-Still to add: a sticky bottom action and a text field row for long forms
-(group 4), and an undo toast.
+**Form footer.** A form's `.actions` is sticky at the foot of its pane. On
+a pushed phone page it is the page's one action, full width, and a ghost
+Cancel beside it is not drawn: Back is Cancel. A page with a level of its
+own (the role editor inside Roles) passes `onBack` to `RailShell`, so Back,
+Escape and the system back step out of that level first.
+
+Still to add: an undo toast.
 
 **Container rule (phone).** A settings page is a full-height pushed page
 with the PageBar, over the tab bar. A tab's own root (You, Inbox) keeps the

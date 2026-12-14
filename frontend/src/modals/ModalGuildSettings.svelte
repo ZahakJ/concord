@@ -10,6 +10,7 @@
   // legibility scrim, which is why the preview below prints the real guild name
   // and icon over the art rather than showing it bare.
   import RailShell from "./RailShell.svelte";
+  import { TextRow } from "../lib/kit/index.js";
   import SettingsSection from "./SettingsSection.svelte";
   import Icon from "../Icon.svelte";
   import Banner from "../Banner.svelte";
@@ -127,33 +128,21 @@
       {#if icon}<img src={icon} alt="" />{:else}<span>{guildInitials(name) || "?"}</span>{/if}
       {#if canEdit}<span class="cam-badge" aria-hidden="true"><Icon name="camera" size={13} /></span>{/if}
     </button>
-    {#if canEdit}
-      <label class="field grow">
-        <span class="muted">Guild name</span>
-        <input bind:value={name} maxlength={GUILD_NAME_MAX} />
-      </label>
-    {:else}
-      <!-- Read-only is plain text, not a disabled box that looks editable. -->
-      <div class="field grow">
-        <span class="muted">Guild name</span>
-        <span class="ro">{name}</span>
-      </div>
-    {/if}
+    <div class="grow">
+      <TextRow label="Guild name" bind:value={name} maxlength={GUILD_NAME_MAX} readonly={!canEdit} />
+    </div>
   </div>
 
-  {#if canEdit}
-    <label class="field">
-      <span class="muted">Description</span>
-      <textarea bind:value={description} rows="3" maxlength="1000"
-        placeholder="What's this guild about?"></textarea>
-    </label>
-  {:else}
-    <div class="field">
-      <span class="muted">Description</span>
-      <span class="ro" class:none={!description}>{description || "No description"}</span>
-    </div>
-    <p class="muted tiny">Only members with Manage guild can change these.</p>
-  {/if}
+  <TextRow
+    label="Description"
+    bind:value={description}
+    multiline
+    maxlength={1000}
+    placeholder="What's this guild about?"
+    readonly={!canEdit}
+    empty="No description"
+    hint={canEdit ? "" : "Only members with Manage guild can change these."}
+  />
   </div>
   </SettingsSection>
 
@@ -240,16 +229,6 @@
   .stack {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
-  }
-  .ro {
-    font-size: var(--fs-ui);
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-  }
-  .ro.none {
-    color: var(--text-faint);
   }
   /* The disclosure that keeps the 24-tile gallery from pushing the guild's own
      NAME below the fold, which is what the panel is for. */
@@ -280,15 +259,6 @@
   }
   .art-fold[open] .afchev {
     transform: rotate(90deg);
-  }
-  .privacy-note {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    margin-top: 14px;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--border);
-    line-height: 1.5;
   }
   .banner-box {
     position: relative;
@@ -342,29 +312,6 @@
     flex-shrink: 0;
   }
   /* ---- template picker ---- */
-  .tpl-head {
-    display: flex;
-    margin-top: -4px;
-  }
-  .tpl-toggle {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 4px 0;
-    background: transparent;
-    color: var(--text);
-    font-size: var(--fs-compact);
-    font-weight: 600;
-  }
-  .tpl-toggle :global(svg) {
-    transition: transform var(--dur-standard) ease;
-  }
-  .tpl-toggle[aria-expanded="true"] :global(svg) {
-    transform: rotate(90deg);
-  }
-  :global(:root[data-motion="reduced"]) .tpl-toggle :global(svg) {
-    transition: none;
-  }
   .shelves {
     /* The fade at the bottom says "keep scrolling". It used to land THROUGH a
        row of tile labels, which reads as a rendering fault rather than as an
@@ -538,21 +485,8 @@
     color: var(--text);
     border-color: var(--accent);
   }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    text-align: left;
-    font-size: var(--fs-compact);
-  }
   .grow {
     flex: 1;
-  }
-  textarea {
-    resize: vertical;
-    font-family: inherit;
-    font-size: var(--fs-ui);
-    padding: 8px 10px;
   }
   .tiny {
     font-size: var(--fs-small);

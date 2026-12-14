@@ -33,7 +33,7 @@
 
   // `sheet`: a short flow (a confirmation) that stays a bottom sheet on a
   // phone; everything else here is a settings page, pushed full-height.
-  let { title, onClose, here = null, wide = false, size = "", lead: showLead = false, sheet = false, action = undefined, menu = null, children } = $props();
+  let { title, onClose, here = null, wide = false, size = "", lead: showLead = false, sheet = false, action = undefined, menu = null, onBack = undefined, children } = $props();
 
   // Read once, at mount, like the entrance direction: a dialog must not grow or
   // lose a rail underneath somebody because the trail changed behind it.
@@ -83,7 +83,7 @@
 {/snippet}
 
 {#if hub || at}
-  <Modal {title} {onClose} {rail} pushed={!sheet} {action} {menu}>
+  <Modal {title} {onClose} {rail} pushed={!sheet} {action} {menu} {onBack}>
     {#if lead && showLead}
       <div class="page-lead" class:tiled={!!page}>
         {#if page}<span class="lead-tile" style:--hue={page.hue} aria-hidden="true"><Icon name={page.icon} size={18} /></span>{/if}
@@ -93,7 +93,7 @@
     {@render children()}
   </Modal>
 {:else}
-  <Modal {title} {onClose} {wide} {size} pushed={!sheet} {action} {menu}>
+  <Modal {title} {onClose} {wide} {size} pushed={!sheet} {action} {menu} {onBack}>
     {@render children()}
   </Modal>
 {/if}

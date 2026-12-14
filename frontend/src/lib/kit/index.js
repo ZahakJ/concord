@@ -1,7 +1,7 @@
 // The settings kit (docs/SETTINGS-DESIGN.md). New here: ListRow, FilterChips,
 // SearchField, SelectBar, SectionHeader,
 // StickyBar, dragsort (drag a row by its handle), WindowList (renders
-// only the rows near the viewport), ReorderBar, NoResults, ToolButton (a
+// only the rows near the viewport), ReorderBar, NoResults, TextRow (a form page's labelled field), ToolButton (a
 // labelled desktop toolbar button). The phone PageBar lives in Modal
 // (`pushed`, `action`, `menu`); InfoDot is re-exported. Re-exported, already in the app:
 // SettingsSection (a card of settings), SettingRow (a settings row with a
@@ -18,6 +18,7 @@ export { default as WindowList } from "./WindowList.svelte";
 export { default as ReorderBar } from "./ReorderBar.svelte";
 export { default as NoResults } from "./NoResults.svelte";
 export { default as ToolButton } from "./ToolButton.svelte";
+export { default as TextRow } from "./TextRow.svelte";
 export { default as InfoDot } from "../../modals/InfoDot.svelte";
 export { default as SettingsSection } from "../../modals/SettingsSection.svelte";
 export { default as SettingRow } from "../../modals/SettingRow.svelte";
