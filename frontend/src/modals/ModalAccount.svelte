@@ -449,8 +449,10 @@
               {peerInfo.peers === 1 ? "a peer" : `${peerInfo.peers} peers`} on your network.
             {:else if updInfo}
               You're on the latest version.
-            {:else}
+            {:else if canSelf}
               Updates install in place — one click, no downloads to juggle.
+            {:else}
+              Updates are signed releases: download one, then confirm the install.
             {/if}
           </span>
         </span>

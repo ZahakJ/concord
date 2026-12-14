@@ -134,14 +134,18 @@
       inset 0 0 0 1px color-mix(in srgb, #000 8%, transparent),
       0 4px 12px -4px color-mix(in srgb, var(--hue) 60%, transparent);
   }
-  /* The row a settings search landed on: an accent wash and an accent edge
-     that fade out over the moment it is lit. A colour transition, so reduced
-     motion keeps the tint and loses only the fade (lib/settingsearch.js). */
+  /* What a settings search landed on: a soft accent tint over the element's
+     own fill, inside its own corners. An inset shadow rather than a
+     background, so a card keeps its surface and the tint follows whatever
+     radius the row or card already has. It fades in quickly and out slowly
+     (set-jump-out, lib/settingsearch.js); reduced motion keeps the tint and
+     loses only the fades. */
   :global(.set-jump) {
-    background: color-mix(in srgb, var(--accent) 16%, transparent) !important;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent) !important;
-    transition:
-      background var(--dur-standard) ease,
-      box-shadow var(--dur-standard) ease;
+    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--accent) 11%, transparent) !important;
+    transition: box-shadow var(--dur-calm) ease-out;
+  }
+  :global(.set-jump.set-jump-out) {
+    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--accent) 0%, transparent) !important;
+    transition: box-shadow 650ms ease-in;
   }
 </style>

@@ -166,8 +166,9 @@ export function takeJump(kind) {
 
 // findTarget looks for the row that prints `title` inside `root`, skipping the
 // dialog's own header (its title would match a page-named entry) and the rail.
-// It returns the element to light: the whole row for a row, the whole group for
-// a group heading, the field for a form field.
+// It returns the element to light: the whole row for a row, the card under a
+// section heading (never the heading with it: a square wash around a label and
+// a rounded card left the card's corners poking out), the field for a field.
 export function findTarget(root, title) {
   if (!root) return null;
   const want = norm(title);
@@ -185,7 +186,10 @@ export function findTarget(root, title) {
 }
 
 function targetFor(host) {
-  if (host.closest(".sec-label")) return host.closest("section, .grp") || host;
+  if (host.closest(".sec-label")) {
+    const sec = host.closest("section, .grp");
+    return sec?.querySelector(":scope > .card") || sec || host;
+  }
   return (
     host.closest(".row, .field, .set-target, fieldset, label") ||
     host.closest("section, .grp") ||
@@ -194,9 +198,10 @@ function targetFor(host) {
 }
 
 // landOn scrolls a target to the middle of its scroller and lights it. The
-// light is a class with a colour transition, not a keyframe: under reduced
+// light is two classes with colour transitions, not a keyframe: set-jump fades
+// a tint in, set-jump-out fades it away after 1.5 seconds. Under reduced
 // motion transitions are zeroed and what is left is a plain tint that stays
-// for the same 1.8 seconds — the cue survives, the movement does not.
+// for the same time — the cue survives, the movement does not.
 export function landOn(el, { reduced = false } = {}) {
   if (!el) return false;
   el.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
@@ -210,8 +215,13 @@ export function landOn(el, { reduced = false } = {}) {
     : pick("input:not([type=hidden]), select, textarea, [role=switch], [role=radio][aria-checked=true]") ||
       pick("button, [tabindex]:not([tabindex='-1'])");
   ctl?.focus?.({ preventScroll: true });
+  el.classList.remove("set-jump-out");
   el.classList.add("set-jump");
-  setTimeout(() => el.classList.remove("set-jump"), 1800);
+  clearTimeout(el._setJump);
+  el._setJump = setTimeout(() => {
+    el.classList.add("set-jump-out");
+    el._setJump = setTimeout(() => el.classList.remove("set-jump", "set-jump-out"), 700);
+  }, 1500);
   return true;
 }
 
