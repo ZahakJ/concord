@@ -29,10 +29,12 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `AddCustomEmoji` | `call` |
 | `AddGuildGif` | `call` |
 | `AddMember` | `call` |
+| `AdoptBridgeRoom` | `call` |
 | `AppLock` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `ApplyPeerUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `ApplyUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `AppVersion` | `call` |
+| `ArchiveCursors` | `call` |
 | `AssignRole` | `call` |
 | `AttachChronicle` | `call` |
 | `BanMember` | `ban` |
@@ -46,6 +48,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `BookmarkMessage` | `call` |
 | `BootID` | `call` |
 | `BridgePolicy` | `call` |
+| `BridgeStatus` | `call` |
 | `BrowseDir` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CallIceServers` | human only: issues a token or ticket for the local shell |
 | `CallRelayFor` | human only: issues a token or ticket for the local shell |
@@ -279,7 +282,9 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetBookingConfig` | `call` |
 | `SetBootstrap` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
 | `SetBootstrapLive` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
+| `SetBridgeAuto` | `call` |
 | `SetBridgePolicy` | `call` |
+| `SetBridgeState` | `call` |
 | `SetCallLog` | human only: a setting of this device the operator chooses |
 | `SetChannelAccess` | `call` |
 | `SetChannelLinks` | `call` |
