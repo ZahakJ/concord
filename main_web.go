@@ -77,9 +77,10 @@ Environment:
 func main() {
 	// The OS starts the app with a concord:// link as an argument when one is
 	// opened (the scheme is registered at self-install).
-	args, joinLink := cli.SplitJoinLink(os.Args[1:])
-	if done, code := cli.Parse(flag.NewFlagSet("concord", flag.ContinueOnError), args,
-		flavour, usage, os.Stdout, os.Stderr); done {
+	// It comes alone; anything beside it is refused (cli.SplitJoinLink).
+	joinLink, done, code := cli.StartArgs(flag.NewFlagSet("concord", flag.ContinueOnError), os.Args[1:],
+		flavour, usage, os.Stdout, os.Stderr)
+	if done {
 		os.Exit(code)
 	}
 
@@ -158,7 +159,7 @@ func main() {
 	// zenity, osascript, PowerShell). Found on first use, opened only on a
 	// click; the in-app browser is the fallback (internal/pathpick).
 	b.FindChooser = pathpick.Native
-	holdJoinLink = b.HoldJoinCode
+	holdJoinLink = func(link string) { b.HoldJoinCode(link) }
 	if joinLink != "" {
 		b.HoldJoinCode(joinLink)
 	}

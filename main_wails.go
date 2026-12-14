@@ -17,6 +17,7 @@ import (
 	"context"
 	"embed"
 	"flag"
+	"fmt"
 	"net/http"
 	"os"
 
@@ -65,7 +66,11 @@ func main() {
 	if uninstallHelp != "" {
 		uninstall = fs.Bool("uninstall", false, "remove the installed copy and exit")
 	}
-	if done, code := cli.Parse(fs, os.Args[1:], flavour, usage, os.Stdout, os.Stderr); done {
+	// The OS starts this app with a concord:// link as its only argument when
+	// one is opened (the installers register the scheme); a link with
+	// anything beside it is refused before any install step runs.
+	joinLink, done, code := cli.StartArgs(fs, os.Args[1:], flavour, usage, os.Stdout, os.Stderr)
+	if done {
 		os.Exit(code)
 	}
 
@@ -84,6 +89,11 @@ func main() {
 	// Clear the parked binary from a completed self-update, if any.
 	bridge.CleanupOldBinary()
 	b := bridge.New(context.Background())
+	if joinLink != "" && b.HoldJoinCode(joinLink) {
+		fmt.Fprintln(os.Stderr, "concord: holding a join link from this launch")
+	}
+	dataDir, _ := appsvc.DataDir()
+	var appCtx context.Context
 	// trusted=true: the webview is native and unreachable from other origins, so
 	// the /rpc CSRF guard isn't needed (and would reject the wails:// origin).
 	api := httpapi.NewWith(b, true)
@@ -115,9 +125,25 @@ func main() {
 				})
 			},
 		},
+		// One copy per profile. A second launch, the OS opening a concord://
+		// link most often, hands its arguments here and exits; the link is
+		// held for the page and the window is brought forward.
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: desktopInstanceID(dataDir),
+			OnSecondInstanceLaunch: func(d options.SecondInstanceData) {
+				if link := secondLaunchLink(d.Args); link != "" && b.HoldJoinCode(link) {
+					fmt.Fprintln(os.Stderr, "concord: holding a join link from a second launch")
+				}
+				if appCtx != nil {
+					wruntime.WindowUnminimise(appCtx)
+					wruntime.WindowShow(appCtx)
+				}
+			},
+		},
 		BackgroundColour: &options.RGBA{R: 30, G: 32, B: 36, A: 1},
 		Linux:            &linux.Options{Icon: appIcon},
 		OnStartup: func(ctx context.Context) {
+			appCtx = ctx
 			b.SetContext(ctx)
 			// Grant the webview a microphone. Linux only, and it has to happen
 			// here rather than at options time because Wails exposes no hook
@@ -166,6 +192,8 @@ func main() {
 			b.OnChatPrefs = func(m map[string]store.ChatPref) { wruntime.EventsEmit(ctx, "chat-prefs", m) }
 			b.OnStory = func(u bridge.StoryUpdate) { wruntime.EventsEmit(ctx, "story", u) }
 			b.OnChronicleImport = func(p appsvc.ChatImportProgress) { wruntime.EventsEmit(ctx, "chronicle-import", p) }
+			// A join link is waiting; the page takes it (TakeJoinCode).
+			b.OnJoinLink = func() { wruntime.EventsEmit(ctx, "join-link", nil) }
 		},
 		OnShutdown: func(context.Context) { b.Close() },
 	})
