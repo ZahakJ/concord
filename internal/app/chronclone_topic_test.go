@@ -182,3 +182,96 @@ func TestReimportDuplicatesNothingAndRepairsCutTopics(t *testing.T) {
 		t.Fatalf("the owner's topic was replaced: %q", got.Topic)
 	}
 }
+
+// Importing the same export again keeps every file the first import stored:
+// nothing is sealed or stored a second time, and the replaced archive's pages
+// return to the cache. Before, every file was stored again under a new key
+// and the first copy stayed pinned.
+func TestReimportReusesStoredFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping networked integration test in -short mode")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := startService(t, ctx)
+	g, err := a.CreateGuild("Benzene")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "export")
+	_ = os.MkdirAll(dir, 0o755)
+	if err := chronimport.BuildCloneTestExport(dir); err != nil {
+		t.Fatal(err)
+	}
+	blobs := func() int {
+		n, _ := a.store.AttachmentCount()
+		return n
+	}
+	first := importResult(t, a, g.ID, dir)
+	_, oldID, _ := a.guildChronicle(g.ID)
+	oldM, _, _ := a.guildChronicle(g.ID)
+	before := blobs()
+	// A manifest's time is in seconds, and the guild's archive is the newest;
+	// a real re-import is minutes after the first.
+	time.Sleep(time.Until(time.Unix(time.Now().Unix()+1, 0)))
+	second := importResult(t, a, g.ID, dir)
+	if second.AttachmentsMissing != 0 || second.AttachmentsStored != first.AttachmentsStored {
+		t.Fatalf("second import stored %d (missing %d), first %d", second.AttachmentsStored, second.AttachmentsMissing, first.AttachmentsStored)
+	}
+	// The picture is reused; the sticker picture is sealed once per import
+	// and the first one's copy is let go, so the count holds.
+	if second.AttachmentsReused < 1 {
+		t.Fatalf("nothing reused: %+v", second)
+	}
+	if after := blobs(); after != before {
+		t.Fatalf("the device held %d blobs before the second import and %d after", before, after)
+	}
+	_, newID, _ := a.guildChronicle(g.ID)
+	if newID == oldID {
+		t.Fatal("the archive was not replaced")
+	}
+	var ids []string
+	for _, r := range oldM.Chunks {
+		ids = append(ids, r.ID)
+	}
+	_, _, pinned, err := a.store.ChronicleChunkPresence(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newM, _, _ := a.guildChronicle(g.ID)
+	still := 0
+	for _, r := range newM.Chunks {
+		for _, o := range ids {
+			if o == r.ID {
+				still++
+			}
+		}
+	}
+	if pinned > still {
+		t.Fatalf("%d of the replaced archive's pages are still pinned (%d are shared with the new one)", pinned, still)
+	}
+}
+
+func importResult(t *testing.T, a *Service, guildID, dir string) ChatImportResult {
+	t.Helper()
+	pol := chronimport.DefaultPolicy()
+	pol.ReplaceArchive = true
+	job, err := a.ImportChatExport(guildID, dir, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		st, _ := a.ChronicleImportStatus(job)
+		if !st.Running && st.Phase != "" {
+			if st.Error != "" || st.Result == nil {
+				t.Fatalf("import: %q", st.Error)
+			}
+			return *st.Result
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("import did not finish")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

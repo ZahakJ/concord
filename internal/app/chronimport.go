@@ -137,6 +137,9 @@ type ChatImportResult struct {
 	// shortfall, which the result screen reports as a failure.
 	AttachmentsStored  int64 `json:"attachmentsStored"`
 	AttachmentsMissing int64 `json:"attachmentsMissing"`
+	// AttachmentsReused is how many files the archive this import replaced
+	// already held, byte for byte, and kept rather than storing again.
+	AttachmentsReused int64 `json:"attachmentsReused"`
 }
 
 // ChatImportStatus is what the polling RPC answers.
@@ -464,6 +467,14 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		byChannel: make(map[string][]chronicleMessage,
 			len(plan.channels)),
 	}
+	// Importing again into a guild that carries an archive: each message's
+	// files as that archive holds them, by source message id, so a file that
+	// is already here is reused rather than sealed and stored a second time
+	// (reuse.go).
+	_, prevManifest, hadPrev := s.currentArchive(guildID)
+	if hadPrev {
+		acc.prevTokens = s.archiveTokensByMessage(prevManifest)
+	}
 	s.setPhase(job, PhaseReading, "", 0, est.Messages)
 	if err := s.readChatExport(job, stats, acc, est.Messages); err != nil {
 		return nil, err
@@ -498,6 +509,12 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 	if err := s.AttachChronicle(guildID, raw, chunks); err != nil {
 		return nil, err
 	}
+	// The archive this one replaced: its pages, and the files only it
+	// named, are let go on this device (reuse.go). Everything the new
+	// archive reused is kept.
+	if hadPrev {
+		s.releaseReplacedArchive(guildID, prevManifest, chunks, acc.blobIDs)
+	}
 
 	// What is actually held, not what was written: every picture and file
 	// the import stored is looked up again.
@@ -520,6 +537,7 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		AttachmentsSealed:     acc.sealed64(),
 		AttachmentsStored:     int64(stored),
 		AttachmentsMissing:    max(0, int64(len(acc.blobIDs)-stored)),
+		AttachmentsReused:     acc.reused,
 		AttachmentBytesSealed: acc.sealedBytes,
 		Placeholders:          acc.placeholders,
 		Channels:              len(channels),
@@ -946,6 +964,11 @@ type importAccumulator struct {
 	clone *cloneState
 	// stickerTokens is each sticker picture sealed once, by its source id.
 	stickerTokens map[string]string
+	// prevTokens is each message's file tokens in the archive this import
+	// replaces, by source message id; prevUsed the ones already reused.
+	prevTokens map[string][]string
+	prevUsed   map[string]bool
+	reused     int64
 	// blobIDs is every picture and file the import stored, checked against
 	// the store at the end so the result reports what is actually held.
 	blobIDs []string
@@ -1299,7 +1322,7 @@ func (s *Service) importAttachments(acc *importAccumulator, m *chronimport.Messa
 		if local {
 			tok, sealed, ok := "", int64(0), false
 			if acc.policy.TakesAttachment(kind, size) && size > 0 && size <= maxFilePlain {
-				tok, sealed, ok = s.sealImportedFile(acc.guildID, f, at, size)
+				tok, sealed, ok = s.sealImportedFileReusing(acc, m.ID, f, at, size)
 			}
 			f.Close()
 			if ok {
@@ -1432,6 +1455,29 @@ func humanBytes(n int64) string {
 // the original, and letting the attachment LRU evict a picture out of an archive
 // nobody else has a copy of would destroy it. The pin records guildID, whose
 // members alone it is passed on to.
+// cleanImportedFile reads an export's file and cleans it as
+// sealImportedFile would seal it: the bytes, and the picture subtype ("" for a
+// file).
+func (s *Service) cleanImportedFile(f *os.File) ([]byte, string, bool) {
+	raw, err := readCapped(f, maxFilePlain)
+	if err != nil || len(raw) == 0 {
+		return nil, "", false
+	}
+	sub := imageSubtypeOf(f.Name())
+	if sub != "" && len(raw) > maxAttachmentPlain {
+		sub = ""
+	}
+	switch imgmeta.Format(raw) {
+	case "jpeg", "png", "gif", "webp":
+		clean, err := imgmeta.Strip(raw)
+		if err != nil {
+			return nil, "", false
+		}
+		raw = clean
+	}
+	return raw, sub, true
+}
+
 func (s *Service) sealImportedFile(guildID string, f *os.File, at chronimport.Attachment, size int64) (string, int64, bool) {
 	path := f.Name()
 	raw, err := readCapped(f, maxFilePlain)

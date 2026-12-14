@@ -174,3 +174,85 @@ func SetAttachmentCapForTest(n int64) (restore func()) {
 	maxAttachmentStore = n
 	return func() { maxAttachmentStore = old }
 }
+
+// ReleaseImportPinsExcept is for an archive replaced by a new import into the
+// same guild: it takes back guildID's import pins on every blob not in keep
+// (the files the new archive names), and deletes each such blob that nothing
+// else keeps: no other guild's import pin, no reader's archive pin, no held
+// message, no scheduled send, no guild GIF pack. Nothing is banned: this is
+// not a removal, and a later import may store the same picture again. It
+// returns the deleted ids.
+func (s *Store) ReleaseImportPinsExcept(guildID string, keep []string) ([]string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	keepSet := make(map[string]bool, len(keep))
+	for _, id := range keep {
+		keepSet[id] = true
+	}
+	rows, err := tx.Query(`SELECT blob_id FROM import_pins WHERE guild_id = ?`, guildID)
+	if err != nil {
+		return nil, err
+	}
+	var drop []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if !keepSet[id] {
+			drop = append(drop, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var queued map[string]bool
+	var deleted []string
+	for _, id := range drop {
+		if _, err := tx.Exec(`DELETE FROM import_pins WHERE guild_id = ? AND blob_id = ?`, guildID, id); err != nil {
+			return nil, err
+		}
+		var kept int
+		if err := tx.QueryRow(`SELECT
+			EXISTS (SELECT 1 FROM import_pins WHERE blob_id = ?1)
+			OR EXISTS (SELECT 1 FROM chronicle_pins WHERE blob_id = ?1)
+			OR EXISTS (SELECT 1 FROM blob_refs WHERE blob_id = ?1)
+			OR EXISTS (SELECT 1 FROM guild_gifs WHERE id = ?1)`, id).Scan(&kept); err != nil {
+			return nil, err
+		}
+		if kept != 0 {
+			continue
+		}
+		if queued == nil {
+			if queued, err = s.queuedBlobIDs(tx); err != nil {
+				return nil, err
+			}
+		}
+		if queued[id] {
+			if _, err := tx.Exec(`UPDATE attachments SET pinned = 0 WHERE blob_id = ?`, id); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM attachments WHERE blob_id = ?`, id); err != nil {
+			return nil, err
+		}
+		deleted = append(deleted, id)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return deleted, nil
+}
+
+// AttachmentCount is how many blobs this device holds.
+func (s *Store) AttachmentCount() (int, error) {
+	var n int
+	err := s.rd().QueryRow(`SELECT COUNT(*) FROM attachments`).Scan(&n)
+	return n, err
+}

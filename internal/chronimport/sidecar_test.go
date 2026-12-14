@@ -243,3 +243,41 @@ func TestSidecarDecodeAllocationIsBounded(t *testing.T) {
 		t.Fatal("truncated JSON accepted")
 	}
 }
+
+// A clone's estimate counts the roles stored on each message, and the text
+// chat of a voice room that has one. Benzene's estimate said 12.4 MB of
+// history for a real 30.2 MB, and left #salon's 1,455 messages "behind".
+func TestCloneEstimateCountsRolesAndVoiceText(t *testing.T) {
+	st, err := ScanChatExport(cloneFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	with := EstimateChatImport(st, DefaultPolicy())
+	plain := *st
+	plain.Sidecar = nil
+	without := EstimateChatImport(&plain, DefaultPolicy())
+	if with.ChunkBytes <= without.ChunkBytes {
+		t.Fatalf("roles add nothing: %d with the sidecar, %d without", with.ChunkBytes, without.ChunkBytes)
+	}
+	if got := rolePlainBytesPerMessage(st.Sidecar); got != 7+35*3/2 {
+		t.Fatalf("role bytes per message %d", got)
+	}
+	// Give the voice room messages, as an exporter that read its chat does.
+	voiced := *st
+	voiced.Channels = append([]ChannelStats(nil), st.Channels...)
+	found := false
+	for i := range voiced.Channels {
+		if ChannelTypeOf(voiced.Channels[i].Type) == "voice" {
+			voiced.Channels[i].Messages = 1455
+			voiced.Channels[i].Months = []MonthStat{{Nano: 1646092800e9, FirstNano: 1646092800e9, LastNano: 1646092900e9, Messages: 1455, ContentBytes: 50000}}
+			found = true
+		}
+	}
+	if !found {
+		t.Skip("the fixture has no voice room among its scanned channels")
+	}
+	e := EstimateChatImport(&voiced, DefaultPolicy())
+	if e.Messages < with.Messages+1455 {
+		t.Fatalf("voice text not estimated: %d, without it %d", e.Messages, with.Messages)
+	}
+}
