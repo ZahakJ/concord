@@ -6,7 +6,7 @@
   // Knowing the code is not enough to get the account: when a device asks,
   // this dialog shows its name and six digits, the new device shows the same
   // six, and nothing is sent until the owner says yes here.
-  import { onMount, onDestroy } from "svelte";
+  import { onDestroy } from "svelte";
   import { api } from "../lib/api.js";
   import { linkURLFor } from "../lib/deeplink.js";
   import { flash } from "../lib/state.svelte.js";
@@ -15,6 +15,10 @@
   import { unlinkReport } from "../lib/unlinkresult.js";
   import RailShell from "./RailShell.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
+  import SettingRow from "./SettingRow.svelte";
+  import Icon from "../Icon.svelte";
+  import { ListRow } from "../lib/kit/index.js";
 
   let { onClose } = $props();
 
@@ -132,13 +136,22 @@
     refresh();
   }
 
-  onMount(async () => {
-    try {
-      await showCode();
-    } catch (e) {
-      error = humanError(e);
-    }
-  });
+  // Linking is a level of this page, behind its row. A code is minted only
+  // when the owner asks for one, not every time the page opens: a live
+  // two-minute code on screen is an invitation to whoever is looking.
+  let linking = $state(false);
+  function startLinking() {
+    linking = true;
+    linked = null;
+    newCode();
+  }
+  function stopLinking() {
+    linking = false;
+    qr = "";
+    code = "";
+    answered = null;
+    api.cancelLinkOffer().catch(() => {});
+  }
 
   onDestroy(() => {
     clearInterval(watch);
@@ -156,103 +169,117 @@
   }
 </script>
 
-<RailShell title="Your devices" here="linkDevice" {onClose}>
-  {#if devices?.length}
-    <ul class="devs">
-      {#each devices as d (d.key)}
-        <li class="dev" class:off={!d.online}>
-          <span class="dot" class:on={d.online}></span>
-          <span class="dname">{d.name || "Linked device"}</span>
-          <span class="dmeta muted">
-            {#if d.thisOne}this one{:else if d.revokedAt}unlinked{:else if d.online}online{:else}last seen {fmtAgo(d.lastSeen)}{/if}
-          </span>
-          {#if !d.thisOne && !d.revokedAt}
-            <button class="unlink" onclick={() => (confirming = d)}>Unlink</button>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-  {/if}
+<RailShell title={linking ? "Link a new device" : "Your devices"} here="linkDevice" onBack={linking ? stopLinking : undefined} {onClose}>
+  {#if !linking}
+    {#if devices?.length}
+      <SettingsSection label="Devices">
+        <div role="list" aria-label="Your devices">
+          {#each devices as d (d.key)}
+            <ListRow
+              primary={d.name || "Linked device"}
+              secondary={d.thisOne ? (/^this device$/i.test(d.name || "") ? "" : "This device") : d.revokedAt ? "Unlinked" : d.online ? "Online" : `Last seen ${fmtAgo(d.lastSeen)}`}
+              data-device={d.key}
+            >
+              {#snippet leading()}
+                <span class="dev-ic" class:off={!d.online && !d.thisOne} aria-hidden="true">
+                  <Icon name="devices" size={18} />
+                  {#if d.online || d.thisOne}<span class="dot"></span>{/if}
+                </span>
+              {/snippet}
+              {#snippet trailing()}
+                {#if !d.thisOne && !d.revokedAt}
+                  <button class="ghost unlink" onclick={() => (confirming = d)}>Unlink</button>
+                {/if}
+              {/snippet}
+            </ListRow>
+          {/each}
+        </div>
+      </SettingsSection>
+    {/if}
 
-  {#if report}
-    <div class="pending" role="status">
-      <p>{report.pendingTitle}</p>
-      <ul>
-        {#each report.pending as p (p.key)}
-          <li>{p.where}. <span class="muted">{p.who}.</span></li>
-        {/each}
-      </ul>
-      <p class="muted">Until then it can still receive new messages there.</p>
-    </div>
-  {/if}
-
-  <h3 class="sub">Link a new device</h3>
-  {#if linked}
-    <!-- The code is spent the moment a device redeems it. Showing it on after
-         that, under "anyone who scans this can add a device", said the opposite
-         of what had happened. -->
-    <div class="linked" role="status">
-      <strong>{linked.name || "Your new device"} is linked.</strong>
-      It is joining your guilds now. This code has been used and no longer works.
-    </div>
-  {:else if status?.prompt}
-    <section class="ask" aria-label="Confirm the new device" aria-live="assertive">
-      <p class="ask-who"><strong>{status.prompt.deviceName}</strong> wants to join your account.</p>
-      <p class="muted">Check that the new device shows the same code:</p>
-      <div class="sas" aria-label="Code {status.prompt.sas}">{status.prompt.sas}</div>
-      <div class="ask-btns">
-        <button class="primary" onclick={() => answer(true)}>Yes, link it</button>
-        <button class="ghost" onclick={() => answer(false)}>No</button>
+    {#if report}
+      <div class="pending" role="status">
+        <p>{report.pendingTitle}</p>
+        <ul>
+          {#each report.pending as p (p.key)}
+            <li>{p.where}. <span class="muted">{p.who}.</span></li>
+          {/each}
+        </ul>
+        <p class="muted">Until then it can still receive new messages there.</p>
       </div>
-      <p class="muted small">
-        {status.prompt.secondsLeft} s left. Say no if the codes differ or you did not just scan this
-        code: someone else may have it.
-      </p>
-    </section>
-  {:else if sending}
-    <div class="linked" role="status">
-      <span class="ls-spin"></span> Sending your account to {answered.name}…
-    </div>
-  {:else if answered || status?.used || status?.expired}
-    <div class="spent" role="status">
-      <p>
-        {#if answered && !answered.yes}
-          {answered.name} was turned away. This code no longer works.
-        {:else if answered}
-          The new device did not finish linking. This code no longer works.
-        {:else if status?.used}
-          This code has been used and no longer works.
-        {:else}
-          This code has expired.
-        {/if}
-      </p>
-      <button class="primary" onclick={newCode}>Show a new code</button>
-    </div>
-  {:else}
-  <p class="muted">On the other device: <strong>Add this device to my account</strong>, then scan. Valid two minutes.</p>
+    {/if}
 
-  {#if error}
-    <div class="error">{error}</div>
-  {:else if qr}
-    <div class="qr-wrap">
-      <img class="qr" src={qr} alt="Device linking QR code" />
-    </div>
-    <button class="ghost ghost-sm copy" onclick={copyCode}>
-      {copied ? "Copied ✓" : "Copy code instead"}
-    </button>
+    <SettingsSection>
+      <SettingRow icon="plus" title="Link a new device" onclick={startLinking} />
+    </SettingsSection>
   {:else}
-    <p class="muted">Generating code…</p>
-  {/if}
+    {#if linked}
+      <!-- The code is spent the moment a device redeems it. Showing it on after
+           that, under "anyone who scans this can add a device", said the opposite
+           of what had happened. -->
+      <div class="linked" role="status">
+        <strong>{linked.name || "Your new device"} is linked.</strong>
+        It is joining your guilds now. This code has been used and no longer works.
+      </div>
+    {:else if status?.prompt}
+      <section class="ask" aria-label="Confirm the new device" aria-live="assertive">
+        <p class="ask-who"><strong>{status.prompt.deviceName}</strong> wants to join your account.</p>
+        <p class="muted">Check that the new device shows the same code:</p>
+        <div class="sas" aria-label="Code {status.prompt.sas}">{status.prompt.sas}</div>
+        <div class="ask-btns">
+          <button class="primary" onclick={() => answer(true)}>Yes, link it</button>
+          <button class="ghost" onclick={() => answer(false)}>No</button>
+        </div>
+        <p class="muted small">
+          {status.prompt.secondsLeft} s left. Say no if the codes differ or you did not just scan this
+          code: someone else may have it.
+        </p>
+      </section>
+    {:else if sending}
+      <div class="linked" role="status">
+        <span class="ls-spin"></span> Sending your account to {answered.name}…
+      </div>
+    {:else if answered || status?.used || status?.expired}
+      <div class="spent" role="status">
+        <p>
+          {#if answered && !answered.yes}
+            {answered.name} was turned away. This code no longer works.
+          {:else if answered}
+            The new device did not finish linking. This code no longer works.
+          {:else if status?.used}
+            This code has been used and no longer works.
+          {:else}
+            This code has expired.
+          {/if}
+        </p>
+        <button class="primary" onclick={newCode}>Show a new code</button>
+      </div>
+    {:else}
+    <p class="muted step">On the other device: <strong>Add this device to my account</strong>, then scan. Valid two minutes.</p>
 
-  <Caution
-    text="Only scan this with a device you own."
-    detail="Anyone who sees this code can ask to join. Nothing is sent until you confirm here that the six digits match the new device."
-  />
-  {/if}
-  {#if status?.oldDevice && !linked}
-    <div class="error" role="alert">
-      A device with an older Concord tried this code. Update Concord on that device, then scan a new code.
-    </div>
+    {#if error}
+      <div class="error">{error}</div>
+    {:else if qr}
+      <div class="qr-wrap">
+        <img class="qr" src={qr} alt="Device linking QR code" />
+      </div>
+      <button class="ghost ghost-sm copy" onclick={copyCode}>
+        {copied ? "Copied ✓" : "Copy code instead"}
+      </button>
+    {:else}
+      <p class="muted">Generating code…</p>
+    {/if}
+
+    <Caution
+      text="Only scan this with a device you own."
+      detail="Anyone who sees this code can ask to join. Nothing is sent until you confirm here that the six digits match the new device."
+    />
+    {/if}
+    {#if status?.oldDevice && !linked}
+      <div class="error" role="alert">
+        A device with an older Concord tried this code. Update Concord on that device, then scan a new code.
+      </div>
+    {/if}
   {/if}
 </RailShell>
 
@@ -267,51 +294,34 @@
 {/if}
 
 <style>
-  .devs {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .dev {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-  }
-  .dev.off .dname {
+  .dev-ic {
+    position: relative;
+    display: grid;
+    place-items: center;
+    inline-size: 36px;
+    block-size: 36px;
+    border-radius: var(--radius-md);
+    background: var(--bg-3);
     color: var(--text-muted);
   }
-  .dot {
-    width: 8px;
-    height: 8px;
+  .dev-ic.off {
+    opacity: 0.6;
+  }
+  .dev-ic .dot {
+    position: absolute;
+    inset-block-end: -2px;
+    inset-inline-end: -2px;
+    inline-size: 10px;
+    block-size: 10px;
     border-radius: 50%;
-    background: var(--text-faint);
-    flex: none;
-  }
-  .dot.on {
-    background: var(--ok);
-  }
-  .dname {
-    font-weight: 600;
-  }
-  .dmeta {
-    margin-inline-end: auto;
-    font-size: var(--fs-compact);
+    background: var(--success, #3ba55d);
+    border: 2px solid var(--bg-elevated);
   }
   .unlink {
-    font-size: var(--fs-compact);
-    padding: var(--sp-1) var(--sp-3);
-    background: transparent;
-    border: 1px solid var(--border);
-    color: var(--danger-text);
+    min-block-size: 36px;
   }
-  .unlink:hover {
-    border-color: var(--danger);
+  .step {
+    margin: 0;
   }
   .pending {
     padding: var(--sp-2) var(--sp-3);
@@ -325,10 +335,6 @@
   }
   .pending ul {
     padding-inline-start: var(--sp-4);
-  }
-  .sub {
-    margin: var(--sp-3) 0 0;
-    font-size: var(--fs-ui);
   }
   .linked {
     padding: var(--sp-3);

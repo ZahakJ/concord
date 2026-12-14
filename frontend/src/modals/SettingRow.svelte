@@ -207,7 +207,7 @@
     flex-direction: column;
     gap: 2px;
     min-width: 0;
-    margin-right: auto;
+    margin-inline-end: auto;
   }
   .title {
     font-size: var(--fs-ui);
@@ -254,7 +254,7 @@
       justify-content: flex-start;
     }
     .chip ~ .slot {
-      padding-left: var(--sp-5);
+      padding-inline-start: var(--sp-5);
     }
     @media (pointer: fine) {
       button.row:hover:not(:disabled) {

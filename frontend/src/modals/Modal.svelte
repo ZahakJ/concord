@@ -907,8 +907,14 @@
     .dialog.pagebar > :global(.actions) {
       margin-top: auto;
     }
-    .dialog.pagebar :global(.actions > button.ghost) {
+    .dialog.pagebar :global(.actions > button.ghost),
+    .dialog :global(.actions > button.cancel) {
       display: none;
+    }
+    /* A sheet's Cancel (marked .cancel) is the grip, the scrim and the
+       system back; its one action takes the width. */
+    .dialog :global(.actions:has(> button.cancel) > button.primary) {
+      flex: 1;
     }
     .dialog.pagebar :global(.actions > button.primary) {
       flex: 1;
