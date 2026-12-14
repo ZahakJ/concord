@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -31,6 +32,14 @@ type MirrorTally struct {
 	Pin    bool           `json:"pin,omitempty"`
 }
 
+// maxBridgePins bounds the messages a bridge has pinned in one room, at
+// every receiver: Discord's own bound on a channel's pins.
+var maxBridgePins = 250
+
+// tallyAhead is how far past this device's clock a tally may be dated: a
+// tally from the future would be the last word (review 34, H2).
+const tallyAhead = 5 * time.Minute
+
 const (
 	maxTallyEmoji = 20
 	maxTallyCount = 9999
@@ -51,12 +60,25 @@ func tallyLabel(s string) bool {
 		name, ok := strings.CutSuffix(s[1:], ":")
 		return ok && name != "" && chronimport.SanitizeEmojiName(name) == name
 	}
-	for _, r := range s {
+	// No format character either (review 34, H3): a right-to-left
+	// override reverses what is drawn beside the pill, a zero-width one
+	// hides. The zero-width joiner is the one an emoji sequence is made
+	// with, and is taken only between two characters. Nor digits alone,
+	// which would read as a count.
+	digits := true
+	rs := []rune(s)
+	for i, r := range rs {
 		if r == ':' || r < 0x20 || unicode.IsLetter(r) || unicode.IsSpace(r) || unicode.IsControl(r) {
 			return false
 		}
+		if unicode.Is(unicode.Cf, r) && (r != 0x200d || i == 0 || i == len(rs)-1) {
+			return false
+		}
+		if r < '0' || r > '9' {
+			digits = false
+		}
 	}
-	return true
+	return !digits
 }
 
 // cleanTally checks a tally and holds its counts to the caps: at most 20
@@ -180,9 +202,21 @@ func (s *Service) applyTally(m domain.Message) error {
 	if err != nil || !held || target.ChannelID != m.ChannelID || target.Deleted || !bytes.Equal(target.Sender, m.Sender) {
 		return err
 	}
+	if m.Sent.After(time.Now().Add(tallyAhead)) {
+		return nil
+	}
 	t, err := decodeTally(m.Content)
 	if err != nil {
 		return nil
+	}
+	// A bridge pins at most maxBridgePins of its messages in a room; past
+	// it the counts are kept and the pin is not.
+	if t.Pin && !target.Pinned {
+		if n, err := s.store.PinnedBySender(target.ChannelID, target.Sender); err != nil {
+			return err
+		} else if n >= maxBridgePins {
+			t.Pin = false
+		}
 	}
 	raw, _ := json.Marshal(t.Counts)
 	kept, err := s.store.SetMessageTally(target.ID, m.Sent.UnixNano(), raw)

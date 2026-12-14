@@ -4378,7 +4378,7 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		}
 		// A thread under a mirror-only room is opened by its bridge or the
 		// owner only, as its rows are posted (mirrorOnlyRefuses).
-		if m.Channel.Type == "thread" && s.mirrorOnlyRefuses(guildID, m.Channel.ID, actor, time.Now()) {
+		if s.threadRecordRefused(guildID, actor, m.Channel) {
 			return
 		}
 		m.Channel.GuildID = guildID

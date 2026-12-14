@@ -868,6 +868,14 @@ func (s *Store) MessageTallies(ids []string) (map[string][]byte, error) {
 	return out, nil
 }
 
+// PinnedBySender counts the live messages of a channel that sender wrote
+// and that are pinned.
+func (s *Store) PinnedBySender(channelID string, sender []byte) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM messages WHERE channel_id = ? AND sender = ? AND pinned = 1 AND deleted = 0`, channelID, sender).Scan(&n)
+	return n, err
+}
+
 // SetPinnedLive sets a message's pinned flag outright, and reports whether
 // it changed. A deleted message stays as it is.
 func (s *Store) SetPinnedLive(id string, pinned bool) (bool, error) {
