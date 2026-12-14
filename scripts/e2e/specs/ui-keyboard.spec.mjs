@@ -36,8 +36,11 @@ test("Escape closes Settings after any number of pane switches", async ({ world,
     await gear.focus();
     await a.page.keyboard.press("Enter");
     await a.dialog().waitFor({ state: "visible" });
-    for (const p of panes) {
-      await a.page.locator("[data-nav-rail] button").filter({ hasText: p }).first().click();
+    for (const [i, p] of panes.entries()) {
+      // Settings opens on its overview (tiles, no rail); the first pane is a
+      // tile, the rest are on the rail the pane brings.
+      const where = i === 0 ? a.dialog().getByRole("button").filter({ hasText: p }) : a.page.locator("[data-nav-rail] button").filter({ hasText: p });
+      await where.first().click();
       await a.page.locator('[role="dialog"] h3').filter({ hasText: p }).first().waitFor();
     }
     await a.page.keyboard.press("Escape");
@@ -129,7 +132,8 @@ test("the core loop works from the keyboard alone", async ({ world, assert, step
   const before = await focused(page);
   await page.keyboard.press("Control+,");
   await a.dialog().waitFor({ state: "visible" });
-  await tabTo(page, (f) => f.rail && /Appearance/.test(f.label), { back: true });
+  // The overview has tiles, not the rail: Tab to the Appearance tile.
+  await tabTo(page, (f) => /^Appearance/.test(f.label));
   await page.keyboard.press("Enter");
   await page.locator('[role="dialog"] h3').filter({ hasText: "Appearance" }).waitFor();
   await tabTo(page, (f) => f.rail && /Notifications/.test(f.label), { back: true });
