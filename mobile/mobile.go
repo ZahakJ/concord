@@ -85,6 +85,10 @@ func Start(dataDir string) (*Node, error) {
 	}
 	token := hex.EncodeToString(raw)
 
+	// An APK downloaded for an update is spent once its build runs, and one
+	// that never installed is fetched and verified afresh, not trusted from disk.
+	bridge.CleanupStagedUpdates()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := httpapi.New(ctx, false,
 		httpapi.WithAuthToken(token),
@@ -116,6 +120,22 @@ func Start(dataDir string) (*Node, error) {
 		port:    ln.Addr().(*net.TCPAddr).Port,
 		token:   token,
 	}, nil
+}
+
+// StagedUpdateJSON is the verified update APK waiting for the system
+// installer, as {"path","sha256","version","size"}, or "" when none is staged.
+// The native installer reads it here, from the core, and never from the page:
+// the page may ask for an install, but cannot name the file or its hash.
+func (n *Node) StagedUpdateJSON() string {
+	s, ok := bridge.StagedUpdate()
+	if !ok {
+		return ""
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // Port is the loopback TCP port serving /rpc and /events.
