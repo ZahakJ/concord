@@ -24,8 +24,13 @@ function centres() {
     const rs = [...range.getClientRects()].filter((r) => r.width > 0);
     return rs.length ? { left: Math.min(...rs.map((r) => r.left)), right: Math.max(...rs.map((r) => r.right)) } : null;
   };
+  // A wrapper with display: contents draws no box of its own; its children
+  // are laid out as the parent's. The call controls' first three sit in one
+  // (.trio, a real group only on a phone), and counting the wrapper rather
+  // than them dropped those three from the union.
+  const flat = (els) => els.flatMap((e) => (getComputedStyle(e).display === "contents" ? flat([...e.children]) : [e]));
   const union = (els) => {
-    const rs = els.filter(shown).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
+    const rs = flat(els).filter(shown).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
     return rs.length ? { left: Math.min(...rs.map((r) => r.left)), right: Math.max(...rs.map((r) => r.right)) } : null;
   };
   const stage = document.querySelector(".voice-panel.on-stage");
