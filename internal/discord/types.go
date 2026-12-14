@@ -117,14 +117,46 @@ type Channel struct {
 	NSFW        bool        `json:"nsfw"`
 	Overwrites  []Overwrite `json:"permission_overwrites"`
 	LastMessage string      `json:"last_message_id"`
+	// A forum's tags, and the tags a forum post carries.
+	AvailableTags []ForumTag `json:"available_tags"`
+	AppliedTags   []string   `json:"applied_tags"`
+	// A thread's state.
+	ThreadMetadata *ThreadMetadata `json:"thread_metadata"`
 }
+
+// ForumTag is one tag a forum offers its posts.
+type ForumTag struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ThreadMetadata is a thread's archive state.
+type ThreadMetadata struct {
+	Archived         bool   `json:"archived"`
+	ArchiveTimestamp string `json:"archive_timestamp"`
+	Locked           bool   `json:"locked"`
+}
+
+// maxTags caps a forum's tags (Discord: 20).
+const maxTags = 64
 
 func (c *Channel) validate() error {
 	if !snowflake(c.ID) || c.Type < 0 || c.Type > maxChannelType || !optSnowflake(c.GuildID) ||
 		!text(c.Name, maxName) || !text(c.Topic, maxTopic) || !optSnowflake(c.ParentID) ||
 		c.Position < -maxPosition || c.Position > maxPosition || !optSnowflake(c.LastMessage) ||
-		len(c.Overwrites) > maxOverwrites {
+		len(c.Overwrites) > maxOverwrites || len(c.AvailableTags) > maxTags || len(c.AppliedTags) > maxTags ||
+		(c.ThreadMetadata != nil && !isoTime(c.ThreadMetadata.ArchiveTimestamp, false)) {
 		return shapeErr("channel")
+	}
+	for _, t := range c.AvailableTags {
+		if !snowflake(t.ID) || !text(t.Name, maxName) {
+			return shapeErr("forum tag")
+		}
+	}
+	for _, id := range c.AppliedTags {
+		if !snowflake(id) {
+			return shapeErr("applied tag")
+		}
 	}
 	for _, o := range c.Overwrites {
 		if !snowflake(o.ID) || (o.Type != 0 && o.Type != 1) || !permissions(o.Allow) || !permissions(o.Deny) {
@@ -229,6 +261,8 @@ func (a *Attachment) validate() error {
 type Reaction struct {
 	Count int   `json:"count"`
 	Emoji Emoji `json:"emoji"`
+	// Me: the bot's own account is among those counted.
+	Me bool `json:"me"`
 }
 
 // MessageReference points at the message a reply answers.
@@ -409,4 +443,47 @@ func DecodeMessageDelete(b []byte) (*MessageDelete, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// DecodeChannel decodes a channel or thread (THREAD_CREATE, THREAD_UPDATE),
+// strictly.
+func DecodeChannel(b []byte) (*Channel, error) {
+	if len(b) > maxResponseBytes {
+		return nil, shapeErr("channel too large")
+	}
+	var c Channel
+	if err := decodeStrict(b, &c); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// MessagePointer is what the reaction events (MESSAGE_REACTION_ADD,
+// _REMOVE, _REMOVE_ALL, _REMOVE_EMOJI) and CHANNEL_PINS_UPDATE carry that
+// the mirror reads: where something changed. What changed is read over
+// REST, so a storm of reactions is one request.
+type MessagePointer struct {
+	MessageID string `json:"message_id"`
+	ChannelID string `json:"channel_id"`
+	GuildID   string `json:"guild_id"`
+}
+
+func (p *MessagePointer) validate() error {
+	if !optSnowflake(p.MessageID) || !snowflake(p.ChannelID) || !optSnowflake(p.GuildID) {
+		return shapeErr("message pointer")
+	}
+	return nil
+}
+
+// DecodeMessagePointer decodes a reaction event's or a pins update's data,
+// strictly.
+func DecodeMessagePointer(b []byte) (*MessagePointer, error) {
+	if len(b) > maxResponseBytes {
+		return nil, shapeErr("event too large")
+	}
+	var p MessagePointer
+	if err := decodeStrict(b, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
 }

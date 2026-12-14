@@ -365,6 +365,21 @@ func NewThreadID(parent string) string {
 	return nonce + threadTag(parent, nonce)
 }
 
+// ThreadIDWith is NewThreadID with the eight bytes given, as 16 hex digits:
+// a bridge derives them from the remote thread, so a replay opens the same
+// thread. "" when nonce is not 16 lowercase hex digits.
+func ThreadIDWith(parent, nonce string) string {
+	if len(nonce) != 16 {
+		return ""
+	}
+	for _, c := range nonce {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return nonce + threadTag(parent, nonce)
+}
+
 // ThreadOf reports whether id was made by NewThreadID under parent.
 func ThreadOf(id, parent string) bool {
 	if len(id) != 32 || parent == "" {

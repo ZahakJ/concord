@@ -231,6 +231,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ReadmitMember` | `call` |
 | `ReadReceiptsEnabled` | `call` |
 | `ReadState` | `call` |
+| `RecheckBridgeRoom` | `call` |
 | `Receipts` | `call` |
 | `RecentMedia` | `call` |
 | `RedeemLinkCode` | human only: linking and unlinking this account's devices; one bot is one device |

@@ -103,6 +103,20 @@ func (b *Bridge) SetBridgeAuto(guildID, auto string) (*appsvc.BridgePolicyView, 
 	return svc.BridgePolicyFor(guildID, p.Net), nil
 }
 
+// RecheckBridgeRoom asks the bridge to read a mirrored channel's last days
+// again and set right what changed on Discord meanwhile. Owner only.
+func (b *Bridge) RecheckBridgeRoom(guildID, channelID string, days int) (*appsvc.BridgePolicyView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	p, err := svc.RecheckBridgeRoom(guildID, "discord", channelID, days)
+	if err != nil {
+		return nil, err
+	}
+	return svc.BridgePolicyFor(guildID, p.Net), nil
+}
+
 // e2eDispatch answers methods that exist only in a build made for the e2e
 // suite (mirror_e2e.go, build tag e2ehooks). nil in every other build.
 var e2eDispatch func(b *Bridge, method string, args []json.RawMessage) (any, bool, error)

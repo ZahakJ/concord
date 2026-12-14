@@ -195,7 +195,7 @@ func init() {
 		"NetworkStatus", "NewDMInvite", "NotesDM", "Nudge", "OpenEventGuests",
 		"PauseLargeFile", "PersonalInviteDecline", "PersonalInviteDismiss",
 		"PersonalInvites", "PinMessage", "PostStory", "PropsTally", "PurgeMessages",
-		"ReachabilityStatus", "ReadmitMember", "ReadReceiptsEnabled", "ReadState",
+		"ReachabilityStatus", "ReadmitMember", "ReadReceiptsEnabled", "ReadState", "RecheckBridgeRoom",
 		"Receipts", "RecentMedia", "ReleaseMailboxRecord", "RemoveCustomEmoji",
 		"RemovedMembers", "RemoveGuildGif", "RemoveLargeFile", "RemoveMember",
 		"RemoveUserMemes", "RenameCategory", "RenameChannel", "RenameDM",

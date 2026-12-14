@@ -842,6 +842,7 @@ export const api = {
   setBridgeState: (guildID, state) => call("SetBridgeState", guildID, state),
   archiveCursors: (guildID) => call("ArchiveCursors", guildID),
   setBridgeAuto: (guildID, auto) => call("SetBridgeAuto", guildID, auto),
+  recheckBridgeRoom: (guildID, channelID, days) => call("RecheckBridgeRoom", guildID, channelID, days),
   adoptBridgeRoom: (guildID, remote, mirror) => call("AdoptBridgeRoom", guildID, remote, !!mirror),
   chronicleMessages: (guildID, channelID, beforeNano, limit, allowMetered) =>
     call("ChronicleMessages", guildID, channelID, beforeNano, limit, allowMetered),

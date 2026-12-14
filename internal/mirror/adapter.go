@@ -28,6 +28,14 @@ const (
 	KindEdit
 	// KindDelete removes a message.
 	KindDelete
+	// KindReact: a message's reactions changed. What they are now is read
+	// with State, at most once a message every few seconds (3.4).
+	KindReact
+	// KindPins: a room's pins changed; Pinned says which they are now.
+	KindPins
+	// KindThread: a thread of a room was made or found. Room is the thread,
+	// Parent the room it is under.
+	KindThread
 )
 
 // Author is a remote author, as the adapter saw them.
@@ -56,6 +64,28 @@ type Event struct {
 	// pin notice, the bridge's own): the cursor moves past it, nothing is
 	// sent.
 	Skip bool
+	// Parent is the room a thread is under; "" for a room's own events.
+	Parent RoomID
+	// HasState: Counts and Pinned are what the message shows now (a
+	// message as History lists it).
+	HasState bool
+	Counts   map[string]int
+	Pinned   bool
+}
+
+// MsgState is a remote message's state that is not its text: the count of
+// each reaction, the bridge's own left out, and whether it is pinned.
+type MsgState struct {
+	Counts map[string]int
+	Pinned bool
+}
+
+// Thread is a remote thread or forum post.
+type Thread struct {
+	ID     RoomID
+	Parent RoomID
+	Name   string
+	Tags   []string // the names of the forum tags it carries
 }
 
 // MediaRef names one remote file. The runner reads Name and Size (the
@@ -95,6 +125,8 @@ type Room struct {
 	// Private: not everyone on the remote can read it (7.3). Never
 	// mirrored without the owner's word.
 	Private bool
+	// Tags are a forum's tag names.
+	Tags []string
 }
 
 // Space is the remote space: what Describe reports.
@@ -139,4 +171,13 @@ type Adapter interface {
 	// answers that it does not exist. Any other answer, an error included,
 	// is not proof of a delete (review 25, G1).
 	Gone(ctx context.Context, room RoomID, id string) (bool, error)
+	// State reads one message's reactions and pin (3.4).
+	State(ctx context.Context, room RoomID, id string) (MsgState, error)
+	// Pinned lists the ids of a room's pinned messages.
+	Pinned(ctx context.Context, room RoomID) ([]string, error)
+	// Thread reads one thread.
+	Thread(ctx context.Context, id RoomID) (Thread, error)
+	// Threads lists the threads under a room that are open, or were closed
+	// at or after since.
+	Threads(ctx context.Context, room RoomID, since time.Time) ([]Thread, error)
 }
