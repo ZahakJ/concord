@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"github.com/ZahakJ/concord/internal/identity"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,16 +93,23 @@ func TestContactDeviceLinkIsSilentAndChained(t *testing.T) {
 
 // strangerEngine is the MLS engine with one more member in one group: a key
 // a test puts in a 1:1 that neither of its people's accounts signed.
+// It wraps the engine at Start (Config.wrapMLS), since the service's own
+// goroutines read s.mls without a lock; the stranger arrives later, through an
+// atomic, when the test has the group to put it in.
 type strangerEngine struct {
 	mls.Engine
+	in atomic.Pointer[strangerIn]
+}
+
+type strangerIn struct {
 	group []byte
 	extra [][]byte
 }
 
-func (e strangerEngine) Members(ctx context.Context, gid mls.GroupID) ([][]byte, error) {
+func (e *strangerEngine) Members(ctx context.Context, gid mls.GroupID) ([][]byte, error) {
 	m, err := e.Engine.Members(ctx, gid)
-	if err == nil && bytes.Equal(gid, e.group) {
-		m = append(append([][]byte(nil), m...), e.extra...)
+	if in := e.in.Load(); err == nil && in != nil && bytes.Equal(gid, in.group) {
+		m = append(append([][]byte(nil), m...), in.extra...)
 	}
 	return m, err
 }
@@ -118,7 +126,13 @@ func TestAKeyOffTheChainInADMIsSaidOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	friend := startService(t, ctx)
-	me := startService(t, ctx)
+	stranger := &strangerEngine{}
+	me, err := Start(ctx, Config{DataDir: t.TempDir(), Passphrase: "test-pass", DisableMDNS: true,
+		wrapMLS: func(e mls.Engine) mls.Engine { stranger.Engine = e; return stranger }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = me.Close() })
 	g, err := friend.CreateGuild("shared")
 	if err != nil {
 		t.Fatal(err)
@@ -146,11 +160,11 @@ func TestAKeyOffTheChainInADMIsSaidOnce(t *testing.T) {
 		t.Fatalf("an ordinary DM raised %d notices", c)
 	}
 
-	stranger, _ := identity.Generate()
+	bare, _ := identity.Generate()
 	forger, _ := identity.Generate()
-	forged := forger.IssueDeviceCertFor(stranger.PublicKey(), "Pixel", time.Now().Unix())
+	forged := forger.IssueDeviceCertFor(bare.PublicKey(), "Pixel", time.Now().Unix())
 	forged.AccountPub = append([]byte(nil), friend.PublicKey()...) // claims the friend; signed by the forger
-	me.mls = strangerEngine{Engine: me.mls, group: held.GroupID, extra: [][]byte{append([]byte(nil), stranger.PublicKey()...), forged.Marshal()}}
+	stranger.in.Store(&strangerIn{group: held.GroupID, extra: [][]byte{append([]byte(nil), bare.PublicKey()...), forged.Marshal()}})
 
 	me.noteDeviceLeaves()
 	me.noteDeviceLeaves()

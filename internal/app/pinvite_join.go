@@ -143,8 +143,8 @@ func (s *Service) joinPersonal(code string, retry bool) (domain.Guild, error) {
 	} else {
 		g, block, err = s.redeemInviteAs(ic, nil, pers)
 	}
-	if retry && pinvRetryAttemptHook != nil {
-		pinvRetryAttemptHook(err)
+	if hook := pinvRetryAttemptHook.Load(); retry && hook != nil {
+		(*hook)(err)
 	}
 	if errors.Is(err, errPinvHostUnreachable) {
 		if !retry {

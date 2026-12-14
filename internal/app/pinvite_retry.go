@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,12 +25,22 @@ const (
 // against one the host refused.
 var errPinvHostUnreachable = errors.New("the guild's host is not reachable")
 
-// pinvRetryFirst and pinvRetryMax bound the wait between attempts; a test
-// shortens the first.
+// pinvRetryFirst and pinvRetryMax bound the wait between attempts. A test
+// changes the first while every running service's retry loop reads it, so it
+// is atomic (pinvRetryFirstWait reads it, setPinvRetryFirst sets it).
 var (
-	pinvRetryFirst = 20 * time.Second
+	pinvRetryFirst atomic.Int64 // a time.Duration
 	pinvRetryMax   = 5 * time.Minute
 )
+
+func init() { pinvRetryFirst.Store(int64(20 * time.Second)) }
+
+func pinvRetryFirstWait() time.Duration { return time.Duration(pinvRetryFirst.Load()) }
+
+// setPinvRetryFirst sets the first wait and returns the one it replaced.
+func setPinvRetryFirst(d time.Duration) time.Duration {
+	return time.Duration(pinvRetryFirst.Swap(int64(d)))
+}
 
 // holdForHost keeps a code whose host did not answer, to be tried again. It
 // is called only for the person's own press. An invite this account has
@@ -91,15 +102,15 @@ func (s *Service) kickPinvRetry() {
 // refused.
 func (s *Service) runPinvRetryLoop() {
 	s.pinvRetryOnce.Do(func() { s.pinvRetryKick = make(chan struct{}, 1) })
-	wait := pinvRetryFirst
+	wait := pinvRetryFirstWait()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-s.bgWakeCh():
-			wait = pinvRetryFirst
+			wait = pinvRetryFirstWait()
 		case <-s.pinvRetryKick:
-			wait = pinvRetryFirst
+			wait = pinvRetryFirstWait()
 			// The attempt that just failed is the one that queued this;
 			// the next is a wait away.
 			continue
@@ -108,7 +119,7 @@ func (s *Service) runPinvRetryLoop() {
 		if s.retryWaitingInvites() {
 			wait = min(2*wait, pinvRetryMax)
 		} else {
-			wait = pinvRetryFirst
+			wait = pinvRetryFirstWait()
 		}
 	}
 }
@@ -195,7 +206,7 @@ var errPinvPutAway = errors.New("app: that invite was put away")
 // pinvRetryAttemptHook runs in a retry attempt between the round trip and
 // anything it writes, with the round trip's error; tests use it to put an
 // invite away mid-attempt.
-var pinvRetryAttemptHook func(err error)
+var pinvRetryAttemptHook atomic.Pointer[func(err error)] // atomic: every service's retry reads it
 
 // pinvReasonOf names the host's refusal in err in one word.
 func pinvReasonOf(err error) string {
