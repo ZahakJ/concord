@@ -63,6 +63,10 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
   ok(self === "Linked by Avicenna to themselves on 13 December 2026.", self);
   const gone = lineText(linkLine({ ...base, basis: "word", seated: false }, "Malik", "Avicenna"));
   ok(gone === "Linked to Malik, who is no longer a member.", gone);
+  const inv = (x) => lineText(linkLine({ ...base, basis: "invite", ...x }, "Malik", "Avicenna"));
+  ok(inv({ unconfirmed: true }) === "Linked to Malik by a personal invite from Avicenna. Not yet confirmed in Discord.", inv({ unconfirmed: true }));
+  ok(inv({ confirmedBy: "discord" }) === "Linked to Malik by a personal invite from Avicenna. Confirmed in Discord on 13 December 2026.", inv({ confirmedBy: "discord" }));
+  ok(inv({ confirmedBy: "owner" }).includes("Confirmed by Avicenna by hand on 13 December 2026."), inv({ confirmedBy: "owner" }));
   ok(linkLine({ ...base, basis: "post" }, "M", "A").some((p) => p.name === "M"), "the names are parts of their own");
   ok(!/verified/i.test(post + word + self + gone), "never 'verified'");
 }

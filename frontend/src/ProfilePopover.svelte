@@ -40,6 +40,7 @@
     unblockUser,
     openContextMenu,
   } from "./lib/state.svelte.js";
+  import UnconfirmedMark from "./UnconfirmedMark.svelte";
   import { api } from "./lib/api.js";
   import { PERM, PERM_ALL, has, adminRoleOf } from "./lib/perms.js";
   import { splitStatus } from "./lib/presence.js";
@@ -626,6 +627,7 @@
         <button type="button" class="persona-line" data-testid="persona-line"
           onclick={() => (S.modal = { kind: "chronLink", guildId: S.activeGuildId, author: p.author, name: p.name })}>
           <Icon name="link" size={12} /> In the archive as <strong>{p.name}</strong>
+          {#if p.unconfirmed}<UnconfirmedMark persona={p.name} />{/if}
         </button>
       {/each}
       {#if mem.verified && mem.newDevice && !mem.isSelf}

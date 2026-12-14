@@ -596,6 +596,9 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 	if err := s.migrateChronLink(); err != nil {
 		return err
 	}
+	if err := s.migratePInvite(); err != nil {
+		return err
+	}
 	if err := s.migrateBridge(); err != nil {
 		return err
 	}

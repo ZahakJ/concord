@@ -67,6 +67,13 @@ export function linkLine(link, member, owner) {
     return [{ text: "Linked to " }, { name: member }, { text: ", who is no longer a member." }];
   }
   switch (link.basis) {
+    case "invite": {
+      // PERSONAL-INVITES 2.11: the owner's word, and how it was confirmed.
+      const head = [{ text: "Linked to " }, { name: member }, { text: " by a personal invite from " }, { name: owner }];
+      if (link.unconfirmed) return [...head, { text: ". Not yet confirmed in Discord." }];
+      if (link.confirmedBy === "owner") return [...head, { text: ". Confirmed by " }, { name: owner }, { text: ` by hand${on}.` }];
+      return [...head, { text: `. Confirmed in Discord${on}.` }];
+    }
     case "self":
       return [{ text: "Linked by " }, { name: owner }, { text: ` to themselves${on}.` }];
     case "post":

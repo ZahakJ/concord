@@ -43,6 +43,7 @@ Commands (concord <command> --help for more):
   react      react to a message      edit    change one of your messages
   search     search every chat       watch   follow new messages live
   rpcs       the methods a bot may call  call  call one (docs/BOTS.md)
+  invites    a guild owner's personal invites (docs/PERSONAL-INVITES.md)
 
 Flags:
   --status   unlock (or create) the identity, print its fingerprint and exit;
@@ -69,6 +70,9 @@ Environment:
 `
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "invites" {
+		os.Exit(runInvites(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && rpcCommands[os.Args[1]] {
 		os.Exit(runRPCCommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr))
 	}

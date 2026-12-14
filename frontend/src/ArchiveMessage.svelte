@@ -26,6 +26,7 @@
   import Avatar from "./Avatar.svelte";
   import ArchiveCard from "./ArchiveCard.svelte";
   import BotBadge from "./BotBadge.svelte";
+  import UnconfirmedMark from "./UnconfirmedMark.svelte";
   import Icon from "./Icon.svelte";
   import Attachment from "./Attachment.svelte";
   import FileAttachment from "./FileAttachment.svelte";
@@ -205,6 +206,7 @@
             aria-label={linkMine ? "Linked to you. " + linkTitle : linkTitle} onclick={() => (card = !card)}>
             <Icon name="link" size={11} />{#if linkMine}<span>you</span>{/if}
           </button>
+          {#if link.unconfirmed}<UnconfirmedMark compact persona={m.author || ""} />{/if}
         {/if}
         <!-- No per-row ARCHIVE chip. The import produces one divider that says
              the whole thing once — "imported archive · Jan 2019 – Dec 2021" —
