@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -91,6 +92,26 @@ Public key — put this line in internal/bridge/release-pubkey.txt and commit it
 	return nil
 }
 
+// vStampedDev is a dev build's version with the leading "v". Builds from
+// before the dev channel read a version out of an asset name with
+// v[0-9]+.[0-9]+.[0-9]+, so they would take "-v1.2.0-dev.3" for v1.2.0, and a
+// signed asset under that name could be re-uploaded under the v1.2.0 tag and
+// installed by every one of them, for good: a signature never expires. Dev
+// assets are named without the "v" (scripts/publish-release.sh --dev); this
+// refuses the signature to any manifest that names one with it, whatever
+// produced the manifest.
+var vStampedDev = regexp.MustCompile(`v[0-9]+\.[0-9]+\.[0-9]+-dev`)
+
+// checkManifest refuses a SHA256SUMS that must never be signed.
+func checkManifest(sums []byte) error {
+	for _, line := range strings.Split(string(sums), "\n") {
+		if vStampedDev.MatchString(line) {
+			return fmt.Errorf("refusing to sign: %q names a dev build with a v-prefixed version, which older builds would read as a release", strings.TrimSpace(line))
+		}
+	}
+	return nil
+}
+
 func sign(file string) error {
 	path, err := keyPath()
 	if err != nil {
@@ -106,6 +127,9 @@ func sign(file string) error {
 	}
 	msg, err := os.ReadFile(file)
 	if err != nil {
+		return err
+	}
+	if err := checkManifest(msg); err != nil {
 		return err
 	}
 	sig := ed25519.Sign(ed25519.PrivateKey(seed), msg)

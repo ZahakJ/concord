@@ -43,6 +43,8 @@ jobs:
         run: node scripts/check-no-backup.test.mjs && node scripts/check-no-backup.mjs apps/mobile/android/app/src/main/AndroidManifest.xml
       - name: Only MainActivity is exported, with no permission of its own (source manifest)
         run: node scripts/check-exports.test.mjs && node scripts/check-exports.mjs apps/mobile/android/app/src/main/AndroidManifest.xml
+      - name: Android versionCodes follow the versions, dev builds included
+        run: node scripts/version-code.test.mjs
       # The manual is published from the committed docs/manual/, so a source
       # edited without `make docs` would publish the old page. This also fails
       # on a link to a heading or file that does not exist.
