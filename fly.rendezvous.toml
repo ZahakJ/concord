@@ -65,6 +65,11 @@ primary_region = "iad"
 # This is the ONLY plain-web surface Concord has — it serves the guest page
 # and pipes each guest's WebSocket to the meeting host. It cannot read the
 # meeting (member traffic stays end-to-end encrypted).
+# It is also the node's door for networks that pass only HTTPS: a WebSocket
+# upgrade for "/" is handed to the node's loopback libp2p listener
+# (cmd/rendezvous/p2pws.go), and devices dial
+# /dns/<your-app>.fly.dev/tcp/443/tls/ws/p2p/<id>. Put that address in the
+# built-in list after the tcp/4001 one (CONCORD_RENDEZVOUS, comma-separated).
 [[services]]
   internal_port = 8080
   protocol = "tcp"

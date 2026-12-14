@@ -138,16 +138,27 @@ export function killAllSync() {
 // ---------------------------------------------------------------- rendezvous
 
 export async function startRendezvous({ bin, port, dir }) {
-  for (const p of [port, port + 1]) {
+  // The guest gateway's port: base+1, or E2E_RDV_GUEST_PORT (the HTTPS-only
+  // spec puts it on 443 in its namespace). Its libp2p WebSocket listener
+  // (cmd/rendezvous/p2pws.go) takes base+2.
+  const guest = Number(process.env.E2E_RDV_GUEST_PORT || port + 1);
+  for (const p of [port, guest, port + 2]) {
     if (!(await portFree(p))) throw new Error(`port ${p} is in use: pick another E2E_BASE_PORT`);
   }
   const log = path.join(dir, "rendezvous.log");
-  const child = spawnLogged(bin, [], {
+  // E2E_RDV_NETNS_PID: run it in that process's network namespace (the
+  // HTTPS-only network's "internet", scripts/e2e/udp-blocked.sh).
+  const ns = process.env.E2E_RDV_NETNS_PID;
+  const child = spawnLogged(ns ? "nsenter" : bin, ns ? ["-t", ns, "-n", "--", path.resolve(bin)] : [], {
     log,
     cwd: dir,
     env: {
       PORT: String(port),
-      CONCORD_GUEST_PORT: String(port + 1),
+      CONCORD_GUEST_PORT: String(guest),
+      CONCORD_P2P_WS_PORT: String(port + 2),
+      // The door the node announces, so the relay addresses in a reservation
+      // (every core's circuit address) go through it.
+      ...(process.env.E2E_RDV_WS_HOST ? { CONCORD_P2P_WS_ADDR: `/ip4/${process.env.E2E_RDV_WS_HOST}/tcp/${guest}/ws` } : {}),
       // A fixed seed gives the rendezvous the same PeerID every run, which
       // keeps logs comparable between runs. Test-only key; it guards nothing.
       CONCORD_RELAY_SEED: "e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0",
@@ -160,7 +171,11 @@ export async function startRendezvous({ bin, port, dir }) {
     },
     { timeout: 30000, message: "the rendezvous to print its PeerID" },
   );
-  return { child, port, bootstrap: `/ip4/127.0.0.1/tcp/${port}/p2p/${id}`, log };
+  // E2E_RDV_WS_HOST: the cores meet the rendezvous only as an HTTPS-only
+  // network would let them, by a WebSocket to the guest gateway at that host.
+  const ws = process.env.E2E_RDV_WS_HOST;
+  const bootstrap = ws ? `/ip4/${ws}/tcp/${guest}/ws/p2p/${id}` : `/ip4/127.0.0.1/tcp/${port}/p2p/${id}`;
+  return { child, port, bootstrap, log };
 }
 
 // ---------------------------------------------------------------- peers

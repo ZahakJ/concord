@@ -1434,6 +1434,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		_ = st.Close()
 		return nil, err
 	}
+	bootstrap = withBuiltInDoors(bootstrap)
 	// Peers we have met before are discovery we own outright: they need no
 	// rendezvous, no DHT and no server, and they are why an existing group of
 	// friends keeps working after the rendezvous dies.
@@ -1458,7 +1459,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		PublicBootstrap: netCfg.PublicDHT,
 		RememberedPeers: remembered,
 		ListenAddrs:     listenAddrsFor(cfg),
-		BlockedIPs:      cfg.blockedIPs,
+		BlockedIPs:      append(append([]string(nil), cfg.blockedIPs...), e2eBlockedIPs()...),
 	})
 	if err != nil {
 		_ = st.Close()
@@ -2288,6 +2289,7 @@ func (s *Service) SetBootstrapLive(addrs []string) error {
 		return err
 	}
 	if infos, err := parseBootstrapPeers(addrs); err == nil {
+		infos = withBuiltInDoors(infos)
 		// Adopt them for THIS session as well, not just on disk. Without this the
 		// address is saved and dialled but s.bootstrap still holds the old set,
 		// so for the rest of the session the mailbox never registers with the new
@@ -3227,6 +3229,43 @@ func parseBootstrapPeers(addrs []string) ([]peer.AddrInfo, error) {
 		out = append(out, *pi)
 	}
 	return out, nil
+}
+
+// withBuiltInDoors adds, to each bootstrap peer that is also one of this
+// build's built-in rendezvous nodes (the same peer ID), the build's other
+// addresses for it. A saved list is kept as the user's own and never replaced
+// by a newer build's, so without this an install set up before a node gained a
+// door (tcp/443 for networks that pass only HTTPS, cmd/rendezvous/p2pws.go)
+// would never learn of it. Only a node the user already lists gains
+// addresses, and the transport authenticates its peer ID on every one.
+func withBuiltInDoors(peers []peer.AddrInfo) []peer.AddrInfo {
+	built, err := parseBootstrapPeers(BuiltInRendezvous())
+	if err != nil || len(built) == 0 {
+		return peers
+	}
+	extra := map[peer.ID][]multiaddr.Multiaddr{}
+	for _, b := range built {
+		extra[b.ID] = append(extra[b.ID], b.Addrs...)
+	}
+	out := make([]peer.AddrInfo, len(peers))
+	for i, p := range peers {
+		out[i] = peer.AddrInfo{ID: p.ID, Addrs: append([]multiaddr.Multiaddr(nil), p.Addrs...)}
+		for _, a := range extra[p.ID] {
+			if !multiaddrIn(out[i].Addrs, a) {
+				out[i].Addrs = append(out[i].Addrs, a)
+			}
+		}
+	}
+	return out
+}
+
+func multiaddrIn(list []multiaddr.Multiaddr, a multiaddr.Multiaddr) bool {
+	for _, b := range list {
+		if b.Equal(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // deriveStoreKey derives the 32-byte at-rest message key from the identity seed

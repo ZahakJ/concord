@@ -203,6 +203,17 @@ Connection marks the address "Built in to this copy of Concord" with a way to
 replace or clear it. An address the user sets — there, on the restore screen, or
 by joining with an invite code — is saved and replaces the built-in one.
 
+Build in the node's HTTPS door too, after its tcp/4001 address:
+`/dns/rdv.example.com/tcp/443/tls/ws/p2p/12D3KooW...`. On a network that passes
+only HTTPS (guest Wi-Fi, hotels, many offices) tcp/4001 and all UDP are blocked,
+and that address is the only way in: the node's guest gateway hands a WebSocket
+upgrade for `/` to its libp2p listener on loopback (`CONCORD_P2P_WS_PORT`,
+default 4002), behind whatever terminates TLS on 443 (fly does). The node
+announces the door itself when `CONCORD_PUBLIC_HOST` is set, so the relay
+addresses it gives devices go through it as well. An install whose saved list
+names the node by its tcp/4001 address alone still learns the door from its own
+build: addresses a build lists for a node the user already lists are added to it.
+
 Be honest with the people you give it to about the cost: the node you build in sees
 each new user's peer id and network address, and when they are online. It cannot
 read anything they send (DESIGN §6.4).
@@ -217,6 +228,9 @@ Everything is an environment variable, and none is required. `rendezvous --help`
 | `CONCORD_RELAY_SEED` | random | 32-byte hex seed fixing the node's identity. Set it, keep it. |
 | `CONCORD_PUBLIC_HOST` | — | DNS name to advertise, so the printed address survives an IP change. |
 | `CONCORD_GUEST_PORT` | `8080` | Plain-HTTP port of the gateway for browser guests joining a meeting with no install, and for the TURN credentials. It always runs. Guest links point at `https://` plus the DNS name in the rendezvous address, so something must terminate TLS on port 443 of that name and forward here. |
+| `CONCORD_P2P_WS_PORT` | `4002` | Loopback port of the node's libp2p WebSocket listener. The gateway hands every WebSocket upgrade for `/` to it: the HTTPS door for networks that pass nothing else. |
+| `CONCORD_P2P_WS_PUBLIC_PORT` | `443` | Port of the TLS front devices dial for the door, in the address the node announces. |
+| `CONCORD_P2P_WS_ADDR` | — | The whole multiaddr to announce for the door instead (a node behind some other front). |
 | `CONCORD_GIF_KEY` | off | Enables GIF search through this node. Without it the picker says the feature is unavailable. |
 | `CONCORD_GIF_PROVIDER` | `giphy` | `giphy` or `tenor`. Tenor's public API was decommissioned in June 2026; it is kept for self-hosted mirrors. |
 | `CONCORD_GIF_BASE` | the provider's API | API base URL, for a self-hosted mirror. |

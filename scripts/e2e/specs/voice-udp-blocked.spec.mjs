@@ -8,7 +8,14 @@
 // Meaningful only under a real UDP block: `make e2e-udp-blocked` runs it in a
 // network namespace whose firewall drops all UDP (scripts/e2e/udp-blocked.sh)
 // and sets E2E_UDP_BLOCKED=1. Without that the spec only says so and passes.
+//
+// `make e2e-https-only` runs it on a harsher network still: nothing out but
+// tcp/443. The rendezvous answers only there, on its guest gateway, and the
+// cores reach it by a libp2p WebSocket the gateway hands to the node
+// (cmd/rendezvous/p2pws.go); no core can dial another directly, so the two
+// meet through the rendezvous's relay, and the call's member relay rides that.
 import dgram from "node:dgram";
+import net from "node:net";
 import { test } from "../harness.mjs";
 
 const bar = (app) => app.page.locator(".voice-bar");
@@ -23,6 +30,19 @@ const udpBlocked = () =>
       s.close();
       resolve(!!err);
     });
+  });
+
+// True when a TCP connection to host:port does not open within 2 s.
+const tcpUnreachable = (host, port) =>
+  new Promise((resolve) => {
+    const c = net.connect({ host, port });
+    const done = (v) => {
+      c.destroy();
+      resolve(v);
+    };
+    c.setTimeout(2000, () => done(true));
+    c.once("connect", () => done(false));
+    c.once("error", () => done(true));
   });
 
 const paths = (app) =>
@@ -42,12 +62,18 @@ const paths = (app) =>
     return out;
   });
 
-test("UDP blocked everywhere: a 1:1 call connects through the member relay over TCP", async ({ world, assert, waitFor, sleep, step }) => {
+test("no UDP (and, under https-only, nothing but tcp/443 behind a NAT): a 1:1 call connects through the member relay over TCP", async ({ world, assert, waitFor, sleep, step }) => {
   if (process.env.E2E_UDP_BLOCKED !== "1") {
     step("not under a UDP block (run it with `make e2e-udp-blocked`): nothing to check");
     return;
   }
   assert.ok(await udpBlocked(), "the namespace's firewall drops UDP");
+  if (process.env.E2E_HTTPS_ONLY === "1") {
+    const rawPort = Number(process.env.E2E_BASE_PORT || 47300);
+    assert.ok(await tcpUnreachable(process.env.E2E_RDV_WS_HOST, rawPort), "the rendezvous's libp2p port is out of reach");
+    assert.match(world.bootstrap, /\/tcp\/443\/ws\//, "the cores know the rendezvous only by its HTTPS door");
+    step(`HTTPS only: the cores bootstrap from ${world.bootstrap}`);
+  }
 
   const [alice, bashir] = await world.peers(2);
   await world.guild({ name: "Guest Wi-Fi", members: [alice, bashir] });

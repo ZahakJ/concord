@@ -229,7 +229,7 @@ func serveGuestGateway(ctx context.Context, h host.Host, ts *turnServer) {
 		mux.HandleFunc("/turn", ts.handleTURNCreds)
 	}
 
-	srv := guestServer(":"+port, mux)
+	srv := guestServer(":"+port, withP2PWS("127.0.0.1:"+p2pWSPort(), mux))
 	go func() {
 		<-ctx.Done()
 		_ = srv.Close()
