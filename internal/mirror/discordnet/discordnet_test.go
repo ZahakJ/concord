@@ -29,6 +29,10 @@ type fakeClient struct {
 	rolesErr error
 	chans    []discord.Channel
 	one      map[string]error // Message: the error for an id; absent, the message
+	pinned   []discord.Message
+	active   []discord.Channel
+	reacts   []discord.Reaction // on what Message answers
+	thread   map[string]discord.Channel
 }
 
 func (f *fakeClient) Message(_ context.Context, ch, id string) (*discord.Message, error) {
@@ -37,6 +41,7 @@ func (f *fakeClient) Message(_ context.Context, ch, id string) (*discord.Message
 	}
 	m := dmsg(id, 0, userID, "here")
 	m.ChannelID = ch
+	m.Reactions = f.reacts
 	return &m, nil
 }
 func (f *fakeClient) GuildRoles(context.Context, string) ([]discord.Role, error) {
@@ -56,7 +61,17 @@ func (f *fakeClient) GuildChannels(context.Context, string) ([]discord.Channel, 
 	return []discord.Channel{{ID: room, GuildID: space, Name: "general"}}, nil
 }
 func (f *fakeClient) Channel(_ context.Context, id string) (*discord.Channel, error) {
+	if c, ok := f.thread[id]; ok {
+		return &c, nil
+	}
 	return &discord.Channel{ID: id, GuildID: space, LastMessage: "1300000000000000009"}, nil
+}
+func (f *fakeClient) Pins(context.Context, string) ([]discord.Message, error) { return f.pinned, nil }
+func (f *fakeClient) ActiveThreads(context.Context, string) ([]discord.Channel, error) {
+	return f.active, nil
+}
+func (f *fakeClient) ArchivedThreads(context.Context, string, string) ([]discord.Channel, bool, error) {
+	return nil, false, nil
 }
 func (f *fakeClient) Messages(context.Context, string, string, int) ([]discord.Message, error) {
 	return f.msgs, nil

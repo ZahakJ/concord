@@ -196,7 +196,7 @@ func TestNewDiscordChannelsReported(t *testing.T) {
 		{ID: "1300000000000000902", Name: "staff", Kind: "text", Private: true},
 		{ID: "1300000000000000903", Name: "declined", Kind: "text"},
 		{ID: "1300000000000000904", Name: "Voice", Kind: ""},
-		{ID: "1300000000000000905", Name: "help", Kind: "forum"},
+		{ID: "1300000000000000905", Name: "help", Kind: "forum", Tags: []string{"Bug", " Bug", "Idea\u202e"}},
 		{ID: "1300000000000000906", Name: "news‮", Kind: "announcement"},
 	}
 	start(t, w.runner(t))
@@ -208,8 +208,10 @@ func TestNewDiscordChannelsReported(t *testing.T) {
 	w.core.mu.Lock()
 	got := w.core.status.New
 	w.core.mu.Unlock()
-	if len(got) != 3 || got[0].Name != "exam-prep" || got[1].Remote != "1300000000000000902" || !got[1].Private ||
-		got[2].Kind != "announcement" || got[2].Name != "news" {
+	// A forum is offered since S6, with its tags cleaned.
+	if len(got) != 4 || got[0].Name != "exam-prep" || got[1].Remote != "1300000000000000902" || !got[1].Private ||
+		got[2].Kind != "forum" || !slices.Equal(got[2].Tags, []string{"Bug", "Idea"}) ||
+		got[3].Kind != "announcement" || got[3].Name != "news" {
 		t.Fatalf("new rooms: %+v", got)
 	}
 }
