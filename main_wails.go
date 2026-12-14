@@ -89,6 +89,9 @@ func main() {
 	// Clear the parked binary from a completed self-update, if any.
 	bridge.CleanupOldBinary()
 	b := bridge.New(context.Background())
+	// A restart (an update's Restart now) hands its unlock across the exec
+	// (internal/bridge/unlockcarry.go).
+	b.ClaimCarriedUnlock()
 	if joinLink != "" && b.HoldJoinCode(joinLink) {
 		fmt.Fprintln(os.Stderr, "concord: holding a join link from this launch")
 	}

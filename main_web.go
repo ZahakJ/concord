@@ -268,7 +268,11 @@ func main() {
 	// stays signed in across a self-update's re-exec (same environment). Runs
 	// after the listener is up so the UI can watch it happen; the passphrase
 	// and its error text never reach the log, only whether it worked.
-	if pf := os.Getenv("CONCORD_PASSPHRASE_FILE"); pf != "" {
+	// A restart (an update's Restart now) hands its unlock across the exec
+	// (internal/bridge/unlockcarry.go); claimed before anything is served, so
+	// the page that pressed Restart comes back to an unlocked node.
+	carried := srv.Bridge().ClaimCarriedUnlock()
+	if pf := os.Getenv("CONCORD_PASSPHRASE_FILE"); pf != "" && !carried {
 		go func() {
 			pass, err := readPassphraseFile(pf)
 			if err != nil {
