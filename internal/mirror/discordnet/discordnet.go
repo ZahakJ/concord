@@ -434,8 +434,8 @@ func (a *Adapter) convert(e discord.Event, self string) []mirror.Event {
 }
 
 // counts are a message's reactions as a tally counts them: per emoji, the
-// bot's own left out (it reacts only to relay, 8.x), a custom emoji by its
-// name as the pack spells it.
+// bot's own left out (with two-way it reacts on Discord only to relay what
+// members here do), a custom emoji by its name as the pack spells it.
 func counts(rs []discord.Reaction) map[string]int {
 	out := map[string]int{}
 	for _, r := range rs {
