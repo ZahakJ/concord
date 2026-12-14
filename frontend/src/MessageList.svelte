@@ -49,6 +49,7 @@
     toggleMemberPanel,
     postParentOf,
     setPref,
+    appLocale,
   } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { PERM, has } from "./lib/perms.js";
@@ -217,7 +218,7 @@
 
   function fmtTime(iso) {
     try {
-      return new Date(iso).toLocaleString([], {
+      return new Date(iso).toLocaleString(appLocale(), {
         month: "short",
         day: "numeric",
         hour: "2-digit",
@@ -1373,13 +1374,13 @@
     }
   }
 
-  const fmtDay = (day) => dayLabel(day);
+  const fmtDay = (day) => dayLabel(day, new Date(), appLocale());
 
   // Missed-call lines carry their own small timestamp (regular messages get
   // theirs from Message.svelte; system join notices don't need one).
   function fmtCallTime(iso) {
     try {
-      return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...clockOpts() });
+      return new Date(iso).toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() });
     } catch {
       return "";
     }
@@ -1486,7 +1487,7 @@
       nameOf: (m) => nameFor(m.sender, m.senderName),
       timeOf: (t) => {
         const d = new Date(t);
-        return Number.isNaN(d.getTime()) ? "" : d.toLocaleString([], opts);
+        return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(appLocale(), opts);
       },
     });
   }

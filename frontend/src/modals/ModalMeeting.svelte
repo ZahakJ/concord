@@ -10,7 +10,7 @@
   import Switch from "../Switch.svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
-  import { S, flash } from "../lib/state.svelte.js";
+  import { S, flash, appLocale } from "../lib/state.svelte.js";
   import { haptic } from "../lib/touch.js";
 
   // reopened: brought back from the call's menu after the first dialog was
@@ -42,7 +42,7 @@
   // "can I send this to next week's meeting?" question that "in 7 days" doesn't.
   const expiryText = $derived(
     expiresAt
-      ? new Date(expiresAt).toLocaleString(undefined, {
+      ? new Date(expiresAt).toLocaleString(appLocale(), {
           weekday: "short",
           day: "numeric",
           month: "short",

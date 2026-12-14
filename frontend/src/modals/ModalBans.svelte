@@ -5,7 +5,7 @@
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
-  import { S, refreshRightPanel, flash } from "../lib/state.svelte.js";
+  import { S, refreshRightPanel, flash, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
 
   let { onClose } = $props();
@@ -23,7 +23,7 @@
   const banLine = (b) =>
     ["Banned", b.at ? when(b.at) : "", b.byName ? `by ${b.byName}` : ""].filter(Boolean).join(" ");
   const when = (ms) =>
-    ms ? new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+    ms ? new Date(ms).toLocaleDateString(appLocale(), { year: "numeric", month: "short", day: "numeric" }) : "";
 
   const rows = $derived.by(() => {
     const needle = q.trim().toLowerCase();

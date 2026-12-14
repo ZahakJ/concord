@@ -14,6 +14,8 @@
 // saving change; adding 7×86400 seconds to a timestamp gets that wrong twice a
 // year, so the walk steps the DATE and lets the clock come out where it may.
 
+import { numLocale } from "./numerals.js";
+
 export const REPEATS = [
   { id: "", label: "Never", short: "" },
   { id: "daily", label: "Every day", short: "daily" },
@@ -33,7 +35,7 @@ export function repeatLabel(rule) {
 
 // repeatSentence is the line a card prints under the time: "Repeats weekly",
 // and the end if there is one.
-export function repeatSentence(ev, locale) {
+export function repeatSentence(ev, locale = numLocale()) {
   const r = REPEATS.find((x) => x.id === ev?.repeat);
   if (!r || !r.id) return "";
   let s = `Repeats ${r.short}`;

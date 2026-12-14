@@ -120,6 +120,7 @@
     keySurface,
     focusComposer,
     tintFor,
+    appLocale,
   } from "./lib/state.svelte.js";
   import { clampToBytes, TITLE_MAX_BYTES } from "./lib/postdraft.js";
   import { humanError } from "./lib/errors.js";
@@ -1418,7 +1419,7 @@
   {#if compact || gameAside || emote}
     <span
       class="gutter-time muted"
-      use:tooltip={{ text: new Date(m.sent).toLocaleString() }}>{fmtTime(m.sent)}</span
+      use:tooltip={{ text: new Date(m.sent).toLocaleString(appLocale()) }}>{fmtTime(m.sent)}</span
     >
   {:else}
     {#if guest}
@@ -1524,7 +1525,7 @@
         {/if}
         <span
           class="muted time"
-          use:tooltip={{ text: mirror ? mirrorStamp : new Date(m.sent).toLocaleString() }}>{fmtTime(mirror ? originalTime(m).toISOString() : m.sent)}</span
+          use:tooltip={{ text: mirror ? mirrorStamp : new Date(m.sent).toLocaleString(appLocale()) }}>{fmtTime(mirror ? originalTime(m).toISOString() : m.sent)}</span
         >
         {#if m.pinned}<span class="pin-mark" role="img" use:tooltip={"Pinned"} aria-label="Pinned"
             ><Icon name="pin" size={11} /></span
@@ -1841,7 +1842,7 @@
       {#if ephExp}
         <span
           class="eph-hint"
-          use:tooltip={{ text: `Disappears ${new Date(ephExp).toLocaleString()}` }}
+          use:tooltip={{ text: `Disappears ${new Date(ephExp).toLocaleString(appLocale())}` }}
         >
           <Icon name="clock" size={10} /> disappearing
         </span>

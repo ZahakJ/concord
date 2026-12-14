@@ -6,6 +6,8 @@
 // arithmetic safely — but nobody should ever be shown "until 31/12/9999".
 // These helpers are where that date turns back into words.
 
+import { numLocale } from "./numerals.js";
+
 // The minutes value the picker sends for "No end".
 export const MUTE_NO_END = -1;
 
@@ -41,5 +43,5 @@ export function mutedNote(until, now) {
 export function mutedTitle(until) {
   if (muteHasNoEnd(until)) return "Muted until unmuted";
   const t = Number(until);
-  return t > 0 ? `Muted until ${new Date(t * 1000).toLocaleString()}` : "Muted";
+  return t > 0 ? `Muted until ${new Date(t * 1000).toLocaleString(numLocale())}` : "Muted";
 }

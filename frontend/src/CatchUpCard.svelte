@@ -15,6 +15,7 @@
     selectChannel,
     jumpToInboxEntry,
     channelTypeIcon,
+    appLocale,
   } from "./lib/state.svelte.js";
   import { humanAway } from "./lib/digest.js";
   import { plural } from "./lib/plural.js";
@@ -87,7 +88,7 @@
               <Icon name={channelTypeIcon(c.type)} size={11} />
               <span class="cname">{c.name}</span>
               <span class="cnum" class:mention={c.mentions > 0}>
-                {c.count > 99 ? "99+" : c.count}
+                {c.count > 99 ? `${(99).toLocaleString(appLocale())}+` : c.count.toLocaleString(appLocale())}
               </span>
             </button>
           </li>

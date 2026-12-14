@@ -20,6 +20,7 @@
     nameColorFor,
     sendMessage,
     clockOpts,
+    appLocale,
   } from "./lib/state.svelte.js";
   import { haptic } from "./lib/touch.js";
   import { tooltip } from "./lib/tooltip.js";
@@ -111,7 +112,7 @@
   );
   function fmtAt(at) {
     try {
-      return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...clockOpts() });
+      return new Date(at).toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() });
     } catch {
       return "";
     }

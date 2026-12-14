@@ -43,6 +43,7 @@
     nameFor,
     flash,
     openContextMenu,
+    appLocale,
   } from "./lib/state.svelte.js";
   import { PERM, has } from "./lib/perms.js";
   import { loadAttachment } from "./lib/attachments.js";
@@ -887,7 +888,7 @@
                 {/if}
                 {#if unread?.count}
                   <span class="flag new" title="{unread.count} unread">
-                    {unread.count > 99 ? "99+" : unread.count} new
+                    {unread.count > 99 ? `${(99).toLocaleString(appLocale())}+` : unread.count.toLocaleString(appLocale())} new
                   </span>
                 {/if}
               </span>

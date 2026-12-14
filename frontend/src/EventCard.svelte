@@ -9,7 +9,7 @@
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
   import { isNotesLike } from "./lib/notes.js";
-  import { S, nameFor, memberByFpr, flash, openContextMenu, selectGuild, refreshGuilds, jumpToChannel } from "./lib/state.svelte.js";
+  import { S, nameFor, memberByFpr, flash, openContextMenu, selectGuild, refreshGuilds, jumpToChannel, appLocale } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { PERM, has } from "./lib/perms.js";
   import { addReminder } from "./lib/scheduled.svelte.js";
@@ -109,13 +109,13 @@
   const mon = $derived.by(() => {
     const at = new Date(ev.startUnix * 1000);
     const soonish = ev.startUnix * 1000 - Date.now() < 6 * 86400000 && ev.startUnix * 1000 > Date.now() - 86400000;
-    return at.toLocaleDateString([], soonish ? { weekday: "short" } : { month: "short" });
+    return at.toLocaleDateString(appLocale(), soonish ? { weekday: "short" } : { month: "short" });
   });
   const dayN = $derived(new Date(ev.startUnix * 1000).getDate());
   const fmtT = (u) =>
-    new Date(u * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...clockOpts() });
+    new Date(u * 1000).toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit", ...clockOpts() });
   const weekday = $derived(
-    new Date(ev.startUnix * 1000).toLocaleDateString([], { weekday: "long" }),
+    new Date(ev.startUnix * 1000).toLocaleDateString(appLocale(), { weekday: "long" }),
   );
 
   // ---- channel-located events ----
@@ -485,7 +485,7 @@
   {#if bubble !== "time"}
     <div class="date" aria-hidden="true">
       <span class="mon">{mon}</span>
-      <span class="dayn">{dayN}</span>
+      <span class="dayn">{dayN.toLocaleString(appLocale())}</span>
     </div>
   {/if}
   <div class="body">

@@ -9,6 +9,7 @@
 // Times from the backend are UnixNano everywhere (ForumPost.created /
 // .lastActivity and ChannelView.lastActivity all agree), so nothing in this file
 // takes milliseconds. Dividing by 1e6 happens once, in relTime.
+import { numLocale } from "./numerals.js";
 import { ATTACH_RE, FILE_RE, parseAttachTokens } from "./attachments.js";
 import { parsePoll } from "./polls.js";
 import { parseEmbed, EMBED_RE } from "./richembed.js";
@@ -340,7 +341,7 @@ export function relTime(ns, now = Date.now()) {
 // to be the only answer.
 export function absTime(ns) {
   if (!ns) return "";
-  return new Date(ns / 1e6).toLocaleString();
+  return new Date(ns / 1e6).toLocaleString(numLocale());
 }
 
 // ---- generated art -------------------------------------------------------

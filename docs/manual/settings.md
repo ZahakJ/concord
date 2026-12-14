@@ -79,6 +79,7 @@ Earlier versions had fifty packs. If you used one that is gone, Concord switches
 | **Underline links** | Always underline links in messages |
 | **Colour names by role** | Tint names with their top role's color, kept readable |
 | **Clock** | **Automatic** (following your locale), **12-hour** or **24-hour** |
+| **Eastern Arabic digits** | Off by default. On, the times, dates and counts Concord prints use ٠١٢٣٤٥٦٧٨٩; what people write keeps the digits they typed |
 
 ### Layout
 

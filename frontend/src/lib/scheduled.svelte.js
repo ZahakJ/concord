@@ -8,7 +8,7 @@
 // with no window open would alert no one.
 import { api } from "./api.js";
 import { redactNotification, getNotifyMode, trackNotification } from "./notifprivacy.js";
-import { S, flash, jumpToChannel, clockOpts } from "./state.svelte.js";
+import { S, flash, jumpToChannel, clockOpts, appLocale } from "./state.svelte.js";
 import { acct, onAccountOpen } from "./pagestore.js";
 
 const SKEY = "concord.scheduled"; // legacy queue — drained into the backend once
@@ -185,10 +185,10 @@ export function whenLabel(at) {
   if (mins < 60) return `in ${mins}m`;
   const sameDay = d.toDateString() === new Date().toDateString();
   // 12/24h follows the user's clock preference, like every other timestamp.
-  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...clockOpts() });
+  const time = d.toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit", ...clockOpts() });
   if (sameDay) return `today ${time}`;
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
   if (d.toDateString() === tomorrow.toDateString()) return `tomorrow ${time}`;
-  return d.toLocaleDateString([], { month: "short", day: "numeric" }) + ` ${time}`;
+  return d.toLocaleDateString(appLocale(), { month: "short", day: "numeric" }) + ` ${time}`;
 }

@@ -102,6 +102,7 @@
     openGuildHub,
     leaveGuildLabel,
     confirmLeaveGuild,
+    appLocale,
   } from "./lib/state.svelte.js";
   import { confirmClaimOwnership } from "./lib/ownership.svelte.js";
   import { requestPermission } from "./lib/notify.js";
@@ -621,10 +622,10 @@
     const now = new Date();
     const days = Math.floor((now.setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
     try {
-      if (days <= 0) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...clockOpts() });
+      if (days <= 0) return d.toLocaleTimeString(appLocale(), { hour: "numeric", minute: "2-digit", ...clockOpts() });
       if (days === 1) return "Yesterday";
-      if (days < 7) return d.toLocaleDateString([], { weekday: "short" });
-      return d.toLocaleDateString([], { month: "short", day: "numeric" });
+      if (days < 7) return d.toLocaleDateString(appLocale(), { weekday: "short" });
+      return d.toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
     } catch {
       return "";
     }

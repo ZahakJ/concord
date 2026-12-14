@@ -3,6 +3,7 @@
 // account is checked by the core against the account's signature and is never
 // a notice in the chat (internal/app/devicewatch.go); this is where it shows.
 
+import { numLocale } from "./numerals.js";
 import { oneLine } from "./systemnote.js";
 
 // deviceLine: one short line, or "" when there is nothing worth a line.
@@ -19,7 +20,7 @@ export function deviceLine(view, now = Date.now()) {
   if (!at) return `${head} · ${name} added`;
   const d = new Date(at);
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  const day = d.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" });
+  const day = d.toLocaleDateString(numLocale(), sameYear ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" });
   return `${head} · ${name} added ${day}`;
 }
 

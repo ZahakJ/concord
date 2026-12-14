@@ -14,6 +14,9 @@
 // The token is shaped like the disappearing-message one (ephemeral.svelte.js) —
 // a markdown link the renderer strips — because that shape is already proven to
 // survive the round trip through the store and the wire.
+
+import { numLocale } from "./numerals.js";
+
 export const TS_RE = /\[ts\]\(concord:\/\/ts\/v1\/(\d{9,12})\)/;
 
 // stampTimestamp seals the current moment into the content. Epoch SECONDS, to
@@ -44,7 +47,7 @@ export function stripTimestamp(content) {
 // a message whose day is already established by the feed's date divider.
 export function sealShort(ms, clock = {}) {
   try {
-    return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...clock });
+    return new Date(ms).toLocaleTimeString(numLocale(), { hour: "2-digit", minute: "2-digit", ...clock });
   } catch {
     return "";
   }
@@ -54,7 +57,7 @@ export function sealShort(ms, clock = {}) {
 // since a sealed time is one someone may need to quote exactly.
 export function sealFull(ms, clock = {}) {
   try {
-    return new Date(ms).toLocaleString([], {
+    return new Date(ms).toLocaleString(numLocale(), {
       weekday: "short",
       month: "short",
       day: "numeric",
@@ -98,14 +101,14 @@ export function shortWhen(ms, clock = {}, now = Date.now()) {
     const d = new Date(ms);
     // The feed's own clock (fmtClock): "7:15", not "07:15". A phone's message
     // sheet titled "Mira · 07:15" over a row that said "7:15" was two clocks.
-    const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...clock });
+    const t = d.toLocaleTimeString(numLocale(), { hour: "numeric", minute: "2-digit", ...clock });
     const days = Math.floor(
       (new Date(now).setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000,
     );
     if (days <= 0) return t;
     if (days === 1) return `Yesterday ${t}`;
-    if (days < 7) return `${d.toLocaleDateString([], { weekday: "short" })} ${t}`;
-    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    if (days < 7) return `${d.toLocaleDateString(numLocale(), { weekday: "short" })} ${t}`;
+    return d.toLocaleDateString(numLocale(), { month: "short", day: "numeric" });
   } catch {
     return "";
   }

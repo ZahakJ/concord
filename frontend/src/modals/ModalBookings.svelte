@@ -15,7 +15,7 @@
   import SettingRow from "./SettingRow.svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
-  import { flash } from "../lib/state.svelte.js";
+  import { flash, appLocale } from "../lib/state.svelte.js";
 
   let { onClose } = $props();
 
@@ -124,7 +124,7 @@
     }
   }
 
-  const whenFmt = new Intl.DateTimeFormat(undefined, {
+  const whenFmt = new Intl.DateTimeFormat(appLocale(), {
     weekday: "short",
     month: "short",
     day: "numeric",

@@ -11,6 +11,8 @@
 // The one rule worth stating: nothing here rounds in the flattering direction.
 // A policy that leaves forty gigabytes behind says forty gigabytes.
 
+import { numLocale } from "./numerals.js";
+
 // ---- sizes and counts -----------------------------------------------------
 
 // fmtBytes matches the backend's humanBytes so the same file is never "1.4 MB"
@@ -27,7 +29,7 @@ export function fmtBytes(n) {
 // ungrouped one is unreadable at a glance, which is the only glance this screen
 // gets.
 export function fmtCount(n) {
-  return (Number(n) || 0).toLocaleString();
+  return (Number(n) || 0).toLocaleString(numLocale());
 }
 
 // ---- dates ----------------------------------------------------------------
@@ -42,14 +44,14 @@ export function monthLabel(nano) {
   if (!nano) return "";
   const d = new Date(msOf(nano));
   if (isNaN(d)) return "";
-  return d.toLocaleDateString([], { month: "short", year: "numeric" });
+  return d.toLocaleDateString(numLocale(), { month: "short", year: "numeric" });
 }
 
 export function dayLabel(nano) {
   if (!nano) return "";
   const d = new Date(msOf(nano));
   if (isNaN(d)) return "";
-  return d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+  return d.toLocaleDateString(numLocale(), { year: "numeric", month: "short", day: "numeric" });
 }
 
 // rangeLabel is the span a channel or an archive covers: "Jan 2019 – Aug 2026",

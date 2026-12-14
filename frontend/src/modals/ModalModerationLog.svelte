@@ -16,7 +16,7 @@
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
   import EmptyState from "../EmptyState.svelte";
-  import { S, flash, activeGuild, nameInk, faceFor } from "../lib/state.svelte.js";
+  import { S, flash, activeGuild, nameInk, faceFor, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { tooltip } from "../lib/tooltip.js";
   import { plural } from "../lib/plural.js";
@@ -90,7 +90,7 @@
   // time, so both are always shown rather than the feed's relative wording.
   const stamp = (ms) =>
     ms
-      ? new Date(ms).toLocaleString(undefined, {
+      ? new Date(ms).toLocaleString(appLocale(), {
           dateStyle: "medium",
           timeStyle: "short",
         })
