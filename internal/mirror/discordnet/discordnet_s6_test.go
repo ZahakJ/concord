@@ -50,7 +50,7 @@ func TestThreadEventsCarryTheirRoom(t *testing.T) {
 	inThread := dmsg("1300000000000000020", typeDefault, userID, "it crashes")
 	inThread.ChannelID = threadID
 	f := &fakeClient{
-		chans: []discord.Channel{{ID: room, GuildID: space, Name: "general"}, forum},
+		chans:  []discord.Channel{{ID: room, GuildID: space, Name: "general"}, forum},
 		thread: map[string]discord.Channel{threadID: thread},
 		events: []discord.Event{
 			{Type: "THREAD_CREATE", Data: raw(t, thread)},
