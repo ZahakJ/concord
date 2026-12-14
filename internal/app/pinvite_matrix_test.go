@@ -148,8 +148,15 @@ func TestPinvMatrixClaimRacingInvite(t *testing.T) {
 
 	// Raced for real: the owner confirming a claim while an invite's consent
 	// arrives. Whatever the order, never two keys linked and never a silent
-	// winner over a link that was there first.
-	for i := 0; i < 40; i++ {
+	// winner over a link that was there first. Every round starts a cast of
+	// its own, two seconds under the race detector unloaded and far more
+	// beside the rest of the package: a round count past what finds the race
+	// is what pushed the full -race run past its hour.
+	rounds := 16
+	if testing.Short() {
+		rounds = 6
+	}
+	for i := 0; i < rounds; i++ {
 		d := newPinvCast(t)
 		cl := d.claim(t, d.b, 0, "ada")
 		sd, _ := d.mint(t, "100")
