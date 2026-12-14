@@ -298,12 +298,23 @@ func EstimateChatImport(stats *Stats, policy Policy) Estimate {
 		// A voice channel imports as structure and carries no history; counting
 		// its messages as "skipped by policy" would be a lie, since there are
 		// none to skip.
-		if ChannelTypeOf(c.Type) == "voice" {
+		// A cloned server's voice room is the exception: the import takes the
+		// text chat its exporter read (Benzene's #salon, 1,455 messages), so
+		// it is estimated like any channel.
+		if ChannelTypeOf(c.Type) == "voice" && (stats.Sidecar == nil || c.Messages == 0) {
 			est.SkippedByPolicy += c.Messages
 			continue
 		}
 
 		ce, plain := estimateChannel(c, policy)
+		// A clone stores, on each message, the roles its author held, as
+		// this guild's role ids (chunk field "g"). Benzene's history was
+		// two and a half times its projection without them.
+		if perMsg := rolePlainBytesPerMessage(stats.Sidecar); perMsg > 0 && ce.Messages > 0 {
+			extra := ce.Messages * perMsg
+			plain += extra
+			ce.ChunkBytes += int64(float64(extra) / GzipRatio)
+		}
 		est.SkippedByPolicy += c.Messages - ce.Messages
 		if ce.Messages == 0 {
 			continue
@@ -607,4 +618,25 @@ func NormalizePolicy(p Policy) Policy {
 	p.Source = strings.TrimSpace(p.Source)
 	p.Description = strings.TrimSpace(p.Description)
 	return p
+}
+
+// rolePlainBytesPerMessage is what the roles field adds to an archived
+// message of a cloned server, averaged over the sidecar's members: `,"g":[`
+// and `]`, and a quoted 32-character role id and its comma per role. 0 when
+// there is no sidecar or nobody holds a role.
+func rolePlainBytesPerMessage(sc *Sidecar) int64 {
+	if sc == nil || len(sc.Members) == 0 {
+		return 0
+	}
+	var roles, holders int64
+	for _, m := range sc.Members {
+		if n := int64(len(m.Roles)); n > 0 {
+			roles += n
+			holders++
+		}
+	}
+	if holders == 0 {
+		return 0
+	}
+	return 7 + 35*roles/holders
 }

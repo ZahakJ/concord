@@ -155,14 +155,31 @@ export function policyFor(ui) {
   return p;
 }
 
+// sameExport reports whether the export being imported is the server the
+// guild's archive came from: the archive's label starts with the export's
+// server name, as the wizard fills it in ("Benzene, imported 13 December").
+export function sameExport(chronicle, exportGuild) {
+  const g = String(exportGuild || "").trim();
+  return !!chronicle && !!g && String(chronicle.source || "").startsWith(g);
+}
+
 // replaceNotice is what the last step says when the guild already carries an
 // archive. A guild holds one, an import replaces it, and the core refuses to
 // unless the request says so; the wizard says so only after showing this.
-export function replaceNotice(chronicle) {
+//
+// Importing the same server again updates the archive in place: the channels
+// and threads are matched by name and reused, nothing is made twice, and a
+// file the archive already holds is kept rather than stored again. Only a
+// different export leaves the first one's channels behind without history.
+export function replaceNotice(chronicle, exportGuild = "") {
   if (!chronicle) return "";
   const name = chronicle.source || "an imported archive";
   const n = chronicle.messages || 0;
-  return `This guild already carries “${name}” (${fmtCount(n)} ${n === 1 ? "message" : "messages"}). Importing replaces it: that history stops being readable here, and the channels it created stay, empty of it.`;
+  const has = `This guild already carries “${name}” (${fmtCount(n)} ${n === 1 ? "message" : "messages"}).`;
+  if (sameExport(chronicle, exportGuild)) {
+    return `${has} Importing the same server again updates it in place: its channels and threads are reused, nothing is made twice, and files already here are kept rather than stored again.`;
+  }
+  return `${has} Importing replaces it: that history stops being readable here, and the channels it created stay, empty of it.`;
 }
 
 // ---- the estimate line ----------------------------------------------------
@@ -416,6 +433,8 @@ export function resultLines(res) {
   ];
   if (res.attachmentsSealed > 0)
     out.push(`${fmtCount(res.attachmentsSealed)} attachments · ${fmtBytes(res.attachmentBytesSealed)}`);
+  if (res.attachmentsReused > 0)
+    out.push(`${fmtCount(res.attachmentsReused)} of them already here from the earlier import, kept rather than stored again`);
   if (res.placeholders > 0) out.push(`${fmtCount(res.placeholders)} files named but not carried`);
   if (res.emojiImported > 0) out.push(`${fmtCount(res.emojiImported)} custom emoji`);
   if (res.skippedByPolicy > 0) out.push(`${fmtCount(res.skippedByPolicy)} left out by the policy`);

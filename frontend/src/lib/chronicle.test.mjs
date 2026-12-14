@@ -19,6 +19,7 @@ import {
   resultLines,
   billNotes,
   replaceNotice,
+  sameExport,
   splitPlaceholders,
   foldName,
   channelTypeOf,
@@ -337,6 +338,16 @@ ok(
   ok(!diskShort({ diskNeeded: 2 * GB, diskFree: -1 }), "unknown free space does not refuse");
   ok(/only/.test(diskLine({ diskNeeded: 20 * GB, diskFree: 5 * GB })), "the line says how short it is");
   ok(diskLine({}) === "", "no estimate, no line");
+}
+
+// The same server imported again is an update in place, and says so.
+{
+  const arc = { source: "Benzene, imported 13 December 2026", messages: 694381 };
+  ok(sameExport(arc, "Benzene"), "the same server is recognised");
+  ok(!sameExport(arc, "Other"), "another server is not");
+  const same = replaceNotice(arc, "Benzene");
+  ok(/updates it in place/.test(same) && /reused/.test(same) && !/empty of it/.test(same), "the update says what it does");
+  ok(/empty of it/.test(replaceNotice(arc, "Other")), "a different export still warns");
 }
 
 console.log(fails ? `chronicle.js: ${fails} FAILED` : "chronicle.js: all tests passed");
