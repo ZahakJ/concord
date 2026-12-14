@@ -1,6 +1,7 @@
 <script>
   import { insets } from "./lib/kbinset.js";
   import { own } from "./lib/lookup.js";
+  import { platform, selfUpdateAllowed } from "./lib/installsource.js";
   import CallHero from "./CallHero.svelte";
   import { lingeringOwnDevice } from "./lib/callflow.js";
   import { setNotifyMode } from "./lib/notifprivacy.js";
@@ -245,6 +246,7 @@
     invite: () => import("./modals/ModalInvite.svelte"),
     confirm: () => import("./modals/ConfirmDialog.svelte"),
     verify: () => import("./modals/ModalVerify.svelte"),
+    update: () => import("./modals/ModalUpdate.svelte"),
   };
 
   // The component for whatever S.modal names, or null while it is arriving.
@@ -982,8 +984,10 @@
       tryBioGate();
     });
     noteBoot(); // which run of the core this page started on (lib/state.svelte.js)
-    // Skip the self-update check on mobile — the app stores own updates there.
+    // Skip the self-update check where a store owns updates (iOS, a Play
+    // install); a sideloaded Android copy updates itself (ModalUpdate).
     if (!window.Capacitor) checkForUpdate(); // fire-and-forget; works on the login screen too
+    else if (platform() === "android") selfUpdateAllowed().then((ok) => ok && checkForUpdate());
     initDeepLinks(); // concord:// links (QR scanned with the OS camera)
     // Hardware back and the resume/pause hooks must exist from the FIRST frame:
     // the login and device-linking screens are where a stray back press used to

@@ -13,6 +13,7 @@
   import { bioState, bioMessage, enableBiometric, unlockWithBiometric } from "./lib/biometric.js";
   import { passphraseUsed, fingerprintUsed } from "./lib/passnudge.js";
   import { finishUnlock } from "./lib/unlock.js";
+  import { readRestartNote } from "./lib/updatestage.js";
   import { strandedChoice, lockNotice, erasedAfterUnlink, eraseUnfinished, quitApp, quitClosed } from "./lib/strandeddata.js";
   import { foundName, keepTypedArgs, restoreStep } from "./lib/restoreprofile.js";
   import { eraseWordMatches, replaceEraseLabel, replaceEraseReady } from "./lib/eraseword.js";
@@ -420,6 +421,9 @@
     try {
       const v = sessionStorage.getItem("concord.sessionEnded");
       sessionStorage.removeItem("concord.sessionEnded");
+      // A restart into an update leaves a timestamped note (lib/appupdate.js);
+      // it explains this screen only right after that restart.
+      if (v?.startsWith("updated:")) return readRestartNote(v) ? "updated" : "";
       return v === "1" ? "unlinked" : v || "";
     } catch {
       return "";
@@ -1140,6 +1144,10 @@
           erased. What is on this device now stays as it is.
         {:else if endedReason === "wiped"}
           Everything on this device was deleted from another Concord window.
+        {:else if endedReason === "updated"}
+          Concord restarted to finish its update, and this time it could not keep
+          you unlocked across the restart. Enter your passphrase to carry on where
+          you were.
         {:else if endedReason === "signed-out"}
           You signed out in another Concord window. Unlock to carry on — you'll
           land where you were.
