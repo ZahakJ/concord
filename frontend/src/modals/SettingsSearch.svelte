@@ -1,4 +1,5 @@
 <script>
+  import { NoResults } from "../lib/kit/index.js";
   // Search across every setting, in the rail on a desktop and at the top of the
   // settings list on a phone. One box, results under it, a pick goes to the
   // page and lights the row (lib/settingsearch.js does the landing).
@@ -105,7 +106,7 @@
       aria-expanded={!!query}
       aria-controls={listId}
       aria-activedescendant={query && results.length ? `${listId}-${active}` : undefined}
-      placeholder={variant === "hero" ? "Search settings — try “dark mode” or “ringtone”" : "Search settings"}
+      placeholder="Search settings"
       autocomplete="off"
       spellcheck="false"
       enterkeyhint="go"
@@ -143,7 +144,7 @@
       {/each}
     </ul>
     {#if !results.length}
-      <p class="none" role="status">Nothing in Settings matches “{query}”.</p>
+      <NoResults {query} onClear={() => ((query = ""), input?.focus())} />
     {/if}
   {/if}
 </div>
@@ -279,13 +280,6 @@
     color: var(--text-muted);
     line-height: 1.3;
   }
-  .none {
-    margin: 0;
-    padding: var(--sp-2);
-    font-size: var(--fs-compact);
-    color: var(--text-muted);
-    line-height: 1.45;
-  }
 
   /* The phone gets the same box as the overview, 48px for a thumb. */
   /* The overview: the box is the first thing on the page and is drawn like it,
@@ -295,10 +289,11 @@
     height: 48px;
     padding: 0 var(--sp-3) 0 var(--sp-4);
     gap: var(--sp-3);
-    border-radius: var(--radius-lg);
+    /* The kit's search field: its radius, flat (docs/SETTINGS-DESIGN.md). */
+    border-radius: var(--radius-md);
     background: var(--bg-input);
     border-color: var(--border);
-    box-shadow: 0 1px 2px color-mix(in srgb, #000 8%, transparent);
+    box-shadow: none;
   }
   .set-search.hero .box input,
   .set-search.page .box input {
