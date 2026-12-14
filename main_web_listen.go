@@ -204,7 +204,7 @@ func serveLaunchSocket(runDir, addr string, mint func() string) (path string, st
 	if !ownedBy(fi, launchOwnerUID()) {
 		return "", nil, fmt.Errorf("%s belongs to another user; refusing to serve the launch socket from it", dir)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := restrictMode(dir, 0o700); err != nil {
 		return "", nil, err
 	}
 	name := strings.NewReplacer(":", "_", "/", "_", "[", "", "]", "").Replace(addr)
@@ -216,7 +216,7 @@ func serveLaunchSocket(runDir, addr string, mint func() string) (path string, st
 	if err != nil {
 		return "", nil, err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := restrictMode(path, 0o600); err != nil {
 		ln.Close()
 		return "", nil, err
 	}
