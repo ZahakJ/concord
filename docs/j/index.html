@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-wC89SMrhqKck6WM9rrz8rNpgi3y5Xhn8r7v3Rl58UFI='; style-src 'sha256-E5bPxe76nKL0KUGrJLx4usZHYbn6iI1e5pXKWS2Du+g='; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<title>A personal invite to Concord</title>
+<style>
+:root{--bg:#f6f4ef;--card:#fffdf8;--text:#1c1f22;--muted:#5d6266;--line:#e4dfd4;--accent:#0f7a6c;--accent-text:#fff;--soft:#e9f2ef;--warn:#8a5a00;--warn-soft:#fbf1dc}
+@media (prefers-color-scheme:dark){:root{--bg:#141618;--card:#1c1f22;--text:#ecebe6;--muted:#a3a7a9;--line:#2c3033;--accent:#3cc0a8;--accent-text:#0c1513;--soft:#1d2a27;--warn:#f0c46a;--warn-soft:#2b2416}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:30rem;margin:0 auto;padding:max(2rem,env(safe-area-inset-top)) 1.25rem 3rem}
+.mark{display:flex;align-items:center;gap:.6rem;font-weight:600;letter-spacing:.01em;color:var(--muted);font-size:.95rem}
+.mark svg{width:28px;height:28px}
+h1{font-size:1.65rem;line-height:1.25;margin:1.6rem 0 .4rem;font-weight:650;overflow-wrap:anywhere}
+.lede{margin:0 0 1.6rem;color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.1rem 1.15rem;margin:0 0 .9rem}
+.step{display:flex;gap:.9rem;align-items:flex-start}
+.num{flex:none;width:1.75rem;height:1.75rem;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--accent);font-weight:650;font-size:.9rem}
+.body{flex:1;min-width:0}
+.body h2{margin:.1rem 0 .6rem;font-size:1.05rem;font-weight:620}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-height:2.75rem;padding:.55rem 1.1rem;border-radius:999px;border:1px solid transparent;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
+.primary{background:var(--accent);color:var(--accent-text)}
+.ghost{background:transparent;color:var(--text);border-color:var(--line)}
+.btn:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:2px}
+.others{margin:.7rem 0 0;font-size:.9rem;color:var(--muted)}
+.others a{color:var(--accent)}
+.note{font-size:.9rem;color:var(--muted);margin:.6rem 0 0}
+.warn{background:var(--warn-soft);color:var(--warn);border-radius:12px;padding:.75rem .9rem;font-size:.95rem;margin:0 0 .9rem}
+.copy{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}
+.foot{margin-top:2rem;font-size:.82rem;color:var(--muted)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <div class="mark">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 16a5 5 0 0 1 10 0M8 16a8 8 0 0 1 16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg>
+    Concord
+  </div>
+
+  <section id="ok" hidden>
+    <h1>You have a personal invite to <span id="guild"></span></h1>
+    <p class="lede" id="until"></p>
+
+    <div class="warn" id="ios" hidden>Concord is not on iPhone yet. Open this invite on a computer or an Android phone.<span id="ios-until"></span></div>
+    <div class="warn" id="late" hidden>The date on this invite has passed, so it may no longer work. If it does not, ask whoever sent it for a new one.</div>
+
+    <div class="card step" id="get">
+      <span class="num">1</span>
+      <div class="body">
+        <h2>Get Concord</h2>
+        <a class="btn ghost" id="dl" href="https://github.com/ZahakJ/concord/releases/latest" rel="noreferrer">Download Concord</a>
+        <p class="others" id="others">Also for <span id="others-list"></span>, on the <a href="https://github.com/ZahakJ/concord/releases/latest" rel="noreferrer">releases page</a>.</p>
+      </div>
+    </div>
+
+    <div class="card step">
+      <span class="num">2</span>
+      <div class="body">
+        <h2>Open your invite</h2>
+        <a class="btn primary" id="open" href="#">Open Concord</a>
+        <p class="note">Already have Concord? Press it now. Just installed it? Come back to this page and press it.</p>
+      </div>
+    </div>
+
+    <div class="card copy">
+      <button class="btn ghost" id="copy" type="button">Copy invite</button>
+      <span class="note" id="copied" role="status"></span>
+    </div>
+    <p class="note">Or paste the invite into Concord's join box. It works once, and only for you.</p>
+  </section>
+
+  <section id="bad" hidden>
+    <h1>This invite link is incomplete</h1>
+    <p class="lede">The part after the # did not arrive. Copy the whole link from the message again, or ask whoever sent it to send it once more.</p>
+  </section>
+
+  <p class="foot">This page reads your invite on your device and sends nothing anywhere. Your invite never reaches this site.</p>
+</main>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+
+  // A CP1 code: "CP1" + base64url(version 1, the invite body, a 32-byte
+  // seed, a uvarint expiry). Only the guild name and the expiry are read.
+  function b64url(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function decode(code) {
+    if (!/^CP1[A-Za-z0-9_-]{40,2045}$/.test(code)) return null;
+    var b = b64url(code.slice(3)), p = 0;
+    function byte() { if (p >= b.length) throw 0; return b[p++]; }
+    function uvarint() {
+      var x = 0, mul = 1;
+      for (var i = 0; i < 9; i++) {
+        var c = byte();
+        x += (c & 127) * mul;
+        if (c < 128) return x;
+        mul *= 128;
+      }
+      throw 0;
+    }
+    function bytes() { var n = uvarint(); if (p + n > b.length) throw 0; var s = b.subarray(p, p + n); p += n; return s; }
+    function addrs() { var n = uvarint(); if (n > 64) throw 0; for (var i = 0; i < n; i++) { byte(); bytes(); } }
+    try {
+      if (byte() !== 1) return null;
+      byte(); bytes();                       // guild id
+      var name = new TextDecoder("utf-8", { fatal: true }).decode(bytes());
+      byte(); bytes();                       // host peer id
+      addrs(); addrs();                      // host addresses, bootstrap
+      uvarint();                             // circuit mask
+      if (p + 32 > b.length) return null;
+      p += 32;                               // the seed
+      var expires = uvarint();
+      if (p !== b.length) return null;
+      return { name: name.slice(0, 100), expires: expires };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  var params = new URLSearchParams(location.hash.slice(1));
+  var code = params.get("c") || "";
+  var inv = decode(code);
+  if (!inv) { $("bad").hidden = false; return; }
+  $("ok").hidden = false;
+  $("guild").textContent = inv.name || "a guild";
+
+  var until = "";
+  if (inv.expires > 0) {
+    var d = new Date(inv.expires * 1000);
+    until = d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+    $("until").textContent = "It stays valid until " + until + ".";
+    if (inv.expires * 1000 < Date.now()) $("late").hidden = false;
+  } else {
+    $("until").textContent = "It does not expire.";
+  }
+
+  var ua = navigator.userAgent || "";
+  var platforms = ["Android", "Windows", "Linux"];
+  var os = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iOS"
+    : /Android/.test(ua) ? "Android"
+    : /Windows/.test(ua) ? "Windows"
+    : /Linux|X11/.test(ua) ? "Linux"
+    : "";
+  if (os === "iOS") {
+    $("ios").hidden = false;
+    if (until) $("ios-until").textContent = " It stays valid until " + until + ".";
+    $("get").hidden = true;
+  } else if (os) {
+    $("dl").textContent = "Download for " + os;
+    $("others-list").textContent = platforms.filter(function (x) { return x !== os; }).join(" and ");
+  } else {
+    $("dl").textContent = "Download Concord";
+    $("others").hidden = true;
+  }
+
+  $("open").href = "concord://join?c=" + code;
+
+  $("copy").addEventListener("click", function () {
+    var text = location.href;
+    var done = function () { $("copied").textContent = "Copied. Paste it into Concord's join box."; };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { $("copied").textContent = "Copy the address from the address bar instead."; });
+    } else {
+      $("copied").textContent = "Copy the address from the address bar instead.";
+    }
+  });
+})();
+</script>
+</body>
+</html>
