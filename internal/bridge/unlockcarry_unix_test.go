@@ -123,3 +123,17 @@ func TestTheCarryReadsOnlyAPipe(t *testing.T) {
 		t.Fatal("closed a descriptor that was not its pipe")
 	}
 }
+
+// A restart into an older build (Back to stable) carries nothing: that image
+// may not read the pipe, and would hand it to its children.
+func TestNoCarryIntoAnOlderBuild(t *testing.T) {
+	b := slotBridge(t)
+	installedOlder.Store(true)
+	t.Cleanup(func() { installedOlder.Store(false) })
+	if p := b.prepareUnlockCarry(); p != nil {
+		t.Fatal("an unlock was carried into an older build")
+	}
+	if slotOnDisk(t) != nil {
+		t.Fatal("a slot was sealed for an older build")
+	}
+}

@@ -257,6 +257,13 @@ func (b *Bridge) runUpdate(run *updateRun, resolve func() (UpdateView, error)) {
 		run.fail("%v", err)
 		return
 	}
+	if semverLess(cv.Latest, version.Version) {
+		// Back to stable installed an older build, which may predate the
+		// unlock handoff and would keep the carried secret in a descriptor
+		// it never reads (unlockcarry.go): that restart lands on the unlock
+		// page instead.
+		installedOlder.Store(true)
+	}
 	recordServableRelease(exe, cv.Latest, cv.Asset, rs)
 	run.set(UpdateProgress{Phase: "ready", Percent: 100, Version: cv.Latest, Install: "restart"})
 }
