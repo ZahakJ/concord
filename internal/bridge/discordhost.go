@@ -258,7 +258,13 @@ func (k *hostKid) runOnce() int {
 	}
 	k.mu.Lock()
 	k.stdin, k.alive, k.since, k.problem = stdin, true, time.Now(), ""
-	k.readyCh = make(chan struct{})
+	// A fresh wait for this start's hello, unless nobody has seen the last
+	// one close (a request may be waiting on it already).
+	select {
+	case <-k.readyCh:
+		k.readyCh = make(chan struct{})
+	default:
+	}
 	if k.stopped {
 		_ = stdin.Close()
 	}
