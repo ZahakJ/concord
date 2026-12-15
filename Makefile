@@ -24,7 +24,7 @@ RDV_X := -X github.com/ZahakJ/concord/internal/version.Rendezvous=$(RENDEZVOUS)
 
 .PHONY: docs gui gui-dev web cli rendezvous frontend test race test-fast test-full e2e-udp-blocked e2e-https-only fmt clean release-keygen \
         peers rendezvous-run dev-clean help release icons banner native \
-        android-core ios-core android-app ios-app e2e
+        android-core ios-core android-app ios-app e2e formal
 
 # gomobile bind flags shared by both mobile cores.
 #   -checklinkname=0: github.com/wlynxg/anet (libp2p's Android net shim) uses
@@ -327,6 +327,12 @@ test-full: frontend
 	go test -race -count=1 -parallel $(TEST_PAR) -timeout 60m ./...
 	cd frontend && npm test
 	node scripts/e2e/run.mjs $(E2E_ARGS)
+
+# The formal models (formal/README.md): fetches the pinned tamarin-prover and
+# Maude into .formal-tools if they are not on PATH, proves every lemma, and
+# fails if one is not verified.
+formal:
+	scripts/formal.sh
 
 fmt:
 	gofmt -w *.go internal cmd

@@ -1,0 +1,143 @@
+/*
+ * Concord: the mailbox envelope, version 2 (internal/mbxseal).
+ *
+ * The envelope is modelled on its own, around an opaque payload, because
+ * that is what it is in the code: mbxseal.Seal takes bytes and knows
+ * nothing of MLS. formal/dm-handshake.spthy hands every MLS ciphertext to
+ * the adversary, so nothing proved there leans on anything proved here.
+ *
+ * Tool: tamarin-prover 1.12.0, Maude 3.5.1.
+ *
+ *   tamarin-prover --prove formal/dm-envelope.spthy
+ */
+theory ConcordEnvelope
+begin
+
+builtins: signing, hashing
+
+functions: aead/4, adec/4, pqpk/1, pqenc/2, pqdec/2, hkdf/3, xpk/1, dhss/2, xdec/2
+
+equations:
+    // AES-256-GCM: key, nonce, associated data, plaintext.
+    adec(k, n, ad, aead(k, n, ad, m)) = m
+    // ML-KEM-768: pqenc(ss, ek) is the ciphertext that carries shared secret ss.
+  , pqdec(pqenc(ss, pqpk(dk)), dk) = ss
+    // X25519 between a one-time key e and a published key xpk(x).
+  , xdec(xpk(e), x) = dhss(e, xpk(x))
+
+restriction one_account:
+    "All a #i #j. Register(a)@i & Register(a)@j ==> #i = #j"
+
+// mbxseal.DeriveKeys + SignAdvert: the account signing key, the mailbox
+// X25519 key and the mailbox ML-KEM key, all from the account seed.
+rule Register:
+    let adv = <'advert', pk(~sk), pk(~sk), xpk(~x), pqpk(~dk)>
+    in
+    [ Fr(~sk), Fr(~x), Fr(~dk) ]
+  --[ Register($A) ]->
+    [ !Acct($A, ~sk, ~x, ~dk)
+    , !Pk($A, pk(~sk))
+    , !DHKey(~x), !KEMSecret(~dk)
+    , Out(<pk(~sk), xpk(~x), pqpk(~dk)>)
+    , Out(<adv, sign(adv, ~sk)>) ]
+
+// Long-term key compromise: the account seed, so all three keys.
+rule Reveal_Seed:
+    [ !Acct($A, sk, x, dk) ] --[ RevSeed($A) ]-> [ Out(<sk, x, dk>) ]
+
+// X25519 broken (the quantum adversary): the private half of every
+// X25519 key an honest party made, published or one-time.
+rule Break_X25519:
+    [ !DHKey(x) ] --[ BreakDH() ]-> [ Out(x) ]
+
+// ML-KEM broken: every decapsulation key and every encapsulated secret.
+rule Break_MLKEM:
+    [ !KEMSecret(s) ] --[ BreakKEM() ]-> [ Out(s) ]
+
+// app/mailboxpq.go learnMailboxAdverts / pinMailboxAdvert, via
+// mbxseal.ParseAdvert: an advert is pinned when the account it names
+// signed it.
+rule Pin_Advert:
+    let adv = <'advert', pk(skQ), dev, XQ, EKQ>
+    in
+    [ In(<adv, sign(adv, skQ)>), !Pk($Q, pk(skQ)) ]
+  --[ Pinned($P, $Q, XQ, EKQ) ]->
+    [ !Pin($P, $Q, XQ, EKQ) ]
+
+// app/mailboxpq.go mbxSealFor -> mbxseal.Seal, with the payload of
+// mbxPayloadFor: the group id, the MLS ciphertext (~c here, opaque) and
+// the sender's own advert. The group id and the advert are public values
+// here ($g, $q): the advert is published at Register, and the handshake
+// model publishes the group id. Sealed to the keys the recipient's pinned
+// advert names, with a fresh X25519 key and a fresh encapsulation.
+rule Seal:
+    let pay  = <$g, ~c, $q>
+        ct   = pqenc(~ss, EKQ)
+        salt = h(<'concord mailbox v2', XQ, EKQ, xpk(~e), ct>)
+        key  = hkdf(<~ss, dhss(~e, XQ)>, salt, 'concord mailbox v2')
+        hdr  = <'2', xpk(~e), ct, ~n>
+        env  = <hdr, aead(key, ~n, <'concord mbox v2', hdr>, pay)>
+    in
+    [ !Acct($P, skP, xP, dkP)
+    , !Pin($P, $Q, XQ, EKQ)
+    , Fr(~c), Fr(~e), Fr(~ss), Fr(~n) ]
+  --[ Sealed($P, $Q, pay), Inside($P, $Q, ~c, ~n) ]->
+    [ Out(env), !DHKey(~e), !KEMSecret(~ss), !EphSeal($P, ~n, ~e, ~ss) ]
+
+// The sender's ephemerals for one envelope: the X25519 key and the
+// encapsulated secret are in memory in the same call.
+rule Reveal_Eph_Seal:
+    [ !EphSeal($P, n, e, ss) ] --[ RevSeal($P, n) ]-> [ Out(<e, ss>) ]
+
+// app/mailboxpq.go receiveMailboxEnvelope -> mbxseal.Open (openV2). The
+// salt is over the opener's OWN two public keys.
+rule Open:
+    let ct   = pqenc(ss, pqpk(dkP))
+        salt = h(<'concord mailbox v2', xpk(xP), pqpk(dkP), xpk(e), ct>)
+        key  = hkdf(<ss, dhss(e, xpk(xP))>, salt, 'concord mailbox v2')
+        hdr  = <'2', xpk(e), ct, n>
+        env  = <hdr, aead(key, n, <'concord mbox v2', hdr>, pay)>
+    in
+    [ !Acct($P, skP, xP, dkP), In(env) ]
+  --[ Opened($P, pay) ]->
+    [ ]
+
+/* ================================================================== */
+
+lemma executable_mailbox: exists-trace
+    "Ex P Q pay #i #j.
+        Sealed(P, Q, pay)@i & Opened(Q, pay)@j
+      & not (Ex X #r. RevSeed(X)@r) & not (Ex #r. BreakDH()@r) & not (Ex #r. BreakKEM()@r)"
+
+// What is inside a version 2 envelope is secret if X25519 OR ML-KEM is
+// unbroken. Opening it takes the recipient's seed, or the sender's
+// ephemerals for that one envelope, or BOTH primitives broken. The
+// sender's seed does not open it.
+lemma envelope_hybrid_secrecy:
+    "All P Q c n #i #k.
+        Inside(P, Q, c, n)@i & K(c)@k
+      ==> (Ex #r. RevSeed(Q)@r) | (Ex #r. RevSeal(P, n)@r)
+        | ((Ex #r. BreakDH()@r) & (Ex #r. BreakKEM()@r))"
+
+// FINDING (attack trace). The envelope has no forward secrecy of its own:
+// the recipient's keys are fixed by the seed, so a seed taken later opens
+// an envelope recorded earlier. What the envelope carries is an MLS
+// ciphertext, and its forward secrecy is MLS's (dm-handshake.spthy).
+lemma attack_envelope_forward_secrecy: exists-trace
+    "Ex P Q c n #i #r #k.
+        Inside(P, Q, c, n)@i & RevSeed(Q)@r & i < r & K(c)@k
+      & not (Ex #x. RevSeal(P, n)@x) & not (Ex #x. BreakDH()@x) & not (Ex #x. BreakKEM()@x)
+      & not (Ex #x. RevSeed(P)@x)"
+
+// The envelope cannot be altered or pointed at another account: what an
+// account opens was sealed for it with exactly that payload, or was made
+// by the adversary from a payload it knew, or was sealed for an account
+// whose seed the adversary held (whose advert it could then rewrite).
+lemma envelope_integrity:
+    "All P pay #i.
+        Opened(P, pay)@i
+      ==> (Ex S #j. Sealed(S, P, pay)@j & j < i)
+        | (Ex #j. KU(pay)@j & j < i)
+        | (Ex S Q #j #r. Sealed(S, Q, pay)@j & RevSeed(Q)@r)"
+
+end
