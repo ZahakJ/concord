@@ -557,6 +557,9 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 	if err := s.migrateSyncMarks(); err != nil {
 		return err
 	}
+	if err := s.migrateUnprotected(); err != nil {
+		return err
+	}
 	if err := s.migrateHidden(); err != nil {
 		return err
 	}
@@ -1049,6 +1052,9 @@ func purgeChannelTx(tx *sql.Tx, channelID string) error {
 	if _, err := tx.Exec(`DELETE FROM hidden_messages WHERE channel_id=?`, channelID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM unprotected_messages WHERE channel_id=?`, channelID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM message_versions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)`, channelID); err != nil {
 		return err
 	}
@@ -1462,6 +1468,9 @@ func (s *Store) DeleteGuild(guildID string) error {
 		if _, err := tx.Exec(`DELETE FROM hidden_messages WHERE channel_id = ?`, ch); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM unprotected_messages WHERE channel_id = ?`, ch); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM message_versions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)`, ch); err != nil {
 			return err
 		}
@@ -1633,7 +1642,7 @@ func (s *Store) SaveMessage(m domain.Message) (bool, error) {
 	}
 	expired := false
 	if m.Deleted {
-		m.Content, m.Sig, m.Unverified = "", nil, false
+		m.Content, m.Sig, m.Unverified, m.Unprotected = "", nil, false, false
 		expired = m.Expired
 	}
 	sealed := secretbox.Seal(nil, []byte(m.Content), &nonce, &s.key)
@@ -1661,6 +1670,11 @@ func (s *Store) SaveMessage(m domain.Message) (bool, error) {
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return false, nil
+	}
+	if m.Unprotected {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO unprotected_messages (message_id, channel_id) VALUES (?, ?)`, m.ID, m.ChannelID); err != nil {
+			return false, fmt.Errorf("store: save message: %w", err)
+		}
 	}
 	if err := s.writeOrigin(tx, m); err != nil {
 		return false, fmt.Errorf("store: save message: %w", err)
@@ -1920,7 +1934,7 @@ func (s *Store) UnreadBySenderAll(sinceNano map[string]int64) (map[string][]Send
 // Messages returns up to limit most-recent messages for a channel, oldest
 // first, decrypting bodies. A limit <= 0 returns all messages.
 func (s *Store) Messages(channelID string, limit int) ([]domain.Message, error) {
-	q := `SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified
+	q := `SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified, EXISTS(SELECT 1 FROM unprotected_messages u WHERE u.message_id = messages.id)
 	      FROM messages WHERE channel_id = ? AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sent DESC`
 	args := []any{channelID}
 	if limit > 0 {
@@ -1938,14 +1952,15 @@ func (s *Store) Messages(channelID string, limit int) ([]domain.Message, error) 
 		var m domain.Message
 		var enc, nonceB []byte
 		var sent int64
-		var deleted, edited, pinned, expired, unverified int
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified); err != nil {
+		var deleted, edited, pinned, expired, unverified, unprotected int
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified, &unprotected); err != nil {
 			return nil, err
 		}
 		m.Edited = edited != 0
 		m.Pinned = pinned != 0
 		m.Expired = expired != 0
 		m.Unverified = unverified != 0
+		m.Unprotected = unprotected != 0
 		if deleted != 0 {
 			m.Deleted = true // leave content blank
 		} else {
@@ -2076,7 +2091,7 @@ func (s *Store) MessagesBefore(channelID string, beforeNano int64, limit int) ([
 		limit = 200
 	}
 	rows, err := s.rd().Query(
-		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified
+		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified, EXISTS(SELECT 1 FROM unprotected_messages u WHERE u.message_id = messages.id)
 		 FROM messages WHERE channel_id = ? AND sent < ? AND id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1) ORDER BY sent DESC LIMIT ?`,
 		channelID, beforeNano, limit)
 	if err != nil {
@@ -2089,14 +2104,15 @@ func (s *Store) MessagesBefore(channelID string, beforeNano int64, limit int) ([
 		var m domain.Message
 		var enc, nonceB []byte
 		var sent int64
-		var deleted, edited, pinned, expired, unverified int
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified); err != nil {
+		var deleted, edited, pinned, expired, unverified, unprotected int
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified, &unprotected); err != nil {
 			return nil, err
 		}
 		m.Edited = edited != 0
 		m.Pinned = pinned != 0
 		m.Expired = expired != 0
 		m.Unverified = unverified != 0
+		m.Unprotected = unprotected != 0
 		if deleted != 0 {
 			m.Deleted = true
 		} else {
@@ -2291,11 +2307,11 @@ func (s *Store) messageByID(q querier, id string) (domain.Message, bool, error) 
 	var enc, nonceB []byte
 	var sent int64
 	var deleted int
-	var edited, pinned, expired, unverified int
+	var edited, pinned, expired, unverified, unprotected int
 	err := q.QueryRow(
-		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified
+		`SELECT id, channel_id, sender, name, kind, reply_to, dir, deleted, edited, pinned, expired, content_enc, nonce, sent, sig, unverified, EXISTS(SELECT 1 FROM unprotected_messages u WHERE u.message_id = messages.id)
 		 FROM messages WHERE id = ?`, id,
-	).Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified)
+	).Scan(&m.ID, &m.ChannelID, &m.Sender, &m.Name, &m.Kind, &m.ReplyTo, &m.Dir, &deleted, &edited, &pinned, &expired, &enc, &nonceB, &sent, &m.Sig, &unverified, &unprotected)
 	if err == sql.ErrNoRows {
 		return domain.Message{}, false, nil
 	}
@@ -2306,6 +2322,7 @@ func (s *Store) messageByID(q querier, id string) (domain.Message, bool, error) 
 	m.Pinned = pinned != 0
 	m.Expired = expired != 0
 	m.Unverified = unverified != 0
+	m.Unprotected = unprotected != 0
 	if deleted != 0 {
 		m.Deleted = true
 	} else if content, oerr := s.open(enc, nonceB); oerr == nil {

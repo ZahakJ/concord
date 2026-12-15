@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ZahakJ/concord/internal/chanseal"
 	"log"
 	"sort"
 	"strings"
@@ -203,6 +204,10 @@ type syncPayload struct {
 	// servedBy: the account whose MLS leaf encrypted this payload, as
 	// openSyncSealed judges restricted rows by. Not on the wire.
 	servedBy string
+	// eph: the keys the responder wrapped to this account alone for this
+	// answer (audience.go, sealServer), for its gated channels' rows and
+	// cells. Not on the wire, never stored.
+	eph map[chanseal.ID]ephKey
 	// Space names the responder's change numbering, and Through says, per
 	// channel, how far through it this payload reached (see syncMarks). Sent
 	// only to a requester that keeps marks; absent from older responders.
@@ -316,7 +321,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	for _, ch := range guild.Channels {
 		// A restricted channel is served only to a requester this node's strict
 		// fold allows, and only by a node allowed itself (chanlane.go).
-		if s.channelRestricted(guild.ID, ch.ID) &&
+		if s.channelSealed(guild.ID, ch.ID) &&
 			(!s.headsClear(guild.ID, ch.ID) || !s.canSeeChannel(guild.ID, ch.ID, src.reqFpr) || !s.canSeeChannel(guild.ID, ch.ID, src.selfFpr)) {
 			continue
 		}
@@ -327,6 +332,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 			if err != nil || len(msgs) == 0 {
 				continue
 			}
+			msgs, _ = botFromFilter(msgs, nil, s.botHistoryFrom(guild.ID, ch.ID, src.reqFpr))
 			s.attachOrigins(msgs)
 			src.channels = append(src.channels, syncChannelRows{id: ch.ID, rows: msgs})
 			continue
@@ -350,6 +356,10 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 		if err != nil {
 			continue
 		}
+		// A bot granted the channel from a time gets nothing older (BOT-ACCESS.md
+		// §3.4). The rows are left out, and the requester's mark still moves
+		// past them: they are never for it.
+		page.Msgs, page.Seqs = botFromFilter(page.Msgs, page.Seqs, s.botHistoryFrom(guild.ID, ch.ID, src.reqFpr))
 		s.attachOrigins(page.Msgs)
 		var held map[string]bool
 		if hs := req.Marks.Held[ch.ID]; len(hs) > 0 {
@@ -365,7 +375,8 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	}
 	payload, truncated := buildSyncPayload(src, req.Have)
 	payload.Space = space
-	if s.sealSyncPayload(guild.ID, &payload) {
+	z := s.newSealServer(guild.ID, src.reqFpr)
+	if s.sealSyncPayload(guild.ID, &payload, z) {
 		truncated = true
 	}
 	if req.PanelsOK {
@@ -373,7 +384,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 		var more bool
 		var sealed map[string][]panel.Cell
 		payload.Cells, sealed, payload.PanelCut, more = s.servePanelCells(guild, src.reqFpr, req.Panels, req.PanelSkip, syncSealedCap-len(used)-4096)
-		if s.sealPanelCells(guild.ID, &payload, sealed) || more {
+		if s.sealPanelCells(guild.ID, &payload, sealed, z) || more {
 			truncated = true
 		}
 	}
@@ -808,6 +819,7 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 	}
 	s.memberSets[guildID] = c
 	s.memberSetMu.Unlock()
+	s.noteRosterForGovRound(guildID, c)
 	return c
 }
 
@@ -1451,6 +1463,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			}
 			// An origin is kept from a relay only when it proves itself.
 			s.screenOrigin(guildID, &m, false)
+			m.Unprotected = false // live-lane knowledge only (domain.Message)
 			accepted = append(accepted, m)
 		}
 		// Which rows could be news (syncedIsNews), and are new HERE: a row we
@@ -1712,4 +1725,28 @@ func (s *Service) loggedGuildName(guildID string) string {
 		}
 	}
 	return name
+}
+
+// botFromFilter drops the rows sent before from (unix seconds; 0 keeps all),
+// and their change numbers with them when seqs is parallel to rows.
+func botFromFilter(rows []domain.Message, seqs []int64, from int64) ([]domain.Message, []int64) {
+	if from <= 0 {
+		return rows, seqs
+	}
+	parallel := len(seqs) == len(rows)
+	kr := rows[:0:0]
+	var ks []int64
+	for i, m := range rows {
+		if m.Sent.Unix() < from {
+			continue
+		}
+		kr = append(kr, m)
+		if parallel {
+			ks = append(ks, seqs[i])
+		}
+	}
+	if !parallel {
+		ks = seqs
+	}
+	return kr, ks
 }

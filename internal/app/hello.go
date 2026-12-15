@@ -59,7 +59,8 @@ type helloFrame struct {
 	// proved the phone was running any of them — sideloaded Android builds do
 	// not self-update, and there was no way to see that from the other device.
 	AppVersion string `json:"appVersion,omitempty"`
-	// ChanSeal is the channel-access version this build reads (chanseal: 1).
+	// ChanSeal is the channel-access version this build reads (chanseal: 1;
+	// 2 adds audience keys, BOT-ACCESS.md).
 	// Absent from an older build, which is how a restricted channel's settings
 	// count the members who cannot read it yet (D7). Sent with Credential.
 	ChanSeal int `json:"chanSeal,omitempty"`
@@ -611,7 +612,7 @@ func (s *Service) ingestHelloFrom(from peer.ID, raw []byte, asked bool) {
 	}
 	before := s.presence(from).Fingerprint
 	s.learnDeviceCert(f.Credential)
-	s.noteChanSealCap(accountFingerprintOf(f.Credential), from.String(), f.ChanSeal >= chanSealVersion)
+	s.noteChanSealCap(accountFingerprintOf(f.Credential), from.String(), f.ChanSeal)
 	// The original device dials with the bare account key, a linked one with
 	// a certificate; both are ours when the account is.
 	if accountFingerprintOf(f.Credential) == s.id.Fingerprint() {

@@ -352,6 +352,16 @@ type Service struct {
 	govState map[string]GuildState
 	// chanKeys caches channel keys and grants (chankeys.go); it has its own lock.
 	chanKeys chanKeyState
+	// audSelf caches, per guild, the audiences this account reads a channel
+	// of (audience.go); audMu guards it.
+	audMu   sync.Mutex
+	audSelf map[string]audSelfEntry
+	// govRound: the governance round a roster that gained an account starts
+	// before the next send (audience.go).
+	govRound govRoundState
+	// botFrom: for this account, if it is a marked bot, the from-time of its
+	// grant per channel as last seen (botaccess_svc.go). Guarded by exclMu.
+	botFrom map[string]int64
 	// sealedWaiting holds sealed frames that arrived before their key (chanlane.go).
 	sealedWaiting sealedStash
 	// declaredBot is Config.Bot: this account says it is a bot.
@@ -368,7 +378,7 @@ type Service struct {
 	pinvJoinMu sync.Mutex
 	// doorCaps: what this account's own devices said of the door (door.go).
 	doorCaps doorCapsState
-	sealCaps map[string]map[string]bool
+	sealCaps map[string]map[string]int
 	// headsPending: governance heads named by grants that this node has not
 	// folded yet, with when to stop waiting for each (chankeys.go, P1).
 	headsPending  map[string]map[string]pendingHead

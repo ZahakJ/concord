@@ -247,7 +247,7 @@ func TestPanelSyncRestricted(t *testing.T) {
 	// answer past what the transport carries is held back, not sent.
 	all, _ := owner.store.PanelCells(m.ID, nil, 0, 0)
 	room := syncPayload{}
-	if owner.sealPanelCells(gid, &room, map[string][]panel.Cell{ch: all}) || len(room.SealedCells[ch]) == 0 {
+	if owner.sealPanelCells(gid, &room, map[string][]panel.Cell{ch: all}, owner.newSealServer(gid, member.id.Fingerprint())) || len(room.SealedCells[ch]) == 0 {
 		t.Fatal("setup: a small payload did not take the sealed cells")
 	}
 	full := syncPayload{}
@@ -256,7 +256,7 @@ func TestPanelSyncRestricted(t *testing.T) {
 	if raw, _ := json.Marshal(full); len(raw) > syncSealedCap {
 		t.Fatalf("setup: the filler alone is %d bytes", len(raw))
 	}
-	if !owner.sealPanelCells(gid, &full, map[string][]panel.Cell{ch: all}) {
+	if !owner.sealPanelCells(gid, &full, map[string][]panel.Cell{ch: all}, owner.newSealServer(gid, member.id.Fingerprint())) {
 		t.Fatal("a payload at its cap took a sealed channel and did not say it held any back")
 	}
 	if raw, _ := json.Marshal(full); len(raw) > syncSealedCap || len(full.SealedCells) != 0 || len(full.Grants[ch]) != 0 {

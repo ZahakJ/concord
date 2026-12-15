@@ -53,7 +53,7 @@ func (s *Service) mayDepositFor(restricted bool, guildID, channelID string, cred
 // guildID: for a restricted channel only devices of accounts allowed in it get
 // a deposit (chanaccess.go). Empty ids mean no channel filter.
 func (s *Service) depositForOfflineIn(groupID []byte, ct []byte, guildID, channelID string) {
-	restricted := guildID != "" && channelID != "" && s.channelRestricted(guildID, channelID)
+	restricted := guildID != "" && channelID != "" && s.channelSealed(guildID, channelID)
 	nodes := s.mailboxNodes()
 	if len(nodes) == 0 {
 		return

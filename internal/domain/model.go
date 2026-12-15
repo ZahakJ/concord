@@ -249,6 +249,14 @@ type Message struct {
 	//
 	// A live message needs no mark: MLS authenticated its sender end to end.
 	Unverified bool `json:"unverified,omitempty"`
+
+	// Unprotected marks a row that arrived in the clear, live, in a channel
+	// the guild's bot rule seals (docs/BOT-ACCESS.md §3.6): an older build, or
+	// a device that had not yet folded the owner's first bot mark, sent it,
+	// and every bot in the guild could read it. Local knowledge like
+	// Unverified: set only by the live lane on this device, cleared on every
+	// other ingest, never adopted from the wire.
+	Unprotected bool `json:"unprotected,omitempty"`
 }
 
 // A Contact is a peer this node has encountered, tracked for trust-on-first-use
