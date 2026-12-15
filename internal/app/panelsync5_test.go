@@ -3,10 +3,13 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/panel"
@@ -47,6 +50,26 @@ func dropPanelFrames(s *Service, on bool) {
 	}
 	f := func(m domain.Message) bool { return m.Kind == panelCellKind }
 	s.dropLive.Store(&f)
+}
+
+// noSync takes a node's catch-up off the wire (on), or puts it back: every
+// request it would send fails as an unreachable peer's does. Turning it on
+// returns once no catch-up that began before is still in flight.
+func noSync(t *testing.T, s *Service, on bool) {
+	t.Helper()
+	if !on {
+		s.requestSync.Store(nil)
+		return
+	}
+	var off syncAskFunc = func(context.Context, peer.ID, []byte) ([]byte, error) {
+		return nil, errors.New("test: sync is off")
+	}
+	s.requestSync.Store(&off)
+	waitUntil(t, 30*time.Second, func() bool {
+		s.syncFlightMu.Lock()
+		defer s.syncFlightMu.Unlock()
+		return len(s.syncFlight) == 0
+	}, "a catch-up in flight never ended")
 }
 
 // Slice 5, open channels: fifty writes missed live arrive in one exchange; a
@@ -207,6 +230,11 @@ func TestPanelSyncRestricted(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropPanelFrames(member, true)
+	// No catch-up either while the writes are missed. A connect is followed
+	// 1.5 s later by a sync of its own (Start's connect tail), and on a slow
+	// run (-race) that one lands in this window and brings the cells before
+	// the check below.
+	noSync(t, member, true)
 	if _, err := owner.writePanelCell(ch, m.ID, 0, panel.KindConfig, confBody(t, false)); err != nil {
 		t.Fatal(err)
 	}
@@ -215,6 +243,7 @@ func TestPanelSyncRestricted(t *testing.T) {
 	if n := countItems(member, ch, m.ID); n > 0 {
 		t.Fatalf("setup: the member holds %d items with live frames dropped", n)
 	}
+	noSync(t, member, false)
 	dropPanelFrames(member, false)
 	waitUntil(t, 60*time.Second, func() bool {
 		_ = member.syncGuildFromPeerOnce(gid, owner.host.PeerID())
