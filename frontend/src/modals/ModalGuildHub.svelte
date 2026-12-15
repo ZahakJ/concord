@@ -22,7 +22,7 @@
   let { onClose } = $props();
 
   const g = $derived(activeGuild());
-  const groups = $derived(guildGroupsFor(g));
+  const groups = $derived(guildGroupsFor(g, S));
 
   // A desktop that lands here (anything that sets the kind directly rather
   // than through openGuildHub) gets the rail it would have got through the

@@ -845,6 +845,18 @@ export const api = {
   setBridgeAuto: (guildID, auto) => call("SetBridgeAuto", guildID, auto),
   recheckBridgeRoom: (guildID, channelID, days) => call("RecheckBridgeRoom", guildID, channelID, days),
   adoptBridgeRoom: (guildID, remote, mirror) => call("AdoptBridgeRoom", guildID, remote, !!mirror),
+  // Connecting Discord from the wizard (docs/DISCORD-BRIDGE.md 9.2, as built
+  // in S8). The bridge runs as a child of this app; the token goes to it and
+  // is never answered back. Replies are { ok, error, probe, rooms, last4 }.
+  discordHostStatus: (guildID) => call("DiscordHostStatus", guildID),
+  discordHostBegin: (guildID) => call("DiscordHostBegin", guildID),
+  discordHostCheck: (guildID, token) => call("DiscordHostCheck", guildID, token),
+  discordHostServers: (guildID) => call("DiscordHostServers", guildID),
+  discordHostRooms: (guildID, space) => call("DiscordHostRooms", guildID, space),
+  discordHostKeep: (guildID) => call("DiscordHostKeep", guildID),
+  discordHostConnect: (guildID, input) => call("DiscordHostConnect", guildID, JSON.stringify(input)),
+  discordConnectLine: (guildID, line) => call("DiscordConnectLine", guildID, line),
+  discordConnectRemote: (guildID, line, input) => call("DiscordConnectRemote", guildID, line, JSON.stringify(input)),
   chronicleMessages: (guildID, channelID, beforeNano, limit, allowMetered) =>
     call("ChronicleMessages", guildID, channelID, beforeNano, limit, allowMetered),
   // chronicleMessagesAfter: the page after a point, in reading order, for

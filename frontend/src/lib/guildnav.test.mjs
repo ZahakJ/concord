@@ -106,6 +106,13 @@ check("onGuildTrail ignores a plain Events dialog", onGuildTrail({ kind: "events
   check("a plain member is not offered Import", !memberKinds.includes("chronicleImport"));
   check("a plain member is not offered Roles", !memberKinds.includes("roles"));
   check("a plain member still sees the moderation log", memberKinds.includes("modLog"));
+  // Discord (DISCORD-BRIDGE 9.1): the owner's way in to the wizard; a member
+  // sees the mirror's page only once there is a mirror.
+  check("the owner is offered Discord", ownerKinds.includes("bridge"));
+  check("a plain member is not offered the Discord wizard", !memberKinds.includes("bridge"));
+  const mirrored = { bridge: { policy: { spaceName: "Benzene" } } };
+  const memberMirrored = guildGroupsFor(member, mirrored).flatMap((g) => g.items.map((i) => i.kind));
+  check("a member sees the mirror's page once there is one", memberMirrored.includes("bridge"));
   const memberSub = guildField(guildItem("members").sub, member);
   check(
     "a plain member is not promised the authority to moderate",

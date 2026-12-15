@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/discord"
 	"github.com/ZahakJ/concord/internal/mirror"
@@ -127,12 +128,27 @@ func TestChildRunnerStopsReported(t *testing.T) {
 	s, _, out, _ := newTestSession(&fakeDiscord{})
 	t.Cleanup(func() { log.SetOutput(nil) })
 	fatal := make(chan error, 1)
-	s.startRunner(context.Background(), func(context.Context) error { return ErrTokenRefused }, fatal)
-	if err := <-fatal; !errors.Is(err, ErrTokenRefused) {
+	boom := errors.New("boom")
+	s.startRunner(context.Background(), func(context.Context) error { return boom }, fatal)
+	if err := <-fatal; !errors.Is(err, boom) {
 		t.Fatalf("fatal: %v", err)
 	}
-	if !strings.Contains(out.String(), `"state":"stopped","error":"token-invalid"`) && !strings.Contains(out.String(), `"error":"token-invalid"`) {
-		t.Fatalf("no stopped event: %q", out.String())
+	// A refused token stops the mirror but not the child, which waits for
+	// a new token rather than being started again to be refused again.
+	done := make(chan struct{})
+	s.startRunner(context.Background(), func(context.Context) error { defer close(done); return ErrTokenRefused }, fatal)
+	<-done
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case err := <-fatal:
+		t.Fatalf("a refused token ended the child: %v", err)
+	default:
+	}
+	s.w.mu.Lock()
+	got := out.String()
+	s.w.mu.Unlock()
+	if !strings.Contains(got, `"error":"token-invalid"`) {
+		t.Fatalf("no stopped event: %q", got)
 	}
 	block := make(chan struct{})
 	s.startRunner(context.Background(), func(ctx context.Context) error { <-ctx.Done(); close(block); return ctx.Err() }, fatal)

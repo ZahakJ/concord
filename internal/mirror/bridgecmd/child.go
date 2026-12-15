@@ -91,6 +91,11 @@ func runChild(env Env, in io.Reader, out io.Writer) error {
 	}
 	s.w.send(ready)
 	if has {
+		// The sealed token answers the wizard's questions too: a wizard
+		// reopened after the token was kept carries on from the server.
+		s.mu.Lock()
+		s.tok = tok
+		s.mu.Unlock()
 		s.run(tok)
 	}
 
@@ -253,12 +258,15 @@ func (s *session) handle(ctx context.Context, req hostproto.Request) hostproto.E
 		s.mu.Lock()
 		raw, tok, name := s.raw, s.tok, s.probe.Name
 		s.mu.Unlock()
-		if raw == nil {
+		if raw == nil && !tok.Valid() {
 			return hostproto.Event{Error: "no-token"}
 		}
-		if err := s.core.SealToken(raw); err != nil {
-			s.note("keep", err)
-			return hostproto.Event{Error: "unexpected"}
+		// A token already sealed (raw nil) is kept as it is.
+		if raw != nil {
+			if err := s.core.SealToken(raw); err != nil {
+				s.note("keep", err)
+				return hostproto.Event{Error: "unexpected"}
+			}
 		}
 		if req.Invite != "" {
 			if err := s.core.Join(req.Invite, name); err != nil {
@@ -312,6 +320,11 @@ func (s *session) startRunner(ctx context.Context, run func(context.Context) err
 			return // replaced or stopped
 		}
 		s.w.send(hostproto.Event{T: "run", State: "stopped", Error: stopCode(err)})
+		if errors.Is(err, ErrTokenRefused) {
+			// Starting again would be refused again: stay, and wait for
+			// the owner to paste a new token (check, then keep).
+			return
+		}
 		select {
 		case fatal <- fmt.Errorf("the mirror stopped: %w", err):
 		default:

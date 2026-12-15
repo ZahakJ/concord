@@ -194,6 +194,16 @@ export const GUILD_GROUPS = [
         gate: (g) => !!g?.isOwner,
       },
       {
+        // Mirroring a Discord server (DISCORD-BRIDGE 9.1): the owner's way in
+        // to the wizard, and afterwards the mirror's page. Members see the
+        // page only once there is a mirror to read about.
+        kind: "bridge",
+        title: "Discord",
+        icon: "globe",
+        sub: (g, S) => (S?.bridge?.policy ? `Mirroring ${S.bridge.policy.spaceName}` : "Mirror your Discord server here"),
+        gate: (g, S) => !!g?.isOwner || !!S?.bridge?.policy,
+      },
+      {
         // Not gated, on the same reasoning as the moderation log. A retention
         // policy deletes the reader's own copy of their own conversation off
         // their own device on a timer nobody watches, so the people it acts on
@@ -253,10 +263,10 @@ export const GUILD_GROUPS = [
 export const guildField = (v, g, S) => (typeof v === "function" ? v(g, S) : v);
 
 // The entries this reader is offered, group by group, gates applied.
-export function guildGroupsFor(g) {
+export function guildGroupsFor(g, S) {
   return GUILD_GROUPS.map((grp) => ({
     ...grp,
-    items: grp.items.filter((it) => !it.gate || it.gate(g)),
+    items: grp.items.filter((it) => !it.gate || it.gate(g, S)),
   })).filter((grp) => grp.items.length);
 }
 
