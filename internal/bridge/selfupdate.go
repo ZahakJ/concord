@@ -250,8 +250,18 @@ func (b *Bridge) BackToStable() error {
 func (b *Bridge) runUpdate(run *updateRun, resolve func() (UpdateView, error)) {
 	// Re-resolve fresh (don't trust a stale banner).
 	cv, err := resolve()
+	if cv.Refused != "" {
+		run.fail("%s", cv.Refused)
+		return
+	}
 	if err != nil || !cv.Available {
 		run.fail("no update available")
+		return
+	}
+	// Whatever resolved it, nothing goes below the MLS state floor once this
+	// device runs above it (review 37, S1).
+	if crossesStateFloor(version.Version, cv.Latest) {
+		run.fail("%v", errBelowStateFloor)
 		return
 	}
 	if cv.Download == "" {
