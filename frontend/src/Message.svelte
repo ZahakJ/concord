@@ -62,7 +62,7 @@
   import { gameAt, stripGame } from "./lib/games.js";
   import { parseEmbed, stripEmbedToken } from "./lib/richembed.js";
   import { ephemeralExpiry, stripEphemeral } from "./lib/ephemeral.svelte.js";
-  import { fxEffect, stripFx, playFxOnce } from "./lib/fxtoken.js";
+  import { fxEffect, stripFx, takeFx, playFx } from "./lib/fxtoken.js";
   import { plainSnippet } from "./lib/snippet.js";
   import { radialBurst } from "./lib/burst.js";
   import { playTick } from "./lib/sounds.js";
@@ -499,10 +499,10 @@
     return stripGame(stripSound(stripDoodle(stripFx(stripTimestamp(stripEphemeral(stripLinkEmbed(c)))))));
   });
 
-  // Send effects ([fx](concord://fx/v1/…)): the burst plays once per session
-  // when the row first scrolls into view, seeded by the message id so every
-  // peer watches the identical field. Deleted rows keep their words private
-  // AND their fireworks.
+  // Send effects ([fx](concord://fx/v1/…)): the burst plays once, as the row
+  // of a message that just arrived live mounts (lib/fxtoken.js arms it), over
+  // the whole screen and out of the emoji. Deleted rows keep their words
+  // private AND their fireworks.
   // What leaves the app when somebody copies this row, quotes it into a thread,
   // or files it as a reminder. `bodyText` strips the tokens that draw their own
   // card BELOW the text, but a poll, an announcement or an event IS the token —
@@ -518,31 +518,24 @@
 
   const fxName = $derived(m.deleted ? "" : fxEffect(mc));
   function fxOnView(node) {
-    if (!fxName) return;
-    // Not an IntersectionObserver: a .msg row's own box measures as a
-    // degenerate 32px sliver hanging left of the viewport (its children
-    // overflow-paint the real content), so intersection never reports true.
-    // Only the row's VERTICAL geometry is trustworthy — check that by hand on
-    // mount and then on every scroll until the row crosses the screen.
-    const visible = () => {
-      const r = node.getBoundingClientRect();
-      return r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
-    };
-    let onScroll = null;
+    if (!fxName || !takeFx(m.id)) return;
+    // One frame for the row to lay out, then ONE measurement: the emoji (or
+    // the body's first line, for "/hearts happy birthday"). The effect is
+    // drawn in its own overlay from there on and never reads layout again.
+    // Not the row's own box: a .msg row measures as a degenerate sliver (its
+    // children overflow-paint the real content); the body's box is true.
     const raf = requestAnimationFrame(() => {
-      if (visible()) return playFxOnce(m.id, fxName, m.sent, node);
-      onScroll = () => {
-        if (!visible()) return;
-        window.removeEventListener("scroll", onScroll, true);
-        onScroll = null;
-        playFxOnce(m.id, fxName, m.sent, node);
-      };
-      window.addEventListener("scroll", onScroll, true);
+      const anchor = node.querySelector(".body img.emoji, .body img.cemoji") || node.querySelector(".body");
+      const r = anchor?.getBoundingClientRect();
+      // A row that drew off screen (the reader is up in history) celebrates
+      // nothing: the moment has passed by the time they get there.
+      if (!r || r.height <= 0 || r.bottom < 0 || r.top > window.innerHeight) return;
+      const big = anchor.tagName === "IMG";
+      playFx(fxName, m.id, { x: big ? r.left + r.width / 2 : r.left + 12, y: big ? r.top + r.height / 2 : r.top + 10 });
     });
     return {
       destroy() {
         cancelAnimationFrame(raf);
-        if (onScroll) window.removeEventListener("scroll", onScroll, true);
       },
     };
   }

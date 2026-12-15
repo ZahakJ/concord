@@ -726,8 +726,8 @@
       },
     },
     // Send effects: the token rides the message itself (lib/fxtoken.js), so
-    // every peer's client plays the burst when the row first scrolls into
-    // view. Sent bare, the effect's emoji stands in as the body — a message
+    // every peer's client plays the burst as it arrives, out of the message's
+    // emoji. Sent bare, the effect's emoji stands in as the body — a message
     // that is pure fireworks still needs a row to live in.
     { name: "confetti", usage: "/confetti [message]", desc: "Send with a confetti burst", args: true, expand: fxExpand("confetti") },
     { name: "fireworks", usage: "/fireworks [message]", desc: "Send with fireworks", args: true, expand: fxExpand("fireworks") },
