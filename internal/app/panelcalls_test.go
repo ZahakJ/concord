@@ -100,6 +100,81 @@ func TestPanelCalls(t *testing.T) {
 		t.Fatalf("a write past the last revision: %v", err)
 	}
 	_ = gid
+
+	// Two adds at once take two slots: neither caller is told a slot the
+	// other wrote.
+	slots := make(chan int, 8)
+	for i := 0; i < 8; i++ {
+		go func(i int) {
+			slot, err := a.PanelAddItem(ch, id, panel.Item{T: fmt.Sprintf("at once %d", i), St: "asked"})
+			if err != nil {
+				slot = -1
+			}
+			slots <- slot
+		}(i)
+	}
+	seen := map[int]bool{}
+	for i := 0; i < 8; i++ {
+		slot := <-slots
+		if slot < 0 || seen[slot] {
+			t.Fatalf("concurrent adds: slot %d failed or was given twice", slot)
+		}
+		seen[slot] = true
+	}
+
+	// A full queue refuses the write before it is kept: the error is true,
+	// and nothing is stored here for sync to spread behind the caller's back.
+	waitUntil(t, 60*time.Second, func() bool {
+		a.panelOut.mu.Lock()
+		defer a.panelOut.mu.Unlock()
+		q := a.panelOut.queues[ch]
+		return q == nil || (len(q.cells) == 0 && !q.running)
+	}, "a's queue never drained")
+	filler := &panelQueue{running: true}
+	other := make([]byte, 32)
+	for i := 0; i < panelQueueMax; i++ {
+		filler.cells = append(filler.cells, panel.Cell{Panel: "filler", Author: other, Slot: uint16(16 + i), Rev: 1})
+	}
+	a.panelOut.mu.Lock()
+	a.panelOut.queues[ch] = filler
+	a.panelOut.mu.Unlock()
+	before, _ := a.store.PanelCells(id, nil, 0, 0)
+	if _, err := a.PanelAddItem(ch, id, panel.Item{T: "one too many", St: "asked"}); !errors.Is(err, errPanelBusy) {
+		t.Fatalf("an add with the queue full: %v", err)
+	}
+	if err := a.PanelUpdateItem(ch, id, 16, panel.Item{T: "refused rewrite", St: "asked"}); !errors.Is(err, errPanelBusy) {
+		t.Fatalf("an update with the queue full: %v", err)
+	}
+	after, _ := a.store.PanelCells(id, nil, 0, 0)
+	if len(after) != len(before) {
+		t.Fatalf("a refused add was stored: %d cells, then %d", len(before), len(after))
+	}
+	for i := range after {
+		if after[i].Rev != before[i].Rev {
+			t.Fatalf("a refused write moved slot %d to revision %d", after[i].Slot, after[i].Rev)
+		}
+	}
+	a.panelOut.mu.Lock()
+	delete(a.panelOut.queues, ch)
+	a.panelOut.mu.Unlock()
+
+	// The anchor is judged where it is, whatever channel the caller names;
+	// and the moderator's broom leaves a panel standing.
+	if !owner.IsPanelAnchor(ch, id) || !owner.IsPanelAnchor("no-such-channel", id) {
+		t.Fatal("IsPanelAnchor followed the caller's channel, not the row's")
+	}
+	if _, err := owner.SendMessage(ch, "chatter", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := owner.PurgeMessages(ch, 20); err != nil || n == 0 {
+		t.Fatalf("purge: %d, %v", n, err)
+	}
+	if m, ok, _ := owner.store.MessageByID(id); !ok || m.Deleted {
+		t.Fatal("the purge removed the panel's anchor")
+	}
+	if p, err := owner.Panel(ch, id); err != nil || len(p.Items) == 0 {
+		t.Fatalf("the purge took the panel's cells: %v", err)
+	}
 }
 
 // The sender's queue: writes to one register coalesce, and a full queue is

@@ -288,9 +288,15 @@ func (s *Store) PanelTriples(panelID string) ([]panel.Triple, error) {
 
 // PanelsWithCells lists the live anchors in a channel that hold any cell,
 // pinned first, then newest, at most limit.
+//
+// It starts from the panels that have cells, which are few, and looks each
+// anchor up by its id. Started from the channel's messages it reads every
+// live row of the channel to find them, and sync asks this of every channel
+// of a guild on every pass, on both sides. CROSS JOIN fixes that order.
 func (s *Store) PanelsWithCells(channelID string, limit int) ([]string, error) {
-	rows, err := s.rd().Query(`SELECT m.id FROM messages m
-		WHERE m.channel_id = ? AND m.deleted = 0 AND EXISTS (SELECT 1 FROM panel_cells c WHERE c.panel_id = m.id)
+	rows, err := s.rd().Query(`SELECT m.id FROM (SELECT DISTINCT panel_id FROM panel_cells) p
+		CROSS JOIN messages m ON m.id = p.panel_id
+		WHERE m.channel_id = ? AND m.deleted = 0
 		ORDER BY m.pinned DESC, m.sent DESC LIMIT ?`, channelID, limit)
 	if err != nil {
 		return nil, err
