@@ -21,7 +21,7 @@ package schedule
 // This data MUST be encrypted before persistence or transmission.
 type EpochSecretsData struct {
 	SenderDataSecret     []byte `json:"sender_data_secret"`
-	EncryptionSecret     []byte `json:"encryption_secret"`
+	EncryptionSecret     []byte `json:"encryption_secret,omitempty"`
 	ExporterSecret       []byte `json:"exporter_secret"`
 	AuthenticationSecret []byte `json:"authentication_secret"`
 	ConfirmationKey      []byte `json:"confirmation_key"`
@@ -56,9 +56,8 @@ func (e *EpochSecrets) MarshalData() *EpochSecretsData {
 	if e.SenderDataSecret != nil {
 		data.SenderDataSecret = append([]byte(nil), e.SenderDataSecret.AsSlice()...)
 	}
-	if e.EncryptionSecret != nil {
-		data.EncryptionSecret = append([]byte(nil), e.EncryptionSecret.AsSlice()...)
-	}
+	// encryption_secret is never written: the secret tree holds what is left
+	// of it, and deletes it as it is used (secrettree.Tree).
 	if e.ExporterSecret != nil {
 		data.ExporterSecret = append([]byte(nil), e.ExporterSecret.AsSlice()...)
 	}

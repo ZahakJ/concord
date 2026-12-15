@@ -1,7 +1,6 @@
 package secrettree
 
 import (
-	"crypto/sha256"
 	"sort"
 )
 
@@ -41,7 +40,7 @@ type PastSecrets struct {
 const PastWindow = 2048
 
 func (t *Tree) epochKey() [32]byte {
-	return sha256.Sum256(t.encryptionSecret.AsSlice())
+	return t.epochID
 }
 
 // TakePastSecrets moves the tree's out-of-order window out of it, keeping only
@@ -51,7 +50,7 @@ func (t *Tree) epochKey() [32]byte {
 // generation is not burnt by a message that was then rejected. Everything not
 // carried is zeroed. The caller is expected to discard the tree.
 func (t *Tree) TakePastSecrets(dropConsumed bool) *PastSecrets {
-	if t == nil || t.encryptionSecret == nil {
+	if t == nil {
 		return nil
 	}
 	p := &PastSecrets{epochKey: t.epochKey(), leaves: map[uint32]map[uint32]*cachedGenSecret{},
@@ -119,7 +118,7 @@ func (t *Tree) AdoptPastSecrets(p *PastSecrets) {
 	if t == nil || p == nil {
 		return
 	}
-	if t.encryptionSecret == nil || p.epochKey != t.epochKey() {
+	if p.epochKey != t.epochKey() {
 		p.zero()
 		return
 	}

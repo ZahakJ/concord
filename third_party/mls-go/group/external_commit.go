@@ -9,7 +9,6 @@ import (
 	"github.com/thomas-vilte/mls-go/framing"
 	"github.com/thomas-vilte/mls-go/internal/tls"
 	"github.com/thomas-vilte/mls-go/schedule"
-	"github.com/thomas-vilte/mls-go/secrettree"
 	"github.com/thomas-vilte/mls-go/treesync"
 )
 
@@ -422,7 +421,7 @@ func ExternalCommit(
 		pathNodePrivKeys:      pathNodePrivKeys,
 	}
 
-	group.secretTree, err = secrettree.NewTree(epochSecrets.EncryptionSecret, treeDiff.NumLeaves, cs)
+	group.secretTree, err = newSecretTree(epochSecrets, treeDiff.NumLeaves, cs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("initializing secret tree: %w", err)
 	}
