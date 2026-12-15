@@ -255,6 +255,59 @@ func (c *chanKeyState) evictOldestLocked(guildID, channelID string, keep func(ch
 	return best, true
 }
 
+// maxStrayAudienceGrants bounds the audience grants a guild holds for
+// audiences this node's fold does not have: the ones taken on trust while an
+// access change is on its way. A change in flight needs one or two.
+const maxStrayAudienceGrants = 8
+
+// audienceGrantSlack is how many recipients past twice the roster an audience
+// grant may name.
+const audienceGrantSlack = 64
+
+// evictStrayAudiencesLocked makes room for one more grant of an audience that
+// is not in known: the oldest such grants of the guild go, with their keys,
+// sparing the key a scope sends with and any a waiting frame names.
+func (c *chanKeyState) evictStrayAudiencesLocked(guildID string, known map[string]bool, keep func(ch string, id chanseal.ID) bool) []evicted {
+	type stray struct {
+		e  evicted
+		at int64
+	}
+	var all []stray
+	n := 0
+	for sc, m := range c.grants {
+		if !isAudienceID(sc) || known[sc] {
+			continue
+		}
+		for id, gr := range m {
+			if gr.g.Guild != guildID {
+				continue
+			}
+			n++
+			if id != c.sending[sc] && !keep(sc, id) {
+				all = append(all, stray{evicted{sc, id}, gr.seenAt})
+			}
+		}
+	}
+	if n < maxStrayAudienceGrants {
+		return nil
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].at < all[j].at })
+	var out []evicted
+	for _, x := range all {
+		if n < maxStrayAudienceGrants {
+			break
+		}
+		delete(c.grants[x.e.channel], x.e.id)
+		delete(c.keys[x.e.channel], x.e.id)
+		if len(c.grants[x.e.channel]) == 0 {
+			delete(c.grants, x.e.channel)
+		}
+		out = append(out, x.e)
+		n--
+	}
+	return out
+}
+
 // evictOldestKeyLocked drops the oldest key of a guild that has no grant
 // left (or the oldest at all), sparing sending and waited-on keys.
 func (c *chanKeyState) evictOldestKeyLocked(guildID string, keep func(ch string, id chanseal.ID) bool) (evicted, bool) {
@@ -534,6 +587,7 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 	// is for, and whether that is acceptable, is judged as each frame opens
 	// (openSealed).
 	mayUnwrap := func() bool { return true }
+	unknownAud := false
 	switch {
 	case g.V == chanseal.GrantAudience:
 		// An audience grant (BOT-ACCESS.md §3.4): only in a guild whose access
@@ -541,6 +595,24 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 		if !isAudienceID(g.Channel) || s.accessLegacy(guildID) || !s.guildKnown(guildID) ||
 			!s.audienceMinterOK(guildID, g.Channel, minter) {
 			return chanseal.ID{}, false
+		}
+		// A grant is as large as its recipient list, and nothing above ties
+		// that list to the guild. No audience is larger than the roster; the
+		// slack is for joins this node has not applied yet.
+		if ms := s.guildMemberSet(guildID); ms == nil || len(g.Recipients) > 2*len(ms.list)+audienceGrantSlack {
+			return chanseal.ID{}, false
+		}
+		// An audience this node's fold does not have (review A1). The grant
+		// is taken so that nothing is lost while the owner's rule is on its
+		// way (§3.6), and in a guild with no rule at all that is every
+		// audience anyone cares to name. So only a grant that hands this
+		// account a key, and few of them: a member cannot fill the tables
+		// of a guild whose owner never turned the rule on.
+		if s.audienceRep(guildID, g.Channel) == "" {
+			if !containsSorted(g.Recipients, s.id.Fingerprint()) {
+				return chanseal.ID{}, false
+			}
+			unknownAud = true
 		}
 	case g.V == chanseal.GrantChannel && !isAudienceID(g.Channel):
 		// Only for a channel this node tracks in this guild and holds
@@ -566,6 +638,10 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 	}
 	id := g.ID()
 	now := time.Now().Unix()
+	var knownAuds map[string]bool
+	if unknownAud {
+		knownAuds = s.audiencesNow(guildID) // before chanKeys.mu: it reads the fold
+	}
 	s.chanKeys.mu.Lock()
 	c := s.chanKeysLocked()
 	_, haveGrant := c.grants[g.Channel][id]
@@ -577,6 +653,9 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 			return chanseal.ID{}, false
 		}
 		keep := s.sealedWaiting.waitingOn
+		if unknownAud {
+			ev = append(ev, c.evictStrayAudiencesLocked(guildID, knownAuds, keep)...)
+		}
 		if len(c.grants[g.Channel]) >= maxGrantsPerChannel {
 			if e, ok := c.evictOldestLocked(guildID, g.Channel, keep); ok {
 				ev = append(ev, e)

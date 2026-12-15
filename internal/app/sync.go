@@ -118,6 +118,11 @@ type syncRequest struct {
 	// PanelSkip: panels whose cells this requester dropped from this
 	// responder's last answers for want of the anchor; not to be sent again.
 	PanelSkip []string `json:"pskip,omitempty"`
+	// NeedKeys: channel and audience keys this requester holds sealed frames
+	// for and no grant of (chanlane.go, keysWaited). A responder that holds
+	// such a grant, wrapped to the requester, sends it. Older responders
+	// ignore it.
+	NeedKeys []keyAsk `json:"needKeys,omitempty"`
 }
 
 // syncMarks is the marked half of a request.
@@ -388,6 +393,7 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 			truncated = true
 		}
 	}
+	s.serveAskedGrants(guild.ID, src.reqFpr, req.NeedKeys, &payload)
 	resp.More = truncated
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -970,6 +976,7 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			PanelsOK:   true,
 			Panels:     have,
 			PanelSkip:  skip,
+			NeedKeys:   s.sealedWaiting.keysWaited(guildID),
 		})
 		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 		ask := s.host.RequestSync
