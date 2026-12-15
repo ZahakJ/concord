@@ -48,6 +48,7 @@ const (
 	whyHouse    = "erases data stored on this device; the operator's housekeeping"
 	whySetting  = "a setting of this device the operator chooses"
 	whyDiscord  = "a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard"
+	whyAgent    = "pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do"
 	whyConsent  = "signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet"
 )
 
@@ -62,6 +63,14 @@ var humanOnly = map[string]string{
 	"DiscordHostConnect":        whyDiscord,
 	"DiscordConnectLine":        whyDiscord,
 	"DiscordConnectRemote":      whyDiscord,
+	"AgentInvite":               whyAgent,
+	"AgentPending":              whyAgent,
+	"ApproveAgent":              whyAgent,
+	"CancelAgentInvite":         whyAgent,
+	"Agents":                    whyAgent,
+	"AgentJoin":                 whyAgent,
+	"SetAgentChannel":           whyAgent,
+	"RevokeAgent":               whyAgent,
 	"EmptyTrash":                whyHouse,
 	"PersonalInviteAccept":      whyConsent,
 	"SweepUnstampedAttachments": whyHouse,
