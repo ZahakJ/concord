@@ -241,7 +241,9 @@ func setup(ctx context.Context, env Env, dataDir, pass, code string) error {
 	if err != nil {
 		return err
 	}
-	rooms, err := discordnet.ServerRooms(cctx, tok, p, space.ID)
+	rctx, rcancel := context.WithTimeout(ctx, 30*time.Second)
+	defer rcancel()
+	rooms, err := discordnet.ServerRooms(rctx, tok, p, space.ID)
 	if err != nil {
 		return fmt.Errorf("%s", problemText(discordnet.SetupProblem(err, "")))
 	}
