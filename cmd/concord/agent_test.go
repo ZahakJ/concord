@@ -592,7 +592,7 @@ func TestAgentKeepsToItsOwner(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("an agent whose pairing was closed kept waiting")
 	}
-	if _, err := claimAgentHome(h.home); err != nil {
+	if _, err := claimAgentHome(h.home, false); err != nil {
 		t.Fatalf("an agent that was never approved cannot be paired again: %v", err)
 	}
 }
@@ -620,7 +620,7 @@ func TestAgentRevoke(t *testing.T) {
 	if left != "pair,g1,own" {
 		t.Fatalf("left = %q; want every chat left", left)
 	}
-	if _, err := claimAgentHome(h.home); err == nil || !strings.Contains(err.Error(), "revoked") {
+	if _, err := claimAgentHome(h.home, false); err == nil || !strings.Contains(err.Error(), "revoked") {
 		t.Fatalf("a revoked agent's directory can be paired again: %v", err)
 	}
 }
@@ -647,10 +647,10 @@ func TestAgentRuntimeFailure(t *testing.T) {
 // Pairing refuses any directory that is not an agent's own.
 func TestClaimAgentHome(t *testing.T) {
 	fresh := privateTestDir(t)
-	if _, err := claimAgentHome(fresh); err != nil {
+	if _, err := claimAgentHome(fresh, false); err != nil {
 		t.Fatalf("an empty directory was refused: %v", err)
 	}
-	if _, err := claimAgentHome(fresh); err != nil {
+	if _, err := claimAgentHome(fresh, false); err != nil {
 		t.Fatalf("a claimed, unpaired directory was refused: %v", err)
 	}
 
@@ -658,7 +658,7 @@ func TestClaimAgentHome(t *testing.T) {
 	if _, _, err := identity.LoadOrCreate(filepath.Join(person, "keystore.json"), "pass"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimAgentHome(person); err == nil || !strings.Contains(err.Error(), "not an agent's") {
+	if _, err := claimAgentHome(person, false); err == nil || !strings.Contains(err.Error(), "not an agent's") {
 		t.Fatalf("a person's profile directory was taken for an agent: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(person, agentConfigFile)); err == nil {
@@ -669,7 +669,7 @@ func TestClaimAgentHome(t *testing.T) {
 	if err := saveAgentConfig(paired, agentConfig{Owner: "OWNER", Granted: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimAgentHome(paired); err == nil || !strings.Contains(err.Error(), "already paired") {
+	if _, err := claimAgentHome(paired, false); err == nil || !strings.Contains(err.Error(), "already paired") {
 		t.Fatalf("a paired agent was paired again: %v", err)
 	}
 
@@ -678,7 +678,7 @@ func TestClaimAgentHome(t *testing.T) {
 	if err := saveAgentConfig(waiting, agentConfig{Owner: "OWNER", Guild: "pair"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimAgentHome(waiting); err != nil {
+	if _, err := claimAgentHome(waiting, false); err != nil {
 		t.Fatalf("an unapproved pairing could not be started over: %v", err)
 	}
 
