@@ -77,6 +77,7 @@ Environment:
 ` + appEnvHelp
 
 func main() {
+	runBridgeChild()
 	// The OS starts the app with a concord:// link as an argument when one is
 	// opened (the scheme is registered at self-install).
 	// It comes alone; anything beside it is refused (cli.SplitJoinLink).

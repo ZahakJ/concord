@@ -28,6 +28,7 @@ import (
 	"github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/cli"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/mirror/bridgecmd"
 	"golang.org/x/term"
 )
 
@@ -198,4 +199,9 @@ func readPassphrase() (string, error) {
 		return "", fmt.Errorf("passphrase must not be empty")
 	}
 	return string(b), nil
+}
+
+// runBridge is `concord --bridge` (internal/mirror/bridgecmd).
+func runBridge(args []string) error {
+	return bridgecmd.Run(args, bridgecmd.Env{Pass: readPassphrase, Config: serviceConfig})
 }

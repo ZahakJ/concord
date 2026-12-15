@@ -59,6 +59,7 @@ Environment:
 ` + appEnvHelp
 
 func main() {
+	runBridgeChild()
 	// Before anything else: --version must not relocate the binary (below),
 	// open the profile or show a window.
 	fs := flag.NewFlagSet("concord", flag.ContinueOnError)
