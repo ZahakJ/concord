@@ -216,7 +216,7 @@ func main() {
 	// Clear the parked binary from a completed self-update, if any.
 	bridge.CleanupOldBinary()
 
-	httpSrv := &http.Server{Handler: noServiceWorker(mux)}
+	httpSrv := &http.Server{Handler: noFraming(noServiceWorker(mux))}
 	go func() {
 		<-ctx.Done()
 		_ = httpSrv.Close()
@@ -292,7 +292,7 @@ func main() {
 	if !isSock {
 		// DNS rebinding (internal/httpapi/host.go). The port is the one bound,
 		// so CONCORD_WEB_ADDR=127.0.0.1:0 guards the port it was given.
-		httpSrv.Handler = httpapi.HostGuard(ln.Addr().String(), httpapi.ParseHosts(os.Getenv("CONCORD_WEB_HOSTS")), noServiceWorker(mux))
+		httpSrv.Handler = httpapi.HostGuard(ln.Addr().String(), httpapi.ParseHosts(os.Getenv("CONCORD_WEB_HOSTS")), noFraming(noServiceWorker(mux)))
 	}
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintln(os.Stderr, "concord:", err)
@@ -312,6 +312,22 @@ func noServiceWorker(h http.Handler) http.Handler {
 			http.Error(w, "no service workers on this origin", http.StatusForbidden)
 			return
 		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// noFraming tells the browser that no page may put this origin in a frame.
+// The page keeps its key in its own storage, so a frame of it on another
+// site is, in a browser that does not partition a framed page's storage, the
+// signed-in app under that site's pixels: the site lays its own picture over
+// the frame and has the person click Send, Leave or Link a device without
+// seeing it. The page's CSP is a meta tag, where frame-ancestors is ignored,
+// so it has to be a header, on every answer. Nothing of Concord's frames
+// Concord: the phone and desktop shells serve the page themselves.
+func noFraming(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		h.ServeHTTP(w, r)
 	})
 }
