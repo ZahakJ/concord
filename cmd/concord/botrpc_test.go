@@ -142,6 +142,34 @@ func TestParseAllow(t *testing.T) {
 	}
 }
 
+// A typed command and a core method can differ only in case ("members" and
+// "Members"). Each name grants exactly the one it spells, never the other.
+func TestParseAllowCaseIsExact(t *testing.T) {
+	a, err := parseAllow("Members")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.permits(botCommand{Cmd: "call", Method: "Members"}) {
+		t.Error("--allow Members did not permit call Members")
+	}
+	if a.permits(botCommand{Cmd: "members"}) {
+		t.Error("--allow Members permitted the typed members")
+	}
+	a, err = parseAllow("members")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.permits(botCommand{Cmd: "members"}) {
+		t.Error("--allow members did not permit the typed members")
+	}
+	if a.permits(botCommand{Cmd: "call", Method: "Members"}) {
+		t.Error("--allow members permitted call Members")
+	}
+	if _, err := parseAllow("SEND"); err == nil {
+		t.Error("SEND was taken as send")
+	}
+}
+
 // Every typed command is one the line parser knows, so the default list is
 // exactly what a bot could do before "call".
 func TestTypedCommandsAreKnown(t *testing.T) {
