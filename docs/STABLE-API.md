@@ -1,0 +1,56 @@
+# The stable bridge API
+
+Concord's front ends talk to its core through the bridge: one RPC endpoint,
+one event stream and a few HTTP paths. Most of that surface changes whenever
+the app needs it to. This page names the part that does not: the calls,
+events and paths that a separate client built on Concord's core may rely on.
+
+It exists for lite clients. A lite client embeds Concord's own core and draws
+a thinner interface on top of it. It does not reimplement the protocol or the
+encryption; a second implementation would be a second security core to keep
+correct, and Concord does not support one.
+
+## The promise
+
+- Nothing in the stable set is removed or changed incompatibly without notice
+  one release ahead, in that release's notes.
+- A change may add optional fields to a request or a reply, add events, and
+  add calls. Clients ignore fields and events they do not know.
+- Everything not named here, including wire formats, storage, and every call
+  and event outside this list, is internal and may change in any release.
+
+## Stable
+
+**Chats**: `Guilds`, `Messages`, `MessagesBefore`, `MessageVersions`,
+`ReadState`, `UnreadCounts`, `MarkRead`, `SendMessage`, `EditMessage`,
+`DeleteMessage`, `ToggleReaction`, `SendAttachment`, `FetchAttachment`,
+`SendFile`, `FetchFile`, `FileReadTicket`.
+
+**People**: `Identity`, `Contacts`, `SetProfile`, `StartDM`,
+`CreateGroupDM`, `RenameDM`, `NewDMInvite`, `JoinViaInvite`,
+`MessageRequests`, `AcceptMessageRequest`, `DeclineMessageRequest`.
+
+**Calls, presence only**: `JoinVoice`, `LeaveVoice`, `VoiceSeats`.
+
+**Other**: `SetClientVisible`, `AppVersion`.
+
+**Events**: `message`, `voice-presence`, `voice-seat`.
+
+**HTTP**: `/rpc`, `/events`, `/launch`, `/files/read`.
+
+## Provisional: call signalling
+
+`RelaySignal`, `VoiceBeat`, `CallRelayFor`, `CallIceServers` and the
+`voice-signal` event carry the call itself. They are security-sensitive and
+still moving: the listen-in fix in 0.69.3 changed them. A lite client may use
+them, but they are not frozen. A change to them is announced in the release
+notes of the release that makes it, not one release ahead.
+
+The intended replacement is a small high-level call API (start, answer, leave,
+mute, with the core doing the signalling), which would join the stable set.
+It will be built when a lite client needs it.
+
+## Asking for more
+
+A client that needs a call not listed here asks for it. It is added to this
+page when its shape is settled, and from then on the promise above covers it.
