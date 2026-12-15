@@ -2599,6 +2599,14 @@ func (s *Service) PurgeMessages(channelID string, n int) (int, error) {
 		if m.Deleted || (m.Kind != "" && m.Kind != "guest") {
 			continue
 		}
+		// A panel is a fixture of the channel, not clutter someone posted:
+		// the broom leaves its anchor, and with it every cell. Removing a
+		// panel is a deliberate delete of that one message (panels.go), which
+		// is also what keeps a bot's sweep from doing what its DeleteMessage
+		// is refused.
+		if isPanelAnchorRow(m) {
+			continue
+		}
 		targets = append(targets, m.ID)
 	}
 	for _, id := range targets {

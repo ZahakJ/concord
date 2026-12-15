@@ -30,10 +30,14 @@ import (
 // register by (author, slot) and reads the revision from the store.
 
 // Sender limits. A receiver takes 20 frames per 10 seconds per leaf and
-// channel, across every panel; the sender stays under it.
+// channel, across every panel, in windows that open at the first frame it
+// sees; the sender stays under it. The sender's window is a second longer
+// than the receiver's and each frame is stamped once it has left, so two
+// bursts that arrive closer together than they were sent (a slow first
+// publish, jitter on the mesh) still fit in one receiver window.
 const (
 	panelSendFrames = 18
-	panelSendWindow = 10 * time.Second
+	panelSendWindow = 11 * time.Second
 	// panelQueueMax bounds the cells waiting to leave in one channel. Past it
 	// a write is refused with an error, not sent.
 	panelQueueMax = 512
@@ -53,6 +57,11 @@ var (
 
 // panelOut is the queue of own cells waiting to leave, per channel.
 type panelOut struct {
+	// write is held across one whole own write: the choice of a slot or the
+	// reading of a list, the signing at the next revision, the store and the
+	// queueing. Without it two calls at once pick the same free slot or the
+	// same revision, and one caller is told it wrote what the other replaced.
+	write  sync.Mutex
 	mu     sync.Mutex
 	queues map[string]*panelQueue
 }
@@ -94,8 +103,61 @@ func (s *Service) enqueuePanelCell(channelID string, c panel.Cell) error {
 	return nil
 }
 
+// panelQueueRoom reports whether a write to register k can be queued in the
+// channel: it replaces a queued write, or the queue is not full. writeOwnCell
+// asks before it stores, so a write that cannot leave is not kept here either.
+func (s *Service) panelQueueRoom(channelID string, k panel.Key) bool {
+	s.panelOut.mu.Lock()
+	defer s.panelOut.mu.Unlock()
+	q := s.panelOut.queues[channelID]
+	if q == nil || len(q.cells) < panelQueueMax {
+		return true
+	}
+	for _, x := range q.cells {
+		if panel.KeyOf(x) == k {
+			return true
+		}
+	}
+	return false
+}
+
+// panelFrameOverhead is the frame around its cells: {"c":[ ]}.
+const panelFrameOverhead = len(`{"c":[]}`)
+
+// nextPanelFrame takes from the head of a queue the cells of one frame: those
+// of the first cell's panel, in order, at most panel.MaxCellsFrame of them and
+// at most panel.MaxFrameBytes once marshalled, the cap every receiver drops a
+// frame over. Sixteen items of a few hundred bytes each are past that cap, so
+// the count alone does not bound a frame. The first cell always goes: one cell
+// within its envelope is well under the cap.
+func nextPanelFrame(cells []panel.Cell) (frame, rest []panel.Cell) {
+	if len(cells) == 0 {
+		return nil, nil
+	}
+	pid := cells[0].Panel
+	size := panelFrameOverhead
+	full := false
+	for _, c := range cells {
+		if c.Panel != pid || full || len(frame) >= panel.MaxCellsFrame {
+			rest = append(rest, c)
+			continue
+		}
+		raw, _ := json.Marshal(c)
+		if len(frame) > 0 && size+len(raw)+1 > panel.MaxFrameBytes {
+			// Stop here rather than skip ahead: cells leave in the order
+			// they were written.
+			full = true
+			rest = append(rest, c)
+			continue
+		}
+		size += len(raw) + 1
+		frame = append(frame, c)
+	}
+	return frame, rest
+}
+
 // drainPanelQueue sends a channel's queued cells, a frame per panel of up to
-// sixteen, no faster than the sender limit.
+// sixteen within the frame's byte cap, no faster than the sender limit.
 func (s *Service) drainPanelQueue(channelID string, q *panelQueue) {
 	for {
 		s.panelOut.mu.Lock()
@@ -122,21 +184,17 @@ func (s *Service) drainPanelQueue(channelID string, q *panelQueue) {
 			}
 			continue
 		}
-		pid := q.cells[0].Panel
-		var frame, rest []panel.Cell
-		for _, c := range q.cells {
-			if c.Panel == pid && len(frame) < panel.MaxCellsFrame {
-				frame = append(frame, c)
-			} else {
-				rest = append(rest, c)
-			}
-		}
+		frame, rest := nextPanelFrame(q.cells)
+		pid := frame[0].Panel
 		q.cells = rest
-		q.sent = append(q.sent, now)
 		s.panelOut.mu.Unlock()
 		if err := s.sendPanelCells(channelID, pid, frame); err != nil {
 			logPanelSend(channelID, pid, err)
 		}
+		// Stamped once it has left: the receiver counts arrivals.
+		s.panelOut.mu.Lock()
+		q.sent = append(q.sent, time.Now())
+		s.panelOut.mu.Unlock()
 	}
 }
 
@@ -157,6 +215,7 @@ func (s *Service) panelGuildOf(channelID string) (string, error) {
 
 // writeOwnCell is the one write path for calls: checks what receivers will
 // check, signs at the next revision, applies here, and queues for the wire.
+// The caller holds panelOut.write.
 func (s *Service) writeOwnCell(channelID, panelID string, slot uint16, kind string, body []byte) (panel.Cell, error) {
 	guildID, err := s.panelGuildOf(channelID)
 	if err != nil {
@@ -193,6 +252,12 @@ func (s *Service) writeOwnCell(channelID, panelID string, slot uint16, kind stri
 			return panel.Cell{}, errPanelNoWrite
 		}
 	}
+	// A full queue refuses the write before it is stored. Stored first, the
+	// caller would be told it failed while this device kept it, drew it and
+	// served it by sync: a bot that retries would then write it twice.
+	if !s.panelQueueRoom(channelID, panel.KeyOf(c)) {
+		return panel.Cell{}, errPanelBusy
+	}
 	if stored, err := s.admitPanelCell(guildID, channelID, c, true); err != nil {
 		return panel.Cell{}, err
 	} else if !stored {
@@ -224,6 +289,8 @@ type PanelWriter struct {
 // config, and returns the panel's id. The anchor is an ordinary message: its
 // text is what a build without panels shows.
 func (s *Service) PanelCreate(channelID, title string) (string, error) {
+	s.panelOut.write.Lock()
+	defer s.panelOut.write.Unlock()
 	guildID, err := s.panelGuildOf(channelID)
 	if err != nil {
 		return "", err
@@ -249,6 +316,8 @@ func (s *Service) PanelCreate(channelID, title string) (string, error) {
 
 // PanelConfigure rewrites a panel's settings. Owner only.
 func (s *Service) PanelConfigure(channelID, panelID string, set PanelSettings) error {
+	s.panelOut.write.Lock()
+	defer s.panelOut.write.Unlock()
 	guildID, err := s.panelGuildOf(channelID)
 	if err != nil {
 		return err
@@ -338,6 +407,8 @@ func itemBodyOf(it panel.Item) ([]byte, error) {
 // PanelAddItem writes an item to this account's lowest free slot on the
 // panel, and returns the slot.
 func (s *Service) PanelAddItem(channelID, panelID string, it panel.Item) (int, error) {
+	s.panelOut.write.Lock()
+	defer s.panelOut.write.Unlock()
 	body, err := itemBodyOf(it)
 	if err != nil {
 		return 0, err
@@ -387,6 +458,8 @@ func (s *Service) PanelAddItem(channelID, panelID string, it panel.Item) (int, e
 // PanelUpdateItem rewrites this account's own item in slot at the next
 // revision. An item with no title clears the slot.
 func (s *Service) PanelUpdateItem(channelID, panelID string, slot int, it panel.Item) error {
+	s.panelOut.write.Lock()
+	defer s.panelOut.write.Unlock()
 	if slot < int(panel.FirstDataSlot) || slot > math.MaxUint16 {
 		return errPanelNoSuchRow
 	}
@@ -407,6 +480,8 @@ func (s *Service) PanelUpdateItem(channelID, panelID string, slot int, it panel.
 // holding Manage Messages who is not a marked bot. author is the writer's key
 // in base64, as Panel returns it, or its fingerprint.
 func (s *Service) PanelRemoveItem(channelID, panelID, author string, slot int) error {
+	s.panelOut.write.Lock()
+	defer s.panelOut.write.Unlock()
 	guildID, err := s.panelGuildOf(channelID)
 	if err != nil {
 		return err
@@ -568,12 +643,25 @@ func (s *Service) PanelItemVersions(channelID, panelID, author string, slot int)
 }
 
 // IsPanelAnchor reports whether a message is a panel anchor this device
-// draws. The bot bridge asks it before a bot's pin or delete.
-func (s *Service) IsPanelAnchor(channelID, messageID string) bool {
-	guildID, err := s.panelGuildOf(channelID)
+// draws. The bot bridge asks it before a bot's pin or delete. It is judged in
+// the channel the row is in, whatever channel the caller names: a delete sent
+// on another channel is dropped by every receiver but applied here, so the
+// caller's channel must not be what decides.
+func (s *Service) IsPanelAnchor(_ string, messageID string) bool {
+	return s.panelAnchorHeld(messageID)
+}
+
+// panelAnchorHeld reports whether this device holds messageID as a panel
+// anchor, in whichever channel and guild its row is.
+func (s *Service) panelAnchorHeld(messageID string) bool {
+	m, ok, err := s.store.MessageByID(messageID)
+	if err != nil || !ok {
+		return false
+	}
+	guildID, err := s.panelGuildOf(m.ChannelID)
 	if err != nil {
 		return false
 	}
-	_, ok := s.panelAnchor(guildID, channelID, messageID)
+	_, ok = s.panelAnchor(guildID, m.ChannelID, messageID)
 	return ok
 }

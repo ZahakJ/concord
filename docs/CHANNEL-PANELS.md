@@ -1183,8 +1183,8 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
   check (the mute, the send right, standing under the config held), applied
   here, and queued; a refused write is an error and nothing is sent. Writes
   to one channel leave in frames of up to sixteen cells, the newest per
-  register, at most 18 frames per 10 seconds per channel, inside every
-  receiver's 20; this replaces §8's per-panel 12 a minute with a burst of 24.
+  register, at most 18 frames per 11 seconds per channel, inside every
+  receiver's 20 per 10; this replaces §8's per-panel 12 a minute with a burst of 24.
   More than 512 cells waiting in one channel is an error. A hundred items
   added one call at a time land on a peer in about a second and a half.
   `ChannelPanels(channelID)` lists a channel's panels for the card.
@@ -1210,3 +1210,44 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
   are `scripts/e2e/specs/shots-panels.spec.mjs`. Not done: a run beside a
   build from before panels (the fallback line and no extra unread) — §10's
   argument stands on `wireMessageKind`, which drops the frame before storage.
+
+### After the final review
+
+- **A frame is bounded by bytes as well as by count.** The sender fills a
+  frame with up to sixteen cells of one panel and stops at 16 KiB, the cap
+  every receiver drops a frame over. Sixteen items with a link each are past
+  it; counted only, such a frame was never sent and its cells reached others
+  by sync alone.
+- **A write that cannot be queued is not kept.** The queue's room is asked
+  before the cell is stored, so the error for a full queue is true: nothing
+  was written here, and a caller that tries again writes once. One own write
+  runs at a time, from the choice of a slot to the queue, so two calls at once
+  never take one slot or one revision.
+- **The sender's window is a second longer than the receiver's,** and a frame
+  is counted once it has left, so two bursts that arrive closer together than
+  they were sent still fit in one receiver window.
+- **A sealed channel's grant is counted.** The grant that opens a restricted
+  channel's cells names everyone allowed in the channel and can be hundreds
+  of kilobytes, outside the cells' byte budget. The answer is measured again
+  after each channel is sealed in, and a channel that would take it past what
+  the transport carries waits for the next round.
+- **Only a well-formed panel id is remembered.** The requester checks a
+  cell's envelope before anything else, so `pskip` holds ids of at most 64
+  characters. A row that is held but is no panel on the requester (deleted,
+  unproven, a marked bot's) is named in `pskip` like a row not held.
+- **Finding a channel's panels starts from the cells,** not from the
+  channel's messages, which sync would otherwise read through for every
+  channel on every pass.
+- **Bots and anchors.** The bridge judges an anchor in the channel its row is
+  in, whatever channel the bot names. No argument of a bot's call may end in
+  the marker, so `SendMessage` and `EditMessage` are not `PanelCreate` by
+  another name. `PurgeMessages`, for people and bots alike, leaves panel
+  anchors: a panel goes by a delete of that one message.
+- **The Pins tab and its count** leave out a pinned panel anchor, as the
+  pinned-messages list does.
+- **§10, as far as it is checked.** `TestPanelFrameIsNeverARow` holds the two
+  facts the argument needs on this side: `panel_cell` is an action, and it is
+  not a kind history sync carries. On a build before panels `wireMessageKind`
+  is "a synced kind or an action that build knows", which a `panel_cell` frame
+  is neither, so it is dropped before storage. That is by reading the earlier
+  build's code; a run beside such a build is still not done.

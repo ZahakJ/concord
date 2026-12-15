@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,6 +132,17 @@ func TestPanelSyncCatchUp(t *testing.T) {
 		}
 	}
 
+	// A cell outside the envelope is dropped before anything is remembered
+	// of it: a panel id of the responder's choosing, of any length, must not
+	// be kept for the next request.
+	junk := hostileAnswer(t, a, gid, []panel.Cell{{Panel: strings.Repeat("z", 100<<10), Author: owner.PublicKey(), Slot: 16, Rev: 1, Kind: "item", Sig: make([]byte, 64)}})
+	c.requestSync.Store(&junk)
+	_ = c.syncGuildFromPeerOnce(gid, a.host.PeerID())
+	c.requestSync.Store(nil)
+	if _, skip := c.panelSyncHave(guildCopy(c, gid), a.host.PeerID()); len(skip) != 0 {
+		t.Fatalf("an oversize panel id was remembered for the next request (%d bytes)", len(skip[0]))
+	}
+
 	// A requester from before panels is sent no cells.
 	cg := guildCopy(c, gid)
 	ep, _ := c.mls.Epoch(ctx, cg.GroupID)
@@ -208,6 +220,49 @@ func TestPanelSyncRestricted(t *testing.T) {
 		_ = member.syncGuildFromPeerOnce(gid, owner.host.PeerID())
 		return countItems(member, ch, m.ID) == 20
 	}, "a restricted channel's cells never arrived by sync")
+	// A restricted channel's cells are taken only from its seal: the same
+	// cells in the clear, validly signed, from a member allowed in the
+	// channel, are not.
+	dropPanelFrames(member, true)
+	fresh, err := owner.writePanelCell(ch, m.ID, 40, panel.KindItem, itemBody("only under the seal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear := hostileAnswer(t, owner, gid, []panel.Cell{fresh})
+	member.requestSync.Store(&clear)
+	_ = member.syncGuildFromPeerOnce(gid, owner.host.PeerID())
+	member.requestSync.Store(nil)
+	if _, ok := cellOn(member, m.ID, owner.PublicKey(), 40); ok {
+		t.Fatal("a restricted channel's cell was taken in the clear")
+	}
+	dropPanelFrames(member, false)
+	waitUntil(t, 60*time.Second, func() bool {
+		_ = member.syncGuildFromPeerOnce(gid, owner.host.PeerID())
+		_, ok := cellOn(member, m.ID, owner.PublicKey(), 40)
+		return ok
+	}, "the cell never arrived under the seal")
+
+	// The grant rides outside the cells' byte budget, so the payload is
+	// measured again once a channel is sealed in: one that would take the
+	// answer past what the transport carries is held back, not sent.
+	all, _ := owner.store.PanelCells(m.ID, nil, 0, 0)
+	room := syncPayload{}
+	if owner.sealPanelCells(gid, &room, map[string][]panel.Cell{ch: all}) || len(room.SealedCells[ch]) == 0 {
+		t.Fatal("setup: a small payload did not take the sealed cells")
+	}
+	full := syncPayload{}
+	empty, _ := json.Marshal(full)
+	full.GovOps = []json.RawMessage{json.RawMessage(`"` + strings.Repeat("x", syncSealedCap-len(empty)-64) + `"`)}
+	if raw, _ := json.Marshal(full); len(raw) > syncSealedCap {
+		t.Fatalf("setup: the filler alone is %d bytes", len(raw))
+	}
+	if !owner.sealPanelCells(gid, &full, map[string][]panel.Cell{ch: all}) {
+		t.Fatal("a payload at its cap took a sealed channel and did not say it held any back")
+	}
+	if raw, _ := json.Marshal(full); len(raw) > syncSealedCap || len(full.SealedCells) != 0 || len(full.Grants[ch]) != 0 {
+		t.Fatalf("a payload at its cap grew to %d bytes with %d sealed sets", len(raw), len(full.SealedCells))
+	}
+
 	// The bot, denied the channel, is served nothing of it.
 	have, skip := bot.panelSyncHave(guildCopy(bot, gid), owner.host.PeerID())
 	cells, sealed, _, _ := owner.servePanelCells(guildCopy(owner, gid), bot.id.Fingerprint(), have, skip, 1<<20)

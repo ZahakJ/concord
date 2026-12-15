@@ -155,7 +155,9 @@ func (s *Service) panelDigest(guildID, ch, panelID string, owner []byte) (string
 }
 
 // panelNoAnchor remembers, per peer and bounded, the panels whose cells this
-// device dropped from that peer's answer for want of the anchor (B4).
+// device dropped from that peer's answer for want of the anchor (B4): the row
+// is not held, or is held and is no panel here. An id is kept only if it
+// passed the envelope's cap on a panel id.
 type panelNoAnchor struct {
 	mu  sync.Mutex
 	ids map[string][]string // peer -> panel ids, oldest first
@@ -187,7 +189,7 @@ func (n *panelNoAnchor) add(p peer.ID, id string) {
 	n.ids[string(p)] = append(l, id)
 }
 
-// list returns p's remembered panels whose anchor is still not held, and
+// list returns p's remembered panels that are still no panel here, and
 // forgets the rest.
 func (n *panelNoAnchor) list(p peer.ID, held func(string) bool) []string {
 	n.mu.Lock()
@@ -266,10 +268,7 @@ func (s *Service) panelSyncHave(guild domain.Guild, p peer.ID) (map[string]panel
 			}
 		}
 	}
-	skip := s.panelMissing.list(p, func(id string) bool {
-		m, ok, err := s.store.MessageByID(id)
-		return err == nil && ok && !m.Deleted
-	})
+	skip := s.panelMissing.list(p, s.panelAnchorHeld)
 	return have, skip
 }
 
@@ -395,6 +394,13 @@ func (s *Service) servePanelCells(guild domain.Guild, reqFpr string, have map[st
 // sealPanelCells seals each restricted channel's cells under a current key
 // of that channel, with the grant that opens it, into the payload. A channel
 // it cannot seal for is left out, and reported, so the answer says more.
+//
+// servePanelCells counted the cells; it cannot count the grant, which names
+// every member allowed in the channel and may be hundreds of kilobytes. So the
+// payload is measured again after each channel, as sealSyncPayload measures
+// it for rows, and a channel that takes it past syncSealedCap is held back for
+// the next round: an answer over the transport's limit reaches nobody, and
+// would be built again, as large, on every pass.
 func (s *Service) sealPanelCells(guildID string, p *syncPayload, sealed map[string][]panel.Cell) (heldBack bool) {
 	for ch, cells := range sealed {
 		mode, k, err := s.channelSealAs(guildID, ch, true)
@@ -415,13 +421,22 @@ func (s *Service) sealPanelCells(guildID string, p *syncPayload, sealed map[stri
 		if p.Grants == nil {
 			p.Grants = map[string][]json.RawMessage{}
 		}
+		addedGrant := false
 		if len(p.Grants[ch]) == 0 {
 			id := chanseal.IDOf(k)
 			s.chanKeys.mu.Lock()
 			if gr := s.chanKeysLocked().grants[ch][id]; gr != nil {
 				p.Grants[ch] = []json.RawMessage{gr.raw}
+				addedGrant = true
 			}
 			s.chanKeys.mu.Unlock()
+		}
+		if b, _ := json.Marshal(p); len(b) > syncSealedCap {
+			delete(p.SealedCells, ch)
+			if addedGrant {
+				delete(p.Grants, ch)
+			}
+			heldBack = true
 		}
 	}
 	return heldBack
@@ -474,6 +489,13 @@ func (s *Service) applySyncedCells(guildID string, p peer.ID, cells []panel.Cell
 	stored, refused := 0, 0
 	self := s.id.Fingerprint()
 	take := func(c panel.Cell, sealedIn string) {
+		// The envelope first: nothing below, and nothing remembered for the
+		// next request, may rest on a panel id of any length the responder
+		// chose.
+		if panel.CheckEnvelope(c) != nil {
+			refused++
+			return
+		}
 		m, ok, err := s.store.MessageByID(c.Panel)
 		if err != nil {
 			return
@@ -491,6 +513,13 @@ func (s *Service) applySyncedCells(guildID string, p peer.ID, cells []panel.Cell
 		// A restricted channel's cells are taken only from its seal, and a
 		// sealed cell only for the channel its seal names.
 		if r := s.channelRestricted(guildID, m.ChannelID); r != (sealedIn != "") || (r && m.ChannelID != sealedIn) {
+			return
+		}
+		// A row that is no panel here (deleted, unproven, a marked bot's, its
+		// marker edited away) takes no cell either, and is named to the
+		// responder like a row not held, until it is a panel again.
+		if _, ok := s.panelAnchor(guildID, m.ChannelID, c.Panel); !ok {
+			s.panelMissing.add(p, c.Panel)
 			return
 		}
 		if ok, _ := s.admitPanelCell(guildID, m.ChannelID, c, false); ok {

@@ -30,6 +30,19 @@ func TestConfigGolden(t *testing.T) {
 		// Keys are matched exactly: these are later fields, not v1 ones.
 		`{"Title":7,"OPEN":"x","Allow":"x"}`,
 		`{"title":null,"open":null,"allow":null}`,
+		// What the decoder does with the odd cases is part of the freeze.
+		// A key given twice is read at its last value, at the top and in an
+		// allow entry.
+		`{"title":7,"title":"x"}`,
+		`{"allow":[{"a":"SHORT","n":1,"a":"K1"}]}`,
+		// A title of 60 characters is 60 characters, whatever their bytes;
+		// bytes that are not UTF-8 are read as U+FFFD, one character each.
+		`{"title":"` + strings.Repeat("ج", 60) + `"}`,
+		"{\"title\":\"a\xffb\"}",
+		// A line break inside a base64 key is skipped.
+		`{"allow":[{"a":"` + k1[:20] + `\n` + k1[20:] + `","n":1}]}`,
+		// Space around the object is not part of it.
+		" \n{\"title\":\"x\"}\n ",
 	}
 	refuse := []string{
 		``,
@@ -51,6 +64,20 @@ func TestConfigGolden(t *testing.T) {
 		`{"allow":[{"a":"K1","n":"8"}]}`,
 		`{"allow":[{"a":"K1","n":256},{"a":"K2","n":256},{"a":"K1","n":256},{"a":"K2","n":256},{"a":"K1","n":1}]}`,
 		`{"title":"x",}`,
+		`{"title":"x","title":7}`,
+		`{"allow":[{"a":"K1","n":1,"a":"SHORT"}]}`,
+		`{"title":"` + strings.Repeat("ج", 61) + `"}`,
+		`{"allow":[{"a":"K1","n":1e2}]}`,
+		`{"allow":[{"a":"K1","n":1.0}]}`,
+		`{"allow":[{"a":"K1","n":-1}]}`,
+		`{"allow":[{"a":"K1","n":null}]}`,
+		`{"allow":[{"a":null,"n":1}]}`,
+		`{"allow":[{"a":"` + strings.TrimRight(k1, "=") + `","n":1}]}`,
+		`{"allow":["K1"]}`,
+		`{"allow":[[]]}`,
+		`{"open":1}`,
+		`{"title":"x"} {}`,
+		"\xef\xbb\xbf{}",
 	}
 	for _, b := range accept {
 		if _, err := ParseConfig([]byte(r.Replace(b))); err != nil {

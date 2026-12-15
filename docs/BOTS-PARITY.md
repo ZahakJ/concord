@@ -127,7 +127,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `DeleteCategory` | `call` |
 | `DeleteChannel` | `call` |
 | `DeleteEvent` | `call` |
-| `DeleteMessage` | `delete`; refused on a panel anchor |
+| `DeleteMessage` | `delete`; refused on a panel anchor, in whichever channel the bot names |
 | `DeleteRole` | `call` |
 | `DeleteStory` | `call` |
 | `DiscardHeld` | `call` |
@@ -252,7 +252,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `PinMessage` | `pin`, `unpin`; refused on a panel anchor |
 | `PostStory` | `call` |
 | `PropsTally` | `call` |
-| `PurgeMessages` | `call` |
+| `PurgeMessages` | `call`; leaves panel anchors |
 | `ReachabilityStatus` | `call` |
 | `ReadmitMember` | `call` |
 | `ReadReceiptsEnabled` | `call` |
@@ -307,7 +307,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SendFileAsIs` | `attach` |
 | `SendFileWithoutText` | `attach` |
 | `SendGuildGif` | `call` |
-| `SendMessage` | `send` |
+| `SendMessage` | `send`; refused when the text ends in a panel's marker, as is any call |
 | `SendOriginalAttachment` | `call` |
 | `SendSearchedGif` | `call` |
 | `SendStagedFile` | `attach` |
