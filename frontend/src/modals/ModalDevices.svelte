@@ -566,8 +566,8 @@
       <span class="dev-pick" class:disabled={loading}>
         <span class="dev-pick-txt">
           <span class="dev-pick-name">{currentLabel(which)}</span>
-          {#if !chosen(which)}
-            <span class="dev-pick-sub">{defaultName(which) ? `now ${defaultName(which)}` : "whatever your system is set to"}</span>
+          {#if !chosen(which) && defaultName(which)}
+            <span class="dev-pick-sub">now {defaultName(which)}</span>
           {/if}
         </span>
         <span class="dev-pick-chev"><Icon name="chevron" size={13} /></span>
@@ -621,18 +621,20 @@
           <div class="gate-mark" style="left:{Math.min(100, S.prefs.micGate * 400)}%"></div>
         {/if}
       </div>
-      <span class="hint">
-        {#if selfTest === "recording"}
-          Say something — you'll hear it back in a moment, exactly as the call
-          would send it. Click again to play it now.
-        {:else if selfTest === "playing"}
-          That's how you sound to everyone else.
-        {:else if micTesting}
-          Say something — the bar should move.
-        {:else}
-          Couldn't open that microphone to listen to it.
-        {/if}
-      </span>
+      <!-- The meter moving is the hint; words only for the self-test and
+           for a microphone that would not open. -->
+      {#if selfTest || !micTesting}
+        <span class="hint">
+          {#if selfTest === "recording"}
+            Say something — you'll hear it back in a moment, exactly as the call
+            would send it. Click again to play it now.
+          {:else if selfTest === "playing"}
+            That's how you sound to everyone else.
+          {:else}
+            Couldn't open that microphone to listen to it.
+          {/if}
+        </span>
+      {/if}
     </div>
 
     <!-- Touch only: the alternative is a keyboard chord, so offering the choice

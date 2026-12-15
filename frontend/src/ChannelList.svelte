@@ -98,7 +98,6 @@
     openDMs,
     dismissNotifyAsk,
     dismissUpdate,
-    openGuildPage,
     openGuildHub,
     leaveGuildLabel,
     confirmLeaveGuild,
@@ -274,29 +273,10 @@
   // this session only — it keeps coming back until the words are verified.
   let setupWants = $state(false);
 
-  // The guild's succession, as an owner-setup nudge. The owner is the guild's
-  // permission root: if they vanish while nobody else can manage members and
-  // no heir is named, nobody can ever add or remove a member again. This was
-  // an amber card at the top of the Members tab — the loudest thing on the
-  // main screen, in the one place that is meant to be only the roster. It is a
-  // nudge row now, in its turn. Dismissal is per guild and local (the same key
-  // the card used, so a dismissal made there still holds).
+  // The guild's succession. An owner with no heir is told so on the Ownership
+  // & heir page, not by a card on the main screen. The heir's side stays a
+  // nudge: whoever was named may not know it. Dismissal is per guild and local.
   let heirNudgeDismissed = $state(JSON.parse(acct.getItem("heirNudgeDismissed") || "{}"));
-  function dismissHeirNudge() {
-    heirNudgeDismissed = { ...heirNudgeDismissed, [S.activeGuildId]: true };
-    acct.setItem("heirNudgeDismissed", JSON.stringify(heirNudgeDismissed));
-  }
-  const soleAdmin = $derived(
-    !!g &&
-      g.kind !== "dm" &&
-      !g.evicted &&
-      g.isOwner &&
-      !g.heir &&
-      !own(heirNudgeDismissed, g.id) &&
-      S.members.some((m) => !m.isSelf && !m.pending) &&
-      !S.members.some((m) => !m.isSelf && !m.pending && m.canManage),
-  );
-  // The heir's side of it: whoever was named may not know, or remember.
   const namedHeir = $derived(
     !!g &&
       g.kind !== "dm" &&
@@ -393,9 +373,7 @@
         ? "persona"
         : setupWants
         ? "setup"
-        : soleAdmin
-          ? "heir"
-          : namedHeir
+        : namedHeir
             ? "isheir"
             : S.notifyAsk
           ? "notify"
@@ -1488,6 +1466,7 @@
       data-place-head
       style="--guild-accent:{tileColor(g)}"
       class:gone={!!g.evicted}
+      class:onerow={S.isMobile}
       use:reachFit
     >
       <!-- In the Rail layout every guild is already in the column beside
@@ -1520,11 +1499,15 @@
           onclick={toggleReach}
         >
           <span class="reach-glyph" class:none={reachable === 0} class:all={others.length > 0 && reachable === others.length} aria-hidden="true"></span>
-          <!-- In words; the glyph and number only below 240px (reachFit). -->
-          {#if reachable === 0}
-            <span class="reach-w">Nobody reachable</span>
-          {:else}
-            <span class="reach-n">{reachable}<span class="reach-w">&nbsp;reachable</span></span>
+          <!-- In words; the glyph and number only below 240px (reachFit).
+               A phone shows the glyph alone, beside the name; a tap still
+               opens who can be reached. -->
+          {#if !S.isMobile}
+            {#if reachable === 0}
+              <span class="reach-w">Nobody reachable</span>
+            {:else}
+              <span class="reach-n">{reachable}<span class="reach-w">&nbsp;reachable</span></span>
+            {/if}
           {/if}
         </button>
       {/if}
@@ -1690,17 +1673,6 @@
           onAction={() => (S.modal = { kind: "personalInvite", guild: pinvPending.guild, invite: pinvPending })}
         >
           <strong>Are you {pinvPending.name}?</strong> Your invite was made for them.
-        </Nudge>
-      </div>
-    {:else if nudgeNow === "heir"}
-      <div class="nudge-row">
-        <Nudge
-          icon="crown"
-          action="Name an heir"
-          onAction={() => openGuildPage("ownership")}
-          onDismiss={dismissHeirNudge}
-        >
-          <strong>Only you can manage members.</strong>
         </Nudge>
       </div>
     {:else if nudgeNow === "isheir"}
@@ -3719,6 +3691,25 @@
   }
   .place-head:global([data-reach="glyph"]) .reach-w {
     display: none;
+  }
+  /* A phone: one row, the name and the reach dot beside it, the actions at
+     the end. "N reachable" in words is a desktop sidebar's second line. */
+  .place-head.onerow {
+    display: flex;
+    gap: 0;
+    padding-top: 0;
+    padding-bottom: var(--header-pad-b);
+  }
+  .place-head.onerow .ph-main {
+    flex: 0 1 auto;
+  }
+  .place-head.onerow .ph-reach {
+    flex: none;
+    height: 32px;
+    margin-left: 0;
+  }
+  .place-head.onerow .ph-acts {
+    margin-left: auto;
   }
   .peers-toggle {
     display: flex;

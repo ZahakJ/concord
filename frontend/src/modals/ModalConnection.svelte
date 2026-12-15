@@ -223,6 +223,7 @@
   </SettingsSection>
 
   <SettingsSection label="Diagnostics">
+    <SettingRow icon="bolt" title="Can people reach me?" to="reach" from="connection" />
     <SettingRow
       icon="poll"
       title="Stats &amp; diagnostics"

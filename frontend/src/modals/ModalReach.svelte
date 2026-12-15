@@ -14,7 +14,7 @@
   import SettingRow from "./SettingRow.svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api.js";
-  import { flash, openPanel } from "../lib/state.svelte.js";
+  import { S, flash, openPanel, backPanel } from "../lib/state.svelte.js";
 
   let { onClose } = $props();
 
@@ -50,7 +50,10 @@
   }
 
   function openConnection() {
-    openPanel("connection", "reach");
+    // Come from Connection (its Diagnostics row): go back to it rather than
+    // stacking a second copy on top.
+    if (S.modal?.from === "connection") backPanel();
+    else openPanel("connection", "reach");
   }
 
   // The seven situations, in the order the node rules them out.

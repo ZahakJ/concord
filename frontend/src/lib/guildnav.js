@@ -108,6 +108,14 @@ export const GUILD_GROUPS = [
             : g?.door === "invited"
               ? "Only people this guild invited"
               : "Anyone with an invite code",
+        // The one hub row that carries state. The phone list shows it as a
+        // short value at the row's end; no other row has a second line.
+        value: (g) =>
+          g?.doorOpen
+            ? "Open in effect"
+            : g?.door === "invited"
+              ? "Invited only"
+              : "Anyone with a code",
       },
       {
         // Not gated: the log is already on every member's disk, so hiding the

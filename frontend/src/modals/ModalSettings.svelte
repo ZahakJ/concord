@@ -112,7 +112,9 @@
               <span class="glyph" aria-hidden="true"><Icon name={it.icon} size={S.isMobile ? 18 : 20} /></span>
               <span class="t">
                 <span class="title" data-cursive={cursive(it.title)}>{it.title}</span>
-                <span class="sub">{it.sub}</span>
+                <!-- A phone tile is the glyph and the name; the sentence stays
+                     in the data, where settings search still finds it. -->
+                {#if !S.isMobile}<span class="sub">{it.sub}</span>{/if}
               </span>
             </button>
           {/each}
@@ -359,7 +361,7 @@
       gap: 10px;
     }
     .tile {
-      min-height: 132px;
+      min-height: 96px;
       padding: 14px;
       gap: 10px;
     }

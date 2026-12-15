@@ -300,15 +300,12 @@
     <SettingRow
       icon="download"
       title="Backup & restore"
-      sub="The copy of your history you keep"
       onclick={() => openPanel("backup")}
     />
     <SettingRow
       icon="alert"
       title="Recovery phrase"
-      sub={phraseOpen
-        ? "On screen now — anyone who reads them can become you."
-        : "24 words that are your account — reveal them and write them down."}
+      sub={phraseOpen ? "On screen now — anyone who reads them can become you." : ""}
       onclick={togglePhrase}
     >
       <span class="reveal" class:open={phraseOpen}>{phraseOpen ? "Hide" : "Reveal"}</span>
@@ -342,7 +339,6 @@
     <SettingRow
       icon="lock"
       title="Passphrase"
-      sub="Unlocks Concord on this device"
       onclick={() => (changeOpen = !changeOpen)}
     >
       <span class="reveal" class:open={changeOpen}>{changeOpen ? "Close" : "Change"}</span>
@@ -482,24 +478,17 @@
   </SettingsSection>
 
   <!-- LEAVING. Signing out locks this device; the passphrase opens it again,
-       so it is a plain action, not a danger-zone one — but it is the last
-       thing on the page and it says exactly what it does. -->
+       so it is a plain action, not a danger-zone one: one row, the last on
+       the page, and the row is the button. -->
   <SettingsSection label="Session">
     <SettingRow
       icon="door"
       title="Sign out"
-      sub="Your passphrase opens it again"
-    >
-      <button
-        class="quiet small-btn signout"
-        onclick={async () => {
-          await signOut();
-          location.reload();
-        }}
-      >
-        Sign out
-      </button>
-    </SettingRow>
+      onclick={async () => {
+        await signOut();
+        location.reload();
+      }}
+    />
   </SettingsSection>
   </div>
 </RailShell>
@@ -783,15 +772,9 @@
   .desk-cols > :global(.grp:first-child) {
     margin-top: var(--sp-3);
   }
-  .signout {
-    flex: none;
-  }
-  .signout:hover {
-    color: var(--danger-text);
-  }
 
   /* Phone: the word grid drops to two columns so long mnemonic words never
-     collide, and sign-out goes full-width. */
+     collide. */
   @media (max-width: 768px) {
     .who {
       padding: var(--sp-3);

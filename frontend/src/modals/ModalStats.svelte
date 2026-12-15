@@ -14,6 +14,10 @@
 
   const guildId = $derived(S.modal?.guildId || S.activeGuildId);
   const guild = $derived(S.guilds.find((g) => g.id === guildId) || activeGuild());
+  // Reached from Connection it is a diagnostics page and shows the plumbing
+  // (bytes, MLS epoch, sync). Reached from the guild it is the guild's
+  // insights, and those rows are noise to an organizer.
+  const diagnostics = $derived(S.modal?.from === "connection");
 
   let gs = $state(null); // guild stats
   let ns = $state(null); // network stats
@@ -438,16 +442,18 @@
     {#if gs}
       <div class="grid">
         <div class="stat"><span class="k">Messages</span><span class="v">{gs.messages.toLocaleString(appLocale())}</span></div>
-        <div class="stat"><span class="k">Message data</span><span class="v">{fmtBytes(gs.messageBytes)}</span></div>
         <div class="stat"><span class="k">Members</span><span class="v">{gs.members}</span></div>
         <div class="stat"><span class="k">Channels</span><span class="v">{gs.channels}</span></div>
         <div class="stat"><span class="k">First message</span><span class="v">{fmtDate(gs.oldestUnix)}</span></div>
         <div class="stat"><span class="k">Latest</span><span class="v">{fmtDate(gs.newestUnix)}</span></div>
-        <div class="stat"><span class="k">MLS epoch</span><span class="v">{gs.epoch}</span></div>
-        <div class="stat">
-          <span class="k">Sync</span>
-          <span class="v" class:warn={gs.outOfSync}>{gs.outOfSync ? "healing…" : "in sync"}</span>
-        </div>
+        {#if diagnostics}
+          <div class="stat"><span class="k">Message data</span><span class="v">{fmtBytes(gs.messageBytes)}</span></div>
+          <div class="stat"><span class="k">MLS epoch</span><span class="v">{gs.epoch}</span></div>
+          <div class="stat">
+            <span class="k">Sync</span>
+            <span class="v" class:warn={gs.outOfSync}>{gs.outOfSync ? "healing…" : "in sync"}</span>
+          </div>
+        {/if}
       </div>
     {:else}
       <p class="muted tiny">Loading…</p>
@@ -1176,14 +1182,23 @@
   .tiny {
     font-size: var(--fs-small);
   }
-  /* One stat per row on a phone. Two columns left each cell ~148px of usable
-     width, and "↓ 12.4 KB/s ↑ 3.1 KB/s" simply does not fit in that. */
+  /* One stat per row on a phone, as a plain list: the name on the left, the
+     number on the right, a hairline between, no card around each. Two
+     columns left each cell ~148px, and "↓ 12.4 KB/s ↑ 3.1 KB/s" does not fit. */
   @media (max-width: 768px) {
     .grid {
       grid-template-columns: 1fr;
+      gap: 0;
     }
     .stat {
       flex-wrap: wrap;
+      padding: 10px 0;
+      background: none;
+      border: none;
+      border-radius: 0;
+    }
+    .stat + .stat {
+      border-top: 1px solid var(--hairline);
     }
     /* The direction reserve is only there to line columns up on desktop; on a
        wrapped row it just pushes the last item onto a line of its own. */

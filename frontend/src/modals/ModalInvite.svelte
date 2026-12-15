@@ -5,7 +5,7 @@
   import GuildHead from "./GuildHead.svelte";
   import SettingsSection from "./SettingsSection.svelte";
   import { inviteText } from "../lib/invitetext.js";
-  import { S, flash, refreshGuilds, nameFor, openPanel } from "../lib/state.svelte.js";
+  import { S, flash, refreshGuilds, nameFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { haptic } from "../lib/touch.js";
   let { code = "", guildId = "", onCopy, onClose } = $props();
@@ -61,12 +61,12 @@
 
   // Copy invite sends a sentence a person can read (lib/invitetext.js): the
   // guild, the code, where to paste it. No link: nothing the code does not
-  // already carry. The small Copy beside the code takes the bare code.
+  // already carry.
   const message = $derived(shown ? inviteText(guild?.name, shown) : "");
   let copied = $state("");
   function copy(what) {
     if (!shown) return;
-    onCopy(what === "code" ? shown : message);
+    onCopy(message);
     haptic("light");
     copied = what;
     setTimeout(() => (copied = ""), 1600);
@@ -117,8 +117,9 @@
   </GuildHead>
 
   <!-- The code, twice: as a QR on its own white card (a dark quiet zone is
-       one a camera will not lock onto) and as one line of text with its own
-       Copy. The one primary under them copies the whole invitation. -->
+       one a camera will not lock onto) and as one line of text (selectable,
+       for anyone who wants the bare code). The one button under them copies
+       the whole invitation. -->
   <section class="invite-card" aria-label="Invite code">
     {#if qr}
       <figure class="qr">
@@ -129,11 +130,7 @@
     <div class="code-side">
       <span class="lbl">Invite code</span>
       <div class="code-row">
-        <code class="code-line" title="Copy takes the whole code">{shown || "Fetching this guild's code…"}</code>
-        <button class="quiet sm copy-code" class:ok={copied === "code"} aria-label="Copy code" disabled={!shown} onclick={() => copy("code")}>
-          <Icon name={copied === "code" ? "check" : "copy"} size={13} />
-          {copied === "code" ? "Copied" : "Copy"}
-        </button>
+        <code class="code-line">{shown || "Fetching this guild's code…"}</code>
       </div>
       <p class="trust"><Icon name="shield" size={13} /> Anyone with this code can join.</p>
       <div class="go">
@@ -145,8 +142,6 @@
           <button class="quiet" disabled={!shown} onclick={share}>Share…</button>
         {/if}
       </div>
-      <!-- A troubleshooting question: a quiet link, not another button. -->
-      <button class="link check" onclick={() => openPanel("reach", "invite")}>Can people reach me?</button>
     </div>
   </section>
 
@@ -248,7 +243,7 @@
     min-width: 0;
   }
   /* One line, cut with an ellipsis: a few hundred characters of addresses is
-     not a thing anyone reads, and Copy takes every byte. */
+     not a thing anyone reads, and Copy invite takes every byte. */
   .code-line {
     flex: 1;
     min-width: 0;
@@ -264,12 +259,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     user-select: all;
-  }
-  .copy-code {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
   }
   .trust {
     margin: 0;
@@ -299,10 +288,6 @@
   .ok {
     background: var(--ok);
     color: var(--ok-fg);
-  }
-  .check {
-    align-self: flex-start;
-    font-size: var(--fs-compact);
   }
   .add-list {
     display: flex;

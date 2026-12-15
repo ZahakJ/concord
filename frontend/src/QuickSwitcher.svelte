@@ -100,7 +100,7 @@
       { id: "settings", label: "Open settings", icon: "gear", run: () => (S.modal = { kind: "settings" }) },
       { id: "appearance", label: "Open appearance", icon: "spark", run: () => (S.modal = { kind: "appearance" }) },
       { id: "status", label: "Set status", icon: "smile", run: () => (S.statusPopRequest = true) },
-      { id: "read", label: "Mark all as read", icon: "check", sub: "Shift+Esc", run: () => markAllRead() },
+      { id: "read", label: "Mark all as read", icon: "check", sub: S.isMobile ? "" : "Shift+Esc", run: () => markAllRead() },
       { id: "meeting", label: "Instant meeting", icon: "bolt", sub: "a room with a guest link", run: () => startMeeting() },
     ];
     if (!S.isMobile) {
