@@ -5,7 +5,7 @@
   import { onMount, onDestroy } from "svelte";
   import { api, on } from "../lib/api.js";
   import { S, flash } from "../lib/state.svelte.js";
-  import { AGENT_RUNTIMES, pairCommand, pairReady, validModel } from "../lib/agentbadge.js";
+  import { AGENT_RUNTIMES, pairCommand, pairReady, runtimePrivacyNote, validModel } from "../lib/agentbadge.js";
   import Modal from "./Modal.svelte";
   import BotBadge from "../BotBadge.svelte";
   import Segmented from "../Segmented.svelte";
@@ -112,6 +112,9 @@
   {#if step === 1}
     <h3 class="step">1. Start it</h3>
     <Segmented label="Runtime" value={runtime} options={AGENT_RUNTIMES} onChange={(v) => (runtime = v)} />
+    {#if runtimePrivacyNote(runtime)}
+      <p class="muted">{runtimePrivacyNote(runtime)}</p>
+    {/if}
     <label class="field">
       <span>Model</span>
       <input

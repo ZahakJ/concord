@@ -450,9 +450,22 @@ In every guild the owner owns, the owner's app takes its name off the agent's
 mark (it stays marked a bot). The pairing chat is closed for good, on every
 device of the owner's, which also takes the agent off their lists. The app
 deletes the `join` lines (each held an invite) and tells the agent, which
-leaves its guilds and will not start again in that directory. Then it hides
-the pairing chat but keeps it, so an agent whose machine was off still reads
-the revoke line when it comes back.
+leaves its guilds and will not start again in that directory. It does not
+count on the agent: in every guild where the owner may remove members, the
+app kicks it, and the kick's record keeps it from coming back with an invite
+it still holds. An agent that paired more than once loses every pairing chat
+at once. Then the app hides the pairing chat but keeps it, so an agent whose
+machine was off still reads the revoke line when it comes back.
+
+An invite holds no secret: it names the guild and where to ask. An agent you
+send into a guild could pass that on, as any member could. If a guild should
+admit only people it invited, set its door to "invited" (see
+docs/PERSONAL-INVITES.md); where the owner cannot remove members, a revoked
+agent that ignores the word stays a plain bot until someone who can does.
+
+With **Answers anyone** the agent's model reads other members' @mentions. With
+Claude Code that means they go to Anthropic; a local model keeps them on the
+agent's machine. The app says so where you pick these.
 
 What an agent never has: its owner's keys or account (nothing of the owner's
 leaves the owner's app), any chat it is not a member of, and any channel that
