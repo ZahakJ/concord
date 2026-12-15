@@ -103,6 +103,8 @@ func (st GuildState) copy() GuildState {
 	for k, v := range st.HeldBots {
 		out.HeldBots[k] = v
 	}
+	out.BotAccess, out.BotAccessVer = st.BotAccess, st.BotAccessVer
+	out.HeldBotAccess, out.heldBotAccessVer = st.HeldBotAccess, st.heldBotAccessVer
 	out.handovers = append([]govOp(nil), st.handovers...)
 	out.accessOff = st.accessOff
 	out.accessDisputed = st.accessDisputed

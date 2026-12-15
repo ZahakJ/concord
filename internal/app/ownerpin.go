@@ -278,6 +278,8 @@ func accessFoldable(g *domain.Guild) bool {
 type heldSnapshot struct {
 	chans map[string]string
 	bots  map[string]bool
+	// botAccess is the bot_access record held or counted, encoded ("" none).
+	botAccess string
 }
 
 // snapshotBeforeHandover is heldSnapshot of a fold.
@@ -294,6 +296,12 @@ func snapshotBeforeHandover(prev GuildState) heldSnapshot {
 	}
 	for f := range prev.BotDecided {
 		sn.bots[f] = prev.Bots[f]
+	}
+	switch {
+	case prev.BotAccess != nil:
+		sn.botAccess = prev.BotAccess.encode()
+	case prev.HeldBotAccess != nil && prev.HeldBotAccess != heldBotAccessPlaceholder:
+		sn.botAccess = prev.HeldBotAccess.encode()
 	}
 	return sn
 }
@@ -324,8 +332,9 @@ func (s *Service) noteHandoverLocked(guildID string, prev GuildState, hadPrev bo
 // must still have when signed.
 type resignItem struct {
 	channel, acl string // a channel record (acl encoded), or
-	bot          string // a bot decision
+	bot          string // a bot decision, or
 	marked       bool
+	botAccess    string // the bot_access record, encoded
 }
 
 // heldItemsLocked lists what is held now that this device held, with the
@@ -357,6 +366,11 @@ func (s *Service) heldItemsLocked(guildID string) []resignItem {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].channel+"\x00"+out[i].bot < out[j].channel+"\x00"+out[j].bot
 	})
+	// The bot rule last: the marks it names are signed again first, so no
+	// fold of the new reign ever has the rule without its bots marked.
+	if h := st.HeldBotAccess; h != nil && h != heldBotAccessPlaceholder && sn.botAccess == h.encode() {
+		out = append(out, resignItem{botAccess: sn.botAccess})
+	}
 	return out
 }
 
@@ -374,7 +388,8 @@ func (s *Service) maybeResign(guildID string) {
 	s.mu.RLock()
 	st, ok := s.govState[guildID]
 	var items []resignItem
-	if ok && !s.ownerUnverified[guildID] && !st.accessDisputed && st.owner == self && len(st.Held)+len(st.HeldBots) > 0 {
+	if ok && !s.ownerUnverified[guildID] && !st.accessDisputed && st.owner == self &&
+		(len(st.Held)+len(st.HeldBots) > 0 || st.HeldBotAccess != nil) {
 		items = s.heldItemsLocked(guildID)
 	}
 	s.mu.RUnlock()
@@ -414,10 +429,14 @@ func (s *Service) resignHeld(guildID string, items []resignItem) (int, error) {
 		s.mu.RLock()
 		st := s.govState[guildID]
 		still := st.owner == self && !s.ownerUnverified[guildID] && !st.accessDisputed
-		if it.bot == "" {
+		switch {
+		case it.botAccess != "":
+			still = still && st.HeldBotAccess != nil && st.HeldBotAccess != heldBotAccessPlaceholder &&
+				st.HeldBotAccess.encode() == it.botAccess
+		case it.bot == "":
 			a, held := st.Held[it.channel]
 			still = still && held && a.encode() == it.acl
-		} else {
+		default:
 			b, held := st.HeldBots[it.bot]
 			still = still && held && b == it.marked
 		}
@@ -426,9 +445,14 @@ func (s *Service) resignHeld(guildID string, items []resignItem) (int, error) {
 			continue
 		}
 		var err error
-		if it.bot == "" {
+		switch {
+		case it.botAccess != "":
+			// Re-signing what was already the rule; not an act of issuing a new
+			// one, so it runs whatever botAccessIssuing says (review F4).
+			err = s.issueBotAccess(guildID, it.botAccess)
+		case it.bot == "":
 			err = s.issueChannelAccess(guildID, it.channel, it.acl)
-		} else {
+		default:
 			err = s.issueGovOp(guildID, govOp{Type: "bot_mark", Target: it.bot, Add: it.marked, Color: guildBinding(guildID)})
 		}
 		if err != nil {
@@ -458,6 +482,12 @@ type HeldAccess struct {
 	Channels []HeldChannel `json:"channels"`
 	Bots     int           `json:"bots"`
 	LateBots int           `json:"lateBots,omitempty"`
+	// BotAccess: the bot rule is held (no bot reads anything until it is
+	// signed again). BotAccessLate: it arrived after this device folded the
+	// handover, and is kept or replaced only by the owner, from the Bots
+	// screen (BOT-ACCESS.md §4).
+	BotAccess     bool `json:"botAccess,omitempty"`
+	BotAccessLate bool `json:"botAccessLate,omitempty"`
 }
 
 // lateLocked reports, for the guild's owner, which held records and bot
@@ -511,6 +541,11 @@ func (s *Service) HeldAccessOf(guildID string) HeldAccess {
 	out.Bots = len(st.HeldBots)
 	late, lateBots := s.lateLocked(guildID)
 	out.LateBots = lateBots
+	if h := st.HeldBotAccess; h != nil {
+		out.BotAccess = true
+		sn, have := s.preHandover[guildID]
+		out.BotAccessLate = !have || h == heldBotAccessPlaceholder || sn.botAccess != h.encode()
+	}
 	s.mu.RUnlock()
 	for c, a := range held {
 		name := s.channelByID(guildID, c).Name
