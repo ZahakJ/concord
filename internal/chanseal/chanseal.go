@@ -49,6 +49,19 @@ const (
 	labelFrame = "concord chan v1"
 	labelWrap  = "concord chan wrap v1"
 	labelGrant = "concord chan grant v1"
+	// The audience forms (BOT-ACCESS.md §3.4): a key for every channel whose
+	// readers are the same accounts, so its frame names the audience and
+	// carries the channel inside the ciphertext. Labels of their own, so no
+	// channel frame or wrap can be read as an audience one or the reverse.
+	labelAudFrame = "concord aud v1"
+	labelAudWrap  = "concord aud wrap v1"
+)
+
+// Grant versions: V1 hands out a channel's key, V2 an audience's. A build
+// that knows only V1 refuses a V2 grant (Verify), so it never stores one.
+const (
+	GrantChannel  = 1
+	GrantAudience = 2
 )
 
 // wrapSize is one recipient's sealed copy of the key: 32 bytes and a 16-byte tag.
@@ -101,6 +114,15 @@ func lp(b []byte, s string) []byte {
 // message. The leading zero byte can never begin JSON, so an older build, which
 // decodes the MLS plaintext as a JSON message, drops the frame.
 var magic = []byte{0x00, 'C', 'S', 1}
+
+// magicAud starts an audience frame:
+//
+//	magicAud(4) | len(audience)(1) | audience | keyID(16) | nonce(24) | ciphertext
+//
+// and the plaintext under the AEAD is len(channel)(2) | channel | payload. A
+// build that knows only magic does not take it for a sealed frame and, since
+// it cannot begin JSON either, drops it.
+var magicAud = []byte{0x00, 'C', 'S', 2}
 
 const frameFixed = 4 + 1 + IDSize + chacha20poly1305.NonceSizeX
 
@@ -155,17 +177,36 @@ func Seal(k Key, guildID, channelID string, plaintext []byte) ([]byte, error) {
 	return aead.Seal(b, nonce, plaintext, frameAD(guildID, channelID, id)), nil
 }
 
-// IsSealed reports whether b looks like a sealed frame. It does not validate.
-func IsSealed(b []byte) bool { return bytes.HasPrefix(b, magic) }
+// IsSealed reports whether b looks like a sealed frame, of either form. It
+// does not validate.
+func IsSealed(b []byte) bool { return bytes.HasPrefix(b, magic) || bytes.HasPrefix(b, magicAud) }
 
-// Peek reads a frame's channel and key id without opening it.
+// IsAudience reports whether b looks like an audience frame.
+func IsAudience(b []byte) bool { return bytes.HasPrefix(b, magicAud) }
+
+// Peek reads a channel frame's channel and key id without opening it. An
+// audience frame is not a channel frame: ok is false for it (PeekScope).
 func Peek(b []byte) (channelID string, id ID, ok bool) {
+	if !bytes.HasPrefix(b, magic) {
+		return "", ID{}, false
+	}
 	f, ok := parseFrame(b)
 	if !ok {
 		return "", ID{}, false
 	}
 	copy(id[:], f.K)
 	return f.Ch, id, true
+}
+
+// PeekScope reads either form: the channel or audience the frame names, its
+// key id, and which form it is.
+func PeekScope(b []byte) (scope string, id ID, audience, ok bool) {
+	f, ok := parseFrame(b)
+	if !ok {
+		return "", ID{}, false, false
+	}
+	copy(id[:], f.K)
+	return f.Ch, id, IsAudience(b), true
 }
 
 func parseFrame(b []byte) (frame, bool) {
@@ -188,6 +229,9 @@ func parseFrame(b []byte) (frame, bool) {
 // frame names, which the AEAD has authenticated: a frame cannot be moved from
 // one channel or guild to another.
 func Open(k Key, guildID string, b []byte) (channelID string, plaintext []byte, err error) {
+	if !bytes.HasPrefix(b, magic) {
+		return "", nil, ErrMalformed
+	}
 	f, ok := parseFrame(b)
 	if !ok {
 		return "", nil, ErrMalformed
@@ -205,6 +249,83 @@ func Open(k Key, guildID string, b []byte) (channelID string, plaintext []byte, 
 		return "", nil, ErrOpen
 	}
 	return f.Ch, pt, nil
+}
+
+func audFrameAD(guildID, audience string, id ID) []byte {
+	ad := append([]byte(labelAudFrame), 0)
+	ad = lp(ad, guildID)
+	ad = lp(ad, audience)
+	return append(ad, id[:]...)
+}
+
+// SealAudience seals plaintext for one channel under the key of the audience
+// the channel belongs to. The frame names the audience in the clear and the
+// channel only inside the ciphertext, so an account that cannot open it does
+// not learn which channel it is for.
+func SealAudience(k Key, guildID, audience, channelID string, plaintext []byte) ([]byte, error) {
+	if len(guildID) > maxIDLen || len(audience) > maxIDLen || audience == "" ||
+		len(channelID) > maxIDLen || channelID == "" {
+		return nil, ErrMalformed
+	}
+	aead, err := chacha20poly1305.NewX(k[:])
+	if err != nil {
+		return nil, err
+	}
+	id := IDOf(k)
+	nonce := make([]byte, chacha20poly1305.NonceSizeX)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	inner := make([]byte, 0, 2+len(channelID)+len(plaintext))
+	inner = lp(inner, channelID)
+	inner = append(inner, plaintext...)
+	b := make([]byte, 0, frameFixed+len(audience)+len(inner)+chacha20poly1305.Overhead)
+	b = append(b, magicAud...)
+	b = append(b, byte(len(audience)))
+	b = append(b, audience...)
+	b = append(b, id[:]...)
+	b = append(b, nonce...)
+	return aead.Seal(b, nonce, inner, audFrameAD(guildID, audience, id)), nil
+}
+
+// OpenAudience opens an audience frame sealed under k for guildID. It returns
+// the audience the frame names and the channel inside it, both authenticated
+// by the AEAD. Whether that channel belongs to that audience is the caller's
+// rule.
+func OpenAudience(k Key, guildID string, b []byte) (audience, channelID string, plaintext []byte, err error) {
+	if !IsAudience(b) {
+		return "", "", nil, ErrMalformed
+	}
+	f, ok := parseFrame(b)
+	if !ok {
+		return "", "", nil, ErrMalformed
+	}
+	id := IDOf(k)
+	if !bytes.Equal(f.K, id[:]) {
+		return "", "", nil, ErrOpen
+	}
+	aead, err := chacha20poly1305.NewX(k[:])
+	if err != nil {
+		return "", "", nil, err
+	}
+	pt, err := aead.Open(nil, f.N, f.C, audFrameAD(guildID, f.Ch, id))
+	if err != nil {
+		return "", "", nil, ErrOpen
+	}
+	if len(pt) < 2 {
+		return "", "", nil, ErrMalformed
+	}
+	n := int(binary.BigEndian.Uint16(pt))
+	if n == 0 || n > maxIDLen || len(pt) < 2+n {
+		return "", "", nil, ErrMalformed
+	}
+	return f.Ch, string(pt[2 : 2+n]), pt[2+n:], nil
+}
+
+// AudienceOverhead is how many bytes sealing adds to a message for a channel
+// of an audience.
+func AudienceOverhead(audience, channelID string) int {
+	return frameFixed + len(audience) + 2 + len(channelID) + chacha20poly1305.Overhead
 }
 
 // Recipient is one account a grant wraps the key to.
@@ -248,8 +369,12 @@ func (g *Grant) signingBytes() []byte {
 	return append([]byte(labelGrant+"\x00"), b...)
 }
 
-func wrapInfo(guildID, channelID string, id ID, eph []byte, recipient ed25519.PublicKey) []byte {
-	info := append([]byte(labelWrap), 0)
+func wrapInfo(v int, guildID, channelID string, id ID, eph []byte, recipient ed25519.PublicKey) []byte {
+	label := labelWrap
+	if v == GrantAudience {
+		label = labelAudWrap
+	}
+	info := append([]byte(label), 0)
 	info = lp(info, guildID)
 	info = lp(info, channelID)
 	info = append(info, id[:]...)
@@ -265,6 +390,16 @@ func Mint(k Key, guildID, channelID string, recipients []Recipient, minter ed255
 
 // MintAt is Mint carrying the minter's governance head.
 func MintAt(k Key, guildID, channelID string, recipients []Recipient, minter ed25519.PrivateKey, created int64, head string) (*Grant, error) {
+	return mint(GrantChannel, k, guildID, channelID, recipients, minter, created, head)
+}
+
+// MintAudience is MintAt for an audience's key: a V2 grant naming the
+// audience where a channel grant names its channel.
+func MintAudience(k Key, guildID, audience string, recipients []Recipient, minter ed25519.PrivateKey, created int64, head string) (*Grant, error) {
+	return mint(GrantAudience, k, guildID, audience, recipients, minter, created, head)
+}
+
+func mint(v int, k Key, guildID, channelID string, recipients []Recipient, minter ed25519.PrivateKey, created int64, head string) (*Grant, error) {
 	if len(head) > maxIDLen*2 {
 		return nil, ErrMalformed
 	}
@@ -286,7 +421,7 @@ func MintAt(k Key, guildID, channelID string, recipients []Recipient, minter ed2
 	ephPub := eph.PublicKey().Bytes()
 	id := IDOf(k)
 	g := &Grant{
-		V: 1, Guild: guildID, Channel: channelID, KeyID: id[:],
+		V: v, Guild: guildID, Channel: channelID, KeyID: id[:],
 		Minter: append([]byte(nil), minter.Public().(ed25519.PublicKey)...), Created: created,
 		Recipients: make([]string, len(rs)), Eph: ephPub,
 		Wraps: make([]byte, 0, wrapSize*len(rs)), Head: head,
@@ -301,7 +436,7 @@ func MintAt(k Key, guildID, channelID string, recipients []Recipient, minter ed2
 		if err != nil {
 			return nil, err
 		}
-		wk, err := hkdf.Key(sha256.New, shared, nil, string(wrapInfo(guildID, channelID, id, ephPub, r.AccountKey)), chacha20poly1305.KeySize)
+		wk, err := hkdf.Key(sha256.New, shared, nil, string(wrapInfo(v, guildID, channelID, id, ephPub, r.AccountKey)), chacha20poly1305.KeySize)
 		if err != nil {
 			return nil, err
 		}
@@ -320,7 +455,7 @@ func MintAt(k Key, guildID, channelID string, recipients []Recipient, minter ed2
 // Verify checks a grant's shape and the minter's signature. It says nothing
 // about whether the recipients are the right ones: that is the caller's rule.
 func (g *Grant) Verify() error {
-	if g.V != 1 || g.Channel == "" || len(g.Guild) > maxIDLen || len(g.Channel) > maxIDLen ||
+	if (g.V != GrantChannel && g.V != GrantAudience) || g.Channel == "" || len(g.Guild) > maxIDLen || len(g.Channel) > maxIDLen ||
 		len(g.KeyID) != IDSize || len(g.Minter) != ed25519.PublicKeySize || len(g.Eph) != 32 ||
 		len(g.Recipients) == 0 || len(g.Recipients) > MaxRecipients ||
 		len(g.Wraps) != wrapSize*len(g.Recipients) || len(g.Sig) != ed25519.SignatureSize ||
@@ -362,7 +497,7 @@ func (g *Grant) Unwrap(self string, accountPriv ed25519.PrivateKey) (Key, error)
 		return Key{}, ErrOpen
 	}
 	pub := accountPriv.Public().(ed25519.PublicKey)
-	wk, err := hkdf.Key(sha256.New, shared, nil, string(wrapInfo(g.Guild, g.Channel, g.ID(), g.Eph, pub)), chacha20poly1305.KeySize)
+	wk, err := hkdf.Key(sha256.New, shared, nil, string(wrapInfo(g.V, g.Guild, g.Channel, g.ID(), g.Eph, pub)), chacha20poly1305.KeySize)
 	if err != nil {
 		return Key{}, err
 	}

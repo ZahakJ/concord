@@ -1,0 +1,28 @@
+package store
+
+import "fmt"
+
+// unprotected_messages lists the rows that arrived in the clear, live, in a
+// channel the guild's bot rule seals (domain.Message.Unprotected,
+// docs/BOT-ACCESS.md §3.6). A table of its own rather than a column, so the
+// message rows keep the layout the secure-delete scrub is measured against.
+func (s *Store) migrateUnprotected() error {
+	if _, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS unprotected_messages (
+  message_id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_unprotected_channel ON unprotected_messages(channel_id)`); err != nil {
+		return fmt.Errorf("store: migrate: %w", err)
+	}
+	return nil
+}
+
+// UnprotectedCount is how many rows of the channel this device holds that
+// arrived unsealed where the bot rule sealed (the audit view's count).
+func (s *Store) UnprotectedCount(channelID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM unprotected_messages u JOIN messages m ON m.id = u.message_id
+		WHERE u.channel_id = ? AND m.deleted = 0`, channelID).Scan(&n)
+	return n, err
+}

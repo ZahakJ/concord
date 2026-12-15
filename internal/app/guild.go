@@ -3911,6 +3911,14 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 	if len(links) > 0 && s.channelRestricted(guildID, channelID) {
 		return fmt.Errorf("app: a channel with restricted access can't publish to other channels")
 	}
+	// The bot rule does not refuse publishing outright (BOT-ACCESS.md §3.4):
+	// channel X may publish into Y when every bot that reads Y reads X too,
+	// so no copy lands where a bot reads what it may not read at the source.
+	for _, l := range links {
+		if b := s.botReadsOnly(guildID, l, channelID); b != "" {
+			return fmt.Errorf("app: a bot reads a channel this one would publish to and not this one; let it read here first, or leave that channel out")
+		}
+	}
 	var clean []string
 	seen := map[string]bool{}
 	for _, l := range links {
@@ -4009,7 +4017,7 @@ func (s *Service) createThreadWith(guildID, forumID, title, firstMessage string,
 		ID: threadID, GuildID: guildID, Name: title, Type: "thread", Parent: forumID,
 		Tags: sanitizePostTags(tagIDs),
 	}
-	restricted := s.channelRestricted(guildID, forumID)
+	restricted := s.channelSealed(guildID, forumID)
 	if restricted && !s.canSeeChannel(guildID, forumID, s.id.Fingerprint()) {
 		return domain.Channel{}, errCannotSeeHere
 	}
@@ -4441,7 +4449,9 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 			s.deliverMessage(guildID, *o, msg.SenderID, msg.SenderKey, flagged)
 		}
 		if len(m.OpenerSealed) > 0 && chanseal.IsSealed(m.OpenerSealed) {
-			if ch, _, ok := chanseal.Peek(m.OpenerSealed); ok && ch == m.Channel.ID {
+			// A channel frame must name the thread; an audience frame names
+			// its channel inside, and openChannelFrame checks the row is for it.
+			if sc, _, aud, ok := chanseal.PeekScope(m.OpenerSealed); ok && (aud || sc == m.Channel.ID) {
 				if len(m.Grant) > 0 {
 					s.acceptGrant(guildID, m.Grant, actor)
 				}
@@ -5087,9 +5097,19 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 	// author must be allowed to see the channel NOW, for actions too (the ACL
 	// governs who may write as well as who may read); and a posted row needs
 	// the send right, which is advisory like a mute.
+	// BOT ACCESS (BOT-ACCESS.md §3.6). In a channel the bot rule alone seals,
+	// an unsealed message from an account that may read the channel is taken
+	// and marked: it comes from an older build, or a device that has not
+	// folded the owner's first mark, and the bots already have it, so
+	// dropping it here would protect nobody and lose it for everyone. The
+	// mark is ours to make, never the sender's to assert.
+	m.Unprotected = false
 	if guildID != "" {
 		if !sealed && s.channelRestricted(guildID, m.ChannelID) {
 			return
+		}
+		if !sealed && !isMessageAction(m.Kind) && s.channelGateOnly(guildID, m.ChannelID) {
+			m.Unprotected = true
 		}
 		if !s.canSeeChannel(guildID, m.ChannelID, senderFpr) {
 			return
@@ -5397,9 +5417,9 @@ func (s *Service) threadAnnouncement(guildID string, ch domain.Channel, opener *
 		return guildMeta{}, errCannotSeeHere // never the opener in the clear
 	}
 	meta.Opener, meta.OpenerSealed = nil, frame
-	if _, id, ok := chanseal.Peek(frame); ok {
+	if sc, id, _, ok := chanseal.PeekScope(frame); ok {
 		s.chanKeys.mu.Lock()
-		if gr := s.chanKeysLocked().grants[ch.ID][id]; gr != nil {
+		if gr := s.chanKeysLocked().grants[sc][id]; gr != nil {
 			meta.Grant = gr.raw
 		}
 		s.chanKeys.mu.Unlock()

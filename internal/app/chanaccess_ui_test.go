@@ -104,11 +104,11 @@ func TestDescribeChanACL(t *testing.T) {
 // capability counts once; a fully updated one does not.
 func TestOldBuildCount(t *testing.T) {
 	s := &Service{}
-	s.noteChanSealCap("A", "dev1", true)
-	s.noteChanSealCap("A", "dev2", false)
-	s.noteChanSealCap("B", "dev1", true)
-	s.noteChanSealCap("C", "dev1", false)
-	s.noteChanSealCap("C", "dev1", true) // updated since
+	s.noteChanSealCap("A", "dev1", 1)
+	s.noteChanSealCap("A", "dev2", 0)
+	s.noteChanSealCap("B", "dev1", 1)
+	s.noteChanSealCap("C", "dev1", 0)
+	s.noteChanSealCap("C", "dev1", 1) // updated since
 	if n := s.oldBuildCount([]string{"A", "B", "C", "D"}); n != 1 {
 		t.Fatalf("old builds = %d, want 1", n)
 	}

@@ -447,11 +447,14 @@ func TestBotAccessFoldPermutation(t *testing.T) {
 }
 
 func TestAudienceIDs(t *testing.T) {
-	a, b := audienceID(nil), audienceID([]string{"x"})
+	a, b := audienceID("g", nil), audienceID("g", []string{"x"})
 	if a == b || !isAudienceID(a) || !isAudienceID(b) || isAudienceID(domain.NewID()) {
 		t.Fatal("audience ids")
 	}
-	if audienceID([]string{"x", "y"}) == audienceID([]string{"xy"}) {
+	if audienceID("g", nil) == audienceID("h", nil) {
+		t.Fatal("two guilds share an audience id")
+	}
+	if audienceID("g", []string{"x", "y"}) == audienceID("g", []string{"xy"}) {
 		t.Fatal("audience ids are not prefix-free")
 	}
 }
