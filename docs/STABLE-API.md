@@ -16,6 +16,8 @@ correct, and Concord does not support one.
   one release ahead, in that release's notes.
 - A change may add optional fields to a request or a reply, add events, and
   add calls. Clients ignore fields and events they do not know.
+- Renaming or removing a field of a request or a reply, or changing its type
+  or meaning, is an incompatible change and gets the notice above.
 - Everything not named here, including wire formats, storage, and every call
   and event outside this list, is internal and may change in any release.
 
@@ -36,7 +38,9 @@ correct, and Concord does not support one.
 
 **Events**: `message`, `voice-presence`, `voice-seat`.
 
-**HTTP**: `/rpc`, `/events`, `/launch`, `/files/read`.
+**HTTP**: `/rpc`, `/events`, `/launch`, `/files/read`. `/events` takes an
+optional `?client=<id>` naming the page that holds the stream; the stream's
+life is that client's life, and `SetClientVisible` reports for the same id.
 
 ## Provisional: call signalling
 
