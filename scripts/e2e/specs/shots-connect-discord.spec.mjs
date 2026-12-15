@@ -64,13 +64,15 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   step("a member is not offered the Discord row while there is no mirror");
   const b = await bashir.open({ viewport: { width: 1440, height: 900 } });
   await b.openChannel("general", "Benzene");
-  await b.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
-  await b.dialog().waitFor();
-  assert.equal(await b.dialog().getByRole("button", { name: /^Discord/ }).count(), 0, "a member was offered the Discord wizard");
+  // A member's gear opens Guild options, not the settings hub the wizard lives in.
+  await b.page.locator("[data-place-head]").getByRole("button", { name: "Guild options" }).first().waitFor();
+  assert.equal(await b.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).count(), 0, "a member was offered guild settings");
 
   step("the owner finds Discord under Data");
   const a = await alice.open({ viewport: { width: 1440, height: 900 } });
-  await answer(a.page);
+  await answer(a.page, {
+    DiscordConnectLine: { bridge: bridge.fingerprint, bot: "Concord Bridge", space: SPACE, spaceName: "Benzene", rooms },
+  });
   await a.openChannel("general", "Benzene");
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
   const dlg = a.dialog();
@@ -109,6 +111,13 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await dlg.getByRole("button", { name: "Get started" }).click();
   await dlg.getByText("Set it up on that machine").waitFor();
   await save(a, "wizard-remote", "The secondary path: set the bridge up on a machine that stays on.");
+  await dlg.getByLabel("The line the bridge printed").fill("concord-bridge:eyJ9");
+  await dlg.getByRole("button", { name: "Continue" }).click();
+  await dlg.getByText("Choose channels").waitFor();
+  await dlg.locator(".chan").first().waitFor();
+  await dlg.getByRole("button", { name: /^Mirror \d+ channel/ }).click();
+  await dlg.getByText("Tell people on Discord").waitFor();
+  await save(a, "wizard-remote-start", "Another machine, Start step: the notice, and which member becomes the bridge.");
 
   step("on a phone the wizard says it needs a computer");
   const p = await alice.open({ viewport: "phone" });
@@ -155,8 +164,8 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   step("a member sees the page read-only once there is a mirror");
   await b.reload();
   await b.openChannel("organic", "Benzene");
-  await b.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
-  await b.dialog().getByRole("button", { name: /^Discord/ }).first().click();
+  // Members reach it from the guild's mirror line in the channel list.
+  await b.page.locator(".bridge-row").first().click();
   await b.dialog().locator(".head").waitFor();
   assert.equal(await b.dialog().getByRole("button", { name: /Pause/ }).count(), 0, "a member was offered Pause");
   await save(b, "status-member", "Status page as a member sees it: state and channels, no controls.");

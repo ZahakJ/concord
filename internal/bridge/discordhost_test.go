@@ -346,3 +346,31 @@ func TestHostKillAllForErase(t *testing.T) {
 		t.Fatal("a bridge started after the erase")
 	}
 }
+
+// Replace token: a bot that is not in the mirrored server is not kept.
+func TestReplaceTokenNeedsTheMirroredServer(t *testing.T) {
+	p := &hostproto.Probe{Servers: []hostproto.Server{{ID: "1300000000000000001", Name: "Benzene"}}}
+	if !botInServer(p, "1300000000000000001") {
+		t.Fatal("the bot in the mirrored server was refused")
+	}
+	if botInServer(p, "1300000000000000002") || botInServer(nil, "1300000000000000001") || botInServer(p, "") {
+		t.Fatal("a bot outside the mirrored server was kept")
+	}
+}
+
+// The child still starts after the updater parked this image as .bak and
+// deleted it: the installed copy at the original path is run.
+func TestChildExeAfterUpdate(t *testing.T) {
+	have := map[string]bool{"/opt/concord/concord": true}
+	exists := func(p string) bool { return have[p] }
+	if got := existingExe("/opt/concord/concord.bak", exists); got != "/opt/concord/concord" {
+		t.Fatalf("a deleted .bak: %s", got)
+	}
+	have["/opt/concord/concord.bak"] = true
+	if got := existingExe("/opt/concord/concord.bak", exists); got != "/opt/concord/concord.bak" {
+		t.Fatalf("the running image, still there: %s", got)
+	}
+	if exe, err := childExe(); err != nil || exe == "" {
+		t.Fatalf("childExe: %q %v", exe, err)
+	}
+}
