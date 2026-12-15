@@ -161,7 +161,7 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
     }),
   );
   await a.reload();
-  await a.openChannel("organic", "Benzene");
+  await a.openChannel("organic", "Benzene", { readOnly: true });
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
   await dlg.getByRole("button", { name: /^Discord/ }).first().click();
   await dlg.getByText("Runs on this computer").waitFor({ timeout: 30000 });
@@ -170,7 +170,7 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
 
   step("a member sees the page read-only once there is a mirror");
   await b.reload();
-  await b.openChannel("organic", "Benzene");
+  await b.openChannel("organic", "Benzene", { readOnly: true });
   // Members reach it from the guild's mirror line in the channel list.
   await b.page.locator(".bridge-row").first().click();
   await b.dialog().locator(".head").waitFor();
