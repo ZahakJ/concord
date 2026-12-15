@@ -77,4 +77,21 @@ if CURL_CODE=200 CURL_BODY='{"iceServers":[],"ttl":3600}' "$S" ice "$A" 2>/dev/n
 if CURL_CODE=200 CURL_BODY='{"iceServers":[{"urls":["https://rdv.example.com"]}]}' "$S" ice "$A" 2>/dev/null; then fail "a list with no stun: or turn: URL accepted"; fi
 if CURL_CODE=000 CURL_BODY="" "$S" ice "$A" 2>/dev/null; then fail "an unreachable gateway accepted"; fi
 if CURL_CODE=200 CURL_BODY="$STUN" "$S" ice "/ip4/203.0.113.7/tcp/4001/p2p/12D3KooWExample" 2>/dev/null; then fail "a list with no dns name accepted"; fi
+
+# A listed relay must carry media: a stub probe answers for it.
+cat >"$T/bin/relayprobe" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >"$PROBE_ASKED"
+exit "$PROBE_CODE"
+EOF
+chmod +x "$T/bin/relayprobe"
+export RELAYPROBE="$T/bin/relayprobe" PROBE_ASKED="$T/probe-asked"
+PROBE_CODE=0 "$S" relay "$A,$B" >/dev/null || fail "a relay that carries media refused"
+[[ $(cat "$T/probe-asked") == "https://rdv.example.com" ]] || fail "probed $(cat "$T/probe-asked"), not the gateway"
+PROBE_CODE=3 "$S" relay "$A" >/dev/null || fail "a rendezvous that lists no relay refused by the relay check"
+if PROBE_CODE=1 "$S" relay "$A" 2>/dev/null; then fail "a relay that carries nothing accepted"; fi
+PROBE_CODE=0 "$S" relay --staged "$A" >/dev/null || fail "a staged relay that carries media refused"
+[[ $(cat "$T/probe-asked") == "--staged https://rdv.example.com" ]] || fail "the staged probe asked: $(cat "$T/probe-asked")"
+if PROBE_CODE=3 "$S" relay --staged "$A" 2>/dev/null; then fail "a staged check with no relay to prove accepted"; fi
+if PROBE_CODE=1 "$S" relay --staged "$A" 2>/dev/null; then fail "a staged relay that carries nothing accepted"; fi
 echo "release-rendezvous: ok"
