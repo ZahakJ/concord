@@ -602,6 +602,9 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 	if err := s.migrateBridge(); err != nil {
 		return err
 	}
+	if err := s.migratePanels(); err != nil {
+		return err
+	}
 	// Index on (channel_id, updated) — added after the column exists. Without it,
 	// MAX(updated) per channel is a full-partition scan; LatestTimestamp runs per
 	// channel on every sync and presence refresh.
@@ -1049,6 +1052,9 @@ func purgeChannelTx(tx *sql.Tx, channelID string) error {
 	if _, err := tx.Exec(`DELETE FROM message_versions WHERE message_id IN (SELECT id FROM messages WHERE channel_id=?)`, channelID); err != nil {
 		return err
 	}
+	if err := dropPanelsWhere(tx, `SELECT id FROM messages WHERE channel_id = ?`, channelID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM messages WHERE channel_id=?`, channelID); err != nil {
 		return err
 	}
@@ -1457,6 +1463,9 @@ func (s *Store) DeleteGuild(guildID string) error {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM message_versions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)`, ch); err != nil {
+			return err
+		}
+		if err := dropPanelsWhere(tx, `SELECT id FROM messages WHERE channel_id = ?`, ch); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM messages WHERE channel_id = ?`, ch); err != nil {
@@ -2821,6 +2830,10 @@ func dropRemnants(q querier, id string) error {
 			return fmt.Errorf("store: drop remnants: %w", err)
 		}
 	}
+	// A panel anchored here goes with it (panels.go).
+	if err := dropPanel(q, id); err != nil {
+		return err
+	}
 	return dropVersions(q, id)
 }
 
@@ -3163,6 +3176,9 @@ func (s *Store) pruneMessagesChunk(channelIDs []string, cutoff int64) (int, erro
 	}
 	if _, err := tx.Exec(`DELETE FROM message_versions WHERE message_id IN (`+victims+`)`, args...); err != nil {
 		return 0, fmt.Errorf("store: prune versions: %w", err)
+	}
+	if err := dropPanelsWhere(tx, victims, args...); err != nil {
+		return 0, err
 	}
 	// A pruned row names no blob any more; the blob itself stays a cached,
 	// evictable entry, as before.
