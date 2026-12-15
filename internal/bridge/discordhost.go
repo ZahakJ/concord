@@ -47,6 +47,15 @@ const (
 
 var guildIDShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
+// hostedMarker, in a bridge's directory, says its token was kept: the app
+// starts it at every unlock from then on.
+const hostedMarker = "hosted"
+
+// markHosted notes that the guild's bridge is hosted here.
+func markHosted(svc *appsvc.Service, guildID string) {
+	_ = os.WriteFile(filepath.Join(bridgeHome(svc, guildID), hostedMarker), nil, 0o600)
+}
+
 // passSecret names the child's passphrase in the owner's store.
 func passSecret(guildID string) string { return "bridge.pass." + guildID }
 
@@ -480,6 +489,11 @@ func (b *Bridge) startHostedBridges(svc *appsvc.Service) {
 		if !e.IsDir() || !known[e.Name()] {
 			continue
 		}
+		// Only a bridge that was kept: a wizard left before its token was
+		// kept starts nothing at the next unlock.
+		if _, err := os.Stat(filepath.Join(svc.Home(), "bridges", e.Name(), hostedMarker)); err != nil {
+			continue
+		}
 		if _, err := b.startHosted(svc, e.Name(), false); err != nil && !errors.Is(err, errHostDown) {
 			log.Printf("bridge host: %v", err)
 		}
@@ -559,6 +573,11 @@ func (b *Bridge) DiscordHostRooms(guildID, space string) (HostReply, error) {
 // starts over with it: Replace the token.
 func (b *Bridge) DiscordHostKeep(guildID string) (HostReply, error) {
 	r, _, err := b.hostAsk(guildID, hostproto.Request{Op: "keep"})
+	if err == nil && r.OK {
+		if svc, e := b.service(); e == nil {
+			markHosted(svc, guildID)
+		}
+	}
 	return r, err
 }
 
@@ -597,6 +616,7 @@ func (b *Bridge) DiscordHostConnect(guildID, inputJSON string) (HostReply, error
 	if !ev.OK {
 		return HostReply{Error: ev.Error}, nil
 	}
+	markHosted(svc, guildID)
 	in.Bridge = ev.Fpr
 	deadline := time.Now().Add(hostJoinWait)
 	for !(svc.GuildHasMember(guildID, in.Bridge) && svc.IsDeclaredBot(in.Bridge)) {

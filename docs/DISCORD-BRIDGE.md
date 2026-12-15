@@ -1701,7 +1701,7 @@ from naming a person by mistake, not a member that lies about being a bot,
 which the owner chose to name.
 
 **[SR] Supervision.** The app starts each hosted bridge at unlock (every
-`bridges/<guild id>` directory with a passphrase in the store) and stops it
+`bridges/<guild id>` directory whose token was kept, with a passphrase in the store; a wizard left before that starts nothing) and stops it
 at lock and quit by closing its stdin; a child whose stdin closes ends, so
 none outlives its app. A child that dies is started again after 1 second,
 doubling to 5 minutes, back to 1 second once it ran ten minutes. A token
