@@ -1296,6 +1296,12 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			// copy replaces it the moment it arrives.
 			p.MailboxPub = nil
 			p.UpdatedAt = 0
+			// Nor its word that the member is a bot (review L3, A3): the
+			// sender rule leaves an undecided declared bot out of every key
+			// where bots are kept out, and under the bot rule that is every
+			// sealed channel, so a third party's "bot" about a person would
+			// cut them off from this device's messages.
+			p.Bot = false
 		}
 		s.learnProfile(fpr, p)
 	}
