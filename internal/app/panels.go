@@ -33,15 +33,20 @@ type panelFrame struct {
 // Receive-side limit (§8): per sending leaf and channel, this many panel
 // frames per window; the rest are dropped unread. The fold tolerates loss,
 // so a dropped frame costs a sync, never a split.
+//
+// The table is one per guild, each bounded on its own and failing closed when
+// full. Were it one table for the device, a guild with enough leaves and
+// channels to fill it (its owner makes both) would shut out the senders of
+// every other guild this device is in.
 const (
 	panelRecvFrames = 20
 	panelRecvWindow = 10 * time.Second
-	panelRecvKeys   = 4096 // bound on the limiter's own map
+	panelRecvKeys   = 4096 // bound on one guild's table
 )
 
 type panelRecvLimiter struct {
 	mu   sync.Mutex
-	seen map[string]panelWindow
+	seen map[string]map[string]panelWindow // guild -> leaf|channel -> window
 }
 
 type panelWindow struct {
@@ -49,35 +54,40 @@ type panelWindow struct {
 	n     int
 }
 
-// allow counts one frame from leaf in channel, and reports whether it is
-// within the limit.
-func (l *panelRecvLimiter) allow(leaf []byte, channelID string, now time.Time) bool {
+// allow counts one frame from leaf in channel of guildID, and reports whether
+// it is within the limit.
+func (l *panelRecvLimiter) allow(guildID string, leaf []byte, channelID string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.seen == nil {
-		l.seen = map[string]panelWindow{}
+		l.seen = map[string]map[string]panelWindow{}
+	}
+	seen := l.seen[guildID]
+	if seen == nil {
+		seen = map[string]panelWindow{}
+		l.seen[guildID] = seen
 	}
 	k := string(leaf) + "|" + channelID
-	w, ok := l.seen[k]
+	w, ok := seen[k]
 	if !ok || now.Sub(w.start) >= panelRecvWindow {
-		if !ok && len(l.seen) >= panelRecvKeys {
-			for key, old := range l.seen {
+		if !ok && len(seen) >= panelRecvKeys {
+			for key, old := range seen {
 				if now.Sub(old.start) >= panelRecvWindow {
-					delete(l.seen, key)
+					delete(seen, key)
 				}
 			}
-			if len(l.seen) >= panelRecvKeys {
+			if len(seen) >= panelRecvKeys {
 				return false
 			}
 		}
-		l.seen[k] = panelWindow{start: now, n: 1}
+		seen[k] = panelWindow{start: now, n: 1}
 		return true
 	}
 	if w.n >= panelRecvFrames {
 		return false
 	}
 	w.n++
-	l.seen[k] = w
+	seen[k] = w
 	return true
 }
 
@@ -190,8 +200,58 @@ func (s *Service) admitPanelCell(guildID, channelID string, c panel.Cell, live b
 	if err != nil || !stored {
 		return false, err
 	}
+	if c.Slot == panel.SlotConfig {
+		// A new config changes who has standing. What the authors it no
+		// longer admits wrote goes now (prunePanel).
+		s.prunePanel(guildID, channelID, c.Panel, owner)
+	}
 	s.notePanelChanged(channelID, c.Panel)
 	return true, nil
+}
+
+// prunePanel drops the cells of a panel whose author has no standing under
+// the config and the governance this device holds now: an author the config
+// no longer lists, a slot past a quota that shrank, a member who left an open
+// panel, a banned account, the removals of someone who no longer holds Manage
+// Messages. Nothing shows such a cell and nothing serves it (panelServable),
+// so keeping it buys nothing, and keeping all of them is unbounded: an owner
+// can list thirty-two fresh keys, have them fill their slots, list thirty-two
+// more, and so on, and every device would hold every round until the anchor
+// went, and read all of it at each sync.
+//
+// It runs when a config is stored and before a sync is asked for. This
+// account's own cells stay, its data cells (ownPanelWrite) and its removals:
+// they are what sync brings back if the account is listed, or given Manage
+// Messages, again. Anyone else's come back the same way, from their author,
+// if their standing returns.
+func (s *Service) prunePanel(guildID, channelID, panelID string, owner []byte) {
+	regs, err := s.store.PanelTriples(panelID)
+	if err != nil || len(regs) == 0 {
+		return
+	}
+	env := s.panelAdmitEnv(guildID, channelID, owner, s.panelConfig(panelID, owner))
+	self := s.PublicKey()
+	banned := map[string]bool{}
+	var gone []panel.Triple
+	for _, r := range regs {
+		if bytes.Equal(r.Author, self) {
+			continue
+		}
+		b, asked := banned[string(r.Author)]
+		if !asked {
+			b = s.isBanned(guildID, identity.FingerprintOf(r.Author))
+			banned[string(r.Author)] = b
+		}
+		if b || panel.Standing(env, panel.Cell{Panel: panelID, Author: r.Author, Slot: r.Slot}) != nil {
+			gone = append(gone, r)
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	if err := s.store.DropPanelRegisters(panelID, gone); err == nil {
+		s.panelStats.add(0, 0, 0, len(gone))
+	}
 }
 
 // ownPanelWrite: this account's own cell in a data slot, refused only because

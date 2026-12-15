@@ -120,6 +120,14 @@ func Admit(env AdmitEnv, c Cell) error {
 	if !Verify(env.Guild, env.Chan, c) {
 		return ErrSig
 	}
+	return Standing(env, c)
+}
+
+// Standing is the part of admission that changes with the config and the
+// governance a device holds: whether c's slot is its author's to write now.
+// It reads no signature, so it is what a device asks again of a cell it has
+// already verified and stored, to decide whether it would serve it.
+func Standing(env AdmitEnv, c Cell) error {
 	isOwner := len(env.Owner) == ed25519.PublicKeySize && bytes.Equal(env.Owner, c.Author)
 	switch {
 	case c.Slot == SlotConfig:
