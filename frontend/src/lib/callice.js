@@ -42,3 +42,22 @@ export function callIce(servers, { noThirdParty = false } = {}) {
 export function usesThirdParty(servers, opts) {
   return callIce(servers, opts).some((s) => urlsOf(s).some(isPublic));
 }
+
+// What to tell someone whose call is about to start with no server at all, or
+// "" when it has one. `servers` is what callIce() returned and `status` is the
+// core's word for what the rendezvous answered (internal/app/ice.go). With no
+// STUN answer and no relay a call offers its local addresses alone: it
+// connects on one network, or through a member's computer that carries it, and
+// otherwise sits at "connecting" until it gives up. The list is only ever
+// empty with "No third-party call servers" on, so the way out named here is
+// that switch.
+export function noServersWarning(servers, status) {
+  if (Array.isArray(servers) && servers.length) return "";
+  const why =
+    status === "unreachable"
+      ? "Couldn't reach your rendezvous for call servers"
+      : status === "no-rendezvous"
+        ? "No rendezvous is set, so there are no call servers"
+        : "Your rendezvous offers no call servers (no STUN, no relay)";
+  return `${why}. This call can only connect on the same network or through a member's computer. To let it use a public STUN server, turn off "No third-party call servers" in Settings > Privacy & safety.`;
+}

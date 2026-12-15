@@ -501,6 +501,9 @@ export const S = $state({
   typingList: [], // [{ from, label, timer }]
 
   voice: null, // { mesh, channelId }
+  // Why the current call has no STUN server and no relay to connect through,
+  // in words for the person, or "" when it has one (lib/callice.js).
+  callNoServers: "",
   joiningVoice: "", // channelId we're mid-join on (before S.voice is set)
   // The full call view is a layer, not a place. Joining a voice channel puts
   // you in the room; it does not steal the channel you were reading. Opening

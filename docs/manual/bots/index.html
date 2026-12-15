@@ -84,7 +84,7 @@ the release that added this can read no restricted channel at all, allowed or
 not.</p>
 <h2 id="events-stdout"><a class="anchor" href="#events-stdout" aria-hidden="true">#</a>Events (stdout)</h2>
 <p>Every line is one JSON object with a <code>type</code>.</p>
-<div class="table"><table><thead><tr><th><code>type</code></th><th>When</th><th>Fields</th></tr></thead><tbody><tr><td><code>ready</code></td><td>Once, at start</td><td><code>fingerprint</code>, <code>peerId</code>, <code>name</code>, <code>guilds</code> (see <code>list</code>)</td></tr><tr><td><code>message</code></td><td>Someone else posted</td><td><code>guildId</code>, <code>guild</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (fingerprint), <code>senderName</code>, <code>content</code>, <code>sent</code> (RFC 3339, UTC), <code>replyTo</code>?, <code>kind</code>?, <code>dm</code>?</td></tr><tr><td><code>edit</code></td><td>A message the bot saw was edited</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code>, <code>content</code></td></tr><tr><td><code>reaction</code></td><td>Someone added (<code>action: &quot;add&quot;</code>) or removed (<code>&quot;remove&quot;</code>) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported</td><td><code>action</code>, <code>emoji</code>, <code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (who reacted), <code>senderName</code>, <code>messageSender</code>, <code>onOwnMessage</code>, <code>dm</code></td></tr><tr><td><code>delete</code></td><td>A message the bot saw was deleted</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code></td></tr><tr><td><code>member</code></td><td>Someone joined or left a guild the bot is in</td><td><code>action</code> (<code>join</code>/<code>leave</code>), <code>guildId</code>, <code>guild</code>, <code>fingerprint</code>, <code>name</code></td></tr><tr><td><code>guild</code></td><td>The bot joined or left a guild</td><td><code>action</code>, <code>guildId</code>, <code>guild</code></td></tr><tr><td>replies</td><td>Answer to a command</td><td>see below; carries the command's <code>id</code></td></tr><tr><td><code>error</code></td><td>A command failed or a line was malformed</td><td><code>error</code>, <code>id</code> (if the line had one)</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th><code>type</code></th><th>When</th><th>Fields</th></tr></thead><tbody><tr><td><code>ready</code></td><td>Once, at start</td><td><code>fingerprint</code>, <code>peerId</code>, <code>name</code>, <code>guilds</code> (see <code>list</code>)</td></tr><tr><td><code>message</code></td><td>Someone else posted</td><td><code>guildId</code>, <code>guild</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (fingerprint), <code>senderName</code>, <code>content</code>, <code>sent</code> (RFC 3339, UTC), <code>replyTo</code>?, <code>kind</code>?, <code>dm</code>?, <code>mentionsMe</code>, <code>mentionReasons</code>?, <code>unverified</code>?, <code>mirrored</code>?</td></tr><tr><td><code>edit</code></td><td>A message the bot saw was edited</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code>, <code>content</code></td></tr><tr><td><code>reaction</code></td><td>Someone added (<code>action: &quot;add&quot;</code>) or removed (<code>&quot;remove&quot;</code>) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported</td><td><code>action</code>, <code>emoji</code>, <code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code>, <code>sender</code> (who reacted), <code>senderName</code>, <code>messageSender</code>, <code>onOwnMessage</code>, <code>dm</code></td></tr><tr><td><code>delete</code></td><td>A message the bot saw was deleted</td><td><code>guildId</code>, <code>channelId</code>, <code>channel</code>, <code>messageId</code></td></tr><tr><td><code>member</code></td><td>Someone joined or left a guild the bot is in</td><td><code>action</code> (<code>join</code>/<code>leave</code>), <code>guildId</code>, <code>guild</code>, <code>fingerprint</code>, <code>name</code></td></tr><tr><td><code>guild</code></td><td>The bot joined or left a guild</td><td><code>action</code>, <code>guildId</code>, <code>guild</code></td></tr><tr><td>replies</td><td>Answer to a command</td><td>see below; carries the command's <code>id</code></td></tr><tr><td><code>error</code></td><td>A command failed or a line was malformed</td><td><code>error</code>, <code>id</code> (if the line had one)</td></tr></tbody></table></div>
 <p>Notes:</p>
 <ul>
 <li>The bot never receives its own messages, from this process or any other
@@ -94,8 +94,23 @@ the guild&quot;; filter on <code>kind</code> if you only want what people typed.
 <li>History is not reported: neither what arrives by sync nor anything sent more
 than a few minutes before the bot started. A bot does not answer week-old
 commands on restart.</li>
-<li><code>sender</code> is the authenticated identity. <code>senderName</code> is self-chosen and
-decorative; never authorize anything by it.</li>
+<li><code>sender</code> is the authenticated identity, with two exceptions that the event
+marks. <code>unverified</code> is set on a message that reached the bot through
+another member's catch-up with no signature on it: <code>sender</code> is then that
+member's claim, and any member can make one in anybody's name. <code>mirrored</code>
+is set on a bridge's message that stands for somebody outside Concord.
+Never authorize anything by the <code>sender</code> of either. <code>senderName</code> is
+self-chosen and decorative; never authorize anything by it.</li>
+<li><code>mentionsMe</code> says the message is addressed to the bot, and
+<code>mentionReasons</code> says how, in this order: <code>&quot;user&quot;</code> (an @mention of the
+bot's name), <code>&quot;role:&lt;id&gt;&quot;</code> for each role the bot holds that was pinged,
+<code>&quot;everyone&quot;</code>, <code>&quot;here&quot;</code>. Roles are named by id, so a renamed or new role
+needs no change in the bot. It is the app's own rule, judged against the
+roles the bot holds when the message arrives (for <code>history</code>, when asked):
+an address like <code>x@name.com</code> is no mention, only a member (not a relayed
+guest) can reach a role, @everyone or @here, a row mirrored from Discord
+addresses nobody, and a ping in a channel the bot may not read does not
+count.</li>
 </ul>
 <h2 id="commands-stdin"><a class="anchor" href="#commands-stdin" aria-hidden="true">#</a>Commands (stdin)</h2>
 <p>One JSON object per line, with <code>cmd</code>. Every command may carry an <code>id</code> (any
@@ -275,6 +290,8 @@ compared and approved in the app. What is refused, and why:</p>
 itself is said live and never stored), and that file is the test. A
 person's profile has none, so it is never adopted. A bot last started by a
 build older than this one needs one start with the new build first.</li>
+<li>The app's own profile directory on this machine, whatever has run in it:
+that is a person's account. A bot to adopt runs in a directory of its own.</li>
 <li>A directory whose agent its owner already approved, whoever's code is
 given. An approved agent is never paired again, so a second code is not a
 way to move it to another owner. A pairing never approved can be started
@@ -287,8 +304,8 @@ of (see &quot;What it answers&quot;).</p>
 <h3 id="what-it-answers"><a class="anchor" href="#what-it-answers" aria-hidden="true">#</a>What it answers</h3>
 <ul>
 <li>It reads every channel it is a member of, as any member does. It answers a
-message that @mentions it by name or replies to one of its own, as a
-threaded reply. In the pairing chat it answers its owner without a mention,
+message that @mentions it by name or a role it holds, or replies to one of
+its own, as a threaded reply. @everyone and @here do not ask it to speak. In the pairing chat it answers its owner without a mention,
 while that chat holds only the two of them.</li>
 <li>That is every channel's default (<strong>Answers anyone</strong>). Its owner can turn a
 channel <strong>Off</strong>, or to <strong>Answers me</strong> (their own @mentions and replies only).
@@ -305,7 +322,12 @@ window moves on. Its owner is not counted in either.</li>
 <li>Only where its owner is. It leaves (for real, 1:1 chats included) any guild
 or chat its owner is not a member of, and if its owner leaves the pairing chat it answers nobody.</li>
 <li>Only what a member typed: never a system notice, a relayed guest, an edit or
-another bot's control line.</li>
+another bot's control line. And only what is proven theirs: a message that
+arrived through another member with no signature (<code>unverified</code>) is never
+answered, since its sender is only that member's claim and could name the
+owner; nor is a bridge's message standing for somebody outside (<code>mirrored</code>).</li>
+<li>Each message once, and only one dated within a day of now. A reaction on
+an old request does not run it again, whoever reacts.</li>
 <li>One message at a time, its owner's first, with a two-minute limit. A member
 holds at most two places in the queue, so one member cannot crowd the others
 out. A message it could not answer gets a ⚠️ reaction.</li>
@@ -371,6 +393,10 @@ at most 20 later answers per 10 minutes, so a runtime that runs away cannot
 flood it;</li>
 <li>its text is defused like any reply.</li>
 </ul>
+<p>The ticket is in the environment of your command, and so of every program
+your command starts. Whatever holds it can post those 5 answers in that one
+channel and nothing more; if your command hands a stranger's message to
+something that can run programs, do not pass the ticket on to it.</p>
 <p>The presets never answer later: they have no tools to do it with.</p>
 <p>A command that can act (run a tool, touch a file, call out) must decide that
 from <code>CONCORD_AGENT_SENDER_IS_OWNER</code>, in its own code, and never from what the
@@ -406,8 +432,12 @@ if its owner never chose about any channel, it answers by default like a new
 one; if they did, every choice stands and the channels they did not name stay
 off. The old record cannot tell a channel never turned on from one turned on
 and later off, so any <code>allow</code> or <code>deny</code> left in the pairing chat, or any
-channel still on, counts as having chosen. The app reads the pairing the same
-way, and Settings, Agents says which of the two an agent is.</p>
+channel still on, counts as having chosen. So does a line the agent once
+obeyed that is no longer in the chat (deleted, or taken by a disappearing
+messages timer), and an <code>allow</code> or <code>deny</code> written before the agent settled
+that reaches it only afterwards: the channels not named go back to off. The
+app reads the pairing the same way, and Settings, Agents says which of the
+two an agent is.</p>
 <h3 id="whose-it-is-and-revoking"><a class="anchor" href="#whose-it-is-and-revoking" aria-hidden="true">#</a>Whose it is, and revoking</h3>
 <p>A bot shows as a bot one way: the guild owner's signed bot mark (see &quot;Bots
 and restricted channels&quot;). An agent uses the same mark. When the agent is in a

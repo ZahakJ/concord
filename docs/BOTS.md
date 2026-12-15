@@ -72,7 +72,7 @@ Every line is one JSON object with a `type`.
 | `type` | When | Fields |
 |---|---|---|
 | `ready` | Once, at start | `fingerprint`, `peerId`, `name`, `guilds` (see `list`) |
-| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`?, `mentionsMe`, `mentionReasons`? |
+| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`?, `mentionsMe`, `mentionReasons`?, `unverified`?, `mirrored`? |
 | `edit` | A message the bot saw was edited | `guildId`, `channelId`, `channel`, `messageId`, `sender`, `content` |
 | `reaction` | Someone added (`action: "add"`) or removed (`"remove"`) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported | `action`, `emoji`, `guildId`, `channelId`, `channel`, `messageId`, `sender` (who reacted), `senderName`, `messageSender`, `onOwnMessage`, `dm` |
 | `delete` | A message the bot saw was deleted | `guildId`, `channelId`, `channel`, `messageId` |
@@ -90,8 +90,13 @@ Notes:
 - History is not reported: neither what arrives by sync nor anything sent more
   than a few minutes before the bot started. A bot does not answer week-old
   commands on restart.
-- `sender` is the authenticated identity. `senderName` is self-chosen and
-  decorative; never authorize anything by it.
+- `sender` is the authenticated identity, with two exceptions that the event
+  marks. `unverified` is set on a message that reached the bot through
+  another member's catch-up with no signature on it: `sender` is then that
+  member's claim, and any member can make one in anybody's name. `mirrored`
+  is set on a bridge's message that stands for somebody outside Concord.
+  Never authorize anything by the `sender` of either. `senderName` is
+  self-chosen and decorative; never authorize anything by it.
 - `mentionsMe` says the message is addressed to the bot, and
   `mentionReasons` says how, in this order: `"user"` (an @mention of the
   bot's name), `"role:<id>"` for each role the bot holds that was pinged,
@@ -376,6 +381,8 @@ compared and approved in the app. What is refused, and why:
   itself is said live and never stored), and that file is the test. A
   person's profile has none, so it is never adopted. A bot last started by a
   build older than this one needs one start with the new build first.
+- The app's own profile directory on this machine, whatever has run in it:
+  that is a person's account. A bot to adopt runs in a directory of its own.
 - A directory whose agent its owner already approved, whoever's code is
   given. An approved agent is never paired again, so a second code is not a
   way to move it to another owner. A pairing never approved can be started
@@ -407,7 +414,12 @@ of (see "What it answers").
 - Only where its owner is. It leaves (for real, 1:1 chats included) any guild
   or chat its owner is not a member of, and if its owner leaves the pairing chat it answers nobody.
 - Only what a member typed: never a system notice, a relayed guest, an edit or
-  another bot's control line.
+  another bot's control line. And only what is proven theirs: a message that
+  arrived through another member with no signature (`unverified`) is never
+  answered, since its sender is only that member's claim and could name the
+  owner; nor is a bridge's message standing for somebody outside (`mirrored`).
+- Each message once, and only one dated within a day of now. A reaction on
+  an old request does not run it again, whoever reacts.
 - One message at a time, its owner's first, with a two-minute limit. A member
   holds at most two places in the queue, so one member cannot crowd the others
   out. A message it could not answer gets a ⚠️ reaction.
@@ -498,6 +510,11 @@ when it is posted, not when it was asked:
   flood it;
 - its text is defused like any reply.
 
+The ticket is in the environment of your command, and so of every program
+your command starts. Whatever holds it can post those 5 answers in that one
+channel and nothing more; if your command hands a stranger's message to
+something that can run programs, do not pass the ticket on to it.
+
 The presets never answer later: they have no tools to do it with.
 
 A command that can act (run a tool, touch a file, call out) must decide that
@@ -547,8 +564,12 @@ if its owner never chose about any channel, it answers by default like a new
 one; if they did, every choice stands and the channels they did not name stay
 off. The old record cannot tell a channel never turned on from one turned on
 and later off, so any `allow` or `deny` left in the pairing chat, or any
-channel still on, counts as having chosen. The app reads the pairing the same
-way, and Settings, Agents says which of the two an agent is.
+channel still on, counts as having chosen. So does a line the agent once
+obeyed that is no longer in the chat (deleted, or taken by a disappearing
+messages timer), and an `allow` or `deny` written before the agent settled
+that reaches it only afterwards: the channels not named go back to off. The
+app reads the pairing the same way, and Settings, Agents says which of the
+two an agent is.
 
 ### Whose it is, and revoking
 

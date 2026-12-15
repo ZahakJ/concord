@@ -17,6 +17,8 @@
 #   scripts/publish-release.sh vX.Y.Z [notes-file.md]
 #   scripts/publish-release.sh --dev vX.Y.Z-dev.N [notes-file.md]
 #   --no-rendezvous (before the version) publishes a build that names no node.
+#   --no-call-servers (before the version) publishes although the rendezvous
+#   hands out no STUN server and no relay (see below).
 #
 # --dev publishes a build for the Dev update channel: a GitHub PRERELEASE that
 # never becomes "latest", so Stable devices (which read /releases/latest) never
@@ -33,15 +35,17 @@ cd "$(dirname "$0")/.."
 
 DEV=""
 NO_RDV=""
+NO_ICE=""
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --dev) DEV=1 ;;
     --no-rendezvous) NO_RDV="--no-rendezvous" ;;
+    --no-call-servers) NO_ICE=1 ;;
     *) echo "error: unknown option $1" >&2; exit 1 ;;
   esac
   shift
 done
-VERSION="${1:?usage: publish-release.sh [--dev] [--no-rendezvous] vX.Y.Z[-dev.N] [notes-file.md]}"
+VERSION="${1:?usage: publish-release.sh [--dev] [--no-rendezvous] [--no-call-servers] vX.Y.Z[-dev.N] [notes-file.md]}"
 NOTES_FILE="${2:-}"
 RELEASE_REPO="ZahakJ/concord"
 
@@ -67,6 +71,17 @@ fi
 RENDEZVOUS=$(scripts/release-rendezvous.sh resolve $NO_RDV)
 RDV_X="-X github.com/ZahakJ/concord/internal/version.Rendezvous=$RENDEZVOUS"
 echo "==> built-in rendezvous: ${RENDEZVOUS:-none}"
+# That rendezvous must hand a client a call server, asked the way the app asks
+# at every call start. One that does not leaves every install of this release
+# with no STUN answer and no relay, and its calls between two networks never
+# connect. Checked before anything is built: it fails in a second.
+if [[ -n "$RENDEZVOUS" ]]; then
+  if [[ -n "$NO_ICE" ]]; then
+    scripts/release-rendezvous.sh ice "$RENDEZVOUS" || echo "==> WARNING: publishing anyway (--no-call-servers): calls from this release connect only on one network or through a member's computer" >&2
+  else
+    scripts/release-rendezvous.sh ice "$RENDEZVOUS"
+  fi
+fi
 echo "==> building web release binaries ($VERSION)"
 make release VERSION="$VERSION" RENDEZVOUS="$RENDEZVOUS"
 

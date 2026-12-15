@@ -1,5 +1,5 @@
 // Which ICE servers a call uses, held in place (`npm test` runs it).
-import { callIce, hasOwnStun, usesThirdParty, PUBLIC_STUN } from "./callice.js";
+import { callIce, hasOwnStun, usesThirdParty, noServersWarning, PUBLIC_STUN } from "./callice.js";
 
 let failures = 0;
 const check = (name, ok) => {
@@ -21,6 +21,16 @@ check("the rendezvous has its own STUN: nothing is added", urls(callIce([stun, t
 check("urls given as a string count too", !usesThirdParty([{ urls: "stun:rv.example:3478" }]));
 check("a turn: URL is not mistaken for a STUN server", !hasOwnStun([turn]) && !hasOwnStun([{ urls: "turns:stun.example:5349" }]));
 
+check("a call with a server is not warned about", noServersWarning(callIce([turn], { noThirdParty: true }), "ok") === "" && noServersWarning(callIce(undefined), "not-offered") === "");
+check("a call with no server at all says so, and names the switch",
+  ["not-offered", "unreachable", "no-rendezvous", undefined].every((st) => {
+    const w = noServersWarning(callIce(undefined, { noThirdParty: true }), st);
+    return /call servers/.test(w) && /No third-party call servers/.test(w);
+  }));
+check("the warning says which of the three it was",
+  /offers no call servers/.test(noServersWarning([], "not-offered")) &&
+    /Couldn't reach/.test(noServersWarning([], "unreachable")) &&
+    /No rendezvous is set/.test(noServersWarning([], "no-rendezvous")));
 check("no third party, with nothing from the rendezvous: no server at all", callIce(undefined, { noThirdParty: true }).length === 0);
 check("no third party, with a relay: the relay alone", urls(callIce([turn], { noThirdParty: true })).join() === turn.urls[0]);
 check("no third party: never contacts the public server, whatever the rendezvous sent",

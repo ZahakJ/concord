@@ -13,7 +13,7 @@
   import { watchMoments, refreshMoments } from "./lib/momentsunseen.svelte.js";
   import { precacheEmoji } from "./lib/emojifull.svelte.js";
   import { api, leaveVoiceOnUnload, on as onCoreEvent, pageLeavesCalls, seatID } from "./lib/api.js";
-  import { callIce } from "./lib/callice.js";
+  import { callIce, noServersWarning } from "./lib/callice.js";
   import { holdSeat, standDownMessage } from "./lib/voiceseat.js";
   import { createVisibilityReporter } from "./lib/visibility.js";
   import { windowTitle } from "./lib/readstate.js";
@@ -1890,9 +1890,11 @@
     let iceServers = callIce(null, { noThirdParty });
     let forceRelay = false;
     let peerRelayOnly = false;
+    let iceStatus = "unreachable"; // the core itself not answering reads the same
     try {
       const cfg = await api.callIceServers();
       iceServers = callIce(cfg?.iceServers, { noThirdParty });
+      iceStatus = cfg?.status || (cfg?.iceServers?.length ? "ok" : "not-offered");
       // The browser suite's relay-only mode, set in the core's environment by
       // the e2e harness alone (internal/app/ice.go): no server but the member
       // relay, no candidate that is not relayed.
@@ -1912,6 +1914,14 @@
     if (peerRelayOnly) {
       iceServers = [];
       forceRelay = true;
+    }
+    // No STUN server and no relay: said now, as an error, and kept for the
+    // call's own "couldn't connect" line (VoicePanel), so nobody watches
+    // "connecting" without knowing it has nothing to connect through.
+    S.callNoServers = peerRelayOnly ? "" : noServersWarning(iceServers, iceStatus);
+    if (S.callNoServers) {
+      flash(S.callNoServers, "error");
+      callLogSend("error", { call: channelId, reason: `ice-none-${iceStatus}` });
     }
 
     callLogSend("call.start", { call: channelId, policy: forceRelay ? "relay" : "all" });

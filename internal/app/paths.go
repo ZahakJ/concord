@@ -54,6 +54,11 @@ func insideRealProfile(dir string) bool {
 	return false
 }
 
+// IsDefaultProfile reports whether dir is, or lies inside, the default
+// profile directory of the user the process started as: the account a person
+// uses in the app.
+func IsDefaultProfile(dir string) bool { return insideRealProfile(dir) }
+
 func resolvedOr(p string) string {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r
