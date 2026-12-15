@@ -69,7 +69,14 @@ test("desktop: the overview's tiles are walked with arrows and open beside the r
   await search.press("Enter");
   const lit = app.dialog().locator(".set-jump");
   await lit.first().waitFor();
-  assert.match(await lit.first().textContent(), /Theme/);
+  // A hit on a section heading lights the section's card, not the heading
+  // with it (lib/settingsearch.js targetFor), so the word is on the heading.
+  const litSection = await lit.first().evaluate((el) => ({
+    card: el.classList.contains("card"),
+    heading: el.closest("section")?.querySelector(".sec-label")?.textContent?.trim(),
+  }));
+  assert.ok(litSection.card, "the card is lit, not the heading with it");
+  assert.match(litSection.heading || "", /^Theme/, "under the Theme heading");
   await rail.waitFor();
   assert.deepEqual(app.errors, [], app.errors.join("\n"));
 });
