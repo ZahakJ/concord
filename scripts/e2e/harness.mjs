@@ -142,7 +142,12 @@ export async function startRendezvous({ bin, port, dir }) {
   // spec puts it on 443 in its namespace). Its libp2p WebSocket listener
   // (cmd/rendezvous/p2pws.go) takes base+2.
   const guest = Number(process.env.E2E_RDV_GUEST_PORT || port + 1);
-  for (const p of [port, guest, port + 2]) {
+  // Its call relay (cmd/rendezvous/turn.go) takes base+3. It runs staged, as a
+  // node does before its operator advertises it: /turn lists it only to a
+  // core started with CONCORD_DEV_STAGED_RELAY=1, so a spec that does not ask
+  // for it never sees it.
+  const turn = port + 3;
+  for (const p of [port, guest, port + 2, turn]) {
     if (!(await portFree(p))) throw new Error(`port ${p} is in use: pick another E2E_BASE_PORT`);
   }
   const log = path.join(dir, "rendezvous.log");
@@ -156,6 +161,9 @@ export async function startRendezvous({ bin, port, dir }) {
       PORT: String(port),
       CONCORD_GUEST_PORT: String(guest),
       CONCORD_P2P_WS_PORT: String(port + 2),
+      CONCORD_TURN_PORT: String(turn),
+      // Test-only secret; it guards a relay on loopback for one run.
+      CONCORD_TURN_SECRET: "e2e-turn-secret",
       // The door the node announces, so the relay addresses in a reservation
       // (every core's circuit address) go through it.
       ...(process.env.E2E_RDV_WS_HOST ? { CONCORD_P2P_WS_ADDR: `/ip4/${process.env.E2E_RDV_WS_HOST}/tcp/${guest}/ws` } : {}),
@@ -175,7 +183,10 @@ export async function startRendezvous({ bin, port, dir }) {
   // network would let them, by a WebSocket to the guest gateway at that host.
   const ws = process.env.E2E_RDV_WS_HOST;
   const bootstrap = ws ? `/ip4/${ws}/tcp/${guest}/ws/p2p/${id}` : `/ip4/127.0.0.1/tcp/${port}/p2p/${id}`;
-  return { child, port, bootstrap, log };
+  // The guest gateway, which serves /turn: what CONCORD_GUEST_BASE names for a
+  // core that is to fetch call servers from this rendezvous.
+  const gateway = `http://127.0.0.1:${guest}`;
+  return { child, port, bootstrap, log, gateway };
 }
 
 // ---------------------------------------------------------------- peers
@@ -1001,8 +1012,10 @@ export class App {
 // Built fresh per test and torn down by the runner, so tests cannot leak state
 // into each other.
 export class World {
-  constructor({ dir, bin, cliBin, bootstrap, token, portBase, getBrowser }) {
+  constructor({ dir, bin, cliBin, bootstrap, token, portBase, getBrowser, gateway }) {
     this.dir = dir;
+    // The rendezvous's guest gateway (startRendezvous).
+    this.gateway = gateway;
     this.bin = bin;
     // The headless `concord` (cmd/concord), for bots: world.bot().
     this.cliBin = cliBin;

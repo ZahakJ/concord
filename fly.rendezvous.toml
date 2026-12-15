@@ -97,15 +97,31 @@ primary_region = "iad"
   [[services.ports]]
     port = 3478
 
-# TURN relay: DISABLED on this host, deliberately. The design assumed the
-# relay could bridge its two TCP allocations internally; measured against the
-# live deployment, packets sent between two allocations on this machine are
-# dropped — fly's edge does not hairpin UDP back to the advertised public IP,
-# so a relay here can authenticate, allocate, and then carry nothing. Calls
-# fall back to direct connection (no IP hiding) and actually work. If IP-
-# private calls matter, host the relay on a machine that owns its public IP
-# (any small VPS) and point CONCORD_TURN_* there; re-adding this block on fly
-# without re-testing turnprobe2 will just resurrect the silent failure.
+# Call relay (TURN over TCP 3478, cmd/rendezvous/turn.go). Off until this
+# block is uncommented and CONCORD_TURN_SECRET is set as a secret.
+#
+# In July 2026 an ordinary TURN relay here authenticated, allocated and
+# carried nothing: its relayed addresses were ports on this machine, so a
+# packet between the two ends of a call went from the machine to its own
+# public address, and fly's edge does not bring that packet back. The relay
+# now carries a call between two allocations inside the process (relayed
+# addresses are queues in memory, 198.18.0.0/15), so that packet does not
+# exist and the relay needs only this one inbound TCP port. See
+# docs/CALL-RELAY.md.
+#
+# The edge is the socket peer of every connection here, so the service
+# declares the PROXY protocol (v2): the edge opens each connection with a
+# header naming the client, which the relay reads (behind fly only) for its
+# per-address limits. Without the handler every connection from outside is
+# refused, and the staged probe says so.
+#
+# Bring it up staged, in this order (docs/RENDEZVOUS.md):
+#   1. uncomment, fly secrets set CONCORD_TURN_SECRET=$(openssl rand -hex 32),
+#      deploy with CONCORD_TURN_ADVERTISE unset: the log says "carries bytes
+#      but is not listed" and GET /turn is unchanged;
+#   2. scripts/release-rendezvous.sh relay --staged <rendezvous> from outside;
+#   3. only then CONCORD_TURN_ADVERTISE = "1" in [env], and deploy.
+# CONCORD_TURN_DAILY_GB (default 10) bounds what it carries in a day.
 #
 # [[services]]
 #   internal_port = 3478
@@ -114,3 +130,5 @@ primary_region = "iad"
 #   min_machines_running = 1
 #   [[services.ports]]
 #     port = 3478
+#     handlers = ["proxy_proto"]
+#     proxy_proto_options = { version = "v2" }

@@ -163,11 +163,31 @@ fly deploy -c fly.rendezvous.toml
 fly logs                      # read the printed /dns/… address
 ```
 
-**Do not enable the TURN relay on fly.io.** The config ships with that block
-commented out and a comment explaining why: fly's edge does not hairpin UDP back
-to the advertised public IP, so a relay there authenticates, allocates, and then
-carries nothing, while calls silently fail instead of falling back. Host the
-relay on a machine that owns its public IP if you want it.
+**The call relay on fly.io.** The relay carries a call between two clients
+that both allocate on this node, and it does so inside the process: an
+allocation's relayed address is a queue in memory (198.18.0.0/15, reachable
+from nowhere else), so no packet ever goes from the machine to its own public
+address. That is the packet fly's edge dropped in July 2026, when an ordinary
+TURN relay here authenticated, allocated and carried nothing. The relay needs
+one inbound TCP port that the edge delivers, and nothing else from the network.
+[CALL-RELAY.md](CALL-RELAY.md) is the design.
+
+Turning it on is staged, so that a relay is never listed before it has carried
+bytes from outside:
+
+1. Uncomment the TCP 3478 service at the end of `fly.rendezvous.toml` (it
+   declares the PROXY protocol, which the relay needs behind the edge to
+   know each client's address), set `CONCORD_TURN_SECRET` as a secret and
+   deploy. Leave `CONCORD_TURN_ADVERTISE` unset. The log says
+   `TURN relay carries bytes but is not listed`, and `GET /turn` is
+   unchanged.
+2. From outside, on two networks: `scripts/release-rendezvous.sh relay
+   --staged /dns/<your-app>.fly.dev/tcp/4001/p2p/<id>`. It takes two
+   allocations through the real edge and sends a second of voice-sized
+   datagrams each way; it passes only if they arrive.
+3. Then set `CONCORD_TURN_ADVERTISE=1` and deploy again. `GET /turn` now lists
+   the relay, and `scripts/release-rendezvous.sh relay` (no `--staged`) is
+   what every release with this rendezvous built in must pass.
 
 ## Handing the address out
 
@@ -235,11 +255,12 @@ Everything is an environment variable, and none is required. `rendezvous --help`
 | `CONCORD_GIF_PROVIDER` | `giphy` | `giphy` or `tenor`. Tenor's public API was decommissioned in June 2026; it is kept for self-hosted mirrors. |
 | `CONCORD_GIF_BASE` | the provider's API | API base URL, for a self-hosted mirror. |
 | `CONCORD_GIF_CONTENTFILTER` | strictest | Content rating passed to the provider (for Giphy: `y`, `g`, `pg`, `pg-13`, `r`; default `g`). |
-| `CONCORD_TURN_SECRET` | off | Enables the TURN relay for IP-private calls. Read the fly.io warning above first. |
+| `CONCORD_TURN_SECRET` | off | Enables the call relay (TURN over TCP). Credentials handed out at `/turn` are derived from it; it never leaves the node. Read the fly.io section above first. |
 | `CONCORD_TURN_PORT` | `3478` | TURN listen port when the relay is enabled. TCP only. |
+| `CONCORD_TURN_ADVERTISE` | off | `1` lists the relay at `/turn`. Unset, the relay runs and answers only `/turn?staged=1`, which no app asks: the release probe proves it from outside first. Even when set, the relay is listed only while its own self-check (two allocations through its own listener, at start and every ten minutes) carries bytes and its daily budget is not spent. |
+| `CONCORD_TURN_DAILY_GB` | `10` | Bytes the relay carries in a UTC day, in gigabytes. At the budget it takes no new allocation and leaves `/turn`; at a tenth over, it carries nothing until midnight UTC. There is no unlimited setting. |
 | `CONCORD_STUN_PORT` | off | UDP port for this node's own STUN responder. With it, two callers behind home routers find a direct path by asking this node for their address; without it they connect only through the relay, or not at all, unless they have switched **No third-party call servers** off. Works without the relay. The host must deliver UDP on this port to the node: check it from outside. |
 | `CONCORD_STUN_LISTEN` | all interfaces | Address the STUN responder binds. On fly.io UDP only arrives on `fly-global-services`. |
-| `CONCORD_TURN_RELAY_IP` | resolved from `CONCORD_PUBLIC_HOST` | The machine's own public IP for the relay to advertise. Without a routable address the relay refuses to start and calls connect directly. |
 | `CONCORD_PUSH_TOKENS` | `push-tokens.json` | Where push-wake tokens are kept, when push credentials are configured. See [PUSH.md](PUSH.md). |
 | `CONCORD_RELAY_CIRCUIT_BYTES`, `CONCORD_RELAY_CIRCUIT_DURATION` | unlimited | Cap each relayed circuit (bytes each way; a duration such as `2m`). **Do not set these on a node Concord peers use:** a capped circuit is a "limited" connection, and gossipsub will not publish over one. They are for a node that relays only signaling. |
 | `CONCORD_RELAY_MAX_CIRCUITS` | `64` | Concurrent relayed circuits per peer. |
@@ -273,6 +294,6 @@ The legacy `CONCORD_TENOR_KEY`, `CONCORD_TENOR_BASE` and
 | The address stopped working after a rebuild | It was an `/ip4/…` address and the IP changed. Set `CONCORD_PUBLIC_HOST` and hand out the `/dns/…` form. |
 | Works on the LAN, not across the internet | mDNS is doing the work locally. Set `CONCORD_DISABLE_MDNS=1` on a peer to test the real path. |
 | A call between two people at home never connects | Both are behind home routers and nothing told them their external addresses. Set `CONCORD_STUN_PORT` and open that UDP port to the node; or each of them switches **No third-party call servers** off. |
-| Calls connect but nobody hears anything | A TURN relay that cannot hairpin — see the fly.io note. Disable it and calls fall back to direct. |
+| Calls connect but nobody hears anything | A relay that is listed and does not carry. The node's self-check takes such a relay off `/turn` within ten minutes and says `turn: NOT LISTED` on stderr; `scripts/release-rendezvous.sh relay` tells you from outside. An older rendezvous with an ordinary TURN relay behind a proxy edge fails this way for good: update it. |
 | Guest meeting links do nothing | The rendezvous address is an `/ip4/…` one, so there is no name to build the link from, or nothing terminates TLS on port 443 and forwards to `CONCORD_GUEST_PORT` (default 8080). |
-| "Hide my IP on calls" says this rendezvous has no media relay | `CONCORD_TURN_SECRET` is unset; or the relay refused to start for lack of a routable address (it says so on stderr; set `CONCORD_TURN_RELAY_IP`); or peers cannot fetch relay credentials, which come from the guest gateway at `https://<name>/turn` and so need a `/dns/…` address and TLS in front, as for guest links. |
+| "Hide my IP on calls" says this rendezvous has no media relay | `CONCORD_TURN_SECRET` is unset; or `CONCORD_TURN_ADVERTISE` is not `1`; or the relay failed its self-check (stderr says `turn: NOT LISTED` and why); or the day's budget is spent; or peers cannot fetch relay credentials, which come from the guest gateway at `https://<name>/turn` and so need a `/dns/…` address and TLS in front, as for guest links. |

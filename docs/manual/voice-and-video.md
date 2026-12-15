@@ -89,7 +89,8 @@ A direct connection means everyone in the call learns your IP address, as they d
 
 When a call starts, Concord asks your rendezvous for its call configuration.
 
-- If the rendezvous runs a TURN relay, it hands out short-lived credentials (valid for an hour), and your call can be relayed.
+- If the rendezvous runs a TURN relay, it hands out short-lived credentials (a call must start using one within five minutes; it then lasts the call, up to twelve hours), and your call can be relayed.
+- The relay sees your IP address, the other party's, and when and how much you talk. It cannot hear or see the call, which stays encrypted between the two of you. **Hide my IP on calls** hides your address from the people in the call, not from whoever runs the relay.
 - **Meetings** always relay when a relay exists. For any other call, turn on **Settings → Privacy & safety → Hide my IP on calls**.
 - If the rendezvous has no relay, calls connect directly. With **Hide my IP on calls** on, Concord tells you once: **Can't hide your IP — this rendezvous isn't running a media relay. The call still connects.** The setting stays on and starts working if a relay appears.
 - To connect two people who are both behind home routers, each side has to learn its own external address. If your rendezvous runs its own STUN responder, it answers that, and nobody else is asked.
