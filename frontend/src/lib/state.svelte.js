@@ -3,6 +3,7 @@
 // api.js stays the only transport layer underneath.
 import { releasePhonePick } from "./phonepick.js";
 import { tick, untrack } from "svelte";
+import { buildForward, canJump } from "./forward.js";
 import { closeGuildSwitcher } from "./guildswitch.svelte.js";
 import { MOM } from "./momentsunseen.svelte.js";
 import { api, clientID, on, onStreamFirstOpen, onStreamReopen, onTransportHealth, probeCore, seatID } from "./api.js";
@@ -4666,26 +4667,24 @@ export async function react(m, emoji) {
   }
 }
 
-// sourceLabelFor: a human label for where a message lives (for forward
-// attribution), e.g. "axioms #general" or "a direct message".
-export function sourceLabelFor(channelId) {
-  for (const g of S.guilds) {
-    const c = g.channels.find((x) => x.id === channelId);
-    if (c) return g.kind === "dm" ? "a direct message" : `${g.name} #${c.name}`;
-  }
-  return "another channel";
+// forwardMessage sends a copy of a message's content to another channel. The
+// body opens with a forward token (lib/forward.js) naming the author and time,
+// and — only when the destination is in the source's own guild — the ids that
+// let a reader jump back to the original. Attachment tokens forward with the
+// content (the blob is served P2P by anyone who holds it, the forwarder too).
+export async function forwardMessage(m, destChannelId) {
+  const author = m.kind === "guest" ? m.senderName : authorName(m, nameFor);
+  const src = { guildId: guildOfChannel(m.channelId)?.id || "", channelId: m.channelId };
+  const dest = { guildId: guildOfChannel(destChannelId)?.id || "" };
+  await api.sendMessage(destChannelId, buildForward(m, src, dest, author), "");
 }
 
-// forwardMessage sends a copy of a message's content to another channel, with
-// a quoted attribution line. Attachment tokens forward too (the blob is served
-// P2P by anyone who holds it, including the forwarder).
-export async function forwardMessage(m, destChannelId) {
-  // Name who wrote it, not only where: forwarded on, the words otherwise
-  // read as the forwarder's own.
-  const author = m.kind === "guest" ? m.senderName : authorName(m, nameFor);
-  const attribution = `↪ Forwarded from ${sourceLabelFor(m.channelId)}${author ? ` · ${author}` : ""}`;
-  const body = `> ${attribution}\n${m.content}`;
-  await api.sendMessage(destChannelId, body, "");
+// forwardTarget: where a forward card leads for this viewer — the original's
+// channel name when they hold it in the guild the card names, else null (the
+// card is then not a link).
+export function forwardTarget(meta) {
+  if (!canJump(meta, (c) => guildOfChannel(c)?.id || "")) return null;
+  return { channelId: meta.c, messageId: meta.m, name: channelShort(meta.c) };
 }
 
 // deleteMsg asks first, and the asking is where the privacy fact belongs.

@@ -40,6 +40,9 @@ const BODY_TOKENS = [
   // An event card reads the LIVE record, so editing the message would edit the
   // pointer rather than the event. Change the event in the calendar instead.
   { scheme: "event", hint: "Edit the event in the calendar — this card follows it." },
+  // A forward is somebody else's words under their name: editing the copy
+  // would put new words in their mouth.
+  { scheme: "fwd", hint: "A forwarded message can't be edited — delete and forward again." },
 ];
 
 // The tokens that only MODIFY a message: an expiry, a sealed send time, an
@@ -53,7 +56,7 @@ const MODIFIERS = /\[(?:eph|ts|fx|lp)\]\(concord:\/\/(?:eph|ts|fx|lp)\/v\d+\/[^)
 // same bracketed form, so "would this body draw a card?" and "does this body
 // refuse the editor?" are the same question, and a message that merely writes
 // the word poll or quotes the scheme in prose keeps its editor.
-const BODY_RE = /\[[^\]\n]*\]\(concord:\/\/(poll|game|doodle|sfx|announce)\/v\d+\/[^)\s]*\)/;
+const BODY_RE = /\[[^\]\n]*\]\(concord:\/\/(poll|game|doodle|sfx|announce|fwd)\/v\d+\/[^)\s]*\)/;
 
 // bodyToken: the entry for the token this body carries, or null.
 export function bodyToken(content) {

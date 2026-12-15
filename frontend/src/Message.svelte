@@ -39,6 +39,8 @@
   import EmojiPicker from "./EmojiPicker.svelte";
   import Avatar from "./Avatar.svelte";
   import QuoteLine from "./QuoteLine.svelte";
+  import ForwardCard from "./ForwardCard.svelte";
+  import { parseForward } from "./lib/forward.js";
   import Attachment from "./Attachment.svelte";
   import FileAttachment from "./FileAttachment.svelte";
   import VoiceMessage from "./VoiceMessage.svelte";
@@ -425,35 +427,40 @@
   function onBodyOut(e) {
     if (mentionMember(e.target)) scheduleCloseProfilePopover();
   }
-  const poll = $derived(m.deleted ? null : parsePoll(m.content));
-  const announce = $derived(m.deleted ? null : parseAnnounce(m.content));
-  const eventTok = $derived(m.deleted ? null : parseEventToken(m.content));
+  // A forward (lib/forward.js): its token is drawn as the card around the
+  // content, and everything below reads the content without it.
+  const fwd = $derived(m.deleted ? null : parseForward(m.content));
+  const mc = $derived(fwd ? fwd.rest : m.content);
+  const mv = $derived(fwd ? { ...m, content: fwd.rest } : m);
+  const poll = $derived(m.deleted ? null : parsePoll(mc));
+  const announce = $derived(m.deleted ? null : parseAnnounce(mc));
+  const eventTok = $derived(m.deleted ? null : parseEventToken(mc));
   // The announcement speaks for the guild it was published in, which is the one
   // this channel belongs to — not a remote guild, so the local guild is it.
   const announceGuild = $derived(announce ? activeGuild() : null);
-  const richEmbed = $derived(m.deleted ? null : parseEmbed(m.content));
+  const richEmbed = $derived(m.deleted ? null : parseEmbed(mc));
   // A link card the sender's device built and sent inside the message
   // (lib/linkcard.js), drawn only on a row whose signature was checked.
   // Everything below reads the body WITHOUT the card's lines: its picture is
   // the card's, not one of the message's attachments, and its masked link is
   // the card's face, not a line of text. A message that was only the link is
   // only the card.
-  const card = $derived(cardFor(m));
+  const card = $derived(cardFor(mv));
   // A video link the sender put above the words without a card: its line is
   // the player's, drawn over the words (lib/linkcard.js placeLinkFirst).
-  const lead = $derived(card || m.deleted || (m.kind || "") !== "" ? null : leadEmbed(m.content));
-  const content = $derived(card ? card.rest : lead ? lead.rest : m.content);
+  const lead = $derived(card || m.deleted || (m.kind || "") !== "" ? null : leadEmbed(mc));
+  const content = $derived(card ? card.rest : lead ? lead.rest : mc);
   const atts = $derived(m.deleted ? [] : parseAttachTokens(content));
   const files = $derived(m.deleted ? [] : parseFileTokens(content));
   // A doodle: strokes, not an image (lib/doodle.js). null means either "there
   // is no doodle here" or "there is one and this client refuses to draw it" —
   // over a bound, from a version we do not know, or simply corrupt. The two
   // cases render the same, which is the whole point of failing closed.
-  const doodle = $derived(m.deleted ? null : parseDoodle(m.content));
+  const doodle = $derived(m.deleted ? null : parseDoodle(mc));
   // A sound somebody built: the recipe itself, not a reference to one. null
   // again means "no sound here" and "a sound this client refuses to play" —
   // out of range, from a version we do not know, or corrupt.
-  const sound = $derived(m.deleted ? null : parseSound(m.content));
+  const sound = $derived(m.deleted ? null : parseSound(mc));
   // A game move. What this ROW draws depends on the fold over the whole
   // channel, not on the token alone: the newest message that actually moved the
   // game carries the live board, everything else is a one-line aside — which is
@@ -493,10 +500,10 @@
     // A message that is only a card copies as what it says and where it goes.
     if (card && !bodyText.trim()) return `${card.title}\n${card.url}`;
     const t = bodyText.trim();
-    return !t || t.includes("concord://") ? plainSnippet(m.content) : t;
+    return !t || t.includes("concord://") ? plainSnippet(mc) : t;
   });
 
-  const fxName = $derived(m.deleted ? "" : fxEffect(m.content));
+  const fxName = $derived(m.deleted ? "" : fxEffect(mc));
   function fxOnView(node) {
     if (!fxName) return;
     // Not an IntersectionObserver: a .msg row's own box measures as a
@@ -678,7 +685,7 @@
   // A sealed timestamp: the author explicitly marked when this was sent, so it
   // is shown rather than hidden behind a hover the way the ordinary gutter time
   // is. 0 when unsealed.
-  const sealMs = $derived(m.deleted ? 0 : sealedAt(m.content));
+  const sealMs = $derived(m.deleted ? 0 : sealedAt(mc));
   let sealOpen = $state(false);
   // "3m ago" has to keep moving or it lies. One ticker per open card only.
   let sealNow = $state(Date.now());
@@ -689,7 +696,7 @@
   });
 
   // Disappearing: expiry epoch (ms) if this message carries one, else 0.
-  const ephExp = $derived(m.deleted ? 0 : ephemeralExpiry(m.content));
+  const ephExp = $derived(m.deleted ? 0 : ephemeralExpiry(mc));
   // Link cards are built by the SENDER and ride inside the message
   // (lib/linkcard.js); this device renders them and never fetches anything on
   // their account. With no card, a YouTube link gets a placeholder that
@@ -708,7 +715,7 @@
       const e = embedFor(lead.url);
       if (e) return { ...e, above: true };
     }
-    for (const url of extractLinks(m.content)) {
+    for (const url of extractLinks(mc)) {
       const e = embedFor(url);
       if (e) return e;
     }
@@ -1709,7 +1716,13 @@
       <AnnouncementView {announce} />
     {:else if poll}
       <PollView {m} {poll} />
+    {:else if fwd}
+      <ForwardCard meta={fwd.meta}>{@render msgContent()}</ForwardCard>
     {:else}
+      {@render msgContent()}
+    {/if}
+
+    {#snippet msgContent()}
       {#if card?.above}
         <!-- Above the words: the sender's choice, carried by the order of the
              message's lines. -->
@@ -1777,7 +1790,7 @@
         <DoodleView strokes={doodle} />
       {/if}
       {#if sound}
-        <SoundChip recipe={sound} payload={soundPayload(m.content)} />
+        <SoundChip recipe={sound} payload={soundPayload(mc)} />
       {/if}
       {#if gameRow?.kind === "card"}
         <GameCard game={gameRow.game} />
@@ -1855,7 +1868,7 @@
           <Icon name="clock" size={10} /> disappearing
         </span>
       {/if}
-    {/if}
+    {/snippet}
 
     {#if !poll && rx.length}
       <div class="reactions" use:reactionAnim>
