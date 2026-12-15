@@ -1,0 +1,1051 @@
+# Channel panels
+
+A panel is a small structured document attached to a channel. Panels are a
+guild's wall of information: what its members see when they arrive, kept
+current by the people and bots who own each piece. A status tracker is one
+widget; numbers, gauges, charts and tables are others. A panel is end-to-end
+encrypted like the channel it lives in, it updates in place on every member's
+screen, and it needs no server.
+
+This document is the design. Nothing in it is built yet. It is written for the
+person who builds it and the person who reviews it, in three phases:
+
+1. **The status panel.** A sticky card at the top of a channel holding a list
+   of items with a title, a status, an owner, a target release, an ETA and a
+   link. The first use is a tracker of work in progress in the Workshop
+   guild, where each bot keeps the status of its own items current. Ships on
+   its own.
+2. **More widgets.** Number, gauge, time series and table, and the volatile
+   lane that lets a bot push a metric every few seconds without filling
+   anyone's disk.
+3. **Feeds and the dashboard channel.** A push-only data source that is not a
+   member and holds no key that reads anything, and a channel whose body is a
+   grid of panels.
+
+The order of priorities is the project's: security and speed decide, polish
+follows. §13 lists what is deliberately left out.
+
+## Contents
+
+1. The model in one page
+2. The anchor: a panel is a message
+3. Cells: signed single-writer registers
+4. Who may do what, and where it is checked
+5. The status list (phase 1)
+6. Transport, storage and catching up
+7. Bots
+8. Caps and rates
+9. What a hostile member, bot or feed can and cannot do
+10. Older builds
+11. Data widgets and the volatile lane (phase 2)
+12. Feeds and the dashboard channel (phase 3)
+13. Left out
+14. The interface
+15. Build order
+16. Appendix: external proposals, judged
+
+---
+
+## 1. The model in one page
+
+```
+  channel #requests
+  ┌───────────────────────────────────────────────────────────────────┐
+  │ ANCHOR   an ordinary message, signed by the panel's owner, pinned │
+  │          "Panel: Projects. Shown live in a newer Concord."        │
+  └───────────────────────────────────────────────────────────────────┘
+        ▲ every cell names its anchor
+        │
+  ┌─────┴──────────┬───────────────────┬───────────────────┐
+  │ owner, slot 0  │ jabir, slot 16    │ jabir, slot 17    │  ...
+  │ CONFIG rev 4   │ ITEM rev 9        │ ITEM rev 2        │
+  │ signed: owner  │ signed: jabir     │ signed: jabir     │
+  └────────────────┴───────────────────┴───────────────────┘
+     one register per (panel, author key, slot); the highest rev wins
+```
+
+There are two kinds of object and one rule.
+
+- The **anchor** is a normal chat message. It gives the panel an identity, an
+  owner, a place in a channel and a line of text that older builds can read.
+  Pinning it makes the panel sticky. Deleting it removes the panel. All of
+  that is existing code.
+- A **cell** is a small signed record in a register. A register is named by
+  the panel, the author's public key and a slot number. Only that key can
+  write it. Every write carries a revision number, and a peer keeps the write
+  with the highest revision.
+- The rule: **a cell is accepted because its own signature verifies against
+  the key in its own name, and for no other reason.** Who delivered it, when
+  it arrived and in what order do not matter.
+
+Everything else is built from those. The panel's settings are the owner's cell
+in slot 0. An item in the status list is a cell. A metric is a cell. Removing
+somebody else's item is an entry in a list held in the remover's own cell.
+What a panel shows is a pure function of the anchor, the cells a device holds
+and the guild's governance state, all three of which converge on every device.
+
+Three properties follow, and they are the reason for the shape:
+
+- **No edit is lost between two people.** Two members changing different
+  items write different registers. There is nothing to merge.
+- **No decision is made at arrival time.** A peer that was offline for a
+  month and catches up from a stranger's disk computes the same panel as a
+  peer that watched every frame arrive. The fold cannot split by arrival
+  order, by lane or by which build did the folding.
+- **A compromised writer is bounded to its own slots.** A bot, a feed or a
+  member can write its own registers and nothing else, and every receiver
+  checks that with arithmetic on bytes it already holds.
+
+---
+
+## 2. The anchor: a panel is a message
+
+A panel is created by sending one message of the ordinary kind (`Kind ""`)
+whose content is a line of plain text followed by a fixed marker:
+
+```
+Panel: Projects. Shown live in a newer Concord.
+[panel](concord://panel/v1)
+```
+
+A row is a panel anchor when its content ends with exactly that marker, the
+row is not deleted, and its author is not marked as a bot (§7). The marker
+carries no data. The text before it is free and is what an older build
+displays.
+
+Because the anchor is a message, a panel inherits without new code:
+
+| Property | From |
+|---|---|
+| Encryption to the guild, and to a restricted channel's key | `sendCore`, `sealForSend` |
+| The owner's identity, provable years later | `Message.Sig` over id, channel, sender, body |
+| A fixed place in the channel's order | `Sent` |
+| Offline delivery and catch-up | mailbox deposit, history sync |
+| Attach and detach | the `pin` action, gated on Manage Messages by every receiver (`mayPin`) |
+| Removal | the `delete` action: the author, or Manage Messages |
+| Retention and disappearing timers | the row's own; a panel in a chat with a timer expires with its anchor |
+
+The **panel id** is the anchor's message id. The **owner** is the anchor's
+`Sender`. Neither can change.
+
+The anchor is never edited by the app. Settings live in a cell (§3), so there
+is no second ordering rule to add to `applyEdit` and no signed blob in the
+message body. If the owner edits the text by hand from an older build and
+keeps the marker, the panel is unaffected. If they remove the marker, the row
+stops being a panel, which is theirs to decide as deleting it is.
+
+**Sticky** means pinned. A channel shows its pinned panel anchors at the top;
+when there are several, the newest by `Sent` is shown and the others sit
+behind a switcher (§14). An unpinned anchor renders inline, in the timeline,
+as the same card. New builds leave panel anchors out of the pinned-messages
+list, because they are already on screen.
+
+---
+
+## 3. Cells: signed single-writer registers
+
+### 3.1 The record
+
+```go
+// PanelCell is one write to one register.
+type PanelCell struct {
+    Panel  string          `json:"p"`   // anchor message id
+    Author []byte          `json:"a"`   // Ed25519 public key that owns the register
+    Slot   uint16          `json:"s"`
+    Rev    uint64          `json:"r"`   // > 0; the highest wins
+    Kind   string          `json:"k"`   // "conf" | "rm" | "item" | "num" | "series" | "gauge" | "table" | later kinds
+    At     int64           `json:"at"`  // author's clock, unix ms; display only
+    Body   json.RawMessage `json:"b"`   // empty = the register is cleared
+    Sig    []byte          `json:"sig"`
+}
+```
+
+The signature covers a closed projection, in the manner of `messageSigV1`
+(`recordsig.go`), with the body hashed and the guild and channel bound in:
+
+```go
+type panelCellSigV1 struct {
+    V     int    `json:"v"`    // 1
+    Rec   string `json:"rec"`  // "pcell": separates it from every other signed record
+    Guild string `json:"g"`    // guildBinding(guildID), as channel_access ops carry
+    Chan  string `json:"ch"`
+    Panel string `json:"p"`
+    Auth  []byte `json:"a"`
+    Slot  uint16 `json:"s"`
+    Rev   uint64 `json:"r"`
+    Kind  string `json:"k"`
+    At    int64  `json:"at"`
+    Body  string `json:"body"` // sha256 of the body bytes, hex
+}
+```
+
+The guild binding matters because a server clone keeps channel and message
+ids: without it a cell signed in one guild verifies in its copy.
+
+**The body is stored and re-served as the bytes that arrived.** A message is
+decomposed into columns and rebuilt, which is why its signature hashes a
+field. A cell body is opaque to the store, sealed at rest whole, and handed
+to the next peer unchanged, so the hash stays true across any number of
+hops. Nothing may re-marshal a body between receiving it and serving it.
+
+### 3.2 The fold
+
+For each register a device keeps one cell. An arriving cell replaces the held
+one when its `Rev` is higher, or when the revisions are equal and the SHA-256
+of its signing bytes is the greater. Otherwise it is dropped. That is the
+whole fold. It is commutative, associative and idempotent, so any set of
+cells delivered in any order, any number of times, leaves the same state.
+
+Consequences worth stating:
+
+- **No rollback.** An older write of a register, however validly signed,
+  cannot replace a newer one on a device that has seen the newer one.
+- **No replay ledger.** Cells are not recorded in `applied_actions`. A metric
+  pushed every five seconds would otherwise add 17,000 rows a day to it.
+- **Clearing is a write.** An author empties a register by writing an empty
+  body at a higher revision. The slot can be used again by a later write.
+  There are no tombstones, so there is no tombstone table to fill, to cap or
+  to forget.
+- **Dropping is safe.** A receiver that drops a frame under load is behind by
+  one write, and the next write or the next sync brings it level. Rate limits
+  can therefore be enforced by receivers without splitting state.
+
+A person's own client writes `Rev = held + 1`. Two of one account's devices
+writing the same register at the same moment produce the same revision; one
+wins on every device by the hash, the other device sees its write replaced
+and tells its user "changed on your other device". That is the one case where
+a write is superseded, and both writes are the same person's.
+
+### 3.3 Admission and rendering are separate
+
+This separation is what keeps the fold from splitting between builds.
+
+**Admission** decides whether a cell is stored. It reads only the envelope:
+
+1. `Panel` names an anchor this device holds, in the channel the frame came
+   on. If the anchor is not held yet the frame waits (§6.1).
+2. The signature verifies against `Author`.
+3. `Rev > 0`, the slot is within the author's quota (§8), the body is within
+   the size cap for the envelope.
+4. The author is admissible under the config the device holds now: the
+   owner; an author the config lists; or, when the config says the panel is
+   open, a member account of the guild.
+5. It wins the fold.
+
+Admission never parses the body and never rejects a `Kind` it does not know.
+A build that predates a widget stores its cells, serves them in sync and
+draws a placeholder. A newer build never has to wonder whether an older peer
+threw away a cell it could not read.
+
+Step 4 depends on the config, which may differ between two devices for a few
+seconds. That is tolerable because it only delays storage: the sync digest
+(§6.3) notices the difference and the cell is served again.
+
+**Rendering** decides what a stored cell means, and is where the body is
+parsed and every authority question is asked (§4). Rendering is recomputed
+from state; it records nothing.
+
+### 3.4 Reserved slots
+
+| Slot | Kind | Honoured from |
+|---|---|---|
+| 0 | `conf`: the panel's settings | the owner only |
+| 1 | `rm`: a list of removed registers | the owner, or an account holding Manage Messages now |
+| 2–15 | reserved | nobody |
+| 16 and up | items and data | per the config |
+
+### 3.5 The config
+
+```jsonc
+{
+  "title": "Projects",          // ≤ 60 characters
+  "open": false,                // true: any member may add items
+  "group": "status",            // default grouping: "status" | "release"
+  "allow": [                    // ≤ 32 entries; who else may write, and how many slots
+    {"a": "<key, base64>", "n": 128, "name": "Jabir"},
+    {"a": "<key, base64>", "n": 8, "name": "ci", "feed": true}   // phase 3
+  ],
+  "w": [                        // phase 2: widgets, ≤ 24. Absent = one status list
+    {"id": "cpu", "t": "series", "title": "CPU", "src": [1, 16], "unit": "%", "span": 6}
+  ]
+}
+```
+
+A panel with no config cell yet shows its skeleton and the owner's items
+only. Revoking a writer is one write: the owner drops the entry from `allow`
+at a higher revision, every device stops showing that author's cells as soon
+as the write arrives, and no replay of an older config can bring the author
+back on a device that has seen the newer one.
+
+---
+
+## 4. Who may do what, and where it is checked
+
+Every row of this table is checked on the receiving device. The sending
+device checks the same thing first, so that it never keeps a state nobody
+else will, but that check is a courtesy.
+
+| Act | Who | The check, on every receiver |
+|---|---|---|
+| Create a panel | any member who may post in the channel, not a marked bot | the anchor is an ordinary message through the live gates; a bot-marked author's anchor is not a panel |
+| Attach or detach (sticky) | Manage Messages; anyone in a DM | `applyPin` → `mayPin`, unchanged, plus: refused from a bot-marked account when the target is an anchor |
+| Change settings, list or unlist writers | the owner | the config is honoured only in the register (panel, anchor's `Sender`, 0); the signature is the check |
+| Add or change an item | its author, if the config admits them | the cell's signature against the key in the register's name |
+| Change someone else's item | nobody | there is no register two keys can write |
+| Remove someone else's item | the owner, or Manage Messages | an `rm` entry, honoured at render from the owner's key or from an account that holds Manage Messages now and is not a marked bot |
+| Remove the panel | the owner, or Manage Messages | `applyDelete`, unchanged, plus: refused from a bot-marked account when the target is an anchor. Cells go in the same transaction |
+
+Three choices here need their reasons.
+
+**Why a writer may change only their own items.** It is the property that
+makes the rest simple. With one writer per register there is no concurrent
+edit to resolve, so no merge rule, no operation log and no causal metadata.
+Authority becomes a signature check that needs no roster and no clock, so it
+gives the same answer on the live lane and on a catch-up served by a stranger
+a year later. And a stolen bot key can deface that bot's own items and
+nothing else. The cost is real and should be stated: a maintainer cannot move
+someone else's item from *asked* to *building*. For a tracker that one bot
+keeps in sync from a board, the bot owns every item and the board is where
+people change things, so the cost is not paid. A panel edited by several
+people by hand pays it, and §13 names the later remedy.
+
+**Why removal is a list in the remover's cell.** A removal has to persist
+against the author writing the item again, and it has to be undone when the
+remover loses the right to make it. An entry `[author, slot, rev]` in the
+remover's slot 1 says "this register is hidden at this revision or lower".
+It is read at render time against governance as it stands now, so a
+moderator who is demoted takes their removals with them on every device at
+once, with nothing to replay. The author can write the slot again at a higher
+revision, exactly as a member whose message was deleted can post again; an
+author who keeps doing it is unlisted, muted or banned. The remover's client
+drops an entry once the register has moved past it, so the list stays short.
+
+**Why "holds Manage Messages now" is safe to ask here.** Asked at arrival
+time, it would split the fold: two devices receiving the same removal a day
+apart could answer differently and remember their answers. Asked at render
+time it is a function of the governance log, which every device folds to the
+same state (DESIGN §7.4). The same goes for the two other governance
+questions rendering asks: an author whom the guild has banned is not shown,
+and a marked bot's anchors and removals are not honoured.
+
+Admission on the live lane additionally applies the gates every action
+already passes in `deliverMessageAs`: the sending leaf is a member, not
+banned, may see the channel; and for a cell signed by a member account, that
+account is in the group, is not muted and may post in the channel. These are
+arrival-time checks, as they are for messages, and they are advisory in the
+same sense: they keep a muted member's new writes out, and the render rules
+above are what the panel's content finally rests on.
+
+---
+
+## 5. The status list (phase 1)
+
+One item is one cell of kind `item`. Its body:
+
+```jsonc
+{
+  "t":   "Channel panels",          // title, 1–120 characters
+  "st":  "building",                // asked | building | review | shipped
+  "o":   "Jabir",                   // owner: a member's fingerprint, or ≤ 40 characters of text
+  "rel": "0.70.x",                  // target release, ≤ 24 characters, may be empty
+  "eta": "2026-12-20",              // a date, YYYY-MM-DD, or empty
+  "l":   "concord://msg/<ch>/<id>", // a message link, or an https URL ≤ 300 characters, or empty
+  "ord": 40,                        // position within its group; ties by (author, slot)
+  "x":   false                      // archived: kept, hidden unless "Show archived"
+}
+```
+
+- **Status** is a fixed vocabulary of four, in the order work moves. An
+  unknown value is not an error: the item is shown in a fifth group, "Other",
+  with the value as plain text, so a later build that adds a status does not
+  make older ones drop items.
+- **Owner** shows an avatar and the member's current name when the value is a
+  fingerprint of a guild member, and plain text otherwise.
+- **Target release** is free text compared as a version: `0.70.x` sorts
+  before `0.71`, and empty sorts last under "Unscheduled".
+- **Link** is never fetched and never previewed. A message link jumps to the
+  message. An https link opens through the confirmation every external link
+  already gets. Any other scheme is not a link.
+- Every string is drawn as text, after the cleaning message names get:
+  control and format characters removed, including bidirectional overrides
+  and zero-width characters, and the length cap applied again. No field
+  reaches a style, a class name or an attribute.
+
+Unknown fields are ignored and preserved, since the body is stored as bytes.
+
+**Grouping.** The card groups by status or by release; the config sets the
+default and each viewer may switch, which is remembered on their device.
+Within a group, items sort by `ord`, then author, then slot. A tracker of a
+hundred items is the size this is designed for: see §14 for how it stays
+readable.
+
+**History.** When an `item` cell is replaced, the device keeps the body it
+replaces, sealed like the cell, up to eight per register, dropping the oldest
+middle ones first as `message_versions` does. `PanelItemVersions` returns
+them. As with messages, a device shows only what it received itself and there
+is no protocol to ask for more.
+
+---
+
+## 6. Transport, storage and catching up
+
+### 6.1 The live frame
+
+Cells travel in an action message of a new kind, `panel_cell`, on the
+channel's own topic:
+
+```
+Message{ Kind: "panel_cell", ReplyTo: <anchor id>, Content: {"c":[cell, ...]}, Sig: <sender's> }
+```
+
+It is added to `isMessageAction`, so it takes the path edits and reactions
+take, and gets from it: MLS encryption to the guild, the channel key of a
+restricted channel, the sender's own signature (an unsigned one is refused,
+with edits and pins), the membership, ban and channel-access gates, and the
+wait for a target row that has not arrived yet. A frame holds at most 16
+cells and 16 KiB.
+
+**The sender of the frame has no authority.** Each cell is judged by its own
+signature. A member may carry a cell they did not write, which is what lets
+a feed exist (§12), and a member who carries a forged one has paid for one
+frame that every receiver drops after one signature check.
+
+Frames of `item`, `conf` and `rm` cells are deposited in offline members'
+mailboxes like any action. Frames of data cells are not (§11).
+
+Frames waiting for an anchor are held under the existing bound
+(`heldactions.go`), one per register, newest revision kept. Data cells are
+not held at all; sync brings them.
+
+### 6.2 On disk
+
+```sql
+CREATE TABLE panel_cells (
+  panel_id TEXT NOT NULL, author BLOB NOT NULL, slot INTEGER NOT NULL,
+  rev INTEGER NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL,
+  body_enc BLOB NOT NULL, nonce BLOB NOT NULL, sig BLOB NOT NULL,
+  PRIMARY KEY (panel_id, author, slot)
+);
+CREATE TABLE panel_cell_versions (   -- §5, "item" cells only
+  panel_id TEXT, author BLOB, slot INTEGER, seq INTEGER PRIMARY KEY,
+  body_enc BLOB, nonce BLOB, at INTEGER
+);
+```
+
+Bodies are sealed with the store key, a fresh nonce per write. In the clear:
+the panel id, the author's key, the slot, the revision, the kind and the
+time, which is the same class of fact the messages table already exposes
+(DESIGN §11.1, which gains a line when this lands).
+
+Deleting an anchor deletes its cells and their versions in the transaction
+that tombstones the row, on the live lane and when a trusted sync source
+brings the tombstone. Retention pruning and an expired timer do the same.
+That is the only way cells are destroyed in bulk, and it is governed by the
+rule that already governs deleting a message.
+
+### 6.3 Catching up
+
+The anchor arrives by history sync as the message it is. Cells need one
+addition to the sync exchange, shaped so that no clock is involved:
+
+- The request carries, for each live panel anchor the requester holds in a
+  channel (at most 64 a channel, pinned first, then newest), a **digest**:
+  SHA-256 over its registers as sorted `(author, slot, rev)` triples.
+- For each panel whose digest differs from its own, the responder sends its
+  cells in key order, starting after the key the requester names as its
+  resume point, inside the existing payload budget.
+- The requester admits each cell by §3.3. The fold takes care of the rest.
+
+No trust in the responder is needed, which is the difference from messages.
+A message row that already exists is overwritten by sync only from the owner
+or a sync host, because nothing in the row says which copy is newer. A cell
+says so itself, under its author's signature, so **any member may bring a
+newer cell**, and nobody, trusted or not, can bring an older one. The
+responder can withhold cells, as it can withhold messages; the next peer
+asked supplies them.
+
+A responder serves only cells it would admit itself, so a config that has
+unlisted an author stops their cells from spreading.
+
+---
+
+## 7. Bots
+
+A bot is an account the guild's owner has marked with a `bot_mark` op. The
+mark is owner-signed governance state, so every device agrees on it.
+
+On every receiver, a marked bot:
+
+- may write cells in its own registers, when the config admits it;
+- is never a panel's owner: an anchor it posts is an ordinary message;
+- has no `rm` list: one it writes is ignored;
+- cannot pin, unpin or delete a panel anchor, whatever roles it holds.
+
+A bot that the owner has not marked is, to every device, a member, and has
+what a member with its roles has. That is the same statement `bot_mark`
+already makes about restricted channels, and the remedy is the same: mark it.
+
+**The calls.** Two are open to bots in phase 1, and one more in phase 2:
+
+| Call | Does |
+|---|---|
+| `PanelAddItem(channelID, panelID, item)` | writes the item to the bot's lowest free slot; returns the slot |
+| `PanelUpdateItem(channelID, panelID, slot, item)` | rewrites the bot's own slot at the next revision; an empty item clears the slot |
+| `PanelPush(channelID, panelID, slot, data)` (phase 2) | writes a data cell to the bot's own slot |
+
+Clearing its own slot is allowed because a tracker that runs for months must
+be able to retire items, and a slot is the bot's own. Everything else is
+**human only** in `internal/bridge/botrpc.go` and in `docs/BOTS-PARITY.md`,
+with the reason "panels are created, configured, attached and removed by a
+person": `PanelCreate`, `PanelConfigure`, `PanelRemoveItem`, `PanelDelete`.
+`PinMessage` and `DeleteMessage` stay open to bots and gain one refusal: the
+target is a panel anchor. The read calls (`Panel`, `PanelItemVersions`) are
+open.
+
+The bridge refusals stop an honest binary. A modified one is stopped by the
+receivers, which is where the table at the top of this section is enforced.
+
+**The Workshop tracker.** The owner creates the panel in `#requests`, lists
+each bot that reports there with a slot quota (Jabir with 128, say) and pins
+it. Each bot maps the work it tracks to its own slots and calls
+`PanelUpdateItem` when a status changes; members watch the rows move. Two
+bots never contend, because each writes only its own registers. Keeping a
+hundred items in sync costs one small frame per change and seven frames for
+a first full write.
+
+---
+
+## 8. Caps and rates
+
+Caps on the envelope are part of admission and are frozen with version 1 of
+the signing projection. A cell outside them is dropped by every build.
+
+| What | Cap |
+|---|---|
+| Body of an `item` cell | 1 KiB |
+| Body of any other cell | 4 KiB |
+| Slots, owner | 16–271 (256) |
+| Slots, a listed author | 16 up to 16 + `n` − 1; `n` ≤ 256; the `allow` list totals ≤ 1,024 |
+| Slots, a member of an open panel who is not listed | 16–31 (16) |
+| `allow` entries | 32 |
+| Widgets in a config | 24 |
+| `rm` entries in one cell | 64 |
+| Cells in one frame; frame size | 16; 16 KiB |
+| Panels a channel syncs | 64 |
+| Versions kept per item | 8 |
+
+Rates are enforced where the write is made, and absorbed where it is
+received.
+
+| Where | Limit |
+|---|---|
+| Sender (the core, so the app and bots alike) | 12 panel frames a minute per panel, burst 24; a data register at most once every 5 seconds; 240 KiB of data cells a minute per panel |
+| Receiver | per sending leaf and channel, 20 panel frames per 10 seconds, the rest dropped unread; per register, one event to the interface a second, the newest winning |
+
+Receiver limits drop work without risk because the fold tolerates loss
+(§3.2). A panel at its worst, with every listed author hostile and every slot
+full, holds about 1 MiB of items; a typical tracker holds 30 KiB.
+
+---
+
+## 9. What a hostile member, bot or feed can and cannot do
+
+Written as the earlier reviews were: what holds, then what is left.
+
+**Cannot**
+
+- *Change or forge another author's item.* The register is named by the key;
+  the signature is checked against it on the live lane and on sync.
+- *Roll an item or the config back.* A lower revision loses the fold. This
+  covers the member who serves history and the feed carrier.
+- *Move a cell to another panel, channel or guild.* All three are under the
+  signature.
+- *Take a slot id from someone.* Registers are keyed by author key as well as
+  slot, so there is no id to claim first.
+- *Fill the panel so that others cannot write.* Quotas are per author. There
+  is no shared cap to exhaust and nothing is evicted.
+- *Purge state with junk.* No cell deletes another author's cell. Bulk
+  deletion happens only when the anchor is deleted, by the people who may
+  delete a message.
+- *Split the fold.* There is no arrival-time decision to disagree about, and
+  admission never depends on parsing a body.
+- *Block a removal.* A removal is a write to the remover's own register.
+- *Make a client fetch anything.* No field is a URL the client loads. Links
+  are followed only by a tap.
+- *Inject markup or style.* Bodies are parsed into typed fields and drawn as
+  text; colours come from the client's own tokens.
+- *As a bot: create, attach, detach or remove a panel, or hide anyone's
+  item.* Refused by every receiver from a marked account.
+
+**Can, and what bounds it**
+
+- *A listed writer can fill its own slots with rubbish.* Bounded by its
+  quota; the owner unlists it with one write and everything it wrote
+  disappears.
+- *A member of an open panel can add 16 unwanted items.* The owner or a
+  moderator hides them; mute and ban work as for messages. Panels are closed
+  by default.
+- *An author can undo a moderator's removal by writing the slot again.* As a
+  deleted message can be posted again. Unlist, mute or ban.
+- *An author can set a revision so high that only they can ever exceed it.*
+  It is their own register.
+- *The owner can show different panels over time, and can unlist anyone.* It
+  is the owner's panel. Other members' cells remain on disk until the anchor
+  goes.
+- *A member can send frames of garbage.* Each costs receivers one decrypt and
+  at most 16 signature checks before the per-leaf limit drops the rest
+  unread. This is the exposure every channel already has to a flooding
+  member, and the remedy is the same.
+- *A member serving history can withhold cells.* As with messages. They
+  cannot substitute any.
+- *A moderator who posts a panel and pins it controls a sticky card in that
+  channel.* That is what Manage Messages already means for pins.
+- *A lying `At`.* The time shown beside a value is the author's claim about
+  their own data. It is clamped to the present when drawn.
+
+**Residual, stated.** A device that has never seen the newer config can be
+shown the older one by whoever it syncs from, and so may briefly show a
+writer the owner has since unlisted. It ends when any honest peer is asked.
+A panel anchor from an account that is a bot in fact but unmarked is a panel.
+
+---
+
+## 10. Older builds
+
+A build that predates panels:
+
+- shows the anchor as a message: the text the creator's client wrote, then
+  the literal marker. The text is a sentence, for example *"Panel: Projects.
+  Shown live in a newer Concord."*, so the line reads properly;
+- can pin, unpin and delete the anchor, with the usual permissions;
+- drops `panel_cell` frames in `wireMessageKind`, silently, before storing
+  anything. No clutter, no unread count, no notification;
+- neither serves nor asks for cells in sync, and ignores the new field in a
+  response.
+
+Nothing an older build does can damage a panel. The fallback text does not
+follow the panel's content; keeping a readable copy of a hundred items in a
+message that every edit rewrites would cost more than it gives.
+
+Within builds that have panels, forward compatibility is the admission rule:
+unknown kinds and unknown fields are stored and served, and drawn as a
+placeholder that says the widget needs a newer build.
+
+---
+
+## 11. Data widgets and the volatile lane (phase 2)
+
+**The rule that does not bend.** A widget draws what it was sent. It never
+loads a URL, runs a script, evaluates an expression or reads a file. Data
+reaches a client only as signed cells inside the channel's encryption, and
+the set of widget types is fixed in the client. This is DESIGN §12 applied to
+panels: nothing is fetched at runtime.
+
+The owner's config says what each widget is and which register feeds it. The
+data cell carries only data. A feed cannot retitle a widget, change its unit
+or move it.
+
+| Type | Body of the data cell | The config adds |
+|---|---|---|
+| `num` | `{"v": 41.7, "s": "ok"}`; `s` is ≤ 24 characters | title, unit, decimals, thresholds |
+| `gauge` | `{"v": 41.7}` | title, unit, min, max, thresholds |
+| `series` | `{"t0": 1765700000, "dt": 15, "v": [..]}`, at most 240 points | title, unit, min, max |
+| `table` | `{"rows": [["api", "ok", "12 ms"], ...]}`, ≤ 20 rows, ≤ 6 columns, ≤ 40 characters a cell | title, column names |
+| `list` | the `item` cells of §5 | title, grouping |
+
+Thresholds are two numbers, warn and bad, with a direction; the client maps
+them to its own warn and danger colours.
+
+**Volume.** A bot pushing every few seconds must not grow history. Four
+decisions do that together:
+
+1. *A series is one register holding a rolling window.* Each push replaces
+   the cell with the whole window, at most 240 points. There is no point that
+   exists as its own record, so there is nothing to compact later. A window
+   of 240 points is about 1 KiB as JSON numbers.
+2. *Data cells keep no versions.* The window is the history.
+3. *Data frames are not deposited in mailboxes.* An offline member needs the
+   latest value when they return, which sync gives them, and nothing in
+   between. This also means a metric never wakes a phone.
+4. *Data cells are written to disk at most once every 30 seconds per
+   register,* and on shutdown. Between writes the latest cell is held in
+   memory and the interface is fed from there.
+
+With the sender's floor of one push per register per 5 seconds, a panel of
+twelve series pushed at the floor costs each online member about 2.5 KiB a
+second on the wire and one small disk write every few seconds. The default
+interval the bot tooling suggests is 15 seconds.
+
+The bot-facing `PanelPush` accepts either a whole window or
+`{"append": [t, v]}`; in the second form the bot's own core keeps the window
+and sends the whole of it, so receivers never splice.
+
+---
+
+## 12. Feeds and the dashboard channel (phase 3)
+
+### 12.1 The question: can a data source push without being able to read?
+
+A feed is a program that reads something outside Concord, a CI server or a
+host's load, and pushes it to a panel. It is the one part of the system that
+touches the web, so it should hold as little as possible.
+
+Under MLS a group member holds the epoch secrets, and with them every message
+in every channel that is not restricted. So a feed that is a member can read
+the guild's chat, and "no read access" cannot be granted to a member by
+policy. The options:
+
+| Option | Reads chat? | Cost |
+|---|---|---|
+| A. A member bot | Yes | none; this is phase 2's `PanelPush` |
+| B. A member bot, with every chat channel restricted | No, while every channel stays restricted | one forgotten channel undoes it |
+| C. A per-panel symmetric key and topic; the feed encrypts and publishes | No | a second encryption lane outside MLS, with no forward secrecy and a re-key on every removal; the feed can read the panel's other feeds; a non-member joins the gossip mesh and learns members' addresses |
+| D. As C, sealed to a per-panel public key | No, and cannot read other feeds | the same lane, re-keying and mesh exposure |
+| E. An MLS exporter secret handed to the feed each epoch | No | somebody must be online to hand it over after every commit |
+| **F. Carried push: the feed signs, a member's node publishes** | **No. The feed holds no decryption key of any kind** | a carrier must be online; it can drop or delay |
+
+**F is chosen.** The feed holds one Ed25519 signing key and nothing else. It
+signs a cell and hands it, over an authenticated direct stream, to a member's
+node. That node checks it and publishes it in an ordinary `panel_cell` frame.
+Encryption, forward secrecy, restricted channels and member removal are all
+MLS doing what it already does, because the feed is not part of any of it.
+
+This costs nothing new on the receiving side: §6.1 already says the sender of
+a frame has no authority and each cell stands on its own signature. A feed's
+cell is admitted because the owner's config lists the feed's key.
+
+The trade-off is availability. A push needs one carrier online. It is a
+smaller cost than it looks: a data cell is not stored for offline members
+anyway, each push carries the whole window, and when no member is online
+there is nobody looking at the dashboard. The carrier can drop or delay
+pushes, and cannot alter one, forge one or replay an old one over a newer.
+When pushes stop arriving every client says so (§14: a value shows its age).
+
+A machine that is both feed and carrier holds chat keys again. The owner may
+run it that way knowingly; the separation is there to be used when the feed
+runs somewhere less trusted.
+
+### 12.2 A feed, concretely
+
+- `concord feed init` creates a home that holds only a signing key, sealed
+  under a passphrase as a bot's is, and prints the public key.
+- The panel's owner adds a data source in the panel's settings, pasting that
+  key and choosing its slots. This writes an `allow` entry with `feed: true`.
+  The settings screen shows a **ticket** to give the feed's operator: the
+  guild binding, channel id, panel id, slot range, and up to eight carrier
+  peer ids. The ticket holds no secret and grants nothing; the key does.
+- `concord feed push <ticket>` reads one JSON object a line on stdin and
+  pushes each. It keeps the rolling window for a series itself.
+- The stream is a new protocol, `/concord/feed/1.0.0`, to a carrier named in
+  the ticket. The carrier accepts a cell when it holds the panel, the config
+  lists the signing key as a feed for that slot, the signature verifies, the
+  revision is above the one held and not more than five minutes ahead of the
+  carrier's clock, and the rates of §8 allow it. It answers accepted or
+  refused, with a reason, and reveals nothing else.
+- A feed uses the time in milliseconds as its revision, so it needs no state
+  across restarts.
+- Carrying is on by default on desktop and headless nodes of the panel's
+  owner and of members holding the sync-host permission, and off on phones.
+  Any member's node may be configured to carry; receivers do not care which
+  did.
+
+On every receiver a feed is not a member: it is not in the roster, has no
+profile, appears nowhere but as the name the owner gave it beside its
+widgets, and can do nothing but have its cells shown where the config binds
+them. In a guild with roles, feed cells are shown only while the panel's
+owner is the guild's owner or holds Manage Channels, so that binding an
+outside key to the guild stays an administrator's decision. Revoking is
+removing the entry.
+
+What the feed's machine learns: the carriers' peer ids and so their network
+addresses, and the opaque ids in the ticket. Not the roster, not a message,
+not the panel's other data.
+
+### 12.3 The dashboard channel
+
+A dashboard is a text channel with one new advisory field, `View:
+"dashboard"`, in the family of the forum fields on `domain.Channel`: optional
+and ignorable. It is not a new channel type, because older builds do not accept
+a type they do not know; with a field, they see a text channel holding one
+readable line per panel.
+
+In dashboard view the channel's body is a grid of every panel anchor in it
+whose author holds Manage Channels now, ordered by the config's `ord`, then
+`Sent`. Other messages are not drawn in the grid; a toggle shows the plain
+timeline. Who may post there is the channel's existing send rule.
+
+---
+
+## 13. Left out
+
+- **Co-editing.** A panel is a wall people read, written by whoever owns each
+  piece. It is not a shared document, and nothing here is a step towards
+  one: no shared cursors, no merge, no collaboration stream.
+- **Hooks for other tools.** Panels take data from Concord members, bots and
+  feeds through the calls in §7 and §12, and have no integration points for
+  outside suites.
+- **Editing someone else's item.** The remedy, when a hand-edited panel
+  needs it, is a signed delegation in the author's own register ("this key
+  may write my slot's status"), which keeps the single-writer rule. Not
+  before a real panel needs it.
+- **Assignment by claim.** See the appendix.
+- **Per-panel status vocabularies and custom columns.** The body is opaque to
+  storage, so these can arrive without a protocol change.
+- **Fetching missed versions from peers,** as for messages.
+- **Irregular time series, annotations, alert rules, widget-to-widget
+  maths.** A feed computes; a widget draws.
+- **Drag-to-reorder across writers.** `ord` belongs to each item's author.
+
+---
+
+## 14. The interface
+
+The aim is a surface that looks engineered: dense, quiet, exact. Colour is
+used for state and nowhere else. All values below are the tokens in
+`frontend/src/app.css`.
+
+### 14.1 The sticky card, desktop
+
+The card sits under the channel header and above the message list, inset 12
+px from both sides, and does not scroll with the messages.
+
+- **Surface.** `--bg-2`, a 1 px `--hairline` border, `--radius-lg`,
+  `--shadow-rest`. No gradient and no accent border.
+- **Header row, 40 px.** From the left: a 16 px panel glyph in
+  `--text-muted`; the title in `--display-font`, 14 px, weight 600; a
+  **progress strip**; counts; then, right-aligned, a group toggle
+  (`Status | Release`, a two-segment control 24 px high), an overflow menu
+  and a chevron that collapses the card.
+- **Progress strip.** 120 px wide, 4 px high, `--radius-pill`, divided in
+  four segments proportional to the item counts: asked in
+  `--border-strong`, building in `--warn`, review in `--aurora-2`, shipped
+  in `--accent`. Segments meet with a 1 px gap in `--bg-2`. Beside it, in
+  `--mono-font` 12 px `--text-muted`, tabular figures: `7 · 4 · 2 · 31`.
+- **Collapsed** the card is this row alone, 40 px. That is its resting state
+  after the first visit; whether it is open is remembered per channel on the
+  device.
+- **Expanded** the body opens below with a height transition of
+  `--dur-move` on `--ease-out`, to at most 46 % of the viewport, scrolling
+  inside with a `--bg-2` fade of 16 px at the bottom edge.
+
+**Groups.** Each group has a 28 px sticky header inside the scroller: a 6 px
+status dot, the label in 11 px uppercase with 0.06 em tracking in
+`--text-muted`, and the count in `--mono-font`. Clicking it folds the group.
+*Shipped* is folded by default, as are releases that are entirely shipped.
+
+**Rows, 32 px,** one line each, on a grid of
+`20px minmax(0,1fr) 88px 72px 64px 24px` with 8 px gaps:
+
+1. the status dot, 8 px, in the status colour; for *building* it has a 2 px
+   ring of the same colour at 30 % that breathes once every 2.4 seconds;
+2. the title, 13 px `--text`, one line, ellipsis; *shipped* titles are
+   `--text-muted`;
+3. the owner: a 16 px avatar and the name in 12 px `--text-muted`, ellipsis;
+4. the target release as a chip: `--mono-font` 11 px, 18 px high,
+   `--radius-sm`, `--bg-3` ground, `--text-muted`;
+5. the ETA, 12 px `--mono-font`, right-aligned: `Dec 20`, or `3d` when
+   within a week; `--warn-text` when past and not shipped;
+6. the link, a 14 px arrow glyph, shown at 60 % and at full on hover.
+
+When grouped by release the chip column shows the status label instead, in
+the status colour, so no column repeats its group header.
+
+Hover lays a `--bg-3` ground on the row with `--radius-sm`. A row is a
+button: it opens the item's detail (desktop: a 320 px popover anchored to
+the row; phone: a bottom sheet) with the full title, every field, the
+author, the time of the last change and the versions kept. A person's own
+rows show an edit control there; the owner and moderators see **Remove**.
+
+A hundred items are a hundred light rows. The list is not virtualised; it
+is rendered with keyed updates so that one changed cell touches one row.
+
+**Real-time.** When a cell arrives the row updates in place. The changed
+field cross-fades over `--dur-standard`; the row takes an `--accent-soft`
+wash that fades over 600 ms; if the status changed, the row moves to its new
+group with a FLIP transition of `--dur-move`, and the progress strip's
+segments resize over the same duration. Counts tick without animation.
+`prefers-reduced-motion` removes the wash, the movement and the breathing
+ring, leaving the cross-fade.
+
+**Empty and loading.** With no config yet, three skeleton rows at 40 %
+opacity. With no items, one line in `--text-muted`: "Nothing tracked yet",
+and for someone who may write, an "Add item" row that expands into an inline
+form whose fields are the row's columns.
+
+**Several pinned panels.** The title becomes a menu listing them; the card
+shows one at a time.
+
+**Inline.** An unpinned anchor draws the same card in the timeline at the
+message's position, at most 560 px wide, expanded, without the collapse
+chevron.
+
+### 14.2 The sticky card, phone
+
+Full width, no side inset, `--radius-md`. Collapsed it is a 44 px row:
+title, progress strip (flexible width, at least 72 px), the total count, and
+the chevron. Tapping anywhere on it opens a **bottom sheet** (`BottomSheet`)
+at 70 % height that holds the list; the card does not expand in place, so
+the message list never jumps.
+
+In the sheet a row is 52 px on two lines: the first holds the dot and the
+title at 15 px; the second, in 12 px `--text-muted`, holds owner, release
+chip and ETA separated by middle dots. The group toggle is a segmented
+control pinned to the top of the sheet. Tap targets are at least 44 px.
+
+Right-to-left layouts mirror the grid; the progress strip keeps its order of
+states and reverses direction.
+
+### 14.3 The dashboard grid (phase 3)
+
+- **Desktop.** A 12-column grid, 12 px gaps, row height 88 px, 16 px page
+  padding, no header chrome beyond the channel's own. A widget's `span` is
+  3, 4, 6 or 12 columns; its height is 1 row for `num` and `gauge`, 2 for
+  `series`, and content height for `table` and `list`. Panels follow one
+  another; each panel's title is an 11 px uppercase label above its widgets,
+  not a box around them.
+- **Tile.** `--bg-2`, 1 px `--hairline`, `--radius-md`, 12 px padding, no
+  shadow. Top line: the title in 11 px uppercase `--text-muted`, and at the
+  right the value's age in `--mono-font` 11 px (`12s`, `4m`).
+- **Number.** The value in `--display-font`, 32 px, weight 600, tabular
+  figures; the unit after it at 14 px `--text-muted`. Below, the status text
+  if any. A threshold state colours a 2 px bar on the tile's leading edge in
+  `--warn` or `--danger`, and the value in `--warn-text` or `--danger-text`;
+  the tile's ground does not change.
+- **Gauge.** A 270° arc, 6 px stroke, track `--bg-3`, value in `--accent`
+  or the threshold colour, with the number at 22 px in its centre.
+- **Series.** A line of 1.5 px in `--accent` with an area beneath it fading
+  from 14 % to nothing; no grid; minimum and maximum labelled in 10 px
+  `--mono-font` at the right edge; the last value as a number at the top
+  right. Hover shows a hairline and the value at that point. A new push
+  slides the line left by one step over `--dur-move`.
+- **Table.** Rows of 28 px, 12 px text, column names in 11 px uppercase,
+  hairlines between rows; a cell reading exactly `ok`, `warn` or `bad` is
+  drawn as a dot of the matching colour.
+- **Stale.** A value older than three times its usual interval dims to 55 %
+  and its age turns `--warn-text`. A dashboard never shows an old number as
+  if it were current.
+- **Phone.** Two columns; `num` and `gauge` take one, everything else two.
+  Row height 80 px. The channel header collapses on scroll.
+
+Charts are drawn as inline SVG by the client's own code. No charting library
+is fetched and none is needed for five shapes.
+
+---
+
+## 15. Build order
+
+Small slices, each landing with its tests. Slices 1–7 are phase 1 and ship
+together as the status panel; the security review comes after slice 4 and
+again before release.
+
+**1. The cell.** `PanelCell`, the signing projection, the fold, envelope
+caps. Pure code, no store.
+Tests: signing bytes are stable against a golden vector; a changed panel,
+channel, guild, slot, revision, kind or body fails verification; the fold is
+order-independent (property test over permutations and duplicates); equal
+revisions resolve by hash on both sides alike; revision 0, an oversize body
+and an out-of-quota slot are refused; an unknown kind is accepted.
+
+**2. Store.** `panel_cells`, `panel_cell_versions`, sealed bodies, cascade
+with the anchor.
+Tests: the body read back is byte-identical; a lower revision does not
+overwrite; versions cap at eight and keep first and last; deleting,
+expiring and pruning an anchor leave no cell and no version
+(`secure_delete` test in the manner of `deleteremnants_test.go`); the
+database file holds no title in the clear.
+
+**3. Live lane.** The `panel_cell` kind, admission, events to the page.
+Tests, peer-ingest, two and three nodes:
+- a cell for another author's register, signed by the sender's own key
+  under the other's name, is refused, and the same forged cell inside a
+  history-sync response is refused;
+- a cell re-signed for another channel or another guild is refused;
+- an unsigned frame is refused;
+- a frame from a removed, banned or channel-excluded leaf is dropped;
+- a cell from an unlisted author is not stored; after the owner lists them
+  it is, by sync;
+- an older config replayed after a newer one changes nothing;
+- cells arriving before their anchor apply when it arrives;
+- 10,000 junk frames from one leaf leave state unchanged and are dropped
+  unread past the limit.
+
+**4. Authority at render.** The panel view: config, admitted authors, `rm`,
+bans, bot marks.
+Tests: two members writing different items at once both appear on a third;
+a removal by the owner hides the item on every node, and a removal by a
+demoted moderator stops hiding it on every node with no further message; a
+marked bot's anchor is not a panel, its `rm` list is ignored, and its pin
+and delete of an anchor are refused by receivers; unlisting hides an
+author's items everywhere; the view is identical on a node that watched
+live and one that joined afterwards and synced from an ordinary member.
+
+**5. Sync.** Digest, key-order stream, resume.
+Tests: a node offline through fifty writes converges in one exchange; a
+truncated response resumes; a responder serving older cells changes
+nothing; a responder omitting cells is corrected by the next peer; an older
+build in the exchange is unaffected.
+
+**6. Calls and bots.** `PanelCreate`, `PanelConfigure`, `PanelAddItem`,
+`PanelUpdateItem`, `PanelRemoveItem`, `Panel`, `PanelItemVersions`; the
+bridge table and `BOTS-PARITY.md`.
+Tests: the parity tests pass with the four human-only calls listed; a bot is
+refused `PanelCreate` and `PanelRemoveItem` at the bridge; `DeleteMessage`
+and `PinMessage` on an anchor are refused to a bot; the sender rate limit
+answers with an error rather than sending; a full write of a hundred items
+lands on a peer.
+
+**7. The card.** Sticky and inline card, groups, detail, phone sheet,
+older-build fallback text.
+Tests: unit tests for grouping, version-order sorting of releases, ETA
+formatting and string cleaning; an end-to-end run where a bot moves an item
+and a second client's row changes group without reload; before and after
+screenshots, desktop and phone, with 0, 8 and 100 items; a pre-panel build
+in the guild shows the fallback line and no extra unread.
+
+**8. Volatile lane (phase 2).** No mailbox deposit, no versions, coalesced
+disk writes, `PanelPush`.
+Tests: a thousand pushes leave one row, no version, no mailbox envelope and
+no growth in `applied_actions`; the value survives a restart; an offline
+member receives the latest window by sync.
+
+**9. Widgets (phase 2).** `num`, `gauge`, `series`, `table`, in the card and
+inline.
+Tests: each body's parser against malformed, oversize and hostile input; a
+build without a kind draws the placeholder and still serves the cell; a CSP
+test that the widget code makes no request.
+
+**10. Feeds (phase 3).** `concord feed`, the ticket, `/concord/feed/1.0.0`,
+carrying.
+Tests: a feed's home holds no MLS state and no store key; a pushed cell
+appears on a third member; the carrier refuses an unbound key, a slot
+outside the range, a revision from the future and an over-rate push; a
+carrier that alters a cell produces one every receiver refuses; removing the
+entry stops display everywhere and stops the carrier accepting; feed cells
+vanish when the panel's owner loses Manage Channels.
+
+**11. Dashboard channel (phase 3).** The `View` field, the grid, phone
+layout, staleness.
+Tests: an older build sees a text channel; a non-administrator's anchor is
+not in the grid; screenshots at both sizes with a full grid; a stopped feed
+shows as stale within three intervals.
+
+---
+
+## 16. Appendix: external proposals, judged
+
+These came from outside the owner's asks, by way of another project's
+tracker. They are not requirements. Each is judged on whether it makes
+panels better for Concord in general.
+
+| Proposal | Verdict | Reason |
+|---|---|---|
+| Writers may add and change only their own items, enforced by a per-item signature every receiver checks | **Adopt** | It is the design's central rule (§4): single-writer registers remove the need for any merge and make authority a signature check that survives sync. Adopted for people as well as bots. |
+| The owner or an administrator may remove any item and may not edit it | **Adopt** | Falls out of the same rule; removal is a list in the remover's own register (§4). |
+| Bots get only add and update; creating and deleting panels is human only | **Adopt**, with one reading | Enforced on receivers from the bot mark (§7). A bot may also clear its own slot, since a long-running tracker has to retire items. |
+| A different field list: id, ask, requested-by, assignee, result link | **Adapt** | The fields are the owner's: title, status, owner, target release, ETA, link. "Ask" is the title, "assignee" the owner, "result link" the link, and the id is the register. Requested-by is left out of version 1; unknown fields are preserved, so it can be added without a protocol change. |
+| A different status vocabulary: waiting, building, live, done | **Reject** | The owner's asked, building, review, shipped fits a release tracker, and one fixed vocabulary keeps the progress strip and grouping meaningful. An unknown status is shown, not dropped, so a later per-panel vocabulary stays possible. |
+| Approval requires a human tap | **Reject for now** | A panel records state; it does not gate anything. Where a status must be set by a person, that person's key should own the item, which the design already allows. |
+| One pipeline updates only its own items through its own bot | **Adopt** | Nothing to add: it is a listed writer with its own slots. |
+| Compare-and-set claim of an item, earliest signed timestamp wins | **Reject** | The claimer signs the timestamp, so the claimer chooses it. |
+| The same, ordered by causal order, lowest hash between concurrent claims | **Reject for version 1; possible later** | Concord's messages carry no causal order, so "made after seeing" would need new metadata on every claim. And a bare lowest hash is cheap to grind: a claimant varies any field and keeps the smallest. A per-panel salt does not help, because the claimant knows it. An ungrindable tie-break has to be fixed before the claim is made, for example the hash of the item's current signature with the claimant's key, which the claimant cannot vary without a new account. More to the point, the design has a simpler answer already: an item has one writer, so its author assigns it, and two people who ask at once are resolved by the one key that can write the field. The owner's tracker, written by one bot from a board, has no race to settle. |
+| Everything stays inside Concord's end-to-end encryption | **Adopt** | True of every part, including feeds, which reach members only through a member's MLS frame (§12). |
