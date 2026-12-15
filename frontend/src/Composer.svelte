@@ -1867,9 +1867,15 @@
   // of a page that is half way through being rebuilt for the new channel, and
   // then it is laid out again once the rebuild is done. Measured at about a
   // fifth of a switch's main-thread time; the caret a frame later is invisible.
+  //
+  // A switch, not a refresh: `ch` is a new object every time the guild list is
+  // read again (a channel made, a member joined), and reading it here took the
+  // caret back from wherever the person had put it. Only whether there is a
+  // channel counts, and a boolean that stays true changes nothing.
+  const hasCh = $derived(!!ch);
   $effect(() => {
     S.activeChannelId;
-    if (mobile || !ch) return;
+    if (mobile || !hasCh) return;
     const id = requestAnimationFrame(() => composerEl?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(id);
   });

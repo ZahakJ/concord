@@ -107,6 +107,13 @@ test("desktop: the sidebar folds away and comes back, and remembers", async ({ w
     assert.ok(g.slot.w <= 0.5 && g.chat.x <= 0.5, `after reload the sidebar is ${g.slot.w} wide`);
 
     step(`${theme}: Ctrl+B outside a text box brings it back`);
+    // The reload returns once the shell is up; the DM is restored after it,
+    // and on a desktop its composer takes the caret a frame later. Blurring
+    // before that left the caret to land in the composer, where Ctrl+B is
+    // Bold and the sidebar stayed shut. Let the caret arrive, then take it.
+    await waitFor(() => page.evaluate(() => !!document.activeElement?.matches("textarea.draft")), {
+      message: "the restored DM's composer to take the caret",
+    });
     await page.evaluate(() => document.activeElement?.blur());
     const opening = await track(page, () => page.keyboard.press("Control+b"));
     monotonic(assert, opening, 1, "opening");
