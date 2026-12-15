@@ -64,10 +64,10 @@ const RIDER_RE = /\[(?:fx|eph|ts|lp|fwd)\]\(concord:\/\/(?:fx|eph|ts|lp|fwd)\/v1
 // The names a quoted card answers to. Kept short: this is a label inside a
 // one-line strip, not a description.
 export const TOKEN_LABELS = {
-  game: "🎲 game",
-  doodle: "🖌 doodle",
-  sound: "🔊 sound",
-  code: "📄 code block",
+  game: "Game",
+  doodle: "Doodle",
+  sound: "Sound",
+  code: "code block",
 };
 
 // plainSnippet: the readable one-line form of a message body.
@@ -84,14 +84,14 @@ export function plainSnippet(content, max = 0) {
   // fail on a payload the excerpt cut in half, which is exactly when it matters
   // that the fallback is a label and not the base64 that is left.
   const poll = parsePoll(c);
-  if (poll) return cap(`📊 ${poll.q || "Poll"}`, max);
-  if (POLL_RE.test(c)) return "📊 Poll";
+  if (poll) return cap(`Poll: ${poll.q || "Poll"}`, max);
+  if (POLL_RE.test(c)) return "Poll";
   const ann = parseAnnounce(c);
-  if (ann) return cap(`📣 ${stripMarkdown(ann.body).replace(/\s+/g, " ").trim() || "Announcement"}`, max);
-  if (ANNOUNCE_RE.test(c)) return "📣 Announcement";
+  if (ann) return cap(`Announcement: ${stripMarkdown(ann.body).replace(/\s+/g, " ").trim() || "Announcement"}`, max);
+  if (ANNOUNCE_RE.test(c)) return "Announcement";
   const evt = parseEventToken(c);
-  if (evt) return cap(`📅 ${evt.title || "Event"}`, max);
-  if (EVENT_RE.test(c)) return "📅 Event";
+  if (evt) return cap(`Event: ${evt.title || "Event"}`, max);
+  if (EVENT_RE.test(c)) return "Event";
   if (GAME_RE.test(c)) return cap(TOKEN_LABELS.game, max);
   if (DOODLE_RE.test(c)) return cap(TOKEN_LABELS.doodle, max);
   if (SFX_RE.test(c)) return cap(TOKEN_LABELS.sound, max);
@@ -100,10 +100,10 @@ export function plainSnippet(content, max = 0) {
 
   // A link card: the words around it if there are any, otherwise its title.
   // Its picture is the card's, not an image the message carries, so it never
-  // reads as "🖼 image".
+  // reads as "Image".
   const card = parseCard(c);
   if (card) {
-    if (card.linkOnly) return cap(`🔗 ${card.title} · ${card.domain}`, max);
+    if (card.linkOnly) return cap(`Link: ${card.title} · ${card.domain}`, max);
     c = card.rest;
   }
 
@@ -116,8 +116,8 @@ export function plainSnippet(content, max = 0) {
   // it, then whitespace to single spaces.
   c = c.replace(MASKED_HTTP_RE, maskedPlain);
   const shown = previewText(c)
-    .replace(LOOSE_IMG_RE, " 🖼 image ")
-    .replace(LOOSE_FILE_RE, " 📎 file ");
+    .replace(LOOSE_IMG_RE, " Image ")
+    .replace(LOOSE_FILE_RE, " File ");
   const text = stripMarkdown(shown).replace(/\s+/g, " ").trim();
   return cap(text, max);
 }

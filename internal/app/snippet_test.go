@@ -20,30 +20,30 @@ func TestSnippetFlattensTheSameWayTheClientDoes(t *testing.T) {
 		{
 			"an event announcement reads as its title, never its payload",
 			"[event](concord://event/v1/eyJpZCI6ImUxIiwidGl0bGUiOiJPcGVuIGJ1aWxkIG5pZ2h0In0)",
-			"📅 Open build night",
+			"Event: Open build night",
 		},
 		{
 			"a truncated event token still falls back to a label",
 			"[event](concord://event/v1/AAAA)",
-			"📅 Event",
+			"Event",
 		},
 		{
 			"an image token never reaches the reader",
 			"![image](concord://attach/v2/20ed697d4012474c24a40a5de4f800133abc/" +
 				strings.Repeat("A", 75) + "/png/800/600/0//)",
-			"🖼 image",
+			"Image",
 		},
 		{
 			"an image with a caption shows the caption",
 			"look at this ![image](concord://attach/v1/" + strings.Repeat("a", 64) + "/" +
 				strings.Repeat("A", 75) + "/png/800x600)",
-			"🖼 look at this",
+			"Image: look at this",
 		},
 		{
 			"a file token becomes a paperclip",
 			"[file](concord://file/v1/" + strings.Repeat("a", 64) + "/" +
 				strings.Repeat("A", 75) + "/1234/dGV4dA/bmFtZQ)",
-			"📎 file",
+			"File",
 		},
 		{"inline code loses its backticks", "`rules.apply` returning null…", "rules.apply returning null…"},
 		{
@@ -64,12 +64,12 @@ func TestSnippetFlattensTheSameWayTheClientDoes(t *testing.T) {
 			"a link card is its title and domain",
 			"[Never Gonna Give You Up](https://www.youtube.com/watch?v=dQw4w9WgXcQ) · youtube.com\n![image](concord://attach/v2/" +
 				strings.Repeat("a", 64) + "/" + strings.Repeat("A", 75) + "/jpeg/480x270/2//" + b64u("Rick Astley") + ")",
-			"🔗 Never Gonna Give You Up · youtube.com",
+			"Link: Never Gonna Give You Up · youtube.com",
 		},
 		{
 			"a disappearing link-only card is its title too",
 			"[eph](concord://eph/v1/1900000000)\n[Never Gonna Give You Up](https://www.youtube.com/watch?v=dQw4w9WgXcQ) · youtube.com",
-			"🔗 Never Gonna Give You Up · youtube.com",
+			"Link: Never Gonna Give You Up · youtube.com",
 		},
 		{
 			"a card under words leaves the words",
@@ -80,22 +80,22 @@ func TestSnippetFlattensTheSameWayTheClientDoes(t *testing.T) {
 		{
 			"a fenced block is named, not flattened",
 			"here it is in eleven lines:\n```js\nexport function fold(a, b) {\n  return a + b;\n}\n```",
-			"here it is in eleven lines: 📄 code block",
+			"here it is in eleven lines: code block",
 		},
 		{
 			"an unterminated fence is named too",
 			"cut mid-payload:\n```js\nexport function fo",
-			"cut mid-payload: 📄 code block",
+			"cut mid-payload: code block",
 		},
-		{"a poll is its question", "[poll](concord://poll/v1/" + b64u(`{"q":"Which surface next?","opts":["a","b"]}`) + ")", "📊 Which surface next?"},
-		{"a corrupt poll is still not base64", "[poll](concord://poll/v1/zzzz)", "📊 Poll"},
-		{"a game is named", "[game](concord://game/v1/AQIDBAUGBwgJ)", "🎲 game"},
-		{"a doodle is named", "[doodle](concord://doodle/v1/AQIDBAUGBwgJ)", "🖌 doodle"},
-		{"a sound is named", "[sound](concord://sfx/v1/AQIDBAUGBwgJ)", "🔊 sound"},
+		{"a poll is its question", "[poll](concord://poll/v1/" + b64u(`{"q":"Which surface next?","opts":["a","b"]}`) + ")", "Poll: Which surface next?"},
+		{"a corrupt poll is still not base64", "[poll](concord://poll/v1/zzzz)", "Poll"},
+		{"a game is named", "[game](concord://game/v1/AQIDBAUGBwgJ)", "Game"},
+		{"a doodle is named", "[doodle](concord://doodle/v1/AQIDBAUGBwgJ)", "Doodle"},
+		{"a sound is named", "[sound](concord://sfx/v1/AQIDBAUGBwgJ)", "Sound"},
 		{
 			"an announcement is its body",
 			"[announcement](concord://announce/v1/" + b64u(`{"body":"**Doors** at seven","from":"general"}`) + ")",
-			"📣 Doors at seven",
+			"Announcement: Doors at seven",
 		},
 		{"a send effect is not the message", "[fx](concord://fx/v1/confetti) we shipped", "we shipped"},
 		{"a disappearing timer is not the message", "[eph](concord://eph/v1/1234567890) burn after reading", "burn after reading"},

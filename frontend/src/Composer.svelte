@@ -324,9 +324,9 @@
   // The formatting bar is off by default and remembered per device. Selecting
   // text raises the selection toolbar and the chords work either way; the bar
   // is for whoever wants every mark in view, and once they turn it on it
-  // stays on. It used to be session state behind + › Formatting alone, so it
+  // stays on. It used to be session state behind + → Formatting alone, so it
   // was two clicks away, forgotten on every reload, and nothing in the box
-  // said it existed. The Aa beside emoji, + › Formatting and Ctrl+Shift+F
+  // said it existed. The Aa beside emoji, + → Formatting and Ctrl+Shift+F
   // all flip this one pref, so they can never disagree about whether it is on.
   const showFmtBar = $derived(!!S.prefs.formatBar);
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
@@ -2453,7 +2453,7 @@
             {#if item.kind === "role"}<span class="s-desc">role</span>{/if}
             {#if item.kind === "everyone"}<span class="s-desc">notifies the whole channel</span>{/if}
           {/if}
-          <kbd class="s-enter" aria-hidden="true">↵</kbd>
+          <kbd class="s-enter" aria-hidden="true">Enter</kbd>
         </button>
       {/each}
     </div>

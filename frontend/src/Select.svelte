@@ -58,7 +58,7 @@
           {o.label}
           {#if o.sub}<span class="opt-sub">{o.sub}</span>{/if}
         </span>
-        {#if same(o.value, value)}<span class="opt-tick" aria-hidden="true">✓</span>{/if}
+        {#if same(o.value, value)}<span class="opt-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
       </button>
     {/each}
   </Menu>

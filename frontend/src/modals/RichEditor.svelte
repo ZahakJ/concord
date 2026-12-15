@@ -888,7 +888,7 @@
                     <span class="s-glyph">@</span><span style={roleTint(item)}>{item.name}</span>
                     {#if item.kind === "role"}<span class="s-note">role</span>{/if}
                   {/if}
-                  <kbd class="s-enter" aria-hidden="true">↵</kbd>
+                  <kbd class="s-enter" aria-hidden="true">Enter</kbd>
                 </button>
               {/each}
             </div>

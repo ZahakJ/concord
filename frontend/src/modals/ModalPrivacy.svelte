@@ -166,7 +166,7 @@
   // Rendered locally, NOT pushed through S.modal. App.svelte renders one modal
   // from a single {#if} chain, so setting S.modal here REPLACES this panel —
   // and ConfirmDialog's own onClose then clears S.modalStack, so cancelling a
-  // confirmation reached via Settings → Privacy dropped you all the way back to
+  // confirmation reached via Settings › Privacy dropped you all the way back to
   // the chat pane. Layering the component keeps the panel and its trail intact.
   let confirmPurge = $state(false);
   // Same reasoning: layered, not pushed through S.modal, so cancelling the

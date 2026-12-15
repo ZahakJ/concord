@@ -71,10 +71,10 @@ var (
 // row, not a description. Kept byte-identical to TOKEN_LABELS in
 // lib/snippet.js.
 const (
-	labelGame   = "🎲 game"
-	labelDoodle = "🖌 doodle"
-	labelSound  = "🔊 sound"
-	labelCode   = "📄 code block"
+	labelGame   = "Game"
+	labelDoodle = "Doodle"
+	labelSound  = "Sound"
+	labelCode   = "code block"
 )
 
 func parseInviteSnippet(body string) (string, bool) {
@@ -128,27 +128,27 @@ func flattenBody(body string) string {
 			Q string `json:"q"`
 		}
 		if err := json.Unmarshal(snB64(m[1]), &p); err == nil && p.Q != "" {
-			return "📊 " + collapse(p.Q)
+			return "Poll: " + collapse(p.Q)
 		}
-		return "📊 Poll"
+		return "Poll"
 	}
 	if m := snAnnounceRe.FindStringSubmatch(s); m != nil {
 		var a struct {
 			Body string `json:"body"`
 		}
 		if err := json.Unmarshal(snB64(m[1]), &a); err == nil && a.Body != "" {
-			return "📣 " + collapse(flattenMarkdown(a.Body))
+			return "Announcement: " + collapse(flattenMarkdown(a.Body))
 		}
-		return "📣 Announcement"
+		return "Announcement"
 	}
 	if m := snEventRe.FindStringSubmatch(s); m != nil {
 		var e struct {
 			Title string `json:"title"`
 		}
 		if err := json.Unmarshal(snB64(m[1]), &e); err == nil && e.Title != "" {
-			return "📅 " + collapse(e.Title)
+			return "Event: " + collapse(e.Title)
 		}
-		return "📅 Event"
+		return "Event"
 	}
 	if snGameRe.MatchString(s) {
 		return labelGame
@@ -165,10 +165,10 @@ func flattenBody(body string) string {
 
 	// A link card: the words around it if there are any, otherwise its title
 	// and where it goes. Its picture is the card's, not an image the message
-	// carries, so it never reads as "🖼 image".
+	// carries, so it never reads as "Image".
 	if title, dom, rest, ok := snCard(s); ok {
 		if strings.TrimSpace(snRiderRe.ReplaceAllString(rest, "")) == "" {
-			return "🔗 " + title + " · " + dom
+			return "Link: " + title + " · " + dom
 		}
 		s = rest
 	}
@@ -187,14 +187,14 @@ func flattenBody(body string) string {
 		s = snImageRe.ReplaceAllString(s, " ")
 		s = snFileRe.ReplaceAllString(s, " ")
 		rest := collapse(flattenMarkdown(s))
-		glyph, label := "🖼", "image"
+		label := "Image"
 		if hasFile && !hasImage {
-			glyph, label = "📎", "file"
+			label = "File"
 		}
 		if rest != "" {
-			return glyph + " " + rest
+			return label + ": " + rest
 		}
-		return glyph + " " + label
+		return label
 	}
 	return collapse(flattenMarkdown(s))
 }

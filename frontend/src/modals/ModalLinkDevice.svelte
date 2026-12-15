@@ -274,7 +274,7 @@
         <img class="qr" src={qr} alt="Device linking QR code" />
       </div>
       <button class="ghost ghost-sm copy" onclick={copyCode}>
-        {copied ? "Copied ✓" : "Copy code instead"}
+        {copied ? "Copied" : "Copy code instead"}
       </button>
     {:else}
       <p class="muted">Generating code…</p>

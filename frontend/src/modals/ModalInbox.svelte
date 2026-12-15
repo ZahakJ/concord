@@ -260,10 +260,11 @@
                   </span>
                   <span class="when">{fmtTime(e.at)}</span>
                 </span>
-                <!-- An event's snippet comes from the core as "📅 <title>"; the
-                     interface says it with its own calendar glyph, not an emoji. -->
-                {#if e.snippet?.startsWith("📅 ")}
-                  <span class="text"><Icon name="calendar" size={11} /> {e.snippet.slice(3)}</span>
+                <!-- An event's snippet comes from the core as "Event: <title>"
+                     ("📅 <title>" in entries stored by older builds); the
+                     interface says it with its own calendar glyph. -->
+                {#if e.snippet?.startsWith("Event: ") || e.snippet?.startsWith("📅 ")}
+                  <span class="text"><Icon name="calendar" size={11} /> {e.snippet.replace(/^(?:Event: |📅 )/u, "")}</span>
                 {:else}
                   <span class="text">{e.snippet}</span>
                 {/if}

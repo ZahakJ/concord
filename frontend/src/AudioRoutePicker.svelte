@@ -90,7 +90,7 @@
           >
             <Icon name={r.icon} size={18} />
             <span class="name">{label(r)}</span>
-            {#if route === r.id}<span class="tick" aria-hidden="true">✓</span>{/if}
+            {#if route === r.id}<span class="tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
           </button>
         {/each}
       </div>

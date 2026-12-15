@@ -279,7 +279,7 @@
       previewExtraFilled={!!previewEmbed}
       onSubmit={post}
       onInput={persist}
-      submitHint={S.isMobile ? "" : editId ? "⌘/Ctrl + ↵ to save" : "⌘/Ctrl + ↵ to send"}>
+      submitHint={S.isMobile ? "" : editId ? "⌘/Ctrl + Enter to save" : "⌘/Ctrl + Enter to send"}>
       {#snippet toolbarExtra()}
         <button
           type="button"
@@ -348,7 +348,7 @@
                   class="handle"
                   data-fh={i}
                   draggable="true"
-                  title="Drag to reorder — or use ↑ / ↓"
+                  title="Drag to reorder — or use the arrow keys"
                   aria-label={`Reorder field ${i + 1} of ${embed.fields.length}`}
                   ondragstart={() => (dragFrom = i)}
                   ondragend={() => (dragFrom = -1)}

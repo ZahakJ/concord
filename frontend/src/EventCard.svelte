@@ -227,7 +227,7 @@
         label: t.label,
         icon: "bell",
         onClick: () => {
-          addReminder(chId, "", `📅 ${ev.title}`, t.at);
+          addReminder(chId, "", ev.title, t.at);
           flash("Reminder set", "success");
         },
       })),
@@ -598,7 +598,7 @@
             {#if phase === "live"}<Icon name={isDM ? "phone" : "speaker"} size={13} /> Join the call
             {:else if phase === "soon"}<Icon name={isDM ? "phone" : "speaker"} size={13} /> Join early
             {:else if isDM}<Icon name="phone" size={13} /> Join the call
-            {:else}<Icon name="speaker" size={13} /> Join in 🔊{/if}
+            {:else}<Icon name="speaker" size={13} /> Join in{/if}
           {:else}
             <Icon name="hash" size={13} /> Go to #{locCh.name}
           {/if}

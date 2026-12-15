@@ -219,6 +219,8 @@
   }
 </script>
 
+{#snippet sortArrow()}<span class="sort-ar" aria-hidden="true" style="display:inline-flex;margin-inline-start:4px;vertical-align:-1px"><Icon name={sortDir > 0 ? "up" : "down"} size={11} /></span>{/snippet}
+
 <RailShell title="Members" wide menu={phone ? PERM_LIST.map((p) => ({ label: `Can ${p.label.toLowerCase()}`, onClick: () => (roleFilter = `perm:${p.bit}`) })) : null} {onClose}>
   {#if selecting}
     <!-- The contextual action bar: it stands where the search was. -->
@@ -279,10 +281,10 @@
                 />
               </th>
             {/if}
-            <th><button class="sortbtn" onclick={() => sortBy("name")}>Name{sortKey === "name" ? (sortDir > 0 ? " ↑" : " ↓") : ""}</button></th>
-            <th><button class="sortbtn" onclick={() => sortBy("roles")}>Roles{sortKey === "roles" ? (sortDir > 0 ? " ↑" : " ↓") : ""}</button></th>
-            <th><button class="sortbtn" onclick={() => sortBy("rank")}>Standing{sortKey === "rank" ? (sortDir > 0 ? " ↑" : " ↓") : ""}</button></th>
-            <th class="fpr"><button class="sortbtn" onclick={() => sortBy("fpr")}>Fingerprint{sortKey === "fpr" ? (sortDir > 0 ? " ↑" : " ↓") : ""}</button></th>
+            <th><button class="sortbtn" onclick={() => sortBy("name")}>Name{#if sortKey === "name"}{@render sortArrow()}{/if}</button></th>
+            <th><button class="sortbtn" onclick={() => sortBy("roles")}>Roles{#if sortKey === "roles"}{@render sortArrow()}{/if}</button></th>
+            <th><button class="sortbtn" onclick={() => sortBy("rank")}>Standing{#if sortKey === "rank"}{@render sortArrow()}{/if}</button></th>
+            <th class="fpr"><button class="sortbtn" onclick={() => sortBy("fpr")}>Fingerprint{#if sortKey === "fpr"}{@render sortArrow()}{/if}</button></th>
             <th class="act"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>

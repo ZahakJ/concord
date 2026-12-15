@@ -128,14 +128,14 @@
 
   const guestBlurb = $derived(
     link
-      ? `Hop on a quick call with me ⚡\n\n${link}\n\n` +
+      ? `Hop on a quick call with me\n\n${link}\n\n` +
         `Just click it — it opens in your browser, no install, no account.` +
         (expiryText ? `\n\n(The link works until ${expiryText}.)` : "")
       : "",
   );
 
   const appBlurb =
-    `Join my Concord meeting ⚡\n` +
+    `Join my Concord meeting\n` +
     `\n` +
     `1. Grab Concord (free, no account needed): ${DOWNLOAD}\n` +
     `2. Open it, pick any passphrase, and paste this invite:\n` +
@@ -202,7 +202,7 @@
           <button class="primary" onclick={() => share(link)}>Share…</button>
         {/if}
         <button class="ghost" class:done={copied === "link"} onclick={() => copy("link", link)}>
-          {copied === "link" ? "Copied ✓" : "Copy link"}
+          {copied === "link" ? "Copied" : "Copy link"}
         </button>
       </div>
       <div class="life">
@@ -235,7 +235,7 @@
         {#if canShare}
           Share link + a friendly note
         {:else}
-          {copied === "guest" ? "Copied ✓" : "Copy link + a friendly note"}
+          {copied === "guest" ? "Copied" : "Copy link + a friendly note"}
         {/if}
       </button>
       <label class="hist">
@@ -282,7 +282,7 @@
     </div>
     <div class="btn-row">
       <button class="ghost" class:done={copied === "code"} onclick={() => copy("code", code)}>
-        {copied === "code" ? "Copied ✓" : "Copy invite code"}
+        {copied === "code" ? "Copied" : "Copy invite code"}
       </button>
       <button
         class:done={copied === "app"}
@@ -292,7 +292,7 @@
         {#if canShare}
           Share invitation
         {:else}
-          {copied === "app" ? "Copied ✓" : "Copy invitation"}
+          {copied === "app" ? "Copied" : "Copy invitation"}
         {/if}
       </button>
     </div>
@@ -310,7 +310,7 @@
   {#if !link && !revoked}
     <p class="muted tiny nofoot">
       Guest links (browser, no install) need a rendezvous server — set one in
-      Settings → Connection.
+      Settings › Connection.
     </p>
   {/if}
 </Modal>

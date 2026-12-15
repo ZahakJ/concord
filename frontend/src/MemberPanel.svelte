@@ -356,7 +356,7 @@
               <UnconfirmedMark compact persona={unconfirmedLink(mem.fingerprint).name} />
             {/if}
             {#if birthdayToday(mem)}
-              <span class="bday" title="Birthday today">🎂</span>
+              <span class="bday" title="Birthday today"><Icon name="spark" size={12} /></span>
             {/if}
             <!-- A badge that restates the header directly above it says
                  nothing. The panel groups by role — "OWNER — 1", "PRODUCERS —

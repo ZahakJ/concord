@@ -49,7 +49,7 @@
   const text = $derived.by(() => {
     if (!shown) return "";
     const s = plainSnippet(ref.content, 120);
-    if (pic) return s.replace(/^🖼\s*/, "").replace(/^image$/, "");
+    if (pic) return s.replace(/^Image(?:: |$)/, "");
     return s || "(empty message)";
   });
 </script>

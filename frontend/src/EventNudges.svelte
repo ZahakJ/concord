@@ -18,7 +18,7 @@
   // is the same door, not a fork.
   let { onJoinVoice } = $props();
 
-  // Read at each entrance, so Appearance › Motion applies without a reload.
+  // Read at each entrance, so Appearance → Motion applies without a reload.
   const dur = () => (reducedMotion() ? 0 : 180);
 
   async function join(n) {
@@ -48,7 +48,7 @@
         {#if n.kind === "live"}
           <span class="live-dot" aria-hidden="true"></span>
         {:else}
-          <span class="cal-ic" aria-hidden="true">📅</span>
+          <span class="cal-ic" aria-hidden="true"><Icon name="calendar" size={14} /></span>
         {/if}
         <span class="txt">
           <strong class="t">{n.title}</strong>

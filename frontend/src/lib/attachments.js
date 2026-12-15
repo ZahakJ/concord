@@ -209,7 +209,7 @@ export function hasAttachment(content) {
 export function previewText(content) {
   content = stripFallback(content);
   const poll = parsePoll(content);
-  if (poll) return `📊 ${poll.q || "Poll"}`;
+  if (poll) return poll.q ? `Poll: ${poll.q}` : "Poll";
   const stripped = stripAttachTokens(content);
   if (!hasAttachment(content)) return content;
   // Reset lastIndex: these are global (/g) regexes, and .test() advances it —
@@ -217,11 +217,10 @@ export function previewText(content) {
   // start mid-string and silently drop early tokens.
   FILE_RE.lastIndex = 0;
   ATTACH_RE.lastIndex = 0;
-  const glyph = FILE_RE.test(content) && !ATTACH_RE.test(content) ? "📎" : "🖼";
+  const glyph = FILE_RE.test(content) && !ATTACH_RE.test(content) ? "File" : "Image";
   FILE_RE.lastIndex = 0;
   ATTACH_RE.lastIndex = 0;
-  const label = glyph === "📎" ? "file" : "image";
-  return stripped ? `${glyph} ${stripped}` : `${glyph} ${label}`;
+  return stripped ? `${glyph}: ${stripped}` : glyph;
 }
 
 // Decrypted data-URL cache. 5 MB data URLs are memory-heavy, so keep few.

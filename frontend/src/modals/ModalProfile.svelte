@@ -504,7 +504,7 @@
         >
       {/if}
     </div>
-    <p class="tiny muted">No year, ever. Your guilds see a 🎂 on the day.</p>
+    <p class="tiny muted">No year, ever. Your guilds see it on the day.</p>
   </div>
   <div class="field">
     <span class="muted">Fallback emoji (used when no picture)</span>

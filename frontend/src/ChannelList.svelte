@@ -1137,9 +1137,8 @@
     e.dataTransfer.setData("text/plain", c.id); // Firefox needs data for a drag to start
     // A compact "lifted" ghost chip instead of the browser's full-row snapshot.
     const ghost = document.createElement("div");
-    // Carry the channel's own glyph, not always a hash.
-    const glyph = { voice: "🔊", forum: "🗂", announcement: "📣" }[c.type] || "#";
-    ghost.textContent = `${glyph} ${c.name}`;
+    // A hash only where the channel is a text channel; the others are named.
+    ghost.textContent = c.type === "voice" || c.type === "forum" || c.type === "announcement" ? c.name : `# ${c.name}`;
     ghost.style.cssText =
       "position:fixed;top:-100px;left:-100px;max-width:220px;overflow:hidden;" +
       "white-space:nowrap;text-overflow:ellipsis;padding:6px 14px;font-size:var(--fs-ui);" +
@@ -1603,10 +1602,10 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="list-wrap">
   {#if offscreen.up}
-    <button class="edge-pill up" onclick={() => jumpUnread(-1)}>↑ {markLabel(offscreen.upM)}</button>
+    <button class="edge-pill up" onclick={() => jumpUnread(-1)}><Icon name="up" size={12} /> {markLabel(offscreen.upM)}</button>
   {/if}
   {#if offscreen.down}
-    <button class="edge-pill down" onclick={() => jumpUnread(1)}>↓ {markLabel(offscreen.downM)}</button>
+    <button class="edge-pill down" onclick={() => jumpUnread(1)}><Icon name="down" size={12} /> {markLabel(offscreen.downM)}</button>
   {/if}
   <!-- One Tab stop for the whole list (lib/listnav.js): the open channel's
        row holds it, arrows and typeahead move between rows, and a row's menu

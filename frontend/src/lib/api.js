@@ -558,7 +558,7 @@ export const api = {
   // One-tap Join for members: redeems the event's memberCode (a real invite
   // into the meeting room, no knock) or returns the room if already joined.
   joinEventRoom: (guildID, eventID) => call("JoinEventRoom", guildID, eventID),
-  // Public booking page (Settings → Bookings). cfg is { enabled, blurb,
+  // Public booking page (Settings › Bookings). cfg is { enabled, blurb,
   // slotMinutes, horizonDays, windows: [{weekday, startMin, endMin}] } —
   // weekday 0 = Sunday, minutes counted from local midnight. The token/URL is
   // minted host-side; cancelBooking keys by the booking's calendar event id.

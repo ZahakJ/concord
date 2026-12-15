@@ -1,4 +1,5 @@
 <script>
+  import Icon from "../Icon.svelte";
   // Read-only diagnostics: this conversation's local footprint + sync health,
   // and a whole-device network/storage view. Polls every 2s while open.
   import RailShell from "./RailShell.svelte";
@@ -419,7 +420,7 @@
         {#each props as p (p.fpr)}
           <div class="peer">
             <span class="pname">{p.name}</span>
-            <span class="ptag">⭐ {p.n}</span>
+            <span class="ptag"><Icon name="shStar" size={10} /> {p.n}</span>
           </div>
         {/each}
       </div>
@@ -543,11 +544,11 @@
         </div>
         <div class="stat">
           <span class="k">Bandwidth</span>
-          <span class="v">↓ {fmtBytes(ns.rateIn)}/s&nbsp; ↑ {fmtBytes(ns.rateOut)}/s</span>
+          <span class="v">{fmtBytes(ns.rateIn)}/s in&nbsp; {fmtBytes(ns.rateOut)}/s out</span>
         </div>
         <div class="stat">
           <span class="k">Transferred</span>
-          <span class="v">↓ {fmtBytes(ns.totalIn)}&nbsp; ↑ {fmtBytes(ns.totalOut)}</span>
+          <span class="v">{fmtBytes(ns.totalIn)} in&nbsp; {fmtBytes(ns.totalOut)} out</span>
         </div>
       </div>
       {#if ns.peerList?.length}
