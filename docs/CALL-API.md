@@ -306,6 +306,8 @@ The paths, all gathered at once, used in this order of preference:
    libp2p already has, so it is the path on a network that passes only TCP,
    or only 443.
 3. **The rendezvous's TURN relay**, over TCP, when the rendezvous runs one.
+   Its design, and one proposed change to this order, are in
+   docs/CALL-RELAY.md.
 
 Nothing else is ever listed. The public STUN switch in today's page
 (`lib/callice.js`) has no equivalent here: the core does not know a third
