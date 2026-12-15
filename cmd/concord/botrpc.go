@@ -89,8 +89,10 @@ func parseAllow(spec string) (allowlist, error) {
 			for c := range typed {
 				a.names[c] = true
 			}
-		case typed[strings.ToLower(f)]:
-			a.names[strings.ToLower(f)] = true
+		case typed[f]:
+			// Exact match only: "Members" is the core method, not the typed
+			// command "members", and granting one must not grant the other.
+			a.names[f] = true
 		default:
 			if ok, why := bridge.BotRPC(f); !ok {
 				return a, fmt.Errorf("--allow: %s: %s", f, why)
