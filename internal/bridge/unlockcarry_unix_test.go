@@ -5,7 +5,10 @@ package bridge
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -136,4 +139,101 @@ func TestNoCarryIntoAnOlderBuild(t *testing.T) {
 	if slotOnDisk(t) != nil {
 		t.Fatal("a slot was sealed for an older build")
 	}
+}
+
+// restartEnv runs the restart up to its exec of exe and returns the
+// environment the new image would get, with the carried descriptors closed.
+func restartEnv(t *testing.T, b *Bridge, exe string) []string {
+	t.Helper()
+	oldClose, oldExec := closeForRestart, execImage
+	t.Cleanup(func() { closeForRestart, execImage = oldClose, oldExec })
+	closeForRestart = func(*Bridge) {}
+	got := make(chan []string, 1)
+	execImage = func(_ string, _ []string, env []string) error {
+		defer runtime.Goexit()
+		defer syscall.ForkLock.Unlock()
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, UnlockFDEnv+"="); ok {
+				if n, err := strconv.Atoi(v); err == nil {
+					syscall.Close(n)
+				}
+			}
+		}
+		got <- env
+		return nil
+	}
+	go b.restartInPlace(exe)
+	return <-got
+}
+
+func carriesTo(env []string) bool {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, UnlockFDEnv+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// The secret that opens the keystore goes to this build or to the build this
+// process verified and installed, and to nothing else that happens to be at
+// the executable's path: an older build put back by hand would never read
+// it, would pass the descriptor to its children, and would leave the slot in
+// the keystore.
+func TestTheUnlockGoesOnlyToAKnownImage(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { noteInstalledImage("/nonexistent") })
+
+	t.Run("the running image", func(t *testing.T) {
+		b := slotBridge(t)
+		if !carriesTo(restartEnv(t, b, self)) || slotOnDisk(t) == nil {
+			t.Fatal("a restart into the same build carried no unlock")
+		}
+	})
+	t.Run("some other file at the path", func(t *testing.T) {
+		b := slotBridge(t)
+		other := filepath.Join(t.TempDir(), "concord")
+		if err := os.WriteFile(other, []byte("an older build, copied back by hand"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if carriesTo(restartEnv(t, b, other)) {
+			t.Fatal("the unlock was handed to an image this process knows nothing about")
+		}
+		if slotOnDisk(t) != nil {
+			t.Fatal("a slot was sealed for an image that gets no unlock")
+		}
+	})
+	t.Run("the build this process installed", func(t *testing.T) {
+		b := slotBridge(t)
+		dir := t.TempDir()
+		exe, tmp := filepath.Join(dir, "concord"), filepath.Join(dir, "concord.new-1")
+		os.WriteFile(exe, []byte("the build that is running"), 0o755)
+		os.WriteFile(tmp, []byte("the verified update"), 0o600)
+		if err := installBinary(tmp, exe); err != nil {
+			t.Fatal(err)
+		}
+		if !carriesTo(restartEnv(t, b, exe)) {
+			t.Fatal("a restart into the update just installed carried no unlock")
+		}
+	})
+	t.Run("the installed build, replaced since", func(t *testing.T) {
+		b := slotBridge(t)
+		dir := t.TempDir()
+		exe, tmp := filepath.Join(dir, "concord"), filepath.Join(dir, "concord.new-1")
+		os.WriteFile(exe, []byte("the build that is running"), 0o755)
+		os.WriteFile(tmp, []byte("the verified update"), 0o600)
+		if err := installBinary(tmp, exe); err != nil {
+			t.Fatal(err)
+		}
+		// The previous build put back over it, as the kept .bak invites.
+		if err := os.Rename(exe+".bak", exe); err != nil {
+			t.Fatal(err)
+		}
+		if carriesTo(restartEnv(t, b, exe)) || slotOnDisk(t) != nil {
+			t.Fatal("the unlock was handed to a file put there after the install")
+		}
+	})
 }

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
@@ -25,7 +26,8 @@ import (
 // random secret U (the same slot mechanism as fingerprint unlock, which these
 // builds do not otherwise use), and hands the slot id and U to the incoming
 // image over a pipe that crosses exactly the one exec into the binary at the
-// executable's path, which on an update is the one just verified (restart_unix.go). U
+// executable's path, and only when that is this build or the one it just
+// verified and installed (carryTarget; restart_unix.go). U
 // exists only in the two processes' memory and the pipe between them. The new
 // process opens the keystore with it and removes the slot at once. If anything
 // goes wrong on the way, U is gone with the pipe, the sealed slot on disk opens
@@ -52,6 +54,82 @@ var errNoCarry = errors.New("bridge: no unlock carried across the restart")
 // handoff: it would never read the pipe, and would leave the secret in a
 // descriptor its own children inherit. So nothing is carried to it.
 var installedOlder atomic.Bool
+
+// The image a restart may hand the unlock to.
+//
+// The restart execs whatever file is at the executable's path, and the secret
+// in the pipe opens the keystore. So it goes only to an image this process
+// can answer for: the one it is running, or the build it verified and put
+// there itself (installBinary). Anything else at that path, such as an older
+// build copied back by hand from .bak, a package manager's replacement, or a
+// file somebody else put there, gets no unlock and lands on the unlock page.
+// An older build would not read the pipe at all: the secret would sit in a
+// descriptor every child of that process inherits, and the slot it opens
+// would stay in the keystore, since that build does not know to remove it.
+//
+// This narrows the window to the instant between the check and the exec. A
+// program already running as the same user can still win that race, and can
+// read the pipe through /proc as well; nothing here is a defence against it,
+// as nothing in a passphrase prompt is.
+
+// installedImage is the file this process installed at the executable's
+// path, as it was the moment after the swap.
+var installedImage struct {
+	sync.Mutex
+	fi os.FileInfo
+}
+
+// noteInstalledImage records the build just swapped in at exe.
+func noteInstalledImage(exe string) {
+	fi, err := os.Stat(exe)
+	installedImage.Lock()
+	defer installedImage.Unlock()
+	if err != nil {
+		installedImage.fi = nil
+		return
+	}
+	installedImage.fi = fi
+}
+
+// bootImage is the file at the executable's path when the process started:
+// the running image, where the system cannot be asked for it directly.
+var bootImage, bootImageErr = func() (os.FileInfo, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return os.Stat(exe)
+}()
+
+// runningImage is the file this process is executing. A variable for tests.
+var runningImage = func() (os.FileInfo, error) {
+	// Linux answers for the image itself, wherever it has been renamed to.
+	if fi, err := os.Stat("/proc/self/exe"); err == nil {
+		return fi, nil
+	}
+	return bootImage, bootImageErr
+}
+
+// sameImage reports whether a and b are one file with one content, as far as
+// its metadata tells.
+func sameImage(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// carryTarget reports whether the file at exe is an image the unlock may be
+// handed to.
+func carryTarget(exe string) bool {
+	fi, err := os.Stat(exe)
+	if err != nil {
+		return false
+	}
+	if run, err := runningImage(); err == nil && sameImage(fi, run) {
+		return true
+	}
+	installedImage.Lock()
+	defer installedImage.Unlock()
+	return sameImage(fi, installedImage.fi)
+}
 
 // carriesUnlock reports whether this build may carry its unlock across a
 // restart: not on the phones, where the device slot is fingerprint unlock's

@@ -114,6 +114,50 @@ func (r *updateRun) fail(format string, args ...any) {
 	r.set(UpdateProgress{Phase: "error", Error: fmt.Sprintf(format, args...)})
 }
 
+// current runs f if this run still owns the updater, holding the lock that
+// CancelUpdate and beginUpdate take, and reports whether it did. Whatever a
+// run does that outlives it (the swap, staging an APK, clearing the shared
+// download directory) goes through here: checking first and acting after
+// leaves a gap in which a cancel is answered "idle" and the install happens
+// anyway.
+func (r *updateRun) current(f func()) bool {
+	updMu.Lock()
+	defer updMu.Unlock()
+	if r.gen != updGen {
+		return false
+	}
+	f()
+	return true
+}
+
+// errUpdateSuperseded is a run that was cancelled or replaced before its
+// install: nothing was swapped.
+var errUpdateSuperseded = errors.New("the update was cancelled before it was installed")
+
+// install is verifyAndInstall for a run: the hash, the swap and the "ready"
+// that announces it happen only while the run still owns the updater, as one
+// step. A run cancelled during verification used to carry on to the swap,
+// because the manifest fetch does not hear the cancel and nothing looked
+// again afterwards: the dialog said idle, and the next start ran the build
+// the user had just declined (on Back to stable, an older one). installed
+// runs after the swap and before ready is published.
+func (r *updateRun) install(tmp, exe, want string, ready UpdateProgress, installed func()) error {
+	var err error
+	if !r.current(func() {
+		if err = verifyAndInstall(tmp, exe, want); err != nil {
+			return
+		}
+		if installed != nil {
+			installed()
+		}
+		updNow = ready
+	}) {
+		os.Remove(tmp)
+		return errUpdateSuperseded
+	}
+	return err
+}
+
 // CancelUpdate stops a download or verification in flight and puts the
 // updater back to idle. The cancelled run's progress is dropped from here on
 // (its generation is retired), and it removes its own partial file as it
@@ -253,19 +297,20 @@ func (b *Bridge) runUpdate(run *updateRun, resolve func() (UpdateView, error)) {
 		run.fail("verify: %v", err)
 		return
 	}
-	if err := verifyAndInstall(tmp, exe, want); err != nil {
+	ready := UpdateProgress{Phase: "ready", Percent: 100, Version: cv.Latest, Install: "restart"}
+	if err := run.install(tmp, exe, want, ready, func() {
+		if semverLess(cv.Latest, version.Version) {
+			// Back to stable installed an older build, which may predate the
+			// unlock handoff and would keep the carried secret in a descriptor
+			// it never reads (unlockcarry.go): that restart lands on the unlock
+			// page instead.
+			installedOlder.Store(true)
+		}
+	}); err != nil {
 		run.fail("%v", err)
 		return
 	}
-	if semverLess(cv.Latest, version.Version) {
-		// Back to stable installed an older build, which may predate the
-		// unlock handoff and would keep the carried secret in a descriptor
-		// it never reads (unlockcarry.go): that restart lands on the unlock
-		// page instead.
-		installedOlder.Store(true)
-	}
 	recordServableRelease(exe, cv.Latest, cv.Asset, rs)
-	run.set(UpdateProgress{Phase: "ready", Percent: 100, Version: cv.Latest, Install: "restart"})
 }
 
 // signedSum fetches the SIGNED SHA256SUMS of the release cv names and returns
@@ -388,6 +433,9 @@ func installBinary(tmp, exe string) error {
 		os.Remove(tmp)
 		return fmt.Errorf("swap (install new): %w", err)
 	}
+	// The one image, besides the running one, a restart may hand its unlock
+	// to (unlockcarry.go).
+	noteInstalledImage(exe)
 	return nil
 }
 

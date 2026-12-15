@@ -40,8 +40,9 @@ import concord.Node;
  *    and size are the staged ones. Whatever happened to the file after the core verified it, what the system installs
  *    is exactly what the signed manifest covers: the check is on the bytes written, not on a file read beforehand.
  *
- * The system then asks the user once (a sideloaded app cannot skip that), unless Android 12+ lets this app update
- * itself without asking, which it does once Concord is the installer of record.
+ * The system then asks the user to confirm, every time. Android 12+ can let an app update itself without asking, but
+ * only one that is the installer of record and also declares UPDATE_PACKAGES_WITHOUT_USER_ACTION, which no Concord
+ * manifest does: an install the page can start should not also be one nobody is asked about.
  */
 final class UpdateInstaller {
     /** SHA-256 of the certificate every release APK is signed with (apksigner verify --print-certs). */
@@ -211,7 +212,8 @@ final class UpdateInstaller {
         params.setAppPackageName(self);
         params.setSize(st.size);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // Granted only when Concord is the installer of record; otherwise the system asks, as it would anyway.
+            // A request, not a grant: without UPDATE_PACKAGES_WITHOUT_USER_ACTION in the manifest (see the class
+            // comment) the system still asks. Declaring that permission would make updates silent.
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         }
         int id = -1;

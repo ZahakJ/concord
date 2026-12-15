@@ -155,3 +155,84 @@ func TestVerifyAndInstallHashesTheFileNotTheStream(t *testing.T) {
 		t.Fatalf("installed binary hashes %s, verified %s", got, want)
 	}
 }
+
+// Cancel means nothing is installed. The manifest fetch does not hear the
+// cancel, so a run cancelled while verifying used to carry on to the swap:
+// the dialog said idle and the next start ran the build just declined.
+func TestACancelledRunInstallsNothing(t *testing.T) {
+	idleUpdater(t)
+	b := &Bridge{ctx: context.Background()}
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "concord")
+	tmp := filepath.Join(dir, "concord.new-1")
+	running := []byte("the binary this process is running")
+	verified := []byte("the bytes the signed manifest covers")
+	ready := UpdateProgress{Phase: "ready", Percent: 100, Version: "v1.3.0", Install: "restart"}
+	lay := func() {
+		t.Helper()
+		if err := os.WriteFile(exe, running, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tmp, verified, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(exe + ".bak")
+	}
+	untouched := func(why string) {
+		t.Helper()
+		if got, _ := os.ReadFile(exe); string(got) != string(running) {
+			t.Fatalf("%s: the binary was swapped", why)
+		}
+		if _, err := os.Stat(exe + ".bak"); !os.IsNotExist(err) {
+			t.Fatalf("%s: the running binary was parked", why)
+		}
+		if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+			t.Fatalf("%s: the download was left on disk", why)
+		}
+	}
+
+	// Cancelled while verifying.
+	lay()
+	run, _ := b.beginUpdate(true)
+	run.set(UpdateProgress{Phase: "verifying", Percent: 100, Version: "v1.3.0"})
+	if err := b.CancelUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	if err := run.install(tmp, exe, sha256hex(verified), ready, func() { called = true }); err != errUpdateSuperseded {
+		t.Fatalf("install after cancel = %v, want %v", err, errUpdateSuperseded)
+	}
+	untouched("cancelled")
+	if called {
+		t.Fatal("cancelled: the run was told it had installed")
+	}
+	if p := b.UpdateState(); p.Phase != "idle" {
+		t.Fatalf("cancelled: state %+v", p)
+	}
+
+	// Replaced by a newer run (the GitHub path preempting a peer's).
+	lay()
+	loser, _ := b.beginUpdate(true)
+	winner, _ := b.beginUpdate(true)
+	if err := loser.install(tmp, exe, sha256hex(verified), ready, nil); err != errUpdateSuperseded {
+		t.Fatalf("a preempted run's install = %v, want %v", err, errUpdateSuperseded)
+	}
+	untouched("preempted")
+
+	// The run that owns the updater installs, and says so in the same step.
+	lay()
+	if err := winner.install(tmp, exe, sha256hex(verified), ready, func() { called = true }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != string(verified) {
+		t.Fatal("the live run did not install")
+	}
+	if p := b.UpdateState(); p != ready || !called {
+		t.Fatalf("after the install: state %+v, told %v", p, called)
+	}
+	// Past the swap there is nothing left to cancel.
+	b.CancelUpdate()
+	if p := b.UpdateState(); p != ready {
+		t.Fatalf("cancel after the install changed the state: %+v", p)
+	}
+}

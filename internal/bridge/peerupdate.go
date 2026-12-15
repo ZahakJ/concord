@@ -229,8 +229,7 @@ func (b *Bridge) runPeerUpdate(run *updateRun) {
 			lastErr = err
 			continue // a peer that lies or dies costs us one attempt, not the update
 		}
-		run.set(UpdateProgress{Phase: "ready", Percent: 100, Version: o.Version})
-		return
+		return // installFromPeer published "ready" with the swap
 	}
 	run.fail("peer update: %v", lastErr)
 }
@@ -255,7 +254,11 @@ func (b *Bridge) installFromPeer(run *updateRun, svc *appsvc.Service, o appsvc.R
 		return err
 	}
 	run.set(UpdateProgress{Phase: "verifying", Percent: 100, Version: o.Version})
-	if err := verifyAndInstall(tmp, exe, want); err != nil {
+	// Swapped, and announced, only while this run still owns the updater
+	// (updateRun.install): a peer run preempted by the GitHub path, or
+	// cancelled, installs nothing.
+	ready := UpdateProgress{Phase: "ready", Percent: 100, Version: o.Version}
+	if err := run.install(tmp, exe, want, ready, nil); err != nil {
 		return err
 	}
 	// We now hold bytes we verified ourselves, so we can pass them on. exe is

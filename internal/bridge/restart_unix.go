@@ -44,7 +44,10 @@ var (
 func (b *Bridge) restartInPlace(exe string) {
 	// The unlock is sealed while the session is still open to seal it with
 	// (unlockcarry.go); the store closes after.
-	unlock := b.prepareUnlockCarry()
+	var unlock []byte
+	if carryTarget(exe) {
+		unlock = b.prepareUnlockCarry()
+	}
 	closeForRestart(b) // flush/close the store cleanly before the image swap
 	env, fd := b.carryToken(os.Environ())
 	env, ufd := carryBytes(env, UnlockFDEnv, unlock)
