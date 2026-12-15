@@ -34,26 +34,71 @@ var errConfig = errors.New("panel: config failed validation")
 // caps is no config at all: the panel shows its skeleton and the owner's
 // items, as before the first config arrived. Keys listed twice count once, at
 // their first entry; their slots still count against the total.
+//
+// FROZEN. Admission, standing, pruning and rendering all read the config, so
+// two builds that read one config differently fold the same cells into
+// different panels and prune different cells. Version 1's fields and their
+// checks are fixed here as they stand:
+//
+//   - the body is a JSON object, at most 4 KiB, keys matched exactly;
+//   - "title": a string of at most 60 characters;
+//   - "open": a boolean;
+//   - "group": a string; a value other than "status" or "release" is read as
+//     the default;
+//   - "allow": an array of at most 32 objects, each with "a", a 32-byte key
+//     in base64, and "n", an integer from 1 to 256, totalling at most 1,024.
+//
+// A v1 field of the wrong type, or outside its check, voids the config.
+// Within an allow entry, "name" and "feed" are advisory: decoded on their own,
+// ignored if they fail. Every field added later ("w" in phase 2, and anything
+// after) is decoded on its own from the raw object, and one that fails is
+// ignored by itself: it never voids the config. TestConfigGolden holds the
+// accepted and refused bodies every later build must keep reading alike.
 func ParseConfig(body []byte) (*Config, error) {
 	if len(body) == 0 || len(body) > MaxOtherBody {
 		return nil, errConfig
 	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
+		return nil, errConfig
+	}
 	var c Config
-	if err := json.Unmarshal(body, &c); err != nil {
+	field := func(name string, into any) bool {
+		v, ok := raw[name]
+		return !ok || json.Unmarshal(v, into) == nil
+	}
+	if !field("title", &c.Title) || !field("open", &c.Open) || !field("group", &c.Group) {
 		return nil, errConfig
 	}
 	if !utf8.ValidString(c.Title) || utf8.RuneCountInString(c.Title) > MaxTitle {
 		return nil, errConfig
 	}
-	if len(c.Allow) > MaxAllow {
+	var entries []map[string]json.RawMessage
+	if !field("allow", &entries) || len(entries) > MaxAllow {
 		return nil, errConfig
 	}
 	total := 0
-	for _, a := range c.Allow {
+	for _, e := range entries {
+		if e == nil {
+			return nil, errConfig
+		}
+		var a Allow
+		ka, okA := e["a"]
+		kn, okN := e["n"]
+		if !okA || !okN || json.Unmarshal(ka, &a.A) != nil || json.Unmarshal(kn, &a.N) != nil {
+			return nil, errConfig
+		}
 		if len(a.A) != ed25519.PublicKeySize || a.N < 1 || a.N > MaxSlotsAllow {
 			return nil, errConfig
 		}
+		if v, ok := e["name"]; ok && json.Unmarshal(v, &a.Name) != nil {
+			a.Name = ""
+		}
+		if v, ok := e["feed"]; ok && json.Unmarshal(v, &a.Feed) != nil {
+			a.Feed = false
+		}
 		total += a.N
+		c.Allow = append(c.Allow, a)
 	}
 	if total > MaxAllowTotal {
 		return nil, errConfig

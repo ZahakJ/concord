@@ -125,9 +125,10 @@ func (s *Service) panelAnchor(guildID, channelID, panelID string) ([]byte, bool)
 }
 
 // isPanelAnchorRow: a live ordinary message whose body ends in the marker,
-// by an account key. The bot mark is governance, asked by the caller.
+// by an account key, and proven: an unsigned row can arrive by sync from any
+// member under anyone's name, and must not make a panel in that name. The bot mark is governance, asked by the caller.
 func isPanelAnchorRow(m domain.Message) bool {
-	return !m.Deleted && m.Kind == "" && len(m.Sender) == 32 && panel.IsAnchorContent(m.Content)
+	return !m.Deleted && !m.Unverified && m.Kind == "" && len(m.Sender) == 32 && panel.IsAnchorContent(m.Content)
 }
 
 // panelConfig is the config this device holds for a panel: the owner's
@@ -515,6 +516,12 @@ func (s *Service) PanelView(channelID, panelID string) (panel.View, bool, error)
 	}
 	owner, ok := s.panelAnchor(guildID, channelID, panelID)
 	if !ok {
+		return panel.View{}, false, nil
+	}
+	// A panel stands while its owner does: a member of the guild now, and not
+	// banned. Otherwise the anchor is drawn as the text it is, and its config
+	// no longer governs anything on screen.
+	if ofpr := identity.FingerprintOf(owner); !s.guildHasMember(guildID, ofpr) || s.isBanned(guildID, ofpr) {
 		return panel.View{}, false, nil
 	}
 	cells, err := s.store.PanelCells(panelID, nil, 0, 0)
