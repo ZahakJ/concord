@@ -33,10 +33,21 @@ export function runtimePrivacyNote(runtime) {
   return "";
 }
 
+// How an agent answers in one channel: what its owner chose there, else its
+// default. An agent answers @mentions like any member unless turned off; only
+// a pairing from before that default, whose owner had chosen channels, has
+// "off" as its default.
+export function agentChannelMode(agent, channelId) {
+  const chosen = agent?.channels?.[channelId];
+  if (AGENT_MODES.some((m) => m.value === chosen)) return chosen;
+  return agent?.default === "off" ? "off" : "anyone";
+}
+
 export const AGENT_MODES = [
   { value: "off", label: "Off" },
   { value: "owner", label: "Answers me" },
   { value: "anyone", label: "Answers anyone" },
+  { value: "all", label: "Answers everything" },
 ];
 
 // The model name is typed by a person and ends up in a command they paste into

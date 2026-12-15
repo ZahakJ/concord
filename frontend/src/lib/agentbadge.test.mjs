@@ -1,6 +1,14 @@
 // The bot owner label and the pairing command (`npm test` runs it). The command is
 // pasted into a shell, so the model text must never carry anything but a name.
-import { botOwnerLabel, pairCommand, pairReady, runtimePrivacyNote, AGENT_RUNTIMES, AGENT_MODES } from "./agentbadge.js";
+import {
+  botOwnerLabel,
+  pairCommand,
+  pairReady,
+  runtimePrivacyNote,
+  agentChannelMode,
+  AGENT_RUNTIMES,
+  AGENT_MODES,
+} from "./agentbadge.js";
 
 let failures = 0;
 const check = (name, ok) => {
@@ -38,7 +46,19 @@ check("local is not ready without a model", !pairReady("local", "") && !pairRead
 check("claude is ready without one", pairReady("claude", ""));
 
 check("two runtimes", AGENT_RUNTIMES.map((r) => r.value).join() === "claude,local");
-check("three modes", AGENT_MODES.map((m) => m.value).join() === "off,owner,anyone");
+check("four modes", AGENT_MODES.map((m) => m.value).join() === "off,owner,anyone,all");
+
+// A channel not chosen about is on, unless the pairing predates the default
+// and its owner had chosen; a choice always wins; a mode not known is not shown.
+const fresh = { default: "anyone", channels: { c1: "off", c2: "owner", c4: "bogus" } };
+check("unchosen is on", agentChannelMode(fresh, "c3") === "anyone");
+check("off is kept", agentChannelMode(fresh, "c1") === "off");
+check("owner is kept", agentChannelMode(fresh, "c2") === "owner");
+check("an unknown mode falls back", agentChannelMode(fresh, "c4") === "anyone");
+const old = { default: "off", channels: { c1: "anyone" } };
+check("an older chosen pairing is off elsewhere", agentChannelMode(old, "c2") === "off");
+check("its choice stands", agentChannelMode(old, "c1") === "anyone");
+check("a view with no default is on", agentChannelMode({ channels: {} }, "c1") === "anyone");
 
 console.log(failures === 0 ? "agentbadge.test.mjs: OK" : `agentbadge.test.mjs: ${failures} failure(s)`);
 process.exit(failures ? 1 : 0);

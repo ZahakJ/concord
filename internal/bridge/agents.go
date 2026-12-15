@@ -24,9 +24,12 @@ type AgentView struct {
 	Name        string `json:"name"`
 	Since       int64  `json:"since"` // unix milliseconds
 	DM          string `json:"dm"`    // the pairing DM's id
-	// Channels: channel id -> "owner" or "anyone", as this device last told
-	// the agent. A channel not named is off.
+	// Channels: channel id -> "off", "owner", "anyone" or "all", as this device
+	// last told the agent. A channel not named does what Default says.
 	Channels map[string]string `json:"channels"`
+	// Default: "anyone" (it answers @mentions like any member) or "off" (an
+	// older pairing whose owner had chosen channels before the default).
+	Default string `json:"default"`
 	// Guilds: the guilds and groups of ours it is a member of.
 	Guilds []string `json:"guilds"`
 }
@@ -103,7 +106,7 @@ func (b *Bridge) Agents() ([]AgentView, error) {
 		}
 		out = append(out, AgentView{
 			Fingerprint: o.Fingerprint, Name: svc.ProfileName(o.Fingerprint), Since: o.Since,
-			DM: o.Guild, Channels: o.Channels, Guilds: guilds,
+			DM: o.Guild, Channels: o.Channels, Default: o.Default, Guilds: guilds,
 		})
 	}
 	return out, nil

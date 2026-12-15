@@ -1,0 +1,87 @@
+package app
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ZahakJ/concord/internal/domain"
+)
+
+// A pairing recorded before there was a default is settled the way the agent
+// settles its own: untouched becomes default-on; any choice, still on or
+// left as a line in the pairing DM however old, keeps the rest off.
+func TestAgentDefaultMigration(t *testing.T) {
+	me, other := mustID(t), mustID(t)
+	s := recordService(t, me)
+	base := time.Now().Add(-48 * time.Hour)
+	save := func(id, channel string, sender []byte, content string, at time.Time) {
+		if _, err := s.store.SaveMessage(domain.Message{ID: id, ChannelID: channel, Sender: sender, Content: content, Sent: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// untouched: only an approve, and a stranger's deny that is not the owner's word
+	save("u1", "untouched", []byte(me.PublicKey()), AgentControlPrefix+"approve", base)
+	save("u2", "untouched", []byte(other.PublicKey()), AgentControlPrefix+"deny g1 c1", base)
+	// denied long ago, under a long conversation
+	save("d1", "denied", []byte(me.PublicKey()), AgentControlPrefix+"deny g1 c1", base)
+	for i := 0; i < 300; i++ {
+		save("dc"+time.Duration(i).String(), "denied", []byte(me.PublicKey()), "hello", base.Add(time.Duration(i+1)*time.Second))
+	}
+	for _, c := range []struct {
+		o    OwnedAgent
+		want string
+	}{
+		{OwnedAgent{Channel: "untouched"}, AgentDefaultOn},
+		{OwnedAgent{Channel: "denied"}, "off"},
+		{OwnedAgent{Channel: "untouched", Channels: map[string]string{"c1": "owner"}}, "off"},
+		{OwnedAgent{Channel: "denied", Default: AgentDefaultOn}, AgentDefaultOn}, // settled once, kept
+	} {
+		if got, ok := s.agentDefault(c.o); !ok || got != c.want {
+			t.Errorf("agentDefault(%+v) = %q, %v; want %q", c.o, got, ok, c.want)
+		}
+	}
+
+	// Settled defaults are written back to this device's list.
+	s.agentMu.Lock()
+	a := s.agentsLocked()
+	a.list = []OwnedAgent{{Fingerprint: "A", Channel: "untouched"}, {Fingerprint: "B", Channel: "denied"}}
+	s.agentMu.Unlock()
+	out := []OwnedAgent{a.list[0], a.list[1]}
+	s.settleAgentDefaults(out)
+	if out[0].Default != AgentDefaultOn || out[1].Default != "off" {
+		t.Fatalf("settled = %q, %q", out[0].Default, out[1].Default)
+	}
+	s.agentMu.Lock()
+	got := []string{a.list[0].Default, a.list[1].Default}
+	s.agentMu.Unlock()
+	if got[0] != AgentDefaultOn || got[1] != "off" {
+		t.Fatalf("stored = %v", got)
+	}
+}
+
+// An agent another device paired has its choices read back from the DM,
+// oldest first, only from this account's own lines.
+func TestAgentChoicesFromLines(t *testing.T) {
+	me, other := mustID(t), mustID(t)
+	s := recordService(t, me)
+	base := time.Now().Add(-time.Hour)
+	for i, l := range []struct {
+		who  []byte
+		line string
+	}{
+		{me.PublicKey(), "allow g1 c1 anyone"},
+		{me.PublicKey(), "allow g1 c2 all"},
+		{me.PublicKey(), "deny g1 c1"},
+		{other.PublicKey(), "allow g1 c3 anyone"},
+		{me.PublicKey(), "allow g1 c4 everyone"},
+	} {
+		if _, err := s.store.SaveMessage(domain.Message{ID: string(rune('a' + i)), ChannelID: "pc", Sender: l.who,
+			Content: AgentControlPrefix + l.line, Sent: base.Add(time.Duration(i) * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := s.agentChoices("pc")
+	if len(got) != 2 || got["c1"] != "off" || got["c2"] != "all" {
+		t.Fatalf("choices = %v", got)
+	}
+}

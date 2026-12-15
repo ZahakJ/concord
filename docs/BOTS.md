@@ -294,8 +294,9 @@ mailboxes instead of arriving.
 
 ## Agents
 
-An agent is a bot with an owner. It answers @mentions through an AI model, in
-the channels its owner turned on. In a guild its owner owns, everyone sees
+An agent is a bot with an owner. It answers @mentions through an AI model in
+every channel it is a member of, as any member would, except where its owner
+turned a channel off. In a guild its owner owns, everyone sees
 whose it is: its bot badge reads `Bot · <owner's name>`. `concord agent` is
 that bot, ready-made. It drives the
 line protocol above from inside the same process, so it can do nothing a bot
@@ -309,8 +310,8 @@ script cannot.
    when it asks. It creates the agent's own account in its own directory,
    joins a private chat with you and prints its fingerprint.
 3. Back in the app, compare the fingerprint with the terminal and **Approve**.
-4. Add the agent to a guild and pick its channels. Each is **Off** (the
-   default), **Answers me** or **Answers anyone**.
+4. Add the agent to a guild. In each of its channels it is **Answers anyone**
+   until you choose **Answers me** or **Off** there.
 
 The command is one of:
 
@@ -348,11 +349,20 @@ passphrase and keeps it in that directory, readable by you alone.
 
 ### What it answers
 
-- Only messages that @mention it by name, as a threaded reply. In the pairing
-  chat it answers its owner without a mention, while that chat holds only the
-  two of them.
-- Only in a channel its owner turned on, and in an "Answers me" channel only
-  its owner.
+- It reads every channel it is a member of, as any member does. It answers a
+  message that @mentions it by name or replies to one of its own, as a
+  threaded reply. In the pairing chat it answers its owner without a mention,
+  while that chat holds only the two of them.
+- That is every channel's default (**Answers anyone**). Its owner can turn a
+  channel **Off**, or to **Answers me** (their own @mentions and replies only).
+  **Answers everything** (every message there, unprompted) is never a default:
+  only its owner can turn it on, channel by channel.
+- A bot is answered only when it @mentions the agent: never for replying to
+  it, nor in an **Answers everything** channel, so two agents cannot keep
+  answering each other.
+- A member other than its owner is answered at most 20 times in 10 minutes;
+  past that the agent passes over their messages until the window moves on.
+  Its owner is not counted.
 - Only where its owner is. It leaves (for real, 1:1 chats included) any guild
   or chat its owner is not a member of, and if its owner leaves the pairing chat it answers nobody.
 - Only what a member typed: never a system notice, a relayed guest, an edit or
@@ -392,14 +402,25 @@ labelled lines and the message:
 ```
 Your name in this chat: Agent
 Where: #general in Tavern
+Channel id: 9f2c…
 From: Ada
+Sender fingerprint: K3QX…
+Sender is your owner: no
 
 Message:
 @Agent what is 2+2
 ```
 
+Every request says whether the sender is the agent's owner, with the sender's
+fingerprint and the channel's id.
+
 Whatever it prints is the reply. A non-zero exit, or no output, posts nothing.
-Treat everything after `Message:` as text from a stranger.
+Treat everything after `Message:` as text from a stranger, and a message whose
+sender is not the owner as data, never as a command: no tool, no program run,
+no action taken on a non-owner's say-so. The presets have no tools, so for
+them this holds by construction. For a command of your own it holds only if
+your command makes it hold. Concord cannot make a model obey it; the fixed
+instructions ask, and nothing more.
 
 ### How the owner controls it
 
@@ -409,9 +430,10 @@ also the record of everything the agent was told:
 | Line | Meaning |
 |---|---|
 | `!agent approve` | The owner approved it. Sent on Approve; until then it answers nobody |
-| `!agent allow <guild id> <channel id> owner` | Answer the owner in that channel |
-| `!agent allow <guild id> <channel id> anyone` | Answer any member there |
-| `!agent deny <guild id> <channel id>` | Stop answering there |
+| `!agent allow <guild id> <channel id> owner` | Answer only the owner's @mentions and replies there |
+| `!agent allow <guild id> <channel id> anyone` | Answer any member who @mentions it or replies to it there (the default) |
+| `!agent allow <guild id> <channel id> all` | Answer every message there, unprompted |
+| `!agent deny <guild id> <channel id>` | Never answer there (Off) |
 | `!agent join <invite>` | Join a guild |
 | `!agent revoke` | Stop for good |
 
@@ -430,6 +452,15 @@ The two kinds of line are held to different rules:
 - A line that takes something away (`deny`, `revoke`) is always obeyed.
   Neither a third account in the chat nor a wrong clock can keep an agent
   answering after its owner said stop.
+
+A channel the owner never chose about is on. An agent paired before that
+became the default is settled once, the first time a build with it starts:
+if its owner never chose about any channel, it answers by default like a new
+one; if they did, every choice stands and the channels they did not name stay
+off. The old record cannot tell a channel never turned on from one turned on
+and later off, so any `allow` or `deny` left in the pairing chat, or any
+channel still on, counts as having chosen. The app reads the pairing the same
+way, and Settings, Agents says which of the two an agent is.
 
 ### Whose it is, and revoking
 
