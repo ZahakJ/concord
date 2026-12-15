@@ -28,11 +28,11 @@ import (
 // receiver, chanSeal 2 in hello), and only the next turns issuing on, once
 // self-update has moved most devices (BOT-ACCESS.md §6.3). CONCORD_BOT_ACCESS=1
 // turns it on for tests and trials. Folding and enforcing a record that is in
-// the log does not depend on it.
-var botAccessIssuing = os.Getenv("CONCORD_BOT_ACCESS") == "1"
+// the log does not depend on it. Read on each use, so a test can set it.
+func botAccessIssuing() bool { return os.Getenv("CONCORD_BOT_ACCESS") == "1" }
 
 // BotAccessIssuing reports whether this build signs bot_access records.
-func BotAccessIssuing() bool { return botAccessIssuing }
+func BotAccessIssuing() bool { return botAccessIssuing() }
 
 // Caps on one record, enforced in replay (§4).
 const (

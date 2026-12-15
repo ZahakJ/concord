@@ -225,6 +225,9 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `MailboxRecords` | `call` |
 | `MailboxRequirePQ` | `call` |
 | `MarkBot` | `call` |
+| `BotAccess` | `call` |
+| `SetBotAccess` | human only: decides which channels bots read, or lets a bot in; that is a person's decision, and a bot on the owner's own account must not be talked into it by a message |
+| `BotInviteCode` | human only: decides which channels bots read, or lets a bot in; that is a person's decision, and a bot on the owner's own account must not be talked into it by a message |
 | `MarkInboxRead` | `call` |
 | `MarkRead` | `read` |
 | `MarkReadLatest` | `read` |

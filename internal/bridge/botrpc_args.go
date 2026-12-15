@@ -100,6 +100,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"LeaveGuild":                  {{"guildID", "string"}},
 	"LinkCard":                    {{"url", "string"}, {"withThumb", "bool"}},
 	"MarkBot":                     {{"guildID", "string"}, {"fingerprint", "string"}, {"bot", "bool"}},
+	"BotAccess":                   {{"guildID", "string"}},
 	"MarkInboxRead":               {{"atMs", "int64"}},
 	"MarkRead":                    {{"channelID", "string"}, {"at", "int64"}},
 	"MarkReadLatest":              {{"channelIDs", "json"}},

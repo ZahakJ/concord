@@ -62,6 +62,16 @@ message arrived. Rows from `Messages` and the other lists do not carry them.
 optional `?client=<id>` naming the page that holds the stream; the stream's
 life is that client's life, and `SetClientVisible` reports for the same id.
 
+A message row (`Messages`, `MessagesBefore`, the `message` event) may carry
+`unprotected: true`: it arrived in the clear in a channel the guild's bot
+rule seals, so every bot in the guild could read it (docs/BOT-ACCESS.md
+§3.6). A client that does not know the field may ignore it.
+
+The bot-access calls, `BotAccess`, `SetBotAccess` and `BotInviteCode`, and
+the fields `ChannelAccess` gained with them (`sealed`, `botReaders`), are
+not stable: they are internal like every call not named above, and may
+change in any release.
+
 ## Provisional: call signalling
 
 `RelaySignal`, `VoiceBeat`, `CallRelayFor`, `CallIceServers` and the

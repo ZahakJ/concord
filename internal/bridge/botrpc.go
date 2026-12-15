@@ -51,10 +51,13 @@ const (
 	whyDiscord  = "a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard"
 	whyAgent    = "pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do"
 	whyConsent  = "signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet"
+	whyBots     = "decides which channels bots read, or lets a bot in; that is a person's decision, and a bot on the owner's own account must not be talked into it by a message"
 )
 
 // humanOnly are the methods a bot may not call, with the reason.
 var humanOnly = map[string]string{
+	"SetBotAccess":              whyBots,
+	"BotInviteCode":             whyBots,
 	"PanelCreate":               whyPanels,
 	"PanelConfigure":            whyPanels,
 	"PanelRemoveItem":           whyPanels,
@@ -212,7 +215,7 @@ func init() {
 		"HiddenMessages", "HideMessage", "Identity", "ImportMemes", "Inbox",
 		"InviteCode", "JoinEventRoom", "JoinViaInvite", "LargeFileCeiling",
 		"LargeFileStatus", "LargeTransfers", "LeaveGuild", "LinkCard",
-		"MailboxRecords", "MailboxRequirePQ", "MarkBot", "MarkInboxRead",
+		"MailboxRecords", "MailboxRequirePQ", "MarkBot", "BotAccess", "MarkInboxRead",
 		"MarkRead", "MarkReadLatest", "MarkStorySeen", "MediaCounts", "MediaPage",
 		"MediaSupport", "MeetingExpiry", "Members", "MessageRequests", "Messages",
 		"MessagesBefore", "MessageVersions", "MuteMember", "NetworkStats",
