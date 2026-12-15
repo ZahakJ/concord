@@ -24,6 +24,15 @@ export const AGENT_RUNTIMES = [
   { value: "local", label: "Local model" },
 ];
 
+// Where what the agent is asked goes. With "Answers anyone", that is every
+// member's @mention, not only the owner's, so the dialog says it up front.
+export function runtimePrivacyNote(runtime) {
+  if (runtime === "claude")
+    return "Claude Code sends what the agent is asked to Anthropic. Where it answers anyone, that includes other members' messages.";
+  if (runtime === "local") return "A local model keeps what the agent is asked on the machine it runs on.";
+  return "";
+}
+
 export const AGENT_MODES = [
   { value: "off", label: "Off" },
   { value: "owner", label: "Answers me" },

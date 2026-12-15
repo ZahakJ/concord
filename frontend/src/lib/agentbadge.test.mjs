@@ -1,6 +1,6 @@
 // The bot owner label and the pairing command (`npm test` runs it). The command is
 // pasted into a shell, so the model text must never carry anything but a name.
-import { botOwnerLabel, pairCommand, pairReady, AGENT_RUNTIMES, AGENT_MODES } from "./agentbadge.js";
+import { botOwnerLabel, pairCommand, pairReady, runtimePrivacyNote, AGENT_RUNTIMES, AGENT_MODES } from "./agentbadge.js";
 
 let failures = 0;
 const check = (name, ok) => {
@@ -19,6 +19,9 @@ check(
   botOwnerLabel("ABCDEF0123456789", "Owner")?.title.includes("ABCDEF0123456789"),
 );
 
+check("claude says where the words go", runtimePrivacyNote("claude").includes("Anthropic") && runtimePrivacyNote("claude").includes("other members"));
+check("local says they stay", runtimePrivacyNote("local").includes("local"));
+check("every runtime offered has a note", AGENT_RUNTIMES.every((r) => runtimePrivacyNote(r.value) !== ""));
 check("claude omits --runtime", pairCommand("claude", "") === "concord agent pair");
 check("local", pairCommand("local", "") === "concord agent pair --runtime local");
 check("model appended", pairCommand("local", " llama3.2:3b ") === "concord agent pair --runtime local --model llama3.2:3b");

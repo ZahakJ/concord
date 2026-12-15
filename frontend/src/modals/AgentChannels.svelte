@@ -41,6 +41,7 @@
 
 <div class="where">
   <p class="muted help">Off by default. It answers only when @mentioned, as a reply, and only in the channels you turn on here.</p>
+  <p class="muted help">"Answers anyone" sends other members' @mentions to the model the agent runs. With Claude Code, that is Anthropic.</p>
   {#each rows as { g, member } (g.id)}
     <section class="guild">
       <h4>{g.name}</h4>

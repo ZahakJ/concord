@@ -127,7 +127,8 @@ type agentConfig struct {
 	Revoked  bool              `json:"revoked,omitempty"` // the owner ended it: it never starts again
 	// Handled names the control lines already dealt with, by message id,
 	// oldest first, so each is applied once. Newest is when the newest of
-	// them was sent (unix nanoseconds, by its sender's clock). A line that
+	// them that was obeyed was sent (unix nanoseconds, by its sender's clock,
+	// held to no more than agentClockSkew past the agent's own). A line that
 	// gives the agent something is refused when it is older than that: a
 	// stale "allow" that arrives late must not undo the "deny" that followed
 	// it. A line that takes something away is never refused for its time, so
@@ -793,6 +794,15 @@ func (a *agent) syncControl() {
 			return // it has left; there is nowhere to acknowledge
 		}
 		handled[m.ID] = true
+		// Only a line obeyed moves the mark, and never past this agent's own
+		// clock (plus agentClockSkew): a refused line, or one from a device
+		// whose clock runs far ahead, would otherwise have every later
+		// line from the owner's other devices refused as stale.
+		if ok {
+			at = min(at, time.Now().Add(agentClockSkew).UnixNano())
+		} else {
+			at = c.Newest
+		}
 		c.Newest = max(c.Newest, at)
 		a.update(func(c *agentConfig) {
 			c.Handled = append(append([]string(nil), c.Handled...), m.ID)
@@ -823,6 +833,10 @@ func (a *agent) pairingIsPrivate(c agentConfig) bool {
 	}
 	return len(seen) == 2 && seen[c.Owner] && seen[a.svc.Fingerprint()]
 }
+
+// agentClockSkew is how far ahead of the agent's own clock a control line's
+// time may move the newest-line mark.
+const agentClockSkew = 2 * time.Minute
 
 var agentChannelRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
