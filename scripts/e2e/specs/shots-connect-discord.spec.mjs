@@ -87,6 +87,10 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await save(a, "wizard-1-intro", "Wizard opening: what the mirror does, and where it runs.");
   await dlg.getByRole("button", { name: "Get started" }).click();
   await dlg.getByText("Make a bot").waitFor();
+  // Masked, but not a password field: no save-password prompt (review 38 N2).
+  const field = dlg.getByLabel("Bot token");
+  assert.equal(await field.getAttribute("type"), "text", "the token field is a password field");
+  assert.equal(await field.getAttribute("autocomplete"), "off", "the token field allows autocomplete");
   await dlg.getByLabel("Bot token").fill("MTEwMDAwMDAwMDAwMDAwMDAwMQ.GabcdE.not-a-real-token-only-its-shape-xxxxxx");
   await dlg.getByText("Connected as").waitFor();
   await save(a, "wizard-2-bot", "Step 1: make a bot; the pasted token is checked by the bridge and kept there.");
@@ -117,6 +121,9 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await dlg.locator(".chan").first().waitFor();
   await dlg.getByRole("button", { name: /^Mirror \d+ channel/ }).click();
   await dlg.getByText("Tell people on Discord").waitFor();
+  // The member the pasted line names (review 38 N1).
+  await dlg.getByText("becomes this guild's bridge").waitFor();
+  assert.match(await dlg.locator(".becomes").innerText(), /Concord Bridge[\s\S]*becomes this guild's bridge/);
   await save(a, "wizard-remote-start", "Another machine, Start step: the notice, and which member becomes the bridge.");
 
   step("on a phone the wizard says it needs a computer");

@@ -6,7 +6,7 @@
   // up with two commands and one pasted line. Nothing here assumes a
   // particular bot or server.
   import Icon from "../Icon.svelte";
-  import { S, flash, refreshBridge } from "../lib/state.svelte.js";
+  import { S, flash, refreshBridge, memberByFpr } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
 
@@ -228,6 +228,8 @@
   let invite = $state("");
   let line = $state("");
   let lineErr = $state("");
+  let remoteBridge = $state(null); // { fpr, name } from the pasted line
+  const shortFpr = (f) => (f || "").split(" ").slice(0, 2).join(" ");
   const home = "CONCORD_HOME=~/concord-bridge";
   const setupCmd = $derived(`${home} concord --bridge setup ${invite || "…"}`);
   const runCmd = `${home} concord --bridge`;
@@ -242,6 +244,9 @@
     lineErr = "";
     try {
       const c = await api.discordConnectLine(guild.id, line.trim());
+      // Who the line names: shown on the Start step, so the owner sees
+      // which member becomes the bridge before signing (review 38 N1).
+      remoteBridge = { fpr: c.bridge, name: memberByFpr(c.bridge)?.name || c.bot || "" };
       space = { id: c.space, name: c.spaceName };
       probe = { name: c.bot, servers: [space] };
       step = "channels";
@@ -322,9 +327,12 @@
           <span>On the same page choose <i>Reset Token</i>, then copy it.</span>
           {#if !probe}
             <input
-              class="token"
-              type="password"
+              class="token masked"
+              type="text"
               autocomplete="off"
+              autocapitalize="off"
+              data-1p-ignore
+              data-lpignore="true"
               spellcheck="false"
               placeholder="Bot token"
               aria-label="Bot token"
@@ -457,6 +465,13 @@
     <h2>Tell people on Discord</h2>
     <p class="lede">Post this in <b>{space?.name}</b> and pin it, so people know their messages are copied. Change the wording if you like.</p>
     <blockquote class="notice">{notice}</blockquote>
+    {#if where === "there" && remoteBridge}
+      <div class="becomes">
+        <span class="initial bot" aria-hidden="true">{(remoteBridge.name || "?").slice(0, 1)}</span>
+        <span class="bwho"><b>{remoteBridge.name || "Unnamed bot"}</b> becomes this guild's bridge</span>
+        <code class="fpr" title={remoteBridge.fpr}>{shortFpr(remoteBridge.fpr)}</code>
+      </div>
+    {/if}
     <div class="tellrow">
       <button onclick={() => copy(notice, "Notice")}><Icon name="copy" size={14} />Copy</button>
       <label class="check"><input type="checkbox" bind:checked={told} />I've told my members</label>
@@ -670,6 +685,33 @@
     width: 100%;
     padding: 11px;
     margin-bottom: var(--sp-3);
+  }
+  /* The token is masked by the font, not by type="password": a password
+     field makes the browser offer to save it (review 38 N2). */
+  .masked {
+    -webkit-text-security: disc;
+    text-security: disc;
+  }
+  .becomes {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: var(--sp-3);
+    border-radius: var(--radius-sm, 8px);
+    border: 1px solid var(--border);
+  }
+  .becomes .bwho {
+    flex: 1;
+  }
+  .becomes .initial {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+  }
+  .fpr {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
   }
   .token {
     margin-top: var(--sp-2);

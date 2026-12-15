@@ -103,7 +103,10 @@
       newToken = "";
       const k = await api.discordHostKeep(guild.id);
       if (!k?.ok) {
-        replaceErr = "Couldn't keep the new token.";
+        replaceErr =
+          k?.error === "not-in-server"
+            ? `That bot isn't in ${policy.spaceName}. Add it there first, or paste the mirror's own bot's token.`
+            : "Couldn't keep the new token.";
         return;
       }
       replacing = false;
@@ -152,7 +155,7 @@
     {/if}
     {#if owner && runsHere && replacing}
       <div class="replace">
-        <input type="password" autocomplete="off" spellcheck="false" placeholder="New bot token" aria-label="New bot token" bind:value={newToken} disabled={busy} />
+        <input class="masked" type="text" autocomplete="off" autocapitalize="off" data-1p-ignore data-lpignore="true" spellcheck="false" placeholder="New bot token" aria-label="New bot token" bind:value={newToken} disabled={busy} />
         <button class="primary" disabled={busy || !newToken.trim()} onclick={replaceToken}>Save</button>
         <button disabled={busy} onclick={() => ((replacing = false), (newToken = ""), (replaceErr = ""))}>Cancel</button>
       </div>
@@ -276,6 +279,10 @@
   .alert {
     color: var(--warn-text);
     background: color-mix(in srgb, var(--warn) 14%, transparent);
+  }
+  .masked {
+    -webkit-text-security: disc;
+    text-security: disc;
   }
   .replace input {
     flex: 1;
