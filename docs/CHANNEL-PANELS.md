@@ -1049,3 +1049,73 @@ panels better for Concord in general.
 | Compare-and-set claim of an item, earliest signed timestamp wins | **Reject** | The claimer signs the timestamp, so the claimer chooses it. |
 | The same, ordered by causal order, lowest hash between concurrent claims | **Reject for version 1; possible later** | Concord's messages carry no causal order, so "made after seeing" would need new metadata on every claim. And a bare lowest hash is cheap to grind: a claimant varies any field and keeps the smallest. A per-panel salt does not help, because the claimant knows it. An ungrindable tie-break has to be fixed before the claim is made, for example the hash of the item's current signature with the claimant's key, which the claimant cannot vary without a new account. More to the point, the design has a simpler answer already: an item has one writer, so its author assigns it, and two people who ask at once are resolved by the one key that can write the field. The owner's tracker, written by one bot from a board, has no race to settle. |
 | Everything stays inside Concord's end-to-end encryption | **Adopt** | True of every part, including feeds, which reach members only through a member's MLS frame (§12). |
+
+---
+
+## As built (phase 1, slices 1–4)
+
+Where the design above was silent or had to be adjusted, this is what was
+built and why. Code: `internal/panel` (pure: cell, projection, fold, config,
+admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
+`internal/app/panelsync.go`.
+
+- **The body travels as bytes, base64 in JSON,** not as `json.RawMessage`.
+  `encoding/json` compacts and HTML-escapes an embedded `RawMessage` when it
+  marshals one, so a body that was not already in that form would change at
+  the first re-serve and fail verification at the next hop. As bytes, what
+  arrives is exactly what is stored and served. The projection is unchanged:
+  it hashes the body bytes. Golden vectors freeze the signing bytes and the
+  wire form.
+- **An `rm` entry is an object,** `{"a": key, "s": slot, "r": rev}`, in
+  `{"rm": [...]}`. Entries naming slots below 16 are ignored; more than 64
+  entries remove nothing.
+- **Slot 1 is admitted** from the owner, or from an account that holds Manage
+  Messages now and is not a marked bot. Rendering asks again. A cell refused
+  because the mark or the role had not arrived yet is brought later by sync.
+- **The bot mark is also asked at admission:** no cell is stored for an anchor
+  whose author is a marked bot. Rendering asks again.
+- **An author keeps its own cells** in data slots (16–271) even when the
+  config its device holds does not admit them yet. Rendering shows them only
+  once a config admits them, and a responder serves only what it would admit,
+  so nothing is shown or spread early; but a writer listed after writing, or
+  whose listing sits across a fork, still has the cell for sync to bring.
+- **A banned author's cell is refused** on both lanes, as well as hidden at
+  render.
+- **A config that fails its caps is no config:** the panel shows its skeleton
+  and the owner's items. A key listed twice counts at its first entry.
+- **The live frame** is counted against its sending leaf, and checked against
+  the 16 KiB cap, before the message signature or any cell is read.
+- **Cells ahead of their anchor** are held as cells, each verified first, one
+  per register with the newest kept, at most 256 in all and 64 per sending
+  account, for two minutes. The anchor's arrival on either lane admits them
+  through the whole of admission again.
+- **Events to the interface** are debounced per panel, once a second, after
+  the newest change (`OnPanel`). The interface reads the whole view again; a
+  hundred items is cheap.
+- **Item fields.** Cleaning removes every control and format character,
+  zero-width joiners included. The owner field takes up to 64 characters, so a
+  fingerprint fits. A body that does not parse, or whose title is empty after
+  cleaning, is not shown. A non-item kind is shown as a placeholder.
+- **An unlisted member's cells on an open panel** are shown only while that
+  account is a member.
+- **Sync arrived with slice 3**, because slices 3 and 4 test it. The request
+  says it takes cells (`pno`) and lists, per panel held, the digest and a
+  resume key (`pn`). The answer carries cells in key order (`cells`) within
+  192 KiB and the room left under `syncSealedCap`, and names the panels it cut
+  short (`pcut`); the requester resumes after the last cell it received, kept
+  in memory per peer. The responder re-admits each cell under its current
+  config before serving. **Restricted channels' cells are not served by sync
+  yet**: they reach members by the live lane and the mailbox until slice 5
+  seals them under the channel key, as rows are.
+- **Forks (DESIGN §7.5).** Frames sent on a losing branch are unreadable on
+  the other side for good. Nothing about a panel depends on them: every
+  author keeps its own cells, a re-welcome keeps the store, and the digest
+  sync moves whatever one side holds that the other lacks, items, configs and
+  removals alike. Two devices of the owner writing the config on two branches
+  produce the same revision, and the hash decides it on every device.
+  Permission changes fail closed in the meantime: a removal counts only from
+  an account that holds Manage Messages in the governance this device has
+  folded, and a writer counts only while this device's config lists it. Tested
+  by `TestPanelCellsSurviveAFork`. Until slice 5 the same holds for restricted
+  channels only through the mailbox, so a cell in a restricted channel whose
+  frame was lost to a fork waits for that slice.

@@ -13,6 +13,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/panel"
 	"github.com/ZahakJ/concord/internal/store"
 )
 
@@ -110,6 +111,9 @@ type syncRequest struct {
 	// send order, exactly as before. An older responder ignores it and answers
 	// Since, which is why Since is still always sent.
 	Marks *syncMarks `json:"marks,omitempty"`
+	// Panels: this build takes panel cells, and holds these (panelsync.go).
+	PanelsOK bool                 `json:"pno,omitempty"`
+	Panels   map[string]panelHave `json:"pn,omitempty"`
 }
 
 // syncMarks is the marked half of a request.
@@ -186,6 +190,9 @@ type syncPayload struct {
 	BridgePersonas []json.RawMessage `json:"bper,omitempty"`
 	// LinkLooks are members' look records (chronlink_look.go), raw.
 	LinkLooks []json.RawMessage `json:"linkLooks,omitempty"`
+	// Panel cells the requester lacked, and the panels cut short (panelsync.go).
+	Cells    []panel.Cell `json:"cells,omitempty"`
+	PanelCut []string     `json:"pcut,omitempty"`
 	// Space names the responder's change numbering, and Through says, per
 	// channel, how far through it this payload reached (see syncMarks). Sent
 	// only to a requester that keeps marks; absent from older responders.
@@ -350,6 +357,13 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	payload.Space = space
 	if s.sealSyncPayload(guild.ID, &payload) {
 		truncated = true
+	}
+	if req.PanelsOK {
+		used, _ := json.Marshal(payload)
+		payload.Cells, payload.PanelCut = s.servePanelCells(guild, src.reqFpr, req.Panels, syncSealedCap-len(used)-4096)
+		if len(payload.PanelCut) > 0 {
+			truncated = true
+		}
 	}
 	resp.More = truncated
 	raw, err := json.Marshal(payload)
@@ -928,6 +942,8 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			Have:       s.syncDigestFor(guildID, guild, time.Now().Unix()),
 			Marks:      cur.marks,
 			OwnerChain: s.ownsGuild(guildID),
+			PanelsOK:   true,
+			Panels:     s.panelSyncHave(guild, p),
 		})
 		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 		ask := s.host.RequestSync
@@ -1051,6 +1067,7 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			payloadOK, payload, failed = s.applySyncPayloadFrom(guildID, guild.GroupID, resp.Payload, s.presence(p).Fingerprint)
 			if payload != nil {
 				s.advanceSyncCursor(p, cur, payload, failed)
+				s.applySyncedCells(guildID, p, payload.Cells, payload.PanelCut)
 			}
 		}
 		// Only a payload we could actually READ proves the ratchet is whole
