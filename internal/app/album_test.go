@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -82,6 +84,11 @@ func TestAlbumIsOneMessage(t *testing.T) {
 	}
 	if !imageTokenRe.MatchString(lines[0]) || !strings.HasPrefix(lines[0], "![image](concord://attach/") {
 		t.Fatalf("line 1 is not the picture: %q", lines[0])
+	}
+	// The picture's size rides in its token, so a receiver lays the album out
+	// before it has fetched a byte of it.
+	if !strings.Contains(lines[0], "/40x30)") && !strings.Contains(lines[0], "/40x30/") {
+		t.Fatalf("the picture's token does not carry its size: %q", lines[0])
 	}
 	if !fileV1TokenRe.MatchString(lines[1]) || !strings.Contains(lines[1], b64url.EncodeToString([]byte("notes.pdf"))) {
 		t.Fatalf("line 2 is not the file: %q", lines[1])
@@ -221,5 +228,38 @@ func TestPreparedIsBounded(t *testing.T) {
 	s.album.mu.Unlock()
 	if n != maxPrepared || kept {
 		t.Fatalf("%d prepared (want %d), oldest kept: %v", n, maxPrepared, kept)
+	}
+}
+
+// The cap is what one body can keep: every blob of a full album (two per
+// part at most) and the caption's allowance are indexed with the message.
+// The page mirrors it (frontend lib/album.js ALBUM_MAX).
+func TestAlbumCapFitsTheBlobIndex(t *testing.T) {
+	if 2*maxAlbumParts+albumCaptionRefs > store.BlobRefsPerBody {
+		t.Fatalf("%d parts of two blobs and %d for the caption exceed the %d a body keeps", maxAlbumParts, albumCaptionRefs, store.BlobRefsPerBody)
+	}
+	js, err := os.ReadFile(filepath.Join("..", "..", "frontend", "src", "lib", "album.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), fmt.Sprintf("export const ALBUM_MAX = %d;", maxAlbumParts)) {
+		t.Fatalf("frontend lib/album.js ALBUM_MAX is not %d", maxAlbumParts)
+	}
+
+	// A full album of pictures with their previews: every blob is indexed.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := startServiceDir(t, ctx, t.TempDir())
+	ch := ownChannel(t, s)
+	var parts []AlbumPart
+	for range maxAlbumParts {
+		parts = append(parts, AlbumPart{Prepared: prepare(t, s, AttachmentItem{Kind: "image", DataURL: pngURL(t, 6, 4), W: 6, H: 4})})
+	}
+	m, err := s.SendAlbum(ch, parts, "thirty", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(store.BlobIDsIn(m.Content)); got != maxAlbumParts {
+		t.Fatalf("%d of %d blobs indexed", got, maxAlbumParts)
 	}
 }
