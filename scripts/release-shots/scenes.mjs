@@ -946,6 +946,178 @@ export const SCENES = [
       }
     },
   },
+
+  // ---- 0.69.16 --------------------------------------------------------------
+  {
+    version: "0.69.16",
+    name: "channel-panels",
+    phone: true,
+    async run(k) {
+      const [maya, tomas, lina, ledger] = await k.cast(["maya", "tomas", "lina", "ledger"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina, ledger], channels: ["production"] });
+      const ch = g.channel("production");
+      await tomas.send(ch, "Where are we with the trailer? The festival wants a cut by the 20th.");
+      await lina.send(ch, "Picture is locked. Ledger keeps the list up to date, it is all on the panel.");
+      // The owner makes the panel and lists the calendar bot as its writer;
+      // the bot fills it, as the Workshop tracker does.
+      const pid = await maya.rpc("PanelCreate", ch, "Trailer");
+      await maya.rpc("PanelConfigure", ch, pid, JSON.stringify({ title: "Trailer", writers: [{ fingerprint: ledger.fingerprint, slots: 64, name: "Ledger" }] }));
+      await maya.rpc("PinMessage", ch, pid, "");
+      await k.waitFor(async () => (await ledger.rpc("Panel", ch, pid)).canWrite, { timeout: 60000, message: "Ledger listed as a writer" });
+      const day = (n) => (n ? new Date(Date.now() + n * 86400000).toISOString().slice(0, 10) : "");
+      const items = [
+        ["Picture lock", "shipped", "Cut 3", -4, lina],
+        ["Colour grade, scenes 1 to 6", "building", "Cut 3", 2, tomas],
+        ["Dialogue mix", "review", "Cut 3", 1, maya],
+        ["Rain bed under scene two", "building", "Cut 3", 3, maya],
+        ["Title cards", "asked", "Cut 3", 5, lina],
+        ["Subtitles, French and German", "asked", "Festival", 9, tomas],
+        ["Festival upload", "asked", "Festival", 12, maya],
+      ];
+      for (const [i, [t, st, rel, eta, who]] of items.entries()) {
+        await ledger.rpc("PanelAddItem", ch, pid, JSON.stringify({ t, st, rel, eta: day(eta), o: who.fingerprint, ord: i * 10 }));
+      }
+      await k.waitFor(async () => (await maya.rpc("Panel", ch, pid)).items.length === items.length, { timeout: 60000, message: "the items to land" });
+      for (const theme of k.THEMES) {
+        for (const phone of [false, true]) {
+          const m = await k.open(maya, { theme, viewport: phone ? "phone" : { width: 1280, height: 860 }, quiet: [g.id] });
+          if (phone) await m.phoneHome();
+          await m.openChannel("production", "Northwind");
+          const card = m.page.getByRole("region", { name: /Panel Trailer/ });
+          await card.waitFor({ timeout: 30000 });
+          const head = card.locator(".h-main");
+          if (phone) {
+            await head.click();
+            await m.page.waitForTimeout(800);
+            await k.capture(m, "channel-panels", { x: 0, y: 0, width: 390, height: 844 }, { phone, settle: 900 });
+          } else {
+            if ((await head.getAttribute("aria-expanded")) === "false") await head.click();
+            await card.getByText("Dialogue mix").first().waitFor();
+            const c = await card.boundingBox();
+            const feed = await m.page.locator(".feed").first().boundingBox();
+            const top = Math.max(0, c.y - 64);
+            await k.capture(m, "channel-panels", { x: feed.x, y: top, width: feed.width, height: c.y + c.height + 16 - top }, { settle: 900 });
+          }
+          await m.close();
+        }
+      }
+    },
+  },
+  {
+    version: "0.69.16",
+    name: "albums",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas], channels: ["location"] });
+      await maya.send(g.channel("location"), "How did the lake look this morning?");
+      {
+        const t = await k.open(tomas, { theme: k.THEMES[0], viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+        const dir = fs.mkdtempSync(path.join(k.world.dir, "album-"));
+        const base = await k.paintPhoto(t, path.join(dir, "base.jpg"), { w: 2400, h: 1600 });
+        // Three takes of the same shore at different light.
+        const shots = [
+          ["Lake, first light.jpg", ["-modulate", "85,90,92"]],
+          ["Lake, sunrise.jpg", ["-modulate", "100,110,100"]],
+          ["Lake, from the jetty.jpg", ["-flop", "-modulate", "105,100,108"]],
+        ].map(([name, ops]) => {
+          const f = path.join(dir, name);
+          execFileSync("magick", [base, ...ops, "-quality", "88", f]);
+          return f;
+        });
+        await t.openChannel("location", "Northwind");
+        await t.attach(...shots);
+        const chips = t.page.locator(".attach-tray .att-chip:not(.loading)");
+        await k.waitFor(async () => (await chips.count()) === 3, { timeout: 30000, message: "the three photos staged" });
+        await t.composer().fill("Three from the shore at six. The second one is the opening shot, I think.");
+        await t.composer().press("Enter");
+        await t.waitForMessage("opening shot");
+        await t.close();
+      }
+      // Maya's answer keeps the album off the feed's bottom edge, and clears
+      // the New line, since she has read up to it.
+      await maya.send(g.channel("location"), "Agreed, the second one.");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("location", "Northwind");
+        await m.waitForMessage("opening shot");
+        const row = m.page.locator(".msg", { hasText: "opening shot" }).last();
+        await k.waitFor(async () => (await row.locator(".att-grid img").count()) === 3, { timeout: 60000, message: "three pictures in one row" });
+        await k.waitFor(
+          async () => row.locator(".att-grid img").evaluateAll((imgs) => imgs.every((i) => i.complete && i.naturalWidth > 0)),
+          { timeout: 60000, message: "the pictures to load" },
+        );
+        const ask = await m.page.locator(".msg", { hasText: "lake look" }).last().boundingBox();
+        const r = await row.boundingBox();
+        const feed = await m.page.locator(".feed").first().boundingBox();
+        const top = Math.min(ask.y, r.y) - 12;
+        await k.capture(m, "albums", { x: feed.x, y: top, width: Math.min(feed.width, 760), height: r.y + r.height + 12 - top }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.16",
+    name: "agent-modes",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const { world } = k;
+      const g = await world.guild({ name: "Northwind", members: [maya, tomas], channels: ["mixing", "schedule"] });
+      // Pair and approve a real `concord agent pair` once, add it to the
+      // guild, then show its channels in each theme.
+      const m0 = await k.open(maya, { theme: k.THEMES[0], viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+      const dlg = await m0.openSettings("Agents");
+      await dlg.getByRole("button", { name: "Add an agent", exact: true }).click();
+      const boxes = m0.page.locator(".cmd code");
+      await k.waitFor(async () => (await boxes.count()) === 2, { timeout: 30000, message: "the command and the pairing code" });
+      const code = (await boxes.nth(1).textContent()).trim();
+      const home = path.join(world.dir, "agent-modes");
+      const runDir = fs.mkdtempSync(path.join(world.dir, "agent-run-"));
+      const child = spawn(world.cliBin, ["agent", "pair", "--name", "Scout", "--", "/bin/echo", "pong"], {
+        env: {
+          ...process.env,
+          CONCORD_HOME: home,
+          XDG_CONFIG_HOME: path.join(runDir, "xdg-config"),
+          XDG_RUNTIME_DIR: runDir,
+          CONCORD_PASSPHRASE: "",
+          CONCORD_BOOTSTRAP: world.bootstrap,
+          CONCORD_DISABLE_MDNS: "1",
+        },
+        cwd: world.dir,
+        stdio: ["pipe", "ignore", "ignore"],
+        detached: true,
+      });
+      world.cleanups.push(() => {
+        try {
+          process.kill(-child.pid, "SIGTERM");
+        } catch {}
+      });
+      child.stdin.write(code + "\n");
+      child.stdin.end();
+      const approve = m0.page.getByRole("button", { name: "Approve", exact: true });
+      await m0.page.locator("code.fpr").waitFor({ timeout: 90000 });
+      await k.waitFor(async () => approve.isEnabled(), { timeout: 60000, message: "Approve to be offered" });
+      await approve.click();
+      await m0.page.getByText("3. Where it answers").waitFor({ timeout: 60000 });
+      await m0.page.getByRole("button", { name: "Add to Northwind" }).first().click();
+      await k.waitFor(async () => (await m0.page.locator(".where .chan", { hasText: "mixing" }).count()) > 0, { timeout: 120000, message: "the agent to join Northwind" });
+      await m0.page.getByRole("button", { name: "Done", exact: true }).click();
+      const agents = await maya.rpc("Agents");
+      await maya.rpc("SetAgentChannel", agents[0].fingerprint, g.channel("schedule"), "owner").catch(() => {});
+      await m0.close();
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        const d = await m.openSettings("Agents");
+        const row = m.page.locator("li.agent").filter({ hasText: "Scout" });
+        await row.waitFor({ timeout: 30000 });
+        const toggle = row.locator("button[aria-expanded]").first();
+        if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+        await m.page.locator(".where .chan", { hasText: "schedule" }).waitFor();
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "agent-modes", d, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
