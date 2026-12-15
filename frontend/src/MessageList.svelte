@@ -132,7 +132,9 @@
       barNarrow = feedEl.clientWidth < NARROW_BAR;
       if (atBottom) feedEl.scrollTop = feedEl.scrollHeight;
       // A row that changed height is a row whose cached advance is now a lie,
-      // and the window is sized from those numbers.
+      // and the window is sized from those numbers, so the next pass reads
+      // them again before it decides anything.
+      heightsStale = true;
       scheduleWindow();
     };
     // A fixed-height scroll container's OWN box doesn't change as content grows,
@@ -837,6 +839,16 @@
     return [a, b];
   }
 
+  // A rendered row has changed size since the heights were last read. Most
+  // passes skip measuring (see updateWindow), which is only sound while the
+  // rendered rows keep the heights they were measured at, and they do not: a
+  // long message is measured at its full length when it mounts and folds
+  // behind "Show more" a frame later, an image or a card lays out late. Kept,
+  // the full length counted 2,000px that were not there; the window took the
+  // screen to be inside that message, stopped at the next day divider, and
+  // left the screen under it blank, the message below never drawn.
+  let heightsStale = false;
+
   let windowPending = false;
   function scheduleWindow() {
     if (windowPending || !feedEl) return;
@@ -868,11 +880,17 @@
     // that gap would have already answered "no, not at the bottom", turning one
     // frame of lag into a permanent stop just above the newest message.
     const pin = atBottom;
-    // Measure only when the answer is about to change. This runs on every
-    // scrolled frame, and measuring means reading offsetTop off forty elements —
-    // a forced layout, once per frame, for most of a fling that never leaves the
-    // window it started in. Heights cannot have changed without the rows
-    // changing, so the cached table is good enough to ask the question with.
+    // Rows that resized are read back first: the question below is asked of
+    // the height table, and a stale table gives the wrong answer.
+    if (heightsStale) {
+      heightsStale = false;
+      measure();
+    }
+    // Otherwise measure only when the answer is about to change. This runs on
+    // every scrolled frame, and measuring means reading offsetTop off forty
+    // elements — a forced layout, once per frame, for most of a fling that
+    // never leaves the window it started in. Without a resize since the last
+    // reading, the cached table is good enough to ask the question with.
     let [a, b] = windowFor();
     if (a === lo && b === hi) return;
     // Scrolling back over rows we have already measured needs neither of the
