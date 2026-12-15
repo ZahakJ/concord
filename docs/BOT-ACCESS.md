@@ -103,11 +103,14 @@ It still sees everything in the last five rows of the table: members,
 addresses, presence, the governance log (which now includes the list of
 which bot reads what), the channel list and thread titles, events, and
 imported archives. Those lanes are public to members by an earlier decision
-and this design does not reopen it. Two things about traffic change for the
-better: a sealed frame names its audience instead of its channel (§3.4), so
-a bot can no longer tell which channel a frame it cannot open belongs to;
-and typing and voice presence, which travel on per-channel topics, are
-sealed, though a peer in the mesh still sees that the topic is active.
+and this design does not reopen it. Typing and voice presence, which travel
+on per-channel topics, are sealed. Traffic itself stays visible: a channel's
+messages are published on that channel's own topic, which any member can
+derive, so a bot that listens on a topic it may not read still learns that
+the channel is active, when, how much, and from which members' devices. A
+sealed frame names its audience and not its channel (§3.4), but that hides
+the channel only on the lanes all channels share (guild meta, sync), not on
+a per-channel topic.
 
 ### 2.3 What it stops when the operator controls the bot's device
 
@@ -323,8 +326,9 @@ commit that admits the bot (§7).
 - A **frame** names the audience and the key, and carries the channel id
   inside the ciphertext. A receiver opens it, reads the channel, and drops
   the frame unless that channel belongs to that audience by its own fold
-  and the sender may post there. Putting the channel inside is what hides
-  it from a bot that cannot open the frame.
+  and the sender may post there. Putting the channel inside keeps it
+  out of the shared lanes; on the channel's own topic the topic already
+  names it (§2.2).
 - **Rotation, complaints, waiting for the log, caps and rate limits** are
   §7.7's, counted per audience.
 - **History** is served only to a requester that passes `CanSee′`, and for
@@ -545,8 +549,15 @@ message it applies to, and the audit view counts it.
 
 ### 6.4 Sync, mailboxes and hosts
 
-A member on an old build that serves history serves only what it holds,
-which in gated channels is the unsealed rows the bots already received. A
+A member on an old build that serves history serves what it holds to any
+member that asks, a bot included: it does not know the rule. What it holds
+of a gated channel is every unsealed row, and that is not only what the
+bots already received. A bot admitted after the rule was signed, or granted
+a channel "from now on", can ask an old build for the channel's whole
+earlier history and be given it. The from-time and the gate are enforced by
+the members that know the rule and by nobody else, so they hold fully only
+once no member is on an old build. The count the owner sees before signing
+(§6.3) is the measure of this as well. A
 build that knows the rule serves a gated channel only to a requester that
 passes `CanSee′`. Mailbox deposits and blob serving already filter by
 `canSeeChannel`. A bot that holds the sync-host permission serves only
@@ -895,6 +906,32 @@ What the code does where the text above left a choice, or where it differs.
 - **The unprotected flag** is kept in a table of its own rather than a
   column, so message rows keep the layout the secure-delete scrub is
   measured against.
+- **Review, before merge.** Three changes. (1) A grant for an audience
+  this node's fold does not have is kept only if it wraps a key to this
+  account, names no more recipients than twice the roster and a small
+  slack, and at most eight such grants are held per guild, the oldest
+  going first. Without that, the tolerance of §3.6 let any member make
+  every device of any guild, one that never signed the rule included,
+  store up to 1,024 grants of 512 KB each. (2) A sync request names the
+  keys its sealed frames are waiting for (`needKeys`), and a responder
+  that holds such a grant, wrapped to the requester, sends it; a frame
+  that starts waiting starts a catch-up, at most one per guild in ten
+  seconds. A grant is published once, so a device that was offline when
+  a key was minted used to read every message under it up to a minute
+  late, by history sync, for as long as that key stayed in use. (3) §2.2
+  and §6.4 said more than is true about traffic on per-channel topics and
+  about what an old build serves; both now state the limit.
+- **Known and left.** A member with a modified client can seal a message
+  for a subset of a channel's readers, in a gated channel as in a
+  restricted one. The others receive the row later from any member that
+  holds it, by sync, so the split is one of timing. A former owner can
+  still sign a `bot_access` dated inside their reign; after the handover
+  it is held, which closes the guild to bots until the new owner signs,
+  the same hold a backdated `channel_access` causes for a channel. While
+  the owner is unverified or disputed, any member's `bot_access` op has
+  that effect on the devices in that state. The pending list of bots
+  waiting for the owner is capped at 64 per guild and never expires an
+  entry the owner has not decided on.
 - **Not built here:** the audit view (slice 5), join extensions (slice 6),
   agents and direct messages (slice 7), and the bridge in the end-to-end
   test: the suggested record covers its rooms (from the bridge policy), but
