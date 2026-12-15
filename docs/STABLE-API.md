@@ -72,7 +72,7 @@ notes of the release that makes it, not one release ahead.
 
 The intended replacement is a small high-level call API (start, answer, leave,
 mute, with the core doing the signalling), which would join the stable set.
-It will be built when a lite client needs it.
+Its design is docs/CALL-API.md.
 
 ## Not stable: agents
 
