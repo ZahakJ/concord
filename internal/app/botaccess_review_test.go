@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"github.com/ZahakJ/concord/internal/chanseal"
 	"github.com/ZahakJ/concord/internal/identity"
 )
@@ -204,4 +206,72 @@ func lastID(t *testing.T, s *Service, ch, body string) string {
 		}
 	}
 	return ""
+}
+
+// Review A3. A member answering a sync cannot tell this device that another
+// member is a bot: the first copy of a profile from a third party is taken
+// for its looks only, so the person it names still gets every key.
+func TestThirdPartyBotClaimIsNotTaken(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	owner, member, _, guildID, ch, _ := gatedTrio(t, ctx)
+	code, err := owner.InviteCode(guildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two more people: one to be lied about, one to lie.
+	victim, third := startService(t, ctx), startService(t, ctx)
+	for _, s := range []*Service{victim, third} {
+		if _, err := s.JoinViaInvite(code); err != nil {
+			t.Fatal(err)
+		}
+		f := s.id.Fingerprint()
+		waitUntil(t, 30*time.Second, func() bool { return member.guildHasMember(guildID, f) }, "the member never saw a join")
+	}
+	vF := victim.id.Fingerprint()
+	if member.trustedSyncSource(guildID, third.id.Fingerprint()) {
+		t.Fatal("setup: a plain member is a trusted sync source")
+	}
+	answer := syncAskFunc(func(ctx context.Context, _ peer.ID, _ []byte) ([]byte, error) {
+		third.mu.RLock()
+		g := third.guilds[guildID].Clone()
+		third.mu.RUnlock()
+		raw, _ := json.Marshal(syncPayload{Guild: g, Profiles: map[string]Profile{vF: {Name: "not a bot", Bot: true}}})
+		ct, err := third.mls.Encrypt(ctx, g.GroupID, raw)
+		if err != nil {
+			return nil, err
+		}
+		ep, _ := third.mls.Epoch(ctx, g.GroupID)
+		return json.Marshal(syncResponse{Epoch: ep, Payload: ct})
+	})
+	// The member holds no profile of the victim when the answer arrives. The
+	// pause lets the victim's own announcements, which follow a join, pass.
+	time.Sleep(3 * time.Second)
+	member.requestSync.Store(&answer)
+	member.mu.Lock()
+	delete(member.profiles, vF)
+	delete(member.declaredBots, vF)
+	member.mu.Unlock()
+	_ = member.syncGuildFromPeerOnce(guildID, third.host.PeerID())
+	member.mu.RLock()
+	p, got := member.profiles[vF]
+	said := member.declaredBots[vF]
+	member.mu.RUnlock()
+	member.requestSync.Store(nil)
+	if !got || p.Name != "not a bot" {
+		t.Skipf("the victim's own profile arrived first; nothing to check (%v %q bot=%v)", got, p.Name, p.Bot)
+	}
+	if p.Bot || said {
+		t.Fatal("a third party's word made a person a declared bot")
+	}
+	allowed, _, err := member.allowedNow(guildID, ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsSorted(allowed, vF) {
+		t.Fatal("the person was left out of the channel's key")
+	}
 }
