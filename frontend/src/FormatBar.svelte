@@ -49,7 +49,7 @@
   const fmtTitle = (b) => (b.keys ? `${b.label} (${MOD_LABEL}${b.keys})` : b.label);
 
   const dirLabel = $derived(
-    dirMode === "rtl" ? "رل" : dirMode === "ltr" ? "LR" : "⇄",
+    dirMode === "rtl" ? "رل" : dirMode === "ltr" ? "LR" : "",
   );
   // What the control actually does. It sets the paragraph's BASE direction,
   // which decides the order of a mixed line — where the trailing English clause
@@ -101,7 +101,7 @@
       onmousedown={(e) => e.preventDefault()}
       onclick={onCycleDir}
     >
-      {dirLabel}
+      {#if dirLabel}{dirLabel}{:else}<Icon name="bidi" size={14} />{/if}
     </button>
   {/if}
   {#if onAdvanced}

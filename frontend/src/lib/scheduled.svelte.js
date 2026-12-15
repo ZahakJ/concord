@@ -139,8 +139,8 @@ function fireDueReminders(now) {
   const due = reminders.filter((r) => r.at <= now);
   for (const r of due) {
     cancelReminder(r.id);
-    flash(`⏰ Reminder: ${r.preview || "a message"}`, "info");
-    localNotify("⏰ Reminder", r.preview || "You asked to be reminded", r.channelId, r.id);
+    flash(`Reminder: ${r.preview || "a message"}`, "info");
+    localNotify("Reminder", r.preview || "You asked to be reminded", r.channelId, r.id);
   }
 }
 

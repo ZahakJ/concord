@@ -174,7 +174,7 @@
               >
                 <Banner banner={`preset:${p.id}`} scale={0.45} class="art" />
                 <span class="tname">{p.name}</span>
-                {#if p.fx}<span class="anim-badge" title="Animated">✨</span>{/if}
+                {#if p.fx}<span class="anim-badge" title="Animated"><Icon name="animation" size={12} /></span>{/if}
               </button>
             {/each}
           </div>
@@ -204,7 +204,7 @@
           <button class="drop" onclick={() => fileInput.click()}>
             <Icon name="attach" size={22} />
             <strong>Upload an image</strong>
-            <span class="tiny muted">…or just paste one (⌘/Ctrl+V)</span>
+            <span class="tiny muted">…or just paste one (Ctrl+V or ⌘V)</span>
           </button>
         {/if}
         <input

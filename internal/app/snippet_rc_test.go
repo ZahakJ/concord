@@ -11,10 +11,10 @@ import (
 func TestSnippetOfALargeFile(t *testing.T) {
 	tok := "[file](concord://file/v2/" + strings.Repeat("a", 64) + "/" + strings.Repeat("A", 43) +
 		"/104857600/" + strings.Repeat("b", 64) + "/dmlkZW8vbXA0/ZmlsbS5tcDQ/)"
-	if got := snippet(tok + "\n" + LargeFileFallbackLine); got != "📎 file" {
+	if got := snippet(tok + "\n" + LargeFileFallbackLine); got != "File" {
 		t.Fatalf("bare: %q", got)
 	}
-	if got := snippet(tok + "\n" + LargeFileFallbackLine + "\nfrom the trip"); got != "📎 from the trip" {
+	if got := snippet(tok + "\n" + LargeFileFallbackLine + "\nfrom the trip"); got != "File: from the trip" {
 		t.Fatalf("captioned: %q", got)
 	}
 }

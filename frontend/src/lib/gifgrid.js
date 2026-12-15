@@ -54,7 +54,7 @@ export function explain(st, source = "the GIF service") {
     case "off":
       return "GIF search is switched off, so nothing you type here is sent anywhere. The terms would go to your own rendezvous, which asks a GIF service on your behalf — the service never sees you, but whoever runs the node can see what you searched for.";
     case "no_rendezvous":
-      return "You have no rendezvous configured, so there is nothing to search through. Add one under Settings → Connection — or use this guild's own GIFs, which need no server at all.";
+      return "You have no rendezvous configured, so there is nothing to search through. Add one under Settings › Connection — or use this guild's own GIFs, which need no server at all.";
     case "unreachable":
       return "Your rendezvous didn't answer, so there is nothing to search through right now. This guild's own GIFs still work — they come from members, not from a server.";
     case "unavailable":

@@ -333,7 +333,7 @@
       // Auto-advance: the code is captured, so send focus to the passphrase.
       requestAnimationFrame(() => document.querySelector('.login input[type="password"], .login input[type="text"]')?.focus());
     } else {
-      error = "That QR code isn't a Concord link code — make sure it's the one under Settings → Your devices.";
+      error = "That QR code isn't a Concord link code — make sure it's the one under Settings › Your devices.";
       errField = "code";
     }
   }
@@ -1512,7 +1512,7 @@
       <EraseConfirm bind:typed={resetTyped} {busy} label="Yes, delete and start over" onconfirm={doReset} />
     {:else if linking}
       <p class="muted">
-        On your other device, open <strong>Settings → Your devices</strong>.
+        On your other device, open <strong>Settings › Your devices</strong>.
         {#if canScan}Scan its QR code, or paste the code below.{:else}Copy its code and paste it below.{/if}
         The passphrase you set here replaces this device's old one. Keep both devices online.
       </p>

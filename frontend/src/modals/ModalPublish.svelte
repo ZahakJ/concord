@@ -43,7 +43,7 @@
     busy = false;
     flash(
       sent === targets.length
-        ? `Published to ${plural(sent, "channel")} 📣`
+        ? `Published to ${plural(sent, "channel")}`
         : `Published to ${sent}/${targets.length} channels`,
       sent ? "success" : "error",
     );

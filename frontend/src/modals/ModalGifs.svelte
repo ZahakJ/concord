@@ -591,7 +591,7 @@
             {#if canManage}
               <button class="primary" onclick={() => (adding = true)}><Icon name="plus" size={14} /> Add a GIF</button>
             {/if}
-            <button class="ghost" onclick={() => (tab = "search")}>Search instead →</button>
+            <button class="ghost" onclick={() => (tab = "search")}>Search instead</button>
           {/snippet}
         </EmptyState>
       {/if}

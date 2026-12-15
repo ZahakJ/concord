@@ -282,7 +282,7 @@
               <span class="cm-text"
                 >{item.label}{#if item.sub}<span class="cm-sub">{item.sub}</span>{/if}</span
               >
-              {#if item.active}<span class="cm-tick" aria-hidden="true">✓</span>{/if}
+              {#if item.active}<span class="cm-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
             </button>
           {/if}
         {/each}
@@ -320,7 +320,7 @@
             <span class="cm-text"
               >{item.label}{#if item.sub}<span class="cm-sub">{item.sub}</span>{/if}</span
             >
-            {#if item.active}<span class="cm-tick" aria-hidden="true">✓</span>
+            {#if item.active}<span class="cm-tick" aria-hidden="true"><Icon name="check" size={13} /></span>
             {:else if item.kbd}<span class="cm-kbd" aria-hidden="true"><Kbd>{item.kbd}</Kbd></span>{/if}
           </button>
         {/if}

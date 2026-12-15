@@ -466,7 +466,7 @@
     const out = [];
     let prev = null;
     for (const m of S.messages) {
-      // A deleted message is gone unless you opt in via Settings → "Show deleted
+      // A deleted message is gone unless you opt in via Settings › "Show deleted
       // messages" — and that toggle is absolute: OFF hides them for EVERYONE,
       // moderators included. (A guild mod who turns it ON also gets a "Show
       // original" button on the tombstone; the capability rides the toggle, it
@@ -2108,12 +2108,12 @@
          in a separate visually-hidden region (below) so AT hears "new messages"
          without the button being demoted to a passive status region. -->
     <button class="new-below" aria-label="New messages below — jump to latest" onclick={scrollSoon}>
-      New messages <span class="arrow" aria-hidden="true">↓</span>
+      New messages <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
     </button>
     <span class="sr-only" role="status" aria-live="polite">New messages below</span>
   {:else if !atBottom && !lastRowSeen}
     <button class="older-bar" aria-label="Viewing older messages — jump to latest" onclick={scrollSoon}>
-      <span class="ob-cta">Jump to latest</span> <span class="arrow" aria-hidden="true">↓</span>
+      <span class="ob-cta">Jump to latest</span> <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
     </button>
   {/if}
 </div>

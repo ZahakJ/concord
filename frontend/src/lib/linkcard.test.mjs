@@ -146,10 +146,10 @@ eq(cardVideo("https://vimeo.com/76979871"), { kind: "vimeo" }, "vimeo");
 // Snippets (inbox, notifications, reply strip).
 eq(
   plainSnippet(`[eph](concord://eph/v1/1900000000)\n[Never Gonna Give You Up](${YT}) · youtube.com`),
-  "🔗 Never Gonna Give You Up · youtube.com",
+  "Link: Never Gonna Give You Up · youtube.com",
   "a disappearing card's snippet is its title",
 );
-eq(plainSnippet(`[Never Gonna Give You Up](${YT}) · youtube.com\n${thumb(2, "Rick Astley")}`), "🔗 Never Gonna Give You Up · youtube.com", "card snippet");
+eq(plainSnippet(`[Never Gonna Give You Up](${YT}) · youtube.com\n${thumb(2, "Rick Astley")}`), "Link: Never Gonna Give You Up · youtube.com", "card snippet");
 
 // A card is drawn only on a row whose signature this device checked (ZL-08):
 // an unsigned row came through another member, who could have written it.

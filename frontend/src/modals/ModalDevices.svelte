@@ -554,7 +554,7 @@
     {#each opts as o (o.id)}
       <button class="menu-item" class:active={value === o.id} onclick={() => onPick(o.id)}>
         {o.label}
-        {#if value === o.id}<span class="dev-tick" aria-hidden="true">✓</span>{/if}
+        {#if value === o.id}<span class="dev-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
       </button>
     {/each}
   </Menu>
@@ -576,7 +576,7 @@
     <button class="menu-item" class:active={!chosen(which)} onclick={() => pick(which, "")}>
       {#if inCall && !chosen(which)}<span class="dev-live" title="Carrying the call you're in"></span>{/if}
       System default
-      {#if !chosen(which)}<span class="dev-tick" aria-hidden="true">✓</span>{/if}
+      {#if !chosen(which)}<span class="dev-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
     </button>
     {#each options(which) as o (o.id)}
       <button class="menu-item" class:active={chosen(which) === o.id} onclick={() => pick(which, o.id)}>
@@ -584,7 +584,7 @@
           <span class="dev-live" title="Carrying the call you're in"></span>
         {/if}
         {o.label}
-        {#if chosen(which) === o.id}<span class="dev-tick" aria-hidden="true">✓</span>{/if}
+        {#if chosen(which) === o.id}<span class="dev-tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
       </button>
     {/each}
   </Menu>

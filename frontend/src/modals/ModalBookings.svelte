@@ -236,7 +236,7 @@
 
   <SettingsSection
     label="Upcoming bookings"
-    info="Each booking is also an event in your Notes calendar and a ⚡ meeting room in your sidebar. Cancelling frees the slot and expires the visitor's link — they'll see the meeting is no longer valid."
+    info="Each booking is also an event in your Notes calendar and a meeting room in your sidebar. Cancelling frees the slot and expires the visitor's link — they'll see the meeting is no longer valid."
   >
     {#if bookings.length === 0}
       <EmptyState

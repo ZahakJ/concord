@@ -40,7 +40,7 @@ export const SPENT_TEXT =
   "access key and cancelled any device-link offer that was open, so whatever " +
   "used the link can do nothing more. Every Concord tab that was open is " +
   "signed out too. This cannot undo anything done before the change: check " +
-  "Settings → Your devices and remove any device you do not recognise.";
+  "Settings › Your devices and remove any device you do not recognise.";
 export const RESTART_TEXT = "To get back in, quit Concord and start it again.";
 export const freshText = (origin) =>
   `To get back in, run the command below and open ${origin}/?c= followed by ` +

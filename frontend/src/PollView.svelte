@@ -225,7 +225,7 @@
               <span class="mark-n">{r.i + 1}</span>
             {/if}
           </span>
-          {#if r.i === winner}<span class="crown" bind:this={crownEl} title="Winner">🏆</span>{/if}
+          {#if r.i === winner}<span class="crown" bind:this={crownEl} title="Winner"><Icon name="crownFilled" size={14} /></span>{/if}
           <span class="opt-text">{r.text}</span>
           {#if r.count}
             <span class="faces">

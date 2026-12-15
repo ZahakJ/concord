@@ -107,12 +107,12 @@ function scanLive() {
       // Same rule as EventCard's Join: a guild voice channel enters its call,
       // and a DM's single channel doubles as its call.
       const voice = ch.type === "voice" || (isDM && !isNotesLike(g));
-      const where = isDM ? g.name : `${voice ? "🔊 " : "#"}${ch.name}`;
+      const where = isDM ? g.name : `${voice ? "" : "#"}${ch.name}`;
       pushNudge(
         { kind: "live", title: ev.title, sub: `is live in ${where}`, guildId: g.id, channelId: ch.id, voice },
         45000,
       );
-      localNotify(`🔴 ${ev.title} is live`, `Happening now in ${where} — tap to join`, ch.id, `live:${ev.id}`);
+      localNotify(`${ev.title} is live`, `Happening now in ${where} — tap to join`, ch.id, `live:${ev.id}`);
     }
   }
 }

@@ -405,7 +405,7 @@
       {/if}
     </div>
     <span class="sr-only" role="status">{flat.length ? `${flat.length} results` : "No results"}</span>
-    <div class="hint">↑ ↓ to move · ↵ to open · Esc to close</div>
+    <div class="hint">Up and Down to move · Enter to open · Esc to close</div>
   </div>
 </div>
 

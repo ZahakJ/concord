@@ -331,7 +331,7 @@
         <div class="phrase-foot">
           <span class="row-sub">Write them down and keep them somewhere safe.</span>
           <button class="ghost small-btn" class:done={copiedPhrase} onclick={copyPhrase}>
-            {copiedPhrase ? "Copied ✓" : "Copy"}
+            {copiedPhrase ? "Copied" : "Copy"}
           </button>
         </div>
       </div>
@@ -436,7 +436,7 @@
           {/if}
         {:else if appVersion}
           <button class="upd-btn ghosted" onclick={copyVersion}>
-            {copiedVersion ? "Copied ✓" : "Copy version"}
+            {copiedVersion ? "Copied" : "Copy version"}
           </button>
         {/if}
       </div>

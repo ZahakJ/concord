@@ -119,7 +119,7 @@
   // What goes on the stack is `unwind`, not `onClose`: Escape and the phone's
   // back button have to mean exactly what the header's own ‹ and ✕ mean, and on
   // a settings sub-panel that is ‹, one rung at a time. Before this, Escape in
-  // Settings → Privacy → confirm answered the confirm correctly and then, on
+  // Settings › Privacy › confirm answered the confirm correctly and then, on
   // the next press, threw the whole dialog away and dropped you in the chat
   // pane — because a panel that replaces another leaves the layer stack one
   // deep no matter how far in you are, so the only thing left to pop was the
@@ -129,7 +129,7 @@
   // Back is offered whenever there's somewhere to go back TO — either a panel
   // on the stack we drilled through, or a plain `from` on a panel opened
   // directly. Only the PANEL may offer it: `S.modalStack` is global, so a
-  // confirmation raised from inside Settings → Privacy used to draw a ‹ in its
+  // confirmation raised from inside Settings › Privacy used to draw a ‹ in its
   // own header that unwound the panel underneath it and took the question with
   // it. The panel is the outermost dialog; anything above it is its own.
   const isPanel = $derived(!me.hasOtherOfKind);

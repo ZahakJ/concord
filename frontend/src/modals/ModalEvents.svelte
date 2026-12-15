@@ -262,7 +262,7 @@
   const locText = $derived(locChannels.filter((c) => c.type !== "voice"));
   // The picked channel's display label — doubles as the free-text Location so
   // ICS exports and not-yet-synced peers still see "🔊 lounge" instead of air.
-  const locLabel = (c) => (c.type === "voice" ? `🔊 ${c.name}` : `# ${c.name}`);
+  const locLabel = (c) => (c.type === "voice" ? `${c.name} (voice)` : `#${c.name}`);
 
   function blankDraft() {
     // A tapped day pre-fills its evening; otherwise an hour from now, like
@@ -525,7 +525,7 @@
         : null;
     // The DM's channel label ("dm") means nothing on a card or in an .ics —
     // the human-true location is the conversation itself.
-    const locStr = locCh ? (isDM ? `📞 ${g?.name || "this chat"}` : locLabel(locCh)) : editing.location.trim();
+    const locStr = locCh ? (isDM ? `Call with ${g?.name || "this chat"}` : locLabel(locCh)) : editing.location.trim();
     const locChId = locCh ? locCh.id : "";
     // Recurrence: a rule and an optional end, both on the one record. The
     // occurrences are expanded by whoever reads the calendar (lib/recurrence),

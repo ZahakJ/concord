@@ -271,7 +271,7 @@
       hint="Select text to format it, or type markdown: **bold**, *italic*, > quote, - list, ## heading, `code`, ||spoiler||. Every mark is also under Aa. Paste or drop an image to attach it."
       onSubmit={create}
       onInput={persist}
-      submitHint={S.isMobile ? "" : "⌘/Ctrl + ↵ to post"} />
+      submitHint={S.isMobile ? "" : "⌘/Ctrl + Enter to post"} />
 
     {#if guard === "close"}
       <div class="guard" role="group" aria-live="polite" aria-label="Unsaved work">

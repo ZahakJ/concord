@@ -87,6 +87,8 @@
     info: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12z M8 7.2v3.6 M8 5h.01",
     alert: "M8 2.2 14.3 13H1.7z M8 6.4v3 M8 11.3h.01",
     chevron: "M5.5 3 10.5 8l-5 5",
+    // Text direction left to automatic: an arrow each way.
+    bidi: "M3 5.5h9 M9.5 3 12 5.5 9.5 8 M13 10.5H4 M6.5 8 4 10.5 6.5 13",
     spark: "M8 1.5 9.6 6l4.4 1.6L9.6 9.2 8 13.7 6.4 9.2 2 7.6 6.4 6z",
     screen: "M2 3.5h12v8H2z M6 14h4 M8 11.5V14",
     screenOff: "M2 3.5h12v8H2z M6 14h4 M8 11.5V14 M2 2.5l12 11",
@@ -154,6 +156,9 @@
     rotate: "M3.5 8.5a5 5 0 1 0 1.6-3.7 M2.5 2.5v3h3",
     pen: "M2.5 13.5c1.5-.3 2.4-1 3.4-2l7-7a1.4 1.4 0 0 0-2-2l-7 7c-1 1-1.7 1.9-2 3.4z M9.5 4l2 2",
     arrowup: "M3 13 13 3 M6.5 3H13v6.5",
+    // Straight up and down: "jump to latest", unread above and below, sort order.
+    up: "M8 13.5v-11 M3.5 7 8 2.5 12.5 7",
+    down: "M8 2.5v11 M3.5 9 8 13.5 12.5 9",
     // A robot's head: BotBadge's glyph at the 16-unit grid.
     bot: "M8 2v2.4 M4.5 4.4h7a2.2 2.2 0 0 1 2.2 2.2v4.2a2.2 2.2 0 0 1-2.2 2.2h-7a2.2 2.2 0 0 1-2.2-2.2V6.6a2.2 2.2 0 0 1 2.2-2.2z M6 8.4v.6 M10 8.4v.6",
     globe: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M1.5 8h13 M8 1.5c1.8 1.8 2.6 4 2.6 6.5S9.8 12.7 8 14.5 M8 1.5C6.2 3.3 5.4 5.5 5.4 8s.8 4.7 2.6 6.5",

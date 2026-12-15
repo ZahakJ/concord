@@ -41,7 +41,7 @@
 
 <Modal title="Linked channels" {onClose}>
   <p class="muted intro">
-    Messages published from <strong>📣 {channel.name}</strong> are copied into
+    Messages published from <strong><Icon name="megaphone" size={12} /> {channel.name}</strong> are copied into
     every linked channel.
   </p>
   {#if candidates.length}

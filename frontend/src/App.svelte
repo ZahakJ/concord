@@ -1616,7 +1616,7 @@
     if (!r || typeof r.top !== "number") return;
     const st = document.documentElement.style;
     const px = (n) => `${Math.max(0, Math.round(n))}px`;
-    // The same per-document log the push writes (Settings → Connection →
+    // The same per-document log the push writes (Settings › Connection →
     // Stats reads it), tagged, so a phone we cannot hold can still say which
     // of the two paths answered and what it said.
     try {
@@ -1981,7 +1981,7 @@
             flash(
               info.audio
                 ? "Sharing your screen, with sound"
-                : "Sharing your screen — no sound: your system didn't offer it. Settings → Voice & Video can capture it from an input instead.",
+                : "Sharing your screen — no sound: your system didn't offer it. Settings › Voice & Video can capture it from an input instead.",
               info.audio ? "success" : "info",
             );
           }

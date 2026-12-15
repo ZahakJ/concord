@@ -18,20 +18,20 @@ const key75 = "A".repeat(75);
 const cases = [
   // The two halves of the snippet rule live in two languages and must agree;
   // these are the same rows internal/app/snippet_test.go asserts.
-  ["an event announcement reads as its title, never its payload", "[event](concord://event/v1/eyJpZCI6ImUxIiwidGl0bGUiOiJPcGVuIGJ1aWxkIG5pZ2h0In0)", "\u{1F4C5} Open build night"],
-  ["a truncated event token still falls back to a label", "[event](concord://event/v1/AAAA)", "\u{1F4C5} Event"],
-  ["an image token never reaches the reader", `![image](concord://attach/v1/${hex64}/${key75}/png/800x600)`, "🖼 image"],
+  ["an event announcement reads as its title, never its payload", "[event](concord://event/v1/eyJpZCI6ImUxIiwidGl0bGUiOiJPcGVuIGJ1aWxkIG5pZ2h0In0)", "Event: Open build night"],
+  ["a truncated event token still falls back to a label", "[event](concord://event/v1/AAAA)", "Event"],
+  ["an image token never reaches the reader", `![image](concord://attach/v1/${hex64}/${key75}/png/800x600)`, "Image"],
   [
     "an image with a caption shows the caption",
     `look at this ![image](concord://attach/v1/${hex64}/${key75}/png/800x600)`,
-    "🖼 look at this",
+    "Image: look at this",
   ],
   [
     "a half-cut token is still not a URI",
     "![image](concord://attach/v2/20ed697d4012474c24a40a5de4f800133abc/AAA/png/800/600/0//)",
-    "🖼 image",
+    "Image",
   ],
-  ["a file token becomes a paperclip", `[file](concord://file/v1/${hex64}/${key75}/1234/dGV4dA/bmFtZQ)`, "📎 file"],
+  ["a file token becomes a paperclip", `[file](concord://file/v1/${hex64}/${key75}/1234/dGV4dA/bmFtZQ)`, "File"],
   ["inline code loses its backticks", "`rules.apply` returning null…", "rules.apply returning null…"],
   ["a guild invite is named, never its JSON", '{"op":"offered","what":"guild","guild":"Dar al-Hikma"}', "invite to Dar al-Hikma"],
   ["a join notice in the 1:1 is named too", '{"op":"joined","what":"meeting","guild":"Office hours"}', "joined Office hours"],
@@ -42,7 +42,7 @@ const cases = [
   [
     "a link card is its title and domain",
     `[Never Gonna Give You Up](https://www.youtube.com/watch?v=dQw4w9WgXcQ) · youtube.com\n![image](concord://attach/v2/${hex64}/${key75}/jpeg/480x270/2//${b64u("Rick Astley")})`,
-    "🔗 Never Gonna Give You Up · youtube.com",
+    "Link: Never Gonna Give You Up · youtube.com",
   ],
   [
     "a card under words leaves the words",
@@ -53,22 +53,22 @@ const cases = [
   [
     "a fenced block is named, not flattened",
     "here it is in eleven lines:\n```js\nexport function fold(a, b) {\n  return a + b;\n}\n```",
-    "here it is in eleven lines: 📄 code block",
+    "here it is in eleven lines: code block",
   ],
-  ["an unterminated fence is named too", "cut mid-payload:\n```js\nexport function fo", "cut mid-payload: 📄 code block"],
+  ["an unterminated fence is named too", "cut mid-payload:\n```js\nexport function fo", "cut mid-payload: code block"],
   [
     "a poll is its question",
     `[poll](concord://poll/v1/${b64u(JSON.stringify({ q: "Which surface next?", opts: ["a", "b"] }))})`,
-    "📊 Which surface next?",
+    "Poll: Which surface next?",
   ],
-  ["a corrupt poll is still not base64", "[poll](concord://poll/v1/zzzz)", "📊 Poll"],
+  ["a corrupt poll is still not base64", "[poll](concord://poll/v1/zzzz)", "Poll"],
   ["a game is named", "[game](concord://game/v1/AQIDBAUGBwgJ)", TOKEN_LABELS.game],
   ["a doodle is named", "[doodle](concord://doodle/v1/AQIDBAUGBwgJ)", TOKEN_LABELS.doodle],
   ["a sound is named", "[sound](concord://sfx/v1/AQIDBAUGBwgJ)", TOKEN_LABELS.sound],
   [
     "an announcement is its body",
     `[announcement](concord://announce/v1/${b64u(JSON.stringify({ body: "**Doors** at seven", from: "general" }))})`,
-    "📣 Doors at seven",
+    "Announcement: Doors at seven",
   ],
   ["a send effect is not the message", "[fx](concord://fx/v1/confetti) we shipped", "we shipped"],
   ["a disappearing timer is not the message", "[eph](concord://eph/v1/1234567890) burn after reading", "burn after reading"],

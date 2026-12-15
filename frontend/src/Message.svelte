@@ -1438,7 +1438,7 @@
   {:else}
     {#if guest}
       <span class="av-btn guest-av" role="img" use:tooltip={"A guest in this meeting"} aria-label="A guest in this meeting">
-        <Avatar name={guestName} emoji="👤" color="#5b6270" size={avSize} />
+        <Avatar name={guestName} color="#5b6270" size={avSize} />
       </span>
     {:else if announce}
       <!-- A published announcement is the guild talking, so it wears the
@@ -1666,7 +1666,7 @@
                 onclick={() => acceptEditSuggest(i)}
               >
                 <span class="es-emoji">{item[1]}</span> :{item[0]}:
-                {#if i === editSuggest.sel}<kbd class="es-enter" aria-hidden="true">↵</kbd>{/if}
+                {#if i === editSuggest.sel}<kbd class="es-enter" aria-hidden="true">Enter</kbd>{/if}
               </button>
             {/each}
           </div>
@@ -3474,6 +3474,17 @@
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent-hover);
     cursor: pointer;
+  }
+  /* The app's forward icon (Icon.svelte `forward`) in the chip's own ink. */
+  .body :global(.msg-link)::before {
+    content: "";
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-inline-end: 3px;
+    vertical-align: -1px;
+    background: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 3.5 13 7l-3.5 3.5 M13 7H7a4 4 0 0 0-4 4v1.5'/%3E%3C/svg%3E") no-repeat center / contain;
   }
   .body :global(.msg-link:hover),
   .body :global(.msg-link:focus-visible) {

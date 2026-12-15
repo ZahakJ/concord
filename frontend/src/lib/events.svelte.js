@@ -51,7 +51,7 @@ export function fmtEventTime(ev) {
   if (!ev.endUnix) return t(ev.startUnix);
   if (dayKey(ev.startUnix) !== dayKey(ev.endUnix)) {
     const d = new Date(ev.endUnix * 1000).toLocaleDateString(appLocale(), { month: "short", day: "numeric" });
-    return `${t(ev.startUnix)} → ${d} ${t(ev.endUnix)}`;
+    return `${t(ev.startUnix)} – ${d} ${t(ev.endUnix)}`;
   }
   return `${t(ev.startUnix)} – ${t(ev.endUnix)}`;
 }

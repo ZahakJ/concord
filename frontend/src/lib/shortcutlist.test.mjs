@@ -73,8 +73,8 @@ function keysUsedIn(file) {
 
 // Tokens the registry spells differently from the DOM, or deliberately omits.
 const SPELLED = {
-  arrowup: "↑",
-  arrowdown: "↓",
+  arrowup: "up",
+  arrowdown: "down",
   escape: "esc",
   "+": "=", // the same physical key; the sheet shows the unshifted legend
   "<": ",", // Ctrl+Shift+, reports "<" on a US layout

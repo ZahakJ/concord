@@ -257,7 +257,7 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
     const c = (refs?.channels || []).find((x) => x.id === ch);
     const label = c ? `message in #${escapeHtml(c.name)}` : "linked message";
     return stash(
-      `<span class="msg-link" role="link" tabindex="0" data-jump-channel="${ch}" data-jump-msg="${id}">↪ ${label}</span>`,
+      `<span class="msg-link" role="link" tabindex="0" data-jump-channel="${ch}" data-jump-msg="${id}">${label}</span>`,
     );
   });
   // Masked links first, then bare URLs.

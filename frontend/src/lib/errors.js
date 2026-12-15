@@ -76,7 +76,7 @@ const KNOWN = [
   [/video has subtitles or other text tracks/i, "",
     "That video has subtitles or other text tracks, which can hold location, so it wasn't sent. Attach it in the message box to choose whether they are removed or it goes as it is."],
   [/^bad code( encoding)?$|^incomplete code$/i, "code",
-    "That isn't a link code. Copy it again from Settings → Your devices on your other device."],
+    "That isn't a link code. Copy it again from Settings › Your devices on your other device."],
   [/^code expired$/i, "code",
     "That code has expired — they last two minutes. Make a new one on your other device."],
   // The device showing the code turned this one away (internal/app/link.go,

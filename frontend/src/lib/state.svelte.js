@@ -491,7 +491,7 @@ export const S = $state({
     echoCancel: true,
     noiseSuppress: true,
     autoGain: true,
-    // The composer's formatting bar (Aa, + › Formatting, Ctrl+Shift+F). Off:
+    // The composer's formatting bar (Aa, + → Formatting, Ctrl+Shift+F). Off:
     // the box stays one quiet line until someone asks for every mark in view,
     // and then it stays that way on this device.
     formatBar: false,
@@ -932,7 +932,7 @@ export const modalNav = { dir: 0, lateral: false };
 // openPanel navigates INTO a sub-panel of the modal that's open now, so the
 // back arrow returns there and the entrance slides the right way. The panel we
 // were on is pushed onto S.modalStack: without a stack, a three-deep path
-// (Settings → Privacy → Blocked) forgets its middle step and the second Back
+// (Settings › Privacy › Blocked) forgets its middle step and the second Back
 // has nowhere to go.
 export function openPanel(kind, from, extra = null) {
   modalNav.dir = 1;
@@ -3246,7 +3246,7 @@ function rememberBootPaint() {
 export function applyAppearance() {
   const el = document.documentElement;
   setEasternDigits(S.prefs.easternDigits === true);
-  // Appearance › Motion, or the OS asking: one attribute every stylesheet and
+  // Appearance → Motion, or the OS asking: one attribute every stylesheet and
   // every scripted animation reads (lib/motion.js).
   el.dataset.motion = motionMode(S.prefs.motion);
   const t = S.prefs.theme || "dark";
@@ -3904,7 +3904,7 @@ export async function startDM(fingerprint, text = "") {
 // no account anywhere. The modal owns the link's lifetime from there.
 // The rendezvous question is asked BEFORE anything is created. A meeting whose
 // guest link cannot be minted is still a usable room, but "guest links need a
-// rendezvous — set one in Settings → Connection" said at the point of SHARING,
+// rendezvous — set one in Settings › Connection" said at the point of SHARING,
 // after the guild, the channel and the call already exist, is the answer
 // arriving after the question stopped mattering. See ModalMeetingReady.
 export async function startMeeting() {
@@ -3972,7 +3972,7 @@ export async function copyMeetingGuestLink(guildId) {
   } catch (err) {
     flash(
       /rendezvous|bootstrap/i.test(String(err?.message || err))
-        ? "Guest links need a rendezvous — add one in Settings → Connection"
+        ? "Guest links need a rendezvous — add one in Settings › Connection"
         : err,
     );
   }

@@ -194,7 +194,7 @@
     try {
       await api.verifyFingerprint(mem.fingerprint);
       await refreshRightPanel();
-      flash("Member verified ✓", "success");
+      flash("Member verified", "success");
     } catch (err) {
       flash(err);
     }
@@ -617,7 +617,7 @@
           <span class="role-badge owner" title="Guild owner">Owner</span>
         {/if}
         {#if isBirthday}
-          <span class="bday-chip" title="It's their birthday today">🎂</span>
+          <span class="bday-chip">Birthday today</span>
         {/if}
       </div>
       {#if mem.username}<div class="username muted">{mem.username}</div>{/if}
@@ -681,7 +681,7 @@
             {#if mem.activity.artUrl}
               <img class="act-art" src={mem.activity.artUrl} alt="" />
             {:else}
-              <span class="act-art ph">🎵</span>
+              <span class="act-art ph"><Icon name="headphones" size={18} /></span>
             {/if}
             <div class="act-meta">
               <div class="act-title" title={mem.activity.title}>{mem.activity.title}</div>
@@ -709,7 +709,7 @@
       {#if propsCount > 0}
         <!-- Hidden at zero: "0 props" reads as a judgment, absence doesn't. -->
         <div class="props muted" title="Celebratory reactions received on their messages in this guild">
-          ⭐ {propsCount} {propsCount === 1 ? "prop" : "props"}
+          <Icon name="shStar" size={11} /> {propsCount} {propsCount === 1 ? "prop" : "props"}
         </div>
       {/if}
 

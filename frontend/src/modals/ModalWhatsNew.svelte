@@ -425,7 +425,7 @@
 
       <footer class="foot">
         {#if view === "deck"}
-          <button class="navbtn back" class:hidden={index === 0} onclick={() => go(index - 1)} disabled={index === 0} aria-label="Previous" title="Previous · ←">
+          <button class="navbtn back" class:hidden={index === 0} onclick={() => go(index - 1)} disabled={index === 0} aria-label="Previous" title="Previous (Left arrow)">
             <Icon name="chevron" size={18} />
           </button>
           <div class="dots" role="group" aria-label="Slides">

@@ -467,10 +467,10 @@
         <div class="thead">
           <span class="c-inc"><span class="sr-only">Include</span></span>
           <button class="c-name th" onclick={() => toggleSort("name")}>
-            Channel {#if sortKey === "name"}<span class="caret">{sortDir < 0 ? "▾" : "▴"}</span>{/if}
+            Channel {#if sortKey === "name"}<span class="caret"><span style="display:inline-flex;rotate:{sortDir < 0 ? '90deg' : '-90deg'}"><Icon name="chevron" size={10} /></span></span>{/if}
           </button>
           <button class="c-num th" onclick={() => toggleSort("messages")}>
-            Messages {#if sortKey === "messages"}<span class="caret">{sortDir < 0 ? "▾" : "▴"}</span
+            Messages {#if sortKey === "messages"}<span class="caret"><span style="display:inline-flex;rotate:{sortDir < 0 ? '90deg' : '-90deg'}"><Icon name="chevron" size={10} /></span></span
               >{/if}
           </button>
           <span class="c-range th">Span</span>
@@ -480,7 +480,7 @@
             onclick={() => toggleSort("attachmentBytes")}
           >
             Media named {#if sortKey === "attachmentBytes"}<span class="caret"
-                >{sortDir < 0 ? "▾" : "▴"}</span
+                ><span style="display:inline-flex;rotate:{sortDir < 0 ? '90deg' : '-90deg'}"><Icon name="chevron" size={10} /></span></span
               >{/if}
           </button>
         </div>
