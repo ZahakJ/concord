@@ -1119,3 +1119,27 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
   by `TestPanelCellsSurviveAFork`. Until slice 5 the same holds for restricted
   channels only through the mailbox, so a cell in a restricted channel whose
   frame was lost to a fork waits for that slice.
+
+### After the review of slices 1–4
+
+- **The sync digest names writes, not revisions.** Each register enters the
+  digest as (author, slot, rev, tie), the tie being the SHA-256 of the cell's
+  signing bytes, which is what the fold compares at equal revisions. §6.3
+  gives (author, slot, rev); with that, two devices holding different writes
+  of one register at one revision digest alike and never exchange the winner.
+- **The digest covers only what a device would serve.** A cell held but not
+  servable is in no answer, so it is in no digest.
+- **Cells whose author has lost its standing are dropped,** when a config is
+  stored and before each sync request: an unlisted author's, a slot past a
+  shrunken quota, a member's who left an open panel, a banned account's, the
+  removals of someone who no longer holds Manage Messages. This replaces the
+  line in §9 that other members' cells remain on disk until the anchor goes.
+  A device keeps its own account's cells. If an author's standing
+  returns, its cells return from its own device by sync. Until they do, a
+  device that dropped revision 9 will take revision 5 from a peer that only
+  ever had 5; it is corrected when the author's device is next asked.
+- **A cut-short answer names at most sixteen panels:** the one cut in the
+  middle, and those the requester was resuming that found no room. `More` says
+  the rest. A resume point is dropped as soon as an answer from that peer does
+  not name its panel.
+- **The receive limiter is one table per guild.**

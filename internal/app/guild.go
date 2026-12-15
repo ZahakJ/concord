@@ -4984,7 +4984,7 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 	// is read, and one over the limit or the size cap is dropped unread
 	// (panels.go). The fold tolerates the loss; sync makes it good.
 	if m.Kind == panelCellKind {
-		if len(m.Content) > panel.MaxFrameBytes || !s.panelRecv.allow(senderID, m.ChannelID, time.Now()) {
+		if len(m.Content) > panel.MaxFrameBytes || !s.panelRecv.allow(carrierGuild, senderID, m.ChannelID, time.Now()) {
 			s.panelStats.add(1, 0, 0, 0)
 			return
 		}
