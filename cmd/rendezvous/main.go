@@ -65,6 +65,8 @@ Environment:
   CONCORD_TURN_PORT          TURN TCP port (default 3478)
   CONCORD_TURN_ADVERTISE     set to 1 to list the relay at /turn; unset, it
                              answers only /turn?staged=1 (the release probe)
+  CONCORD_TURN_DAILY_GB      relayed gigabytes a UTC day (default 10); past it
+                             no new allocation and the relay leaves /turn
   CONCORD_RELAY_CIRCUIT_BYTES, CONCORD_RELAY_CIRCUIT_DURATION,
   CONCORD_RELAY_MAX_CIRCUITS, CONCORD_RELAY_MAX_RESERVATIONS,
   CONCORD_RELAY_MAX_RESERVATIONS_PER_PEER, CONCORD_RELAY_MAX_RESERVATIONS_PER_IP

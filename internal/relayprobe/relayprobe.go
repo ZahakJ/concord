@@ -189,6 +189,16 @@ func Dial(ctx context.Context, rawURL, user, pass string) (*End, error) {
 		}
 		pc, closer = c, c
 	}
+	return allocate(pc, closer, addr, user, pass)
+}
+
+// DialConn takes an allocation over c, a TCP connection to the relay that is
+// already open (one that has sent something of its own first, say).
+func DialConn(c net.Conn, user, pass string) (*End, error) {
+	return allocate(turn.NewSTUNConn(c), c, c.RemoteAddr().String(), user, pass)
+}
+
+func allocate(pc net.PacketConn, closer io.Closer, addr, user, pass string) (*End, error) {
 	lf := logging.NewDefaultLoggerFactory()
 	lf.DefaultLogLevel = logging.LogLevelDisabled
 	cl, err := turn.NewClient(&turn.ClientConfig{

@@ -205,8 +205,9 @@ for (const t of tests) {
     bin,
     cliBin,
     bootstrap: rdv.bootstrap,
+    gateway: rdv.gateway,
     token,
-    // Peers take base+10…base+14; the rendezvous holds base to base+2.
+    // Peers take base+10…base+14; the rendezvous holds base to base+3.
     portBase: BASE + 10,
     getBrowser,
   });

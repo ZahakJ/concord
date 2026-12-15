@@ -132,7 +132,7 @@ func TestTURNConfigNamesNoThirdParty(t *testing.T) {
 		}
 	}
 
-	off := servers(&turnServer{secret: "s", public: "concord.example", port: "3478", advertise: true})
+	off := servers(proved(&turnServer{secret: "s", public: "concord.example", port: "3478", advertise: true}))
 	check(off)
 	if len(off) != 1 || off[0].URLs[0] != "turn:concord.example:3478?transport=tcp" {
 		t.Fatalf("without a STUN responder /turn should list the relay alone, got %+v", off)
@@ -145,7 +145,7 @@ func TestTURNConfigNamesNoThirdParty(t *testing.T) {
 		t.Fatalf("a node with the responder and no relay should list the responder alone, got %+v", alone)
 	}
 
-	on := servers(&turnServer{secret: "s", public: "concord.example", port: "3478", stunPort: "3479", advertise: true})
+	on := servers(proved(&turnServer{secret: "s", public: "concord.example", port: "3478", stunPort: "3479", advertise: true}))
 	check(on)
 	if len(on) != 2 || on[0].URLs[0] != "stun:concord.example:3479" || on[0].Username != "" {
 		t.Fatalf("with a STUN responder /turn should list it first and without credentials, got %+v", on)

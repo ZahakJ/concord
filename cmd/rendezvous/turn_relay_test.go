@@ -26,34 +26,122 @@ import (
 type relayRig struct {
 	ts   *turnServer
 	url  string // turn:127.0.0.1:port?transport=tcp
+	addr string // 127.0.0.1:port
 	base string // the gateway
 }
 
+type rigOpts struct {
+	advertise  bool
+	budget     int64
+	trustProxy bool
+	now        func() time.Time
+	times      connTimes
+	// self replaces the node's idea of its own address; noCheck skips the
+	// self-check and calls the relay proved.
+	self    func(net.IP) bool
+	noCheck bool
+}
+
 func newRelayRig(t *testing.T, advertise bool) *relayRig {
+	return newRig(t, rigOpts{advertise: advertise})
+}
+
+func newRig(t *testing.T, o rigOpts) *relayRig {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	ts := &turnServer{secret: "test-secret", public: "127.0.0.1", port: port, advertise: advertise}
+	ts := &turnServer{secret: "test-secret", public: "127.0.0.1", port: port, advertise: o.advertise,
+		budget: o.budget, trustProxy: o.trustProxy, now: o.now, connTimes: o.times, self: o.self}
 	if err := ts.start(ln, "concord"); err != nil {
 		t.Fatal(err)
 	}
 	gw := httptest.NewServer(http.HandlerFunc(ts.handleTURNCreds))
 	t.Cleanup(func() { gw.Close(); _ = ts.server.Close(); ts.sw.Close() })
-	return &relayRig{ts: ts, url: "turn:127.0.0.1:" + port + "?transport=tcp", base: gw.URL}
+	r := &relayRig{ts: ts, url: "turn:127.0.0.1:" + port + "?transport=tcp", addr: ln.Addr().String(), base: gw.URL}
+	// As serveTURN does: the node proves its relay before it lists it.
+	ts.checkURL = r.url
+	if o.noCheck {
+		ts.healthy.Store(true)
+		return r
+	}
+	ts.selfCheck(context.Background())
+	if !ts.healthy.Load() {
+		t.Fatal("the relay failed its own self-check")
+	}
+	return r
 }
 
-func (r *relayRig) dial(t *testing.T) *relayprobe.End {
+// dial takes an allocation in room (a fresh one when empty) from 127.0.0.1.
+func (r *relayRig) dial(t *testing.T, room string) *relayprobe.End {
 	t.Helper()
-	user, pass, _ := r.ts.credentials()
-	e, err := relayprobe.Dial(context.Background(), r.url, user, pass)
+	e, err := r.try(room, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.Close)
 	return e
+}
+
+// try takes an allocation in room from the loopback address from (any of
+// 127.0.0.0/8, so a test has as many client addresses as it needs).
+func (r *relayRig) try(room, from string) (*relayprobe.End, error) {
+	if room == "" {
+		room = randomRoom()
+	}
+	user, pass, _ := r.ts.credentials(room)
+	return r.tryCred(user, pass, from, nil)
+}
+
+// tryCred takes an allocation with the given credential from the loopback
+// address from, first writing pre (a PROXY header, say) when it is set.
+func (r *relayRig) tryCred(user, pass, from string, pre []byte) (*relayprobe.End, error) {
+	d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(from)}}
+	c, err := d.Dial("tcp", r.addr)
+	if err != nil {
+		return nil, err
+	}
+	if pre != nil {
+		if _, err := c.Write(pre); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+	}
+	e, err := relayprobe.DialConn(c, user, pass)
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return e, nil
+}
+
+// pair opens a permission from each end towards the other.
+func pair(t *testing.T, a, b *relayprobe.End) {
+	t.Helper()
+	if err := a.Client.CreatePermission(b.Relay.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Client.CreatePermission(a.Relay.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// heard collects what e's allocation receives until it has been quiet for
+// quiet.
+func heard(e *relayprobe.End, quiet time.Duration) []string {
+	var got []string
+	buf := make([]byte, 2048)
+	for {
+		_ = e.Relay.SetReadDeadline(time.Now().Add(quiet))
+		n, _, err := e.Relay.ReadFrom(buf)
+		if err != nil {
+			_ = e.Relay.SetReadDeadline(time.Time{})
+			return got
+		}
+		got = append(got, string(buf[:n]))
+	}
 }
 
 // udpSockets counts this process's UDP sockets (Linux).
@@ -107,6 +195,32 @@ func TestTwoAllocationsOnOneNodeCarryMedia(t *testing.T) {
 	}
 }
 
+// The rendezvous relay's addresses come from 198.18.0.0/15 and never from the
+// member relay's 192.0.2.0/24: a device may hold candidates from both, and an
+// address must never be live on a relay that did not issue it.
+func TestRendezvousRelayAddressesAreItsOwnRange(t *testing.T) {
+	r := newRelayRig(t, true)
+	_, bench, _ := net.ParseCIDR("198.18.0.0/15")
+	room := randomRoom()
+	for i := 0; i < 4; i++ {
+		e := r.dial(t, room)
+		ip := e.Relay.LocalAddr().(*net.UDPAddr).IP
+		if !bench.Contains(ip) || ip.Equal(net.IPv4(198, 18, 0, 0)) {
+			t.Fatalf("relayed address %s is not in 198.18.0.0/15 past its network address", ip)
+		}
+	}
+	// A permission towards the member relay's range is refused, even for an
+	// address the member relay would hand out first.
+	a, err := r.try("", "127.0.0.2") // 127.0.0.1 holds its four
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := a.Client.CreatePermission(&net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 40000}); err == nil {
+		t.Fatal("a permission towards 192.0.2.1 was granted on the rendezvous relay")
+	}
+}
+
 // A relay being proved is not offered to apps: /turn leaves it out until the
 // operator advertises it, and only the probe's question finds it.
 func TestStagedRelayIsProbedButNotListed(t *testing.T) {
@@ -124,11 +238,14 @@ func TestStagedRelayIsProbedButNotListed(t *testing.T) {
 // host itself, not the operator's network, not the internet.
 func TestRelayReachesNothingButAllocations(t *testing.T) {
 	r := newRelayRig(t, true)
-	a, b := r.dial(t), r.dial(t)
+	room := randomRoom()
+	a, b := r.dial(t, room), r.dial(t, room)
 	for _, ip := range []string{
 		"127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "100.64.0.1",
-		"8.8.8.8", "203.0.113.7",
-		"192.0.2.200", // the relay's own range, but nobody's allocation
+		"8.8.8.8", "203.0.113.7", "0.0.0.0", "255.255.255.255", "::1", "fe80::1",
+		"::ffff:127.0.0.1", "64:ff9b::7f00:1",
+		"198.18.255.200", // the relay's own range, but nobody's allocation
+		"192.0.2.200",    // the member relay's range
 	} {
 		if err := a.Client.CreatePermission(&net.UDPAddr{IP: net.ParseIP(ip), Port: 53}); err == nil {
 			t.Errorf("the relay granted a permission towards %s", ip)
@@ -140,46 +257,38 @@ func TestRelayReachesNothingButAllocations(t *testing.T) {
 	if runtime.GOOS == "linux" && udpSockets() != before {
 		t.Fatal("a UDP socket appeared")
 	}
-	// The live allocation is still reachable.
+	// The live allocation of the same room is still reachable.
 	if err := a.Client.CreatePermission(b.Relay.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// A third client cannot put packets into a call it is not part of: an
-// allocation hears only the addresses it has itself opened a permission to,
-// and it opens them from its own authenticated signalling.
+// A third client cannot put packets into a call it is not part of. With a
+// credential for another room it cannot even open a permission towards the
+// call's allocations. With a leaked credential for the call's own room it can,
+// and still nothing arrives: an allocation hears only the addresses it has
+// itself opened a permission to, from its own authenticated signalling.
 func TestStrangerCannotInjectIntoAnAllocation(t *testing.T) {
 	r := newRelayRig(t, true)
-	a, b, stranger := r.dial(t), r.dial(t), r.dial(t)
-	if err := a.Client.CreatePermission(b.Relay.LocalAddr()); err != nil {
+	room := randomRoom()
+	a, b := r.dial(t, room), r.dial(t, room)
+	pair(t, a, b)
+
+	other := r.dial(t, "")
+	if err := other.Client.CreatePermission(b.Relay.LocalAddr()); err == nil {
+		t.Fatal("a client of another room opened a permission towards the call")
+	}
+	leaked := r.dial(t, room)
+	if err := leaked.Client.CreatePermission(b.Relay.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Client.CreatePermission(a.Relay.LocalAddr()); err != nil {
-		t.Fatal(err)
-	}
-	if err := stranger.Client.CreatePermission(b.Relay.LocalAddr()); err != nil {
-		t.Fatal(err)
-	}
-	got := make(chan string, 8)
-	go func() {
-		buf := make([]byte, 1500)
-		for {
-			_ = b.Relay.SetReadDeadline(time.Now().Add(2 * time.Second))
-			n, _, err := b.Relay.ReadFrom(buf)
-			if err != nil {
-				close(got)
-				return
-			}
-			got <- string(buf[:n])
-		}
-	}()
 	for i := 0; i < 5; i++ {
-		_, _ = stranger.Relay.WriteTo([]byte("injected"), b.Relay.LocalAddr())
+		_, _ = other.Relay.WriteTo([]byte("injected"), b.Relay.LocalAddr())
+		_, _ = leaked.Relay.WriteTo([]byte("injected"), b.Relay.LocalAddr())
 	}
 	_, _ = a.Relay.WriteTo([]byte("from the call"), b.Relay.LocalAddr())
 	seen := false
-	for m := range got {
+	for _, m := range heard(b, time.Second) {
 		if m == "injected" {
 			t.Fatal("a stranger's packet reached an allocation that gave it no permission")
 		}
@@ -196,13 +305,9 @@ func TestStrangerCannotInjectIntoAnAllocation(t *testing.T) {
 // not queued.
 func TestRelayHoldsAnAllocationToItsRate(t *testing.T) {
 	r := newRelayRig(t, true)
-	a, b := r.dial(t), r.dial(t)
-	if err := a.Client.CreatePermission(b.Relay.LocalAddr()); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.Client.CreatePermission(a.Relay.LocalAddr()); err != nil {
-		t.Fatal(err)
-	}
+	room := randomRoom()
+	a, b := r.dial(t, room), r.dial(t, room)
+	pair(t, a, b)
 	_, d0, _ := r.ts.sw.Stats()
 	pkt := make([]byte, 1000)
 	start := time.Now()
@@ -224,6 +329,84 @@ func TestRelayHoldsAnAllocationToItsRate(t *testing.T) {
 	}
 }
 
+// The self-check is not a start-up formality. A relay whose data plane goes
+// dead under it leaves /turn at the next check, and comes back at the first
+// check after it carries again.
+func TestSelfCheckUnlistsADeadRelayAndListsItAgain(t *testing.T) {
+	r := newRelayRig(t, true)
+	if _, err := relayprobe.Gateway(context.Background(), r.base, false); err != nil {
+		t.Fatalf("a proved relay is not listed: %v", err)
+	}
+	r.ts.sw.SetDown(true)
+	r.ts.selfCheck(context.Background())
+	for _, staged := range []bool{false, true} {
+		if _, err := relayprobe.Gateway(context.Background(), r.base, staged); !errors.Is(err, relayprobe.ErrNoRelay) {
+			t.Fatalf("a relay that failed its self-check is still listed (staged %v): %v", staged, err)
+		}
+	}
+	r.ts.sw.SetDown(false)
+	r.ts.selfCheck(context.Background())
+	if _, err := relayprobe.Gateway(context.Background(), r.base, false); err != nil {
+		t.Fatalf("a relay that carries again was not listed again: %v", err)
+	}
+}
+
+// The money guard. Past the day's budget the relay takes no new allocation and
+// leaves /turn; a call already up may finish up to a tenth over, and then
+// nothing is carried until the day turns.
+func TestDailyBudgetRefusesAllocationsAndUnlists(t *testing.T) {
+	// The probe carries 2 x 50 x 172 = 17,200 bytes: past the budget, inside
+	// the tenth over it.
+	const budget = 16000
+	r := newRig(t, rigOpts{advertise: true})
+	r.ts.sw.SetDailyBudget(budget) // set after the rig's self-check, which would spend most of it
+	room := randomRoom()
+	x, y := r.dial(t, room), r.dial(t, room)
+	pair(t, x, y)
+
+	user, pass, _ := r.ts.credentials(randomRoom())
+	if _, err := relayprobe.Carry(context.Background(), r.url, user, pass); err != nil {
+		t.Fatalf("the relay did not carry inside its budget: %v", err)
+	}
+	if !r.ts.sw.OverBudget() {
+		t.Fatalf("%d bytes carried against a budget of %d, and not over it", r.ts.sw.Today(), budget)
+	}
+	for _, staged := range []bool{false, true} {
+		if _, err := relayprobe.Gateway(context.Background(), r.base, staged); !errors.Is(err, relayprobe.ErrNoRelay) {
+			t.Fatalf("a relay past its budget is still listed (staged %v): %v", staged, err)
+		}
+	}
+	if e, err := r.try("", "127.0.0.1"); err == nil {
+		e.Close()
+		t.Fatal("a new allocation was granted past the budget")
+	}
+	// The call already up carries a little more, then nothing.
+	for i := 0; i < 30; i++ {
+		_, _ = x.Relay.WriteTo(make([]byte, 172), y.Relay.LocalAddr())
+	}
+	got := len(heard(y, 500*time.Millisecond))
+	if got == 0 || got > 3 {
+		t.Fatalf("%d of 30 datagrams carried past the budget; want the few that fit in a tenth over it", got)
+	}
+	if over := r.ts.sw.Today(); over > budget+budget/10 {
+		t.Fatalf("carried %d bytes against a budget of %d: more than a tenth over", over, budget)
+	}
+}
+
+func TestTurnBudgetSetting(t *testing.T) {
+	if b, err := turnBudget(""); err != nil || b != 10e9 {
+		t.Fatalf("default budget %d %v, want 10 GB", b, err)
+	}
+	if b, err := turnBudget("2.5"); err != nil || b != 2.5e9 {
+		t.Fatalf("2.5 GB gave %d %v", b, err)
+	}
+	for _, bad := range []string{"0", "-1", "NaN", "Inf", "1e9", "ten", "0x10"} {
+		if _, err := turnBudget(bad); err == nil {
+			t.Errorf("CONCORD_TURN_DAILY_GB=%q accepted", bad)
+		}
+	}
+}
+
 // The failure of July 2026, rebuilt: a relay that authenticates, allocates and
 // then delivers nothing between its allocations. Every check that stops at the
 // allocation calls it healthy. The probe must not.
@@ -234,11 +417,12 @@ func TestProbeFailsARelayThatAllocatesAndCarriesNothing(t *testing.T) {
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	ts := &turnServer{secret: "test-secret", public: "127.0.0.1", port: port, advertise: true}
+	ts.healthy.Store(true) // whatever said so: a check that stopped short
 	lf := logging.NewDefaultLoggerFactory()
 	lf.DefaultLogLevel = logging.LogLevelDisabled
 	srv, err := turn.NewServer(turn.ServerConfig{
 		Realm:       "concord",
-		AuthHandler: turn.NewLongTermAuthHandler(ts.secret, lf.NewLogger("turn")),
+		AuthHandler: ts.auth,
 		ListenerConfigs: []turn.ListenerConfig{{
 			Listener:              ln,
 			RelayAddressGenerator: blackHole{},
@@ -263,6 +447,12 @@ func TestProbeFailsARelayThatAllocatesAndCarriesNothing(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "authenticated and allocated twice") {
 		t.Fatalf("the failure does not say what happened: %v", err)
+	}
+	// And the node's own self-check, pointed at it, does not list it.
+	ts.checkURL = "turn:" + ln.Addr().String() + "?transport=tcp"
+	ts.selfCheck(context.Background())
+	if ts.listed(false) || ts.listed(true) {
+		t.Fatal("a relay that carries nothing passed the self-check")
 	}
 }
 
@@ -307,7 +497,6 @@ func TestRelayCost(t *testing.T) {
 	}
 	defer ts.server.Close()
 	url := "turn:127.0.0.1:" + port + "?transport=tcp"
-	user, pass, _ := ts.credentials()
 
 	var m0, m1 runtime.MemStats
 	runtime.GC()
@@ -315,12 +504,16 @@ func TestRelayCost(t *testing.T) {
 	g0 := runtime.NumGoroutine()
 	const calls = 30
 	var ends [][2]*relayprobe.End
+	r := &relayRig{ts: ts, url: url, addr: ln.Addr().String()}
 	for i := 0; i < calls; i++ {
-		a, err := relayprobe.Dial(context.Background(), url, user, pass)
+		// Each call from an address of its own, under the per-address caps.
+		user, pass, _ := ts.credentials(randomRoom())
+		from := fmt.Sprintf("127.0.%d.%d", 1+i/200, 1+i%200)
+		a, err := r.tryCred(user, pass, from, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := relayprobe.Dial(context.Background(), url, user, pass)
+		b, err := r.tryCred(user, pass, from, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1686,35 +1686,57 @@ trade is moving one piece of metadata from "any stranger with a link" to "the
 one node you already bootstrap through". Credentials are time-windowed HMACs
 derived from a shared secret, so the secret itself never ships to a client.
 
-Concord implements this. It is off on the reference deployment, and the reason is
-measured rather than theoretical:
+Concord implements this, and its history is the reason for its shape.
 
-> A TURN relay cannot work on fly.io. A TURN server hands each client an
-> ephemeral *relayed transport address* on the relay host and advertises it. When
-> two clients both relay, packets must travel to those advertised addresses,
-> which means the relay sends to its own public address and needs the platform's
-> edge to hairpin them back. Measured against the live deployment: packets
-> between two allocations on the same machine are dropped, because fly's edge
-> does not hairpin UDP back to the advertised public IP. The relay
-> authenticates, allocates, reports success, and carries nothing.
+> In July 2026 the relay on the reference deployment (fly.io) authenticated,
+> allocated, reported success, and carried nothing. An ordinary TURN server
+> hands each client a relayed transport address on the host and advertises it.
+> When both ends of a call relay through the same server, each sends to the
+> other's relayed address, so the server sends a packet from one of its own
+> ports to its own public address and needs the network in front of it to bring
+> the packet back. Fly's edge does not. Allocating involves no such packet, so
+> every check that stopped at the allocation called the relay healthy.
 
-This failed in the worst possible way before it was understood, and the shape of
-that failure is why the code now behaves as it does. With no relay address
-configured, the old default advertised `0.0.0.0`; allocation *succeeded*; clients
-were handed `0.0.0.0:port` as their relayed address, a place nothing can send
-anything. Because allocation succeeded, the credential endpoint reported a relay
-as available, so the app forced relay-only transport for guest meetings and for
-"hide my IP". Those calls then had one candidate and it was useless. Chat kept
-working, because chat is libp2p rather than WebRTC, while audio never arrived and
-shared screens stayed black.
+The relay was switched off, and calls connected directly. Before that it had
+failed once already, worse: with no relay address configured it advertised
+`0.0.0.0`, allocation succeeded, the app forced relay-only transport for guest
+meetings and "hide my IP", and those calls had one useless candidate. Chat kept
+working, because chat is libp2p rather than WebRTC; audio never arrived.
 
-So the relay now **refuses to start** unless it can produce a routable relay
-address, resolving the deployment's own public hostname when it has not been told
-its IP explicitly. The trade is stated in the code, and here:
+The relay now removes the packet that needs the hairpin
+([CALL-RELAY.md](CALL-RELAY.md)). In a Concord call both ends allocate on the
+same node, because each asks the rendezvous it bootstraps through. So an
+allocation's relayed address is a queue in the relay's own process, the in-memory
+switch the member relay already used (§9.3), and a packet from one allocation to
+another never leaves it. The addresses come from 198.18.0.0/15, which no device
+can reach any other way. The relay binds no relayed socket and has no code path
+that sends to an IP address, so "no open relay" and "no pivot into the operator's
+network" are properties of the program rather than filters that must stay
+complete. A relay on a laptop, behind a NAT, or behind a proxy edge behaves as one
+on a host with a public address.
 
-> A dead relay is worse than no relay. No relay means calls connect directly:
-> you lose IP privacy, which is a real loss, but a working call beats a private
-> one that cannot carry sound.
+Two rules carry the lesson of July. **A dead relay is worse than no relay**: no
+relay means calls connect directly, which loses IP privacy and keeps the call;
+a dead relay that is listed silences every call that needs it. And **no check
+may stop short of carrying bytes**. The node proves its relay to itself at start
+and every ten minutes, two allocations through its own listener with datagrams
+both ways, and `/turn` lists the relay only while that passes. A new relay is
+staged: it is listed only when the operator sets `CONCORD_TURN_ADVERTISE=1`,
+after `scripts/release-rendezvous.sh relay --staged` has carried bytes through
+the real edge from outside. A release with a built-in rendezvous runs the same
+probe against every relay that rendezvous lists, with no way to waive it. The
+reference deployment does not run the relay yet; CALL-RELAY.md lists, in order,
+what is proved on the host before it does.
+
+A credential names a room, a random token the two ends of one peer connection
+share, and the relay connects only allocations of one room, four at most. It must
+be first used within five minutes of being issued and then lasts the call, up to
+twelve hours. The relay holds each allocation to 512 kbit/s, itself to 8 Mbit/s
+and 64 allocations, each client address to eight connections and four
+allocations, and itself to a daily byte budget (10 GB by default), past which it
+takes no new allocation and leaves `/turn`. What the operator of a relaying
+rendezvous learns, and what "hide my IP" therefore means, is tabled in
+CALL-RELAY.md: hidden from the people in the call, not from the relay.
 
 When no media relay is available, calls connect directly. The privacy page
 leaves "hide my IP" as a preference — greying it out locked the switch, and
@@ -1723,11 +1745,6 @@ a connected rendezvous is not a media relay. Creating a meeting, and the guest
 page, warn the same way. Joining a call does not toast "no relay". If they
 asked to hide their IP and TURN is missing, the app says so once. Nothing
 silently pretends.
-
-**If IP-private calls matter to you**, host the relay on a machine that owns its
-public IP, any small VPS, and point the TURN settings at it. That is the whole
-fix: privacy or connectivity, decided by whether your host will let a relay be a
-relay.
 
 One more note about outbound contact during a call. Two peers behind NAT need
 each side's external address, and a browser only learns that from a STUN server.
@@ -2494,7 +2511,7 @@ Security claims are meaningless without a stated adversary.
 | **A removed member watching the roster** | Commits are signed but not encrypted, and a former member still knows the group identifier, so they can keep observing membership churn. Content stays sealed (§7.6). |
 | **The `contacts` table grows and is never pruned** | One row per peer ID ever seen. Only unverified rows are ever deleted, and this is the same mechanism that lets strangers reach you at all. |
 | **Concurrent membership commits do not merge** | One branch loses and its members recover by re-admission (§7.5). |
-| **A call reveals your IP unless a relay carries it** | And on some hosts a relay cannot work at all (§9.2). Guest meetings are the case that most needs one. A member relay (§9.3) carries calls that cannot connect directly, but it is one of the two parties and so learns both IPs; it hides nothing from them. |
+| **A call reveals your IP unless a relay carries it** | The rendezvous relay (§9.2) hides it from the other party, not from the relay's operator. Guest meetings are the case that most needs one. A member relay (§9.3) carries calls that cannot connect directly, but it is one of the two parties and so learns both IPs; it hides nothing from them. |
 | **Push notifications require trusting the node** | The push bridge holds Apple/Google credentials; wakes are contentless and keyed by opaque tag, but that node stops being commodity infrastructure. Self-hosting without push is fully supported. |
 | **Your passphrase is the at-rest anchor** | Configure convenience auto-unlock and at-rest encryption no longer protects you from someone who compromises that machine. |
 | **A rendezvous that serves a browser guest a modified page** | The guest leg is sealed between the guest page and the host, but the rendezvous serves that page. An altered copy could read what that guest sees and says in the meeting. Booking's seal holds only against a node that reads without rewriting (§10.3). |

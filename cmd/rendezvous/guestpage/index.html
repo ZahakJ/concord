@@ -1555,6 +1555,10 @@
           addMsg("", "Couldn't use your microphone — allow mic access and try again.", true);
           return;
         }
+        // Fresh call servers for this call: a relay credential must be first
+        // used within minutes of being issued (cmd/rendezvous/turn.go), and a
+        // guest may sit on this page far longer than that before joining.
+        await loadIce();
         inCall = true;
         buildChain();
         applyMicLive();

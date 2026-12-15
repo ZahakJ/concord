@@ -97,3 +97,24 @@ func TestFetchIceSaysWhyTheListIsEmpty(t *testing.T) {
 		t.Errorf("nothing listening: status %q, want unreachable", cfg.Status)
 	}
 }
+
+// A release asks /turn and nothing else; the development switch asks for the
+// staged relay, which no release does.
+func TestFetchIceStagedSwitch(t *testing.T) {
+	var asked atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Store(r.URL.RequestURI())
+		_, _ = w.Write([]byte(`{"iceServers":[{"urls":["stun:rv.example:3478"]}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("CONCORD_DEV_STAGED_RELAY", "")
+	fetchIce(context.Background(), srv.URL)
+	if got := asked.Load(); got != "/turn" {
+		t.Fatalf("a release asked %v", got)
+	}
+	t.Setenv("CONCORD_DEV_STAGED_RELAY", "1")
+	fetchIce(context.Background(), srv.URL)
+	if got := asked.Load(); got != "/turn?staged=1" {
+		t.Fatalf("the staged switch asked %v", got)
+	}
+}

@@ -1,14 +1,14 @@
 # The call relay
 
-A design, with a spike. It gives every call a relay that carries media when
-the two networks defeat a direct path, starting with the case that has none
-today: two phones.
+A design, with slices 1 and 2 built. It gives every call a relay that carries
+media when the two networks defeat a direct path, starting with the case that
+has none today: two phones.
 
 It builds on docs/CALL-API.md (the call layer and its fallback order) and
 docs/DESIGN.md §9.2 and §9.3 (why the rendezvous's relay is off on the
-reference deployment, and the member relay). The spike is on the branch
-`call-relay-spike`; nothing in it is deployed and nothing here is on `main`
-but this page.
+reference deployment, and the member relay). Slices 1 and 2 are on the branch
+`call-relay`, built on the spike (`call-relay-spike`); nothing of it is
+deployed. "The build" below says what was settled while building them.
 
 ## Ground rules
 
@@ -234,10 +234,10 @@ that is not a live allocation, or larger than 2 KiB. Nothing is queued to
 smooth a burst; a relay that queued would add the queue to every packet's
 delay.
 
-The rendezvous relay draws its addresses from 198.18.0.0/15 only, never from
-192.0.2.0/24. The member relay uses the latter, a device may hold candidates
-from both, and an address must never be live on a relay it was not issued by.
-(The spike shares one pool; slice 1 separates them.)
+The rendezvous relay draws its addresses from 198.18.0.0/15 only (from
+198.18.0.1), never from 192.0.2.0/24. The member relay uses the latter
+(192.0.2.1 to .254, wrapping within it), a device may hold candidates from
+both, and an address must never be live on a relay it was not issued by.
 
 Removed with the old generator: the search for a routable relay address, the
 refusal to start without one, the filter on private peer addresses and
@@ -434,7 +434,58 @@ done; the relay is not deployed.
    again without `--staged`, and the next release picks the relay up through
    the guard.
 
-## The spike
+## The build
+
+Branch `call-relay`: the spike, then slices 1 and 2. What was decided while
+building them, where this page left it open or said otherwise:
+
+- **pion/turn 4.1.3, not 4.1.4.** 4.1.4's only change is a move to
+  pion/transport/v4, which the pion/ice in the tree (through pion/webrtc)
+  cannot build against. 4.1.3 has the allocation callbacks and the quota
+  handler (both from 4.1.0) and the fix for stale nonces in ChannelBind. No
+  advisory names pion/turn v4; the one against pion/stun v3 (GHSA-34rh-wp3j-6cxc,
+  a panic on a malformed XOR-MAPPED-ADDRESS, fixed in 3.1.5) is already met by
+  the tree's 3.1.7.
+- **The credential.** The username is `<begin-by>:<room>`, the password the
+  HMAC over it, as before. `auth` accepts it on every request until twelve
+  hours after issue; the quota handler, asked only on Allocate, refuses it
+  after five minutes. So a refresh, a permission or a channel bind keeps
+  working for a call that began in time, and nothing new begins with a stale
+  credential. The relay also ends each allocation at its credential's
+  ceiling.
+- **The room in the switch.** The quota handler reserves a place in the room
+  and under the client's address, and the allocation-created callback binds
+  the new allocation to it. A permission is granted only from the asker's own
+  bound allocation to another bound allocation of the same room; a packet is
+  delivered only between two of one room. An allocation with no reservation
+  is closed.
+- **Credentials with no room** (open question 2): `/turn` without `room=`
+  mints one in a room of its own making (`u` and 64 random bits), counted
+  apart, two allocations at most. All such allocations pair with each other,
+  since today's two ends each ask on their own, and never with a scoped room.
+  They come out of a second budget per address, ten and then one every thirty
+  seconds; past it `/turn` still answers and leaves the relay out.
+- **The budget's edge.** At the daily budget the relay takes no new
+  allocation and leaves `/turn` (staged or not). Calls already up may go on
+  to a tenth over it; then the switch carries nothing until midnight UTC. So
+  a month costs at most 1.1 times the budget a day, and a call is not cut the
+  moment the budget is reached.
+- **The PROXY header** is version 2, read only behind fly (as
+  `cmd/rendezvous/clientip.go` trusts the edge's HTTP header). There, a
+  connection without one is refused unless it comes from the node itself
+  (loopback: the self-check). Off fly no header is read; one sent by a client
+  is the start of a malformed stream.
+- **Answers to a client that has not authenticated** come out of a budget per
+  address, twenty and then two a second, over TCP already: past it the
+  connection is cut. Over UDP (slice 3) the same budget is the amplification
+  guard.
+- **The guest page** fetches `/turn` again when the guest joins the call, so
+  a guest who waits on the page longer than five minutes still begins in time.
+- **The development switch** is `CONCORD_DEV_STAGED_RELAY=1` in a core's
+  environment: it asks `/turn?staged=1`. The browser suite's rendezvous runs
+  its relay staged, and `voice-rendezvous-relay` uses the switch.
+
+### The spike
 
 Branch `call-relay-spike`, one commit on top of `main`. It is slice 1 without
 the separate address range, the periodic self-check and the daily budget.
@@ -475,8 +526,8 @@ browsers, relay-only, RTP counted both ways.
 switch; begin-within-five-minutes; limits per client address with the PROXY
 header; connection limits and timeouts; the shorter queue. The room rule
 needs to know which client an allocation belongs to. The TURN library in the
-tree (4.0.2) does not say; its 4.1.4 has the allocation callbacks that do, so
-this slice carries that upgrade.
+tree (4.0.2) does not say; 4.1 has the allocation callbacks that do, so this
+slice carries that upgrade (to 4.1.3: see "The build").
 Tests: a credential for one room cannot open a permission into another; a
 fifth allocation in a room is refused; a credential first used after five
 minutes is refused and one in use at six minutes still refreshes; a ninth
@@ -524,6 +575,11 @@ direct call.
 relay host.
 
 ## What only the owner can decide
+
+Decided by the owner on 2026-12-15: the daily budget is 10 GB; the region stays
+`iad`; video through the relay is capped at 512 kbit/s, voice first; a separate
+host is not wanted; and an ordinary guild call may fall back to the rendezvous
+relay without asking. The proposals as they were put:
 
 1. **The daily budget.** Ten gigabytes a day is proposed: at most about
    6 USD a month if it were spent in full every day, and cents in ordinary

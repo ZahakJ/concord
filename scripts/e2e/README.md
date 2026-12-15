@@ -30,7 +30,7 @@ run `npm --prefix frontend run build` yourself.
 |---|---|---|
 | `E2E_BIN` | built | Use this `concord-web` binary instead of building one |
 | `E2E_RENDEZVOUS_BIN` | built | Same for the rendezvous |
-| `E2E_BASE_PORT` | `47300` | Rendezvous on this port and the next; peers on base+10 to base+14 |
+| `E2E_BASE_PORT` | `47300` | Rendezvous on this port to base+3 (libp2p, guest gateway, WebSocket door, staged call relay); peers on base+10 to base+14 |
 | `CHROMIUM` | `/usr/bin/chromium` | Browser executable. When it does not exist, the browser playwright-core downloaded is used |
 | `BROWSER` | `chromium` | `webkit` runs the specs in WebKit, the iPhone engine (`npx playwright install webkit` first). Specs that need a fake camera or microphone stay Chromium-only |
 | `PLAYWRIGHT_CORE` | | Where to find `playwright-core` (see below) |

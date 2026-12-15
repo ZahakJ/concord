@@ -137,13 +137,25 @@ func noIce(status string) IceConfig {
 	return IceConfig{IceServers: []IceServer{}, Status: status}
 }
 
+// icePath is what the gateway is asked. CONCORD_DEV_STAGED_RELAY=1 asks for
+// the relay a rendezvous runs and does not list yet (/turn?staged=1): a
+// development switch, for proving a staged relay with real calls before the
+// operator advertises it (docs/CALL-RELAY.md, proving step 4). No release
+// sets it.
+func icePath() string {
+	if os.Getenv("CONCORD_DEV_STAGED_RELAY") == "1" {
+		return "/turn?staged=1"
+	}
+	return "/turn"
+}
+
 // fetchIceOnce is one request. ok: servers is the gateway's list. Otherwise
 // final says whether the answer was the gateway's own (it offers none) or
 // trouble that another try may get past.
 func fetchIceOnce(ctx context.Context, base string) (servers []IceServer, final, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, iceFetchTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/turn", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+icePath(), nil)
 	if err != nil {
 		return nil, true, false
 	}
