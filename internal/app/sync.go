@@ -1407,6 +1407,16 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 				refused++
 				continue
 			}
+			// A room mirrored from Discord takes rows from its bridge and the
+			// owner only, by this lane as by the live one (mirrorOnlyRefuses):
+			// a member's own disk is otherwise a way into the room for any
+			// device that catches up from it. A row already held keeps its
+			// place and its updates.
+			if s.mirrorOnlyRefuses(guildID, chID, accountFingerprintOf(m.Sender), m.Sent) {
+				if _, held, err := s.store.MessageByID(m.ID); err != nil || !held {
+					continue
+				}
+			}
 			// An origin is kept from a relay only when it proves itself.
 			s.screenOrigin(guildID, &m, false)
 			accepted = append(accepted, m)
