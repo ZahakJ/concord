@@ -5605,6 +5605,22 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.ClearCallLog()
 	case "MessageVersions":
 		return b.MessageVersions(argStr(args, 0), argStr(args, 1))
+	case "PanelCreate":
+		return b.PanelCreate(argStr(args, 0), argStr(args, 1))
+	case "PanelConfigure":
+		return nil, b.PanelConfigure(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "PanelAddItem":
+		return b.PanelAddItem(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "PanelUpdateItem":
+		return nil, b.PanelUpdateItem(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
+	case "PanelRemoveItem":
+		return nil, b.PanelRemoveItem(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3))
+	case "Panel":
+		return b.Panel(argStr(args, 0), argStr(args, 1))
+	case "ChannelPanels":
+		return b.ChannelPanels(argStr(args, 0))
+	case "PanelItemVersions":
+		return b.PanelItemVersions(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3))
 	case "RevealDeleted":
 		return b.RevealDeleted(argStr(args, 0), argStr(args, 1))
 	case "PurgeMessages":
