@@ -50,6 +50,10 @@ type requestMeta struct {
 	Owner   bool
 	Sender  string
 	Channel string
+	// Ticket and Socket let a command answer later (agent_async.go); both
+	// are "" when it cannot.
+	Ticket string
+	Socket string
 }
 
 type requestMetaKey struct{}
@@ -69,11 +73,15 @@ func metaEnv(ctx context.Context) []string {
 	if m.Owner {
 		owner = "yes"
 	}
-	return []string{
+	env := []string{
 		"CONCORD_AGENT_SENDER_IS_OWNER=" + owner,
 		"CONCORD_AGENT_SENDER=" + envID(m.Sender),
 		"CONCORD_AGENT_CHANNEL=" + envID(m.Channel),
 	}
+	if m.Ticket != "" && m.Socket != "" {
+		env = append(env, "CONCORD_AGENT_TICKET="+envID(m.Ticket), "CONCORD_AGENT_POST_SOCKET="+m.Socket)
+	}
+	return env
 }
 
 func envID(s string) string {

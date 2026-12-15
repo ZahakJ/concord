@@ -23,7 +23,8 @@ An agent (`concord agent`, docs/BOTS.md) is a bot like these and a member
 like any other: it answers @mentions in every channel it is in. Its owner may
 turn a channel off or to their own @mentions, which only narrows that. An
 existing bot can be adopted as an agent with its account kept
-(`concord agent pair --adopt`). The agent calls in the table are human only
+(`concord agent pair --adopt`). Its runtime may answer later, through
+the agent's own socket and under the same rules as an answer at once. The agent calls in the table are human only
 because they are the owner steering their agent, not because an agent is less
 of a member.
 

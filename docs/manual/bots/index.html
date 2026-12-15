@@ -346,6 +346,32 @@ Message:
 text, where a member could type a line that looks the same:</p>
 <div class="table"><table><thead><tr><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td><code>CONCORD_AGENT_SENDER_IS_OWNER</code></td><td><code>yes</code> when the sender is the agent's owner, else <code>no</code></td></tr><tr><td><code>CONCORD_AGENT_SENDER</code></td><td>the sender's fingerprint</td></tr><tr><td><code>CONCORD_AGENT_CHANNEL</code></td><td>the id of the channel the reply goes to</td></tr></tbody></table></div>
 <p>Whatever it prints is the reply. A non-zero exit, or no output, posts nothing.</p>
+<h4 id="answering-later"><a class="anchor" href="#answering-later" aria-hidden="true">#</a>Answering later</h4>
+<p>A command of your own need not answer within the two minutes. Each request
+also gets, in its environment, <code>CONCORD_AGENT_TICKET</code> and
+<code>CONCORD_AGENT_POST_SOCKET</code>: a ticket for that one request, and a Unix socket
+in a directory only you can read. Whatever holds the ticket can post the
+answer later by writing a bot protocol line to the socket:</p>
+<pre><code>{&quot;cmd&quot;:&quot;send&quot;,&quot;ticket&quot;:&quot;…&quot;,&quot;text&quot;:&quot;Done: the build passed.&quot;}</code></pre>
+<p>The agent answers <code>{&quot;type&quot;:&quot;sent&quot;}</code> or <code>{&quot;type&quot;:&quot;error&quot;,&quot;error&quot;:&quot;…&quot;}</code>. The
+ticket decides where the post goes: the request's channel, as a reply to its
+message. A line cannot name another channel, another message or another
+sender, and <code>send</code> is the only command taken there.</p>
+<p>A later answer is held to every rule a reply on standard output is, checked
+when it is posted, not when it was asked:</p>
+<ul>
+<li>not after a revoke (the socket closes when the agent stops), and not where
+its owner has since turned the channel <strong>Off</strong>, or to <strong>Answers me</strong> when
+the request was a member's;</li>
+<li>not in a chat its owner is no longer in;</li>
+<li>the member's own caps (20 each, 60 for all members together, per 10
+minutes) count each post;</li>
+<li>one ticket posts at most 5 times and lasts an hour, and one channel takes
+at most 20 later answers per 10 minutes, so a runtime that runs away cannot
+flood it;</li>
+<li>its text is defused like any reply.</li>
+</ul>
+<p>The presets never answer later: they have no tools to do it with.</p>
 <p>A command that can act (run a tool, touch a file, call out) must decide that
 from <code>CONCORD_AGENT_SENDER_IS_OWNER</code>, in its own code, and never from what the
 model says: everything after <code>Message:</code> is text from a stranger, and no tool
