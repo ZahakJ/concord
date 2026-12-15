@@ -4,16 +4,15 @@
 // stays silent. A plain message used to sound nowhere, even in a channel set
 // to "All messages", which is how a phone "couldn't hear messages".
 //
-// The cues are read off every buffer source the page starts: each sound in
-// lib/sounds.js is its own rendered file, and its decoded buffer carries the
-// cue's name.
+// The tones are read off every oscillator the page starts: each sound in
+// lib/sounds.js has its own first pitch.
 import { test } from "../harness.mjs";
 
-const SEND = "send";
-const MESSAGE = "message";
-const MENTION = "mention";
-const DM = "dm";
-const ARRIVE = "arrive"; // "Blip on every message"
+const SEND = 1320;
+const MESSAGE = 659.25;
+const MENTION = 880;
+const DM = 587.33;
+const ARRIVE = 523.25; // "Blip on every message"
 
 test("phone: send is silent; a message elsewhere or in the background sounds, the open channel does not", async ({
   world,
@@ -32,9 +31,9 @@ test("phone: send is silent; a message elsewhere or in the background sounds, th
   const a = await alice.open({ viewport: "phone" });
   await a.ctx.addInitScript(() => {
     window.__tones = [];
-    const start = AudioBufferSourceNode.prototype.start;
-    AudioBufferSourceNode.prototype.start = function (...x) {
-      if (this.buffer?.concordCue) window.__tones.push(this.buffer.concordCue);
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (...x) {
+      window.__tones.push(Math.round(this.frequency.value * 100) / 100);
       return start.apply(this, x);
     };
   });
