@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"github.com/ZahakJ/concord/internal/identity"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -269,12 +271,41 @@ func feedSync(t *testing.T, s *Service, guildID, channelID string, m domain.Mess
 	if err != nil {
 		t.Fatalf("marshal sync payload: %v", err)
 	}
-	ct, err := s.mls.Encrypt(s.ctx, g.GroupID, raw)
+	ct, err := syncTwin(t, s).Encrypt(s.ctx, g.GroupID, raw)
 	if err != nil {
 		t.Fatalf("encrypt sync payload: %v", err)
 	}
 	s.applySyncPayload(guildID, g.GroupID, ct, s.Fingerprint())
 }
+
+// syncTwin is an MLS engine on a copy of s's group state, standing in for
+// another device of the same account: what it seals, s opens. A device does
+// not open what it sealed itself, since it deletes the key of a generation as
+// it seals with it, so the harness cannot feed s its own frames. One twin is
+// kept for the life of the test, so its frames follow one another.
+func syncTwin(t *testing.T, s *Service) mls.Engine {
+	t.Helper()
+	if e, ok := syncTwins.Load(s); ok {
+		return e.(mls.Engine)
+	}
+	src, err := mlsDirIn(s.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(src)); err != nil {
+		t.Fatalf("copy group state: %v", err)
+	}
+	e, err := mls.NewPersistent(s.myCredential, deriveMLSSigningKey(s.id), dir)
+	if err != nil {
+		t.Fatalf("open the twin engine: %v", err)
+	}
+	syncTwins.Store(s, e)
+	t.Cleanup(func() { syncTwins.Delete(s); _ = e.Close() })
+	return e
+}
+
+var syncTwins sync.Map
 
 func TestDeviceLabelIsCleanedAndCapped(t *testing.T) {
 	if got := cleanDeviceLabel(strings.Repeat("x", 100)); len(got) != 32 {

@@ -533,6 +533,9 @@ func (ls *LeafSecret) ApplicationKey(generation uint32) ([]byte, error) {
 	secret := ls.applicationRatchetSecret
 	if uint64(generation) < ls.generation {
 		if cached, ok := ls.secretCache[generation]; ok {
+			if cached.application == nil {
+				return nil, fmt.Errorf("generation %d already used for leaf %d", generation, ls.leafIndex)
+			}
 			secret = cached.application
 		} else {
 			return nil, fmt.Errorf("application key for generation %d not in cache", generation)
@@ -567,6 +570,9 @@ func (ls *LeafSecret) ApplicationNonce(generation uint32) ([]byte, error) {
 	secret := ls.applicationRatchetSecret
 	if uint64(generation) < ls.generation {
 		if cached, ok := ls.secretCache[generation]; ok {
+			if cached.application == nil {
+				return nil, fmt.Errorf("generation %d already used for leaf %d", generation, ls.leafIndex)
+			}
 			secret = cached.application
 		} else {
 			return nil, fmt.Errorf("application nonce for generation %d not in cache", generation)
@@ -724,8 +730,40 @@ func (ls *LeafSecret) MarkGenerationUsed(gen uint32, handshake bool) error {
 			return fmt.Errorf("replay detected: generation %d already processed for leaf %d", gen, ls.leafIndex)
 		}
 		ls.usedApplicationGenerations[gen] = struct{}{}
+		ls.ConsumeApplication(gen)
 	}
 	return nil
+}
+
+// Concord addition (see THIRD-PARTY-NOTICES.md).
+//
+// ConsumeApplication is called once generation gen's application message has
+// been sealed by its sender or opened by a receiver, after its key and nonce
+// were derived. It deletes the application ratchet secret of gen.
+//
+// ratchetTo stops AT the generation it is asked for, so without this the
+// secret of the last message sent or read stayed the ratchet's current one,
+// in memory and in the stored state, until the next message from that sender
+// moved the ratchet on. A copy of the stored state opened that message, and a
+// device that restarted took a replay of it (the record of used generations
+// is kept in memory only). RFC 9420 9.2: a key is deleted as soon as it has
+// been used.
+//
+// If gen is the current generation the ratchet moves one step, exactly as
+// the next message would move it: the handshake secret of gen goes to the
+// in-memory window like that of any generation moved past, and the
+// application secret of gen is zeroed there. If gen is a past generation
+// read late from the window, its application secret is zeroed in place.
+func (ls *LeafSecret) ConsumeApplication(gen uint32) {
+	if uint64(gen) == ls.generation && gen != ^uint32(0) {
+		if err := ls.ratchetTo(gen + 1); err != nil {
+			return
+		}
+	}
+	if cached, ok := ls.secretCache[gen]; ok && cached.application != nil {
+		cached.application.SecureZero()
+		cached.application = nil
+	}
 }
 
 // SetSequenceNumber sets the sequence number.

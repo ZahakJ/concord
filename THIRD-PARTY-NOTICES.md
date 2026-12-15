@@ -163,6 +163,16 @@ come from. No family in the set declares a Reserved Font Name.
     change cannot load the newer form. Tests:
     `internal/crypto/mls/forwardsecrecy_test.go`,
     `secrettree/deletion_test.go`. Intended to go upstream.
+  - `secrettree/secret_tree.go` (`ConsumeApplication`) and
+    `framing/private_message.go`: a generation's application ratchet secret
+    is deleted when its message has been sealed or opened. Upstream's ratchet
+    stops at the generation it is asked for, so the secret of the last
+    message each sender sent stayed the current one, in memory and in the
+    stored state, until that sender's next message: a copy of the stored
+    state opened that message, and a device that restarted took a replay of
+    it, the record of used generations being kept in memory only. Tests:
+    `secrettree/deletion_test.go` (`TestAConsumedGenerationIsDeletedAtOnce`),
+    `internal/crypto/mls/model_test.go`. Intended to go upstream.
   - Removed `interop/server` and `interop/testrunner` (upstream's cross-library
     interop harness, which Concord does not build).
 
