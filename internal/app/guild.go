@@ -50,10 +50,6 @@ type inviteCode struct {
 	OwnerID   string   `json:"p"`           // owner libp2p peer ID
 	OwnerAddr []string `json:"a"`           // owner dialable multiaddrs
 	Bootstrap []string `json:"b,omitempty"` // rendezvous/relay multiaddrs
-	// BotToken makes the code a bot invite (BOT-ACCESS.md §7): whoever
-	// redeems it is marked a bot before it is admitted. Carried only by a CB1
-	// code (botinvite.go), which builds without the feature refuse.
-	BotToken string `json:"-"`
 }
 
 // inviteRequest is sent by a joiner over the invite stream. It carries the
@@ -977,6 +973,11 @@ func (s *Service) JoinViaInvite(code string) (domain.Guild, error) {
 	if g, ok := s.healthyMembership(ic.GuildID); ok {
 		return s.redeemInvite(ic, &g)
 	}
+	// A bot invite carries its token to the owner's device (botinvite.go).
+	if tok := botInviteToken(strings.TrimSpace(code)); tok != "" {
+		var block *personalBlock
+		return s.redeemInviteBody(ic, nil, nil, &block, tok)
+	}
 	return s.joinViaInviteLocked(ic)
 }
 
@@ -1134,11 +1135,11 @@ func (s *Service) redeemInvite(ic inviteCode, held *domain.Guild) (domain.Guild,
 // and returning what the host said about the persona.
 func (s *Service) redeemInviteAs(ic inviteCode, held *domain.Guild, pers *personalRequest) (domain.Guild, *personalBlock, error) {
 	var block *personalBlock
-	g, err := s.redeemInviteBody(ic, held, pers, &block)
+	g, err := s.redeemInviteBody(ic, held, pers, &block, "")
 	return g, block, err
 }
 
-func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *personalRequest, blockOut **personalBlock) (domain.Guild, error) {
+func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *personalRequest, blockOut **personalBlock, botToken string) (domain.Guild, error) {
 	// Every join path ends here, so the guild id is checked here too (a held
 	// or already-known guild is always admitted; see admitsInviteGuild).
 	if held == nil && !s.admitsInviteGuild(ic.GuildID) {
@@ -1163,7 +1164,7 @@ func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *pers
 	}
 	reqBytes, _ := json.Marshal(inviteRequest{
 		GuildID: ic.GuildID, KeyPackage: kp, Credential: s.myCredential,
-		Profile: s.selfWireProfile(), Probe: probe, Personal: pers, BotToken: ic.BotToken,
+		Profile: s.selfWireProfile(), Probe: probe, Personal: pers, BotToken: botToken,
 	})
 
 	// Generous timeout: a relayed/hole-punched dial to a NAT'd owner can take a
