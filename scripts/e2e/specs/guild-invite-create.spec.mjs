@@ -1,7 +1,7 @@
 // The two guild dialogs, Invite people and Create a guild, in both themes on
 // a desktop and a phone. Copy invite puts a readable invitation on the
-// clipboard (lib/invitetext.js) with no link in it; Copy beside the code puts
-// the bare code; a friend pastes the whole invitation into Join and is in.
+// clipboard (lib/invitetext.js) with no link in it, and is the only Copy; a
+// friend pastes the whole invitation into Join and is in.
 // Both dialogs pass the layout audit, and the screenshots are kept.
 import { test, sleep } from "../harness.mjs";
 import { auditLayout } from "../layoutaudit.mjs";
@@ -62,8 +62,9 @@ test("guild dialogs: invite copies the invitation, create is compact, both lay o
       assert.ok(text.startsWith("Join Lantern Makers on Concord: CI1"));
       assert.ok(text.endsWith(JOIN_HINT));
       assert.doesNotMatch(text, /https?:|www\.|:\/\//i, "no link in the invitation");
-      const bare = await clip(page, () => dlg.getByRole("button", { name: "Copy code" }).click());
-      assert.equal(bare, code, "Copy beside the code copies the bare code");
+      // One way to copy, and no troubleshooting link in the sheet.
+      assert.equal(await dlg.getByRole("button", { name: /^Cop(y|ied)\b/ }).count(), 1, "Copy invite is the only Copy");
+      assert.equal(await dlg.getByText("Can people reach me?").count(), 0, "the reach check lives in Connection");
       invitation = text;
       await a.closeModals().catch(() => {});
 

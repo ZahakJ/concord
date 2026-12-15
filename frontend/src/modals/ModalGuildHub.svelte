@@ -59,10 +59,8 @@
           {#each grp.items as it (it.kind)}
             <button class="row" class:danger={grp.danger} onclick={() => openPanel(it.kind, "guildHub")}>
               <span class="ico"><Icon name={guildField(it.icon, g, S)} size={20} /></span>
-              <span class="row-text">
-                <span class="row-title">{guildField(it.title, g, S)}</span>
-                <span class="row-sub">{guildField(it.sub, g, S)}</span>
-              </span>
+              <span class="row-title">{guildField(it.title, g, S)}</span>
+              {#if it.value}<span class="row-value">{guildField(it.value, g, S)}</span>{/if}
               <Icon name="chevron" size={16} />
             </button>
           {/each}
@@ -74,8 +72,8 @@
 
 <style>
   /* The phone settings list: groups under a sentence-case label, 56px rows
-     with a muted 20px icon, a title and one line saying what is behind it,
-     hairlines between rows — no boxed cards and no tinted icon tiles. */
+     with a muted 20px icon and a title (a value at the end where the row
+     carries state), hairlines between rows — no boxed cards and no tinted icon tiles. */
   .who {
     display: flex;
     align-items: center;
@@ -144,21 +142,20 @@
     flex: none;
     color: var(--text-muted);
   }
-  .row-text {
+  .row-title {
     flex: 1;
     min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .row-title {
     font-size: var(--fs-ui);
     font-weight: 500;
     color: var(--text);
   }
-  .row-sub {
+  .row-value {
+    flex: none;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--fs-small);
-    line-height: 1.45;
     color: var(--text-muted);
   }
   .row.danger .row-title,

@@ -1255,7 +1255,9 @@
           threadPrompt = true;
         },
       },
-      { label: "Add reaction", icon: "smile", onClick: () => (S.pickerTarget = m) },
+      // A phone sheet has the picker as the "+" at the end of its reaction
+      // row; a row saying the same thing below it is the second way in.
+      !S.isMobile && { label: "Add reaction", icon: "smile", onClick: () => (S.pickerTarget = m) },
       { sep: true },
       { label: "Copy text", icon: "copy", onClick: () => copy(copyText, "Copied text") },
       // Copy text takes all of it. On a phone a held finger opens this menu,

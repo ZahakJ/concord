@@ -164,15 +164,10 @@
   <div class="head">
     <div class="ident">
       <span class="glyph"><Icon name={isVoice ? "speaker" : ch?.type === "forum" ? "forum" : ch?.type === "announcement" ? "megaphone" : "hash"} size={16} /></span>
-      <span class="kind">{isVoice ? "Voice channel" : ch?.type === "forum" ? "Forum" : ch?.type === "announcement" ? "Announcements" : "Text channel"}</span>
       {#if ch?.restricted}
         <button class="access-chip" onclick={() => (tab = "access")}>
           <Icon name="lock" size={11} />
           {ch.access ? ch.access[0].toUpperCase() + ch.access.slice(1) : "Restricted"}
-        </button>
-      {:else if accessShown}
-        <button class="access-chip open" onclick={() => (tab = "access")}>
-          <Icon name="globe" size={11} /> Everyone
         </button>
       {/if}
     </div>
@@ -202,10 +197,12 @@
       <AccessEditor channel={ch} onClose={() => onClose?.()} onDirty={(d) => (accessDirty = d)} />
     {/key}
   {:else}
-    <!-- The app settings' section cards: what the channel is, how it keeps
-         its messages, and deleting it in a danger zone of its own. -->
+    <!-- What the channel is, how it keeps its messages, and deleting it in a
+         danger zone of its own. The two form sections sit flat on the page
+         (cs-form): their fields are boxes already, and a card around boxes
+         was a card in a card. -->
     <SettingsSection label="About">
-    <div class="form">
+    <div class="form cs-form">
       <TextRow
         label="Name"
         bind:value={name}
@@ -236,7 +233,7 @@
 
     {#if !isVoice || canRetain}
     <SettingsSection label="Messages">
-    <div class="form">
+    <div class="form cs-form">
       {#if !isVoice}
         <div class="fld">
           <span class="lbl">Slow mode</span>
@@ -343,14 +340,6 @@
     flex: none;
     color: var(--accent);
   }
-  .access-chip.open {
-    border-color: var(--hairline);
-    background: transparent;
-    color: var(--text-muted);
-  }
-  .access-chip.open :global(svg) {
-    color: var(--text-muted);
-  }
   .tabs {
     display: flex;
     gap: var(--sp-1);
@@ -386,11 +375,17 @@
     border-radius: 50%;
     background: var(--accent);
   }
+  :global(.set-sec > .card:has(> .cs-form)) {
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 0;
+  }
   .form {
     display: flex;
     flex-direction: column;
     gap: var(--sp-4, 20px);
-    padding: var(--sp-3) 0;
+    padding: var(--sp-1) 0 var(--sp-3);
   }
   .fld {
     display: flex;

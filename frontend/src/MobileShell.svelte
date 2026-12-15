@@ -156,15 +156,12 @@
     if (S.callStage) return channelShort(S.voice?.channelId || S.joiningVoice) || ch?.name || "Call";
     return ch ? ch.name : g.name;
   });
-  // "Lantern Makers · 4 reachable": where this conversation lives, and how
-  // many of its people this device can reach right now (§2.10).
+  // Where this conversation lives. Who can be reached is the guild header's
+  // dot (ChannelList), said once, not again under every channel's name.
   const subtitle = $derived.by(() => {
     const g = activeGuild();
     if (!g || g.kind === "dm" || !hasChannel || S.callStage) return "";
-    const others = S.members.filter((m) => !m.isSelf);
-    if (!others.length) return g.name;
-    const n = others.filter((m) => m.online).length;
-    return `${g.name} · ${n ? `${n} reachable` : "nobody reachable"}`;
+    return g.name;
   });
   const titleIcon = $derived.by(() => {
     const g = activeGuild();

@@ -157,34 +157,36 @@
                 </button>
               </p>
             {/if}
+            <!-- Only the exceptions are marked. Every entry is checked on this
+                 device; an unmarked one verified and took effect. -->
             <p class="meta">
               <span>{stamp(e.at)}</span>
-              <span class="dot">·</span>
-              <span
-                class="verdict {v.id}"
-                use:tooltip={v.id === "ok"
-                  ? `Signed by ${shortFingerprint(e.signer)} and verified on this device`
-                  : v.id === "refused"
+              {#if v.id !== "ok"}
+                <span class="dot">·</span>
+                <span
+                  class="verdict {v.id}"
+                  use:tooltip={v.id === "refused"
                     ? "The signature is good, but the signer was not permitted to do this, so no peer applied it"
                     : "This operation's signature does not check out. No peer applied it."}
-              >
-                <Icon name={v.icon} size={12} />
-                {v.label}
-              </span>
+                >
+                  <Icon name={v.icon} size={12} />
+                  {v.label}
+                </span>
+              {/if}
             </p>
           </div>
         </li>
       {/each}
     </ul>
 
-    <div class="foot">
-      <span class="count">{plural(shown.length, "entry", "entries")} of {total} shown</span>
-      {#if more}
+    {#if more}
+      <div class="foot">
+        <span class="count">{plural(shown.length, "entry", "entries")} of {total} shown</span>
         <button class="quiet load" disabled={loadingMore} onclick={loadMore}>
           {loadingMore ? "Loading…" : "Load older"}
         </button>
-      {/if}
-    </div>
+      </div>
+    {/if}
   {/if}
 </RailShell>
 
@@ -313,9 +315,6 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-  }
-  .verdict.ok {
-    color: var(--ok-text);
   }
   .verdict.refused {
     color: var(--warn-text);
