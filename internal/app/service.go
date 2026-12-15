@@ -125,6 +125,10 @@ type Service struct {
 	memberSetMu sync.Mutex
 	memberSets  map[string]*memberSet
 
+	// dmGate keeps a direct conversation's gossip between its devices
+	// (dmgate.go).
+	dmGate dmGate
+
 	// syncFlight holds the catch-ups running right now (see coalesceSync),
 	// under its own mutex for the same reason as memberSetMu.
 	syncFlightMu sync.Mutex
@@ -1578,6 +1582,8 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		erase:            newEraseGate(),
 		declaredBot:      cfg.Bot,
 	}
+	// A direct conversation's gossip goes only to its devices (dmgate.go).
+	ps.SetPeerGate(s.dmGateAllows)
 	if err := s.initMailboxKeys(cfg.mailboxClassicalOnly); err != nil {
 		_ = host.Close()
 		_ = st.Close()

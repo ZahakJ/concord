@@ -2786,6 +2786,9 @@ func (s *Service) trackGuildFromDisk(g *domain.Guild) {
 	// or from a prior sync) now that we know its owner.
 	s.rebuildGovStateLocked(g.ID)
 	s.mu.Unlock()
+	// A direct conversation's topics go behind the gate before any of them
+	// is subscribed (dmgate.go).
+	s.gateDMTopics(g)
 	// A founder-scheme guild's owner must match its group id (founderpin.go).
 	s.auditFounder(g.ID)
 	// A handover that landed while this device was off: sign the old
@@ -4124,6 +4127,7 @@ func (s *Service) addChannel(guildID string, ch domain.Channel) {
 	s.mu.Unlock()
 
 	_ = s.store.SaveGuild(guildCopy)
+	s.gateDMTopics(&guildCopy)
 
 	channelID := ch.ID
 	_ = s.ps.Subscribe(s.ctx, domain.TopicID(groupID, channelID), func(_ peer.ID, ct []byte) {

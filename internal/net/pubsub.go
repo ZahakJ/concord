@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
@@ -28,6 +29,39 @@ type PubSub struct {
 	// while our reader was too far behind to take it; see OnOverflow.
 	overflowMu sync.Mutex
 	overflow   func(topic string, via peer.ID)
+
+	// gate, when set, says which peers may be sent a topic's messages; see
+	// SetPeerGate.
+	gate atomic.Pointer[func(pid peer.ID, topic string) bool]
+}
+
+// SetPeerGate has fn decide, per topic, which peers this node sends that
+// topic's messages to: its own publishes, what it forwards, and what it
+// gossips about. Without one, gossipsub sends a topic's messages to every
+// connected peer that announces a subscription to it, and a node announces
+// the topics it holds to every peer it connects to; so anyone who can connect
+// can read a topic's name off a participant, subscribe, and from then on
+// receive every message on it: sealed, but with its moment, its size and its
+// publisher. fn answers false for a peer that has no business with a topic.
+//
+// fn is called from gossipsub's event loop: it must answer from memory and
+// take no lock that is held across a Publish. Two things it does not do. The
+// topic's name is still told to every connected peer. And a peer already in
+// a topic's mesh stays in it if fn later turns it away, until it leaves or
+// disconnects; fn is asked when a peer comes into a mesh, not on each send.
+func (p *PubSub) SetPeerGate(fn func(pid peer.ID, topic string) bool) {
+	if fn == nil {
+		p.gate.Store(nil)
+		return
+	}
+	p.gate.Store(&fn)
+}
+
+func (p *PubSub) allowPeer(pid peer.ID, topic string) bool {
+	if fn := p.gate.Load(); fn != nil {
+		return (*fn)(pid, topic)
+	}
+	return true
 }
 
 // subBuffer is how many messages a topic's subscription holds for its reader.
@@ -163,7 +197,20 @@ func (n *Host) NewPubSub(ctx context.Context) (*PubSub, error) {
 		topics: map[string]*pubsub.Topic{},
 		subs:   map[string]*pubsub.Subscription{},
 	}
-	opts = append(opts, pubsub.WithRawTracer(overflowTracer{out}))
+	// The gate (SetPeerGate) is gossipsub's peer filter: it is asked before a
+	// peer is taken into a topic's mesh, grafted, or gossiped to. It is not
+	// asked for a peer that speaks only floodsub, which is sent everything on
+	// every topic it names; no Concord build speaks floodsub, so the protocol
+	// is not offered at all.
+	var protos []protocol.ID
+	for _, id := range pubsub.GossipSubDefaultProtocols {
+		if id != pubsub.FloodSubID {
+			protos = append(protos, id)
+		}
+	}
+	opts = append(opts, pubsub.WithRawTracer(overflowTracer{out}),
+		pubsub.WithPeerFilter(out.allowPeer),
+		pubsub.WithGossipSubProtocols(protos, pubsub.GossipSubDefaultFeatures))
 	ps, err := pubsub.NewGossipSub(ctx, n.h, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("net: start gossipsub: %w", err)
