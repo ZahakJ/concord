@@ -6,8 +6,9 @@
 //
 // It records call mechanics only. Never message content, keys, tokens,
 // SDP, or network addresses: a candidate is recorded as its type and whether
-// its address is private or public, a peer or call as a short hash of its
-// ID. Sanitize is the boundary: every event, from the core or the page, passes
+// its address is private or public, a peer or call as a short keyed hash of
+// its ID, under a key that lives only in memory for this run of the app.
+// Sanitize is the boundary: every event, from the core or the page, passes
 // through it, and what it does not know it drops.
 //
 // The log is bounded: at most Files files of MaxFileBytes each (calls.log,
@@ -15,6 +16,8 @@
 package calllog
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -284,11 +287,28 @@ func Sanitize(kind string, fields map[string]any) (map[string]any, bool) {
 	return out, true
 }
 
+// tagKey keys Tag. It is drawn at start and never written, so the file says
+// which lines are about the same peer or call within one run of the app and
+// nothing else (review 37, B2). Under the fixed key it had before, anyone who
+// read the file could hash a peer ID they already knew and find every call
+// this device had with that person, and when.
+var tagKey = newTagKey()
+
+func newTagKey() []byte {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		panic("calllog: no randomness for the tag key: " + err.Error())
+	}
+	return k
+}
+
 // Tag is the short stand-in for an ID: enough to follow one peer or call
-// through the log, not the ID itself.
+// through the log during this run, not the ID itself, and not a value anyone
+// can compute from the ID.
 func Tag(id string) string {
-	h := sha256.Sum256([]byte("concord-calllog\x00" + id))
-	return hex.EncodeToString(h[:4])
+	m := hmac.New(sha256.New, tagKey)
+	m.Write([]byte(id))
+	return hex.EncodeToString(m.Sum(nil)[:4])
 }
 
 // CleanErr strips addresses, URLs, host names and anything token-like from an

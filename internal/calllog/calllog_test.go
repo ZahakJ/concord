@@ -2,6 +2,8 @@ package calllog
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,4 +211,36 @@ func TestLogOffRecordsNothingAndClearRemovesIt(t *testing.T) {
 	}
 	var nilLog *Log
 	nilLog.Record("call.start", nil) // a nil log records nothing and does not panic
+}
+
+// Review 37, B2. The file sits beside the encrypted store in plain text, so
+// what it says about a peer must not be testable by someone who already knows
+// the peer's ID: a tag is keyed with a secret that is never written, and a
+// new start draws a new one. Lines of one run still follow one peer.
+func TestTagsCannotBeComputedFromAKnownID(t *testing.T) {
+	const peerID = "12D3KooWCzonwxmETSLwgDY9JAe9WczUHssnYTrSpCqkp6UXZg1q"
+	fixed := sha256.Sum256([]byte("concord-calllog\x00" + peerID))
+	if Tag(peerID) == hex.EncodeToString(fixed[:4]) {
+		t.Fatal("a peer's tag is the unkeyed hash of its ID: whoever reads the file can look a person up")
+	}
+	if Tag(peerID) != Tag(peerID) {
+		t.Fatal("a peer's tag changed within one run")
+	}
+	this := Tag(peerID)
+	old := tagKey
+	t.Cleanup(func() { tagKey = old })
+	tagKey = newTagKey() // the next start
+	if Tag(peerID) == this {
+		t.Fatal("a peer's tag is the same after a restart: the key is not drawn per run")
+	}
+	dir := t.TempDir()
+	l := Open(dir, true)
+	l.Record("call.start", map[string]any{"peer": peerID, "call": "call-1", "role": "caller"})
+	raw, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), hex.EncodeToString(fixed[:4])) || strings.Contains(string(raw), peerID) {
+		t.Fatalf("the file names the peer: %s", raw)
+	}
 }
