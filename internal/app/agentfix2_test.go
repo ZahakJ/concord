@@ -73,6 +73,15 @@ func TestAgentSealReachesALinkedDevice(t *testing.T) {
 	waitUntil(t, 90*time.Second, func() bool {
 		return tracked(phone, gid) && tracked(phone, open.ID)
 	}, "the phone never took the pairing DM and the open guild")
+	// Tracked is not caught up: the join's catch-up from the desk runs after
+	// it, and until it is applied the phone, an owner's device with another
+	// device, holds a newcomer at the open door (door.go, review 30 D2). The
+	// control is about the seal, not that hold, so it waits for the catch-up.
+	waitUntil(t, 60*time.Second, func() bool {
+		phone.doorCaps.mu.Lock()
+		defer phone.doorCaps.mu.Unlock()
+		return phone.doorCaps.synced[open.ID]
+	}, "the phone never caught up with the open guild")
 
 	// Control: a stranger can join through the phone at all.
 	ctl, err := phone.InviteCode(open.ID)
