@@ -112,9 +112,20 @@ func (b *Bridge) PanelItemVersions(channelID, panelID, author string, slot int) 
 	return svc.PanelItemVersions(channelID, panelID, author, slot)
 }
 
-// botAnchorRefusal: a bot does not pin, unpin or delete a panel anchor
-// (§7). Receivers refuse it too; this stops an honest binary first.
+// botAnchorRefusal: a bot does not pin, unpin or delete a panel anchor, and
+// does not make one (§7). Receivers refuse a marked bot's too; this stops an
+// honest binary first, marked or not.
+//
+// Making one needs no panel call: an anchor is any message whose text ends in
+// the marker, so a bot's SendMessage or EditMessage with that text would be
+// PanelCreate by another name. No argument of a bot's call may end in it.
 func (b *Bridge) botAnchorRefusal(method string, pos []json.RawMessage) error {
+	for _, a := range pos {
+		var text string
+		if json.Unmarshal(a, &text) == nil && panel.IsAnchorContent(text) {
+			return fmt.Errorf("%s is not open to bots with a panel's marker: %s", method, whyPanels)
+		}
+	}
 	if method != "PinMessage" && method != "DeleteMessage" {
 		return nil
 	}
@@ -123,7 +134,7 @@ func (b *Bridge) botAnchorRefusal(method string, pos []json.RawMessage) error {
 		return nil
 	}
 	if svc.IsPanelAnchor(argStr(pos, 0), argStr(pos, 1)) {
-		return fmt.Errorf("%s is not open to bots on a panel: panels are created, configured, attached and removed by a person", method)
+		return fmt.Errorf("%s is not open to bots on a panel: %s", method, whyPanels)
 	}
 	return nil
 }

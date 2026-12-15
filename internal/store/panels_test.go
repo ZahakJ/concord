@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -293,5 +294,57 @@ func TestPanelLeavesNoSealedCopyAndNoClearText(t *testing.T) {
 	s.CheckpointDeletes()
 	if left := sealedLeft(t, path, sealed); left != 0 {
 		t.Fatalf("%d sealed panel bodies left in the file after the anchors were deleted", left)
+	}
+}
+
+// PanelsWithCells is asked of every channel on every sync pass. It must find
+// its panels from the cells, by anchor id, and never by reading the channel's
+// messages through.
+func TestPanelsWithCellsDoesNotScanMessages(t *testing.T) {
+	s, _ := openTestStore(t)
+	a := anchor(t, s, pChan)
+	b := anchor(t, s, pChan)
+	other := anchor(t, s, "chan-2")
+	bare := anchor(t, s, pChan)
+	k := pKey(1)
+	for _, id := range []string{a.ID, b.ID, other.ID} {
+		c := pCell(k, id, 16, 1, `{"t":"x"}`)
+		if ok, err := s.PutPanelCell(c, nil, beatsIn(c)); err != nil || !ok {
+			t.Fatalf("put: %v %v", ok, err)
+		}
+	}
+	ids, err := s.PanelsWithCells(pChan, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, id := range ids {
+		got[id] = true
+	}
+	if len(ids) != 2 || !got[a.ID] || !got[b.ID] || got[other.ID] || got[bare.ID] {
+		t.Fatalf("panels with cells in the channel: %v", ids)
+	}
+	if ids, _ := s.PanelsWithCells(pChan, 1); len(ids) != 1 {
+		t.Fatalf("limit 1 gave %d", len(ids))
+	}
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT m.id FROM (SELECT DISTINCT panel_id FROM panel_cells) p
+		CROSS JOIN messages m ON m.id = p.panel_id
+		WHERE m.channel_id = ? AND m.deleted = 0
+		ORDER BY m.pinned DESC, m.sent DESC LIMIT ?`, pChan, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	plan := ""
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if strings.Contains(plan, "SCAN m") || !strings.Contains(plan, "SEARCH m USING") {
+		t.Fatalf("the query reads the messages table through:\n%s", plan)
 	}
 }

@@ -294,7 +294,9 @@ func TestPanelLiveLane(t *testing.T) {
 	owner.panelStats.mu.Lock()
 	limited := owner.panelStats.limited - lim0
 	owner.panelStats.mu.Unlock()
-	windows := int(took/panelRecvWindow) + 1
+	// The flood can begin part of the way through a window b's earlier frames
+	// opened, and so end in one more window than its own length spans.
+	windows := int(took/panelRecvWindow) + 2
 	if read := 10000 - limited; read > windows*panelRecvFrames {
 		t.Fatalf("%d junk frames were read in %v; the limit allows %d", read, took, windows*panelRecvFrames)
 	}

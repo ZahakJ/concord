@@ -31,11 +31,14 @@
   import { plainSnippet } from "./lib/snippet.js";
   import { tooltip } from "./lib/tooltip.js";
   import { insp } from "./lib/inspector.svelte.js";
+  import { isPanelAnchor } from "./lib/panels.js";
 
   let { docked = true, onClose = () => {} } = $props();
 
   const g = $derived(activeGuild());
-  const pinned = $derived(S.messages.filter((m) => m.pinned && !m.deleted));
+  // A pinned panel anchor is the channel's panel, already on screen: it is
+  // not in the Pins tab or its count (MessageList keeps the same rule).
+  const pinned = $derived(S.messages.filter((m) => m.pinned && !m.deleted && !isPanelAnchor(m)));
   // The archive's pins: what the source community had pinned in the channel
   // whose history sits under this one. Read-only; nobody here pinned them.
   let arcPins = $state([]);
