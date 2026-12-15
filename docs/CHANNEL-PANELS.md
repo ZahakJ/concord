@@ -1195,3 +1195,18 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
 - **Bots** are refused `PanelCreate`, `PanelConfigure` and `PanelRemoveItem`
   at the bridge, and `PinMessage` and `DeleteMessage` when the target is an
   anchor this device draws (`IsPanelAnchor`).
+- **The card, slice 7** (`PanelCard.svelte`, `PanelStrip.svelte`,
+  `lib/panels.js`). Built to §14 with three changes the app's design rules
+  require: labels are sentence case at `--fs-small`, weight 600, rather than
+  11 px uppercase; reduced motion is keyed on `:root[data-motion="reduced"]`
+  (Appearance › Motion) rather than the media query; and the progress strip's
+  segments resize without a transition, because the motion tokens move only
+  transform and opacity. A pinned anchor in the timeline is a one-line
+  reference ("pinned at the top of the channel"); an unpinned one is the card
+  inline; a row the core does not treat as a panel falls back to its text. The
+  core sends a `panel` event, at most once a second per panel, and the card
+  reads the whole view again. Before/after shots and the live check that a row
+  another member's core moves changes group on a second page without a reload
+  are `scripts/e2e/specs/shots-panels.spec.mjs`. Not done: a run beside a
+  build from before panels (the fallback line and no extra unread) — §10's
+  argument stands on `wireMessageKind`, which drops the frame before storage.

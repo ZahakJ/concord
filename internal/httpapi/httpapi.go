@@ -122,6 +122,7 @@ func (s *Server) WireSSE() {
 	s.b.OnVoiceSignal = func(v bridge.VoiceSignal) { s.send(sseEvent{"voice-signal", v}, s.b.VoiceSignalClientsFor(v)) }
 	s.b.OnVoiceSeat = func(v bridge.VoiceSeats) { s.broadcast(sseEvent{"voice-seat", v}) }
 	s.b.OnTyping = func(t bridge.TypingInfo) { s.broadcast(sseEvent{"typing", t}) }
+	s.b.OnPanel = func(p bridge.PanelChange) { s.broadcast(sseEvent{"panel", p}) }
 	s.b.OnGuildUpdate = func() { s.broadcast(sseEvent{"guild-updated", nil}) }
 	s.b.OnGuildInvite = func(inv appsvc.GuildInvite) { s.broadcast(sseEvent{"guild-invite", inv}) }
 	s.b.OnReadState = func(r bridge.ReadStateView) { s.broadcast(sseEvent{"read-state", r}) }
