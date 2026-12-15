@@ -230,3 +230,57 @@ func (c *Client) Pins(ctx context.Context, channelID string) ([]Message, error) 
 func clampInt(v, lo, hi int) int {
 	return max(lo, min(v, hi))
 }
+
+// Application is the bot's application: its id, which the invite link
+// names, and its flags, which say whether the privileged intents are
+// switched on in the Developer Portal (9.2, step 3).
+type Application struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Flags int64  `json:"flags"`
+}
+
+func (a *Application) validate() error {
+	if !snowflake(a.ID) || !text(a.Name, maxName) || a.Flags < 0 {
+		return shapeErr("application")
+	}
+	return nil
+}
+
+// The application flags that say a privileged intent is on: the full
+// grant, or the one an unverified bot in under 100 servers has.
+const (
+	appFlagMembers        = 1 << 14
+	appFlagMembersLimited = 1 << 15
+	appFlagContent        = 1 << 18
+	appFlagContentLimited = 1 << 19
+)
+
+// ContentIntent reports whether Message Content Intent is on.
+func (a *Application) ContentIntent() bool {
+	return a.Flags&(appFlagContent|appFlagContentLimited) != 0
+}
+
+// MembersIntent reports whether Server Members Intent is on.
+func (a *Application) MembersIntent() bool {
+	return a.Flags&(appFlagMembers|appFlagMembersLimited) != 0
+}
+
+// MyApplication returns the bot's own application.
+func (c *Client) MyApplication(ctx context.Context) (*Application, error) {
+	var a Application
+	if err := c.do(ctx, req{method: "GET", route: "GET /oauth2/applications/@me", path: "/oauth2/applications/@me"}, &a); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// MyGuilds lists the servers the bot is in, at most 200: a bridge serves
+// one, and the wizard lists them so the owner picks his instead of typing
+// an id.
+func (c *Client) MyGuilds(ctx context.Context) ([]Guild, error) {
+	var l list[Guild, *Guild]
+	q := url.Values{"limit": {"200"}}
+	err := c.do(ctx, req{method: "GET", route: "GET /users/@me/guilds", path: "/users/@me/guilds", query: q}, &l)
+	return l, err
+}
