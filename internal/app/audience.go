@@ -597,15 +597,27 @@ func (s *Service) noteRosterForGovRound(guildID string, ms *memberSet) {
 	}
 	prev, had := r.rosters[guildID]
 	cur := make(map[string]bool, len(ms.list))
-	added := false
+	var added []string
 	for _, f := range ms.list {
 		cur[f] = true
 		if had && !prev[f] {
-			added = true
+			added = append(added, f)
 		}
 	}
 	r.rosters[guildID] = cur
-	if !added || r.pending[guildID] != nil {
+	if len(added) == 0 || r.pending[guildID] != nil {
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
+	// Only where it can matter: the guild has a bot rule this device knows
+	// of, or the account that came in is a bot by mark or by its own word.
+	// Elsewhere (every guild that has not opted in) nothing changes.
+	if !s.botRuleOn(guildID) && !s.anyBot(guildID, added) {
+		return
+	}
+	r.mu.Lock()
+	if r.pending[guildID] != nil {
 		r.mu.Unlock()
 		return
 	}
@@ -661,4 +673,18 @@ func (s *Service) waitGovRound(guildID string, d time.Duration) {
 	case <-time.After(d):
 	case <-s.ctx.Done():
 	}
+}
+
+// anyBot reports whether any of fprs is marked a bot in the guild, or says
+// it is one.
+func (s *Service) anyBot(guildID string, fprs []string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.accessStateLocked(guildID)
+	for _, f := range fprs {
+		if (ok && st.IsBot(f)) || s.profiles[f].Bot || s.declaredBots[f] {
+			return true
+		}
+	}
+	return false
 }
