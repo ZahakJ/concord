@@ -210,6 +210,11 @@ func (st GuildState) ruleAllows(r AccessRule, fpr string) bool {
 // beats allow. A deleted role matches nobody. Bots are not let in by
 // "everyone" when the rule denies bots.
 func (st GuildState) CanSee(channelID, fpr string) bool {
+	return st.canSeeByRecord(channelID, fpr) && st.botGate(channelID, fpr)
+}
+
+// canSeeByRecord is CanSee before the bot gate: the channel's own record.
+func (st GuildState) canSeeByRecord(channelID, fpr string) bool {
 	a, ok := st.ChanAccess[channelID]
 	if !ok {
 		return !st.held(channelID) || (fpr != "" && fpr == st.owner && !st.accessDisputed)
@@ -223,6 +228,9 @@ func (st GuildState) CanSee(channelID, fpr string) bool {
 // CanSend reports whether the account may post in the channel. Advisory: see
 // the file comment. An account that may not view may not send either.
 func (st GuildState) CanSend(channelID, fpr string) bool {
+	if !st.botGate(channelID, fpr) {
+		return false
+	}
 	a, ok := st.ChanAccess[channelID]
 	if !ok {
 		return !st.held(channelID) || (fpr != "" && fpr == st.owner && !st.accessDisputed)
@@ -453,6 +461,10 @@ func (st *GuildState) cutReign(o govOp) {
 	st.Bots = map[string]bool{}
 	st.BotDecided = map[string]bool{}
 	st.BotOwners = map[string]string{}
+	if st.BotAccess != nil {
+		st.HeldBotAccess, st.heldBotAccessVer = st.BotAccess, st.BotAccessVer
+		st.BotAccess, st.BotAccessVer = nil, 0
+	}
 }
 
 // disputeAccess holds every record and mark, and closes every channel any
@@ -475,6 +487,10 @@ func (st *GuildState) disputeAccess(ops []govOp, verify func(govOp) bool) {
 	st.Bots = map[string]bool{}
 	st.BotDecided = map[string]bool{}
 	st.BotOwners = map[string]string{}
+	if st.BotAccess != nil {
+		st.HeldBotAccess, st.heldBotAccessVer = st.BotAccess, st.BotAccessVer
+		st.BotAccess, st.BotAccessVer = nil, 0
+	}
 	held := make(map[string]ChanACL, len(st.Held))
 	for c, a := range st.Held {
 		held[c] = a
@@ -495,6 +511,12 @@ func (st *GuildState) holdNamedChannels(ops []govOp, verify func(govOp) bool) {
 	}
 	closed := ChanACL{View: AccessRule{Mode: accessOnly}, Send: AccessRule{Mode: accessOnly}}
 	for _, o := range ops {
+		// A bot_access op the fold cannot judge holds the bot rule closed:
+		// no bot passes the gate until the owner is known (§3.3 rule 4).
+		if o.Type == "bot_access" && o.Color == guildBinding(st.guildID) &&
+			st.HeldBotAccess == nil && verify(o) {
+			st.HeldBotAccess = heldBotAccessPlaceholder
+		}
 		if o.Type != "channel_access" || o.Color != guildBinding(st.guildID) ||
 			o.ChannelID == "" || len(o.ChannelID) > maxAccessIDLen || !verify(o) {
 			continue
@@ -604,6 +626,10 @@ func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 		}
 		st.BotDecided[o.Target] = true
 		delete(st.HeldBots, o.Target)
+	case "bot_access":
+		// The owner of the day only (BOT-ACCESS.md §4): which bots read which
+		// channels is decided by the one key nobody can backdate.
+		return st.applyBotAccessOp(isOwner, o)
 	default:
 		return false
 	}
