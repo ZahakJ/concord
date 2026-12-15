@@ -353,6 +353,9 @@ type ChannelView struct {
 	// Access is who may read a restricted channel, in a few words
 	// ("everyone except bots"): the header's access chip.
 	Access string `json:"access,omitempty"`
+	// BotsReading names the marked bots that may read the channel, so people
+	// know who is listening before they write (docs/BOT-ACCESS.md §5).
+	BotsReading []string `json:"botsReading,omitempty"`
 	// SlowMode is the governed posting interval in seconds (0 = off); the
 	// composer paces itself with it and managers see it in channel settings.
 	SlowMode int64 `json:"slowMode,omitempty"`
@@ -533,8 +536,12 @@ type MessageView struct {
 	// carried no author signature. It has to reach the view layer because the
 	// reader cannot derive it and it changes what the row means: the name on it
 	// is the serving peer's claim, not a proof. Live messages never carry it.
-	Unverified bool   `json:"unverified,omitempty"`
-	Sent       string `json:"sent"`
+	Unverified bool `json:"unverified,omitempty"`
+	// Unprotected: the row arrived in the clear in a channel the guild's bot
+	// rule seals, so every bot in the guild could read it
+	// (docs/BOT-ACCESS.md §3.6). Optional; a client may ignore it.
+	Unprotected bool   `json:"unprotected,omitempty"`
+	Sent        string `json:"sent"`
 	// Mirror is set on a row the guild's bridge mirrored from Discord and every
 	// rule of docs/DISCORD-BRIDGE.md 3.1 honours: the remote author's name,
 	// portrait and original time, drawn with the Discord mark. Decided by the
@@ -4523,6 +4530,7 @@ func (vc *viewContext) guildView(g domain.Guild) GuildView {
 		if cv.LockedBy != "" {
 			cv.LockedName = svc.GovActorName(g.ID, cv.LockedBy)
 		}
+		cv.BotsReading = svc.ChannelBotsReading(g.ID, c.ID)
 		channels = append(channels, cv)
 	}
 	cats := []CategoryView{}
@@ -5206,21 +5214,22 @@ func messageView(m domain.Message) MessageView {
 		name = ""
 	}
 	return MessageView{
-		ID:         m.ID,
-		ChannelID:  m.ChannelID,
-		Sender:     identity.FingerprintOf(m.Sender),
-		SenderName: name,
-		Kind:       m.Kind,
-		ReplyTo:    m.ReplyTo,
-		Content:    m.Content,
-		Dir:        domain.ValidDir(m.Dir),
-		Deleted:    m.Deleted,
-		Expired:    m.Expired,
-		Edited:     m.Edited,
-		Pinned:     m.Pinned,
-		Reactions:  m.Reactions,
-		Unverified: m.Unverified,
-		Backfill:   m.Backfill,
+		ID:          m.ID,
+		ChannelID:   m.ChannelID,
+		Sender:      identity.FingerprintOf(m.Sender),
+		SenderName:  name,
+		Kind:        m.Kind,
+		ReplyTo:     m.ReplyTo,
+		Content:     m.Content,
+		Dir:         domain.ValidDir(m.Dir),
+		Deleted:     m.Deleted,
+		Expired:     m.Expired,
+		Edited:      m.Edited,
+		Pinned:      m.Pinned,
+		Reactions:   m.Reactions,
+		Unverified:  m.Unverified,
+		Unprotected: m.Unprotected,
+		Backfill:    m.Backfill,
 		// Full nanosecond precision, fixed width. This string is ALSO the
 		// scroll-up pagination cursor (MessagesBefore parses it back to
 		// UnixNano and the store compares `sent < cursor` exactly): truncating
