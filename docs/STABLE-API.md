@@ -26,7 +26,21 @@ correct, and Concord does not support one.
 **Chats**: `Guilds`, `Messages`, `MessagesBefore`, `MessageVersions`,
 `ReadState`, `UnreadCounts`, `MarkRead`, `SendMessage`, `EditMessage`,
 `DeleteMessage`, `ToggleReaction`, `SendAttachment`, `FetchAttachment`,
-`SendFile`, `FetchFile`, `FileReadTicket`.
+`SendFile`, `FetchFile`, `FileReadTicket`, `PrepareAttachment`, `SendAlbum`,
+`DiscardPreparedAttachment`.
+
+Several attachments and one caption go as one message in two steps, since a
+single request is capped at 48 MiB. `PrepareAttachment(item)` cleans and
+seals one attachment without sending it and answers its id; `item` is
+`{"kind":"image","dataUrl","w","h","spoiler","name","desc","original"}` or
+`{"kind":"file","dataUrl","filename","mode","poster","w","h","durMs"}`, with
+the fields and refusals of `SendAttachment` and `SendFile`.
+`SendAlbum(channelID, parts, text, replyTo, dir, sendID)` then sends up to
+ten parts, in order, as one message with `text` under them, and answers its
+id. A part is `{"prepared": id}` or a staged large file, `{"staged": id,
+"mode"}`. A part that cannot go fails the whole album before anything is
+sent; the error ends `(album part N)`. A prepared attachment not sent is let
+go with `DiscardPreparedAttachment(id)`, or after six hours.
 
 **People**: `Identity`, `Contacts`, `SetProfile`, `StartDM`,
 `CreateGroupDM`, `RenameDM`, `NewDMInvite`, `JoinViaInvite`,

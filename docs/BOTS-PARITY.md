@@ -132,6 +132,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `DeleteStory` | `call` |
 | `DiscardHeld` | `call` |
 | `DiscardMailboxRecord` | `call` |
+| `DiscardPreparedAttachment` | `attach` |
 | `DiscardStagedFile` | `attach` |
 | `DiscordConnectLine` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
 | `DiscordConnectRemote` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
@@ -251,6 +252,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `PanelUpdateItem` | `call` |
 | `PinMessage` | `pin`, `unpin`; refused on a panel anchor |
 | `PostStory` | `call` |
+| `PrepareAttachment` | `attach` (several files with `text` go as one message, the way the composer sends them) |
 | `PropsTally` | `call` |
 | `PurgeMessages` | `call`; leaves panel anchors |
 | `ReachabilityStatus` | `call` |
@@ -301,6 +303,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SearchGames` | `call` |
 | `SearchGifs` | `call` |
 | `SearchMessages` | `search` |
+| `SendAlbum` | `attach` (several files with `text` go as one message, the way the composer sends them) |
 | `SendAttachment` | `attach` |
 | `SendCallNotice` | human only: calls and voice need a media stack the headless binary does not have |
 | `SendFile` | `attach` |

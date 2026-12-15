@@ -349,11 +349,114 @@ export function sendAttachment(channelId, att, replyTo, text = "", dir = "", cap
   return run(entry);
 }
 
+// sendAlbum: several staged attachments and the caption as ONE message
+// (internal/app/album.go). The row is one pending message holding every
+// attachment, and nothing goes out until each of them is ready: the small ones
+// prepared by the core one by one (cleaned and sealed, not sent), the large
+// ones staged by their uploads, which may still be running when Enter is
+// pressed. Then the album is sent once, so it lands whole, the caption under
+// the files. A file the core holds back stops the row on that file, with the
+// same choices a single file's row offers.
+export function sendAlbum(channelId, atts, replyTo, text = "", dir = "", caption = "") {
+  gate.release(channelId);
+  const entry = add({
+    id: `o${++seq}`,
+    kind: "album",
+    channelId,
+    atts,
+    // What the core gave for each attachment once it was ready, by index:
+    // {prepared: id} or {staged: id, mode}. Kept across a Retry, so what was
+    // already prepared is not prepared again.
+    parts: [],
+    sendId: newSendId(),
+    text,
+    dir,
+    caption,
+    replyTo: replyTo || "",
+    match: "",
+    state: "sending",
+    at: Date.now(),
+  });
+  return run(entry);
+}
+
+// What the core is asked to prepare for one staged attachment: the fields of
+// the call that sends it alone (deliver, below).
+function albumItem(a) {
+  if (a.isImage)
+    return {
+      kind: "image",
+      dataUrl: a.dataUrl,
+      w: a.w || 0,
+      h: a.h || 0,
+      spoiler: !!a.spoiler,
+      name: a.name || "",
+      desc: a.desc || "",
+      original: !!sendsOriginal(a),
+    };
+  const item = { kind: "file", dataUrl: a.dataUrl, filename: a.name || "", mode: fileMode(a) };
+  if (a.isVideo && a.poster) Object.assign(item, { poster: a.poster, w: a.vw || 0, h: a.vh || 0, durMs: a.durMs || 0 });
+  return item;
+}
+
+// The send mode of a file after the person's choice on its row. A large file
+// can also have been cleared on its chip before the send ("Send as it is").
+function fileMode(a) {
+  if (a.asIsChosen || (a.large && a.asIs)) return "asis";
+  if (a.dropTextChosen) return "droptext";
+  return "clean";
+}
+
+// The part of an album a refusal names: the core ends it "(album part N)".
+function albumPart(err) {
+  const m = String(err?.message ?? err ?? "").match(/\(album part (\d+)\)/);
+  return m ? Number(m[1]) - 1 : -1;
+}
+
+async function deliverAlbum(entry, arm) {
+  const parts = [...(entry.parts || [])];
+  for (let i = 0; i < entry.atts.length; i++) {
+    if (parts[i]) continue;
+    const a = entry.atts[i];
+    try {
+      if (a.large) {
+        // Its upload runs at its own pace: no deadline while it does.
+        arm(false);
+        const st = await a.ls.done;
+        parts[i] = { staged: st.id, mode: fileMode(a) };
+      } else {
+        arm(true);
+        parts[i] = { prepared: await api.prepareAttachment(albumItem(a)) };
+      }
+    } catch (err) {
+      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { albumPart: i });
+    }
+    patch(entry.id, { parts: [...parts] });
+  }
+  arm(true);
+  try {
+    return await api.sendAlbum(entry.channelId, parts, entry.text || "", entry.replyTo, entry.dir || "", entry.sendId || "");
+  } catch (err) {
+    const i = albumPart(err);
+    if (/no longer prepared/.test(String(err?.message ?? err))) {
+      // The core let go of what it had prepared (it restarted, or six hours
+      // passed): a Retry prepares the small files again.
+      patch(entry.id, { parts: parts.map((p) => (p?.staged ? p : null)) });
+    } else if (i >= 0) {
+      const next = [...parts];
+      next[i] = null;
+      patch(entry.id, { parts: next });
+    }
+    if (i >= 0 && err instanceof Error) err.albumPart = i;
+    throw err;
+  }
+}
+
 // How long a send may go unanswered before its row stops saying "Sending…".
 // A wedged core (or a request lost on the way) used to leave the row clocked
 // forever, with no Retry and no Discard — the draft gone from the box and no
 // way to get it back short of a reload.
-export const SEND_TIMEOUT_MS = { text: 30000, att: 120000 };
+export const SEND_TIMEOUT_MS = { text: 30000, att: 120000, album: 120000 };
 const TIMED_OUT = "No answer from Concord's core yet — it may still go out. Retry, or discard it.";
 
 function deliver(entry) {
@@ -395,7 +498,21 @@ function deliver(entry) {
 async function run(entry) {
   const attempt = `${entry.id}:${Date.now()}`;
   patch(entry.id, { attempt });
-  const call = deliver(entry);
+  // The deadline. An album arms it for each step and not while a large file
+  // is still uploading; every other send arms it once, now.
+  let timer;
+  let fail;
+  const deadline = new Promise((_, reject) => (fail = reject));
+  const arm = (on) => {
+    clearTimeout(timer);
+    if (on) timer = setTimeout(() => fail(TIMED_OUT), SEND_TIMEOUT_MS[entry.kind] || SEND_TIMEOUT_MS.text);
+  };
+  let call;
+  if (entry.kind === "album") call = deliverAlbum(entry, arm);
+  else {
+    arm(true);
+    call = deliver(entry);
+  }
   // An answer that comes after the row gave up still counts: the message did
   // go out, so the row goes and the real one takes its place. A Retry pressed
   // in between does not send it twice: a text row's sendId is the same on
@@ -407,10 +524,6 @@ async function run(entry) {
     },
     () => {},
   );
-  let timer;
-  const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(TIMED_OUT), SEND_TIMEOUT_MS[entry.kind] || SEND_TIMEOUT_MS.text);
-  });
   try {
     await Promise.race([call, deadline]);
     drop(entry.id);
@@ -441,7 +554,8 @@ async function run(entry) {
     // offers the choices. Nothing has left the device.
     const held = heldRow(err);
     if (held) {
-      patch(entry.id, held);
+      // In an album, the file it is about.
+      patch(entry.id, entry.kind === "album" ? { ...held, heldPart: err?.albumPart ?? -1 } : held);
       return false;
     }
     const wait = slowModeWait(err);
@@ -527,6 +641,7 @@ export function retry(id) {
 // chose to send it as it is. Only a row the core held for that reason.
 export function sendAsIs(id) {
   const entry = S.outbox.find((e) => e.id === id);
+  if (entry?.kind === "album") return chooseForPart(entry, "asIs", { asIsChosen: true });
   if (!entry || entry.state !== "failed" || !entry.asIs || entry.kind !== "att") return;
   const att = { ...entry.att, asIsChosen: true };
   patch(id, { state: "sending", error: "", asIs: "", textTracks: false, att });
@@ -537,10 +652,24 @@ export function sendAsIs(id) {
 // tracks removed with its other details. Only a row held for that.
 export function sendRemovingText(id) {
   const entry = S.outbox.find((e) => e.id === id);
+  if (entry?.kind === "album") return chooseForPart(entry, "textTracks", { dropTextChosen: true });
   if (!entry || entry.state !== "failed" || !entry.textTracks || entry.kind !== "att") return;
   const att = { ...entry.att, dropTextChosen: true };
   patch(id, { state: "sending", error: "", asIs: "", textTracks: false, att });
   run({ ...entry, att, asIs: "", textTracks: false, state: "sending" });
+}
+
+// chooseForPart: the person's choice on the album's held file, which is then
+// readied again with it, and the album goes on.
+function chooseForPart(entry, flag, choice) {
+  const i = entry.heldPart;
+  if (entry.state !== "failed" || !entry[flag] || !(i >= 0) || !entry.atts[i]) return;
+  const atts = entry.atts.map((a, j) => (j === i ? { ...a, ...choice } : a));
+  const parts = [...(entry.parts || [])];
+  parts[i] = null;
+  const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, atts, parts };
+  patch(entry.id, fields);
+  run({ ...entry, ...fields });
 }
 
 // discard: give up on a failed send. The body goes back to the clipboard rather
@@ -552,6 +681,11 @@ export function discard(id) {
   if (words) {
     navigator.clipboard?.writeText(words);
     flash("Copied to the clipboard", "success");
+  }
+  // An album lets go of what the core holds for it.
+  if (entry?.kind === "album") {
+    for (const p of entry.parts || []) if (p?.prepared) api.discardPreparedAttachment(p.prepared).catch(() => {});
+    for (const a of entry.atts || []) if (a.large) a.ls?.abort?.();
   }
   drop(id);
 }

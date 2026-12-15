@@ -462,6 +462,9 @@
   const content = $derived(card ? card.rest : lead ? lead.rest : mc);
   const atts = $derived(m.deleted ? [] : parseAttachTokens(content));
   const files = $derived(m.deleted ? [] : parseFileTokens(content));
+  // Two or more attachments in one message: an album, drawn with its
+  // caption under it.
+  const album = $derived(atts.length + files.length > 1);
   // A doodle: strokes, not an image (lib/doodle.js). null means either "there
   // is no doodle here" or "there is one and this client refuses to draw it" —
   // over a bound, from a version we do not know, or simply corrupt. The two
@@ -1732,7 +1735,43 @@
       {@render msgContent()}
     {/if}
 
+    {#snippet attachmentBlock()}
+      <!-- One image sizes itself, as it always has. Two or more become a grid:
+           stacked at their own sizes they were a ragged column — a portrait
+           photo, then a 60px-tall panorama, then a screenshot — and reading
+           four of those meant scrolling past three. -->
+      {#if atts.length > 1}
+        <div class="att-grid" data-n={Math.min(atts.length, 5)}>
+          {#each atts as tok (tok.blobId)}
+            <Attachment channelId={m.channelId} {tok} messageId={m.id} own={isOwn} sender={m.sender} sent={m.sent} text={bodyText} tile />
+          {/each}
+        </div>
+      {:else}
+        {#each atts as tok (tok.blobId)}
+          <Attachment channelId={m.channelId} {tok} messageId={m.id} own={isOwn} sender={m.sender} sent={m.sent} text={bodyText} />
+        {/each}
+      {/if}
+      {#each files as tok (tok.blobId)}
+        {#if tok.v === 2}
+          <LargeFileCard channelId={m.channelId} {tok} sender={m.sender} own={isOwn} />
+        {:else if isVoiceClip(tok)}
+          <VoiceMessage channelId={m.channelId} {tok} />
+        {:else if tok.mime?.startsWith("audio/")}
+          <AudioAttachment channelId={m.channelId} {tok} />
+        {:else if tok.mime?.startsWith("video/")}
+          <VideoAttachment channelId={m.channelId} {tok} sender={m.sender} />
+        {:else}
+          <FileAttachment channelId={m.channelId} {tok} sender={m.sender} />
+        {/if}
+      {/each}
+    {/snippet}
     {#snippet msgContent()}
+      {#if album}
+        <!-- An album: the attachments first, the caption under them, as one
+             message (app/album.go). Builds before it draw the same message
+             with the caption above. -->
+        <div class="album">{@render attachmentBlock()}</div>
+      {/if}
       {#if card?.above}
         <!-- Above the words: the sender's choice, carried by the order of the
              message's lines. -->
@@ -1829,34 +1868,7 @@
           {/if}
         </span>
       {/if}
-      <!-- One image sizes itself, as it always has. Two or more become a grid:
-           stacked at their own sizes they were a ragged column — a portrait
-           photo, then a 60px-tall panorama, then a screenshot — and reading
-           four of those meant scrolling past three. -->
-      {#if atts.length > 1}
-        <div class="att-grid" data-n={Math.min(atts.length, 5)}>
-          {#each atts as tok (tok.blobId)}
-            <Attachment channelId={m.channelId} {tok} messageId={m.id} own={isOwn} sender={m.sender} sent={m.sent} text={bodyText} tile />
-          {/each}
-        </div>
-      {:else}
-        {#each atts as tok (tok.blobId)}
-          <Attachment channelId={m.channelId} {tok} messageId={m.id} own={isOwn} sender={m.sender} sent={m.sent} text={bodyText} />
-        {/each}
-      {/if}
-      {#each files as tok (tok.blobId)}
-        {#if tok.v === 2}
-          <LargeFileCard channelId={m.channelId} {tok} sender={m.sender} own={isOwn} />
-        {:else if isVoiceClip(tok)}
-          <VoiceMessage channelId={m.channelId} {tok} />
-        {:else if tok.mime?.startsWith("audio/")}
-          <AudioAttachment channelId={m.channelId} {tok} />
-        {:else if tok.mime?.startsWith("video/")}
-          <VideoAttachment channelId={m.channelId} {tok} sender={m.sender} />
-        {:else}
-          <FileAttachment channelId={m.channelId} {tok} sender={m.sender} />
-        {/if}
-      {/each}
+      {#if !album}{@render attachmentBlock()}{/if}
       {#if m.edited && !bodyText && (atts.length || files.length)}
         <!-- The "(edited)" tag normally rides at the end of the body text, so a
              message whose whole content is an attachment token had nowhere to
@@ -3371,6 +3383,30 @@
      load-bearing: a grid track's automatic minimum is its content, so without
      it a wide image widens its own column and the two stop matching — which
      is the ragged stack again, in a grid. */
+  /* An album: the files first, the caption under them. One column as wide
+     as a large file's card, every file card stretched to it, so the files
+     read as one set rather than a ragged stack; pictures keep their own
+     size. */
+  .album {
+    display: grid;
+    justify-items: start;
+    width: min(440px, 100%);
+    row-gap: var(--sp-1);
+    margin-top: var(--sp-1);
+  }
+  .album > :global(*) {
+    margin-top: 0;
+  }
+  .album > :global(.file-card),
+  .album > :global(.lf),
+  .album > :global(.att-grid) {
+    justify-self: stretch;
+    width: 100%;
+    max-width: 100%;
+  }
+  .album + :global(.body) {
+    margin-top: var(--sp-2);
+  }
   .att-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

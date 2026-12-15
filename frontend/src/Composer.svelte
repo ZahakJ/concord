@@ -16,7 +16,7 @@
   import { uneditableReason } from "./lib/tokenbody.js";
   import { setPostLocked } from "./lib/postactions.svelte.js";
   import { mirrorOnlyNote } from "./lib/bridgechip.js";
-  import { sendText as outSendText, sendAttachment as outSendAttachment } from "./lib/outbox.svelte.js";
+  import { sendText as outSendText, sendAttachment as outSendAttachment, sendAlbum as outSendAlbum } from "./lib/outbox.svelte.js";
   import { nativePicture } from "./lib/postdraft.js";
   import { makePoster } from "./lib/poster.js";
   import { roving } from "./lib/roving.js";
@@ -1182,9 +1182,9 @@
     // nothing on screen and hand the draft back on failure, which is the only
     // moment anything was said at all.
     //
-    // A picture and its caption are ONE message: the caption rides after the
-    // last attachment's token, so it sits under the pictures and lives, renders
-    // and disappears with them. (Pictures without a caption get the channel's
+    // Pictures and their caption are ONE message: the caption rides after the
+    // attachments' tokens, so it sits under them and lives, renders and
+    // disappears with them. (Pictures without a caption get the channel's
     // timer in lib/api.js, like every other send.)
     let body = "";
     if (text) {
@@ -1202,12 +1202,17 @@
       body = stampEphemeral(chId, sealed);
       sealNext = false;
     }
-    atts.forEach((a, i) => {
-      const last = i === atts.length - 1;
-      if (a.large) sendLarge(chId, a, nextReply(), last && text ? body : "", dirMode);
-      else if (last && text) outSendAttachment(chId, a, nextReply(), body, dirMode, text);
+    // Two or more attachments are ONE message, an album: every file, then the
+    // caption under them (lib/outbox.svelte.js sendAlbum). It is held as one
+    // pending row until every file is ready, large uploads included, and
+    // lands whole.
+    if (atts.length > 1) outSendAlbum(chId, atts, nextReply(), text ? body : "", dirMode, text);
+    else if (atts.length === 1) {
+      const a = atts[0];
+      if (a.large) sendLarge(chId, a, nextReply(), text ? body : "", dirMode);
+      else if (text) outSendAttachment(chId, a, nextReply(), body, dirMode, text);
       else outSendAttachment(chId, a, nextReply());
-    });
+    }
     if (text) {
       if (!atts.length) {
         outSendText(chId, body, nextReply(), dirMode, above);

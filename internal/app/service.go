@@ -63,6 +63,9 @@ type Service struct {
 	// pinv is the personal-invite host's in-process state: a lock per
 	// invite and the failure budgets (pinvite.go).
 	pinv pinviteState
+	// album holds the attachments prepared for an album and not yet sent
+	// (album.go).
+	album albumState
 	// ctx is the Service's own lifetime, derived from the caller's in Start and
 	// cancelled first thing in Close. Every background loop, the gossipsub
 	// router and each topic reader hang off it. The caller's context is NOT

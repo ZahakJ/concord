@@ -751,6 +751,18 @@ export const api = {
     return call("SendStagedFile", channelID, stagedID, mode, stampFor(channelID, text), replyTo, dir, sendId);
   },
   discardStagedFile: (stagedID) => call("DiscardStagedFile", stagedID),
+  // ---- albums (internal/app/album.go) ----
+  // Several attachments and one caption as ONE message. Each small one is
+  // prepared first (cleaned and sealed, not sent; refused as sendAttachment or
+  // sendFile would refuse it) and resolves to its id; sendAlbum then sends
+  // the parts ({prepared: id} or {staged: id, mode}) in order with the text
+  // under them, and resolves to the message's id.
+  prepareAttachment: (item) => call("PrepareAttachment", item),
+  discardPreparedAttachment: (id) => call("DiscardPreparedAttachment", id),
+  sendAlbum: (channelID, parts, text = "", replyTo = "", dir = "", sendId = "") => {
+    sending(channelID);
+    return call("SendAlbum", channelID, parts, stampFor(channelID, text), replyTo, dir, sendId);
+  },
   // Receiving: a read ticket (fileReadURL) for save and playback, and the
   // download's controls. status is {held, complete, downloading, have, chunks, size}.
   fileReadTicket: (channelID, token) => call("FileReadTicket", channelID, token),

@@ -5521,6 +5521,24 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SendStagedFile(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5), argStr(args, 6))
 	case "DiscardStagedFile":
 		return nil, b.DiscardStagedFile(argStr(args, 0))
+	case "PrepareAttachment":
+		var item appsvc.AttachmentItem
+		if len(args) > 0 {
+			if err := json.Unmarshal(args[0], &item); err != nil {
+				return nil, fmt.Errorf("PrepareAttachment: %w", err)
+			}
+		}
+		return b.PrepareAttachment(item)
+	case "DiscardPreparedAttachment":
+		return nil, b.DiscardPreparedAttachment(argStr(args, 0))
+	case "SendAlbum":
+		var parts []appsvc.AlbumPart
+		if len(args) > 1 {
+			if err := json.Unmarshal(args[1], &parts); err != nil {
+				return nil, fmt.Errorf("SendAlbum: %w", err)
+			}
+		}
+		return b.SendAlbum(argStr(args, 0), parts, argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5))
 	case "FileReadTicket":
 		return b.FileReadTicket(argStr(args, 0), argStr(args, 1))
 	case "DownloadLargeFile":

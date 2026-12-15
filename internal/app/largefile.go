@@ -1221,8 +1221,14 @@ func (s *Service) noteServed(id, acct string, i int64, n int) {
 		if ids, err := s.store.MessagesNamingBlob(id, 4); err == nil {
 			for _, mid := range ids {
 				if m, ok, _ := s.store.MessageByID(mid); ok {
-					if tok, err := filecrypt.ParseToken(filecrypt.TokenRe.FindString(m.Content)); err == nil {
-						u.name = tok.Name
+					// An album names several files: the one with this id.
+					for _, t := range filecrypt.TokenRe.FindAllString(m.Content, maxAlbumParts) {
+						if tok, err := filecrypt.ParseToken(t); err == nil && hex.EncodeToString(tok.FileID[:]) == id {
+							u.name = tok.Name
+							break
+						}
+					}
+					if u.name != "" {
 						break
 					}
 				}

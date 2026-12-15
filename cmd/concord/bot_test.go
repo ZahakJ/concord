@@ -744,6 +744,23 @@ func (f *fakeService) SendStagedFile(ch, staged, mode, text, replyTo, dir, sendI
 	return f.recordFile(fileCall{via: "staged:" + staged, channel: ch, mode: mode, replyTo: replyTo, text: text})
 }
 func (f *fakeService) DiscardStagedFile(id string) {}
+func (f *fakeService) PrepareAttachment(it app.AttachmentItem) (string, error) {
+	c := fileCall{via: "prepare:" + it.Kind, uri: it.DataURL, name: it.Filename, mode: it.Mode, w: it.W, h: it.H}
+	m, err := f.recordFile(c)
+	return "p-" + m.ID, err
+}
+func (f *fakeService) DiscardPreparedAttachment(id string) {}
+func (f *fakeService) SendAlbum(ch string, parts []app.AlbumPart, text, replyTo, dir, sendID string) (domain.Message, error) {
+	var names []string
+	for _, p := range parts {
+		if p.Staged != "" {
+			names = append(names, "staged:"+p.Staged+":"+p.Mode)
+		} else {
+			names = append(names, p.Prepared)
+		}
+	}
+	return f.recordFile(fileCall{via: "album", channel: ch, name: strings.Join(names, ","), replyTo: replyTo, text: text})
+}
 
 // tinyPNG is a 2x1 PNG with a tEXt chunk, as a camera or editor leaves one.
 func tinyPNG(t *testing.T) []byte {
@@ -784,25 +801,34 @@ func TestBotAttachRoutesLikeTheComposer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ids) != 3 || ids[2] != "file-3" {
+	// Several files and a caption are ONE message: each file is readied
+	// (prepared, or staged when large) and then the album goes once.
+	if len(ids) != 1 || ids[0] != "file-3" {
 		t.Fatalf("ids = %v", ids)
 	}
 	got := f.files
-	if got[0].via != "attachment" || !strings.HasPrefix(got[0].uri, "data:image/png;base64,") || got[0].w != 2 || got[0].h != 1 {
+	if len(got) != 3 {
+		t.Fatalf("calls %+v", got)
+	}
+	if got[0].via != "prepare:image" || !strings.HasPrefix(got[0].uri, "data:image/png;base64,") || got[0].w != 2 || got[0].h != 1 {
 		t.Fatalf("picture went %+v", got[0])
 	}
-	if got[1].via != "file" || got[1].uri != "data:text/plain;base64,aGVsbG8=" || got[1].name != "notes.txt" {
+	if got[1].via != "prepare:file" || got[1].uri != "data:text/plain;base64,aGVsbG8=" || got[1].name != "notes.txt" {
 		t.Fatalf("document went %+v", got[1])
-	}
-	if got[2].via != "staged:staged" || got[2].mode != "" {
-		t.Fatalf("large file went %+v", got[2])
 	}
 	if want := fmt.Sprintf("ticket|%d|video/mp4|big.mp4|%d", botOnePieceMax+1, botOnePieceMax+1); len(f.ingested) != 1 || f.ingested[0] != want {
 		t.Fatalf("ingested %v, want %s", f.ingested, want)
 	}
-	// The reply goes on the first, the caption on the last, as in the composer.
-	if got[0].replyTo != "m0" || got[1].replyTo != "" || got[0].text != "" || got[2].text != "look" {
-		t.Fatalf("reply and caption: %+v", got)
+	// The album names them in order, with the reply and the caption.
+	if a := got[2]; a.via != "album" || a.name != "p-file-1,p-file-2,staged:staged:" || a.replyTo != "m0" || a.text != "look" {
+		t.Fatalf("album %+v", a)
+	}
+
+	// One file is a message of its own, as it always was.
+	f.files = nil
+	if ids, err := b.attach("c1", botCommand{Files: []string{pic}, Text: "one", ReplyTo: "m1"}); err != nil || len(ids) != 1 ||
+		f.files[0].via != "attachment" || f.files[0].text != "one" || f.files[0].replyTo != "m1" {
+		t.Fatalf("one file: %v %v %+v", ids, err, f.files)
 	}
 
 	// A held file goes only on the command's word, as on a person's.
