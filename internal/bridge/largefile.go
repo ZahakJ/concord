@@ -47,6 +47,41 @@ func (b *Bridge) SendStagedFile(channelID, stagedID, mode, text, replyTo, dir st
 	return err
 }
 
+// PrepareAttachment cleans and seals one attachment of an album without
+// sending it, and returns the id SendAlbum names it by (see app/album.go).
+func (b *Bridge) PrepareAttachment(item appsvc.AttachmentItem) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	return svc.PrepareAttachment(item)
+}
+
+// DiscardPreparedAttachment lets go of a prepared attachment that will not be
+// sent.
+func (b *Bridge) DiscardPreparedAttachment(id string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	svc.DiscardPreparedAttachment(id)
+	return nil
+}
+
+// SendAlbum sends prepared attachments and staged large files, in order,
+// with one caption, as one message, and returns its id.
+func (b *Bridge) SendAlbum(channelID string, parts []appsvc.AlbumPart, text, replyTo, dir, sendID string) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	m, err := svc.SendAlbum(channelID, parts, text, replyTo, dir, sendID)
+	if err != nil {
+		return "", err
+	}
+	return m.ID, nil
+}
+
 // DiscardStagedFile drops a staged file that will not be sent.
 func (b *Bridge) DiscardStagedFile(stagedID string) error {
 	svc, err := b.service()

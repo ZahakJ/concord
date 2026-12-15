@@ -228,7 +228,7 @@ func init() {
 		"RichPresenceEnabled", "Roles", "RSVPEvent", "SavedMessageIDs",
 		"SavedMessages", "SaveSearchedGif", "ScheduledSends", "ScheduleSend",
 		"SearchChronicle", "SearchChronicleFrom", "SearchGames", "SearchGifs",
-		"SearchMessages", "SendAttachment", "SendFile", "SendFileAsIs",
+		"SearchMessages", "PrepareAttachment", "DiscardPreparedAttachment", "SendAlbum", "SendAttachment", "SendFile", "SendFileAsIs",
 		"SendFileWithoutText", "SendGuildGif", "SendMessage",
 		"SendOriginalAttachment", "SendSearchedGif", "SendTyping", "SendVideo",
 		"SendVoiceClip", "SetBookingConfig", "SetBridgeAuto", "SetBridgePolicy", "SetBridgeState", "SetChannelAccess",

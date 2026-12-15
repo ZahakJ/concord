@@ -213,10 +213,12 @@ func mimeOf(p string, f *os.File) string {
 	return "application/octet-stream"
 }
 
-// attach sends files into a channel: replyTo on the first, the caption on the
-// last, as the composer does. Every file is opened and checked before the
-// first is sent, so a bad path sends nothing. It returns the ids of the
-// messages sent, in order.
+// attach sends files into a channel, the way the composer does: one file as
+// its own message with the caption in it, several as ONE message, every file
+// and then the caption (app.SendAlbum). Every file is opened and checked
+// before anything is sent, so a bad path sends nothing, and an album goes
+// only once every file in it is ready. It returns the id of the message sent,
+// in a list as it was when each file went as a message of its own.
 func (b *bot) attach(channelID string, c botCommand) ([]string, error) {
 	mode := strings.ToLower(strings.TrimSpace(c.Mode))
 	switch mode {
@@ -237,49 +239,52 @@ func (b *bot) attach(channelID string, c botCommand) ([]string, error) {
 		}
 		files = append(files, f)
 	}
-	var ids []string
 	replyTo := strings.TrimSpace(c.ReplyTo)
-	for i, f := range files {
-		text := ""
-		if i == len(files)-1 {
-			text = c.Text
-		}
-		m, err := b.sendOne(channelID, f, mode, replyTo, text, c.Spoiler)
+	if len(files) == 1 {
+		m, err := b.sendOne(channelID, files[0], mode, replyTo, c.Text, c.Spoiler)
 		if err != nil {
-			if len(ids) > 0 {
-				return ids, fmt.Errorf("attach: %s: %w (the %d before it were sent)", f.name, err, len(ids))
-			}
-			return nil, fmt.Errorf("attach: %s: %w", f.name, err)
+			return nil, fmt.Errorf("attach: %s: %w", files[0].name, err)
 		}
-		ids = append(ids, m.ID)
-		replyTo = ""
+		return []string{m.ID}, nil
 	}
-	return ids, nil
+	parts := make([]app.AlbumPart, 0, len(files))
+	ok := false
+	defer func() {
+		if ok {
+			return
+		}
+		for _, p := range parts {
+			if p.Staged != "" {
+				b.svc.DiscardStagedFile(p.Staged)
+			} else {
+				b.svc.DiscardPreparedAttachment(p.Prepared)
+			}
+		}
+	}()
+	for _, f := range files {
+		p, err := b.preparePart(f, mode, c.Spoiler)
+		if err != nil {
+			return nil, fmt.Errorf("attach: %s: %w (nothing was sent)", f.name, err)
+		}
+		parts = append(parts, p)
+	}
+	m, err := b.svc.SendAlbum(channelID, parts, c.Text, replyTo, "", "")
+	if err != nil {
+		return nil, fmt.Errorf("attach: %w (nothing was sent)", err)
+	}
+	ok = true
+	return []string{m.ID}, nil
 }
 
-// sendOne sends one file down the composer's path for its size and kind.
-func (b *bot) sendOne(channelID string, f *botFile, mode, replyTo, text string, spoiler bool) (domain.Message, error) {
-	if f.size > botOnePieceMax {
-		ticket, err := b.svc.BeginFileIngest(f.size, f.mime, f.name)
-		if err != nil {
-			return domain.Message{}, err
-		}
-		st, err := b.svc.IngestFile(ticket, f.f)
-		if err != nil {
-			return domain.Message{}, err
-		}
-		m, err := b.svc.SendStagedFile(channelID, st.ID, mode, text, replyTo, "", "")
-		if err != nil {
-			b.svc.DiscardStagedFile(st.ID)
-		}
-		return m, err
-	}
+// smallFile reads a file that goes in one piece and says how the composer
+// would send it: as an inline picture (with its size) or as a file.
+func smallFile(f *botFile) (uri string, picture bool, w, h int, err error) {
 	plain := make([]byte, f.size)
 	if _, err := io.ReadFull(f.f, plain); err != nil {
-		return domain.Message{}, err
+		return "", false, 0, 0, err
 	}
 	if _, err := f.f.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		return domain.Message{}, errors.New("the file grew while it was being read")
+		return "", false, 0, 0, errors.New("the file grew while it was being read")
 	}
 	b64 := base64.StdEncoding.EncodeToString(plain)
 	// A picture the app can show goes inline, as the composer stages it: by
@@ -288,10 +293,71 @@ func (b *bot) sendOne(channelID string, f *botFile, mode, replyTo, text string, 
 	// inline cap, goes as a file and is cleaned or held there.
 	if sub := imgmeta.Format(plain); sub != "" && sub != "isobmff" && len(plain) <= botInlineImageMax {
 		if w, h, err := imgmeta.Size(plain); err == nil && w > 0 && h > 0 {
-			return b.svc.SendAttachment(channelID, "data:image/"+sub+";base64,"+b64, w, h, replyTo, spoiler, "", "", text, "")
+			return "data:image/" + sub + ";base64," + b64, true, w, h, nil
 		}
 	}
-	uri := "data:" + f.mime + ";base64," + b64
+	return "data:" + f.mime + ";base64," + b64, false, 0, 0, nil
+}
+
+// stage streams a large file down the large-file path and returns its
+// staged id.
+func (b *bot) stage(f *botFile) (string, error) {
+	ticket, err := b.svc.BeginFileIngest(f.size, f.mime, f.name)
+	if err != nil {
+		return "", err
+	}
+	st, err := b.svc.IngestFile(ticket, f.f)
+	if err != nil {
+		return "", err
+	}
+	return st.ID, nil
+}
+
+// preparePart readies one file of an album: staged when large, prepared
+// (cleaned and sealed, not sent) otherwise.
+func (b *bot) preparePart(f *botFile, mode string, spoiler bool) (app.AlbumPart, error) {
+	if f.size > botOnePieceMax {
+		id, err := b.stage(f)
+		if err != nil {
+			return app.AlbumPart{}, err
+		}
+		return app.AlbumPart{Staged: id, Mode: mode}, nil
+	}
+	uri, picture, w, h, err := smallFile(f)
+	if err != nil {
+		return app.AlbumPart{}, err
+	}
+	item := app.AttachmentItem{Kind: "file", DataURL: uri, Filename: f.name, Mode: mode}
+	if picture {
+		item = app.AttachmentItem{Kind: "image", DataURL: uri, W: w, H: h, Spoiler: spoiler}
+	}
+	id, err := b.svc.PrepareAttachment(item)
+	if err != nil {
+		return app.AlbumPart{}, err
+	}
+	return app.AlbumPart{Prepared: id}, nil
+}
+
+// sendOne sends one file down the composer's path for its size and kind.
+func (b *bot) sendOne(channelID string, f *botFile, mode, replyTo, text string, spoiler bool) (domain.Message, error) {
+	if f.size > botOnePieceMax {
+		id, err := b.stage(f)
+		if err != nil {
+			return domain.Message{}, err
+		}
+		m, err := b.svc.SendStagedFile(channelID, id, mode, text, replyTo, "", "")
+		if err != nil {
+			b.svc.DiscardStagedFile(id)
+		}
+		return m, err
+	}
+	uri, picture, w, h, err := smallFile(f)
+	if err != nil {
+		return domain.Message{}, err
+	}
+	if picture {
+		return b.svc.SendAttachment(channelID, uri, w, h, replyTo, spoiler, "", "", text, "")
+	}
 	switch mode {
 	case "asis":
 		return b.svc.SendFileAsIs(channelID, uri, f.name, replyTo, text, "")

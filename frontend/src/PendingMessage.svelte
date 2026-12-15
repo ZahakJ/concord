@@ -69,6 +69,10 @@
   // The feed draws an emoji-only message jumbo; so does this row, or the
   // emoji would jump in size the moment the message is stored.
   const jumbo = $derived(!!bodyText && emojiOnly(bodyText));
+  // An album's pictures and other files, each with its place in the album.
+  const indexed = $derived(entry.kind === "album" ? (entry.atts || []).map((a, i) => ({ a, i })) : []);
+  const pics = $derived(indexed.filter(({ a }) => a.isImage));
+  const others = $derived(indexed.filter(({ a }) => !a.isImage));
 </script>
 
 <div class="pmsg" class:compact={!first} class:failed role="article" aria-busy={!failed} style:--av="{avSize}px">
@@ -97,7 +101,26 @@
         </span>
       </div>
     {/if}
-    {#if entry.kind === "att"}
+    {#if entry.kind === "album"}
+      <!-- An album on its way: every attachment in one row, the pictures as a
+           grid and the files under them, the caption last, as the feed will
+           draw it. A large file says how far its upload has come. -->
+      {#if pics.length}
+        <div class="pgrid" data-n={Math.min(pics.length, 5)}>
+          {#each pics as { a, i } (i)}
+            <img src={a.dataUrl} alt="" class:held={failed && entry.heldPart === i} />
+          {/each}
+        </div>
+      {/if}
+      {#each others as { a, i } (i)}
+        <span class="pfile prow" class:held={failed && entry.heldPart === i}>
+          <Icon name="attach" size={14} />
+          <span class="pname">{a.name || "file"}</span>
+          {#if a.large && !failed && !entry.parts?.[i]}<span class="pprog">Preparing {Math.floor(a.ls?.pct || 0)}%</span>{/if}
+        </span>
+      {/each}
+      {#if entry.caption}<div class="pbody">{previewText(entry.caption)}</div>{/if}
+    {:else if entry.kind === "att"}
       <div class="patt">
         {#if entry.att?.isImage}
           <img src={entry.att.dataUrl} alt="" />
@@ -286,6 +309,60 @@
     max-height: 160px;
     border-radius: var(--radius-sm);
   }
+  /* The feed's album grid (Message.svelte .att-grid), smaller: two
+     columns, square tiles, one gap. */
+  .pgrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px;
+    max-width: min(320px, 100%);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  .pgrid[data-n="1"] {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 220px;
+  }
+  .pgrid img {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    display: block;
+  }
+  .pgrid[data-n="3"] img:first-child {
+    grid-column: span 2;
+    aspect-ratio: 2 / 1;
+  }
+  .pgrid img.held,
+  .prow.held {
+    outline: 2px solid var(--danger-soft);
+    outline-offset: -2px;
+  }
+  .prow {
+    display: flex;
+    max-width: min(320px, 100%);
+    margin-top: var(--sp-1);
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-1);
+    border: 1px solid var(--border);
+  }
+  .pname {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pprog {
+    margin-left: auto;
+    flex: none;
+    color: var(--text-faint);
+    font-size: var(--fs-tiny);
+  }
+  .pgrid + .pbody,
+  .prow + .pbody {
+    margin-top: var(--sp-1);
+  }
   .pfile {
     display: inline-flex;
     align-items: center;
@@ -312,6 +389,8 @@
   }
   /* Text buttons in the sentence, the way an inline action reads. */
   .pbtn {
+    flex: none;
+    white-space: nowrap;
     padding: 0 2px;
     border: none;
     border-radius: var(--radius-sm);

@@ -72,6 +72,10 @@ type botService interface {
 	IngestFile(ticket string, body io.Reader) (app.StagedFile, error)
 	SendStagedFile(channelID, stagedID, mode, text, replyTo, dir, sendID string) (domain.Message, error)
 	DiscardStagedFile(id string)
+	// Several files with one caption go as one message (app/album.go).
+	PrepareAttachment(item app.AttachmentItem) (string, error)
+	DiscardPreparedAttachment(id string)
+	SendAlbum(channelID string, parts []app.AlbumPart, text, replyTo, dir, sendID string) (domain.Message, error)
 }
 
 // maxBotLine bounds one command line. A longer line is discarded with an

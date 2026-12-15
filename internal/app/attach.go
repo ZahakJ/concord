@@ -386,22 +386,34 @@ func (s *Service) SendVideo(channelID, dataURL, filename, replyTo, text, dir, mo
 
 func (s *Service) sendFileWith(channelID, dataURL, filename, replyTo, text, dir string, mode sendMode, poster *videoPoster, sendID string) (domain.Message, error) {
 	return s.sendOnceAs(channelID, sendID, func(id string) (domain.Message, error) {
-		mime, plain, err := prepareFile(dataURL, mode)
+		token, err := s.sealFile(dataURL, filename, mode, poster)
 		if err != nil {
 			return domain.Message{}, err
-		}
-		blobID, keys, err := s.sealBlob(plain)
-		if err != nil {
-			return domain.Message{}, err
-		}
-		filename := clampBytes(filename, maxFilenameLen)
-		token := fmt.Sprintf("[file](concord://file/v1/%s/%s/%d/%s/%s)",
-			blobID, keys, len(plain), b64url.EncodeToString([]byte(mime)), b64url.EncodeToString([]byte(filename)))
-		if poster != nil && strings.HasPrefix(mime, "video/") {
-			token += s.posterRider(blobID, *poster)
 		}
 		return s.sendCore(channelID, withText(token, text), "", replyTo, "", dir, nil, true, id)
 	})
+}
+
+// sealFile cleans a file (or refuses it, as prepareFile does), seals it into
+// a local blob and returns the file token a message body carries, with the
+// poster's rider after it for a video that has one. SendFile and an album's
+// prepared files (album.go) both go through it.
+func (s *Service) sealFile(dataURL, filename string, mode sendMode, poster *videoPoster) (string, error) {
+	mime, plain, err := prepareFile(dataURL, mode)
+	if err != nil {
+		return "", err
+	}
+	blobID, keys, err := s.sealBlob(plain)
+	if err != nil {
+		return "", err
+	}
+	filename = clampBytes(filename, maxFilenameLen)
+	token := fmt.Sprintf("[file](concord://file/v1/%s/%s/%d/%s/%s)",
+		blobID, keys, len(plain), b64url.EncodeToString([]byte(mime)), b64url.EncodeToString([]byte(filename)))
+	if poster != nil && strings.HasPrefix(mime, "video/") {
+		token += s.posterRider(blobID, *poster)
+	}
+	return token, nil
 }
 
 // prepareFile decodes a file and cleans it for sending, or refuses it.
