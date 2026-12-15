@@ -32,18 +32,8 @@ func (s *Service) sealForSend(guildID, channelID string, payload []byte, posted 
 		}
 		return nil, errCannotPostHere
 	}
-	mode, k, err := s.channelSeal(guildID, channelID)
-	switch mode {
-	case sealOpen:
-		return payload, nil
-	case sealWith:
-		return chanseal.Seal(k, guildID, channelID, payload)
-	default:
-		if err != nil {
-			return nil, err
-		}
-		return nil, errCannotSeeHere
-	}
+	out, _, err := s.sealPayload(guildID, channelID, payload, false)
+	return out, err
 }
 
 // frameVerdict is what openChannelFrame decided.
@@ -76,26 +66,9 @@ func (s *Service) keyForFrame(guildID, channelID string, id chanseal.ID) (chanse
 // for a channel this account may not see is dropped quietly: not stashed, and
 // never a reason to show "Catching up…", which is reserved for MLS trouble.
 func (s *Service) openChannelFrame(carrier string, frame []byte) (domain.Message, frameVerdict) {
-	ch, id, ok := chanseal.Peek(frame)
-	if !ok || carrier == "" {
-		return domain.Message{}, frameDrop
-	}
-	s.mu.RLock()
-	owner, tracked := s.channelToGuild[ch]
-	s.mu.RUnlock()
-	if !tracked || owner != carrier {
-		return domain.Message{}, frameDrop
-	}
-	if !s.canSeeChannel(carrier, ch, s.id.Fingerprint()) {
-		return domain.Message{}, frameDrop
-	}
-	k, ok := s.keyForFrame(carrier, ch, id)
-	if !ok {
-		return domain.Message{}, frameWait
-	}
-	opened, pt, err := chanseal.Open(k, carrier, frame)
-	if err != nil || opened != ch {
-		return domain.Message{}, frameDrop
+	ch, pt, v := s.openSealed(carrier, frame, nil)
+	if v != frameOpened {
+		return domain.Message{}, v
 	}
 	var m domain.Message
 	if json.Unmarshal(pt, &m) != nil || m.ChannelID != ch {
@@ -180,7 +153,7 @@ func (st *sealedStash) waitingOn(channelID string, id chanseal.ID) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for _, w := range st.q {
-		if ch, k, ok := chanseal.Peek(w.frame); ok && ch == channelID && k == id {
+		if sc, k, _, ok := chanseal.PeekScope(w.frame); ok && sc == channelID && k == id {
 			return true
 		}
 	}
@@ -193,7 +166,7 @@ func (st *sealedStash) dropChannel(channelID string) {
 	defer st.mu.Unlock()
 	keep := st.q[:0]
 	for _, w := range st.q {
-		if ch, _, ok := chanseal.Peek(w.frame); ok && ch == channelID {
+		if sc, _, _, ok := chanseal.PeekScope(w.frame); ok && sc == channelID {
 			continue
 		}
 		keep = append(keep, w)
@@ -260,43 +233,43 @@ func (s *Service) onChannelKeyLearned(guildID string) {
 // the transport stops at 1 MiB.
 const syncSealedCap = 760 * 1024
 
-// sealSyncPayload is the responder's half for restricted channels. Their rows
+// sealSyncPayload is the responder's half for sealed channels. Their rows
 // (gathered only for a requester this node's strict fold allows) leave the
-// plain Messages map and travel sealed under a current channel key, with the
-// grant that opens it: a responder bug that put the wrong rows in Messages
-// still could not reach someone who holds no wrap. It reports whether it had
-// to hold a channel back for the next round.
-func (s *Service) sealSyncPayload(guildID string, p *syncPayload) (heldBack bool) {
+// plain Messages map and travel sealed (sealServer: a restricted channel under
+// a current channel key with its grant, a gated one under a key wrapped to the
+// requester alone): a responder bug that put the wrong rows in Messages still
+// could not reach someone who holds no wrap. It reports whether it had to hold
+// a channel back for the next round.
+func (s *Service) sealSyncPayload(guildID string, p *syncPayload, z *sealServer) (heldBack bool) {
 	for ch, rows := range p.Messages {
-		if !s.channelRestricted(guildID, ch) {
+		if !s.channelSealed(guildID, ch) {
 			continue
 		}
 		delete(p.Messages, ch)
-		mode, k, err := s.channelSealAs(guildID, ch, true)
-		if err != nil || mode != sealWith {
-			delete(p.Through, ch)
-			continue
-		}
 		raw, _ := json.Marshal(rows)
-		frame, err := chanseal.Seal(k, guildID, ch, raw)
+		frame, grants, err := z.seal(ch, raw)
 		if err != nil {
 			delete(p.Through, ch)
 			continue
 		}
 		if p.Sealed == nil {
 			p.Sealed = map[string][]byte{}
+		}
+		if p.Grants == nil {
 			p.Grants = map[string][]json.RawMessage{}
 		}
 		p.Sealed[ch] = frame
-		id := chanseal.IDOf(k)
-		s.chanKeys.mu.Lock()
-		if gr := s.chanKeysLocked().grants[ch][id]; gr != nil {
-			p.Grants[ch] = []json.RawMessage{gr.raw}
+		if len(grants) > 0 {
+			p.Grants[ch] = grants
 		}
-		s.chanKeys.mu.Unlock()
 		if b, _ := json.Marshal(p); len(b) > syncSealedCap {
 			delete(p.Sealed, ch)
-			delete(p.Grants, ch)
+			if len(grants) > 0 {
+				delete(p.Grants, ch)
+				if z.eph != nil && len(p.Sealed) == 0 && len(p.SealedCells) == 0 {
+					z.eph = nil // nothing went out under it
+				}
+			}
 			delete(p.Through, ch)
 			heldBack = true
 		}
@@ -304,27 +277,31 @@ func (s *Service) sealSyncPayload(guildID string, p *syncPayload) (heldBack bool
 	return heldBack
 }
 
-// openSyncSealed is the requester's half: grants first, then each sealed
-// channel opened back into Messages, so the row loop that follows treats them
-// exactly like any other rows. Restricted rows, sealed or not, are taken only
-// from a responder our own fold allows in the channel, and only if we are
-// allowed ourselves; an older build serving pre-restriction history in the
-// clear is accepted on the same terms.
+// openSyncSealed is the requester's half: grants first (the one-answer keys
+// apart, never stored), then each sealed channel opened back into Messages,
+// so the row loop that follows treats them exactly like any other rows.
+// Sealed rows, sealed or not, are taken only from a responder our own fold
+// allows in the channel, and only if we are allowed ourselves; an older build
+// serving pre-restriction history in the clear is accepted on the same terms.
 func (s *Service) openSyncSealed(guildID string, p *syncPayload, servedBy string) {
 	self := s.id.Fingerprint()
 	learned := false
+	var all []json.RawMessage
 	for _, raws := range p.Grants {
-		for _, raw := range raws {
-			if _, ok := s.acceptGrant(guildID, raw, ""); ok {
-				learned = true
-			}
+		all = append(all, raws...)
+	}
+	eph, rest := s.openServed(guildID, all, servedBy)
+	p.eph = eph
+	for _, raw := range rest {
+		if _, ok := s.acceptGrant(guildID, raw, ""); ok {
+			learned = true
 		}
 	}
 	if learned {
 		defer s.onChannelKeyLearned(guildID)
 	}
 	for ch := range p.Messages {
-		if s.channelRestricted(guildID, ch) &&
+		if s.channelSealed(guildID, ch) &&
 			(!s.canSeeChannel(guildID, ch, self) || !s.canSeeChannel(guildID, ch, servedBy)) {
 			delete(p.Messages, ch)
 			delete(p.Through, ch) // not taken, so not passed: ask someone else
@@ -340,16 +317,8 @@ func (s *Service) openSyncSealed(guildID string, p *syncPayload, servedBy string
 		if !s.canSeeChannel(guildID, ch, self) || !s.canSeeChannel(guildID, ch, servedBy) {
 			continue
 		}
-		fch, id, ok := chanseal.Peek(frame)
-		if !ok || fch != ch {
-			continue
-		}
-		k, ok := s.keyForFrame(guildID, ch, id)
-		if !ok {
-			continue
-		}
-		opened, pt, err := chanseal.Open(k, guildID, frame)
-		if err != nil || opened != ch {
+		opened, pt, v := s.openSealed(guildID, frame, eph)
+		if v != frameOpened || opened != ch {
 			continue
 		}
 		var rows []domain.Message
@@ -383,14 +352,10 @@ func (s *Service) openSyncSealed(guildID string, p *syncPayload, servedBy string
 // channel, and nothing should be sent.
 func (s *Service) sealSide(channelID string, payload []byte) ([]byte, bool) {
 	guildID, known := s.channelGuild(channelID)
-	if !known || !s.channelRestricted(guildID, channelID) {
+	if !known {
 		return payload, true
 	}
-	mode, k, err := s.channelSeal(guildID, channelID)
-	if err != nil || mode != sealWith {
-		return nil, false
-	}
-	out, err := chanseal.Seal(k, guildID, channelID, payload)
+	out, _, err := s.sealPayload(guildID, channelID, payload, false)
 	return out, err == nil
 }
 
@@ -404,18 +369,12 @@ func (s *Service) openSide(channelID string, data []byte) ([]byte, bool) {
 	}
 	sealed := chanseal.IsSealed(data)
 	if !sealed {
+		// A channel the bot rule alone seals takes a plain side signal too,
+		// as it takes a plain message (§3.6): an older build sends it so.
 		return data, !s.channelRestricted(guildID, channelID)
 	}
-	ch, id, ok := chanseal.Peek(data)
-	if !ok || ch != channelID || !s.canSeeChannel(guildID, channelID, s.id.Fingerprint()) {
-		return nil, false
-	}
-	k, ok := s.keyForFrame(guildID, channelID, id)
-	if !ok {
-		return nil, false
-	}
-	opened, pt, err := chanseal.Open(k, guildID, data)
-	if err != nil || opened != channelID {
+	ch, pt, v := s.openSealed(guildID, data, nil)
+	if v != frameOpened || ch != channelID {
 		return nil, false
 	}
 	return pt, true
@@ -424,7 +383,7 @@ func (s *Service) openSide(channelID string, data []byte) ([]byte, bool) {
 // sideTopicWanted reports whether this node should listen on a channel's side
 // topics at all: an account excluded from a restricted channel does not.
 func (s *Service) sideTopicWanted(guildID, channelID string) bool {
-	return !s.channelRestricted(guildID, channelID) || s.canSeeChannel(guildID, channelID, s.id.Fingerprint())
+	return !s.channelSealed(guildID, channelID) || s.canSeeChannel(guildID, channelID, s.id.Fingerprint())
 }
 
 // sealableMeta are the guild-meta types that name a channel's messages and so
@@ -435,16 +394,12 @@ var sealableMeta = map[string]bool{"delivered": true, "read_receipt": true}
 // sealMetaFor wraps a channel-naming meta frame for a restricted channel in a
 // "sealed" frame. ok false: this account may not see the channel; send nothing.
 func (s *Service) sealMetaFor(guildID string, meta guildMeta) (guildMeta, bool) {
-	if !sealableMeta[meta.Type] || meta.ChannelID == "" || !s.channelRestricted(guildID, meta.ChannelID) {
+	if !sealableMeta[meta.Type] || meta.ChannelID == "" || !s.channelSealed(guildID, meta.ChannelID) {
 		return meta, true
 	}
 	inner, _ := json.Marshal(meta)
-	mode, k, err := s.channelSeal(guildID, meta.ChannelID)
-	if err != nil || mode != sealWith {
-		return guildMeta{}, false
-	}
-	frame, err := chanseal.Seal(k, guildID, meta.ChannelID, inner)
-	if err != nil {
+	frame, sealed, err := s.sealPayload(guildID, meta.ChannelID, inner, false)
+	if err != nil || !sealed {
 		return guildMeta{}, false
 	}
 	return guildMeta{Type: "sealed", Sealed: frame}, true
@@ -453,16 +408,8 @@ func (s *Service) sealMetaFor(guildID string, meta guildMeta) (guildMeta, bool) 
 // openSealedMeta opens a "sealed" meta frame back into the frame it carries.
 // Only a sealable type, naming the channel the seal is bound to, comes out.
 func (s *Service) openSealedMeta(guildID string, frame []byte) (guildMeta, bool) {
-	ch, id, ok := chanseal.Peek(frame)
-	if !ok || !s.canSeeChannel(guildID, ch, s.id.Fingerprint()) {
-		return guildMeta{}, false
-	}
-	k, ok := s.keyForFrame(guildID, ch, id)
-	if !ok {
-		return guildMeta{}, false
-	}
-	opened, pt, err := chanseal.Open(k, guildID, frame)
-	if err != nil || opened != ch {
+	ch, pt, v := s.openSealed(guildID, frame, nil)
+	if v != frameOpened {
 		return guildMeta{}, false
 	}
 	var inner guildMeta
@@ -507,7 +454,7 @@ func (s *Service) enforceExclusions(guildID string) {
 	var leave, purge, back []string
 	s.exclMu.Lock()
 	for _, ch := range ids {
-		excluded := s.channelRestricted(guildID, ch) && !s.canSeeChannel(guildID, ch, self)
+		excluded := s.channelSealed(guildID, ch) && !s.canSeeChannel(guildID, ch, self)
 		switch {
 		case excluded && !s.chanExcluded[ch]:
 			if s.chanExcluded == nil {
@@ -540,6 +487,8 @@ func (s *Service) enforceExclusions(guildID string) {
 	for _, ch := range back {
 		s.subscribeTyping(guildID, groupID, ch)
 	}
+	s.dropStaleAudienceKeys(guildID)
+	s.refetchEarlierGrants(guildID, ids)
 	if len(leave)+len(back) > 0 {
 		s.emitGuildUpdate()
 	}

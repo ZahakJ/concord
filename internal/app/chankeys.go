@@ -356,6 +356,9 @@ func (s *Service) allowedNow(guildID, channelID string) (allowed []string, keys 
 				botsOut = true
 			}
 		}
+		// The bot rule likewise: an account that says it is a bot and that the
+		// owner has not decided on is left out of every audience (§3.4).
+		botsOut = botsOut || st.GatedIn(channelID, rec)
 	}
 	if botsOut {
 		for _, f := range ms.list {
@@ -413,41 +416,11 @@ func (s *Service) channelSeal(guildID, channelID string) (sealMode, chanseal.Key
 
 // channelSealAs is channelSeal; ownOnly restricts the choice to keys this node
 // minted (a sync responder, review C5: its own wraps are the ones it knows to
-// be honest, so the requester can open what it is served).
+// be honest, so the requester can open what it is served). Both scopes go
+// through sealKey (audience.go).
 func (s *Service) channelSealAs(guildID, channelID string, ownOnly bool) (sealMode, chanseal.Key, error) {
-	if !s.channelRestricted(guildID, channelID) {
-		return sealOpen, chanseal.Key{}, nil
-	}
-	self := s.id.Fingerprint()
-	if !s.canSeeChannel(guildID, channelID, self) {
-		return sealDenied, chanseal.Key{}, nil
-	}
-	allowed, keys, err := s.allowedNow(guildID, channelID)
-	if err != nil {
-		return sealDenied, chanseal.Key{}, err
-	}
-	// The sender rule picks the lowest acceptable key id, so nodes converge.
-	// Under a key this node minted itself it never waits; otherwise an access
-	// change this node has not folded, named by a grant for this channel, may
-	// make its set stale: it gives the op a moment, then falls back to a key
-	// of its own, or refuses (review P1, N4).
-	if id, own, ok := s.chooseChannelKey(guildID, channelID, allowed, ownOnly); ok {
-		if own || s.waitHeads(guildID, channelID, time.Duration(headWaitSend.get())) {
-			return s.useChannelKey(channelID, id)
-		}
-		if id, _, ok := s.chooseChannelKey(guildID, channelID, allowed, true); ok {
-			return s.useChannelKey(channelID, id)
-		}
-		return sealDenied, chanseal.Key{}, errCatchingUp
-	}
-	if !s.waitHeads(guildID, channelID, time.Duration(headWaitSend.get())) {
-		return sealDenied, chanseal.Key{}, errCatchingUp
-	}
-	k, err := s.mintChannelKey(guildID, channelID, allowed, keys)
-	if err != nil {
-		return sealDenied, chanseal.Key{}, err
-	}
-	return sealWith, k, nil
+	mode, k, _, _, err := s.sealKey(guildID, channelID, ownOnly)
+	return mode, k, err
 }
 
 // pickChannelKey chooses a key by the sender rule and records it as the one
@@ -526,52 +499,9 @@ func (s *Service) noteSendingLocked(c *chanKeyState, channelID string, id chanse
 	}
 }
 
-// mintChannelKey draws a key, wraps it to exactly allowed, stores it, and
-// publishes the grant on the guild-meta topic.
+// mintChannelKey draws a channel key and publishes its grant (mintKey).
 func (s *Service) mintChannelKey(guildID, channelID string, allowed []string, keys map[string][]byte) (chanseal.Key, error) {
-	rs := make([]chanseal.Recipient, 0, len(allowed))
-	for _, f := range allowed {
-		pk := keys[f]
-		if len(pk) != ed25519.PublicKeySize {
-			return chanseal.Key{}, errNoRoster
-		}
-		rs = append(rs, chanseal.Recipient{Fingerprint: f, AccountKey: pk})
-	}
-	k, err := chanseal.NewKey()
-	if err != nil {
-		return chanseal.Key{}, err
-	}
-	now := time.Now().Unix()
-	g, err := chanseal.MintAt(k, guildID, channelID, rs, s.id.PrivateKey(), now, s.govHead(guildID))
-	if err != nil {
-		return chanseal.Key{}, err
-	}
-	raw, err := json.Marshal(g)
-	if err != nil {
-		return chanseal.Key{}, err
-	}
-	id := g.ID()
-	s.chanKeys.mu.Lock()
-	c := s.chanKeysLocked()
-	c.put(channelID, &chanKey{key: k, guildID: guildID, seenAt: now})
-	c.putGrant(g, raw, now)
-	s.noteSendingLocked(c, channelID, id, now)
-	s.chanKeys.mu.Unlock()
-	if s.store != nil {
-		_ = s.store.SaveChannelKey(guildID, channelID, id[:], k[:], now)
-		_ = s.store.SaveChannelGrant(guildID, channelID, id[:], raw, now)
-	}
-	s.mu.RLock()
-	var groupID []byte
-	if g, ok := s.guilds[guildID]; ok {
-		groupID = g.GroupID
-	}
-	s.mu.RUnlock()
-	if groupID != nil {
-		s.publishMeta(groupID, guildMeta{Type: "chan_key", Grant: raw})
-	}
-	s.retireChannelKeys(now)
-	return k, nil
+	return s.mintKey(chanseal.GrantChannel, guildID, channelID, allowed, keys)
 }
 
 // acceptGrant takes a grant from the meta lane (liveMinter is the MLS sender's
@@ -590,23 +520,48 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 	if liveMinter != "" && fingerprintOfKey(g.Minter) != liveMinter {
 		return chanseal.ID{}, false
 	}
-	// Only for a channel this node tracks in this guild and holds restricted
-	// now (review C6): nobody can make it store grants for ids it has never
-	// heard of.
-	s.mu.RLock()
-	owner, known := s.channelToGuild[g.Channel]
-	s.mu.RUnlock()
-	if !known || owner != guildID || !s.channelRestricted(guildID, g.Channel) {
-		return chanseal.ID{}, false
-	}
 	if now := time.Now(); g.Created > now.Add(grantSkew).Unix() || g.Created < now.Add(-chanKeyKeep).Unix() {
 		return chanseal.ID{}, false
 	}
-	// Only a minter allowed in the channel by our own fold, and named in its
-	// own grant. An excluded member's grant is refused here rather than merely
-	// never chosen, so nobody outside the channel can make us store anything.
 	minter := fingerprintOfKey(g.Minter)
-	if !containsSorted(g.Recipients, minter) || !s.canSeeChannel(guildID, g.Channel, minter) {
+	if !containsSorted(g.Recipients, minter) {
+		return chanseal.ID{}, false
+	}
+	// mayUnwrap: whether this account takes the key out of the grant. A
+	// channel's only while it may see the channel now (an excluded account
+	// that happens to hold an older wrap does not resurrect the key); an
+	// audience's whenever it is named, since which channel a frame under it
+	// is for, and whether that is acceptable, is judged as each frame opens
+	// (openSealed).
+	mayUnwrap := func() bool { return true }
+	switch {
+	case g.V == chanseal.GrantAudience:
+		// An audience grant (BOT-ACCESS.md §3.4): only in a guild whose access
+		// ops fold, and only from a minter audienceMinterOK takes.
+		if !isAudienceID(g.Channel) || s.accessLegacy(guildID) || !s.guildKnown(guildID) ||
+			!s.audienceMinterOK(guildID, g.Channel, minter) {
+			return chanseal.ID{}, false
+		}
+	case g.V == chanseal.GrantChannel && !isAudienceID(g.Channel):
+		// Only for a channel this node tracks in this guild and holds
+		// restricted now (review C6): nobody can make it store grants for ids
+		// it has never heard of.
+		s.mu.RLock()
+		owner, known := s.channelToGuild[g.Channel]
+		s.mu.RUnlock()
+		if !known || owner != guildID || !s.channelRestricted(guildID, g.Channel) {
+			return chanseal.ID{}, false
+		}
+		// Only a minter allowed in the channel by our own fold, and named in
+		// its own grant. An excluded member's grant is refused here rather
+		// than merely never chosen, so nobody outside the channel can make us
+		// store anything.
+		if !s.canSeeChannel(guildID, g.Channel, minter) {
+			return chanseal.ID{}, false
+		}
+		ch := g.Channel
+		mayUnwrap = func() bool { return s.canSeeChannel(guildID, ch, s.id.Fingerprint()) }
+	default:
 		return chanseal.ID{}, false
 	}
 	id := g.ID()
@@ -648,9 +603,7 @@ func (s *Service) acceptGrant(guildID string, raw []byte, liveMinter string) (ch
 		return id, false
 	}
 	self := s.id.Fingerprint()
-	// Only for a channel this account may see now: an excluded account that
-	// happens to hold an older wrap does not resurrect the key.
-	if !s.canSeeChannel(guildID, g.Channel, self) {
+	if !containsSorted(g.Recipients, self) || !mayUnwrap() {
 		return id, false
 	}
 	k, err := g.Unwrap(self, s.id.PrivateKey())
@@ -893,6 +846,10 @@ func (s *Service) headsClear(guildID, channelID string) bool {
 	if st, ok := s.accessStateLocked(guildID); ok {
 		chans = append(chans, st.parentsOf(channelID, s.recordParentLocked(guildID, channelID))...)
 	}
+	// A grant of the channel's audience names its head under the audience id.
+	if k, aud := s.sealScopeLocked(guildID, channelID); k == scopeAudience {
+		chans = append(chans, aud)
+	}
 	for minter, p := range m {
 		switch {
 		case s.govHashes[guildID][p.head]:
@@ -963,7 +920,12 @@ func (s *Service) complainKey(guildID, channelID string, id chanseal.ID) {
 // are rate-limited. A complainer can only make senders mint a fresh key,
 // which is what it would get anyway.
 func (s *Service) receiveKeyComplaint(guildID, actor, channelID string, keyID []byte) {
-	if len(keyID) != chanseal.IDSize || !s.canSeeChannel(guildID, channelID, actor) {
+	if len(keyID) != chanseal.IDSize {
+		return
+	}
+	// A channel key: the complainer must be allowed in the channel. An
+	// audience key: being named in its grant (checked below) is the test.
+	if !isAudienceID(channelID) && !s.canSeeChannel(guildID, channelID, actor) {
 		return
 	}
 	var id chanseal.ID

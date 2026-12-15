@@ -469,43 +469,56 @@ func (s *Service) noteDeclaredBot(fpr string) {
 	s.allowedMu.Unlock()
 }
 
-// chanSealVersion is what this build sends in hello as ChanSeal.
-const chanSealVersion = 1
+// chanSealVersion is what this build sends in hello as ChanSeal: 1 reads
+// sealed channels (§7.7), 2 also reads audience keys (BOT-ACCESS.md §6.3).
+const chanSealVersion = 2
 
-// noteChanSealCap records one device's hello: whether its build reads sealed
-// channels. Memory only; an account is judged by the devices seen this run.
-func (s *Service) noteChanSealCap(account, device string, capable bool) {
+// Hello versions that read each kind of sealing.
+const (
+	chanSealChannels  = 1
+	chanSealAudiences = 2
+)
+
+// noteChanSealCap records one device's hello: the ChanSeal version its build
+// sends. Memory only; an account is judged by the devices seen this run.
+func (s *Service) noteChanSealCap(account, device string, version int) {
 	if account == "" || device == "" {
 		return
 	}
 	s.sealCapMu.Lock()
 	defer s.sealCapMu.Unlock()
 	if s.sealCaps == nil {
-		s.sealCaps = map[string]map[string]bool{}
+		s.sealCaps = map[string]map[string]int{}
 	}
 	m := s.sealCaps[account]
 	if m == nil {
-		m = map[string]bool{}
+		m = map[string]int{}
 		s.sealCaps[account] = m
 	}
-	m[device] = capable
+	m[device] = version
 }
 
 // oldBuildCount counts the accounts in fprs with any device last seen on a
 // build that cannot read sealed channels.
 func (s *Service) oldBuildCount(fprs []string) int {
+	return len(s.oldBuildAccounts(fprs, chanSealChannels))
+}
+
+// oldBuildAccounts lists the accounts in fprs with any device last seen on a
+// build whose ChanSeal is below need.
+func (s *Service) oldBuildAccounts(fprs []string, need int) []string {
 	s.sealCapMu.Lock()
 	defer s.sealCapMu.Unlock()
-	n := 0
+	var out []string
 	for _, f := range fprs {
-		for _, capable := range s.sealCaps[f] {
-			if !capable {
-				n++
+		for _, v := range s.sealCaps[f] {
+			if v < need {
+				out = append(out, f)
 				break
 			}
 		}
 	}
-	return n
+	return out
 }
 
 // ChannelAccessEnabled reports whether this build issues channel-access ops
@@ -620,7 +633,7 @@ func (s *Service) ChannelAccessSummary(guildID, channelID string) string {
 // channel anyone can read has the guild's members. A member list, a member
 // count or a mention picker for the channel reads this, not the guild roster.
 func (s *Service) ChannelMembers(guildID, channelID string) []string {
-	if s.channelRestricted(guildID, channelID) {
+	if s.channelSealed(guildID, channelID) {
 		return s.ChannelAccess(guildID, channelID, nil).Allowed
 	}
 	out := append([]string{}, s.guildMemberFingerprints(guildID)...)
@@ -643,6 +656,12 @@ func (s *Service) explicitExclusion(guildID, channelID, fpr string) bool {
 	st, ok := s.govState[guildID]
 	if !ok || fpr == st.owner {
 		return false
+	}
+	// The bot rule of this reign keeps a bot this reign marked out by the
+	// owner's word (BOT-ACCESS.md §6.1). A held or disputed rule, or a held
+	// mark, deletes nothing.
+	if st.Bots[fpr] && st.BotAccess != nil && st.BotAccess.Deny && !st.accessDisputed && !st.botGate(channelID, fpr) {
+		return true
 	}
 	a, has := st.ChanAccess[channelID]
 	if !has || a.View.isOpen() || containsStr(a.View.AllowPeople, fpr) {

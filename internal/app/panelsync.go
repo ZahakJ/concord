@@ -8,7 +8,6 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
-	"github.com/ZahakJ/concord/internal/chanseal"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/panel"
 )
@@ -107,7 +106,7 @@ func (s *Service) panelSyncChannels(guild domain.Guild, peerFpr string) []panelC
 	self := s.id.Fingerprint()
 	var out []panelChan
 	for _, ch := range guild.Channels {
-		r := s.channelRestricted(guild.ID, ch.ID)
+		r := s.channelSealed(guild.ID, ch.ID)
 		if !s.canSeeChannel(guild.ID, ch.ID, peerFpr) {
 			continue
 		}
@@ -401,15 +400,10 @@ func (s *Service) servePanelCells(guild domain.Guild, reqFpr string, have map[st
 // it for rows, and a channel that takes it past syncSealedCap is held back for
 // the next round: an answer over the transport's limit reaches nobody, and
 // would be built again, as large, on every pass.
-func (s *Service) sealPanelCells(guildID string, p *syncPayload, sealed map[string][]panel.Cell) (heldBack bool) {
+func (s *Service) sealPanelCells(guildID string, p *syncPayload, sealed map[string][]panel.Cell, z *sealServer) (heldBack bool) {
 	for ch, cells := range sealed {
-		mode, k, err := s.channelSealAs(guildID, ch, true)
-		if err != nil || mode != sealWith {
-			heldBack = true
-			continue
-		}
 		raw, _ := json.Marshal(cells)
-		frame, err := chanseal.Seal(k, guildID, ch, raw)
+		frame, grants, err := z.seal(ch, raw)
 		if err != nil {
 			heldBack = true
 			continue
@@ -422,19 +416,20 @@ func (s *Service) sealPanelCells(guildID string, p *syncPayload, sealed map[stri
 			p.Grants = map[string][]json.RawMessage{}
 		}
 		addedGrant := false
-		if len(p.Grants[ch]) == 0 {
-			id := chanseal.IDOf(k)
-			s.chanKeys.mu.Lock()
-			if gr := s.chanKeysLocked().grants[ch][id]; gr != nil {
-				p.Grants[ch] = []json.RawMessage{gr.raw}
-				addedGrant = true
-			}
-			s.chanKeys.mu.Unlock()
+		if len(grants) > 0 && len(p.Grants[ch]) == 0 {
+			p.Grants[ch] = grants
+			addedGrant = true
+		} else if len(grants) > 0 {
+			p.Grants[ch] = append(p.Grants[ch], grants...)
+			addedGrant = true
 		}
 		if b, _ := json.Marshal(p); len(b) > syncSealedCap {
 			delete(p.SealedCells, ch)
 			if addedGrant {
-				delete(p.Grants, ch)
+				p.Grants[ch] = p.Grants[ch][:len(p.Grants[ch])-len(grants)]
+				if len(p.Grants[ch]) == 0 {
+					delete(p.Grants, ch)
+				}
 			}
 			heldBack = true
 		}
@@ -449,19 +444,11 @@ func (s *Service) openPanelCells(guildID string, p *syncPayload, servedBy string
 	out := map[string][]panel.Cell{}
 	self := s.id.Fingerprint()
 	for ch, frame := range p.SealedCells {
-		if !s.channelRestricted(guildID, ch) || !s.canSeeChannel(guildID, ch, self) || !s.canSeeChannel(guildID, ch, servedBy) {
+		if !s.channelSealed(guildID, ch) || !s.canSeeChannel(guildID, ch, self) || !s.canSeeChannel(guildID, ch, servedBy) {
 			continue
 		}
-		fch, id, ok := chanseal.Peek(frame)
-		if !ok || fch != ch {
-			continue
-		}
-		k, ok := s.keyForFrame(guildID, ch, id)
-		if !ok {
-			continue
-		}
-		opened, pt, err := chanseal.Open(k, guildID, frame)
-		if err != nil || opened != ch {
+		opened, pt, v := s.openSealed(guildID, frame, p.eph)
+		if v != frameOpened || opened != ch {
 			continue
 		}
 		var cells []panel.Cell
@@ -512,7 +499,7 @@ func (s *Service) applySyncedCells(guildID string, p peer.ID, cells []panel.Cell
 		}
 		// A restricted channel's cells are taken only from its seal, and a
 		// sealed cell only for the channel its seal names.
-		if r := s.channelRestricted(guildID, m.ChannelID); r != (sealedIn != "") || (r && m.ChannelID != sealedIn) {
+		if r := s.channelSealed(guildID, m.ChannelID); r != (sealedIn != "") || (r && m.ChannelID != sealedIn) {
 			return
 		}
 		// A row that is no panel here (deleted, unproven, a marked bot's, its
