@@ -25,8 +25,11 @@ globalThis.RTCPeerConnection = class {
   setConfiguration(c) {
     this.configs.push(c);
   }
+  // As in a browser: restartIce() queues negotiationneeded. The mesh makes
+  // its own ICE-restart offer beside it, and must not make a second one.
   restartIce() {
     this.restarts++;
+    setTimeout(() => this.onnegotiationneeded?.(), 0);
   }
   async createOffer() {
     return { type: "offer", sdp: "v=0\r\n" };
@@ -81,7 +84,7 @@ for (const connectedFirst of [false, true]) {
     assert.equal(offers(), 1);
   } else {
     assert.equal(peer.pc.restarts, 1, "no path yet: ICE restarted to gather with the relay");
-    assert.equal(offers(), 2, "and the restart offer went out");
+    assert.equal(offers(), 2, "and the restart offer went out, once: one offer, one answer");
   }
   mesh.removePeer("m");
 }
