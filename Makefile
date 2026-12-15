@@ -37,7 +37,13 @@ RDV_X := -X github.com/ZahakJ/concord/internal/version.Rendezvous=$(RENDEZVOUS)
 #    `llvm-readelf -lW libgojni.so`: every LOAD must read 0x4000, not 0x1000.
 #    Single quotes because this expands inside a double-quoted -ldflags string.
 MOBILE_PAGE_ALIGN := -extldflags '-Wl,-z,max-page-size=16384,-z,common-page-size=16384'
-MOBILE_LDFLAGS := -checklinkname=0 -s -w $(MOBILE_PAGE_ALIGN) -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X)
+# DEV_STAGED_RELAY=1 makes a phone core ask its rendezvous for the call relay
+# it runs and does not list yet (/turn?staged=1, docs/CALL-RELAY.md), for
+# proving a staged relay with real calls; a desktop sets
+# CONCORD_DEV_STAGED_RELAY=1 in its environment instead. publish-release.sh
+# refuses to run with it set.
+STAGED_X := $(if $(DEV_STAGED_RELAY),-X github.com/ZahakJ/concord/internal/app.stagedRelayBuild=1)
+MOBILE_LDFLAGS := -checklinkname=0 -s -w $(MOBILE_PAGE_ALIGN) -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X) $(STAGED_X)
 ANDROID_API    := 26
 # Which ABIs android-core binds. Releases need all four (`android`). CI builds
 # only `android/amd64`, which still exercises the libc overlay and gives

@@ -137,13 +137,17 @@ func noIce(status string) IceConfig {
 	return IceConfig{IceServers: []IceServer{}, Status: status}
 }
 
-// icePath is what the gateway is asked. CONCORD_DEV_STAGED_RELAY=1 asks for
-// the relay a rendezvous runs and does not list yet (/turn?staged=1): a
-// development switch, for proving a staged relay with real calls before the
-// operator advertises it (docs/CALL-RELAY.md, proving step 4). No release
-// sets it.
+// stagedRelayBuild is "1" in a development build made with
+// DEV_STAGED_RELAY=1 (Makefile): a phone, which has no environment to set.
+var stagedRelayBuild string
+
+// icePath is what the gateway is asked. CONCORD_DEV_STAGED_RELAY=1, or a
+// build made with DEV_STAGED_RELAY=1, asks for the relay a rendezvous runs and
+// does not list yet (/turn?staged=1): a development switch, for proving a
+// staged relay with real calls before the operator advertises it
+// (docs/CALL-RELAY.md, proving step 4). No release sets it.
 func icePath() string {
-	if os.Getenv("CONCORD_DEV_STAGED_RELAY") == "1" {
+	if os.Getenv("CONCORD_DEV_STAGED_RELAY") == "1" || stagedRelayBuild == "1" {
 		return "/turn?staged=1"
 	}
 	return "/turn"

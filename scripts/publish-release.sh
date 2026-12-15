@@ -45,6 +45,12 @@ while [[ "${1:-}" == --* ]]; do
   esac
   shift
 done
+# A build that asks for a staged relay is a development build (Makefile,
+# DEV_STAGED_RELAY): make would take the variable from this environment.
+if [[ -n "${DEV_STAGED_RELAY:-}" ]]; then
+  echo "error: DEV_STAGED_RELAY is set; a release must not ask for a relay its rendezvous has not advertised" >&2
+  exit 1
+fi
 VERSION="${1:?usage: publish-release.sh [--dev] [--no-rendezvous] [--no-call-servers] vX.Y.Z[-dev.N] [notes-file.md]}"
 NOTES_FILE="${2:-}"
 RELEASE_REPO="ZahakJ/concord"
