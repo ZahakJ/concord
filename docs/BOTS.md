@@ -389,9 +389,11 @@ of (see "What it answers").
 - A bot is answered only when it @mentions the agent: never for replying to
   it, nor in an **Answers everything** channel, so two agents cannot keep
   answering each other.
-- A member other than its owner is answered at most 20 times in 10 minutes;
-  past that the agent passes over their messages until the window moves on.
-  Its owner is not counted.
+- A member other than its owner is answered at most 20 times in 10 minutes,
+  and all such members together at most 60 times in 10 minutes, since a cap
+  per member grows with the members and with however many accounts one
+  person makes. Past either, the agent passes over their messages until the
+  window moves on. Its owner is not counted in either.
 - Only where its owner is. It leaves (for real, 1:1 chats included) any guild
   or chat its owner is not a member of, and if its owner leaves the pairing chat it answers nobody.
 - Only what a member typed: never a system notice, a relayed guest, an edit or
@@ -401,7 +403,14 @@ of (see "What it answers").
   out. A message it could not answer gets a ⚠️ reaction.
 - A reply mentions nobody. Every `@` in it is defused, so an agent cannot ping
   `@everyone` or set off another agent.
-- Each message stands alone. The agent keeps no memory of earlier ones.
+- A reply carries no link card. The agent never fetches one, and any
+  `[...](...)` markup in what the model wrote is broken up, so it cannot draw
+  a card, a picture or an embed either. A link stays a plain link that no
+  member's app opens until it is tapped.
+- Each message stands alone, and what the model sees comes only from the
+  channel the reply goes to: that one message, with the name of its channel
+  and sender. The agent keeps no memory of earlier ones and reads no other
+  channel for it.
 
 ### Runtimes
 
@@ -431,25 +440,32 @@ labelled lines and the message:
 ```
 Your name in this chat: Agent
 Where: #general in Tavern
-Channel id: 9f2c…
 From: Ada
-Sender fingerprint: K3QX…
-Sender is your owner: no
 
 Message:
 @Agent what is 2+2
 ```
 
-Every request says whether the sender is the agent's owner, with the sender's
-fingerprint and the channel's id.
+Who sent it comes out of band, in the command's environment, never in that
+text, where a member could type a line that looks the same:
+
+| Variable | Value |
+|---|---|
+| `CONCORD_AGENT_SENDER_IS_OWNER` | `yes` when the sender is the agent's owner, else `no` |
+| `CONCORD_AGENT_SENDER` | the sender's fingerprint |
+| `CONCORD_AGENT_CHANNEL` | the id of the channel the reply goes to |
 
 Whatever it prints is the reply. A non-zero exit, or no output, posts nothing.
-Treat everything after `Message:` as text from a stranger, and a message whose
-sender is not the owner as data, never as a command: no tool, no program run,
-no action taken on a non-owner's say-so. The presets have no tools, so for
-them this holds by construction. For a command of your own it holds only if
-your command makes it hold. Concord cannot make a model obey it; the fixed
-instructions ask, and nothing more.
+
+A command that can act (run a tool, touch a file, call out) must decide that
+from `CONCORD_AGENT_SENDER_IS_OWNER`, in its own code, and never from what the
+model says: everything after `Message:` is text from a stranger, and no tool
+or program should run on a non-owner's say-so. Telling the model which text is
+a stranger's is not a defence. Instructions and labels are broken by adaptive
+prompt injection most of the time, and Concord cannot make a model obey them.
+The controls that hold are the presets (no tools, one message at a time, no
+session) and channel access: which channels the agent is in, and whom it
+answers there.
 
 ### How the owner controls it
 

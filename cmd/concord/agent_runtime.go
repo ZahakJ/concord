@@ -40,6 +40,54 @@ type agentRuntime interface {
 	answer(ctx context.Context, system, message string) (string, error)
 }
 
+// requestMeta is what a runtime is told about a request beside its text:
+// whether its sender is the agent's owner, who sent it and in which channel.
+// It travels in the context and reaches a command as environment variables,
+// never as text beside a stranger's message, where the stranger could write
+// a line that looks the same. A runtime that can act must act only on
+// Owner; the presets cannot act at all.
+type requestMeta struct {
+	Owner   bool
+	Sender  string
+	Channel string
+}
+
+type requestMetaKey struct{}
+
+func withRequestMeta(ctx context.Context, m requestMeta) context.Context {
+	return context.WithValue(ctx, requestMetaKey{}, m)
+}
+
+// metaEnv is requestMeta as a command's environment. The values are ids,
+// held to an id's alphabet whatever the event said.
+func metaEnv(ctx context.Context) []string {
+	m, ok := ctx.Value(requestMetaKey{}).(requestMeta)
+	if !ok {
+		return nil
+	}
+	owner := "no"
+	if m.Owner {
+		owner = "yes"
+	}
+	return []string{
+		"CONCORD_AGENT_SENDER_IS_OWNER=" + owner,
+		"CONCORD_AGENT_SENDER=" + envID(m.Sender),
+		"CONCORD_AGENT_CHANNEL=" + envID(m.Channel),
+	}
+}
+
+func envID(s string) string {
+	if len(s) > 128 {
+		s = s[:128]
+	}
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return r
+		}
+		return -1
+	}, s)
+}
+
 // runtimeConfig is the operator's choice, made at pairing and kept in the
 // agent's config.
 type runtimeConfig struct {
@@ -141,7 +189,7 @@ func (r *commandRuntime) answer(ctx context.Context, system, message string) (st
 	}
 	cmd := exec.CommandContext(ctx, r.argv[0], r.argv[1:]...)
 	cmd.Dir = r.dir
-	cmd.Env = append(runtimeEnv(os.Environ()), r.env...)
+	cmd.Env = append(append(runtimeEnv(os.Environ()), r.env...), metaEnv(ctx)...)
 	cmd.Stdin = strings.NewReader(in)
 	var out, errOut capped
 	out.max, errOut.max = runtimeOutputMax, 2048
