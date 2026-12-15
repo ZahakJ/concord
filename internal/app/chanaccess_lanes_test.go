@@ -80,6 +80,7 @@ var metaLanes = map[string]laneClass{
 	"gov_op":        lanePublic, // the ACL itself is visible to the guild (design 4)
 	"chan_key":      lanePublic, // grants: only the wraps are secret
 	"chan_key_bad":  lanePublic, // names a key id, nothing it opens
+	"bot_asks":      lanePublic, // an account asking to join as a bot, and its name; no channel
 	"bridge_policy": lanePublic, // owner-signed; names rooms by id, carries no content (mirrored rows go through sendCore, sealed)
 	"persona":       lanePublic, // a Discord author's display name and portrait, as seen by the whole Discord server
 	"bridge_status": lanePublic, // the mirror's health, rooms by id and counts, no content

@@ -50,6 +50,10 @@ type inviteCode struct {
 	OwnerID   string   `json:"p"`           // owner libp2p peer ID
 	OwnerAddr []string `json:"a"`           // owner dialable multiaddrs
 	Bootstrap []string `json:"b,omitempty"` // rendezvous/relay multiaddrs
+	// BotToken makes the code a bot invite (BOT-ACCESS.md §7): whoever
+	// redeems it is marked a bot before it is admitted. Carried only by a CB1
+	// code (botinvite.go), which builds without the feature refuse.
+	BotToken string `json:"-"`
 }
 
 // inviteRequest is sent by a joiner over the invite stream. It carries the
@@ -80,6 +84,10 @@ type inviteRequest struct {
 	// Personal redeems a personal invite, or carries the consent that
 	// follows one (pinvite.go). Older committers ignore it.
 	Personal *personalRequest `json:"personal,omitempty"`
+	// BotToken redeems a bot invite (botinvite.go). Older committers ignore
+	// it, which is why a bot invite names its owner's device as the one to
+	// dial: only that device knows the token.
+	BotToken string `json:"botToken,omitempty"`
 }
 
 // inviteResponse is returned by the owner over the invite stream. Profiles is
@@ -1155,7 +1163,7 @@ func (s *Service) redeemInviteBody(ic inviteCode, held *domain.Guild, pers *pers
 	}
 	reqBytes, _ := json.Marshal(inviteRequest{
 		GuildID: ic.GuildID, KeyPackage: kp, Credential: s.myCredential,
-		Profile: s.selfWireProfile(), Probe: probe, Personal: pers,
+		Profile: s.selfWireProfile(), Probe: probe, Personal: pers, BotToken: ic.BotToken,
 	})
 
 	// Generous timeout: a relayed/hole-punched dial to a NAT'd owner can take a
@@ -1501,6 +1509,15 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 		}
 		defer release()
 		block = b
+	}
+
+	// Bot access (BOT-ACCESS.md §7): a bot invite marks its redeemer before
+	// it is admitted; with the bot rule on, a declared bot the owner has not
+	// decided on waits for the owner's mark.
+	if !req.Heal && !req.Probe {
+		if refusal := s.botAdmission(req.GuildID, req); refusal != "" {
+			return json.Marshal(inviteResponse{Error: refusal})
+		}
 	}
 
 	// Queue behind whatever admission is in flight and ride its successor's
@@ -4753,6 +4770,10 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 				s.ingestGovOp(guildID, o, true)
 			}
 		}
+	case "bot_asks":
+		// A declared bot is waiting for the owner's decision (botinvite.go).
+		s.receiveBotAsks(guildID, actor, m.Fingerprint, m.Name)
+		return
 	case "chan_key_bad":
 		// An allowed recipient cannot open its wrap in a grant (chankeys.go).
 		s.receiveKeyComplaint(guildID, actor, m.ChannelID, m.KeyID)
