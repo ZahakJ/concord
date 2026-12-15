@@ -75,6 +75,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChangePassphrase` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `ChannelAccess` | `call` |
 | `ChannelMembers` | `call` |
+| `ChannelPanels` | `call` |
 | `ChatPrefs` | `call` |
 | `CheckFile` | `attach` (asks the same question when it sends; `mode` answers it) |
 | `CheckForUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
@@ -126,7 +127,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `DeleteCategory` | `call` |
 | `DeleteChannel` | `call` |
 | `DeleteEvent` | `call` |
-| `DeleteMessage` | `delete` |
+| `DeleteMessage` | `delete`; refused on a panel anchor |
 | `DeleteRole` | `call` |
 | `DeleteStory` | `call` |
 | `DiscardHeld` | `call` |
@@ -241,7 +242,14 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `PersonalInviteDecline` | `call` |
 | `PersonalInviteDismiss` | `call` |
 | `PersonalInvites` | `call` |
-| `PinMessage` | `pin`, `unpin` |
+| `Panel` | `call` |
+| `PanelAddItem` | `call` |
+| `PanelConfigure` | human only: panels are created, configured, attached and removed by a person |
+| `PanelCreate` | human only: panels are created, configured, attached and removed by a person |
+| `PanelItemVersions` | `call` |
+| `PanelRemoveItem` | human only: panels are created, configured, attached and removed by a person |
+| `PanelUpdateItem` | `call` |
+| `PinMessage` | `pin`, `unpin`; refused on a panel anchor |
 | `PostStory` | `call` |
 | `PropsTally` | `call` |
 | `PurgeMessages` | `call` |

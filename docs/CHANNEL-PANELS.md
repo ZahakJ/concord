@@ -1179,3 +1179,19 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
   dropped from that peer's answers for want of the anchor, kept per peer while
   the anchor stays missing; the responder skips them. Each stored cell keeps
   its tie beside it, so a digest reads no body but the config's.
+- **Calls, slice 6.** Every write is checked first against what receivers
+  check (the mute, the send right, standing under the config held), applied
+  here, and queued; a refused write is an error and nothing is sent. Writes
+  to one channel leave in frames of up to sixteen cells, the newest per
+  register, at most 18 frames per 10 seconds per channel, inside every
+  receiver's 20; this replaces §8's per-panel 12 a minute with a burst of 24.
+  More than 512 cells waiting in one channel is an error. A hundred items
+  added one call at a time land on a peer in about a second and a half.
+  `ChannelPanels(channelID)` lists a channel's panels for the card.
+- **No revision goes through the page.** `Panel` returns no revisions;
+  `PanelRemoveItem(channelID, panelID, author, slot)` names the register by
+  the author's key in base64 or its fingerprint, and reads the revision from
+  the store. A write at the last revision is an error rather than a wrap.
+- **Bots** are refused `PanelCreate`, `PanelConfigure` and `PanelRemoveItem`
+  at the bridge, and `PinMessage` and `DeleteMessage` when the target is an
+  anchor this device draws (`IsPanelAnchor`).

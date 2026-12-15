@@ -465,6 +465,9 @@ func (s *Service) signPanelCell(guildID, channelID string, c panel.Cell) (panel.
 	}
 	c.Rev = 1
 	if ok {
+		if held.Rev == ^uint64(0) {
+			return panel.Cell{}, errPanelMaxRev
+		}
 		c.Rev = held.Rev + 1
 	}
 	c.At = time.Now().UnixMilli()

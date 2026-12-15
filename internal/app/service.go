@@ -113,6 +113,7 @@ type Service struct {
 	panelEvDue   map[string]bool
 	panelResume  panelResume
 	panelMissing panelNoAnchor
+	panelOut     panelOut
 
 	// inviteMu serializes the add-and-publish critical section of
 	// handleInviteRequest. The owner is the sole committer, but libp2p runs one
