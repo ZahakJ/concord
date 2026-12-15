@@ -20,9 +20,10 @@ primary_region = "iad"
   # TURN relay for IP-private calls (see cmd/rendezvous/turn.go). Dormant until
   # CONCORD_TURN_SECRET is set as a fly SECRET — set it to enable the relay:
   #   fly secrets set -a <your-app> CONCORD_TURN_SECRET=$(openssl rand -hex 32)
-  # Calls force-relay through TCP:3478, so only that port is exposed below; the
-  # relay refuses private/loopback peers (SSRF guard). Clients that can't reach
-  # the relay simply fall back to a direct call.
+  # The relay needs only TCP 3478 (the commented service at the end of this
+  # file). It sends to no address at all: a call's two ends both allocate on
+  # this node and their packets cross inside the process, so there is no peer
+  # address to filter. Clients that can't reach it fall back to a direct call.
   CONCORD_TURN_PORT = "3478"
   # STUN responder (cmd/rendezvous/stun.go): gives callers their public address
   # without asking a third party. fly delivers UDP only on fly-global-services.
@@ -121,13 +122,23 @@ primary_region = "iad"
 #      but is not listed" and GET /turn is unchanged;
 #   2. scripts/release-rendezvous.sh relay --staged <rendezvous> from outside;
 #   3. only then CONCORD_TURN_ADVERTISE = "1" in [env], and deploy.
-# CONCORD_TURN_DAILY_GB (default 10) bounds what it carries in a day.
+# CONCORD_TURN_DAILY_GB (default 10) bounds what it writes to clients in a day.
+#
+# The relay holds 256 connections itself; the edge is told a little more, so
+# that a flood of connections is turned away before it reaches a machine with
+# 256 MB. No health check is declared on this service: one would connect
+# without the header and be refused. The relay's health is its own self-check
+# and the probe from outside.
 #
 # [[services]]
 #   internal_port = 3478
 #   protocol = "tcp"
 #   auto_stop_machines = false
 #   min_machines_running = 1
+#   [services.concurrency]
+#     type = "connections"
+#     soft_limit = 280
+#     hard_limit = 320
 #   [[services.ports]]
 #     port = 3478
 #     handlers = ["proxy_proto"]

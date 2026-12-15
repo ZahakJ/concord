@@ -107,6 +107,11 @@ func (s *memSwitch) bind(owner, relay net.Addr, deadline time.Time) bool {
 			s.owners = map[string]*memPC{}
 		}
 		s.owners[key] = c
+		// The pool moves on past a bound address, and never back: two
+		// allocations may be bound in the other order than they were made.
+		if size := s.pool.size(); (c.after+size-s.next)%size < size/2 {
+			s.next = c.after
+		}
 		if !deadline.IsZero() {
 			c.expire = time.AfterFunc(time.Until(deadline), func() { _ = c.Close() })
 		}

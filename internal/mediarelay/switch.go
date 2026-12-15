@@ -116,6 +116,16 @@ type memSwitch struct {
 	// or until reserveTTL has passed (an Allocate that failed after reserve).
 	pending map[string]*reservation
 
+	// pps, when set (the rendezvous relay), is the most datagrams a second one
+	// allocation may send. The byte rate alone lets a sender of one-byte
+	// datagrams ask the node for tens of thousands of deliveries a second,
+	// each a write of its own on the receiver's connection.
+	pps float64
+	// external: the daily budget is spent by the host (Switch.Spend) on what
+	// it writes to its sockets, which is what the operator is billed for, and
+	// not counted here by payload.
+	external bool
+
 	// down: every allocation is refused and every packet dropped.
 	down atomic.Bool
 
@@ -160,13 +170,24 @@ func (s *memSwitch) alloc() (*memPC, error) {
 	// another allocation while a peer may still be sending to it, until the
 	// pool wraps; a wrapped address still in use is skipped. max is far below
 	// the pool's size, so the search ends.
+	//
+	// With rooms the pool moves forward only when the allocation is bound
+	// (bind). pion asks for an address it throws away for every Allocate
+	// that carries EVEN-PORT, before the quota is asked, so an address taken
+	// here and never bound must not use the pool up: a client could otherwise
+	// wrap it in seconds and be handed an address a call's peer has only just
+	// left, which the other end still holds a permission towards.
 	var ip net.IP
+	n := s.next
 	for {
-		ip = s.pool.ip(s.next)
-		s.next = (s.next + 1) % s.pool.size()
+		ip = s.pool.ip(n)
+		n = (n + 1) % s.pool.size()
 		if s.conns[ip.String()] == nil {
 			break
 		}
+	}
+	if !s.rooms {
+		s.next = n
 	}
 	c := &memPC{
 		s:      s,
@@ -174,6 +195,10 @@ func (s *memSwitch) alloc() (*memPC, error) {
 		in:     make(chan datagram, s.queue),
 		closed: make(chan struct{}),
 		bucket: newBucket(s.rate),
+		after:  n,
+	}
+	if pps := s.pps; pps > 0 {
+		c.pkts = newBucket(func() float64 { return pps })
 	}
 	s.conns[ip.String()] = c
 	return c, nil
@@ -238,6 +263,8 @@ type memPC struct {
 	closed chan struct{}
 	once   sync.Once
 	bucket *bucket
+	pkts   *bucket // datagrams a second, when the switch has a ceiling on them
+	after  uint32  // where the pool goes on from once this address is bound
 
 	// Set by bind, under s.mu (the rendezvous relay only).
 	owner  string // addrKey of the client's transport address
@@ -285,7 +312,7 @@ func (c *memPC) WriteTo(b []byte, a net.Addr) (int, error) {
 		s.dropped.Add(1)
 		return len(b), nil
 	}
-	if !c.bucket.take(len(b)) || (s.global != nil && !s.global.take(len(b))) || s.hardStop(len(b)) {
+	if (c.pkts != nil && !c.pkts.take(1)) || !c.bucket.take(len(b)) || (s.global != nil && !s.global.take(len(b))) || s.hardStop(len(b)) {
 		s.dropped.Add(1)
 		return len(b), nil
 	}
@@ -301,7 +328,7 @@ func (c *memPC) WriteTo(b []byte, a net.Addr) (int, error) {
 	case dst.in <- datagram{append([]byte(nil), b...), c.addr}:
 		s.delivered.Add(1)
 		s.bytes.Add(int64(len(b)))
-		if s.budget.Load() > 0 {
+		if s.budget.Load() > 0 && !s.external {
 			s.dayBytes.Add(int64(len(b)))
 		}
 	default:

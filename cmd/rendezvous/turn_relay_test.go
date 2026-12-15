@@ -40,6 +40,8 @@ type rigOpts struct {
 	// self-check and calls the relay proved.
 	self    func(net.IP) bool
 	noCheck bool
+	// maxConns replaces the relay's ceiling on connections.
+	maxConns int
 }
 
 func newRelayRig(t *testing.T, advertise bool) *relayRig {
@@ -54,7 +56,7 @@ func newRig(t *testing.T, o rigOpts) *relayRig {
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	ts := &turnServer{secret: "test-secret", public: "127.0.0.1", port: port, advertise: o.advertise,
-		budget: o.budget, trustProxy: o.trustProxy, now: o.now, connTimes: o.times, self: o.self}
+		budget: o.budget, trustProxy: o.trustProxy, now: o.now, connTimes: o.times, self: o.self, maxConns: o.maxConns}
 	if err := ts.start(ln, "concord"); err != nil {
 		t.Fatal(err)
 	}
@@ -311,18 +313,19 @@ func TestRelayHoldsAnAllocationToItsRate(t *testing.T) {
 	_, d0, _ := r.ts.sw.Stats()
 	pkt := make([]byte, 1000)
 	start := time.Now()
+	// Four times the ceiling for a second. The relay reads a connection no
+	// faster than turnInRate, so what is sent may be a while arriving: the
+	// ceiling is judged over the time it took.
 	for time.Since(start) < time.Second {
-		for i := 0; i < 20; i++ {
-			_, _ = a.Relay.WriteTo(pkt, b.Relay.LocalAddr())
-		}
-		time.Sleep(2 * time.Millisecond)
+		_, _ = a.Relay.WriteTo(pkt, b.Relay.LocalAddr())
+		time.Sleep(4 * time.Millisecond)
 	}
 	time.Sleep(200 * time.Millisecond)
 	_, d1, dropped := r.ts.sw.Stats()
-	carried := float64(d1-d0) * 1000
-	// A second at the ceiling plus the bucket's burst, with slack for timing.
-	if limit := turnAllocRate * 1.6; carried > limit {
-		t.Fatalf("carried %.0f bytes in a second, ceiling %.0f", carried, float64(turnAllocRate))
+	carried, took := float64(d1-d0)*1000, time.Since(start).Seconds()
+	// The ceiling for that long plus the bucket's burst, with slack for timing.
+	if limit := turnAllocRate * (took + 0.6); carried > limit {
+		t.Fatalf("carried %.0f bytes in %.1f s, ceiling %.0f a second", carried, took, float64(turnAllocRate))
 	}
 	if dropped == 0 {
 		t.Fatal("nothing was dropped at several times the ceiling")
@@ -355,21 +358,33 @@ func TestSelfCheckUnlistsADeadRelayAndListsItAgain(t *testing.T) {
 // leaves /turn; a call already up may finish up to a tenth over, and then
 // nothing is carried until the day turns.
 func TestDailyBudgetRefusesAllocationsAndUnlists(t *testing.T) {
-	// The probe carries 2 x 50 x 172 = 17,200 bytes: past the budget, inside
-	// the tenth over it.
-	const budget = 16000
 	r := newRig(t, rigOpts{advertise: true})
-	r.ts.sw.SetDailyBudget(budget) // set after the rig's self-check, which would spend most of it
+	// What one probe costs the budget, measured under a budget nothing
+	// reaches: every byte the relay writes for it, packet headers counted.
+	r.ts.sw.SetDailyBudget(1 << 40)
+	probe := func() error {
+		user, pass, _ := r.ts.credentials(randomRoom())
+		_, err := relayprobe.Carry(context.Background(), r.url, user, pass)
+		return err
+	}
+	if err := probe(); err != nil {
+		t.Fatal(err)
+	}
+	cost := r.ts.sw.Today()
+	if min := int64(2 * 50 * (172 + turnWireOverhead)); cost < min {
+		t.Fatalf("a probe that carries 100 datagrams of 172 bytes cost the budget %d bytes, under the %d of their payload and headers", cost, min)
+	}
 	room := randomRoom()
 	x, y := r.dial(t, room), r.dial(t, room)
 	pair(t, x, y)
-
-	user, pass, _ := r.ts.credentials(randomRoom())
-	if _, err := relayprobe.Carry(context.Background(), r.url, user, pass); err != nil {
+	// A budget the next probe ends just past, inside the tenth over it.
+	budget := (r.ts.sw.Today() + cost) * 20 / 21
+	r.ts.sw.SetDailyBudget(budget)
+	if err := probe(); err != nil {
 		t.Fatalf("the relay did not carry inside its budget: %v", err)
 	}
 	if !r.ts.sw.OverBudget() {
-		t.Fatalf("%d bytes carried against a budget of %d, and not over it", r.ts.sw.Today(), budget)
+		t.Fatalf("%d bytes written against a budget of %d, and not over it", r.ts.sw.Today(), budget)
 	}
 	for _, staged := range []bool{false, true} {
 		if _, err := relayprobe.Gateway(context.Background(), r.base, staged); !errors.Is(err, relayprobe.ErrNoRelay) {
@@ -381,15 +396,17 @@ func TestDailyBudgetRefusesAllocationsAndUnlists(t *testing.T) {
 		t.Fatal("a new allocation was granted past the budget")
 	}
 	// The call already up carries a little more, then nothing.
-	for i := 0; i < 30; i++ {
+	const n = 400
+	for i := 0; i < n; i++ {
 		_, _ = x.Relay.WriteTo(make([]byte, 172), y.Relay.LocalAddr())
+		time.Sleep(time.Millisecond)
 	}
 	got := len(heard(y, 500*time.Millisecond))
-	if got == 0 || got > 3 {
-		t.Fatalf("%d of 30 datagrams carried past the budget; want the few that fit in a tenth over it", got)
+	if got == 0 || got >= n {
+		t.Fatalf("%d of %d datagrams carried past the budget; want the few that fit in a tenth over it", got, n)
 	}
 	if over := r.ts.sw.Today(); over > budget+budget/10 {
-		t.Fatalf("carried %d bytes against a budget of %d: more than a tenth over", over, budget)
+		t.Fatalf("wrote %d bytes against a budget of %d: more than a tenth over", over, budget)
 	}
 }
 

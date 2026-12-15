@@ -41,8 +41,11 @@ MOBILE_PAGE_ALIGN := -extldflags '-Wl,-z,max-page-size=16384,-z,common-page-size
 # it runs and does not list yet (/turn?staged=1, docs/CALL-RELAY.md), for
 # proving a staged relay with real calls; a desktop sets
 # CONCORD_DEV_STAGED_RELAY=1 in its environment instead. publish-release.sh
-# refuses to run with it set.
+# refuses to run with it set, and the APK such a build makes is named
+# concord-<version>-staged-android.apk, which is not the name a release picks
+# up: an APK built by hand before publishing cannot be the staged one.
 STAGED_X := $(if $(DEV_STAGED_RELAY),-X github.com/ZahakJ/concord/internal/app.stagedRelayBuild=1)
+STAGED_APK := $(if $(DEV_STAGED_RELAY),-staged)
 MOBILE_LDFLAGS := -checklinkname=0 -s -w $(MOBILE_PAGE_ALIGN) -X github.com/ZahakJ/concord/internal/version.Version=$(VERSION) $(RDV_X) $(STAGED_X)
 ANDROID_API    := 26
 # Which ABIs android-core binds. Releases need all four (`android`). CI builds
@@ -225,8 +228,8 @@ android-app: frontend android-core
 	node scripts/check-exports.mjs apps/mobile/android/app/src/main/AndroidManifest.xml
 	node scripts/check-exports.mjs --merged apps/mobile/android
 	cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk \
-		apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)-android.apk
-	@echo "built apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)-android.apk"
+		apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)$(STAGED_APK)-android.apk
+	@echo "built apps/mobile/android/app/build/outputs/apk/release/concord-$(MOBILE_VERSION_NAME)$(STAGED_APK)-android.apk"
 
 ios-app: frontend ios-core
 	cd apps/mobile && npm ci && npx cap sync ios

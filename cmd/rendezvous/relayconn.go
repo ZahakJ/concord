@@ -18,7 +18,23 @@ package main
 //   - answers to a client that has not authenticated come out of a budget per
 //     client address (turnAnswerRate, turnAnswerBurst). Over TCP that bounds
 //     the work an anonymous client can ask of the node; over UDP (slice 3) it
-//     is the amplification guard, the same budget the STUN responder keeps.
+//     is the amplification guard, the same budget the STUN responder keeps;
+//   - answers on a connection that has authenticated come out of a budget of
+//     that connection's (turnAuthedAnswerRate): a credential is free to
+//     anyone, and the answer to a bare twenty-byte request is several times
+//     its size;
+//   - at most turnMaxConns connections in all, counted from the accept. A
+//     connection costs memory before it has said who it is, and an address
+//     limit is no limit to someone with a routed IPv6 prefix. At the ceiling
+//     the oldest connection that has not authenticated makes way for a new
+//     one; when every connection has authenticated the new one is refused;
+//   - what a client sends is read at no more than turnInRate. Past it the
+//     relay reads more slowly and TCP holds the sender back, so one
+//     connection cannot make the node parse at the speed of its link;
+//   - every byte written to a client is spent from the relay's daily budget
+//     (turnWireOverhead for each write's packet headers), because written
+//     bytes are what the operator pays for. Past the budget's hard stop
+//     nothing is written and the connection is cut.
 
 import (
 	"errors"
@@ -36,6 +52,19 @@ const (
 	turnAuthWithin   = 5 * time.Second
 	turnIdle         = 30 * time.Second
 	turnWriteWithin  = 5 * time.Second
+
+	turnMaxConns = 256
+	// A call asks a handful of things a minute once it is up, and a dozen
+	// while ICE gathers.
+	turnAuthedAnswerRate  = 10.0
+	turnAuthedAnswerBurst = 60.0
+	// 768 kbit/s: an allocation's 512 kbit/s and the framing of small
+	// datagrams on top of it. The burst is two seconds of that.
+	turnInRate  = 96e3
+	turnInBurst = 2 * turnInRate
+	// turnWireOverhead is what a write costs beside its bytes: the IPv4 and
+	// TCP headers of the segment it becomes.
+	turnWireOverhead = 40
 )
 
 // connTimes are the three timeouts, kept on the server so a test can shorten
@@ -54,6 +83,7 @@ var (
 	errNoProxy      = errors.New("turn: a connection that did not come through the edge")
 	errAnswerBudget = errors.New("turn: unauthenticated answers over budget")
 	errDupAddr      = errors.New("turn: a second connection from one client address and port")
+	errBudgetSpent  = errors.New("turn: the day's budget is spent")
 )
 
 // relayListener wraps the relay's listener. Accept never blocks on a client:
@@ -64,12 +94,20 @@ type relayListener struct {
 	t *turnServer
 }
 
+// A connection refused at the ceiling is closed here and the next one waited
+// for: an error from Accept would end pion's accept loop, and with it the
+// relay.
 func (l relayListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if rc := l.t.conns.wrap(c, l.t); rc != nil {
+			return rc, nil
+		}
+		_ = c.Close()
 	}
-	return l.t.conns.wrap(c, l.t), nil
 }
 
 // connTable is the relay's live connections, by client address.
@@ -77,11 +115,43 @@ type connTable struct {
 	mu     sync.Mutex
 	perKey map[string]int        // limitKey -> connections
 	byAddr map[string]*relayConn // addrKey of the client's address -> connection
+	all    map[*relayConn]struct{}
 }
 
+// wrap takes a connection just accepted, or returns nil when the relay holds
+// turnMaxConns already and every one of them has authenticated.
 func (tb *connTable) wrap(c net.Conn, t *turnServer) *relayConn {
-	rc := &relayConn{Conn: c, t: t, tm: t.times()}
+	rc := &relayConn{Conn: c, t: t, tm: t.times(), since: time.Now(), inTokens: turnInBurst, inLast: time.Now(),
+		ansTokens: turnAuthedAnswerBurst, ansLast: time.Now()}
 	rc.touch()
+	max := t.maxConns
+	if max == 0 {
+		max = turnMaxConns
+	}
+	var evict *relayConn
+	tb.mu.Lock()
+	if tb.all == nil {
+		tb.all = map[*relayConn]struct{}{}
+	}
+	if len(tb.all) >= max {
+		for o := range tb.all {
+			if !o.authed.Load() && (evict == nil || o.since.Before(evict.since)) {
+				evict = o
+			}
+		}
+		if evict == nil {
+			tb.mu.Unlock()
+			return nil
+		}
+		// Out of the table now, so that two arrivals do not both count on
+		// the one departure; Close does the rest.
+		delete(tb.all, evict)
+	}
+	tb.all[rc] = struct{}{}
+	tb.mu.Unlock()
+	if evict != nil {
+		_ = evict.Close()
+	}
 	rc.tmu.Lock()
 	defer rc.tmu.Unlock()
 	rc.authT = time.AfterFunc(rc.tm.auth, func() {
@@ -127,6 +197,7 @@ func (tb *connTable) remove(rc *relayConn) {
 	tb.mu.Lock()
 	defer tb.mu.Unlock()
 	rc.dead = true
+	delete(tb.all, rc)
 	if !rc.added {
 		return
 	}
@@ -177,6 +248,15 @@ type relayConn struct {
 	authed atomic.Bool
 	last   atomic.Int64 // unix nanoseconds of the last byte either way
 	closed sync.Once
+	since  time.Time // when it was accepted
+
+	// The pace of reading, touched only by the goroutine that reads.
+	inTokens float64
+	inLast   time.Time
+
+	amu       sync.Mutex // the budget of answers once authenticated
+	ansTokens float64
+	ansLast   time.Time
 
 	tmu          sync.Mutex // the timers, which fire on goroutines of their own
 	authT, idleT *time.Timer
@@ -230,6 +310,7 @@ func (c *relayConn) begin() error {
 			// The node's own self-check, which does not go through the edge.
 			c.pre = fixed
 		default:
+			c.t.noteNoProxy(sock)
 			return errNoProxy
 		}
 		_ = c.Conn.SetReadDeadline(time.Time{})
@@ -254,14 +335,66 @@ func (c *relayConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 {
 		c.touch()
+		c.pace(n)
 	}
 	return n, err
 }
 
+// pace charges n bytes just read against the connection's inbound rate, and
+// past it waits before the next read, at most two seconds at a time.
+func (c *relayConn) pace(n int) {
+	now := time.Now()
+	c.inTokens += now.Sub(c.inLast).Seconds() * turnInRate
+	if c.inTokens > turnInBurst {
+		c.inTokens = turnInBurst
+	}
+	c.inLast = now
+	if c.inTokens -= float64(n); c.inTokens < 0 {
+		wait := time.Duration(-c.inTokens / turnInRate * float64(time.Second))
+		if wait > 2*time.Second {
+			wait = 2 * time.Second
+		}
+		time.Sleep(wait)
+	}
+}
+
+// isAnswer reports whether b, a frame pion is about to write, is the answer
+// to a request (a STUN success or error response), as opposed to relayed data
+// (ChannelData, or a Data indication).
+func isAnswer(b []byte) bool {
+	return len(b) >= 2 && b[0]&0xc0 == 0 && b[0]&0x01 != 0
+}
+
+// answerOK takes one answer from the connection's budget.
+func (c *relayConn) answerOK() bool {
+	c.amu.Lock()
+	defer c.amu.Unlock()
+	now := time.Now()
+	c.ansTokens += now.Sub(c.ansLast).Seconds() * turnAuthedAnswerRate
+	if c.ansTokens > turnAuthedAnswerBurst {
+		c.ansTokens = turnAuthedAnswerBurst
+	}
+	c.ansLast = now
+	if c.ansTokens < 1 {
+		return false
+	}
+	c.ansTokens--
+	return true
+}
+
 func (c *relayConn) Write(b []byte) (int, error) {
-	if !c.authed.Load() && !c.t.answers.allow(c.key, turnAnswerRate, turnAnswerBurst) {
+	if !c.authed.Load() {
+		if !c.t.answers.allow(c.key, turnAnswerRate, turnAnswerBurst) {
+			_ = c.Close()
+			return 0, errAnswerBudget
+		}
+	} else if isAnswer(b) && !c.answerOK() {
 		_ = c.Close()
 		return 0, errAnswerBudget
+	}
+	if c.t.sw != nil && !c.t.sw.Spend(len(b)+turnWireOverhead) {
+		_ = c.Close()
+		return 0, errBudgetSpent
 	}
 	_ = c.Conn.SetWriteDeadline(time.Now().Add(c.tm.write))
 	n, err := c.Conn.Write(b)
