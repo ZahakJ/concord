@@ -25,7 +25,11 @@ var allowedImporters = []string{"internal/discord"}
 // Concord's does not bind it.
 var (
 	bridgeImporters  = []string{"internal/mirror/discordnet"}
-	adapterImporters = []string{"cmd/concord", "internal/mirror/discordnet"}
+	adapterImporters = []string{"cmd/concord", "internal/mirror/discordnet", "internal/mirror/bridgecmd"}
+	// The bridge process itself is started only by the two binaries' main
+	// packages, before they open any account (S8: the desktop app starts
+	// its own binary as the bridge child).
+	processImporters = []string{"cmd/concord", "."}
 )
 
 func within(rel string, list []string) bool {
@@ -85,6 +89,9 @@ func TestOnlyTheBridgeImportsDiscord(t *testing.T) {
 			}
 			if strings.HasPrefix(path, modulePath+"/internal/mirror/discordnet") && !within(rel, adapterImporters) {
 				t.Errorf("%s imports %s; only the bridge command may", rel, path)
+			}
+			if strings.HasPrefix(path, modulePath+"/internal/mirror/bridgecmd") && !within(rel, processImporters) && !within(rel, []string{"internal/mirror/bridgecmd"}) {
+				t.Errorf("%s imports %s; only the binaries' main packages may", rel, path)
 			}
 			// And this package leans on nothing of Concord's: it holds no key
 			// and sees no Concord message.
