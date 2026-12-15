@@ -5040,7 +5040,11 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 		}
 		m.Unverified = true
 	} else {
-		s.noteSigner(accountFingerprintOf(m.Sender))
+		fpr := accountFingerprintOf(m.Sender)
+		s.noteSigner(fpr)
+		// When this account is first known to have signed: the catch-up lane
+		// takes nothing unsigned under its name from then on (unsignedrule.go).
+		s.noteSignedAt(fpr, m.Sent)
 	}
 	s.mu.RLock()
 	guildID := s.channelToGuild[m.ChannelID]

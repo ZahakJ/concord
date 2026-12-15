@@ -370,7 +370,13 @@ type bot struct {
 
 	mu   sync.Mutex
 	seen map[string]string // message id -> content last reported
-	ring []string          // insertion order of seen, for eviction
+	// taken: every message id seen, kept far longer than seen's contents
+	// (takenCap), so an id is news at most once. takenAt is the same ids,
+	// oldest first, each with when its message was sent; when one is let go,
+	// since moves past it (take).
+	taken   map[string]bool
+	takenAt []takenID
+	ring    []string // insertion order of seen, for eviction
 	// reacts: message id -> the reactions last seen on it, as "emoji\x00fpr";
 	// evicted with seen.
 	reacts map[string]map[string]bool
@@ -394,10 +400,24 @@ type bot struct {
 	rpc rpcCaller
 }
 
-// seenCap bounds the message-id memory. It has to outlive the re-emits a
-// message gets while it is fresh (reactions, an edit). Past it, the start-time
-// rule below still keeps anything older than this process from being news.
+// seenCap bounds the memory of what each message said, which is what tells an
+// edit from a re-emit. It has to outlive the re-emits a message gets while it
+// is fresh (reactions, an edit). It no longer decides what is news: take does.
 const seenCap = 8192
+
+// takenCap bounds the memory of ids seen. The feed re-emits a stored message
+// on every reaction, so an id forgotten is an id that can be news again; with
+// only seenCap of them, a member said 8,192 things and then reacted to an old
+// command, and the bot reported it as new. Ids alone are small, so this many
+// are kept, and one that is let go is not forgotten either: since moves past
+// the moment it was sent, and nothing sent before since is news.
+const takenCap = 1 << 17
+
+// takenID is one id in the order it was seen.
+type takenID struct {
+	id   string
+	sent int64 // UnixNano
+}
 
 // newsSlack is how far before the bot started a message may have been sent
 // and still be reported. The feed re-emits a stored message whenever somebody
@@ -418,6 +438,7 @@ func newBot(svc botService) *bot {
 		out:     make(chan any, 256),
 		done:    make(chan struct{}),
 		seen:    map[string]string{},
+		taken:   map[string]bool{},
 		reacts:  map[string]map[string]bool{},
 		members: map[string]map[string]bool{},
 		names:   map[string]string{},
@@ -464,14 +485,52 @@ func (b *bot) remember(id, content string) (fresh bool, prev string) {
 	return !known, prev
 }
 
+// take reports whether a message id is seen for the first time, and records
+// it. Only that first sight can be news. When the memory is full the oldest
+// id goes and since moves to just past its message's date, so the id that was
+// let go, and anything older, stays history. A date ahead of now is counted
+// as now there: a message dated into the future is never news (onMessage),
+// so it must not carry since into the future with it.
+func (b *bot) take(m domain.Message) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.taken[m.ID] {
+		return false
+	}
+	b.taken[m.ID] = true
+	b.takenAt = append(b.takenAt, takenID{m.ID, m.Sent.UnixNano()})
+	for len(b.takenAt) > takenCap {
+		old := b.takenAt[0]
+		b.takenAt = b.takenAt[1:]
+		delete(b.taken, old.id)
+		at := time.Unix(0, old.sent)
+		if now := time.Now(); at.After(now) {
+			at = now
+		}
+		if at = at.Add(time.Nanosecond); at.After(b.since) {
+			b.since = at
+		}
+	}
+	return true
+}
+
+// newsSince is the time before which a message is history.
+func (b *bot) newsSince() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.since
+}
+
 // onMessage turns the Service's message feed into events. That feed fires for
 // every persisted message, sent or received, and again whenever a stored
 // message changes (a reaction, an edit, a deletion) — so the bot keeps a
 // memory of ids and reports a message once, then edits and deletions as such.
 func (b *bot) onMessage(m domain.Message) {
+	since := b.newsSince()
+	first := b.take(m)
 	fresh, prev := b.remember(m.ID, m.Content)
 	sender := b.svc.AccountFingerprintOf(m.Sender)
-	b.diffReactions(m, sender, fresh)
+	b.diffReactions(m, sender, fresh, since)
 	// Its own words never come back as input: a bot that answers itself
 	// loops. Its other devices count as itself too.
 	if sender == b.self || b.svc.SenderBlocked(m.Sender) {
@@ -482,10 +541,12 @@ func (b *bot) onMessage(m domain.Message) {
 		return // a channel we cannot place (e.g. a closed DM): nothing to address a reply to
 	}
 	switch {
-	case fresh && !m.Deleted && !m.Backfill && !m.Sent.Before(b.since):
+	case first && fresh && !m.Deleted && !m.Backfill && !m.Sent.Before(since) && !m.Sent.After(time.Now().Add(newsSlack)):
 		// History is not news, whether it arrives by sync or as a re-emit of
 		// an old row: replaying it would have a bot answer week-old commands
-		// on every restart.
+		// on every restart. A message is news once, the first time its id is
+		// seen (take), and never when it is dated ahead of now by more than
+		// a clock's error.
 		name := b.svc.NickOf(g.ID, sender)
 		if name == "" {
 			name = m.Name
@@ -501,7 +562,9 @@ func (b *bot) onMessage(m domain.Message) {
 			DM: g.Kind == "dm", MentionsMe: len(why) > 0, MentionReasons: why,
 			Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
 		})
-	case fresh:
+	case first || fresh:
+		// First sight of history, or a re-emit of a message whose contents
+		// the memory has let go: there is nothing to compare it with.
 	case m.Deleted:
 		if prev != deletedMark {
 			b.remember(m.ID, deletedMark)
@@ -1155,7 +1218,7 @@ func pruneFetched(dir string, now time.Time) {
 // was last seen, its own messages included: a thumbs-up on the bot's question
 // is an answer. What a message already carried when the bot first saw it is
 // history and is only recorded. The bot's own reactions are not reported.
-func (b *bot) diffReactions(m domain.Message, sender string, fresh bool) {
+func (b *bot) diffReactions(m domain.Message, sender string, fresh bool, since time.Time) {
 	now := map[string]bool{}
 	for emoji, fprs := range m.Reactions {
 		for _, f := range fprs {
@@ -1170,7 +1233,7 @@ func (b *bot) diffReactions(m domain.Message, sender string, fresh bool) {
 		b.reacts[m.ID] = now
 	}
 	b.mu.Unlock()
-	if fresh || !known && len(now) == 0 || m.Deleted || m.Sent.Before(b.since) && !known {
+	if fresh || !known && len(now) == 0 || m.Deleted || m.Sent.Before(since) && !known {
 		return
 	}
 	var keys []string

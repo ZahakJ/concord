@@ -1407,6 +1407,8 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	refused := 0
 	failed := map[string]bool{}
 	arrived := s.guildArrivedNano(guildID)
+	attested := make(map[string][]domain.Message, len(payload.Messages))
+	signs := &syncedSigners{}
 	for chID, msgs := range payload.Messages {
 		// Only this guild's own channels: the payload was read under its group,
 		// and trust in it (trustedSyncSource) was judged in this guild.
@@ -1422,7 +1424,10 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			failed[chID] = true
 			continue
 		}
-		accepted := make([]domain.Message, 0, len(msgs))
+		// Signatures first, over the whole payload, so that what its signed
+		// rows prove about an account is known before any unsigned row naming
+		// that account is judged, whichever channel or order they came in.
+		kept := make([]domain.Message, 0, len(msgs))
 		for _, m := range msgs {
 			// Never accept action kinds through sync (state already snapshotted)
 			// or rows claiming a different channel than the one they came under.
@@ -1435,9 +1440,30 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			// is refused outright; one that is absent is kept and marked, because
 			// refusing it would delete every guild's pre-signature history rather
 			// than protect anyone (recordsig.go states the reasoning in full).
+			// What "absent" may still claim is unsignedrule.go's, below.
 			if !messageAttestationFrom(&m, servedBy) {
 				refused++
 				continue
+			}
+			signs.saw(m)
+			kept = append(kept, m)
+		}
+		attested[chID] = kept
+	}
+	s.noteSyncedSigners(guildID, signs)
+	forged := 0
+	for chID, kept := range attested {
+		accepted := make([]domain.Message, 0, len(kept))
+		for _, m := range kept {
+			// An unsigned row another member serves under the name of an
+			// account that signs, dated since it began to, is not history: it
+			// is what the live lane refuses from that account, by the back
+			// door (unsignedrule.go). A row already held keeps its updates.
+			if m.Unverified && s.unsignedSinceSigning(guildID, m, signs) {
+				if _, held, err := s.store.MessageByID(m.ID); err != nil || !held {
+					forged++
+					continue
+				}
 			}
 			// A room mirrored from Discord takes rows from its bridge and the
 			// owner only, by this lane as by the live one (mirrorOnlyRefuses):
@@ -1460,7 +1486,10 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		news := map[string]bool{}
 		now := time.Now()
 		for _, m := range accepted {
-			if syncedIsNews(m, arrived, now) {
+			// A row nobody proved is never news, whatever date it carries:
+			// it chimes for nobody, notifies nobody and reaches no bot as a
+			// new message. Its date is the serving member's to choose.
+			if !m.Unverified && syncedIsNews(m, arrived, now) {
 				if _, held, err := s.store.MessageByID(m.ID); err == nil && !held {
 					news[m.ID] = true
 				}
@@ -1509,6 +1538,8 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 		}
 	}
 	refusedMessages.note(refused, "backfilled messages", srcFpr)
+	refusedUnsigned.noteBecause(forged, "backfilled messages", srcFpr,
+		"that carried no author signature, under an account that signs")
 	// Activity that arrived while we were offline must reopen a closed DM, same
 	// as a live message would — and is refused for a blocked account for the
 	// same reason the live path refuses it.

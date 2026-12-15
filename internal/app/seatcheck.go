@@ -46,6 +46,9 @@ const (
 	accountKeysSetting = "mls.account_keys" // hex(account key) -> hex(signing key)
 	seatNoticeSetting  = "mls.seat_notices" // guild -> notices still to show
 	signersSetting     = "accounts.signed"  // fingerprints seen signing a live message
+	// fingerprint -> when the earliest message it is known to have signed was
+	// sent (unsignedrule.go)
+	signedFromSetting = "accounts.signed_from"
 )
 
 // refuseSeatChanges turns flagging into refusal. Off in this release, and only
@@ -115,7 +118,10 @@ type seatState struct {
 	committed map[string]map[string]SeatFlag
 	notices   map[string][]SeatNotice
 	signers   map[string]bool
-	caughtUp  map[string]bool
+	// signedFrom and signedLooked: unsignedrule.go.
+	signedFrom   map[string]int64
+	signedLooked map[string]bool
+	caughtUp     map[string]bool
 	// defended: the epoch at which this device last removed a leaf in a
 	// guild, so it removes at most one per epoch.
 	defended map[string]uint64
@@ -127,15 +133,17 @@ type seatState struct {
 func (s *Service) seatsState() *seatState {
 	s.seatOnce.Do(func() {
 		st := &seatState{
-			accountKeys: map[string][]byte{},
-			flags:       map[string][]SeatFlag{},
-			committed:   map[string]map[string]SeatFlag{},
-			notices:     map[string][]SeatNotice{},
-			signers:     map[string]bool{},
-			caughtUp:    map[string]bool{},
-			defended:    map[string]uint64{},
-			repeats:     map[string]int{},
-			pending:     map[string]bool{},
+			accountKeys:  map[string][]byte{},
+			flags:        map[string][]SeatFlag{},
+			committed:    map[string]map[string]SeatFlag{},
+			notices:      map[string][]SeatNotice{},
+			signers:      map[string]bool{},
+			signedFrom:   map[string]int64{},
+			signedLooked: map[string]bool{},
+			caughtUp:     map[string]bool{},
+			defended:     map[string]uint64{},
+			repeats:      map[string]int{},
+			pending:      map[string]bool{},
 		}
 		if s.store != nil {
 			if v, err := s.store.GetSetting(accountKeysSetting); err == nil && v != "" {
@@ -157,6 +165,12 @@ func (s *Service) seatsState() *seatState {
 					for _, f := range l {
 						st.signers[f] = true
 					}
+				}
+			}
+			if v, err := s.store.GetSetting(signedFromSetting); err == nil && v != "" {
+				_ = json.Unmarshal([]byte(v), &st.signedFrom)
+				if st.signedFrom == nil {
+					st.signedFrom = map[string]int64{}
 				}
 			}
 		}
