@@ -540,6 +540,12 @@ type MessageView struct {
 	// portrait and original time, drawn with the Discord mark. Decided by the
 	// core when the row is drawn (app.MirrorViews), never taken from the wire.
 	Mirror *appsvc.MirrorView `json:"mirror,omitempty"`
+	// MentionsMe and MentionReasons say whether the row addresses this
+	// account and how: "user", "role:<id>", "everyone", "here" (app/
+	// mentions.go). Set on the live "message" event only, judged against the
+	// roles held when it arrived; absent on rows read back from a list.
+	MentionsMe     bool     `json:"mentionsMe,omitempty"`
+	MentionReasons []string `json:"mentionReasons,omitempty"`
 }
 
 type MemberView struct {
@@ -1163,6 +1169,8 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 			// arrive live.
 			v := withoutBlockedReactions(svc, messageView(m))
 			v.Mirror = svc.MirrorOf(m)
+			v.MentionReasons = svc.MentionReasons(m)
+			v.MentionsMe = len(v.MentionReasons) > 0
 			b.OnMessage(v)
 		}
 	})

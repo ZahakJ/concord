@@ -53,6 +53,11 @@ go with `DiscardPreparedAttachment(id)`, or after six hours.
 
 **Events**: `message`, `voice-presence`, `voice-seat`.
 
+The live `message` event carries `mentionsMe` and `mentionReasons` when the
+message addresses this account: `"user"`, `"role:<id>"` for each role it
+holds that was pinged, `"everyone"`, `"here"`, judged against its roles as the
+message arrived. Rows from `Messages` and the other lists do not carry them.
+
 **HTTP**: `/rpc`, `/events`, `/launch`, `/files/read`. `/events` takes an
 optional `?client=<id>` naming the page that holds the stream; the stream's
 life is that client's life, and `SetClientVisible` reports for the same id.

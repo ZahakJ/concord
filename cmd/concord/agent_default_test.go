@@ -152,7 +152,7 @@ func TestAgentUnsettledAnswersNowhere(t *testing.T) {
 		t.Fatal("setup")
 	}
 	// wants needs a service only once the mode allows; an unsettled one never gets there.
-	if a.wants(agentEvent{Type: "message", GuildID: "g1", ChannelID: "c1", MessageID: "x", Sender: "ALICE", Content: "@Scout"}) {
+	if a.wants(agentEvent{Type: "message", GuildID: "g1", ChannelID: "c1", MessageID: "x", Sender: "ALICE", Content: "@Scout", MentionReasons: []string{"user"}}) {
 		t.Fatal("an unsettled pairing answered")
 	}
 }

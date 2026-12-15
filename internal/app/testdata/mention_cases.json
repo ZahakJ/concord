@@ -13,6 +13,11 @@
     {"content": "calling @Moderator now", "mirrored": true, "mention": false},
     {"content": "ada without the at", "mirrored": false, "mention": false},
     {"content": "@adamant is someone else", "mirrored": false, "mention": false},
-    {"content": "nothing for anyone", "mirrored": true, "mention": false}
+    {"content": "nothing for anyone", "mirrored": true, "mention": false},
+    {"content": "write to x@ada.com about it", "mirrored": false, "mention": false},
+    {"content": "hi@ada", "mirrored": false, "mention": false},
+    {"content": "ask mods@Moderator.org", "mirrored": false, "mention": false},
+    {"content": "(@ada) can you look", "mirrored": false, "mention": true},
+    {"content": "ping @Moderator.", "mirrored": false, "mention": true}
   ]
 }

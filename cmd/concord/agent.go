@@ -598,6 +598,22 @@ type agentEvent struct {
 	Kind       string `json:"kind"`
 	DM         bool   `json:"dm"`
 	Error      string `json:"error"`
+	// The bot event's own answer to "is this to me?" (app/mentions.go).
+	MentionsMe     bool     `json:"mentionsMe"`
+	MentionReasons []string `json:"mentionReasons"`
+}
+
+// named reports whether the message calls on the agent itself: an @mention
+// of it, or of a role it holds. @everyone and @here reach it as they reach
+// any member, but do not ask it to speak; every agent in a guild answering
+// each announcement is not what an announcement is for.
+func (ev agentEvent) named() bool {
+	for _, r := range ev.MentionReasons {
+		if r == "user" || strings.HasPrefix(r, "role:") {
+			return true
+		}
+	}
+	return false
 }
 
 type agent struct {
@@ -900,7 +916,7 @@ func (a *agent) wants(ev agentEvent) bool {
 	}
 	switch mode {
 	case "all":
-		return !a.isBot(ev) || mentionsName(ev.Content, a.svc.DisplayName())
+		return !a.isBot(ev) || ev.named()
 	case "anyone":
 	case "owner":
 		if ev.Sender != c.Owner {
@@ -909,7 +925,7 @@ func (a *agent) wants(ev agentEvent) bool {
 	default:
 		return false
 	}
-	return mentionsName(ev.Content, a.svc.DisplayName()) || (a.repliesToMe(ev) && !a.isBot(ev))
+	return ev.named() || (a.repliesToMe(ev) && !a.isBot(ev))
 }
 
 // isBot reports whether a message's sender is a bot, by its own word or its

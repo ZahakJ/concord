@@ -289,7 +289,7 @@ func TestAgentAnswersOnlyWhereAllowed(t *testing.T) {
 func TestAgentAnswersNothingBeforeApproval(t *testing.T) {
 	h := startAgent(t, agentConfig{Channels: map[string]string{"g1/c2": "anyone"}})
 	asks := []agentEvent{
-		{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "a", Sender: "ALICE", Content: "@Scout are you there"},
+		{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "a", Sender: "ALICE", Content: "@Scout are you there", MentionReasons: []string{"user"}},
 		{Type: "message", ChannelID: "pairc", MessageID: "b", Sender: "OWNER", Content: "hello?"},
 	}
 	for _, ev := range asks {
@@ -555,7 +555,7 @@ func TestAgentKeepsToItsOwner(t *testing.T) {
 		defer h.svc.amu.Unlock()
 		return strings.Join(h.svc.left, ",")
 	}
-	mention := agentEvent{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "x", Sender: "ALICE", Content: "@Scout hi"}
+	mention := agentEvent{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "x", Sender: "ALICE", Content: "@Scout hi", MentionReasons: []string{"user"}}
 	if left() != "" || !h.a.wants(mention) {
 		t.Fatalf("with its owner everywhere it left %q, or would not answer", left())
 	}
@@ -1078,5 +1078,36 @@ func TestAgentFutureClockDoesNotBlockLaterLines(t *testing.T) {
 	h.until("the far-future deny to be obeyed", func() bool { return h.reacted("far2", "✅") })
 	if n := h.config().Newest; n > time.Now().Add(agentClockSkew).UnixNano() {
 		t.Fatalf("an obeyed line moved the mark past the agent's clock: %v", time.Unix(0, n))
+	}
+}
+
+// A ping to a role the agent holds calls on it as an @mention does; the
+// event's mentionReasons decide, not a name the agent matches itself.
+// @everyone and @here do not ask it to speak.
+func TestAgentAnswersItsRoles(t *testing.T) {
+	h := startAgent(t, agentConfig{Granted: true, Channels: map[string]string{"g1/c2": "anyone"}})
+	h.svc.mu.Lock()
+	h.svc.mentions = func(m domain.Message) []string {
+		switch {
+		case strings.Contains(m.Content, "@crew"):
+			return []string{"role:r-crew"}
+		case strings.Contains(m.Content, "@everyone"):
+			return []string{"everyone"}
+		}
+		return nil
+	}
+	h.svc.mu.Unlock()
+	role := h.say("c2", "ALICE", "@crew who is on tonight")
+	all := h.say("c2", "ALICE", "@everyone the release is out")
+	h.settle()
+	got := map[string]bool{}
+	for _, m := range h.replies() {
+		got[m.ReplyTo] = true
+	}
+	if !got[role] {
+		t.Error("a role ping went unanswered")
+	}
+	if got[all] {
+		t.Error("@everyone made the agent speak")
 	}
 }
