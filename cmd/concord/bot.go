@@ -323,6 +323,13 @@ type botMessageEvent struct {
 	// "everyone", "here". Judged against the bot's roles when it is reported.
 	MentionsMe     bool     `json:"mentionsMe"`
 	MentionReasons []string `json:"mentionReasons,omitempty"`
+	// Unverified: the row reached this device through another member with
+	// nothing proving who wrote it (domain.Message.Unverified), so `sender`
+	// is that member's claim and not an authenticated identity. Mirrored: it
+	// is a bridge's row standing for somebody outside (it carries an origin).
+	// A bot that acts on who is speaking must act on neither.
+	Unverified bool `json:"unverified,omitempty"`
+	Mirrored   bool `json:"mirrored,omitempty"`
 	// Set on stored messages ("history", "replies", "search").
 	Edited bool `json:"edited,omitempty"`
 	Pinned bool `json:"pinned,omitempty"`
@@ -492,6 +499,7 @@ func (b *bot) onMessage(m domain.Message) {
 			MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
 			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: m.Kind,
 			DM: g.Kind == "dm", MentionsMe: len(why) > 0, MentionReasons: why,
+			Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
 		})
 	case fresh:
 	case m.Deleted:

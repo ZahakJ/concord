@@ -91,10 +91,16 @@ var (
 	errNotNow    = errors.New("the agent may not answer there now")
 	errTooMany   = errors.New("too many posts")
 	errEmptyPost = errors.New("nothing to post")
+	errBusy      = errors.New("the agent is busy; try again")
 )
 
 // asyncPost posts text as a later answer to the request a ticket names, if
 // that request may still be answered.
+//
+// The counts are taken in one hold of the lock: the socket serves several
+// connections at once, and a check apart from its increment would let as
+// many posts through as there are connections, past the ticket's limit and
+// the channel's. A post refused after it was counted stays counted.
 func (a *agent) asyncPost(ticket, text string) error {
 	s := &a.async
 	now := a.now()
@@ -108,7 +114,8 @@ func (a *agent) asyncPost(ticket, text string) error {
 	s.mu.Unlock()
 
 	// The filters, as they stand now, not as they stood at the request.
-	if !a.wants(ev) || !a.ownerIn(ev) {
+	still := func() bool { return !a.revoked() && a.wants(ev) && a.ownerIn(ev) }
+	if !still() {
 		return errNotNow
 	}
 	body := agentReply(text)
@@ -121,34 +128,40 @@ func (a *agent) asyncPost(ticket, text string) error {
 		s.mu.Unlock()
 		return errTicket
 	}
-	recent := s.channels[ev.ChannelID][:0]
+	var recent []time.Time
 	for _, t := range s.channels[ev.ChannelID] {
 		if now.Sub(t) < agentSenderWindow {
 			recent = append(recent, t)
 		}
 	}
-	if tk.posts >= agentTicketPosts || len(recent) >= agentChannelPosts {
+	// A member other than the owner is held to the caps a request is: each
+	// post is an answer to them. (withinCap takes the agent's lock inside
+	// this one; nothing takes them the other way round.)
+	if tk.posts >= agentTicketPosts || len(recent) >= agentChannelPosts ||
+		(ev.Sender != a.ownerFP() && !a.withinCap(ev.Sender)) {
 		s.mu.Unlock()
 		return errTooMany
 	}
-	s.mu.Unlock()
-	// A member other than the owner is held to the caps a request is: each
-	// post is an answer to them.
-	if ev.Sender != a.ownerFP() && !a.withinCap(ev.Sender) {
-		return errTooMany
-	}
-	s.mu.Lock()
 	tk.posts++
 	if s.channels == nil {
 		s.channels = map[string][]time.Time{}
 	}
+	for ch, ts := range s.channels { // let go of channels gone quiet
+		if ch != ev.ChannelID && (len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= agentSenderWindow) {
+			delete(s.channels, ch)
+		}
+	}
 	s.channels[ev.ChannelID] = append(recent, now)
 	s.mu.Unlock()
 
-	if a.revoked() || !a.wants(ev) { // nothing posts once revoked or off
+	// Asked once more as the line is written (commandIf): it may wait behind
+	// others, and nothing posts once the agent is revoked or the channel off.
+	if !still() {
 		return errNotNow
 	}
-	a.command(map[string]any{"cmd": "send", "channel": ev.ChannelID, "text": body, "replyTo": ev.MessageID})
+	if !a.commandIf(map[string]any{"cmd": "send", "channel": ev.ChannelID, "text": body, "replyTo": ev.MessageID}, still) {
+		return errBusy
+	}
 	return nil
 }
 

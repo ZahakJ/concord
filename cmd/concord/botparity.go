@@ -114,6 +114,7 @@ func (b *bot) view(g domain.Guild, c domain.Channel, m domain.Message) botMessag
 		ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: m.Kind,
 		DM: g.Kind == "dm", Edited: m.Edited, Pinned: m.Pinned,
 		MentionsMe: len(why) > 0, MentionReasons: why,
+		Unverified: m.Unverified, Mirrored: len(m.Origin) > 0,
 	}
 }
 

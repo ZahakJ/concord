@@ -895,13 +895,26 @@ func (s *Service) SetAgentChannel(fingerprint, channelID, mode string) error {
 		}
 		if mode == "off" {
 			a.list[i].Channels[channelID] = "off"
-		} else if _, had := a.list[i].Channels[channelID]; had || len(a.list[i].Channels) < maxAgentChannels {
+		} else if _, had := a.list[i].Channels[channelID]; had || agentChannelsOn(a.list[i].Channels) < maxAgentChannels {
 			a.list[i].Channels[channelID] = mode
 		}
 	}
 	s.saveAgentSetting(agentListKey, a.list)
 	s.agentMu.Unlock()
 	return nil
+}
+
+// agentChannelsOn counts the channels a record names that are not off: what
+// maxAgentChannels bounds, as the agent itself counts them (an off is never
+// refused for room, and must not use up the room of a choice that answers).
+func agentChannelsOn(ch map[string]string) int {
+	n := 0
+	for _, v := range ch {
+		if v != "off" {
+			n++
+		}
+	}
+	return n
 }
 
 // RevokeAgent ends an agent. Any device of the account can. Four things

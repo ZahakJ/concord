@@ -162,6 +162,13 @@ func startAgentWith(t *testing.T, c agentConfig, rt agentRuntime, before ...doma
 		defer svc.mu.Unlock()
 		return len(svc.onMsg) > 0
 	})
+	// What the test says from here on is said after an older pairing was
+	// settled, as it would be: a channel line dated before that moment is
+	// read as a choice the migration missed (agentConfig.Settled).
+	if c.Default == "" && !c.Revoked {
+		h.until("the migration", func() bool { return h.defaultMode() != "" })
+		h.t0 = time.Now()
+	}
 	return h
 }
 
