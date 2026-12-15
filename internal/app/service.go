@@ -1521,6 +1521,14 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		_ = st.Close()
 		return nil, fmt.Errorf("app: start mls: %w", err)
 	}
+	// Groups stored by a build before 0.69.15 still hold the epoch's
+	// encryption_secret; rewrite them now rather than at their next message,
+	// which for an idle conversation may never come (review 37, S1). Once per
+	// device: the sweep leaves a marker. A failure leaves those groups to
+	// convert at their next save, as before.
+	if n, err := mls.SweepStoredGroups(ctx, engine, mlsDir); err != nil {
+		log.Printf("concord/app: rewriting older MLS group state: %d rewritten, %v", n, err)
+	}
 	if cfg.wrapMLS != nil {
 		engine = cfg.wrapMLS(engine)
 	}
