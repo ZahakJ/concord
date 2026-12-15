@@ -98,6 +98,24 @@ jobs:
   # ABI and still runs the libc overlay that only x86 needs (make
   # android-core). A debug build is signed with the SDK's throwaway key, so no
   # secret is involved and a fork's pull request builds the same way.
+  # The formal models under formal/ (formal/README.md). The Go tests named
+  # TestModel* tie the code's bytes to the models' terms and run with the
+  # rest of the suite; this job runs the proofs themselves. The prover and
+  # Maude are pinned by version and hash in scripts/formal.sh, and the job
+  # fails if any lemma is not verified, or if a lemma is added or removed
+  # without the lists in formal/ saying so.
+  formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v4
+        with:
+          path: .formal-tools
+          key: formal-tools-${{ hashFiles('scripts/formal.sh') }}
+      - name: Prove
+        run: scripts/formal.sh
+
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 30

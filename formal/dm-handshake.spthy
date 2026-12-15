@@ -1,0 +1,594 @@
+/*
+ * Concord: the 1:1 DM handshake, through to application messages.
+ * (The mailbox envelope is formal/dm-envelope.spthy.)
+ *
+ * This theory models what the Go code does, not what DESIGN.md says. Each
+ * rule names the function it follows. formal/README.md lists what is
+ * abstracted away and what every lemma means; the TestModel* tests
+ * tie the terms below to the bytes the code produces.
+ *
+ * Tool: tamarin-prover 1.12.0, Maude 3.5.1.
+ *
+ *   tamarin-prover -c=60 --prove formal/dm-handshake.spthy            the shipped protocol
+ *   tamarin-prover -c=60 -DPQFIX --prove formal/dm-handshake.spthy    the proposed repair
+ *
+ * (scripts/formal.sh runs both, with the flags they need.)
+ *
+ * PQFIX is NOT in the code. It is the smallest change that makes DM content
+ * secret against a recorder with a quantum computer: the joiner sends a
+ * one-time ML-KEM key inside its key package, the committer encapsulates to
+ * it, and the shared secret is mixed into the epoch secret (an MLS PSK).
+ */
+theory ConcordDM
+begin
+
+builtins: signing, hashing
+
+functions: aead/4, adec/4, pqpk/1, pqenc/2, pqdec/2, hkdf/3, xpk/1, dhss/2, xdec/2
+
+equations:
+    // AES-256-GCM (envelope) and the MLS AEAD: key, nonce, associated data, plaintext.
+    adec(k, n, ad, aead(k, n, ad, m)) = m
+    // ML-KEM-768: pqenc(ss, ek) is the ciphertext that carries shared secret ss.
+  , pqdec(pqenc(ss, pqpk(dk)), dk) = ss
+    // X25519, as Concord uses it everywhere in this model: one side
+    // ephemeral, the other a published key. The side that made e computes
+    // dhss(e, peer public); the side that holds x computes the same value
+    // from xpk(e).
+  , xdec(xpk(e), x) = dhss(e, xpk(x))
+
+/* ------------------------------------------------------------------ */
+/* Restrictions                                                        */
+/* ------------------------------------------------------------------ */
+
+// One account per name.
+restriction one_account:
+    "All a #i #j. Register(a)@i & Register(a)@j ==> #i = #j"
+
+restriction neq:
+    "All x #i. Neq(x, x)@i ==> F"
+
+// Replay protection of the MLS secret tree: a device uses each
+// (leaf, generation) at most once, to send or to receive. In the code this is the ratchet
+// moving past a generation plus the used-generation set
+// (third_party/mls-go/secrettree). TestModelReplayRefused pins it.
+restriction state_holds_unused_keys:
+    "All p g idx gen #q. RevKey(p, g, idx, gen)@q
+      ==> (Ex #r. RevState(p, g)@r & r < q
+            & not (Ex #u. Used(p, g, idx, gen)@u & u < r))"
+
+restriction generation_once:
+    "All p g q gen #i #j. Used(p, g, q, gen)@i & Used(p, g, q, gen)@j ==> #i = #j"
+
+/* ------------------------------------------------------------------ */
+/* Accounts and long-term keys                                         */
+/* ------------------------------------------------------------------ */
+
+// identity.New + mbxseal.DeriveKeys + deriveMLSSigningKey + SignAdvert.
+// Everything long-term derives from the 32-byte account seed: the account
+// signing key sk (which is also the libp2p PeerID key of an original
+// install), the MLS leaf signing key lk, the mailbox X25519 key x and the
+// mailbox ML-KEM key dk. The model draws them fresh and reveals them
+// together, which is what a seed compromise does.
+rule Register:
+    let pkA  = pk(~sk)
+        adv  = <'advert', pkA, pkA, xpk(~x), pqpk(~dk)>
+    in
+    [ Fr(~sk), Fr(~lk), Fr(~x), Fr(~dk) ]
+  --[ Register($A) ]->
+    [ !Acct($A, ~sk, ~lk, ~x, ~dk)
+    , !Pk($A, pkA)
+    , !DHKey(~x)
+    , Out(<pkA, pk(~lk), xpk(~x), pqpk(~dk)>)
+    , Out(<adv, sign(adv, ~sk)>) ]
+
+// Long-term key compromise: the account seed.
+rule Reveal_Seed:
+    [ !Acct($A, sk, lk, x, dk) ]
+  --[ RevSeed($A) ]->
+    [ Out(<sk, lk, x, dk>), !Corrupt($A) ]
+
+/* ------------------------------------------------------------------ */
+/* The adversary beyond Dolev-Yao                                      */
+/* ------------------------------------------------------------------ */
+
+// The quantum adversary: an oracle for the discrete log of every X25519
+// key an honest party ever made (mailbox keys, MLS HPKE keys, envelope
+// ephemerals), and the plaintext of every Noise stream (libp2p Noise is
+// X25519 only). It does not forge signatures: it records now and breaks
+// later, so authentication at the time of the run stands.
+rule Quantum_DH:
+    [ !DHKey(x) ] --[ BreakDH() ]-> [ Out(x) ]
+
+// ML-KEM broken (only the PQFIX variant uses ML-KEM in this file).
+rule Break_KEM:
+    [ !KEMSecret(ss) ] --[ BreakKEM() ]-> [ Out(ss) ]
+
+// libp2p Noise streams between two PeerIDs (/concord/dm-invite/1.0.0 and
+// /concord/invite/1.0.0). The model keeps exactly two things of Noise:
+//
+//   - authenticity: a frame arrives as from the PeerID that sent it, once,
+//     on the stream it was sent on (facts NInvite, NReq, NResp);
+//   - confidentiality of ONE value, the guild id, against a classical
+//     adversary that holds neither end's seed.
+//
+// Everything else that crosses these streams (the key package, the
+// Welcome, the group id, the channel id) is handed to the adversary
+// outright. That is deliberately more than Noise gives away: the lemmas
+// then show that the Welcome needs no confidential channel.
+//
+// Whoever holds a party's seed speaks as that party:
+rule Corrupt_Push:
+    [ In(guild), !Corrupt($S) ] --> [ NInvite($S, $B, guild, $O) ]
+
+rule Corrupt_Request:
+    [ In(<sid, guild, kp, kpsig>), !Corrupt($X) ] --> [ NReq(sid, $X, $O, guild, kp, kpsig) ]
+
+rule Corrupt_Answer:
+    [ In(<sid, wel, rec>), !Corrupt($O) ] --> [ NResp(sid, $O, $B, wel, rec) ]
+
+// The guild id leaves a Noise stream three ways: either end's seed, or
+// the quantum oracle on the recorded stream.
+rule Leak_Guild_Owner:
+    [ !GuildRec($A, $B, guild), !Corrupt($A) ] --> [ Out(guild) ]
+
+rule Leak_Guild_Invitee:
+    [ !GuildRec($A, $B, guild), !Corrupt($B) ] --> [ Out(guild) ]
+
+rule Quantum_Noise:
+    [ !GuildRec($A, $B, guild) ] --[ BreakDH() ]-> [ Out(guild) ]
+
+/* ------------------------------------------------------------------ */
+/* The DM handshake                                                    */
+/* ------------------------------------------------------------------ */
+
+// app/dm.go StartDM -> founderpin.go foundGroup -> queueDMInvite ->
+// pushDMInvite. The invite code (invitecode.go) is the guild id, a name,
+// and the owner's peer id and addresses; the guild id is its only secret.
+// The group id is the founder scheme of domain/founder.go.
+rule I_StartDM:
+    let gid = <'fgid', ~salt, h(<~guild, pk(skA), ~salt>)>
+    in
+    [ !Acct($A, skA, lkA, xA, dkA), Fr(~guild), Fr(~salt), Fr(~ch) ]
+  --[ StartDM($A, $B, ~guild), StartTerms(~salt, ~ch), Neq($A, $B) ]->
+    [ St_I1($A, $B, ~guild, gid, ~ch)
+    , NInvite($A, $B, ~guild, $A), !GuildRec($A, $B, ~guild)
+    , Out(<gid, ~ch>) ]
+
+// app/dm.go handleDMInvite -> guild.go redeemInviteBody: the pusher S is
+// whoever the Noise stream authenticated; the request goes to the owner O
+// the CODE names, which the code does not compare with S. The key package
+// is fresh for every request (mls.KeyPackage -> FreshKeyPackageBytes); it
+// carries the credential (the bare account key), the leaf signing key and
+// the one-time HPKE init key, and is signed by the leaf key only.
+#ifdef PQFIX
+rule R_Redeem:
+    let
+        kp  = <'kp', pk(skB), pk(lkB), xpk(~ik), pqpk(~pqk)>
+    in
+    [ NInvite($S, $B, guild, $O)
+    , !Acct($B, skB, lkB, xB, dkB)
+    , Fr(~ik), Fr(~pqk), Fr(~sid) ]
+  --[ Redeem($B, $S, $O, guild, xpk(~ik)), Neq($S, $B) ]->
+    [ St_R1($B, $S, $O, guild, ~ik, ~pqk, ~sid)
+    , !DHKey(~ik), !KEMSecret(~pqk), !EphJoin($B, guild, ~ik, ~pqk)
+    , NReq(~sid, $B, $O, guild, kp, sign(kp, lkB))
+    , Out(<~sid, kp, sign(kp, lkB)>) ]
+#else
+rule R_Redeem:
+    let
+        kp  = <'kp', pk(skB), pk(lkB), xpk(~ik)>
+    in
+    [ NInvite($S, $B, guild, $O)
+    , !Acct($B, skB, lkB, xB, dkB)
+    , Fr(~ik), Fr(~pqk), Fr(~sid) ]
+  --[ Redeem($B, $S, $O, guild, xpk(~ik)), Neq($S, $B) ]->
+    [ St_R1($B, $S, $O, guild, ~ik, ~pqk, ~sid)
+    , !DHKey(~ik), !EphJoin($B, guild, ~ik, ~pqk)
+    , NReq(~sid, $B, $O, guild, kp, sign(kp, lkB))
+    , Out(<~sid, kp, sign(kp, lkB)>) ]
+#endif
+
+// app/guild.go handleInviteRequest -> admission.go admit -> mls AddMembers.
+// Checked: the key package's credential is the request's
+// (bindKeyPackageCredential), the credential is the Noise peer's key
+// (credentialBoundToPeer), the key package's own signature. NOT checked:
+// that the requester X is the account the DM was started for; whoever
+// knows the guild id is admitted (lemma dm_admits_only_invitee). A request
+// from the owner's own account is another of its devices, which is model 3.
+//
+// The Welcome: the joiner secret js under HPKE (X25519 only) to the init
+// key, and the GroupInfo signed by the committer's leaf key.
+#ifdef PQFIX
+rule I_Admit:
+    let pkA  = pk(skA)
+        kp   = <'kp', pkX, pk(lkX), IK, EPK>
+        pqct = pqenc(~pss, EPK)
+        ikm  = <~js, ~pss>
+        tree = <<pkA, pk(lkA)>, <pkX, pk(lkX)>>
+        gi   = <'groupinfo', gid, '1', tree>
+        gch  = h(<'gc', gid, '1', tree>)
+        wk   = hkdf(dhss(~he, IK), <xpk(~he), IK>, 'mls welcome')
+        wel  = <xpk(~he), aead(wk, 'n0', 'welcome', ~js), pqct, gi, sign(gi, lkA)>
+        es   = hkdf(ikm, gch, 'mls epoch')
+    in
+    [ St_I1($A, $B, guild, gid, ch)
+    , !Acct($A, skA, lkA, xA, dkA)
+    , !Pk($X, pkX)
+    , NReq(sid, $X, $A, guild, kp, sign(kp, lkX))
+    , Fr(~he), Fr(~js), Fr(~pss) ]
+  --[ Sess('I', $A, $X, guild, gid, es)
+    , AdmitKP($A, $X, guild, IK), Neq($A, $X), AdmitPSS($A, $X, guild, ~pss)
+    , Intended($A, $B, $X, guild) ]->
+    [ !Group('I', $A, $X, guild, gid, ch, es, gch, '0', '1', pk(lkX))
+    , !DHKey(~he), !KEMSecret(~pss), !EphAdmit($A, guild, ~he, ~js, ~pss)
+    , NResp(sid, $A, $X, wel, <guild, gid, pkA, ch>)
+    , Out(wel) ]
+#else
+rule I_Admit:
+    let pkA  = pk(skA)
+        kp   = <'kp', pkX, pk(lkX), IK>
+        pqct = 'none'
+        ikm  = ~js
+        tree = <<pkA, pk(lkA)>, <pkX, pk(lkX)>>
+        gi   = <'groupinfo', gid, '1', tree>
+        gch  = h(<'gc', gid, '1', tree>)
+        wk   = hkdf(dhss(~he, IK), <xpk(~he), IK>, 'mls welcome')
+        wel  = <xpk(~he), aead(wk, 'n0', 'welcome', ~js), pqct, gi, sign(gi, lkA)>
+        es   = hkdf(ikm, gch, 'mls epoch')
+    in
+    [ St_I1($A, $B, guild, gid, ch)
+    , !Acct($A, skA, lkA, xA, dkA)
+    , !Pk($X, pkX)
+    , NReq(sid, $X, $A, guild, kp, sign(kp, lkX))
+    , Fr(~he), Fr(~js), Fr(~pss) ]
+  --[ Sess('I', $A, $X, guild, gid, es)
+    , AdmitKP($A, $X, guild, IK), Neq($A, $X)
+    , Intended($A, $B, $X, guild) ]->
+    [ !Group('I', $A, $X, guild, gid, ch, es, gch, '0', '1', pk(lkX))
+    , !DHKey(~he), !KEMSecret(~pss), !EphAdmit($A, guild, ~he, ~js, ~pss)
+    , NResp(sid, $A, $X, wel, <guild, gid, pkA, ch>)
+    , Out(wel) ]
+#endif
+
+// app/guild.go redeemInviteBody -> founderpin.go joinWant -> mls JoinAs,
+// then dm.go isLegitDMWith. Checked: the answer names the code's guild;
+// the group id is a founder id for (guild id, owner key in the answer);
+// the Welcome opens with the init key, its GroupInfo is signed by the
+// committer leaf in its own tree, and our leaf is in it; the roster's
+// other account is the account that pushed the invite. NOT checked: that
+// the pusher is the owner the code names, or that the owner key in the
+// answer is the pusher's; and nothing ties the committer's leaf signing
+// key to the account key beside it (a bare credential, seatcheck.go).
+#ifdef PQFIX
+rule R_Join:
+    let pkB  = pk(skB)
+        gid  = <'fgid', salt, h(<guild, ok, salt>)>
+        tree = <<pkS, pk(lkO)>, <pkB, pk(lkB)>>
+        gi   = <'groupinfo', gid, '1', tree>
+        gch  = h(<'gc', gid, '1', tree>)
+        wk   = hkdf(dhss(he, xpk(~ik)), <xpk(he), xpk(~ik)>, 'mls welcome')
+        pqct = pqenc(pss, pqpk(~pqk))
+        ikm  = <js, pss>
+        wel  = <xpk(he), aead(wk, 'n0', 'welcome', js), pqct, gi, sign(gi, lkO)>
+        es   = hkdf(ikm, gch, 'mls epoch')
+    in
+    [ St_R1($B, $S, $O, guild, ~ik, ~pqk, sid)
+    , !Acct($B, skB, lkB, xB, dkB)
+    , !Pk($S, pkS)
+    , NResp(sid, $O, $B, wel, <guild, gid, ok, ch>) ]
+  --[ Sess('R', $B, $S, guild, gid, es), JoinTerms(salt, ch), JoinPSS($B, $S, guild, pss) ]->
+    [ !Group('R', $B, $S, guild, gid, ch, es, gch, '1', '0', pk(lkO)) ]
+#else
+rule R_Join:
+    let pkB  = pk(skB)
+        gid  = <'fgid', salt, h(<guild, ok, salt>)>
+        tree = <<pkS, pk(lkO)>, <pkB, pk(lkB)>>
+        gi   = <'groupinfo', gid, '1', tree>
+        gch  = h(<'gc', gid, '1', tree>)
+        wk   = hkdf(dhss(he, xpk(~ik)), <xpk(he), xpk(~ik)>, 'mls welcome')
+        pqct = 'none'
+        ikm  = js
+        wel  = <xpk(he), aead(wk, 'n0', 'welcome', js), pqct, gi, sign(gi, lkO)>
+        es   = hkdf(ikm, gch, 'mls epoch')
+    in
+    [ St_R1($B, $S, $O, guild, ~ik, ~pqk, sid)
+    , !Acct($B, skB, lkB, xB, dkB)
+    , !Pk($S, pkS)
+    , NResp(sid, $O, $B, wel, <guild, gid, ok, ch>) ]
+  --[ Sess('R', $B, $S, guild, gid, es), JoinTerms(salt, ch) ]->
+    [ !Group('R', $B, $S, guild, gid, ch, es, gch, '1', '0', pk(lkO)) ]
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Compromise of ephemeral and session state                           */
+/* ------------------------------------------------------------------ */
+
+// The joiner's one-time init key (and, under PQFIX, its one-time ML-KEM key).
+rule Reveal_Eph_Join:
+    [ !EphJoin($B, guild, ik, pqk) ] --[ RevEph($B, guild) ]-> [ Out(<ik, pqk>) ]
+
+// The committer's HPKE ephemeral and the secrets of its commit.
+rule Reveal_Eph_Admit:
+    [ !EphAdmit($A, guild, he, js, pss) ] --[ RevEph($A, guild) ]-> [ Out(<he, js, pss>) ]
+
+// A device's MLS group state, as it is stored. Since 0.69.15 the secret
+// tree follows RFC 9420 9.2 (third_party/mls-go/secrettree): the epoch's
+// encryption_secret and each leaf secret are deleted once the ratchets
+// below them exist, a ratchet only moves forward, and a generation's
+// secret is deleted when its message is sealed or opened
+// (LeafSecret.ConsumeApplication). So a state read at
+// some moment yields the key of every (leaf, generation) the device had
+// NOT used by then, its own sending ratchet included, and of none it had.
+// The model says exactly that: Reveal_State marks the moment, and
+// Reveal_State_Key hands out a key only if restriction
+// state_holds_unused_keys allows it. (Generations skipped over and held
+// in memory for late arrivals count as unused: that is a memory read, a
+// little more than the disk gives.) TestModelStoredState* pin this.
+rule Reveal_State:
+    [ !Group(role, $P, $Q, guild, gid, ch, es, gch, i, j, lpk) ]
+  --[ RevState($P, guild) ]->
+    [ ]
+
+rule Reveal_State_Key:
+    [ !Group(role, $P, $Q, guild, gid, ch, es, gch, i, j, lpk), In(<idx, gen>) ]
+  --[ RevKey($P, guild, idx, gen) ]->
+    [ Out(hkdf(es, <idx, gen>, 'mls app key')) ]
+
+/* ------------------------------------------------------------------ */
+/* Messages                                                            */
+/* ------------------------------------------------------------------ */
+
+// app: domain.NewMessage, recordsig.go signMessage (the AUTHOR signature,
+// by the account key, over id, channel, sender and the body's hash), then
+// mls Encrypt: a PrivateMessage under a key of the epoch secret, the
+// sender leaf and the generation, its content signed by the leaf key over
+// the group context.
+//
+// Every ciphertext is handed to the adversary. That covers both lanes the
+// code uses: gossipsub, and the mailbox envelope, whose own secrecy is the
+// subject of formal/dm-envelope.spthy and is not relied on here.
+rule Send:
+    let pkP  = pk(skP)
+        asig = sign(<'msg', ~mid, ch, pkP, h(~m)>, skP)
+        body = <~mid, ch, ~m, asig>
+        fc   = <'mls app', gid, '1', i, ~gen, body>
+        k    = hkdf(es, <i, ~gen>, 'mls app key')
+        c    = <gid, '1', i, ~gen, aead(k, 'n0', <gid, '1'>, <body, sign(<fc, gch>, lkP)>)>
+    in
+    [ !Group(role, $P, $Q, guild, gid, ch, es, gch, i, j, lpkQ)
+    , !Acct($P, skP, lkP, xP, dkP)
+    , Fr(~m), Fr(~mid), Fr(~gen) ]
+  --[ Send(role, $P, $Q, guild, ~gen, ~m), SentIn(es, ~m), Used($P, guild, i, ~gen) ]->
+    [ Out(c) ]
+
+// app/guild.go receiveCiphertext -> mls Decrypt -> deliverMessageAs, from
+// either lane: the frame opens under the epoch's key for (sender leaf,
+// generation), a generation is used once, the leaf signature verifies
+// against the key the tree holds for that leaf, and the author signature
+// verifies against the account key of that leaf's credential. (The code
+// also takes an UNSIGNED message from an account it has never seen sign,
+// and marks it unverified; the model covers signed messages only.)
+rule Recv:
+    let asig = sign(<'msg', mid, ch, pk(skQ), h(m)>, skQ)
+        body = <mid, ch, m, asig>
+        fc   = <'mls app', gid, '1', j, gen, body>
+        k    = hkdf(es, <j, gen>, 'mls app key')
+        c    = <gid, '1', j, gen, aead(k, 'n0', <gid, '1'>, <body, sign(<fc, gch>, lkQ)>)>
+    in
+    [ !Group(role, $P, $Q, guild, gid, ch, es, gch, i, j, pk(lkQ))
+    , !Pk($Q, pk(skQ))
+    , In(c) ]
+  --[ Accept($P, $Q, guild, gen, m), Used($P, guild, j, gen) ]->
+    [ ]
+
+/* ================================================================== */
+/* Lemmas                                                              */
+/* ================================================================== */
+
+/* ---- where received values come from (needed by the tool, proved) ---- */
+
+lemma origins [sources]:
+    "(All salt ch #i. JoinTerms(salt, ch)@i
+        ==> (Ex ch2 #j. StartTerms(salt, ch2)@j & j < i) | (Ex #j. KU(salt)@j & j < i))
+   & (All salt ch #i. JoinTerms(salt, ch)@i
+        ==> (Ex salt2 #j. StartTerms(salt2, ch)@j & j < i) | (Ex #j. KU(ch)@j & j < i))"
+
+/* ---- the model runs ---- */
+
+lemma executable_join: exists-trace
+    "Ex A B guild gid es #i #j.
+        Sess('I', A, B, guild, gid, es)@i & Sess('R', B, A, guild, gid, es)@j
+      & not (Ex X #r. RevSeed(X)@r)"
+
+// Each receives a message from the other, on the public lane.
+lemma executable: exists-trace
+    "Ex A B guild g1 m1 g2 m2 #l #p.
+        Accept(B, A, guild, g1, m1)@l & Accept(A, B, guild, g2, m2)@p
+      & not (Ex X #r. RevSeed(X)@r)"
+
+/* ---- the Welcome ---- */
+
+// The epoch secret a join sets up is known to the two ends only. The
+// Welcome itself is public in this model: its secrecy is HPKE's, not the
+// stream's. A read of either device's stored state does not give it.
+lemma welcome_secrecy [reuse]:
+    "All role P Q guild gid es #s #k.
+        Sess(role, P, Q, guild, gid, es)@s & KU(es)@k
+      ==> (Ex #r. RevSeed(Q)@r & r < s)
+        | (Ex X #r. RevEph(X, guild)@r)
+        | (Ex #r. BreakDH()@r)"
+
+/* ---- message secrecy, and forward secrecy ---- */
+
+// A DM message stays secret from a classical network adversary unless it
+// held a party's seed, read a device's group state, or read an ephemeral
+// of the join.
+lemma message_secrecy:
+    "All role P Q guild gen m #i #k.
+        Send(role, P, Q, guild, gen, m)@i & K(m)@k
+      ==> (Ex #r. RevSeed(P)@r) | (Ex #r. RevSeed(Q)@r)
+        | (Ex #r. RevState(P, guild)@r) | (Ex #r. RevState(Q, guild)@r)
+        | (Ex X #r. RevEph(X, guild)@r)
+        | (Ex #r. BreakDH()@r)"
+
+// Forward secrecy, against the long-term keys and against the session
+// state. A message stays secret unless
+//   - the peer's seed was taken before the sender's side of the session
+//     existed (an impersonation, not a decryption); a seed taken later
+//     opens nothing;
+//   - the sender's stored state was read before it sent the message;
+//   - the receiver's stored state was read before it took the message;
+//   - an ephemeral of the join was read, or X25519 is broken.
+// A device read after it has sent or taken a message does not yield it.
+// The message is tied to the session by its epoch secret: a party whose
+// peer's seed is taken later can be walked into a NEW session with the
+// adversary, and what it sends there is lost, as it must be.
+lemma message_forward_secrecy:
+    "All role P Q guild gid es gen m #s #i #k.
+        Sess(role, P, Q, guild, gid, es)@s & SentIn(es, m)@i
+      & Send(role, P, Q, guild, gen, m)@i & K(m)@k
+      ==> (Ex #r. RevSeed(Q)@r & r < s)
+        | (Ex #r. RevState(P, guild)@r & r < i)
+        | (Ex #r. RevState(Q, guild)@r & not (Ex #a. Accept(Q, P, guild, gen, m)@a & a < r))
+        | (Ex X #r. RevEph(X, guild)@r)
+        | (Ex #r. BreakDH()@r)"
+
+// FINDING (attack trace). No post-compromise security in a stable 1:1 DM:
+// one read of a device's state, and a message sent afterwards is open to
+// an adversary who then only listens. Nothing rekeys the conversation.
+lemma attack_post_compromise_recovery: exists-trace
+    "Ex role P Q guild gen m #i #r #k.
+        RevState(Q, guild)@r & Send(role, P, Q, guild, gen, m)@i & r < i & K(m)@k
+      & not (Ex X #x. RevSeed(X)@x) & not (Ex #x. BreakDH()@x)
+      & not (Ex X g #x. RevEph(X, g)@x)
+      & not (Ex #x. RevState(P, guild)@x)"
+
+/* ---- post-quantum ---- */
+
+#ifdef PQFIX
+// With the repair: the encapsulated secret stays between the two ends
+// with X25519 broken.
+lemma pq_encapsulated_secrecy [reuse]:
+    "All A X guild pss #i #k.
+        AdmitPSS(A, X, guild, pss)@i & KU(pss)@k
+      ==> (Ex #r. RevSeed(X)@r & r < i)
+        | (Ex Y #r. RevEph(Y, guild)@r)
+        | (Ex #r. BreakKEM()@r)"
+
+// The same, as the joiner sees it.
+lemma pq_encapsulated_secrecy_joiner [reuse]:
+    "All B S guild pss #i #k.
+        JoinPSS(B, S, guild, pss)@i & KU(pss)@k
+      ==> (Ex #r. RevSeed(S)@r & r < i)
+        | (Ex Y #r. RevEph(Y, guild)@r)
+        | (Ex #r. BreakKEM()@r)"
+
+// With the repair: the epoch secret, and so DM content, is secret from
+// the quantum adversary.
+lemma pq_welcome_secrecy [reuse]:
+    "All role P Q guild gid es #s #k.
+        Sess(role, P, Q, guild, gid, es)@s & KU(es)@k
+      ==> (Ex #r. RevSeed(Q)@r & r < s)
+        | (Ex X #r. RevEph(X, guild)@r)
+        | (Ex #r. BreakKEM()@r)"
+
+lemma pq_message_forward_secrecy:
+    "All role P Q guild gid es gen m #s #i #k.
+        Sess(role, P, Q, guild, gid, es)@s & SentIn(es, m)@i
+      & Send(role, P, Q, guild, gen, m)@i & K(m)@k
+      ==> (Ex #r. RevSeed(Q)@r & r < s)
+        | (Ex #r. RevState(P, guild)@r & r < i)
+        | (Ex #r. RevState(Q, guild)@r & not (Ex #a. Accept(Q, P, guild, gen, m)@a & a < r))
+        | (Ex X #r. RevEph(X, guild)@r)
+        | (Ex #r. BreakKEM()@r)"
+#else
+// FINDING (attack trace). DM content is NOT secret from the quantum
+// adversary: MLS (suite 1) and Noise are X25519 only. A recording of the
+// join gives the epoch secret; no key is ever compromised. Every message
+// key of the epoch is hkdf of that secret and of public values (rule
+// Send), so every message of the conversation follows.
+lemma attack_pq_welcome_secrecy: exists-trace
+    "Ex A B guild gid es #s #t #q #k.
+        Sess('I', A, B, guild, gid, es)@s & Sess('R', B, A, guild, gid, es)@t
+      & BreakDH()@q & t < q & K(es)@k
+      & not (Ex X #x. RevSeed(X)@x)
+      & not (Ex X g #x. RevState(X, g)@x)
+      & not (Ex X g #x. RevEph(X, g)@x)
+      & not (Ex #x. BreakKEM()@x)"
+#endif
+
+/* ---- authentication ---- */
+
+// The joiner's view: B is in a DM with A only if A admitted B into the
+// same group with the same epoch secret. It holds with B's own seed
+// compromised (no key-compromise impersonation), against the quantum
+// oracle, and against a seed of A's taken after the join.
+lemma join_agreement:
+    "All B A guild gid es #i.
+        Sess('R', B, A, guild, gid, es)@i
+      ==> (Ex #j. Sess('I', A, B, guild, gid, es)@j & j < i)
+        | (Ex #r. RevSeed(A)@r & r < i)"
+
+// And injectively: one admission, one join.
+lemma join_agreement_injective:
+    "All B A guild gid es #i.
+        Sess('R', B, A, guild, gid, es)@i
+      ==> (Ex #j. Sess('I', A, B, guild, gid, es)@j & j < i
+            & not (Ex B2 A2 guild2 gid2 #i2. Sess('R', B2, A2, guild2, gid2, es)@i2 & not (#i2 = #i)))
+        | (Ex #r. RevSeed(A)@r)"
+
+// The owner's view: A admits X only if X asked to join this guild at A
+// with that very key package.
+lemma admit_agreement:
+    "All A X guild ik #i.
+        AdmitKP(A, X, guild, ik)@i
+      ==> (Ex S #j. Redeem(X, S, A, guild, ik)@j & j < i)
+        | (Ex #r. RevSeed(X)@r & r < i)"
+
+// And injectively: an account's key package is admitted once. (Another
+// account can copy the public init key into a key package of its own and
+// be admitted with it; it cannot open the Welcome that results.)
+lemma admit_agreement_injective:
+    "All A X guild ik #i.
+        AdmitKP(A, X, guild, ik)@i
+      ==> (Ex S #j. Redeem(X, S, A, guild, ik)@j & j < i
+            & not (Ex A2 guild2 #i2. AdmitKP(A2, X, guild2, ik)@i2 & not (#i2 = #i)))
+        | (Ex #r. RevSeed(X)@r)"
+
+// Injective agreement on a message: P takes m as Q's in this DM only if Q
+// sent exactly m to P in this DM under that generation, and P takes it
+// once (replay), in whatever order (reordering). Only Q's seed breaks it:
+// not P's seed, not either device's group state, not the quantum oracle.
+lemma message_agreement_injective [reuse]:
+    "All P Q guild gen m #i.
+        Accept(P, Q, guild, gen, m)@i
+      ==> (Ex role #j. Send(role, Q, P, guild, gen, m)@j & j < i
+            & not (Ex #i2. Accept(P, Q, guild, gen, m)@i2 & not (#i2 = #i)))
+        | (Ex #r. RevSeed(Q)@r)"
+
+// No reflection: nobody takes a message it sent itself as its peer's.
+lemma no_reflection:
+    "All P Q guild gen m role Q2 guild2 gen2 #i #j.
+        Accept(P, Q, guild, gen, m)@i & Send(role, P, Q2, guild2, gen2, m)@j
+      ==> (Ex #r. RevSeed(Q)@r)"
+
+// No unknown-key-share: two honest ends that hold the same epoch secret
+// agree on who the two ends are and on the guild and the group.
+lemma no_unknown_key_share:
+    "All A X guild gid B S guild2 gid2 es #i #j.
+        Sess('I', A, X, guild, gid, es)@i & Sess('R', B, S, guild2, gid2, es)@j
+      ==> X = B & S = A & guild = guild2 & gid = gid2"
+
+// The DM admits only the account it was started for, as long as the guild
+// id stayed between the two. The guild id is a bearer capability: the
+// owner's device checks nothing else about who asks (FINDING, README).
+lemma dm_admits_only_invitee:
+    "All A B X guild #i.
+        Intended(A, B, X, guild)@i
+      ==> X = B
+        | (Ex #r. RevSeed(A)@r & r < i)
+        | (Ex #r. RevSeed(B)@r & r < i)
+        | (Ex #r. BreakDH()@r & r < i)"
+
+end

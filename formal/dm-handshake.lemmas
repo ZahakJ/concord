@@ -1,0 +1,16 @@
+origins
+executable_join
+executable
+welcome_secrecy
+message_secrecy
+message_forward_secrecy
+attack_post_compromise_recovery
+attack_pq_welcome_secrecy
+join_agreement
+join_agreement_injective
+admit_agreement
+admit_agreement_injective
+message_agreement_injective
+no_reflection
+no_unknown_key_share
+dm_admits_only_invitee

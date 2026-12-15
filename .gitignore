@@ -50,3 +50,6 @@ frontend/public/memes/*
 /docs/launch/
 scratchpad/
 node_modules
+
+# Pinned provers fetched by scripts/formal.sh
+/.formal-tools/
