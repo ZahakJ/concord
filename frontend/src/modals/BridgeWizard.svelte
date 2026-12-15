@@ -511,7 +511,7 @@
     height: 20px;
     border-radius: 50%;
     font-weight: 700;
-    font-size: 11px;
+    font-size: var(--fs-micro);
     background: color-mix(in srgb, var(--text-muted) 14%, transparent);
   }
   .steps li.now {
@@ -572,7 +572,7 @@
   }
   .opt {
     display: flex;
-    gap: 12px;
+    gap: var(--sp-3);
     align-items: center;
     text-align: left;
     padding: 14px;
@@ -591,6 +591,7 @@
   .opt.on {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 8%, transparent);
+    color: var(--text);
   }
   .cards {
     list-style: none;
@@ -617,7 +618,7 @@
     height: 26px;
     border-radius: 50%;
     font-weight: 700;
-    font-size: 13px;
+    font-size: var(--fs-ui);
     color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
@@ -671,14 +672,14 @@
     margin-bottom: var(--sp-3);
   }
   .token {
-    margin-top: 8px;
+    margin-top: var(--sp-2);
     width: 100%;
     font-family: var(--font-mono, monospace);
   }
   .say {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     margin: var(--sp-2) 0 0;
     line-height: 1.45;
   }
@@ -731,7 +732,7 @@
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--sp-3);
     padding: 10px 12px;
     border-radius: var(--radius, 10px);
     border: 1.5px solid var(--border);
@@ -792,7 +793,7 @@
   .tag {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--sp-1);
     font-size: var(--fs-small);
     padding: 1px 8px;
     border-radius: 999px;
@@ -839,15 +840,15 @@
   .check {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     font-weight: 600;
   }
   .cmd {
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-top: 8px;
-    padding: 8px 8px 8px 12px;
+    margin-top: var(--sp-2);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
     border-radius: var(--radius-sm, 8px);
     background: color-mix(in srgb, var(--text-muted) 10%, transparent);
   }
@@ -877,7 +878,7 @@
     place-items: center;
     width: 52px;
     height: 52px;
-    border-radius: 16px;
+    border-radius: var(--radius-lg);
     color: var(--accent);
     background: color-mix(in srgb, var(--accent) 12%, transparent);
     margin-bottom: var(--sp-3);
