@@ -81,6 +81,9 @@ if [[ -n "$RENDEZVOUS" ]]; then
   else
     scripts/release-rendezvous.sh ice "$RENDEZVOUS"
   fi
+  # A relay on that list must carry media, proved by carrying some: one that
+  # is listed and dead silences every call that needs it. Never waived.
+  scripts/release-rendezvous.sh relay "$RENDEZVOUS"
 fi
 echo "==> building web release binaries ($VERSION)"
 make release VERSION="$VERSION" RENDEZVOUS="$RENDEZVOUS"
