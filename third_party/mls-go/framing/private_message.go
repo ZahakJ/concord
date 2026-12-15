@@ -200,6 +200,9 @@ func Encrypt(p EncryptParams) (*PrivateMessage, error) {
 		if err != nil {
 			return nil, fmt.Errorf("framing: deriving application content nonce: %w", err)
 		}
+		// Concord: the key and nonce of this generation are in hand; its
+		// ratchet secret is deleted now, not when the next message is sent.
+		leaf.ConsumeApplication(uint32(seqNum))
 	} else {
 		contentKey, err = leaf.HandshakeKey(uint32(seqNum))
 		if err != nil {

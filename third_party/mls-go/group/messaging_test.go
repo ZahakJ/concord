@@ -8,16 +8,20 @@ import (
 	"github.com/thomas-vilte/mls-go/credentials"
 	"github.com/thomas-vilte/mls-go/framing"
 	"github.com/thomas-vilte/mls-go/keypackages"
+	"github.com/thomas-vilte/mls-go/secrettree"
 	"github.com/thomas-vilte/mls-go/treesync"
 )
 
-func tamperApplicationMessageSignature(t *testing.T, senderGroup *Group, pm *framing.PrivateMessage) *framing.PrivateMessage {
+// opener is a copy of the sender's secret tree taken BEFORE the message was
+// sealed: a sender deletes the key of a generation as it seals with it
+// (secrettree.ConsumeApplication), so its own tree no longer opens pm.
+func tamperApplicationMessageSignature(t *testing.T, senderGroup *Group, opener *secrettree.Tree, pm *framing.PrivateMessage) *framing.PrivateMessage {
 	t.Helper()
 
 	ac, err := framing.Decrypt(pm, framing.DecryptParams{
 		CipherSuite:      senderGroup.cipherSuite,
 		SenderDataSecret: senderGroup.epochSecrets.SenderDataSecret,
-		SecretTree:       senderGroup.secretTree,
+		SecretTree:       opener,
 		GroupContext:     senderGroup.groupContext.Marshal(),
 	})
 	if err != nil {
@@ -205,6 +209,10 @@ func TestReceiveApplicationMessage_VerifiesSignature(t *testing.T) {
 
 	msg := []byte("hello bob")
 	aad := []byte("aad")
+	opener, err := secrettree.UnmarshalFull(aliceGroup.secretTree.MarshalFull(), aliceGroup.cipherSuite)
+	if err != nil {
+		t.Fatalf("copying the sender's secret tree: %v", err)
+	}
 	pm, err := aliceGroup.SendApplicationMessage(msg, aad, alice.sigPriv)
 	if err != nil {
 		t.Fatalf("SendApplicationMessage: %v", err)
@@ -224,7 +232,7 @@ func TestReceiveApplicationMessage_VerifiesSignature(t *testing.T) {
 		t.Fatalf("sender leaf index = %d, want %d", senderLeafIdx, aliceGroup.ownLeafIndex)
 	}
 
-	tampered := tamperApplicationMessageSignature(t, aliceGroup, pm)
+	tampered := tamperApplicationMessageSignature(t, aliceGroup, opener, pm)
 	if _, _, _, err := bobGroup.ReceiveApplicationMessage(tampered); err == nil {
 		t.Fatal("ReceiveApplicationMessage should fail with tampered signature")
 	}

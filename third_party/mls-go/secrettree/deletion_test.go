@@ -151,3 +151,112 @@ func TestAnOlderStateIsConvertedOnLoad(t *testing.T) {
 		t.Fatalf("an unused leaf was lost in conversion: %v", err)
 	}
 }
+
+// The ratchet secret of a generation is deleted as soon as that generation's
+// application message has been sealed or opened, not when the next message
+// from the same sender moves the ratchet on. Before ConsumeApplication the
+// stored state kept the secret of the LAST message each sender had sent, so
+// a copy of the state opened that message, and a restarted device took a
+// replay of it.
+func TestAConsumedGenerationIsDeletedAtOnce(t *testing.T) {
+	cs := ciphersuite.MLS128DHKEMX25519
+	keyAt := func(gen uint32) []byte {
+		tree, _ := NewTree(deletionTestSecret(), 2, cs)
+		ls, _ := tree.LeafForIndex(0)
+		k, err := ls.ApplicationKey(gen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+
+	// A receiver opens generations 0, 1 and 2 in order.
+	tree, _ := NewTree(deletionTestSecret(), 2, cs)
+	ls, _ := tree.LeafForIndex(0)
+	for gen := uint32(0); gen <= 2; gen++ {
+		k, err := ls.ApplicationKey(gen)
+		if err != nil || !bytes.Equal(k, keyAt(gen)) {
+			t.Fatalf("generation %d: wrong key (%v)", gen, err)
+		}
+		if _, err := ls.ApplicationNonce(gen); err != nil {
+			t.Fatal(err)
+		}
+		if err := ls.MarkGenerationUsed(gen, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// In memory: no generation it has opened can be derived again.
+	for gen := uint32(0); gen <= 2; gen++ {
+		if _, err := ls.ApplicationKey(gen); err == nil {
+			t.Fatalf("generation %d derived again in memory after it was used", gen)
+		}
+	}
+	// From the stored state: the same, the last one included, and the next
+	// generation is the right one.
+	again, err := UnmarshalFull(tree.MarshalFull(), cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := again.LeafForIndex(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for gen := uint32(0); gen <= 2; gen++ {
+		if _, err := rs.ApplicationKey(gen); err == nil {
+			t.Fatalf("generation %d derived from the stored state after it was used", gen)
+		}
+	}
+	if k, err := rs.ApplicationKey(3); err != nil || !bytes.Equal(k, keyAt(3)) {
+		t.Fatalf("generation 3 after a reload: wrong key (%v)", err)
+	}
+
+	// Out of order: 5 arrives before 4. Generation 4 waits in the window and
+	// opens once; neither opens a second time.
+	tree, _ = NewTree(deletionTestSecret(), 2, cs)
+	ls, _ = tree.LeafForIndex(0)
+	for _, gen := range []uint32{5, 4} {
+		k, err := ls.ApplicationKey(gen)
+		if err != nil || !bytes.Equal(k, keyAt(gen)) {
+			t.Fatalf("generation %d out of order: wrong key (%v)", gen, err)
+		}
+		if _, err := ls.ApplicationNonce(gen); err != nil {
+			t.Fatal(err)
+		}
+		if err := ls.MarkGenerationUsed(gen, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gen := range []uint32{4, 5} {
+		if _, err := ls.ApplicationKey(gen); err == nil {
+			t.Fatalf("generation %d derived again after it was used out of order", gen)
+		}
+	}
+	// A generation skipped and not yet arrived is still there.
+	if k, err := ls.ApplicationKey(2); err != nil || !bytes.Equal(k, keyAt(2)) {
+		t.Fatalf("a generation still awaited was lost: %v", err)
+	}
+
+	// A sender: after sealing with generation 0 its stored state does not
+	// derive generation 0, and it goes on with generation 1.
+	tree, _ = NewTree(deletionTestSecret(), 2, cs)
+	ls, _ = tree.LeafForIndex(0)
+	seq := ls.NextSequenceNumber()
+	if _, err := ls.ApplicationKey(uint32(seq)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ls.ApplicationNonce(uint32(seq)); err != nil {
+		t.Fatal(err)
+	}
+	ls.ConsumeApplication(uint32(seq))
+	again, _ = UnmarshalFull(tree.MarshalFull(), cs)
+	rs, _ = again.LeafForIndex(0)
+	if _, err := rs.ApplicationKey(0); err == nil {
+		t.Fatal("a sender's stored state derives the generation it last sealed with")
+	}
+	if next := rs.NextSequenceNumber(); next != 1 {
+		t.Fatalf("the sender's next generation is %d, want 1", next)
+	}
+	if k, err := rs.ApplicationKey(1); err != nil || !bytes.Equal(k, keyAt(1)) {
+		t.Fatalf("the sender's next key is wrong: %v", err)
+	}
+}
