@@ -102,7 +102,13 @@ test("who can see a channel: one clear editor, the header says it, the member li
   assert.deepEqual([...members].sort(), [alice.fingerprint, bob.fingerprint, carol.fingerprint].sort());
   const keyed = (await alice.rpc("ChannelAccess", g.id, general.id, "")).allowed;
   assert.deepEqual([...members].sort(), [...keyed].sort(), "members differ from the key's holders");
-  assert.deepEqual([...(await bob.rpc("ChannelMembers", g.id, general.id))].sort(), [...members].sort(), "Bob's node disagrees");
+  // Bob's node learns the new access from Alice's commit, whenever that
+  // reaches it: wait for it to agree rather than ask at once.
+  const want = JSON.stringify([...members].sort());
+  await waitFor(async () => JSON.stringify([...(await bob.rpc("ChannelMembers", g.id, general.id))].sort()) === want, {
+    timeout: 60000,
+    message: "Bob's node to agree on #general's members",
+  });
   assert.ok((await alice.rpc("Members", g.id)).some((m) => m.fingerprint === robo.fingerprint), "Robo left the guild");
 
   step("3. The header says who can see it, in one chip");
