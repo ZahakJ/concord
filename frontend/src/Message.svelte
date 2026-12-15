@@ -74,6 +74,8 @@
   import LinkPreview from "./LinkPreview.svelte";
   import { untrack, tick, flushSync } from "svelte";
   import { renderMarkdown, emojiOnly, animatedEmojiSrc, twemojiCode } from "./lib/markdown.js";
+  import PanelCard from "./PanelCard.svelte";
+  import { isPanelAnchor, PANEL_MARKER } from "./lib/panels.js";
   import { markInHtml } from "./lib/alertwords.js";
   import { animateInView, animateOnHover } from "./lib/anemoji.js";
   import { highlightCode } from "./lib/highlight.js";
@@ -429,6 +431,14 @@
   }
   // A forward (lib/forward.js): its token is drawn as the card around the
   // content, and everything below reads the content without it.
+  // A panel anchor draws as its card (docs/CHANNEL-PANELS.md §14). If the
+  // core says the row is not a panel (a bot's, an unverified one, an owner
+  // no longer in the guild), it falls back to the text it is.
+  const panelAnchor = $derived(isPanelAnchor(m));
+  let panelGone = $state(false);
+  const panelTitle = $derived(
+    panelAnchor ? (m.content.slice(0, -PANEL_MARKER.length).trim().replace(/^Panel:\s*/, "").split(/\.\s/)[0] || "Panel") : "",
+  );
   const fwd = $derived(m.deleted ? null : parseForward(m.content));
   const mc = $derived(fwd ? fwd.rest : m.content);
   const mv = $derived(fwd ? { ...m, content: fwd.rest } : m);
@@ -1734,7 +1744,13 @@
           <YouTubeEmbed videoId={embed.id} url={embed.url} autoload={false} />
         {/if}
       {/if}
-      {#if bodyText}
+      {#if panelAnchor && !panelGone}
+        {#if m.pinned}
+          <div class="panel-ref"><Icon name="list" size={13} /> {panelTitle} <span>· pinned at the top of the channel</span></div>
+        {:else}
+          <PanelCard inline channelId={m.channelId} panelId={m.id} onMissing={() => (panelGone = true)} />
+        {/if}
+      {:else if bodyText}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <!-- dir comes from the AUTHOR when they overrode the per-line rule
              (domain.Message.Dir). Absent — which is every message written
@@ -3695,4 +3711,14 @@
     }
   }
 
+  .panel-ref {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-ui);
+    color: var(--text);
+  }
+  .panel-ref span {
+    color: var(--text-muted);
+  }
 </style>

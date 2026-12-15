@@ -11,6 +11,12 @@ import (
 // Channel panels (docs/CHANNEL-PANELS.md §7). Items and settings arrive as
 // JSON text, as an access record does.
 
+// PanelChange names a panel whose state changed.
+type PanelChange struct {
+	ChannelID string `json:"channelId"`
+	PanelID   string `json:"panelId"`
+}
+
 func parseItem(itemJSON string) (panel.Item, error) {
 	var it panel.Item
 	if itemJSON == "" {

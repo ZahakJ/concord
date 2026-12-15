@@ -149,8 +149,11 @@ type Bridge struct {
 	OnVoiceSignal   func(VoiceSignal)
 	// OnVoiceSeat fires as the "voice-seat" event when a call moves between
 	// the pages attached to this node (voicelife.go).
-	OnVoiceSeat   func(VoiceSeats)
-	OnTyping      func(TypingInfo)
+	OnVoiceSeat func(VoiceSeats)
+	OnTyping    func(TypingInfo)
+	// OnPanel fires as the "panel" event when a panel's state changed here,
+	// at most once a second per panel (internal/app/panels.go).
+	OnPanel       func(PanelChange)
 	OnGuildUpdate func()
 	OnGuildInvite func(appsvc.GuildInvite)
 	OnReadState   func(ReadStateView)
@@ -1212,6 +1215,11 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 	svc.OnPeekSignal(func(from, channelID string, data []byte) {
 		if b.OnVoiceSignal != nil {
 			b.OnVoiceSignal(VoiceSignal{From: from, ChannelID: channelID, Data: string(data), Kind: "peek"})
+		}
+	})
+	svc.OnPanel(func(channelID, panelID string) {
+		if b.OnPanel != nil {
+			b.OnPanel(PanelChange{ChannelID: channelID, PanelID: panelID})
 		}
 	})
 	svc.OnTyping(func(from, channelID string, stop bool) {

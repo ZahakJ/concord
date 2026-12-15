@@ -316,6 +316,13 @@ func (n *Node) SetEventSink(sink EventSink) {
 		}
 		emit("voice-signal", v)
 	}
+	prevPanel := b.OnPanel
+	b.OnPanel = func(p bridge.PanelChange) {
+		if prevPanel != nil {
+			prevPanel(p)
+		}
+		emit("panel", p)
+	}
 	prevTyping := b.OnTyping
 	b.OnTyping = func(t bridge.TypingInfo) {
 		if prevTyping != nil {
