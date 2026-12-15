@@ -78,7 +78,9 @@ internal. `Agents` answers, per agent, `channels` (channel id to `off`,
 (an older pairing whose owner had chosen channels). A client showing an
 agent's channels reads both. An agent adopted from an existing bot
 (`concord agent pair --adopt`) is listed like any other: adoption changes
-nothing on the owner's side.
+nothing on the owner's side. An agent's runtime may answer later through
+a socket of the agent's own (docs/BOTS.md, "Answering later"); that is the
+agent's, not the bridge's, and adds nothing here.
 
 ## Asking for more
 

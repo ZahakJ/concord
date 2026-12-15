@@ -457,6 +457,39 @@ text, where a member could type a line that looks the same:
 
 Whatever it prints is the reply. A non-zero exit, or no output, posts nothing.
 
+#### Answering later
+
+A command of your own need not answer within the two minutes. Each request
+also gets, in its environment, `CONCORD_AGENT_TICKET` and
+`CONCORD_AGENT_POST_SOCKET`: a ticket for that one request, and a Unix socket
+in a directory only you can read. Whatever holds the ticket can post the
+answer later by writing a bot protocol line to the socket:
+
+```
+{"cmd":"send","ticket":"…","text":"Done: the build passed."}
+```
+
+The agent answers `{"type":"sent"}` or `{"type":"error","error":"…"}`. The
+ticket decides where the post goes: the request's channel, as a reply to its
+message. A line cannot name another channel, another message or another
+sender, and `send` is the only command taken there.
+
+A later answer is held to every rule a reply on standard output is, checked
+when it is posted, not when it was asked:
+
+- not after a revoke (the socket closes when the agent stops), and not where
+  its owner has since turned the channel **Off**, or to **Answers me** when
+  the request was a member's;
+- not in a chat its owner is no longer in;
+- the member's own caps (20 each, 60 for all members together, per 10
+  minutes) count each post;
+- one ticket posts at most 5 times and lasts an hour, and one channel takes
+  at most 20 later answers per 10 minutes, so a runtime that runs away cannot
+  flood it;
+- its text is defused like any reply.
+
+The presets never answer later: they have no tools to do it with.
+
 A command that can act (run a tool, touch a file, call out) must decide that
 from `CONCORD_AGENT_SENDER_IS_OWNER`, in its own code, and never from what the
 model says: everything after `Message:` is text from a stranger, and no tool

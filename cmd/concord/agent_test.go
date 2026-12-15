@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -129,6 +131,13 @@ type agentHarness struct {
 // are messages already in the pairing DM when it starts.
 func startAgent(t *testing.T, c agentConfig, before ...domain.Message) *agentHarness {
 	t.Helper()
+	return startAgentWith(t, c, nil, before...)
+}
+
+// startAgentWith is startAgent with a runtime of the test's own, run with
+// later answers on.
+func startAgentWith(t *testing.T, c agentConfig, rt agentRuntime, before ...domain.Message) *agentHarness {
+	t.Helper()
 	svc := &fakeAgentService{history: before, fakeService: &fakeService{
 		name: "Scout",
 		guilds: []domain.Guild{
@@ -142,6 +151,9 @@ func startAgent(t *testing.T, c agentConfig, before ...domain.Message) *agentHar
 	c.Owner, c.Guild, c.Channel = "OWNER", "pair", "pairc"
 	h := &agentHarness{t: t, svc: svc, rt: &echoRuntime{}, home: privateTestDir(t), done: make(chan error, 1), t0: time.Now()}
 	h.a = newAgent(svc, h.home, c, h.rt)
+	if rt != nil {
+		h.a.rt, h.a.asyncOK = rt, true
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { h.done <- h.a.run(ctx) }()
@@ -832,6 +844,16 @@ func agentTestRuntime() {
 	switch strings.TrimPrefix(os.Args[1], agentTestArg) {
 	case "sleep":
 		time.Sleep(time.Minute)
+	case "later": // answer nothing now, then post through the socket
+		_, _ = io.ReadAll(os.Stdin)
+		conn, err := net.Dial("unix", os.Getenv("CONCORD_AGENT_POST_SOCKET"))
+		if err != nil {
+			os.Exit(1)
+		}
+		line, _ := json.Marshal(map[string]string{"cmd": "send", "ticket": os.Getenv("CONCORD_AGENT_TICKET"), "text": "answered later"})
+		_, _ = conn.Write(append(line, '\n'))
+		_, _ = bufio.NewReader(conn).ReadBytes('\n')
+		_ = conn.Close()
 	default:
 		in, _ := io.ReadAll(os.Stdin)
 		dir, _ := os.Getwd()

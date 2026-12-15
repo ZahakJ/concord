@@ -577,6 +577,7 @@ func agentStart(home string, c agentConfig, setup func(agentService) (agentConfi
 	}
 	fmt.Fprintf(os.Stderr, "concord agent %s running in %s (runtime: %s)\n", svc.Fingerprint(), home, c.Runtime.Kind)
 	a := newAgent(svc, home, c, rt)
+	a.asyncOK = c.Runtime.Kind == "command"
 	return a.run(ctx)
 }
 
@@ -618,6 +619,8 @@ type agent struct {
 	ownerJobs chan agentEvent // the owner's, which never wait behind anyone else's
 	cmds      chan []byte     // bot protocol lines waiting to be written
 	ctl       chan struct{}   // the pairing DM changed: look for control lines
+	asyncOK   bool            // its runtime is a command of the operator's, which may answer later
+	async     asyncState
 	stop      context.CancelFunc
 }
 
@@ -692,6 +695,11 @@ func (a *agent) run(ctx context.Context) error {
 		}
 	}()
 	a.migratePolicy()
+	if a.asyncOK {
+		if err := a.serveAsync(ctx); err != nil {
+			log.Printf("concord agent: later answers are off: %v", err)
+		}
+	}
 	a.wakeControl()
 	a.keepToOwner()
 
@@ -1205,7 +1213,13 @@ func (a *agent) answer(ctx context.Context, ev agentEvent) {
 		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, a.timeout)
-	cctx = withRequestMeta(cctx, requestMeta{Owner: ev.Sender == a.ownerFP(), Sender: ev.Sender, Channel: ev.ChannelID})
+	meta := requestMeta{Owner: ev.Sender == a.ownerFP(), Sender: ev.Sender, Channel: ev.ChannelID}
+	if meta.Ticket = a.issueTicket(ev); meta.Ticket != "" {
+		a.async.mu.Lock()
+		meta.Socket = a.async.sock
+		a.async.mu.Unlock()
+	}
+	cctx = withRequestMeta(cctx, meta)
 	out, err := a.rt.answer(cctx, agentSystemPrompt, agentPrompt(a.svc.DisplayName(), ev))
 	cancel()
 	if ctx.Err() != nil {
