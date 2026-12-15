@@ -25,6 +25,7 @@ import (
 	"github.com/ZahakJ/concord/internal/crypto/mls"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/panel"
 	"github.com/ZahakJ/concord/internal/store"
 
 	"github.com/thomas-vilte/mls-go/secrettree"
@@ -2297,7 +2298,7 @@ func actionKey(sender []byte, id string) string {
 // one its ReplyTo names) instead of being stored as a row of its own.
 func isMessageAction(kind string) bool {
 	switch kind {
-	case "delete", "reaction", "edit", "pin", "tally":
+	case "delete", "reaction", "edit", "pin", "tally", panelCellKind:
 		return true
 	}
 	return false
@@ -2496,6 +2497,10 @@ func (s *Service) applyPin(actionID, targetID string, bySender []byte, channelID
 	if !s.mayPin(guildID, accountFingerprintOf(bySender)) {
 		return nil
 	}
+	// A marked bot neither attaches nor detaches a panel (panels.go).
+	if s.panelTargetGuarded(guildID, targetID, bySender) {
+		return nil
+	}
 	_, applied, err := s.store.TogglePinnedOnce(actionKey(bySender, actionID), targetID)
 	if err != nil || !applied {
 		return err
@@ -2629,6 +2634,10 @@ func (s *Service) applyDelete(targetID string, bySender []byte, channelID string
 	s.mu.RUnlock()
 	if signed && guildID != "" && !s.noModerators(guildID) {
 		force = s.memberHasPerm(guildID, accountFingerprintOf(bySender), PermManageMessages)
+	}
+	// A marked bot does not remove a panel, whatever roles it holds (panels.go).
+	if s.panelTargetGuarded(guildID, targetID, bySender) {
+		return
 	}
 	deleted, ok, err := s.store.MarkDeleted(targetID, bySender, force)
 	if err != nil || !ok {
@@ -4971,6 +4980,15 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 	if !tracked || carrierGuild == "" || owner != carrierGuild {
 		return
 	}
+	// A panel frame is counted against its sending leaf before anything in it
+	// is read, and one over the limit or the size cap is dropped unread
+	// (panels.go). The fold tolerates the loss; sync makes it good.
+	if m.Kind == panelCellKind {
+		if len(m.Content) > panel.MaxFrameBytes || !s.panelRecv.allow(senderID, m.ChannelID, time.Now()) {
+			s.panelStats.add(1, 0, 0, 0)
+			return
+		}
+	}
 	// Learn the sender's device→account mapping (if it's a device cert) so their
 	// linked-device PeerID resolves to the account in presence/roster views.
 	s.learnLeafDeviceCert(senderID, senderKey)
@@ -5003,7 +5021,7 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 	if len(m.Sig) == 0 {
 		fpr := accountFingerprintOf(m.Sender)
 		switch {
-		case flagged, m.Kind == "reaction", m.Kind == "edit", m.Kind == "pin", m.Kind == "tally":
+		case flagged, m.Kind == "reaction", m.Kind == "edit", m.Kind == "pin", m.Kind == "tally", m.Kind == panelCellKind:
 			refusedUnsigned.noteBecause(1, "live messages", fpr, "that carried no author signature")
 			return
 		case s.seenSigning(fpr):
@@ -5074,7 +5092,12 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 			return
 		}
 		if !held {
-			// Not here yet: wait for the row to arrive.
+			// Not here yet: wait for the row to arrive. A panel frame waits as
+			// its cells, one per register (panels.go).
+			if m.Kind == panelCellKind {
+				s.holdPanelFrame(guildID, senderFpr, m)
+				return
+			}
 			s.holdForTarget(carrierGuild, guildID, senderFpr, m, senderID, senderKey, sealed)
 			return
 		}

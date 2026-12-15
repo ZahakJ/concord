@@ -1,0 +1,470 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/ZahakJ/concord/internal/domain"
+	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/panel"
+)
+
+// Channel panels on the wire and at rest (docs/CHANNEL-PANELS.md §6.1, §3.3).
+//
+// A panel is an ordinary message, its anchor. Its state is cells: signed
+// single-writer registers carried in "panel_cell" actions on the channel's
+// own topic. The frame's sender has no authority over what it carries; each
+// cell stands on its own signature, checked against the key in its own name,
+// and is folded by revision. The frame passes the gates every action passes
+// in deliverMessageAs first (MLS, the sender's signature, membership, ban,
+// channel access) and, before any of that is read, a per-leaf rate limit.
+
+const panelCellKind = "panel_cell"
+
+// panelFrame is the content of a panel_cell action.
+type panelFrame struct {
+	C []panel.Cell `json:"c"`
+}
+
+// Receive-side limit (§8): per sending leaf and channel, this many panel
+// frames per window; the rest are dropped unread. The fold tolerates loss,
+// so a dropped frame costs a sync, never a split.
+const (
+	panelRecvFrames = 20
+	panelRecvWindow = 10 * time.Second
+	panelRecvKeys   = 4096 // bound on the limiter's own map
+)
+
+type panelRecvLimiter struct {
+	mu   sync.Mutex
+	seen map[string]panelWindow
+}
+
+type panelWindow struct {
+	start time.Time
+	n     int
+}
+
+// allow counts one frame from leaf in channel, and reports whether it is
+// within the limit.
+func (l *panelRecvLimiter) allow(leaf []byte, channelID string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen == nil {
+		l.seen = map[string]panelWindow{}
+	}
+	k := string(leaf) + "|" + channelID
+	w, ok := l.seen[k]
+	if !ok || now.Sub(w.start) >= panelRecvWindow {
+		if !ok && len(l.seen) >= panelRecvKeys {
+			for key, old := range l.seen {
+				if now.Sub(old.start) >= panelRecvWindow {
+					delete(l.seen, key)
+				}
+			}
+			if len(l.seen) >= panelRecvKeys {
+				return false
+			}
+		}
+		l.seen[k] = panelWindow{start: now, n: 1}
+		return true
+	}
+	if w.n >= panelRecvFrames {
+		return false
+	}
+	w.n++
+	l.seen[k] = w
+	return true
+}
+
+// panelDropped counts frames and cells refused, for tests and diagnostics.
+type panelCounters struct {
+	mu                                sync.Mutex
+	limited, refused, stored, ignored int
+}
+
+func (c *panelCounters) add(limited, refused, stored, ignored int) {
+	c.mu.Lock()
+	c.limited += limited
+	c.refused += refused
+	c.stored += stored
+	c.ignored += ignored
+	c.mu.Unlock()
+}
+
+// panelAnchor returns the owner of the panel panelID in channelID: the
+// anchor's sender, when this device holds the anchor live in that channel,
+// it is an ordinary message ending in the marker, and its author is not a
+// marked bot (§2, §7).
+func (s *Service) panelAnchor(guildID, channelID, panelID string) ([]byte, bool) {
+	m, ok, err := s.store.MessageByID(panelID)
+	if err != nil || !ok || m.ChannelID != channelID {
+		return nil, false
+	}
+	if !isPanelAnchorRow(m) {
+		return nil, false
+	}
+	if s.IsMarkedBot(guildID, accountFingerprintOf(m.Sender)) {
+		return nil, false
+	}
+	return m.Sender, true
+}
+
+// isPanelAnchorRow: a live ordinary message whose body ends in the marker,
+// by an account key. The bot mark is governance, asked by the caller.
+func isPanelAnchorRow(m domain.Message) bool {
+	return !m.Deleted && m.Kind == "" && len(m.Sender) == 32 && panel.IsAnchorContent(m.Content)
+}
+
+// panelConfig is the config this device holds for a panel: the owner's
+// slot-0 cell, if it parses.
+func (s *Service) panelConfig(panelID string, owner []byte) *panel.Config {
+	c, ok, err := s.store.PanelCell(panelID, owner, panel.SlotConfig)
+	if err != nil || !ok || c.Kind != panel.KindConfig {
+		return nil
+	}
+	cfg, err := panel.ParseConfig(c.Body)
+	if err != nil {
+		return nil
+	}
+	return cfg
+}
+
+// panelMayRemove: the key holds Manage Messages in the guild now and is not
+// a marked bot (§4, §7).
+func (s *Service) panelMayRemove(guildID string, key []byte) bool {
+	fpr := identity.FingerprintOf(key)
+	return s.memberHasPerm(guildID, fpr, PermManageMessages) && !s.IsMarkedBot(guildID, fpr)
+}
+
+func (s *Service) panelIsMember(guildID string, key []byte) bool {
+	return s.guildHasMember(guildID, identity.FingerprintOf(key))
+}
+
+func (s *Service) panelAdmitEnv(guildID, channelID string, owner []byte, cfg *panel.Config) panel.AdmitEnv {
+	return panel.AdmitEnv{
+		Guild: guildID, Chan: channelID, Owner: owner, Config: cfg,
+		IsMember:  func(k []byte) bool { return s.panelIsMember(guildID, k) },
+		MayRemove: func(k []byte) bool { return s.panelMayRemove(guildID, k) },
+	}
+}
+
+var errPanelNoAnchor = errors.New("app: panel anchor not held")
+
+// admitPanelCell runs admission (§3.3) and, if the cell passes, the fold. live
+// adds the arrival-time gates the live lane applies to a cell signed by a
+// member account: in the group, not muted, may post in the channel (§4). A
+// banned author's cell is refused on every lane. It reports whether the cell
+// was stored; errPanelNoAnchor when the anchor is not held.
+func (s *Service) admitPanelCell(guildID, channelID string, c panel.Cell, live bool) (bool, error) {
+	if c.Panel == "" {
+		return false, nil
+	}
+	owner, ok := s.panelAnchor(guildID, channelID, c.Panel)
+	if !ok {
+		if _, held, err := s.store.MessageByID(c.Panel); err == nil && !held {
+			return false, errPanelNoAnchor
+		}
+		return false, nil
+	}
+	cfg := s.panelConfig(c.Panel, owner)
+	if err := panel.Admit(s.panelAdmitEnv(guildID, channelID, owner, cfg), c); err != nil && !s.ownPanelWrite(guildID, channelID, c, err) {
+		return false, nil
+	}
+	fpr := identity.FingerprintOf(c.Author)
+	if s.isBanned(guildID, fpr) {
+		return false, nil
+	}
+	if live && s.guildHasMember(guildID, fpr) {
+		if s.isMuted(guildID, fpr) || !s.canSendChannel(guildID, channelID, fpr) {
+			return false, nil
+		}
+	}
+	stored, err := s.store.PutPanelCell(c, func(held panel.Cell) bool {
+		return panel.Beats(guildID, channelID, c, held)
+	})
+	if err != nil || !stored {
+		return false, err
+	}
+	s.notePanelChanged(channelID, c.Panel)
+	return true, nil
+}
+
+// ownPanelWrite: this account's own cell in a data slot, refused only because
+// the config this device holds does not admit it (yet). The author keeps it:
+// it is the author's register, rendering shows it only once a config admits
+// it, and sync serves it only to a peer that would admit it then. Without this
+// a writer listed after writing, or whose listing is on the far side of a
+// fork, would have nothing for sync to bring.
+func (s *Service) ownPanelWrite(guildID, channelID string, c panel.Cell, err error) bool {
+	if !errors.Is(err, panel.ErrNotAdmitted) && !errors.Is(err, panel.ErrSlot) {
+		return false
+	}
+	if !bytes.Equal(c.Author, s.PublicKey()) || c.Slot < panel.FirstDataSlot || c.Slot >= panel.FirstDataSlot+panel.MaxSlotsOwner {
+		return false
+	}
+	return panel.CheckEnvelope(c) == nil && panel.Verify(guildID, channelID, c)
+}
+
+// parsePanelFrame reads a frame's cells, bounded by the frame caps. Cells
+// that name another panel than the frame's target are dropped.
+func parsePanelFrame(m domain.Message) []panel.Cell {
+	if len(m.Content) > panel.MaxFrameBytes || m.ReplyTo == "" {
+		return nil
+	}
+	var f panelFrame
+	if json.Unmarshal([]byte(m.Content), &f) != nil || len(f.C) > panel.MaxCellsFrame {
+		return nil
+	}
+	out := f.C[:0]
+	for _, c := range f.C {
+		if c.Panel == m.ReplyTo {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// applyPanelFrame admits each cell of a live frame whose target is held.
+// Nothing is recorded in applied_actions: the fold is idempotent, so there
+// is nothing to replay (§3.2).
+func (s *Service) applyPanelFrame(m domain.Message) error {
+	s.mu.RLock()
+	guildID := s.channelToGuild[m.ChannelID]
+	s.mu.RUnlock()
+	if guildID == "" {
+		return nil
+	}
+	cells := parsePanelFrame(m)
+	var firstErr error
+	stored, refused := 0, 0
+	for _, c := range cells {
+		ok, err := s.admitPanelCell(guildID, m.ChannelID, c, true)
+		switch {
+		case err != nil && !errors.Is(err, errPanelNoAnchor):
+			if firstErr == nil {
+				firstErr = err
+			}
+		case ok:
+			stored++
+		default:
+			refused++
+		}
+	}
+	s.panelStats.add(0, refused, stored, 0)
+	return firstErr
+}
+
+// Cells waiting for their anchor (§6.1). A frame that outruns its anchor is
+// split into its cells, each checked against its own signature, and kept one
+// per register, newest winning, for a short while. The anchor's arrival, by
+// either lane, admits them again through the whole of admission.
+const (
+	panelHeldTTL       = heldActionTTL
+	panelHeldCap       = 256
+	panelHeldPerSender = 64
+)
+
+type panelHeldCell struct {
+	guild, channel, fpr string
+	c                   panel.Cell
+	at                  time.Time
+}
+
+type panelHeld struct {
+	mu    sync.Mutex
+	cells map[panel.Key]panelHeldCell
+}
+
+func (s *Service) holdPanelFrame(guildID, fpr string, m domain.Message) {
+	cells := parsePanelFrame(m)
+	if len(cells) == 0 {
+		return
+	}
+	now := time.Now()
+	h := &s.panelHeld
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cells == nil {
+		h.cells = map[panel.Key]panelHeldCell{}
+	}
+	for k, e := range h.cells {
+		if now.Sub(e.at) >= panelHeldTTL {
+			delete(h.cells, k)
+		}
+	}
+	for _, c := range cells {
+		if panel.CheckEnvelope(c) != nil || !panel.Verify(guildID, m.ChannelID, c) {
+			continue
+		}
+		k := panel.KeyOf(c)
+		if held, ok := h.cells[k]; ok {
+			if panel.Beats(guildID, m.ChannelID, c, held.c) {
+				h.cells[k] = panelHeldCell{guild: guildID, channel: m.ChannelID, fpr: fpr, c: c, at: now}
+			}
+			continue
+		}
+		n := 0
+		for _, e := range h.cells {
+			if e.fpr == fpr {
+				n++
+			}
+		}
+		if n >= panelHeldPerSender || len(h.cells) >= panelHeldCap {
+			continue
+		}
+		h.cells[k] = panelHeldCell{guild: guildID, channel: m.ChannelID, fpr: fpr, c: c, at: now}
+	}
+}
+
+// releasePanelHeld admits the cells waiting for anchor panelID.
+func (s *Service) releasePanelHeld(panelID string) {
+	h := &s.panelHeld
+	h.mu.Lock()
+	var due []panelHeldCell
+	now := time.Now()
+	for k, e := range h.cells {
+		if k.Panel == panelID {
+			delete(h.cells, k)
+			if now.Sub(e.at) < panelHeldTTL {
+				due = append(due, e)
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, e := range due {
+		_, _ = s.admitPanelCell(e.guild, e.channel, e.c, true)
+	}
+}
+
+// OnPanel registers a callback fired when a panel's state changes here: at
+// most once a second per panel, after the newest change (§8).
+func (s *Service) OnPanel(fn func(channelID, panelID string)) {
+	s.mu.Lock()
+	s.onPanel = append(s.onPanel, fn)
+	s.mu.Unlock()
+}
+
+const panelEventGap = time.Second
+
+func (s *Service) notePanelChanged(channelID, panelID string) {
+	s.panelEvMu.Lock()
+	if s.panelEvDue == nil {
+		s.panelEvDue = map[string]bool{}
+	}
+	key := channelID + "/" + panelID
+	if s.panelEvDue[key] {
+		s.panelEvMu.Unlock()
+		return
+	}
+	s.panelEvDue[key] = true
+	s.panelEvMu.Unlock()
+	time.AfterFunc(panelEventGap, func() {
+		s.panelEvMu.Lock()
+		delete(s.panelEvDue, key)
+		s.panelEvMu.Unlock()
+		s.mu.RLock()
+		cbs := append([]func(string, string){}, s.onPanel...)
+		s.mu.RUnlock()
+		for _, cb := range cbs {
+			cb(channelID, panelID)
+		}
+	})
+}
+
+// sendPanelCells publishes cells in one panel_cell frame on the anchor's
+// channel. Each must already be signed; this device applies the frame to its
+// own copy as any action is.
+func (s *Service) sendPanelCells(channelID, panelID string, cells []panel.Cell) error {
+	if len(cells) == 0 || len(cells) > panel.MaxCellsFrame {
+		return fmt.Errorf("app: a panel frame holds 1 to %d cells", panel.MaxCellsFrame)
+	}
+	raw, err := json.Marshal(panelFrame{C: cells})
+	if err != nil {
+		return err
+	}
+	if len(raw) > panel.MaxFrameBytes {
+		return fmt.Errorf("app: panel frame over %d bytes", panel.MaxFrameBytes)
+	}
+	_, err = s.sendCore(channelID, string(raw), panelCellKind, panelID, "", "", nil, false, "")
+	return err
+}
+
+// signPanelCell fills in this account's key, the next revision of its
+// register, the time, and the signature.
+func (s *Service) signPanelCell(guildID, channelID string, c panel.Cell) (panel.Cell, error) {
+	c.Author = s.PublicKey()
+	held, ok, err := s.store.PanelCell(c.Panel, c.Author, c.Slot)
+	if err != nil {
+		return panel.Cell{}, err
+	}
+	c.Rev = 1
+	if ok {
+		c.Rev = held.Rev + 1
+	}
+	c.At = time.Now().UnixMilli()
+	c.Sig = s.id.Sign(panel.SigningBytes(guildID, channelID, c))
+	return c, nil
+}
+
+// writePanelCell writes one of this account's own registers.
+func (s *Service) writePanelCell(channelID, panelID string, slot uint16, kind string, body []byte) (panel.Cell, error) {
+	s.mu.RLock()
+	guildID, ok := s.channelToGuild[channelID]
+	s.mu.RUnlock()
+	if !ok {
+		return panel.Cell{}, fmt.Errorf("app: unknown channel %s", channelID)
+	}
+	c, err := s.signPanelCell(guildID, channelID, panel.Cell{Panel: panelID, Slot: slot, Kind: kind, Body: body})
+	if err != nil {
+		return panel.Cell{}, err
+	}
+	if err := s.sendPanelCells(channelID, panelID, []panel.Cell{c}); err != nil {
+		return panel.Cell{}, err
+	}
+	return c, nil
+}
+
+// panelTargetGuarded reports whether target is a panel anchor that a marked
+// bot may not pin, unpin or delete (§7). A bot's own marker message is not a
+// panel, so it stays the bot's to delete.
+func (s *Service) panelTargetGuarded(guildID, targetID string, actor []byte) bool {
+	if guildID == "" || !s.IsMarkedBot(guildID, accountFingerprintOf(actor)) {
+		return false
+	}
+	m, ok, err := s.store.MessageByID(targetID)
+	if err != nil || !ok || !isPanelAnchorRow(m) {
+		return false
+	}
+	return !s.IsMarkedBot(guildID, accountFingerprintOf(m.Sender))
+}
+
+// PanelView is what panel panelID in channelID shows on this device (§4): a
+// pure function of the anchor, the cells held and the guild's governance as
+// folded now. ok is false when the row is not a panel here.
+func (s *Service) PanelView(channelID, panelID string) (panel.View, bool, error) {
+	s.mu.RLock()
+	guildID, known := s.channelToGuild[channelID]
+	s.mu.RUnlock()
+	if !known {
+		return panel.View{}, false, fmt.Errorf("app: unknown channel %s", channelID)
+	}
+	owner, ok := s.panelAnchor(guildID, channelID, panelID)
+	if !ok {
+		return panel.View{}, false, nil
+	}
+	cells, err := s.store.PanelCells(panelID, nil, 0, 0)
+	if err != nil {
+		return panel.View{}, false, err
+	}
+	return panel.Render(panelID, panel.ViewEnv{
+		Owner:     owner,
+		IsMember:  func(k []byte) bool { return s.panelIsMember(guildID, k) },
+		IsBanned:  func(k []byte) bool { return s.isBanned(guildID, identity.FingerprintOf(k)) },
+		MayRemove: func(k []byte) bool { return s.panelMayRemove(guildID, k) },
+	}, cells), true, nil
+}

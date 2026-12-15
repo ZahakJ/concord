@@ -230,6 +230,7 @@ func (s *Service) releaseForTarget(targetID string) {
 	for _, a := range s.held.take(func(a heldAction) bool { return a.reason == heldForTarget && a.target == targetID }) {
 		s.redeliver(a)
 	}
+	s.releasePanelHeld(targetID)
 }
 
 // releaseSyncedTarget settles the actions waiting for a row that arrived by
@@ -243,6 +244,8 @@ func (s *Service) releaseSyncedTarget(targetID string) {
 			s.redeliver(a)
 		}
 	}
+	// Panel cells are a fold, not a toggle: admitting them again is safe.
+	s.releasePanelHeld(targetID)
 }
 
 // releaseForReadmit delivers again the actions waiting for fpr's readmit.

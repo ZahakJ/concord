@@ -103,6 +103,15 @@ type Service struct {
 	guilds         map[string]*domain.Guild // by guild ID
 	channelToGuild map[string]string        // channel ID -> guild ID
 	onMessage      []func(domain.Message)
+	// Channel panels (panels.go): the receive limiter, cells waiting for
+	// their anchor, counters, and the debounced change feed.
+	panelRecv   panelRecvLimiter
+	panelHeld   panelHeld
+	panelStats  panelCounters
+	onPanel     []func(channelID, panelID string)
+	panelEvMu   sync.Mutex
+	panelEvDue  map[string]bool
+	panelResume panelResume
 
 	// inviteMu serializes the add-and-publish critical section of
 	// handleInviteRequest. The owner is the sole committer, but libp2p runs one
