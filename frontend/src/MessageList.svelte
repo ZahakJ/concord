@@ -18,6 +18,7 @@
   import BottomSheet from "./BottomSheet.svelte";
   import { haptic } from "./lib/touch.js";
   import { pickFeed } from "./lib/msgpick.svelte.js";
+  import { pickable } from "./lib/pickrange.js";
   import { isEmote } from "./lib/emote.js";
   import {
     S,
@@ -465,9 +466,8 @@
 
   // The rows drawn as a <Message>, oldest first: what a shift-click range may
   // tick (lib/msgpick.svelte.js). Hidden, folded and notice rows never are.
-  const NOT_MESSAGE = new Set(["system", "invite", "call-missed", "call", "keychange", "device"]);
   $effect(() => {
-    pickFeed.list = rows.filter((r) => !NOT_MESSAGE.has(r.m.kind) && !r.m.deleted).map((r) => r.m);
+    pickFeed.list = rows.filter((r) => pickable(r.m)).map((r) => r.m);
   });
 
   const rows = $derived.by(() => {

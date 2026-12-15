@@ -133,6 +133,7 @@
   import { addReminder } from "./lib/scheduled.svelte.js";
   import { longpress, haptic } from "./lib/touch.js";
   import { pick, startPick, togglePick, addPick, rangePick } from "./lib/msgpick.svelte.js";
+  import { pickable } from "./lib/pickrange.js";
   import { holdKeyboard, keepInView } from "./lib/kbfocus.js";
   import { PERM, has } from "./lib/perms.js";
   import {
@@ -185,18 +186,19 @@
   // (open a link, raise the menu); shift-click ticks a run.
   const picking = $derived(pick.on && pick.channelId === m.channelId);
   const picked = $derived(picking && !!pick.sel[m.id]);
+  const canPick = $derived(pickable(m));
   function pickClick(e) {
     if (!picking) return;
     e.preventDefault();
     e.stopPropagation();
-    if (m.deleted) return;
+    if (!canPick) return;
     if (e.shiftKey && pick.anchor) rangePick(m);
     else togglePick(m);
   }
   function rowMenu(e) {
     if (!picking) return messageMenu(e);
     e.preventDefault?.();
-    if (!m.deleted) addPick(m);
+    if (canPick) addPick(m);
   }
 
   // Touch device? Drives which gesture owns the context menu (see the .msg div).
@@ -1385,7 +1387,7 @@
     if (e.target !== e.currentTarget || e.altKey || e.ctrlKey || e.metaKey || m.deleted) return;
     if (picking) {
       // Space or Enter ticks the focused row; every other letter stands down.
-      if (e.key === " " || e.key === "Enter") {
+      if ((e.key === " " || e.key === "Enter") && canPick) {
         e.preventDefault();
         if (e.shiftKey && pick.anchor) rangePick(m);
         else togglePick(m);
@@ -1457,7 +1459,7 @@
   use:fxOnView
   use:swipeReply
 >
-  {#if picking && !m.deleted}
+  {#if picking && canPick}
     <span class="pick-mark" aria-hidden="true">{#if picked}<Icon name="check" size={12} />{/if}</span>
     {#if picked}<span class="sr-only">Selected.</span>{/if}
   {/if}
@@ -2122,7 +2124,7 @@
      text selection either, or a shift-click would smear one across the run. */
   .msg.picking {
     cursor: pointer;
-    padding-right: 34px;
+    padding-inline-end: 34px;
     user-select: none;
     -webkit-user-select: none;
   }
@@ -2138,7 +2140,7 @@
   }
   .pick-mark {
     position: absolute;
-    right: 8px;
+    inset-inline-end: 8px;
     top: 50%;
     transform: translateY(-50%);
     width: 20px;

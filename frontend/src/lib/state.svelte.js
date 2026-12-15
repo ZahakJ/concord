@@ -49,6 +49,7 @@ export { humanError, slowModeWait, SLOW_MODE_ERR } from "./errors.js";
 import { humanError } from "./errors.js";
 import { isGameToken } from "./games.js";
 import { plainSnippet } from "./snippet.js";
+import { forwardParts, forwardBody } from "./forwardparts.js";
 import { typistsAfter } from "./typing.js";
 import { landsOnWelcome } from "./firstrun.js";
 import { isPersonDM, listedNotesCopy } from "./notes.js";
@@ -4643,15 +4644,25 @@ export function sourceLabelFor(channelId) {
 }
 
 // forwardMessage sends a copy of a message's content to another channel, with
-// a quoted attribution line. Attachment tokens forward too (the blob is served
-// P2P by anyone who holds it, including the forwarder).
+// a quoted attribution line. Its pictures and files are fetched here and sent
+// again as new uploads, so the destination never gets the source's keys
+// (lib/forwardparts.js). Everything is fetched before anything is sent: a
+// fetch that fails leaves the destination untouched, and a retry starts clean.
 export async function forwardMessage(m, destChannelId) {
   // Name who wrote it, not only where: forwarded on, the words otherwise
   // read as the forwarder's own.
   const author = m.kind === "guest" ? m.senderName : authorName(m, nameFor);
   const attribution = `↪ Forwarded from ${sourceLabelFor(m.channelId)}${author ? ` · ${author}` : ""}`;
-  const body = `> ${attribution}\n${m.content}`;
-  await api.sendMessage(destChannelId, body, "");
+  // The words as text; each picture and file uploaded again under the
+  // destination's keys, never its token (and key) sent on (forwardparts.js).
+  const parts = forwardParts(m.content);
+  const pics = [];
+  for (const a of parts.images) pics.push([a, await api.fetchAttachment(m.channelId, a.blobId, a.keys, a.subtype)]);
+  const docs = [];
+  for (const f of parts.files) docs.push([f, await api.fetchFile(m.channelId, f.blobId, f.keys, f.mime)]);
+  await api.sendMessage(destChannelId, forwardBody(attribution, parts), "");
+  for (const [a, url] of pics) await api.sendAttachment(destChannelId, url, a.w || 0, a.h || 0, "", !!a.spoiler, a.name || "", a.desc || "", "", "");
+  for (const [f, url] of docs) await api.sendFile(destChannelId, url, f.name || "file", "", "", "");
 }
 
 // deleteMsg asks first, and the asking is where the privacy fact belongs.

@@ -11,6 +11,8 @@
   import { inFeedOrder } from "./lib/pickrange.js";
   import { syncLayer } from "./lib/navstack.svelte.js";
   import { hapticNotify } from "./lib/touch.js";
+  import { copyText } from "./lib/clipcopy.js";
+  import { onDestroy } from "svelte";
 
   const count = $derived(pickCount());
 
@@ -21,6 +23,10 @@
   $effect(() => {
     if (pick.on && pick.channelId !== S.activeChannelId) endPick();
   });
+  // ...and so does leaving the composer it stands in: backing out of a forum
+  // post to its board drops the composer, and with it this bar. A pick left
+  // on there had no bar and no way out, and came back on the next visit.
+  onDestroy(endPick);
 
   // The picked messages oldest first, each as it reads NOW (an edit since the
   // pick is what gets copied); a row deleted meanwhile drops out.
@@ -28,33 +34,6 @@
     const live = new Map(S.messages.map((m) => [m.id, m]));
     const list = Object.values(pick.sel).map((m) => live.get(m.id) || m);
     return inFeedOrder(list, S.messages.map((m) => m.id)).filter((m) => !m.deleted);
-  }
-
-  function writeClipboard(text) {
-    // execCommand first where the async API is missing (a non-secure embed):
-    // it has to run inside the tap's own task to be allowed.
-    if (!navigator.clipboard?.writeText) return Promise.resolve(legacyCopy(text));
-    return navigator.clipboard.writeText(text).then(
-      () => true,
-      () => legacyCopy(text),
-    );
-  }
-  function legacyCopy(text) {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "");
-    ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
-    document.body.appendChild(ta);
-    ta.select();
-    ta.setSelectionRange(0, text.length);
-    let ok = false;
-    try {
-      ok = document.execCommand("copy");
-    } catch {
-      ok = false;
-    }
-    ta.remove();
-    return ok;
   }
 
   async function copy() {
@@ -71,7 +50,7 @@
         return d.toLocaleString(appLocale(), opts);
       },
     });
-    if (await writeClipboard(text)) {
+    if (await copyText(text)) {
       hapticNotify("SUCCESS");
       flash(list.length === 1 ? "Copied 1 message" : `Copied ${list.length} messages`, "success");
       endPick();

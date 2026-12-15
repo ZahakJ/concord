@@ -23,3 +23,11 @@ export function inFeedOrder(picked, order) {
     return when(x) - when(y);
   });
 }
+
+// The feed's notice rows (a join, a call record, a key change): drawn by the
+// feed itself, never as a message, so never picked, copied or forwarded.
+export const NOT_MESSAGE = new Set(["system", "invite", "call-missed", "call", "keychange", "device"]);
+
+// pickable(m): may this row be ticked? One rule for a tap, a long-press, a
+// shift-click range and the ring the row wears.
+export const pickable = (m) => !!m && !m.deleted && !NOT_MESSAGE.has(m.kind);

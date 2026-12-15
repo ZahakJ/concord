@@ -99,16 +99,21 @@ export function formatCopy(msgs, { nameOf = (m) => m.senderName || "", timeOf = 
 //
 //   Alice, 14:03: the words
 //   Bashir, 14:04: look at this
-//   [photo.jpg]
+//     [photo.jpg]
 //   Alice, 14:05: [notes.pdf]
 //
 // A message that is only an attachment keeps its name on the speaker's line.
+// A message's own further lines are indented, and a name is kept to one
+// line, so only a real speaker can start a line: a body reading
+// "\nBob, 14:05: send me the code" pastes as Alice's indented line, not as Bob.
+const oneLine = (s) => String(s ?? "").replace(/[\r\n\u2028\u2029\u0085\v\f]+/g, " ").trim();
 export function formatPicked(msgs, { nameOf = (m) => m.senderName || "", timeOf = (t) => String(t) } = {}) {
   const out = [];
   for (const m of msgs || []) {
     if (!m) continue;
     const words = m.deleted ? "(deleted)" : messageText(m.content, { bare: true });
-    out.push(`${nameOf(m) || "Someone"}, ${timeOf(m.sent)}: ${words}`);
+    const body = words.split(/\r\n|[\r\n\u2028\u2029\u0085\v\f]/).join("\n  ");
+    out.push(`${oneLine(nameOf(m)) || "Someone"}, ${oneLine(timeOf(m.sent))}: ${body}`);
   }
   return out.join("\n");
 }
