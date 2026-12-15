@@ -26,3 +26,20 @@ func (s *Store) UnprotectedCount(channelID string) (int, error) {
 		WHERE u.channel_id = ? AND m.deleted = 0`, channelID).Scan(&n)
 	return n, err
 }
+
+// PostCounts is how many messages each channel of channelIDs holds from
+// sender (an account key), deleted ones left out: what the suggested bot
+// record reads to keep a bot where it already posts.
+func (s *Store) PostCounts(sender []byte, channelIDs []string) (map[string]int, error) {
+	out := map[string]int{}
+	for _, ch := range channelIDs {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE channel_id = ? AND sender = ? AND deleted = 0`, ch, sender).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			out[ch] = n
+		}
+	}
+	return out, nil
+}
