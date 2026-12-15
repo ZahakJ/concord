@@ -1,5 +1,7 @@
 <script>
   import { insets } from "./lib/kbinset.js";
+  import SelectBar from "./SelectBar.svelte";
+  import { pick } from "./lib/msgpick.svelte.js";
   import { acct } from "./lib/pagestore.js";
   import { draftDir } from "./lib/bidi.js";
   // The message composer: draft, :emoji: / @mention / @role / #channel /
@@ -1853,7 +1855,7 @@
   // printable keys says so (see keySurface in state.svelte.js) and this stands
   // down for as long as it is open — one rule, not one exception per surface.
   function typeToFocus(e) {
-    if (!ch || S.modal || S.contextMenu || S.editing || S.keySurfaces) return;
+    if (!ch || S.modal || S.contextMenu || S.editing || S.keySurfaces || pick.on) return;
     // Which keys may pull the caret in, and from where: lib/typetofocus.js.
     if (!wantsTypeToFocus(e, e.target, { ptt: isPttKey(e) })) return;
     composerEl?.focus();
@@ -2412,7 +2414,13 @@
   {/if}
 {/snippet}
 
-<div class="composer-wrap" class:mobile bind:this={wrapEl} style="--ep-h:{pickerH}px">
+{#if pick.on}
+  <!-- Messages picked with Select: their bar takes the composer's place (and
+       the keyboard goes with the hidden field), then the composer comes back
+       exactly as it was left. -->
+  <SelectBar />
+{/if}
+<div class="composer-wrap" class:mobile class:pick-away={pick.on} bind:this={wrapEl} style="--ep-h:{pickerH}px">
   {#if suggest}
     <div class="suggest-pop">
       <div class="suggest-head">
@@ -3638,6 +3646,9 @@
   }
   .composer-wrap {
     position: relative;
+  }
+  .composer-wrap.pick-away {
+    display: none;
   }
   .suggest-pop {
     position: absolute;

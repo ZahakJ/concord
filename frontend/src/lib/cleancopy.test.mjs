@@ -1,7 +1,8 @@
 // cleancopy.test.mjs: copying messages gives the words and who said them
 // when, never the feed's chrome. Run: node src/lib/cleancopy.test.mjs
 import assert from "node:assert/strict";
-import { messageText, formatCopy, selectedMessageIds } from "./cleancopy.js";
+import { messageText, formatCopy, formatPicked, selectedMessageIds } from "./cleancopy.js";
+import { rangeBetween, inFeedOrder } from "./pickrange.js";
 
 // Plain words stay as typed, line breaks included; formatting marks go.
 assert.equal(messageText("hello **there**\nsecond line"), "hello there\nsecond line");
@@ -50,5 +51,47 @@ assert.equal(
 const row = (id, hit) => ({ dataset: { msgId: id }, hit });
 const range = { intersectsNode: (el) => el.hit };
 assert.deepEqual(selectedMessageIds(range, [row("1", false), row("2", true), row("2", true), row("3", true)]), ["2", "3"]);
+
+// Picked with Select: "Name, time: text", attachments as just their name.
+const b64 = (t) => Buffer.from(t).toString("base64url");
+const img = `![image](concord://attach/v2/${"a".repeat(64)}/${"A".repeat(75)}/png/600x400/0/${b64("photo.png")}/)`;
+const file = `[file](concord://file/v1/${"b".repeat(64)}/${"A".repeat(75)}/5008/${b64("text/markdown")}/${b64("notes.md")})`;
+const tod = { nameOf: (m) => m.senderName, timeOf: (t) => t.slice(11, 16) };
+assert.equal(
+  formatPicked(
+    [
+      msgs[0],
+      { id: "5", senderName: "Bashir", sent: "2026-12-12T14:07:00Z", content: `look at this\n${img}` },
+      { id: "6", senderName: "Alice", sent: "2026-12-12T14:08:00Z", content: file },
+      msgs[2],
+    ],
+    tod,
+  ),
+  [
+    "Alice, 14:03: first",
+    "Bashir, 14:07: look at this",
+    "[photo.png]",
+    "Alice, 14:08: [notes.md]",
+    "Alice, 14:05: (deleted)",
+  ].join("\n"),
+);
+assert.equal(messageText(img, { bare: true }), "[photo.png]");
+assert.equal(messageText(img), "[image: photo.png]"); // the drag-select copy is unchanged
+assert.equal(formatPicked([{ sent: "x", content: "hi" }], { timeOf: () => "t" }), "Someone, t: hi");
+
+// Shift-click range: inclusive, either direction; an unknown end is just the click.
+const order = ["1", "2", "3", "4", "5"];
+assert.deepEqual(rangeBetween(order, "2", "4"), ["2", "3", "4"]);
+assert.deepEqual(rangeBetween(order, "4", "2"), ["2", "3", "4"]);
+assert.deepEqual(rangeBetween(order, "zz", "3"), ["3"]);
+// Copy goes in feed order, not tap order; rows off the page by send time.
+assert.deepEqual(
+  inFeedOrder([{ id: "3" }, { id: "1" }, { id: "5" }], order).map((m) => m.id),
+  ["1", "3", "5"],
+);
+assert.deepEqual(
+  inFeedOrder([{ id: "x", sent: "2026-01-02T00:00:00Z" }, { id: "y", sent: "2026-01-01T00:00:00Z" }], order).map((m) => m.id),
+  ["y", "x"],
+);
 
 console.log("cleancopy: ok");

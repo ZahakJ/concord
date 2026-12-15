@@ -11,8 +11,11 @@
   // `items`: media picked in a conversation's media panel. Each is opened
   // here and sent again into the destination as a new attachment, since its
   // keys belong to the conversation it came from.
-  let { message = null, items = null, onClose } = $props();
+  // `messages`: several picked with Select (SelectBar.svelte), oldest first;
+  // each goes on as its own forwarded message, in that order.
+  let { message = null, items = null, messages = null, onClose } = $props();
   const what = $derived.by(() => {
+    if (messages) return messages.length === 1 ? plainSnippet(messages[0].content || "", 140) || "(message)" : `${messages.length} messages`;
     if (!items) return plainSnippet(message?.content || "", 140) || "(message)";
     const pics = items.filter((it) => it.kind === KIND_PHOTO).length;
     const vids = items.filter((it) => it.kind === KIND_VIDEO).length;
@@ -73,6 +76,7 @@
     busy = true;
     try {
       if (items) await sendItems(dest.id);
+      else if (messages) for (const m of messages) await forwardMessage(m, dest.id);
       else await forwardMessage(message, dest.id);
       await jumpToChannel(dest.id);
       onClose();
@@ -83,7 +87,7 @@
   }
 </script>
 
-<Modal title={items ? "Forward" : "Forward message"} {onClose}>
+<Modal title={items ? "Forward" : messages?.length > 1 ? "Forward messages" : "Forward message"} {onClose}>
   <div class="snippet">{what}</div>
   <input class="search" bind:value={query} placeholder="Search channels and DMs…" />
   <div class="list scroll-fade">

@@ -23,7 +23,10 @@ const FENCE = /```[^\n]*\n?([\s\S]*?)```/g;
 // messageText: a message's content as plain lines. Formatting marks come off,
 // tokens become what they are (a poll's question, a file's name), code blocks
 // keep their lines exactly, and the line breaks the author typed stay.
-export function messageText(content) {
+//
+// opts.bare: attachments as just their name in brackets ("[notes.pdf]"), the
+// way a picked selection copies (formatPicked).
+export function messageText(content, opts = {}) {
   const c = String(content ?? "");
   if (!c) return "";
   const atts = parseAttachTokens(c);
@@ -47,8 +50,13 @@ export function messageText(content) {
     at = m.index + m[0].length;
   }
   prose(body.slice(at));
-  for (const a of atts) out.push(a.name ? `[image: ${a.name}]` : "[image]");
-  for (const f of files) out.push(`[file: ${f.name || "file"}]`);
+  if (opts.bare) {
+    for (const a of atts) out.push(`[${a.name || "image"}]`);
+    for (const f of files) out.push(`[${f.name || "file"}]`);
+  } else {
+    for (const a of atts) out.push(a.name ? `[image: ${a.name}]` : "[image]");
+    for (const f of files) out.push(`[file: ${f.name || "file"}]`);
+  }
   while (out.length && !out[out.length - 1]) out.pop();
   return out.join("\n");
 }
@@ -84,6 +92,25 @@ export function formatCopy(msgs, { nameOf = (m) => m.senderName || "", timeOf = 
     );
   }
   return { text: text.join("\n"), html: html.join("\n") };
+}
+
+// formatPicked(msgs, { nameOf, timeOf }) → plain text: the messages picked
+// with Select (msgpick.svelte.js), in the order given, one per line as
+//
+//   Alice, 14:03: the words
+//   Bashir, 14:04: look at this
+//   [photo.jpg]
+//   Alice, 14:05: [notes.pdf]
+//
+// A message that is only an attachment keeps its name on the speaker's line.
+export function formatPicked(msgs, { nameOf = (m) => m.senderName || "", timeOf = (t) => String(t) } = {}) {
+  const out = [];
+  for (const m of msgs || []) {
+    if (!m) continue;
+    const words = m.deleted ? "(deleted)" : messageText(m.content, { bare: true });
+    out.push(`${nameOf(m) || "Someone"}, ${timeOf(m.sent)}: ${words}`);
+  }
+  return out.join("\n");
 }
 
 // selectedMessageIds(range, rows): the ids of the message rows a selection

@@ -132,6 +132,7 @@
   import { rectOf, viewport } from "./lib/place.js";
   import { addReminder } from "./lib/scheduled.svelte.js";
   import { longpress, haptic } from "./lib/touch.js";
+  import { pick, startPick, togglePick, rangePick } from "./lib/msgpick.svelte.js";
   import { holdKeyboard, keepInView } from "./lib/kbfocus.js";
   import { PERM, has } from "./lib/perms.js";
   import {
@@ -178,6 +179,25 @@
     activeGuild()?.kind === "dm" && !!m.sender && m.sender === S.identity.fingerprint && !m.kind,
   );
   const canPin = $derived(!!activeGuild()?.kind || canDeleteOthers);
+
+  // Picked with Select (lib/msgpick.svelte.js). While a pick is on, a tap, a
+  // click or a long-press on a row ticks it instead of doing what it would
+  // (open a link, raise the menu); shift-click ticks a run.
+  const picking = $derived(pick.on && pick.channelId === m.channelId);
+  const picked = $derived(picking && !!pick.sel[m.id]);
+  function pickClick(e) {
+    if (!picking) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (m.deleted) return;
+    if (e.shiftKey && pick.anchor) rangePick(m, S.messages);
+    else togglePick(m);
+  }
+  function rowMenu(e) {
+    if (!picking) return messageMenu(e);
+    e.preventDefault?.();
+    if (!m.deleted) togglePick(m);
+  }
 
   // Touch device? Drives which gesture owns the context menu (see the .msg div).
   const coarse = window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
@@ -576,6 +596,7 @@
       // means the finger is about to adjust handles, not swipe.
       if (e.target.closest?.("textarea, input")) return;
       if (selecting) return; // the finger is selecting words, not swiping
+      if (pick.on) return; // ticking messages, not replying to one
       const sel = window.getSelection?.();
       if (sel && !sel.isCollapsed) return;
       sx = e.touches[0].clientX;
@@ -1258,6 +1279,9 @@
       { label: "Add reaction", icon: "smile", onClick: () => (S.pickerTarget = m) },
       { sep: true },
       { label: "Copy text", icon: "copy", onClick: () => copy(copyText, "Copied text") },
+      // Several messages at once: this one ticked, tap more, then Copy or
+      // Forward from the bar that replaces the composer (SelectBar.svelte).
+      { label: "Select", icon: "check", onClick: () => startPick(m) },
       // Copy text takes all of it. On a phone a held finger opens this menu,
       // so the system's own word selection never got a turn: this hands the
       // next press on the words back to it, handles and Copy included.
@@ -1359,6 +1383,15 @@
   // S save, Delete asks to delete, Shift+Delete deletes with an Undo.
   function onRowKey(e) {
     if (e.target !== e.currentTarget || e.altKey || e.ctrlKey || e.metaKey || m.deleted) return;
+    if (picking) {
+      // Space or Enter ticks the focused row; every other letter stands down.
+      if (e.key === " " || e.key === "Enter") {
+        e.preventDefault();
+        if (e.shiftKey && pick.anchor) rangePick(m, S.messages);
+        else togglePick(m);
+      }
+      return;
+    }
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     if (k === "r") S.replyingTo = m;
     else if (k === "t" && canThread) {
@@ -1413,14 +1446,21 @@
   style:--av="{avSize}px"
   data-msg-id={m.id}
   data-selecting={selecting || undefined}
+  class:picking
+  class:picked
   data-menu-row
   tabindex={tabbable ? 0 : -1}
   onkeydown={onRowKey}
-  oncontextmenu={coarse ? (e) => quietContextMenu(e) : messageMenu}
-  use:longpress={{ handler: messageMenu }}
+  oncontextmenu={coarse ? (e) => quietContextMenu(e) : rowMenu}
+  onclickcapture={pickClick}
+  use:longpress={{ handler: rowMenu }}
   use:fxOnView
   use:swipeReply
 >
+  {#if picking && !m.deleted}
+    <span class="pick-mark" aria-hidden="true">{#if picked}<Icon name="check" size={12} />{/if}</span>
+    {#if picked}<span class="sr-only">Selected.</span>{/if}
+  {/if}
   {#if compact || gameAside || emote}
     <span
       class="gutter-time muted"
@@ -2072,6 +2112,42 @@
     padding: var(--msg-pad-y, 2px) 0;
     border-radius: var(--radius-sm);
     --av: 36px;
+  }
+  /* Select mode (lib/msgpick.svelte.js): every row wears an empty ring on its
+     end edge, a picked one fills it and takes the accent wash. The hover bar
+     stands down; a tap on the row is a tick now, not its buttons. */
+  .msg.picking {
+    cursor: pointer;
+    padding-right: 34px;
+  }
+  .msg.picking :global(*) {
+    cursor: pointer;
+  }
+  .msg.picked,
+  :global(:root[data-theme]) .msg.picked {
+    background: var(--accent-soft);
+  }
+  .msg.picking .msg-actions {
+    display: none;
+  }
+  .pick-mark {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 2px solid var(--text-muted);
+    display: grid;
+    place-items: center;
+    color: #fff;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .msg.picked .pick-mark {
+    background: var(--accent);
+    border-color: var(--accent);
   }
   .msg:not(.compact) {
     margin-top: var(--msg-gap, 16px);
