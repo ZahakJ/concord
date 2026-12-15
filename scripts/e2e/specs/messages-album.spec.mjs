@@ -249,3 +249,34 @@ test("a file Concord cannot clean holds the album on that file", async ({ world,
   assert.equal((await bashir.messages(general)).filter(withFiles).length, 1);
   await waitFor(async () => (await a.page.locator(".pmsg").count()) === 0, { message: "the row to settle" });
 });
+
+test("Send without it: the album goes without the file that was held", async ({ world, assert, step, waitFor, shot }) => {
+  const [alice, bashir] = await world.peers(2);
+  const g = await world.guild({ name: "Album", members: [alice, bashir] });
+  const general = g.channels.general;
+  const photo = path.join(world.dir, "harbour.png");
+  fs.writeFileSync(photo, sunset(640, 420));
+  const clip = path.join(world.dir, "boat.mkv");
+  fs.writeFileSync(clip, Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), crypto.randomBytes(4000)]));
+
+  const a = await alice.open();
+  await a.openChannel("general", "Album");
+  await a.attach(photo, clip);
+  const chips = a.page.locator(".attach-tray .att-chip:not(.loading)");
+  await waitFor(async () => (await chips.count()) === 2, { message: "the two files to be staged" });
+  await a.composer().fill("Just the harbour");
+  await a.composer().press("Enter");
+
+  step("held on the video, the row offers to send without it");
+  const row = a.page.locator(".pmsg.failed");
+  await row.waitFor({ timeout: 30_000 });
+  await shot(a, "album held, send without it");
+  await row.getByRole("button", { name: "Send without it" }).click();
+
+  step("the photo and the caption go, as one message, the video never");
+  const m = await bashir.waitForMessage(general, (x) => x.content.endsWith("\nJust the harbour"), { timeout: 60_000 });
+  assert.ok(m.content.includes("concord://attach/"), m.content);
+  assert.ok(!m.content.includes("concord://file/"), `the video went: ${m.content}`);
+  assert.equal((await bashir.messages(general)).filter(withFiles).length, 1);
+  await waitFor(async () => (await a.page.locator(".pmsg").count()) === 0, { message: "the row to settle" });
+});

@@ -36,7 +36,8 @@ seals one attachment without sending it and answers its id; `item` is
 `{"kind":"file","dataUrl","filename","mode","poster","w","h","durMs"}`, with
 the fields and refusals of `SendAttachment` and `SendFile`.
 `SendAlbum(channelID, parts, text, replyTo, dir, sendID)` then sends up to
-ten parts, in order, as one message with `text` under them, and answers its
+thirty parts (what one message keeps: 64 blobs, two per part at most, four
+left for the caption), in order, as one message with `text` under them, and answers its
 id. A part is `{"prepared": id}` or a staged large file, `{"staged": id,
 "mode"}`. A part that cannot go fails the whole album before anything is
 sent; the error ends `(album part N)`. A prepared attachment not sent is let

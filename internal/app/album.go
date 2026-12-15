@@ -11,6 +11,7 @@ import (
 
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/filecrypt"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // Albums: several attachments and their caption sent as ONE message.
@@ -43,9 +44,23 @@ import (
 // which is exactly what an older build already reads: it strips the tokens,
 // shows the caption, and draws every attachment below it.
 
-// maxAlbumParts bounds one album: the composer's tray and the bot's attach
-// command both stop at ten.
-const maxAlbumParts = 10
+// maxAlbumParts bounds one album, by what one message body can keep. The
+// store indexes at most store.BlobRefsPerBody (64) blob ids per body, and
+// only an indexed blob is kept, served and released with its message. A part
+// names at most two blobs (a picture and its scaled preview, or a video and
+// its poster); four are left for pictures of link previews in the caption.
+// So (64 - 4) / 2 = 30.
+//
+// Memory does not set it. Parts are prepared one request at a time, so the
+// core's peak while preparing is one file's (a 25 MiB file: its data URL,
+// the decoded bytes, the cleaned copy and the ciphertext, about 110 MB, freed
+// before the next), whatever the album's size; a prepared part is a token of a
+// few hundred bytes. What a page holds is its tray, before the album exists.
+const maxAlbumParts = (store.BlobRefsPerBody - albumCaptionRefs) / 2
+
+// albumCaptionRefs is the blob ids an album's caption may name (link
+// preview pictures) within store.BlobRefsPerBody.
+const albumCaptionRefs = 4
 
 // maxPrepared bounds the attachments prepared and not yet sent. The blobs are
 // already in the attachment cache; what is held here is their tokens, a few
