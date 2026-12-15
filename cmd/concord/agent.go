@@ -279,6 +279,11 @@ func claimAgentHome(home string) (agentConfig, error) {
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			return c, err
 		}
+		// Checked again now that it exists: a directory someone else made at
+		// this name in the meantime would otherwise get the agent's key.
+		if err := checkAgentHome(home); err != nil {
+			return c, err
+		}
 		return c, saveAgentConfig(home, c)
 	}
 	return c, nil
