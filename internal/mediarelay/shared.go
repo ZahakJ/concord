@@ -43,6 +43,35 @@ func NewSwitch(maxAllocs int, allocRate, globalRate float64) *Switch {
 // set.
 func (s *Switch) SetDailyBudget(bytes int64) { s.sw.budget.Store(bytes) }
 
+// MeterAtSocket makes the daily budget the host's to spend (Spend), on the
+// bytes it writes to its clients, in place of the payload bytes the switch
+// delivers. A relayed datagram costs its framing and its packet headers as
+// well as its payload, and an answer to a request costs bytes too; counted by
+// payload, a day of one-byte datagrams would be billed at many times the
+// budget. Call it before the switch is used.
+func (s *Switch) MeterAtSocket() { s.sw.external = true }
+
+// Spend takes n bytes out of the day's budget. False: the budget and a tenth
+// more is spent, and the bytes must not be sent.
+func (s *Switch) Spend(n int) bool {
+	if s.sw.budget.Load() <= 0 {
+		return true
+	}
+	if s.sw.hardStop(n) {
+		return false
+	}
+	s.sw.dayBytes.Add(int64(n))
+	return true
+}
+
+// SetPacketRate holds every allocation made from now on to pps datagrams a
+// second, beside its byte rate (zero: no such ceiling).
+func (s *Switch) SetPacketRate(pps float64) {
+	s.sw.mu.Lock()
+	s.sw.pps = pps
+	s.sw.mu.Unlock()
+}
+
 // OverBudget reports whether the day's budget is spent.
 func (s *Switch) OverBudget() bool { return s.sw.overBudget() }
 

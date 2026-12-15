@@ -338,11 +338,16 @@ is bounded: per address, per room, per allocation, per node, per day.
 | Per allocation, each way | 512 kbit/s | 1 |
 | The whole relay | 8 Mbit/s | 1 |
 | Allocations | 64 | 1 |
-| Relayed bytes per day, after which the relay refuses new allocations and leaves `/turn` | 10 GB (operator's setting) | 1 |
+| Datagrams per allocation | 500 a second | review |
+| Bytes written to clients per day, after which the relay refuses new allocations and leaves `/turn` | 10 GB (operator's setting) | 1, review |
 | Allocations per room | 4 | 2 |
 | Connections and allocations per client address (a /64 for IPv6) | 8 and 4 | 2 |
+| New allocations per client address | 16, then one every 2 s | review |
+| Connections in all | 256 | review |
+| What one connection is read at | 768 kbit/s, by holding the sender back | review |
 | A connection that has not authenticated | cut at 5 s | 2 |
 | A connection nothing has crossed | cut at 30 s | 2 |
+| Answers on a connection that has authenticated | 10 a second, burst 60, then cut | review |
 | Unauthenticated answers per source over UDP | 2 a second, burst 20 | 3 |
 
 The per-address limits need the client's address. Over UDP the host delivers
@@ -471,7 +476,8 @@ building them, where this page left it open or said otherwise:
   allocation and leaves `/turn` (staged or not). Calls already up may go on
   to a tenth over it; then the switch carries nothing until midnight UTC. So
   a month costs at most 1.1 times the budget a day, and a call is not cut the
-  moment the budget is reached.
+  moment the budget is reached. (What the budget counts changed in the
+  review, below.)
 - **The PROXY header** is version 2, read only behind fly (as
   `cmd/rendezvous/clientip.go` trusts the edge's HTTP header). There, a
   connection without one is refused unless it comes from the node itself
@@ -493,6 +499,71 @@ building them, where this page left it open or said otherwise:
   half (a silent relay-only call says so) is slice 4.
 - **The load probe**: `relayprobe --hold D --pairs N` holds N pairs at once,
   each in a room of its own, carrying voice for D (proving step 3).
+
+### The review
+
+The security review of slices 1 and 2 (2026-12-15) read the relay as an
+anonymous host on the internet would meet it. What it changed:
+
+- **The budget counts what is written.** It counted the payload of delivered
+  datagrams. The operator is billed for what the node sends: a datagram's
+  framing and packet headers as well, and every answer to a request. A stream
+  of one-byte datagrams was billed to the budget at one byte each and sent as
+  up to eighty, and answers were not counted at all, so "at most 1.1 times the
+  budget" was not true of the bill. Every write to a client is now spent from
+  the budget, with 40 bytes for its packet headers, and at the hard stop the
+  relay writes nothing.
+- **Answers after authentication have a budget too.** A credential is free to
+  anyone, and the answer to a bare twenty-byte request is several times its size.
+  A connection that had authenticated once could ask without limit. It now has
+  ten answers a second after sixty, and is cut past that.
+- **Connections have a ceiling, and reading has a pace.** Limits per address
+  do not bound someone with a routed IPv6 prefix, and each connection costs
+  memory from the accept on a machine with 256 MB. The relay holds 256; at the
+  ceiling the oldest connection that has not authenticated makes way. A
+  connection is read at 768 kbit/s at most, by reading more slowly, so one
+  client cannot make the node parse at the speed of its link. An allocation is
+  held to 500 datagrams a second as well as to its bytes.
+- **The address pool cannot be walked round.** pion takes a relayed address
+  and discards it for every Allocate that carries EVEN-PORT, before the quota
+  is asked. Each one moved the pool forward, so one client could wrap its
+  131,071 addresses in seconds and then be given the address a call's peer had
+  just left, towards which the other end still held a permission: among
+  credentials with no room, which all pair, that is a stranger receiving the
+  tail of someone's (encrypted) call and able to send into it. The pool now
+  moves forward only when an allocation is bound to its room, and one address
+  begins sixteen allocations and then one every two seconds.
+- **A missing PROXY handler is said.** Behind the edge a connection without
+  the header is refused. If the service is declared without the handler that
+  is every client, while the self-check from loopback passes: July's shape.
+  The outside probe catches it; the node now also says so in its log.
+- **A staged phone build cannot be published by its name.** The publish
+  script refused to run with `DEV_STAGED_RELAY` set, and took an APK built
+  beforehand without asking how. A staged build's APK now has another name.
+
+What it leaves, stated:
+
+- **The relay can be filled.** Sixteen client addresses holding four
+  allocations each are all sixty-four; thirty-two holding eight authenticated
+  connections each are every connection. A relay open to guests has only
+  addresses to count by. The quotas per peer ID of slice 5 are the answer for
+  members; for now a full relay fails its self-check and leaves `/turn`.
+- **The budget can be spent.** A few addresses relaying to themselves at the
+  ceiling spend ten gigabytes in under three hours, and the relay is then gone
+  until midnight UTC. The cost to the operator is bounded; the availability is
+  not.
+- **Credentials with no room see each other.** Any holder of one can learn,
+  by asking for permissions, which relayed addresses among the unscoped are
+  live, and so roughly how many such calls are up. Not who. This ends when the
+  call layer sends room tokens (slice 4).
+- **A room is four allocations, whoever takes them.** A web engine may take
+  one allocation per local network and address family. When the call layer
+  sends room tokens (slice 4), one end with two networks and two families
+  could take all four and leave its peer none; the cap wants to be per end,
+  or eight.
+- **The self-check does not go through the edge.** It proves the data plane.
+  Whether the port is delivered from outside is the staged probe's question
+  and the hourly watch's, as before.
 
 ### The spike
 

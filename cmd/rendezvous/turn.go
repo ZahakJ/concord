@@ -85,8 +85,17 @@ const (
 	// turnAllocsPerAddr bounds the allocations of one client address (a /64
 	// for IPv6).
 	turnAllocsPerAddr = 4
-	// turnDailyGB is the default daily budget, in gigabytes carried (10^9
-	// bytes): about 180 hours of voice, and at the host's listed price at most
+	// turnAllocPackets is the most datagrams a second one allocation may
+	// send: voice is 50, video at the call layer's cap under 150.
+	turnAllocPackets = 500
+	// turnAllocBurstPerAddr and turnAllocEvery bound how often one client
+	// address may begin an allocation: sixteen at once, then one every two
+	// seconds. A call begins a few. It is what keeps the relay's address pool
+	// from being walked round (mediarelay.Switch) by one client.
+	turnAllocBurstPerAddr = 16.0
+	turnAllocEvery        = 2 * time.Second
+	// turnDailyGB is the default daily budget, in gigabytes written to
+	// clients (10^9 bytes, packet headers counted): about 180 hours of voice, and at the host's listed price at most
 	// about 6 USD a month were it spent every day. CONCORD_TURN_DAILY_GB sets
 	// it.
 	turnDailyGB = 10
@@ -237,6 +246,8 @@ func (t *turnServer) start(ln net.Listener, realm string) error {
 	lf.DefaultLogLevel = logging.LogLevelError
 	t.sw = mediarelay.NewSwitch(turnMaxAllocs, turnAllocRate, turnGlobalRate)
 	t.sw.SetDailyBudget(t.budget)
+	t.sw.SetPacketRate(turnAllocPackets)
+	t.sw.MeterAtSocket()
 	server, err := turn.NewServer(turn.ServerConfig{
 		Realm:         realm,
 		LoggerFactory: lf,
@@ -297,7 +308,14 @@ type turnServer struct {
 	// Values, not pointers: the zero value works, so a turnServer built
 	// anywhere is never one handler away from a nil dereference.
 	creds, unscoped, answers ipLimiter
-	conns                    connTable
+	// allocs is the per-address budget of Allocate requests (quota).
+	allocs ipLimiter
+	conns  connTable
+	// maxConns, when set, replaces turnMaxConns (a test).
+	maxConns int
+	// noProxyAt is when a connection without the edge's header was last
+	// reported (noteNoProxy), in unix seconds.
+	noProxyAt atomic.Int64
 	// connTimes, when set, replaces the connection timeouts (relayconn.go).
 	connTimes connTimes
 }
@@ -425,7 +443,24 @@ func (t *turnServer) quota(user, _ string, src net.Addr) bool {
 	if ip == nil {
 		return false
 	}
-	return t.sw.Reserve(src, c.room, c.count, c.cap, limitKey(ip), turnAllocsPerAddr)
+	key := limitKey(ip)
+	if !t.allocs.allow(key, 1/turnAllocEvery.Seconds(), turnAllocBurstPerAddr) {
+		return false
+	}
+	return t.sw.Reserve(src, c.room, c.count, c.cap, key, turnAllocsPerAddr)
+}
+
+// noteNoProxy says, at most once a minute, that a connection reached the
+// relay behind the edge without the edge's PROXY header. Nothing outside
+// reaches the port but through the edge, so this is the service declared
+// without its proxy_proto handler: every client is being refused while the
+// node's own self-check, which comes from loopback, goes on passing.
+func (t *turnServer) noteNoProxy(from net.Addr) {
+	now := time.Now().Unix()
+	if last := t.noProxyAt.Load(); now-last < 60 || !t.noProxyAt.CompareAndSwap(last, now) {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "turn: REFUSING CLIENTS: a connection from %s came without the edge's PROXY header. Declare the service with handlers = [\"proxy_proto\"] (version v2), fly.rendezvous.toml.\n", from)
 }
 
 // allocated binds an allocation pion has just made to the room quota reserved

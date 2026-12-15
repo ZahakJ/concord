@@ -238,3 +238,77 @@ func TestSwitchDown(t *testing.T) {
 		t.Fatal("not carried once up")
 	}
 }
+
+// An address handed out and never bound does not use the pool up. pion takes
+// one and throws it away for every Allocate that carries EVEN-PORT, before
+// any quota is asked, so a client could otherwise walk the pool round and be
+// given an address a call's peer has just left.
+func TestUnboundAllocationsDoNotWalkThePool(t *testing.T) {
+	s := NewSwitch(64, 1e6, 1e6)
+	a := reserved(t, s, ownerA, "one")
+	for i := 0; i < 1000; i++ {
+		pc, _, err := s.Generator().AllocatePacketConn("udp4", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = pc.Close()
+	}
+	b := reserved(t, s, ownerB, "one")
+	if want := poolRendezvous.ip(1); !a.addr.IP.Equal(poolRendezvous.ip(0)) || !b.addr.IP.Equal(want) {
+		t.Fatalf("after 1000 discarded addresses the allocations are %s and %s, want the pool's first two", a.addr.IP, b.addr.IP)
+	}
+	// A bound address is not handed out again when it is released.
+	_ = b.Close()
+	c := reserved(t, s, ownerB, "one")
+	if c.addr.IP.Equal(b.addr.IP) {
+		t.Fatalf("a released address %s was handed straight to the next allocation", b.addr.IP)
+	}
+}
+
+// An allocation is held to a number of datagrams a second as well as to
+// bytes: one-byte datagrams are deliveries all the same.
+func TestSwitchPacketRate(t *testing.T) {
+	s := NewSwitch(64, 1e6, 1e6)
+	s.SetPacketRate(40)
+	a := reserved(t, s, ownerA, "one")
+	b := reserved(t, s, ownerB, "one")
+	got := 0
+	for i := 0; i < 60; i++ {
+		_, _ = a.WriteTo([]byte{1}, b.addr)
+		select {
+		case <-b.in:
+			got++
+		default:
+		}
+	}
+	if got < 10 || got > 12 {
+		t.Fatalf("%d one-byte datagrams delivered at once against 40 a second (a quarter second's burst is 10)", got)
+	}
+}
+
+// With the budget metered at the host's sockets the switch counts nothing by
+// payload, and stops carrying when the host has spent the budget and a tenth.
+func TestSwitchBudgetSpentByTheHost(t *testing.T) {
+	s := NewSwitch(64, 1e9, 1e9)
+	s.SetDailyBudget(1000)
+	s.MeterAtSocket()
+	a := reserved(t, s, ownerA, "b")
+	b := reserved(t, s, ownerB, "b")
+	_, _ = a.WriteTo(make([]byte, 500), b.addr)
+	if s.Today() != 0 {
+		t.Fatalf("the switch counted %d bytes of payload of its own", s.Today())
+	}
+	if !s.Spend(1000) || !s.OverBudget() {
+		t.Fatal("the budget was not spent by Spend")
+	}
+	if !s.Spend(100) || s.Spend(1) {
+		t.Fatalf("the hard stop is not at a tenth over: %d spent", s.Today())
+	}
+	<-b.in
+	_, _ = a.WriteTo([]byte("x"), b.addr)
+	select {
+	case <-b.in:
+		t.Fatal("a datagram was carried past the hard stop")
+	default:
+	}
+}
