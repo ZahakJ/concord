@@ -854,3 +854,48 @@ whether it makes Concord better in general.
 | A per-agent page: what it can read, how much it posted per channel, tap to filter | **Adopt** | One generic local query and a view over it (§8). Exact about ability, "at least" about counts, silent about what was actually read. |
 | An agent accepts a direct message or group only if its owner is in it; the owner may allow named people | **Adapt** | Paired agents already leave chats without their owner. Add the allowlist privately and a report from the agent. It is a default of an honest runtime, not enforcement, and it does not fit bots that have no owner (§9). |
 | With that rule the audit view is complete by construction | **Reject as stated** | Complete only for an agent whose binary the viewer trusts. The page separates what the device computed from what the agent reported. |
+
+---
+
+## 13. As built: slices 1 to 4
+
+What the code does where the text above left a choice, or where it differs.
+
+- **Opt-in.** No build signs `bot_access` on its own, a new guild included
+  (§6.2, §11 question 1). Issuing is behind `CONCORD_BOT_ACCESS=1` in this
+  release; reading, sealing and the tolerant receiver ship on.
+- **Audience ids** hash the guild id with the bots, so one guild's "no bots"
+  audience is never another's in the key tables, which are keyed by scope.
+  Audience grants are `V: 2` with wrap and frame labels of their own; an
+  audience frame starts `00 'C' 'S' 02`. Builds that know only `V: 1` refuse
+  both.
+- **The receiver's rule** for an audience frame takes the frame when its
+  channel is in that audience by this node's fold, or when every account the
+  key was wrapped to may read the channel. The second clause keeps messages
+  from being lost while a widening change (a new grant) propagates; a
+  narrowing change can still drop frames from a sender that has not folded
+  it, as §3.4 says.
+- **History** for a gated channel is served under one key per answer,
+  wrapped to the requester alone and kept by neither side. A restricted
+  channel is still served under its channel key, as before.
+- **From-time moved earlier** on a channel a bot still holds: the honest
+  bot drops its copy and its sync marks for that channel, and the next sync
+  serves it again from the new time.
+- **The governance round after an add** runs only where it can matter: the
+  device knows a bot rule, or the account that came in is a bot by mark or
+  by its own word. Elsewhere joins behave as before.
+- **Mark before admit** for a committer that is not the owner: the request
+  is refused with a reason, the guild is told (`bot_asks`, a public
+  guild-meta lane), and the owner's devices list it. The bot asks again once
+  marked; nothing is queued on the committer.
+- **The bot invite** is its own call (`BotInviteCode`), a `CB1` code that
+  only the owner's device can honour, one use, seven days. An unknown or
+  spent token is refused rather than served as an ordinary invite. A client
+  that strips the token is an ordinary joiner, the limit §7 states.
+- **The unprotected flag** is kept in a table of its own rather than a
+  column, so message rows keep the layout the secure-delete scrub is
+  measured against.
+- **Not built here:** the audit view (slice 5), join extensions (slice 6),
+  agents and direct messages (slice 7), and the bridge in the end-to-end
+  test: the suggested record covers its rooms (from the bridge policy), but
+  the spec runs a real `concord --bot` only.
