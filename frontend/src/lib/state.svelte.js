@@ -106,6 +106,7 @@ import {
 } from "./peekroom.js";
 import { ANIMATED_PACKS, groundOf, migratePrefs, packIdOrDefault } from "./packs.js";
 import { applySpeakRing } from "./speakring.js";
+import { runBackfill } from "./coverbackfill.js";
 import {
   acct,
   onAccountOpen,
@@ -1699,6 +1700,37 @@ export function setPref(key, value) {
   S.prefs = { ...S.prefs, [key]: value };
   saveJSON("concord.prefs", S.prefs);
   if (Object.hasOwn(LOOK, key)) rememberLook();
+  // Box art switched on: entries added while it was off have no cover yet.
+  if (key === "gameCovers" && value) backfillGameCovers();
+}
+
+// backfillGameCovers looks up box art for your own collection's entries that
+// were saved without it, and saves what it finds (lib/coverbackfill.js). Runs
+// only while "Game box art" AND "Game title search" are both on: the lookup is
+// a title search, so it is what the search switch discloses, through the same
+// backend proxy. One run at a time; misses are remembered for a few days.
+let coverRun = null;
+const COVER_MISSES = "concord.gameCoverMisses";
+export function backfillGameCovers() {
+  if (coverRun) return coverRun;
+  const wanted = () => !!S.prefs.gameCovers && !!S.offDevice.gameSearch;
+  if (!wanted()) return Promise.resolve(0);
+  coverRun = runBackfill({
+    wanted,
+    games: async () => (await api.identity())?.games || [],
+    search: (name) => api.searchGames(name),
+    loadMisses: () => loadJSON(COVER_MISSES, {}),
+    saveMisses: (m) => saveJSON(COVER_MISSES, m),
+    saveGames: async (next) => {
+      await api.setGames(next);
+      S.identity = await api.identity();
+      refreshRightPanel().catch(() => {});
+    },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  })
+    .catch(() => 0)
+    .finally(() => (coverRun = null));
+  return coverRun;
 }
 
 // refreshOffDeviceSearch pulls both backend-held search switches. Failures are
@@ -1721,6 +1753,7 @@ export async function setOffDeviceSearch(key, on) {
   try {
     if (key === "gameSearch") await api.setGameSearchEnabled(on);
     else await api.setGifSearchEnabled(on);
+    if (key === "gameSearch" && on) backfillGameCovers();
   } catch (err) {
     S.offDevice = { ...S.offDevice, [key]: was };
     flash(err);
@@ -3329,6 +3362,7 @@ export async function onLogin() {
   await refreshBlocked();
   await refreshRequests();
   await refreshOffDeviceSearch();
+  backfillGameCovers(); // in the background; on with entries still uncovered
   S.ready = true;
   initEvents();
   // Adopt reads that happened in other sessions/devices BEFORE counting, so

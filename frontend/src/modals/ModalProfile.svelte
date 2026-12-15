@@ -10,10 +10,11 @@
   import { api } from "../lib/api.js";
   import { haptic } from "../lib/touch.js";
   import { S, flash } from "../lib/state.svelte.js";
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { bioRoom, hasVisible, profileDraft } from "../lib/profilefields.js";
   import { rangefill } from "../lib/rangefill.js";
   import { pointOf } from "../lib/place.js";
+  import { coverMap, mergeCovers } from "../lib/coverbackfill.js";
   let { identity, onSubmit, onClose } = $props();
   let name = $state(identity.displayName || "");
   let status = $state(identity.status || "");
@@ -42,6 +43,14 @@
   const birthday = $derived(bMonth && bDay ? `${bMonth}-${bDay}` : "");
   let color2 = $state(identity.color2 || "");
   let games = $state(identity.games || []);
+  // Covers found by the box-art backfill while this sheet is open (lib/
+  // coverbackfill.js) land on S.identity; take them here too, or the next add
+  // or remove would save this copy and drop them again.
+  $effect(() => {
+    const found = coverMap(S.identity.games);
+    const next = untrack(() => mergeCovers(games, found));
+    if (next) games = next;
+  });
 
   // This is the string another person reads aloud, or compares against a second
   // screen, to establish that you are you. Grouped in fours so an eye can hold
