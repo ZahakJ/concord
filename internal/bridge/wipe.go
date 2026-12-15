@@ -212,6 +212,9 @@ func (b *Bridge) ConfirmWipe(ticket, typed string) error {
 		b.svc = nil
 		b.setGate(false)
 		b.sessionEnded()
+		// The bridges hosted here are erased with the account
+		// (bridges/): their children end now, before a file goes.
+		b.host().killAll()
 		closed = true
 	})
 	if !closed && errors.Is(err, identity.ErrKeystoreChanged) {
