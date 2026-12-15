@@ -7,7 +7,7 @@
 // <!-- shot: name +phone -->.
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { CAST, quietMic, speakingMic } from "./kit.mjs";
 import { avatarURI } from "./avatars.mjs";
@@ -753,6 +753,195 @@ export const SCENES = [
         const feed = await m.page.locator(".feed").first().boundingBox();
         const y = first.y - 16;
         await k.capture(m, "eastern-digits", { x: feed.x, y, width: Math.min(feed.width, 760), height: last.y + last.height + 16 - y }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+
+  // ---- 0.69.15 --------------------------------------------------------------
+  {
+    version: "0.69.15",
+    name: "update-progress",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas], channels: ["mixing"] });
+      // The release server is not reached: the check and the download's
+      // progress are answered here, the dialog is the real one.
+      const MB = 1024 * 1024;
+      const fake = {
+        CheckForUpdate: {
+          available: true,
+          latest: "0.69.16",
+          current: "0.69.15",
+          channel: "stable",
+          notes: "Calls reconnect faster after a network change.\n\n- Fixes for voice on slow connections.\n- Smaller fixes in guild settings.",
+        },
+        UpdateState: { phase: "downloading", percent: 64, done: Math.round(25.7 * MB), total: Math.round(40.2 * MB), version: "0.69.16" },
+        ApplyUpdate: null,
+      };
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+        await m.page.route("**/rpc", async (route) => {
+          let method = "";
+          try {
+            method = JSON.parse(route.request().postData() || "{}").method;
+          } catch {}
+          if (method in fake) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: fake[method] }) });
+          return route.continue();
+        });
+        await m.reload();
+        await m.openChannel("mixing", "Northwind");
+        await m.page.getByRole("button", { name: "Update", exact: true }).first().click();
+        const d = m.dialog();
+        await d.getByRole("progressbar").waitFor();
+        await d.getByText("25.7 MB of 40.2 MB").waitFor();
+        await k.capture(m, "update-progress", d, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.15",
+    name: "connect-discord",
+    async run(k) {
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas, lina], channels: ["reading-list"] });
+      // The wizard's questions to the bridge are answered here, so nothing
+      // reaches Discord; the names are invented.
+      const SPACE = "1301234567890123456";
+      const APP = "1101234567890123456";
+      const probe = {
+        name: "Night Owls Bridge",
+        appId: APP,
+        content: true,
+        servers: [{ id: SPACE, name: "Night Owls" }],
+        invite: `https://discord.com/oauth2/authorize?client_id=${APP}&permissions=66560&scope=bot`,
+      };
+      const rooms = [
+        { id: "1401234567890000001", name: "general", kind: "text" },
+        { id: "1401234567890000002", name: "reading-list", kind: "text" },
+        { id: "1401234567890000003", name: "book-talk", kind: "forum", tags: ["spoilers"] },
+        { id: "1401234567890000004", name: "announcements", kind: "announcement" },
+        { id: "1401234567890000005", name: "mods", kind: "text", private: true },
+        { id: "1401234567890000006", name: "Reading room", kind: "" },
+      ];
+      const fake = {
+        DiscordHostBegin: { hosted: true, state: "setup", fpr: "ABCD EFGH" },
+        DiscordHostCheck: { ok: true, probe, last4: "…x4Qz" },
+        DiscordHostServers: { ok: true, probe },
+        DiscordHostRooms: { ok: true, rooms },
+      };
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.page.route("**/rpc", async (route) => {
+          let method = "";
+          try {
+            method = JSON.parse(route.request().postData() || "{}").method;
+          } catch {}
+          if (method in fake) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: fake[method] }) });
+          return route.continue();
+        });
+        await m.openChannel("general", "Night Owls");
+        await m.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
+        const d = m.dialog();
+        await d.getByRole("button", { name: /^Discord/ }).first().click();
+        await d.getByRole("button", { name: "Get started" }).click();
+        await d.getByLabel("Bot token").fill("MTEwMDAwMDAwMDAwMDAwMDAwMQ.GabcdE.not-a-real-token-only-its-shape-xxxxxx");
+        await d.getByText("Connected as").waitFor();
+        await d.getByRole("button", { name: "Continue" }).click();
+        await d.getByText("Add it to your server").waitFor();
+        await d.getByRole("button", { name: "Continue" }).click();
+        await d.getByText("Choose channels").waitFor();
+        await d.locator(".chan", { hasText: "mods" }).waitFor();
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "connect-discord", d, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.15",
+    name: "forward-card",
+    async run(k) {
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina], channels: ["mixing", "schedule"] });
+      await lina.send(g.channel("mixing"), "Final mix is up: the dialogue sits 2 dB lower and the rain bed comes in under the second scene.");
+      await lina.send(g.channel("mixing"), "Notes by Thursday, please.");
+      {
+        // Tomás forwards it once; each theme then shows the same card.
+        const t = await k.open(tomas, { theme: k.THEMES[0], viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await t.openChannel("mixing", "Northwind");
+        await t.waitForMessage("Final mix is up");
+        await t.messageAction("Final mix is up", "Forward…");
+        await t.dialog().locator(".dest", { hasText: "#schedule" }).first().click();
+        await t.dialog().waitFor({ state: "detached" }).catch(() => {});
+        await t.send("Worth hearing before the review on Friday.");
+        await t.page.locator(".fwd").last().waitFor();
+        await t.close();
+      }
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await m.openChannel("schedule", "Northwind");
+        await m.waitForMessage("review on Friday");
+        const card = m.page.locator(".fwd").last();
+        await card.waitFor();
+        await m.page.waitForTimeout(600);
+        const first = await m.page.locator(".msg", { has: card }).first().boundingBox();
+        const last = await m.page.locator(".msg", { hasText: "review on Friday" }).last().boundingBox();
+        const feed = await m.page.locator(".feed").first().boundingBox();
+        const top = Math.min(first.y, last.y) - 12;
+        const bottom = Math.max(first.y + first.height, last.y + last.height) + 12;
+        await k.capture(m, "forward-card", { x: feed.x, y: top, width: Math.min(feed.width, 760), height: bottom - top }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.15",
+    name: "agent-approve",
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      const { world } = k;
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 } });
+        const dlg = await m.openSettings("Agents");
+        await dlg.getByRole("button", { name: "Add an agent", exact: true }).click();
+        const boxes = m.page.locator(".cmd code");
+        await k.waitFor(async () => (await boxes.count()) === 2, { timeout: 30000, message: "the command and the pairing code" });
+        const code = (await boxes.nth(1).textContent()).trim();
+        // A real `concord agent pair` on the other end, as in agents-pair-revoke.
+        const home = path.join(world.dir, `agent-${theme}`);
+        const runDir = fs.mkdtempSync(path.join(world.dir, "agent-run-"));
+        const child = spawn(world.cliBin, ["agent", "pair", "--name", "Scout", "--", "/bin/echo", "pong"], {
+          env: {
+            ...process.env,
+            CONCORD_HOME: home,
+            XDG_CONFIG_HOME: path.join(runDir, "xdg-config"),
+            XDG_RUNTIME_DIR: runDir,
+            CONCORD_PASSPHRASE: "",
+            CONCORD_BOOTSTRAP: world.bootstrap,
+            CONCORD_DISABLE_MDNS: "1",
+          },
+          cwd: world.dir,
+          stdio: ["pipe", "ignore", "ignore"],
+          detached: true,
+        });
+        world.cleanups.push(() => {
+          try {
+            process.kill(-child.pid, "SIGTERM");
+          } catch {}
+        });
+        child.stdin.write(code + "\n");
+        child.stdin.end();
+        const approve = m.page.getByRole("button", { name: "Approve", exact: true });
+        await m.page.locator("code.fpr").waitFor({ timeout: 90000 });
+        await k.waitFor(async () => approve.isEnabled(), { timeout: 60000, message: "Approve to be offered" });
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "agent-approve", m.dialog(), { settle: 900 });
+        await m.page.getByRole("button", { name: "Not mine", exact: true }).click();
+        try {
+          process.kill(-child.pid, "SIGTERM");
+        } catch {}
         await m.close();
       }
     },
