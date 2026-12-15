@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,17 +61,36 @@ func encodeBotInvite(ic inviteCode, token string) string {
 }
 
 func decodeBotInvite(s string) (inviteCode, error) {
+	ic, _, err := decodeBotInviteTok(s)
+	return ic, err
+}
+
+func decodeBotInviteTok(s string) (inviteCode, string, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
-		return inviteCode{}, errors.New("app: bad invite code")
+		return inviteCode{}, "", errors.New("app: bad invite code")
 	}
 	r := compactcode.NewReader(raw)
 	ic := readInviteBody(r, true)
-	ic.BotToken = r.String()
-	if r.Err() != nil || r.More() || ic.GuildID == "" || ic.OwnerID == "" || len(ic.BotToken) != 32 {
-		return inviteCode{}, errors.New("app: bad invite code")
+	tok := r.String()
+	if r.Err() != nil || r.More() || ic.GuildID == "" || ic.OwnerID == "" || len(tok) != 32 {
+		return inviteCode{}, "", errors.New("app: bad invite code")
 	}
-	return ic, nil
+	return ic, tok, nil
+}
+
+// botInviteToken is a bot invite's token, "" for any other code. The token
+// is kept out of inviteCode, whose fields the formal model names.
+func botInviteToken(code string) string {
+	rest, ok := strings.CutPrefix(code, botInvitePrefix)
+	if !ok {
+		return ""
+	}
+	_, tok, err := decodeBotInviteTok(rest)
+	if err != nil {
+		return ""
+	}
+	return tok
 }
 
 // botInviteSettingKey is where this device keeps its open bot invites.

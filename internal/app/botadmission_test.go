@@ -127,14 +127,14 @@ func TestBotInviteCodeRoundTrip(t *testing.T) {
 	ic := inviteCode{GuildID: "0123456789abcdef0123456789abcdef", GuildName: "g", OwnerID: "12D3KooWEyoppNCUx8Yx66oV9fJnriXwCcXwDDUA2kj6vnc6iDEp"}
 	code := encodeBotInvite(ic, strings.Repeat("cd", 16))
 	got, err := decodeInviteCode(code)
-	if err != nil || got.BotToken != strings.Repeat("cd", 16) || got.GuildID != ic.GuildID {
+	if err != nil || botInviteToken(code) != strings.Repeat("cd", 16) || got.GuildID != ic.GuildID {
 		t.Fatalf("round trip: %+v %v", got, err)
 	}
 	if _, err := decodeInviteCode(code + "AA"); err == nil {
 		t.Fatal("trailing bytes accepted")
 	}
 	// An ordinary code carries no token.
-	if got, _ := decodeInviteCode(encodeInviteCode(ic)); got.BotToken != "" {
+	if botInviteToken(encodeInviteCode(ic)) != "" {
 		t.Fatal("an ordinary code read as a bot invite")
 	}
 }
