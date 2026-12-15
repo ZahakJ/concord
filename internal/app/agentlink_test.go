@@ -9,210 +9,119 @@ import (
 	"github.com/ZahakJ/concord/internal/identity"
 )
 
-// botFrame is a bot's profile announce as it arrives: through JSON, the way
-// a frame does, carrying whatever grant the bot presents.
-func botFrame(t *testing.T, bot *identity.Identity, g *AgentGrant) guildMeta {
-	t.Helper()
-	m := profileFrame(Profile{Name: "Scout", UpdatedAt: 1, Bot: true}, bot.Fingerprint())
-	m.Agent = g
-	return overWire(t, m)
+// ownBotOp is the guild owner's mark saying a bot is theirs: Name is the
+// signer's own fingerprint.
+func ownBotOp(id *identity.Identity, seq uint64, guild, target, name string) govOp {
+	return signOp(id, govOp{Seq: seq, Type: "bot_mark", Target: target, Add: true, Name: name, Color: guildBinding(guild)})
 }
 
-func overWire(t *testing.T, m guildMeta) guildMeta {
-	t.Helper()
-	raw, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got guildMeta
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
-
-// ownerFrame is an owner's profile announce carrying a stamp.
-func ownerFrame(t *testing.T, owner *identity.Identity, e *AgentEpoch) guildMeta {
-	t.Helper()
-	m := profileFrame(Profile{Name: "Owner", UpdatedAt: 1}, owner.Fingerprint())
-	m.AgentEpoch = e
-	return overWire(t, m)
-}
-
-// A grant counts when the bot it names presents it, and names its owner.
-func TestAgentGrantShowsOwner(t *testing.T) {
-	owner, bot := mustID(t), mustID(t)
-	viewer := recordService(t, mustID(t))
-	g := signAgentGrant(owner, bot.Fingerprint(), 1000)
-	viewer.applyProfileMeta("g", bot.Fingerprint(), botFrame(t, bot, &g))
-	if got := viewer.AgentOwner(bot.Fingerprint()); got != owner.Fingerprint() {
-		t.Fatalf("AgentOwner = %q, want the owner %q", got, owner.Fingerprint())
-	}
-	// A later announce without the grant (an older build, a linked device)
-	// clears nothing.
-	viewer.applyProfileMeta("g", bot.Fingerprint(), botFrame(t, bot, nil))
-	if viewer.AgentOwner(bot.Fingerprint()) == "" {
-		t.Fatal("an announce without a grant cleared the one held")
-	}
-}
-
-// Nobody gets the label by any road but the owner's signature, presented by
-// the bot itself.
-func TestAgentGrantRefused(t *testing.T) {
+// Whose bot it is rides the owner's bot_mark, and only ever names the signer.
+func TestBotMarkNamesItsOwner(t *testing.T) {
 	owner, bot, other := mustID(t), mustID(t), mustID(t)
-	good := signAgentGrant(owner, bot.Fingerprint(), 1000)
-
-	forged := good // signed by someone who is not the owner it names
-	forged.Sig = other.Sign(agentSigned(agentGrantDomain, forged.Owner, forged.At, forged.Agent))
-	moved := good // the owner's real signature, for another account
-	moved.Agent = other.Fingerprint()
-	redated := good
-	redated.At = 9999
-	self := signAgentGrant(bot, bot.Fingerprint(), 1000)
-
+	o, b := owner.Fingerprint(), bot.Fingerprint()
 	cases := []struct {
-		name  string
-		actor *identity.Identity
-		frame func() guildMeta
+		name     string
+		ops      []govOp
+		bot      bool
+		botOwner string
 	}{
-		{"forged signature", bot, func() guildMeta { return botFrame(t, bot, &forged) }},
-		{"signature moved to another account", other, func() guildMeta { return botFrame(t, other, &moved) }},
-		{"stamp changed after signing", bot, func() guildMeta { return botFrame(t, bot, &redated) }},
-		{"its own owner", bot, func() guildMeta { return botFrame(t, bot, &self) }},
-		{"presented by someone else", other, func() guildMeta { return botFrame(t, other, &good) }},
-		{"presented by an account that is not a bot", bot, func() guildMeta {
-			m := botFrame(t, bot, &good)
-			m.Bot = false
-			return m
-		}},
+		{"plain mark", []govOp{botOp(owner, 1, testGuild, b, true)}, true, ""},
+		{"the owner's own bot", []govOp{ownBotOp(owner, 1, testGuild, b, o)}, true, o},
+		// A Name that is not the signer is a plain mark, as an older build
+		// reads it: the Bots set is the same on every build.
+		{"somebody else named", []govOp{ownBotOp(owner, 1, testGuild, b, other.Fingerprint())}, true, ""},
+		{"a non-owner names itself", []govOp{ownBotOp(other, 1, testGuild, b, other.Fingerprint())}, false, ""},
+		{"a later plain mark drops the name", []govOp{ownBotOp(owner, 1, testGuild, b, o), botOp(owner, 2, testGuild, b, true)}, true, ""},
+		{"an unmark drops the name", []govOp{ownBotOp(owner, 1, testGuild, b, o), botOp(owner, 2, testGuild, b, false)}, false, ""},
+		{"an unmark with a name is an unmark", []govOp{ownBotOp(owner, 1, testGuild, b, o),
+			signOp(owner, govOp{Seq: 2, Type: "bot_mark", Target: b, Name: o, Color: guildBinding(testGuild)})}, false, ""},
+		{"another guild's mark", []govOp{ownBotOp(owner, 1, "guild-other", b, o)}, false, ""},
 	}
 	for _, c := range cases {
-		viewer := recordService(t, mustID(t))
-		viewer.applyProfileMeta("g", c.actor.Fingerprint(), c.frame())
-		for _, who := range []*identity.Identity{bot, other} {
-			if got := viewer.AgentOwner(who.Fingerprint()); got != "" {
-				t.Errorf("%s: %s shown as an agent of %q", c.name, who.Fingerprint(), got)
-			}
+		st := replayIn(owner, c.ops)
+		if st.IsBot(b) != c.bot || st.BotOwner(b) != c.botOwner {
+			t.Errorf("%s: bot = %v, owner = %q; want %v, %q", c.name, st.IsBot(b), st.BotOwner(b), c.bot, c.botOwner)
 		}
 	}
 }
 
-// A stamp voids the grants signed before it, and only its owner's.
-func TestAgentEpochRevokes(t *testing.T) {
-	owner, bot, kept, stranger := mustID(t), mustID(t), mustID(t), mustID(t)
-	viewer := recordService(t, mustID(t))
-	old := signAgentGrant(owner, bot.Fingerprint(), 1000)
-	viewer.applyProfileMeta("g", bot.Fingerprint(), botFrame(t, bot, &old))
-
-	// Someone else cannot revoke for the owner: not with their own stamp,
-	// and not by passing the owner's along under their own name.
-	theirs := signAgentEpoch(stranger, 5000)
-	viewer.applyProfileMeta("g", stranger.Fingerprint(), ownerFrame(t, stranger, &theirs))
-	if viewer.AgentOwner(bot.Fingerprint()) == "" {
-		t.Fatal("a stranger's stamp voided the owner's grant")
+// A new owner's reign starts with no names: the old owner said the bot was
+// theirs, not the new owner's (cutReign).
+func TestBotOwnerEndsWithTheReign(t *testing.T) {
+	w := newWorld(t, 3)
+	alice, bob := w.ids[0], w.ids[1]
+	b := w.fps[2]
+	st := replayIn(alice, []govOp{
+		ownBotOp(alice, 1, testGuild, b, w.fps[0]),
+		signOp(alice, govOp{Seq: 2, Type: "transfer_owner", Target: w.fps[1]}),
+	})
+	if st.BotOwner(b) != "" {
+		t.Fatalf("the former owner's name outlived the handover: %q", st.BotOwner(b))
 	}
-	forged := signAgentEpoch(owner, 5000)
-	forged.Sig = stranger.Sign(agentSigned(agentEpochDomain, forged.Owner, forged.NotBefore, ""))
-	viewer.applyProfileMeta("g", owner.Fingerprint(), ownerFrame(t, owner, &forged))
-	if viewer.AgentOwner(bot.Fingerprint()) == "" {
-		t.Fatal("a forged stamp voided the grant")
-	}
-
-	stamp := signAgentEpoch(owner, 2000)
-	viewer.applyProfileMeta("g", owner.Fingerprint(), ownerFrame(t, owner, &stamp))
-	if got := viewer.AgentOwner(bot.Fingerprint()); got != "" {
-		t.Fatalf("revoked agent still shown as %q's", got)
-	}
-	// The revoked agent presenting its old grant again changes nothing.
-	viewer.applyProfileMeta("g", bot.Fingerprint(), botFrame(t, bot, &old))
-	if viewer.AgentOwner(bot.Fingerprint()) != "" {
-		t.Fatal("a voided grant counted again when presented again")
-	}
-	// An agent the owner keeps presents a grant signed at the stamp.
-	fresh := signAgentGrant(owner, kept.Fingerprint(), 2000)
-	viewer.applyProfileMeta("g", kept.Fingerprint(), botFrame(t, kept, &fresh))
-	if viewer.AgentOwner(kept.Fingerprint()) != owner.Fingerprint() {
-		t.Fatal("a grant signed at the stamp was refused")
-	}
-	// An older stamp arriving late does not roll the newer one back, and an
-	// announce without one does not clear it.
-	early := signAgentEpoch(owner, 500)
-	viewer.applyProfileMeta("g", owner.Fingerprint(), ownerFrame(t, owner, &early))
-	viewer.applyProfileMeta("g", owner.Fingerprint(), ownerFrame(t, owner, nil))
-	if viewer.AgentOwner(bot.Fingerprint()) != "" {
-		t.Fatal("an older or absent stamp undid a revocation")
+	st = replayIn(alice, []govOp{
+		ownBotOp(alice, 1, testGuild, b, w.fps[0]),
+		signOp(alice, govOp{Seq: 2, Type: "transfer_owner", Target: w.fps[1]}),
+		ownBotOp(bob, 3, testGuild, b, w.fps[1]),
+	})
+	if st.BotOwner(b) != w.fps[1] {
+		t.Fatalf("the new owner's own mark did not name them: %q", st.BotOwner(b))
 	}
 }
 
-// What was learned is still known after a restart.
-func TestAgentLinksSurviveRestart(t *testing.T) {
-	owner, bot, gone := mustID(t), mustID(t), mustID(t)
-	viewer := recordService(t, mustID(t))
-	g := signAgentGrant(owner, bot.Fingerprint(), 3000)
-	old := signAgentGrant(owner, gone.Fingerprint(), 1000)
-	stamp := signAgentEpoch(owner, 2000)
-	viewer.applyProfileMeta("g", gone.Fingerprint(), botFrame(t, gone, &old))
-	viewer.applyProfileMeta("g", bot.Fingerprint(), botFrame(t, bot, &g))
-	viewer.applyProfileMeta("g", owner.Fingerprint(), ownerFrame(t, owner, &stamp))
-
-	again := &Service{store: viewer.store, id: viewer.id, profiles: map[string]Profile{}}
-	if again.AgentOwner(bot.Fingerprint()) != owner.Fingerprint() {
-		t.Fatal("a grant was forgotten over a restart")
+// The service signs a name only for itself.
+func TestMarkBotNamesOnlyItself(t *testing.T) {
+	s := recordService(t, mustID(t))
+	if err := s.markBot("g", mustID(t).Fingerprint(), true, mustID(t).Fingerprint()); err == nil {
+		t.Fatal("markBot signed somebody else's name")
 	}
-	if again.AgentOwner(gone.Fingerprint()) != "" {
-		t.Fatal("a revocation was forgotten over a restart")
+	if err := s.markBot("g", mustID(t).Fingerprint(), false, s.id.Fingerprint()); err == nil {
+		t.Fatal("markBot signed a name on an unmark")
 	}
 }
 
-// The agent's side: it presents the grant its owner sent, and only that.
-func TestSetAgentGrant(t *testing.T) {
-	owner, botID := mustID(t), mustID(t)
-	bot := recordService(t, botID)
-	text := EncodeAgentGrant(signAgentGrant(owner, botID.Fingerprint(), 1000))
-
-	if err := bot.SetAgentGrant(text, owner.Fingerprint()); err == nil {
-		t.Fatal("an account that is not a bot took an agent grant")
-	}
-	bot.declaredBot = true
-	for name, bad := range map[string]string{
-		"for another account": EncodeAgentGrant(signAgentGrant(owner, mustID(t).Fingerprint(), 1000)),
-		"not a grant":         "aGVsbG8",
-		"empty":               "",
-		// REVIEW-1849 F7: valid, for this agent, but not by its owner.
-		"by another account": EncodeAgentGrant(signAgentGrant(mustID(t), botID.Fingerprint(), 1000)),
-	} {
-		if err := bot.SetAgentGrant(bad, owner.Fingerprint()); err == nil {
-			t.Errorf("SetAgentGrant accepted a grant that is %s", name)
-		}
-	}
-	if g, _ := bot.ownAgentLink(); g != nil {
-		t.Fatal("a refused grant is presented")
-	}
-	if err := bot.SetAgentGrant(text, ""); err == nil {
-		t.Fatal("a grant was taken with no owner to check it against")
-	}
-	if err := bot.SetAgentGrant(text, owner.Fingerprint()); err != nil {
+// The name rides an existing field, so an older build relays the op byte for
+// byte and its signature holds (govOp: a new field would be stripped).
+func TestBotMarkOwnerSurvivesTheWire(t *testing.T) {
+	owner, bot := mustID(t), mustID(t)
+	op := ownBotOp(owner, 1, testGuild, bot.Fingerprint(), owner.Fingerprint())
+	raw, _ := json.Marshal(op)
+	var back govOp
+	if err := json.Unmarshal(raw, &back); err != nil {
 		t.Fatal(err)
 	}
-	g, _ := bot.ownAgentLink()
-	if g == nil || !g.valid() || identity.FingerprintOf(g.Owner) != owner.Fingerprint() {
-		t.Fatalf("the grant is not presented: %+v", g)
-	}
-	// It is kept across a restart, and gone once cleared.
-	again := &Service{store: bot.store, id: botID, profiles: map[string]Profile{}, declaredBot: true}
-	if g, _ := again.ownAgentLink(); g == nil {
-		t.Fatal("the grant was forgotten over a restart")
-	}
-	again.ClearAgentGrant()
-	if g, _ := again.ownAgentLink(); g != nil {
-		t.Fatal("a cleared grant is still presented")
+	if !back.verifySig() || back.Name != owner.Fingerprint() {
+		t.Fatal("a bot_mark with a name did not survive a re-marshal")
 	}
 }
 
-// The two new fields are optional on the wire: a frame without them is byte
-// for byte what an older build sends, and a frame with them still reads as a
-// profile there.
-func TestAgentFieldsAreOptionalOnTheWire(t *testing.T) {
+// A seal only ever narrows: to an agent, then to nobody. A late or replayed
+// seal can neither reopen a DM nor point it at another account.
+func TestAgentSealOnlyNarrows(t *testing.T) {
+	s := recordService(t, mustID(t))
+	a, b := mustID(t).Fingerprint(), mustID(t).Fingerprint()
+	steps := []struct {
+		agent string
+		want  string
+	}{
+		{a, a},   // sealed to the approved agent
+		{b, a},   // never redirected
+		{"", ""}, // revoked: closed to everyone
+		{a, ""},  // never reopened
+	}
+	for i, st := range steps {
+		s.agentMu.Lock()
+		s.takeSealLocked(s.agentsLocked(), "pair", st.agent)
+		got := s.agents.sealed["pair"]
+		s.agentMu.Unlock()
+		if got != st.want {
+			t.Fatalf("step %d: sealed to %q, want %q", i, got, st.want)
+		}
+	}
+}
+
+// The old agent fields are gone from the profile frame: one way to say what a
+// bot is, the owner's mark.
+func TestProfileFrameCarriesNoAgentFields(t *testing.T) {
 	bot := mustID(t)
 	plain, _ := json.Marshal(profileFrame(Profile{Name: "Scout", Bot: true}, bot.Fingerprint()))
 	var fields map[string]json.RawMessage
@@ -221,7 +130,7 @@ func TestAgentFieldsAreOptionalOnTheWire(t *testing.T) {
 	}
 	for _, k := range []string{"agent", "agentEpoch", "agentEpochs"} {
 		if _, ok := fields[k]; ok {
-			t.Errorf("a profile frame with no %s still carries the field", k)
+			t.Errorf("a profile frame carries %s", k)
 		}
 	}
 }

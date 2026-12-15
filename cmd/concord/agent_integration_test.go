@@ -12,10 +12,10 @@ import (
 )
 
 // TestAgentEndToEnd runs the whole of it between real peers: an owner pairs
-// an agent and approves it; a friend in the owner's guild sees whose it is,
-// asks it something and is answered, only once the owner allowed that
-// channel; the owner revokes it, and the friend sees the owner's name come
-// off it and the agent leave.
+// an agent and approves it; a friend in the owner's guild sees whose it is
+// (the owner's bot_mark), asks it something and is answered, only once the
+// owner allowed that channel; the owner revokes it, and the friend sees the
+// owner's name come off the mark and the agent leave.
 func TestAgentEndToEnd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("network integration test")
@@ -99,10 +99,10 @@ func TestAgentEndToEnd(t *testing.T) {
 	if err := owner.ApproveAgent(pairing, scout); err != nil {
 		t.Fatal(err)
 	}
-	if !owner.VerifiedFingerprints()[scout] || owner.AgentOwner(scout) != owner.Fingerprint() {
-		t.Fatal("approving did not verify the agent and record whose it is")
+	if !owner.VerifiedFingerprints()[scout] || len(owner.Agents()) != 1 {
+		t.Fatal("approving did not verify the agent and list it")
 	}
-	eventually("the agent to take its grant", 90*time.Second, func() bool { return policy().Granted })
+	eventually("the agent to take its approval", 90*time.Second, func() bool { return policy().Granted })
 
 	// The code is spent: nobody else gets into the DM where the agent takes
 	// its owner's orders.
@@ -121,8 +121,8 @@ func TestAgentEndToEnd(t *testing.T) {
 		n, _ := owner.MemberCount(g.ID)
 		return n == 3
 	})
-	eventually("the friend to see whose agent it is", 90*time.Second, func() bool {
-		return friend.AgentOwner(scout) == owner.Fingerprint()
+	eventually("the friend to see whose bot it is", 90*time.Second, func() bool {
+		return friend.IsMarkedBot(g.ID, scout) && friend.BotOwner(g.ID, scout) == owner.Fingerprint()
 	})
 
 	// A member of the guild, and still it answers nobody: no channel is on.
@@ -184,8 +184,8 @@ func TestAgentEndToEnd(t *testing.T) {
 	if err := owner.RevokeAgent(scout); err != nil {
 		t.Fatal(err)
 	}
-	if owner.AgentOwner(scout) != "" || len(owner.Agents()) != 0 {
-		t.Fatal("the owner's own app still lists a revoked agent")
+	if owner.BotOwner(g.ID, scout) != "" || !owner.IsMarkedBot(g.ID, scout) || len(owner.Agents()) != 0 {
+		t.Fatal("the owner's own app still lists a revoked agent, or unmarked it as a bot")
 	}
 	select {
 	case err := <-done:
@@ -196,7 +196,7 @@ func TestAgentEndToEnd(t *testing.T) {
 		t.Fatal("the agent kept running after it was revoked")
 	}
 	eventually("the friend to see the owner's name come off it", 90*time.Second, func() bool {
-		return friend.AgentOwner(scout) == ""
+		return friend.BotOwner(g.ID, scout) == "" && friend.IsMarkedBot(g.ID, scout)
 	})
 	eventually("the agent to leave the guild", 90*time.Second, func() bool {
 		n, _ := owner.MemberCount(g.ID)

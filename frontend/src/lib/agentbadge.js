@@ -1,18 +1,18 @@
-// What an agent looks like in chat, and the one command that starts it.
+// Whose bot a bot is, and the one command that starts an agent.
 //
-// An agent is its own account that somebody vouches for. Everywhere it shows,
-// the tag names that somebody, so nobody has to wonder whose bot it is and the
-// bot can never be taken for the person.
+// A bot's owner shows only where the guild's owner marked it as their own bot
+// (bot_mark; the mark can name its signer and nobody else). The pill is the
+// one bot badge (BotBadge.svelte), with the name added.
 
-// The tag for a member row, or null when the member is not an agent.
-export function agentTag(member) {
-  if (!member?.agentOf) return null;
-  const owner = member.agentOfName || String(member.agentOf).slice(0, 9);
+// The owner part of the badge, or null for a plain bot.
+export function botOwnerLabel(owner, ownerName) {
+  if (!owner) return null;
+  const name = ownerName || String(owner).slice(0, 9);
   return {
-    label: `BOT · ${owner}`,
+    name,
     // Anyone can take the same display name; the fingerprint is the owner's
     // own, and is what to compare.
-    title: `An agent of ${owner}'s (fingerprint ${String(member.agentOf)}). It is its own account: ${owner} vouches for it, and it cannot act as them.`,
+    title: `${name}'s bot: the guild's owner marked it as their own (fingerprint ${String(owner)}). It is its own account and cannot act as them.`,
   };
 }
 

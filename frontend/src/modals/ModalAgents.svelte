@@ -25,7 +25,7 @@
   async function revoke(a) {
     try {
       await api.revokeAgent(a.fingerprint);
-      flash("Revoked. Its tag is gone for everyone and it was told to leave.", "success");
+      flash("Revoked. Your name is off it and it was told to leave.", "success");
     } catch (e) {
       flash(e);
     }
@@ -46,8 +46,8 @@
 
 <RailShell title="Agents" here="agents" {onClose}>
   <p class="muted">
-    Agents are AI bots with their own account. Each shows as BOT · your name, answers only where you allow, and can
-    be revoked here.
+    Agents are AI bots with their own account. Each shows as a bot with your name in the guilds you own, answers only
+    where you allow, and can be revoked here.
   </p>
   {#if list?.length}
     <ul class="agents">
@@ -74,7 +74,7 @@
   {/if}
 
   <p class="muted small">
-    Revoking removes your name from it everywhere and tells it to leave and stop. It cannot remove a member from a
+    Revoking takes your name off it in your guilds and tells it to leave and stop. It cannot remove a member from a
     guild: if a revoked agent stays somewhere, remove it there like any member.
   </p>
   <div class="actions">

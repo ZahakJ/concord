@@ -1,9 +1,6 @@
 package app
 
 import (
-	"crypto/ed25519"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,40 +12,21 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
-// An agent is a bot with an owner: an account that declares itself a bot and
-// carries a person's signed word that it is theirs. Clients show that word
-// next to the bot tag, so everyone in a chat can see whose it is.
+// An agent is a bot with an owner: an account that declares itself a bot,
+// paired to a person in a DM that person founded (the pairing DM), where the
+// person's app steers it with control lines (cmd/concord/agent.go).
 //
-// Two signed statements carry it, both by the OWNER's account key:
+// Whose bot it is shows the one way any bot shows: the guild owner's signed
+// bot_mark (chanaccess.go). A mark whose Name is the signer's own fingerprint
+// says "my bot", and every client draws "Bot · <owner>". So the name appears
+// in guilds the agent's owner owns. Elsewhere the agent is a plain bot, as a
+// guild owner may call a bot their own and nobody else's. A DM has no bot
+// marks: there the agent is what it declares, like any other bot.
 //
-//   - A grant: "this fingerprint is my agent". The owner hands it to the agent
-//     over their pairing DM, and the agent presents it in its own profile
-//     announce. A receiver takes a grant only from the account it names, in an
-//     announce where that account says it is a bot, and checks the signature
-//     itself. So a bot cannot claim an owner who did not sign, and an owner
-//     cannot hang the label on an account that does not present it.
-//   - A stamp: "my grants signed before this moment are void". It rides the
-//     owner's own profile announce. That is revocation: the owner signs a new
-//     stamp and gives the agents it keeps a fresh grant.
-//
-// Nothing here lets an agent act for its owner. The statements are about the
-// agent; the owner's key signs them in the owner's app and never leaves it.
-//
-// Both ride the profile frame as optional fields and are taken straight off
-// it (applyProfileMeta), never stored in a Profile and never relayed in a
-// sync roster: what counts is that the account itself said it. An older
-// build ignores both fields. A frame without them clears nothing, because a
-// linked device or an older build of the same account sends exactly that;
-// only a stamp, or a newer grant, replaces what a receiver holds.
+// Nothing here lets an agent act for its owner, and nothing of the owner's
+// keys reaches it: the pairing code is an ordinary DM invite.
 
 const (
-	agentLinkVersion = 1
-	agentGrantDomain = "concord/agent-grant/v1\x00"
-	agentEpochDomain = "concord/agent-epoch/v1\x00"
-
-	agentGrantsKey = "agent.grants" // settings: grants learned or issued, by agent
-	agentEpochsKey = "agent.epochs" // settings: stamps learned or signed, by owner
-	agentOwnKey    = "agent.own"    // settings: the grant this account presents
 	agentListKey   = "agent.list"   // settings: the agents this device paired
 	agentSealedKey = "agent.sealed" // settings: pairing DMs closed for good, guild -> agent
 
@@ -60,90 +38,7 @@ const (
 	// channels noted for one agent. Both are far above any real use.
 	maxOwnedAgents   = 32
 	maxAgentChannels = 256
-	// maxRelayedEpochs bounds the other owners' stamps one announce passes
-	// on, and one announce is heard for.
-	maxRelayedEpochs = 8
 )
-
-// AgentGrant is an owner's signed statement that an account is their agent.
-type AgentGrant struct {
-	V     int    `json:"v"`
-	Owner []byte `json:"owner"` // the owner's account public key
-	Agent string `json:"agent"` // the agent's fingerprint
-	At    int64  `json:"at"`    // when the owner signed it, unix milliseconds
-	Sig   []byte `json:"sig"`
-}
-
-// AgentEpoch is an owner's signed statement that every grant of theirs
-// signed before NotBefore is void.
-type AgentEpoch struct {
-	V         int    `json:"v"`
-	Owner     []byte `json:"owner"`
-	NotBefore int64  `json:"nb"`
-	Sig       []byte `json:"sig"`
-}
-
-// agentSigned is what a statement's signature covers. The public key has a
-// fixed length and the stamp a fixed width, so the agent's fingerprint (a
-// grant only) is whatever follows and no two statements share bytes.
-func agentSigned(domain string, owner []byte, at int64, agent string) []byte {
-	m := make([]byte, 0, len(domain)+len(owner)+8+len(agent))
-	m = append(m, domain...)
-	m = append(m, owner...)
-	m = binary.BigEndian.AppendUint64(m, uint64(at))
-	return append(m, agent...)
-}
-
-func signAgentGrant(id *identity.Identity, agent string, at int64) AgentGrant {
-	pub := []byte(id.PublicKey())
-	return AgentGrant{V: agentLinkVersion, Owner: pub, Agent: agent, At: at,
-		Sig: id.Sign(agentSigned(agentGrantDomain, pub, at, agent))}
-}
-
-func signAgentEpoch(id *identity.Identity, notBefore int64) AgentEpoch {
-	pub := []byte(id.PublicKey())
-	return AgentEpoch{V: agentLinkVersion, Owner: pub, NotBefore: notBefore,
-		Sig: id.Sign(agentSigned(agentEpochDomain, pub, notBefore, ""))}
-}
-
-// valid reports whether the grant is well formed and its owner signed it. An
-// account is never its own agent.
-func (g *AgentGrant) valid() bool {
-	if g == nil || g.V != agentLinkVersion || len(g.Owner) != ed25519.PublicKeySize ||
-		len(g.Sig) != ed25519.SignatureSize || g.At <= 0 || g.Agent == "" || len(g.Agent) > 64 {
-		return false
-	}
-	if identity.FingerprintOf(g.Owner) == g.Agent {
-		return false
-	}
-	return identity.Verify(g.Owner, agentSigned(agentGrantDomain, g.Owner, g.At, g.Agent), g.Sig)
-}
-
-func (e *AgentEpoch) valid() bool {
-	if e == nil || e.V != agentLinkVersion || len(e.Owner) != ed25519.PublicKeySize ||
-		len(e.Sig) != ed25519.SignatureSize || e.NotBefore <= 0 {
-		return false
-	}
-	return identity.Verify(e.Owner, agentSigned(agentEpochDomain, e.Owner, e.NotBefore, ""), e.Sig)
-}
-
-// EncodeAgentGrant is the grant as one word of text, for a control line.
-func EncodeAgentGrant(g AgentGrant) string {
-	b, _ := json.Marshal(g)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func decodeAgentGrant(text string) (AgentGrant, error) {
-	var g AgentGrant
-	if len(text) > 1024 {
-		return g, errors.New("app: not an agent grant")
-	}
-	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(text))
-	if err != nil || json.Unmarshal(b, &g) != nil || !g.valid() {
-		return g, errors.New("app: not an agent grant")
-	}
-	return g, nil
-}
 
 // OwnedAgent is one agent this device paired: where its pairing DM is, and
 // this device's copy of where it was told to answer. The copy is for display.
@@ -162,13 +57,12 @@ type OwnedAgent struct {
 // Service built without Start, as tests do, works the same.
 type agentState struct {
 	loaded bool
-	grants map[string]AgentGrant // by the agent's fingerprint
-	epochs map[string]AgentEpoch // by the owner's fingerprint
-	own    *AgentGrant           // what this account presents (a bot's)
-	list   []OwnedAgent          // what this device paired (an owner's)
+	list   []OwnedAgent // what this device paired
 	// sealed: pairing DMs this account closed, by guild id, to the one agent
-	// each may still admit ("" for none). Kept for good: neither a revoke nor
-	// a restart reopens one, and every device of the account holds it.
+	// each may still admit ("" for none). Kept for good: a seal only ever
+	// narrows, to "" when its agent is revoked, and every device of the
+	// account holds it. That is also how every device of the account knows
+	// its agents: a DM sealed to an agent that is still in it.
 	sealed map[string]string
 }
 
@@ -179,7 +73,7 @@ func (s *Service) agentsLocked() *agentState {
 		return a
 	}
 	a.loaded = true
-	a.grants, a.epochs, a.sealed = map[string]AgentGrant{}, map[string]AgentEpoch{}, map[string]string{}
+	a.sealed = map[string]string{}
 	if s.store == nil {
 		return a
 	}
@@ -187,26 +81,6 @@ func (s *Service) agentsLocked() *agentState {
 		if raw, err := s.store.GetSetting(key); err == nil && raw != "" {
 			_ = json.Unmarshal([]byte(raw), into)
 		}
-	}
-	var grants map[string]AgentGrant
-	read(agentGrantsKey, &grants)
-	for fpr, g := range grants {
-		// Held to today's rules, whatever build stored it.
-		if g.valid() && g.Agent == fpr {
-			a.grants[fpr] = g
-		}
-	}
-	var epochs map[string]AgentEpoch
-	read(agentEpochsKey, &epochs)
-	for fpr, e := range epochs {
-		if e.valid() && identity.FingerprintOf(e.Owner) == fpr {
-			a.epochs[fpr] = e
-		}
-	}
-	var own AgentGrant
-	read(agentOwnKey, &own)
-	if own.valid() && own.Agent == s.id.Fingerprint() {
-		a.own = &own
 	}
 	read(agentListKey, &a.list)
 	read(agentSealedKey, &a.sealed)
@@ -225,175 +99,6 @@ func (s *Service) saveAgentSetting(key string, v any) {
 		return
 	}
 	_ = s.store.SetSetting(key, string(b))
-}
-
-// learnAgentLink takes what a profile announce carried. actor is the account
-// that sent it (the MLS sender), and declaresBot whether the same announce
-// said it is a bot. It reports whether anything a client shows has changed.
-//
-// The tables grow by at most one entry per account that announces to us,
-// like the profiles themselves, and an entry's size is fixed by valid.
-func (s *Service) learnAgentLink(actor string, declaresBot bool, g *AgentGrant, e *AgentEpoch, relayed []AgentEpoch) bool {
-	if actor == "" || (g == nil && e == nil && len(relayed) == 0) {
-		return false
-	}
-	changed := false
-	s.agentMu.Lock()
-	a := s.agentsLocked()
-	// A grant, from the agent it names. Our own is set by SetAgentGrant, from
-	// our owner's hand, and never learned back from the room.
-	if g != nil && declaresBot && g.Agent == actor && actor != s.id.Fingerprint() {
-		if prev, ok := a.grants[actor]; (!ok || g.At > prev.At) && g.valid() {
-			a.grants[actor] = *g
-			s.saveAgentSetting(agentGrantsKey, a.grants)
-			changed = true
-		}
-	}
-	// A stamp, from whoever carries it: it is signed, so a copy passed on by
-	// another member is as good as the owner's own announce. That includes
-	// our own account's: a linked device learns what another one of ours
-	// signed.
-	stamps := relayed
-	if len(stamps) > maxRelayedEpochs {
-		stamps = stamps[:maxRelayedEpochs]
-	}
-	if e != nil {
-		stamps = append([]AgentEpoch{*e}, stamps...)
-	}
-	// A passed-on stamp is kept only for an owner whose grant we hold, where
-	// it changes what we show. So the table still grows by at most one entry
-	// per account that announces to us, however many keys a member mints.
-	owners := map[string]bool{actor: true}
-	for _, g := range a.grants {
-		owners[identity.FingerprintOf(g.Owner)] = true
-	}
-	learned := false
-	for i := range stamps {
-		e := &stamps[i]
-		if len(e.Owner) != ed25519.PublicKeySize {
-			continue
-		}
-		owner := identity.FingerprintOf(e.Owner)
-		if !owners[owner] {
-			continue
-		}
-		if prev, ok := a.epochs[owner]; (!ok || e.NotBefore > prev.NotBefore) && e.valid() {
-			a.epochs[owner] = *e
-			learned = true
-		}
-	}
-	if learned {
-		s.saveAgentSetting(agentEpochsKey, a.epochs)
-		changed = true
-	}
-	s.agentMu.Unlock()
-	return changed
-}
-
-// AgentOwner returns the fingerprint of the account that vouches for agent,
-// or "" when none does: no grant was presented, or its owner has voided it.
-func (s *Service) AgentOwner(agent string) string {
-	s.agentMu.Lock()
-	defer s.agentMu.Unlock()
-	a := s.agentsLocked()
-	g, ok := a.grants[agent]
-	if !ok {
-		return ""
-	}
-	owner := identity.FingerprintOf(g.Owner)
-	if e, ok := a.epochs[owner]; ok && g.At < e.NotBefore {
-		return ""
-	}
-	return owner
-}
-
-// ownAgentLink is what our own profile announce carries: the grant we
-// present, if we are a bot with one, and our account's stamp, if it has
-// signed one.
-func (s *Service) ownAgentLink() (*AgentGrant, *AgentEpoch) {
-	s.agentMu.Lock()
-	defer s.agentMu.Unlock()
-	a := s.agentsLocked()
-	var g *AgentGrant
-	if s.declaredBot && a.own != nil {
-		c := *a.own
-		g = &c
-	}
-	var e *AgentEpoch
-	if ep, ok := a.epochs[s.id.Fingerprint()]; ok {
-		e = &ep
-	}
-	return g, e
-}
-
-// relayedAgentEpochs is the other owners' stamps our announce passes on:
-// the newest few we hold, so a revocation reaches rooms its owner is not in.
-func (s *Service) relayedAgentEpochs() []AgentEpoch {
-	s.agentMu.Lock()
-	defer s.agentMu.Unlock()
-	a := s.agentsLocked()
-	self := s.id.Fingerprint()
-	out := make([]AgentEpoch, 0, len(a.epochs))
-	for fpr, e := range a.epochs {
-		if fpr != self {
-			out = append(out, e)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].NotBefore != out[j].NotBefore {
-			return out[i].NotBefore > out[j].NotBefore
-		}
-		return string(out[i].Owner) < string(out[j].Owner)
-	})
-	if len(out) > maxRelayedEpochs {
-		out = out[:maxRelayedEpochs]
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// ── The agent's side ────────────────────────────────────────────────────
-
-// SetAgentGrant takes the grant our owner sent and presents it from now on.
-// Only an account that declares itself a bot carries one, and only a grant
-// its owner (the fingerprint the agent paired with) signed: any account can
-// sign one naming this agent, and presenting that would hang a stranger's
-// name on it.
-func (s *Service) SetAgentGrant(text, owner string) error {
-	if !s.declaredBot {
-		return errors.New("app: only a bot carries an agent grant")
-	}
-	g, err := decodeAgentGrant(text)
-	if err != nil {
-		return err
-	}
-	if g.Agent != s.id.Fingerprint() {
-		return errors.New("app: this grant is for another account")
-	}
-	if owner == "" || identity.FingerprintOf(g.Owner) != owner {
-		return errors.New("app: this grant is not signed by this agent's owner")
-	}
-	s.agentMu.Lock()
-	a := s.agentsLocked()
-	a.own = &g
-	s.saveAgentSetting(agentOwnKey, g)
-	s.agentMu.Unlock()
-	s.announceProfileAll()
-	return nil
-}
-
-// ClearAgentGrant stops presenting a grant.
-func (s *Service) ClearAgentGrant() {
-	s.agentMu.Lock()
-	a := s.agentsLocked()
-	a.own = nil
-	if s.store != nil {
-		_ = s.store.DeleteSetting(agentOwnKey)
-	}
-	s.agentMu.Unlock()
-	s.announceProfileAll()
 }
 
 // ── The owner's side ────────────────────────────────────────────────────
@@ -453,9 +158,10 @@ func (s *Service) PendingAgent(guildID string) (fingerprint string, declaresBot,
 }
 
 // ApproveAgent makes the account that joined a pairing DM this account's
-// agent: it is marked verified (the owner compared its fingerprint), and it
-// is sent a grant to present. Only an account that says it is a bot can be an
-// agent, so a person's account can never be labelled as one.
+// agent: it is marked verified (the owner compared its fingerprint), told it
+// is approved, and marked as this account's bot in every guild this account
+// owns that it is in. Only an account that says it is a bot can be an agent,
+// so a person's account can never be labelled as one.
 //
 // The pairing DM is sealed on the way: from now on it admits that agent and
 // this account's own devices, and nobody else, for good (sealAgentPairing).
@@ -490,13 +196,6 @@ func (s *Service) ApproveAgent(guildID, fingerprint string) error {
 		s.agentMu.Unlock()
 		return fmt.Errorf("app: at most %d agents", maxOwnedAgents)
 	}
-	// Never before our own stamp, or the grant would be void as signed.
-	if e, ok := a.epochs[s.id.Fingerprint()]; ok && now < e.NotBefore {
-		now = e.NotBefore
-	}
-	g := signAgentGrant(s.id, fingerprint, now)
-	a.grants[fingerprint] = g
-	s.saveAgentSetting(agentGrantsKey, a.grants)
 	if idx < 0 {
 		a.list = append(a.list, OwnedAgent{Fingerprint: fingerprint, Guild: guildID, Channel: channel, Since: now})
 	} else {
@@ -507,8 +206,9 @@ func (s *Service) ApproveAgent(guildID, fingerprint string) error {
 	s.saveAgentSetting(agentListKey, a.list)
 	s.agentMu.Unlock()
 	s.sealAgentPairing(guildID, fingerprint)
-	if _, err := s.SendMessage(channel, AgentControlPrefix+"grant "+EncodeAgentGrant(g), "", ""); err != nil {
-		return fmt.Errorf("app: the agent is approved, but the grant did not reach it: %w", err)
+	s.markAgentInOwnGuilds(fingerprint, true)
+	if _, err := s.SendMessage(channel, AgentControlPrefix+"approve", "", ""); err != nil {
+		return fmt.Errorf("app: the agent is approved, but could not be told: %w", err)
 	}
 	s.emitGuildUpdate()
 	return nil
@@ -520,10 +220,8 @@ func (s *Service) ApproveAgent(guildID, fingerprint string) error {
 // it (learnAgentSeal): any of them can admit to a DM the account founded.
 func (s *Service) sealAgentPairing(guildID, agent string) {
 	s.agentMu.Lock()
-	a := s.agentsLocked()
-	if _, had := a.sealed[guildID]; !had {
-		a.sealed[guildID] = agent
-		s.saveAgentSetting(agentSealedKey, a.sealed)
+	if s.takeSealLocked(s.agentsLocked(), guildID, agent) {
+		s.saveAgentSetting(agentSealedKey, s.agents.sealed)
 	}
 	s.agentMu.Unlock()
 	s.mu.RLock()
@@ -538,9 +236,21 @@ func (s *Service) sealAgentPairing(guildID, agent string) {
 	}
 }
 
+// takeSealLocked records a seal and reports whether it changed anything. A
+// seal only ever narrows: a DM with none is sealed to an agent or to nobody,
+// and one sealed to an agent is closed to nobody when that agent is revoked.
+// A late or replayed seal can never reopen a DM or point it at another
+// account. Call with agentMu held.
+func (s *Service) takeSealLocked(a *agentState, guildID, agent string) bool {
+	if prev, had := a.sealed[guildID]; had && (prev == "" || agent != "") {
+		return false
+	}
+	a.sealed[guildID] = agent
+	return true
+}
+
 // learnAgentSeal takes a seal another device of this account put on a DM the
 // account founded. Nobody else's seal is kept: it closes no door of ours.
-// A seal is never replaced, so a late one cannot reopen or redirect it.
 func (s *Service) learnAgentSeal(guildID, actor, agent string) {
 	if actor == "" || actor != s.id.Fingerprint() {
 		return
@@ -553,23 +263,26 @@ func (s *Service) learnAgentSeal(guildID, actor, agent string) {
 		return
 	}
 	s.agentMu.Lock()
-	a := s.agentsLocked()
-	if _, had := a.sealed[guildID]; !had {
-		a.sealed[guildID] = agent
-		s.saveAgentSetting(agentSealedKey, a.sealed)
+	if s.takeSealLocked(s.agentsLocked(), guildID, agent) {
+		s.saveAgentSetting(agentSealedKey, s.agents.sealed)
 	}
 	s.agentMu.Unlock()
+	s.emitGuildUpdate() // a revoke on another device takes the agent off the list
 }
 
 // Agents lists this account's agents, oldest first: the ones this device
-// paired, and the ones another device of the account paired whose grant is
-// in force and whose pairing DM this device holds.
+// paired, and the ones another device of the account paired, known by their
+// sealed pairing DM, which this device holds with the agent still in it. An
+// agent whose seal was closed (revoked, on any device) is not listed.
 func (s *Service) Agents() []OwnedAgent {
 	s.agentMu.Lock()
 	a := s.agentsLocked()
 	out := make([]OwnedAgent, 0, len(a.list))
 	listed := map[string]bool{}
 	for _, o := range a.list {
+		if agent, ok := a.sealed[o.Guild]; ok && agent != o.Fingerprint {
+			continue // revoked on another device
+		}
 		c := o
 		c.Channels = make(map[string]string, len(o.Channels))
 		for k, v := range o.Channels {
@@ -578,58 +291,93 @@ func (s *Service) Agents() []OwnedAgent {
 		out = append(out, c)
 		listed[o.Fingerprint] = true
 	}
-	var others []AgentGrant
-	for _, g := range s.ourGrantsLocked(a) {
-		if !listed[g.Agent] {
-			others = append(others, g)
+	others := map[string]string{} // pairing DM -> agent
+	for guild, agent := range a.sealed {
+		if agent != "" && !listed[agent] {
+			others[guild] = agent
 		}
 	}
 	s.agentMu.Unlock()
-	for _, g := range others {
-		if guild, channel := s.findPairingDM(g.Agent); guild != "" {
-			out = append(out, OwnedAgent{Fingerprint: g.Agent, Guild: guild, Channel: channel, Since: g.At,
-				Channels: map[string]string{}})
+	for guild, agent := range others {
+		if listed[agent] {
+			continue
 		}
+		ch, in, err := s.pairingDM(guild)
+		if err != nil || len(in) != 1 || in[0] != agent {
+			continue
+		}
+		var since int64
+		s.mu.RLock()
+		if g, ok := s.guilds[guild]; ok && !g.Created.IsZero() {
+			since = g.Created.UnixMilli()
+		}
+		s.mu.RUnlock()
+		out = append(out, OwnedAgent{Fingerprint: agent, Guild: guild, Channel: ch, Since: since,
+			Channels: map[string]string{}})
+		listed[agent] = true
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Since < out[j].Since })
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Since != out[j].Since {
+			return out[i].Since < out[j].Since
+		}
+		return out[i].Fingerprint < out[j].Fingerprint
+	})
 	return out
 }
 
-// ourGrantsLocked is every grant this account signed that is still in force,
-// whichever of its devices signed it. Call with agentMu held.
-func (s *Service) ourGrantsLocked(a *agentState) []AgentGrant {
+// ourAgent returns one of this account's agents.
+func (s *Service) ourAgent(fingerprint string) (OwnedAgent, bool) {
+	if fingerprint == "" {
+		return OwnedAgent{}, false
+	}
+	for _, o := range s.Agents() {
+		if o.Fingerprint == fingerprint {
+			return o, true
+		}
+	}
+	return OwnedAgent{}, false
+}
+
+// markAgentInOwnGuilds marks agent as this account's bot (mine) in every
+// guild this account owns that it is a member of, or, when it is no longer
+// ours, takes this account's name off those marks and leaves it a bot. An
+// owner who unmarked it (said it is not a bot) is not overridden.
+func (s *Service) markAgentInOwnGuilds(agent string, mine bool) {
 	self := s.id.Fingerprint()
-	e, stamped := a.epochs[self]
-	var out []AgentGrant
-	for _, g := range a.grants {
-		if identity.FingerprintOf(g.Owner) == self && (!stamped || g.At >= e.NotBefore) {
-			out = append(out, g)
+	for _, g := range s.Guilds() {
+		if g.Kind != "" || s.effectiveOwner(g.ID) != self || s.accessLegacy(g.ID) {
+			continue
 		}
+		s.mu.RLock()
+		st, ok := s.accessStateLocked(g.ID)
+		owner, decided, marked := st.BotOwner(agent), st.BotDecided[agent], st.Bots[agent]
+		s.mu.RUnlock()
+		if !ok || (mine && (owner == self || (decided && !marked))) || (!mine && owner != self) {
+			continue
+		}
+		if !s.isGuildMember(g.ID, agent) {
+			continue
+		}
+		name := ""
+		if mine {
+			name = self
+		}
+		_ = s.markBot(g.ID, agent, true, name)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Agent < out[j].Agent })
-	return out
 }
 
-// findPairingDM finds the pairing DM with an agent among the DMs this
-// account founded: the one that holds exactly this account and the agent.
-// It is how a device that did not pair an agent reaches it.
-func (s *Service) findPairingDM(agent string) (guild, channel string) {
-	self := s.PublicKey()
-	var ids []string
-	s.mu.RLock()
-	for id, g := range s.guilds {
-		if g.Kind == "dm" && string(g.OwnerID) == string(self) {
-			ids = append(ids, id)
+// isGuildMember reports whether fpr is in the guild's MLS group.
+func (s *Service) isGuildMember(guildID, fpr string) bool {
+	creds, err := s.GuildMembers(guildID)
+	if err != nil {
+		return false
+	}
+	for _, c := range creds {
+		if accountFingerprintOf(c) == fpr {
+			return true
 		}
 	}
-	s.mu.RUnlock()
-	sort.Strings(ids)
-	for _, id := range ids {
-		if ch, others, err := s.pairingDM(id); err == nil && len(others) == 1 && others[0] == agent {
-			return id, ch
-		}
-	}
-	return "", ""
+	return false
 }
 
 var errNotOurAgent = errors.New("app: not an agent of this account's")
@@ -703,10 +451,7 @@ func (s *Service) adoptAgentSeals(from peer.ID, seals map[string]string) {
 		if g == "" || len(g) > 128 || len(agent) > 64 {
 			continue
 		}
-		if _, had := a.sealed[g]; !had {
-			a.sealed[g] = agent
-			changed = true
-		}
+		changed = s.takeSealLocked(a, g, agent) || changed
 	}
 	if changed {
 		s.saveAgentSetting(agentSealedKey, a.sealed)
@@ -715,22 +460,8 @@ func (s *Service) adoptAgentSeals(from peer.ID, seals map[string]string) {
 
 // agentChannel is where an agent of ours takes its orders: its pairing DM.
 func (s *Service) agentChannel(fingerprint string) (guild string) {
-	s.agentMu.Lock()
-	a := s.agentsLocked()
-	for _, o := range a.list {
-		if o.Fingerprint == fingerprint {
-			guild = o.Guild
-		}
-	}
-	ours := false
-	for _, g := range s.ourGrantsLocked(a) {
-		ours = ours || g.Agent == fingerprint
-	}
-	s.agentMu.Unlock()
-	if guild == "" && ours {
-		guild, _ = s.findPairingDM(fingerprint)
-	}
-	return guild
+	o, _ := s.ourAgent(fingerprint)
+	return o.Guild
 }
 
 // tellAgent sends one of our agents a control line over its pairing DM. A
@@ -820,113 +551,51 @@ func (s *Service) SetAgentChannel(fingerprint, channelID, mode string) error {
 	return nil
 }
 
-// RevokeAgent ends an agent. Any device of the account can: what it takes is
-// a grant the account signed, and the account key every device holds. Four
-// things happen, and the first does not depend on the agent's cooperation:
+// RevokeAgent ends an agent. Any device of the account can. Four things
+// happen, and the first does not depend on the agent's cooperation:
 //
-//   - this account signs a new stamp, which voids the grant for everyone who
-//     hears it; every agent the account keeps (whichever device paired it)
-//     gets a fresh grant;
+//   - in every guild this account owns, the agent's mark loses this
+//     account's name (it stays marked a bot), so nobody is told it is ours;
+//   - its pairing DM is closed to everyone, on every device of the account
+//     (the seal narrows to nobody), which takes it off their Agents lists;
 //   - the join lines in the pairing DM are deleted, and the agent is told,
 //     and a well-behaved one leaves its guilds and will not start again;
 //   - this device hides the pairing DM (kept, so an agent that is off reads
-//     the revoke line from history when it is back); it stays sealed on
-//     every device of the account, so its code opens nothing;
-//   - it leaves this device's list.
+//     the revoke line from history when it is back).
 //
 // It cannot remove a member from a guild: an agent that ignores the word
-// loses its owner's name everywhere and stays a plain bot where it is, until
-// someone who may remove members does.
+// stays a plain bot where it is, until someone who may remove members does.
+// Nor can it touch a mark in a guild this account does not own; there the
+// agent never carried this account's name.
 func (s *Service) RevokeAgent(fingerprint string) error {
-	s.agentMu.Lock()
-	a := s.agentsLocked()
-	self := s.id.Fingerprint()
-	idx := -1
-	for i, o := range a.list {
-		if o.Fingerprint == fingerprint {
-			idx = i
-		}
-	}
-	keepGrants := s.ourGrantsLocked(a)
-	ours := idx >= 0
-	for _, g := range keepGrants {
-		ours = ours || g.Agent == fingerprint
-	}
-	if !ours {
-		s.agentMu.Unlock()
+	gone, ok := s.ourAgent(fingerprint)
+	if !ok {
 		return errNotOurAgent
 	}
-	var gone OwnedAgent
-	if idx >= 0 {
-		gone = a.list[idx]
-		a.list = append(a.list[:idx:idx], a.list[idx+1:]...)
-	}
-	// The stamp is later than every grant we have signed, whatever the clock
-	// says, so the one being revoked falls before it.
-	nb := time.Now().UnixMilli()
-	if e, ok := a.epochs[self]; ok && nb <= e.NotBefore {
-		nb = e.NotBefore + 1
-	}
-	for _, g := range a.grants {
-		if identity.FingerprintOf(g.Owner) == self && nb <= g.At {
-			nb = g.At + 1
+	s.agentMu.Lock()
+	a := s.agentsLocked()
+	for i, o := range a.list {
+		if o.Fingerprint == fingerprint {
+			a.list = append(a.list[:i:i], a.list[i+1:]...)
+			break
 		}
 	}
-	a.epochs[self] = signAgentEpoch(s.id, nb)
-	delete(a.grants, fingerprint)
-	type fresh struct {
-		agent, channel string
-		grant          AgentGrant
-	}
-	channels := map[string]string{}
-	for _, o := range a.list {
-		channels[o.Fingerprint] = o.Channel
-	}
-	// Every agent the account keeps, not only this device's: the stamp
-	// voids them all.
-	var keep []fresh
-	for _, old := range keepGrants {
-		if old.Agent == fingerprint {
-			continue
-		}
-		g := signAgentGrant(s.id, old.Agent, nb)
-		a.grants[old.Agent] = g
-		keep = append(keep, fresh{old.Agent, channels[old.Agent], g})
-	}
-	s.saveAgentSetting(agentEpochsKey, a.epochs)
-	s.saveAgentSetting(agentGrantsKey, a.grants)
 	s.saveAgentSetting(agentListKey, a.list)
 	s.agentMu.Unlock()
 
-	// The stamp goes out first: it is the part that holds on its own.
-	s.announceProfileAll()
-	if gone.Guild == "" {
-		gone.Guild, gone.Channel = s.findPairingDM(fingerprint)
-	}
-	var err error
-	if gone.Guild == "" {
-		err = errors.New("app: this device does not hold its pairing chat")
-	} else {
-		s.sealAgentPairing(gone.Guild, fingerprint)
-		s.deleteAgentJoinLines(gone.Channel)
-		_, err = s.SendMessage(gone.Channel, AgentControlPrefix+"revoke", "", "")
-		// Hidden, not dropped: an agent that is off reads the revoke line
-		// from this device's history when it comes back, and the mailbox
-		// alone is not enough. The DM stays sealed, so its code opens nothing.
-		s.hideDM(gone.Guild)
-	}
-	for _, k := range keep {
-		ch := k.channel
-		if ch == "" {
-			_, ch = s.findPairingDM(k.agent)
-		}
-		if ch != "" {
-			_, _ = s.SendMessage(ch, AgentControlPrefix+"grant "+EncodeAgentGrant(k.grant), "", "")
-		}
-	}
+	// The seal first: it is what tells the account's other devices the agent
+	// is no longer ours, before they see the plain marks.
+	s.sealAgentPairing(gone.Guild, "")
+	s.markAgentInOwnGuilds(fingerprint, false)
+	s.deleteAgentJoinLines(gone.Channel)
+	_, err := s.SendMessage(gone.Channel, AgentControlPrefix+"revoke", "", "")
+	// Hidden, not dropped: an agent that is off reads the revoke line from
+	// this device's history when it comes back, and the mailbox alone is not
+	// enough. The DM stays sealed, so its code opens nothing.
+	s.hideDM(gone.Guild)
 	s.emitGuildUpdate()
 	if err != nil {
-		return fmt.Errorf("app: the agent is revoked for everyone, but could not be told: %w", err)
+		return fmt.Errorf("app: the agent is revoked, but could not be told: %w", err)
 	}
 	return nil
 }

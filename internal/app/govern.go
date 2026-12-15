@@ -91,6 +91,9 @@ func (st GuildState) copy() GuildState {
 	for k, v := range st.BotDecided {
 		out.BotDecided[k] = v
 	}
+	for k, v := range st.BotOwners {
+		out.BotOwners[k] = v
+	}
 	for k, v := range st.ThreadBinds {
 		out.ThreadBinds[k] = v // replaced, never appended to in place
 	}

@@ -295,8 +295,9 @@ mailboxes instead of arriving.
 ## Agents
 
 An agent is a bot with an owner. It answers @mentions through an AI model, in
-the channels its owner turned on, and everyone sees whose it is: its tag reads
-`BOT · <owner's name>`. `concord agent` is that bot, ready-made. It drives the
+the channels its owner turned on. In a guild its owner owns, everyone sees
+whose it is: its bot badge reads `Bot · <owner's name>`. `concord agent` is
+that bot, ready-made. It drives the
 line protocol above from inside the same process, so it can do nothing a bot
 script cannot.
 
@@ -404,7 +405,7 @@ also the record of everything the agent was told:
 
 | Line | Meaning |
 |---|---|
-| `!agent grant <grant>` | The owner's signed statement that this is their agent. Sent on Approve |
+| `!agent approve` | The owner approved it. Sent on Approve; until then it answers nobody |
 | `!agent allow <guild id> <channel id> owner` | Answer the owner in that channel |
 | `!agent allow <guild id> <channel id> anyone` | Answer any member there |
 | `!agent deny <guild id> <channel id>` | Stop answering there |
@@ -412,15 +413,14 @@ also the record of everything the agent was told:
 | `!agent revoke` | Stop for good |
 
 The agent obeys such a line only when its owner's account sent it, in the
-pairing chat, and never an edited one. It presents a grant only when its own
-owner signed it. Each line is applied once and marked
+pairing chat, and never an edited one. Each line is applied once and marked
 with ✅ or ❌. Lines sent while the agent was off are read, in order, when it
 next starts. No line is ever shown to the model, and the list is closed: there
 is no line that runs a command.
 
 The two kinds of line are held to different rules:
 
-- A line that gives the agent something (`grant`, `allow`, `join`) is obeyed
+- A line that gives the agent something (`approve`, `allow`, `join`) is obeyed
   only while the pairing chat holds nobody but the two of them, and only when
   it is not older than a line already dealt with. A stale `allow` that arrives
   late does not undo the `deny` that followed it.
@@ -430,20 +430,29 @@ The two kinds of line are held to different rules:
 
 ### Whose it is, and revoking
 
-On Approve the owner's app signs a grant with the account key. The agent
-presents it with its profile, and every member's app checks the signature
-itself before showing the owner's name. A bot cannot claim an owner who did
-not sign, and nobody can pin an owner on an account that does not present the
-grant. A build older than this feature ignores the grant and shows `BOT`.
+A bot shows as a bot one way: the guild owner's signed bot mark (see "Bots
+and restricted channels"). An agent uses the same mark. When the agent is in a
+guild its owner owns, the owner's app marks it as a bot and names the owner
+in the mark: "this bot is mine". The mark can name the account that signed it
+and nobody else, so a guild owner can call a bot their own but cannot hang
+anyone else's name on it, and a bot cannot name an owner at all. Every
+member's app checks the signature and shows `Bot · <owner>`. A build older
+than this feature reads the same mark as a plain bot.
+
+In a guild somebody else owns, the agent is a bot like any other: that guild's
+owner marks it, and the mark names nobody. A direct message or group DM has no
+bot marks; there the agent shows as what it says it is, like any bot. In the
+pairing chat the other member is the owner, and everyone in a group DM had to
+verify the agent's fingerprint to be in one with it.
 
 **Revoke**, in Settings, Agents, is one tap, from any of the owner's devices.
-The owner's app signs a statement that voids its earlier grants, so the
-owner's name comes off the agent for everyone, gives the agents it keeps a
-fresh grant, deletes the `join` lines (each held an invite) and tells the
-agent, which leaves its guilds and will not start again in that directory.
-Then the app hides the pairing chat but keeps it, so an agent whose machine
-was off still reads the revoke line when it comes back. Members pass the statement on in their
-own announces, so it reaches rooms the owner is not in.
+In every guild the owner owns, the owner's app takes its name off the agent's
+mark (it stays marked a bot). The pairing chat is closed for good, on every
+device of the owner's, which also takes the agent off their lists. The app
+deletes the `join` lines (each held an invite) and tells the agent, which
+leaves its guilds and will not start again in that directory. Then it hides
+the pairing chat but keeps it, so an agent whose machine was off still reads
+the revoke line when it comes back.
 
 What an agent never has: its owner's keys or account (nothing of the owner's
 leaves the owner's app), any chat it is not a member of, and any channel that
@@ -456,10 +465,7 @@ Limits worth knowing:
   for certain, restrict the channel.
 - Revoke cannot remove a member. An agent whose machine is off stops when it
   is back and reads the revoke line. One that was tampered with loses its
-  owner's name everywhere but stays in a guild until
-  someone who may kick it does.
-- A member who was offline learns of a revoke the next time the owner's app,
-  or a member who heard it, announces itself to them.
+  owner's name but stays in a guild until someone who may kick it does.
 - Your other devices list an agent they did not pair when they hold its
   pairing chat. Channel settings shown are those of the device that set them.
 - "Older" is by the clock of the owner's device. If that clock was set back,

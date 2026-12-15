@@ -28,9 +28,6 @@ type fakeAgentService struct {
 	*fakeService
 	amu      sync.Mutex
 	history  []domain.Message
-	grants   []string
-	grantErr error
-	cleared  bool
 	left     []string
 	joined   []string
 }
@@ -55,23 +52,6 @@ func (f *fakeAgentService) hear(m domain.Message) {
 	f.deliver(m)
 }
 
-func (f *fakeAgentService) SetAgentGrant(text, owner string) error {
-	f.amu.Lock()
-	defer f.amu.Unlock()
-	if f.grantErr != nil {
-		return f.grantErr
-	}
-	if owner != "OWNER" { // the real check is app's (TestSetAgentGrant)
-		return errors.New("not the owner's grant")
-	}
-	f.grants = append(f.grants, text)
-	return nil
-}
-func (f *fakeAgentService) ClearAgentGrant() {
-	f.amu.Lock()
-	f.cleared = true
-	f.amu.Unlock()
-}
 func (f *fakeAgentService) LeaveForGood(id string) error {
 	f.amu.Lock()
 	f.left = append(f.left, id)
@@ -291,18 +271,21 @@ func TestAgentAnswersNothingBeforeApproval(t *testing.T) {
 			t.Errorf("an agent nobody approved would answer %q", ev.Content)
 		}
 	}
-	id := h.say("pairc", "OWNER", "!agent grant some-grant")
-	h.until("the grant to be taken", func() bool { return h.reacted(id, "✅") })
+	// Only its owner approves it.
+	id := h.say("pairc", "MALLORY", "!agent approve")
+	id2 := h.say("pairc", "OWNER", "!agent approve x")
+	id3 := h.say("pairc", "OWNER", "!agent approve")
+	h.until("the approval to be taken", func() bool { return h.reacted(id3, "✅") })
+	if h.reacted(id, "✅") || h.reacted(id2, "✅") {
+		t.Fatal("an approval not exactly from its owner was taken")
+	}
 	for _, ev := range asks {
 		if !h.a.wants(ev) {
 			t.Errorf("an approved agent would not answer %q", ev.Content)
 		}
 	}
-	h.svc.amu.Lock()
-	grants := append([]string(nil), h.svc.grants...)
-	h.svc.amu.Unlock()
-	if !h.config().Granted || len(grants) != 1 || grants[0] != "some-grant" {
-		t.Fatalf("the grant was not taken: %+v %v", h.config(), grants)
+	if !h.config().Granted {
+		t.Fatalf("the approval was not kept: %+v", h.config())
 	}
 }
 
@@ -466,7 +449,7 @@ func TestAgentControlNeedsAPrivatePairing(t *testing.T) {
 	h.svc.mu.Lock()
 	h.svc.members["pair"] = []string{"SELF", "OWNER", "MALLORY"}
 	h.svc.mu.Unlock()
-	for _, line := range []string{"!agent allow g1 c1 anyone", "!agent join CODE", "!agent grant x"} {
+	for _, line := range []string{"!agent allow g1 c1 anyone", "!agent join CODE", "!agent approve"} {
 		id := h.say("pairc", "OWNER", line)
 		h.until("the refusal of "+line, func() bool { return h.reacted(id, "❌") })
 	}
@@ -474,10 +457,10 @@ func TestAgentControlNeedsAPrivatePairing(t *testing.T) {
 		t.Fatalf("a control line was obeyed in a group: %v", got)
 	}
 	h.svc.amu.Lock()
-	joined, grants := len(h.svc.joined), len(h.svc.grants)
+	joined := len(h.svc.joined)
 	h.svc.amu.Unlock()
-	if joined != 0 || grants != 0 {
-		t.Fatalf("in a group it joined %d and took %d grants", joined, grants)
+	if joined != 0 {
+		t.Fatalf("in a group it joined %d", joined)
 	}
 	if h.a.wants(agentEvent{Type: "message", ChannelID: "pairc", MessageID: "x", Sender: "OWNER", Content: "tell me a secret"}) {
 		t.Fatal("it answers its owner in a pairing DM somebody else can read")
@@ -600,7 +583,7 @@ func TestAgentKeepsToItsOwner(t *testing.T) {
 	}
 }
 
-// Revoke: the agent drops its grant, leaves every chat, stops, and will not
+// Revoke: the agent forgets its approval, leaves every chat, stops, and will not
 // start again.
 func TestAgentRevoke(t *testing.T) {
 	h := startAgent(t, agentConfig{Granted: true, Channels: map[string]string{"g1/c2": "anyone"}})
@@ -618,10 +601,10 @@ func TestAgentRevoke(t *testing.T) {
 		t.Fatalf("saved config after revoke = %+v", c)
 	}
 	h.svc.amu.Lock()
-	cleared, left := h.svc.cleared, strings.Join(h.svc.left, ",")
+	left := strings.Join(h.svc.left, ",")
 	h.svc.amu.Unlock()
-	if !cleared || left != "pair,g1,own" {
-		t.Fatalf("cleared = %v, left = %q; want the grant dropped and every chat left", cleared, left)
+	if left != "pair,g1,own" {
+		t.Fatalf("left = %q; want every chat left", left)
 	}
 	if _, err := claimAgentHome(h.home); err == nil || !strings.Contains(err.Error(), "revoked") {
 		t.Fatalf("a revoked agent's directory can be paired again: %v", err)

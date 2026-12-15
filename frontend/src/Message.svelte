@@ -147,7 +147,6 @@
   import { reactionImage } from "./lib/customemoji.js";
   import { reactionName, labelAddsToCode, reactorNames, reactorOrder, summarise, othersText, reactionAria, sentenceCase, withTally } from "./lib/reactors.js";
   import { emojiTable } from "./lib/emojifull.svelte.js";
-  import { agentTag } from "./lib/agentbadge.js";
 
   // `entering` is set by MessageList for the newest appended message only, so
   // it fades/slides in once — history rows never animate.
@@ -1520,10 +1519,7 @@
             onclick={(e) => openProfilePopover(m.sender, e.currentTarget)}
             >{nameFor(m.sender, m.senderName)}</button
           >
-          {#if agentTag(mem)}
-            {@const tag = agentTag(mem)}
-            <span class="agent-tag" use:tooltip={tag.title}>{tag.label}</span>
-          {:else if mem?.bot}<BotBadge />{/if}
+          {#if mem?.bot}<BotBadge owner={mem.botOwner} ownerName={mem.botOwnerName} />{/if}
           {#if unconfirmedLink(m.sender)}<UnconfirmedMark persona={unconfirmedLink(m.sender).name} />{/if}
           {#if unattributed}
             <!-- The bridge said this came from Discord and the claim did not
@@ -2386,22 +2382,6 @@
     color: var(--text-muted);
     font-size: var(--fs-micro);
     font-weight: 600;
-  }
-  /* Same look as the member list's bot tag; that rule is scoped to its panel. */
-  .agent-tag {
-    flex: none;
-    max-width: 14em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    padding: 0 4px;
-    border-radius: 4px;
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    line-height: 15px;
-    background: var(--accent);
-    color: var(--on-accent, #fff);
   }
   .verify-check {
     display: inline-flex;
