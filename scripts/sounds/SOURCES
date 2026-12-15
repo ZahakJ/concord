@@ -1,0 +1,14 @@
+Concord's interface sounds (frontend/src/assets/sounds/*.ogg)
+
+Every file is original. Each was synthesized from scratch by make.py in this
+directory: sine partials with their own pitch glides and decays, transients
+made from seeded noise rung through two-pole resonators, and a room made by
+convolving with seeded, low-passed decaying noise. No recordings, samples,
+sample packs or other applications' sounds were used, copied or imitated.
+
+To regenerate (numpy and ffmpeg built with libopus):
+
+    python3 scripts/sounds/make.py
+
+The output is deterministic up to the Opus encoder. The sounds are released
+under the same license as the rest of this repository.

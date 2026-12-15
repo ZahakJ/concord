@@ -329,6 +329,121 @@ check("…and plays again once the window has passed", playRecipe(STARTER_SHELF[
   check("out of range is full volume", m.parseVolume("7"), 1);
 }
 
+// ---- the rendered cues ------------------------------------------------------
+//
+// Every call and message event plays a bundled Ogg Opus file. These check the
+// files are there and are Opus, that every event maps to one, that the set
+// stays inside its size budget, that each ring is over before the 2.4 s ring
+// loop comes round again, and that the cues still answer to the Sounds switch
+// and the volume.
+{
+  const fs = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const path = await import("node:path");
+
+  const started = [];
+  class CueContext extends FakeContext {
+    decodeAudioData(bytes) {
+      return Promise.resolve({ duration: 1, bytes: bytes.byteLength });
+    }
+    createBufferSource() {
+      const n = super.createBufferSource();
+      n.connect = (t) => ((n.to = t), t);
+      n.start = () => started.push(n);
+      return n;
+    }
+    createGain() {
+      const g = super.createGain();
+      g.connect = (t) => ((g.to = t), t);
+      return g;
+    }
+  }
+  globalThis.window = { AudioContext: CueContext };
+  globalThis.fetch = async (url) => {
+    const bytes = fs.readFileSync(fileURLToPath(url));
+    return { arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+  };
+  const m = await import("./sounds.js?cues");
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "assets", "sounds");
+
+  // The files: each one present, each one Ogg Opus, nothing on disk unlisted.
+  let total = 0;
+  const seconds = {};
+  for (const [name, url] of Object.entries(m.CUES)) {
+    const file = fileURLToPath(url);
+    if (!fs.existsSync(file)) {
+      failures++;
+      console.error(`FAIL cue "${name}" has no file at ${file}`);
+      continue;
+    }
+    const b = fs.readFileSync(file);
+    total += b.length;
+    check(`${name} is an Ogg stream`, b.subarray(0, 4).toString("latin1"), "OggS");
+    const head = b.indexOf("OpusHead");
+    check(`${name} is Opus`, head > 0, true);
+    // Length from the last page's granule position, less the pre-skip.
+    const last = b.lastIndexOf("OggS");
+    const granule = Number(b.readBigInt64LE(last + 6));
+    seconds[name] = (granule - b.readUInt16LE(head + 10)) / 48000;
+  }
+  check("every file on disk is a cue", fs.readdirSync(dir).filter((f) => f.endsWith(".ogg")).sort(), Object.keys(m.CUES).map((n) => `${n}.ogg`).sort());
+  check(`all cues together stay under 100 KB (${total} B)`, total < 100 * 1024, true);
+  for (const [name, s] of Object.entries(seconds)) {
+    check(`${name} is a short sound (${s.toFixed(2)} s)`, s > 0.05 && s < 2.5, true);
+    if (name.startsWith("ring-")) check(`${name} ends before the 2.4 s ring loop repeats`, s < 2.4, true);
+  }
+
+  check("every cue decodes", await m.loadCues(new CueContext()), Object.keys(m.CUES).length);
+
+  // Every event names its own cue. A new play* export that is not here fails,
+  // so an event cannot quietly go back to having no sound.
+  const EVENTS = {
+    playVoiceJoin: "join", playVoiceLeave: "leave", playMuteOn: "mute-on", playMuteOff: "mute-off",
+    playDeafenOn: "deafen-on", playDeafenOff: "deafen-off", playCallDropped: "dropped",
+    playShareStart: "share", playMention: "mention", playMessage: "message", playDM: "dm",
+    playArrive: "arrive", playSend: "send", playTick: "tick", playNope: "nope", playDone: "done",
+  };
+  const LIVE = ["playRing", "playSfx", "playRecipe", "playSfxTrigger", "playFlyby"];
+  check("every event export is mapped", Object.keys(m).filter((k) => /^play/.test(k) && !LIVE.includes(k)).sort(), Object.keys(EVENTS).sort());
+  m.setSoundsEnabled(true);
+  m.setSoundVolume(1);
+  const heard = () => started.map((n) => n.buffer.concordCue);
+  for (const [fn, cue] of Object.entries(EVENTS)) {
+    started.length = 0;
+    m[fn]();
+    check(`${fn} plays ${cue}`, heard(), [cue]);
+  }
+  const rings = new Set();
+  for (const { id } of m.RINGTONE_OPTIONS) {
+    started.length = 0;
+    m.setRingtone(id);
+    m.playRing();
+    check(`ringtone ${id} plays a ring file`, /^ring-/.test(heard()[0] || ""), true);
+    rings.add(heard()[0]);
+  }
+  check("each ringtone is its own file", rings.size, m.RINGTONE_OPTIONS.length);
+
+  // Every cue goes through the master gain, and the master gain is the volume.
+  started.length = 0;
+  m.setSoundVolume(0.3);
+  m.playMuteOn();
+  const master = started[0]?.to;
+  check("a cue plays through the master gain", master?.gain?.value, 0.3);
+  check("…and the master gain reaches the speakers", !!master?.to?.__destination, true);
+  m.setSoundVolume(1);
+
+  // The Sounds switch silences every cue; a ringtone preview still plays.
+  m.setSoundsEnabled(false);
+  started.length = 0;
+  for (const fn of Object.keys(EVENTS)) m[fn]();
+  m.playRing();
+  check("sounds off plays nothing", heard(), []);
+  m.previewRingtone("chime");
+  check("…but a ringtone preview still auditions", heard(), ["ring-chime"]);
+  m.setSoundsEnabled(true);
+  console.log(`sounds.js: ${Object.keys(m.CUES).length} cues, ${total} B, every event mapped`);
+}
+
 if (failures) {
   console.error(`\n${failures} sounds test(s) failed`);
   process.exit(1);

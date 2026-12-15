@@ -1,4 +1,5 @@
-// sounds.js — tiny synthesized UI chimes (no audio files). One shared
+// sounds.js — the app's UI sounds: short rendered cues bundled with the app
+// (see CUES below), and the live-synthesized soundboard. One shared
 // AudioContext, created lazily on first use and primed by the session's first
 // gesture; withAudio() below waits for it to actually start rather than
 // scheduling into a stopped clock. Muteable, persisted in localStorage. The
@@ -103,8 +104,8 @@ export function setSoundsEnabled(on) {
 //     native phone call).
 // A fresh context is created against the CURRENT route, so its sample rate
 // matches the hardware and the impulse cache (keyed by rate) re-bakes for it.
-// At the normal 48kHz the rendered chimes are identical to what this file has
-// always produced — nothing about the synthesis changes.
+// The cues are decoded once and resampled by the context as needed, so they
+// sound the same on either side of a route change.
 let routeDirty = false;
 
 export function noteAudioRouteChange() {
@@ -289,6 +290,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 }
 
 // tone plays a short shaped oscillator at freq (Hz) starting at offset seconds.
+// The soundboard's crickets are the last thing built from it.
 function tone(ac, freq, start, dur, peak = 0.14, wave = "sine") {
   const osc = ac.createOscillator();
   const gain = ac.createGain();
@@ -303,28 +305,152 @@ function tone(ac, freq, start, dur, peak = 0.14, wave = "sine") {
   osc.stop(t0 + dur + 0.02);
 }
 
-// `force` bypasses the mute check (for previewing a ringtone in settings).
-function play(notes, wave = "sine", force = false) {
-  if (!enabled && !force) return;
-  withAudio((ac) => {
-    for (const [freq, start, dur, peak] of notes) tone(ac, freq, start, dur, peak, wave);
+// ---- the app's own sounds: rendered, not synthesized live ---------------------
+//
+// Every call and message cue used to be a pair of oscillators built on the spot,
+// and however they were dressed up they sounded like what they were: beeps, and
+// beeps much alike. They are now short Ogg Opus files, rendered offline by
+// scripts/sounds/make.py from layered partials with their own pitch and decay
+// envelopes, a soft transient and a little room — original sounds, regenerable
+// by anyone, about 80 KB for all of them. They ship inside the app bundle; the
+// URLs below are the bundler's, and nothing leaves the machine to get them.
+//
+// The files are decoded once into AudioBuffers and played through the same
+// master gain, the same mute switch and the same withAudio()/watchdog path as
+// everything else in this file, so volume, the Sounds toggle and the
+// suspended-context handling all mean what they meant.
+//
+// Each name is an event with a contour of its own: join rises, leave falls, the
+// mute pair slides a fourth one way and back, deafen makes the same gesture an
+// octave lower, and the received-message cues stay small.
+export const CUES = {
+  join: new URL("../assets/sounds/join.ogg", import.meta.url).href,
+  leave: new URL("../assets/sounds/leave.ogg", import.meta.url).href,
+  "mute-on": new URL("../assets/sounds/mute-on.ogg", import.meta.url).href,
+  "mute-off": new URL("../assets/sounds/mute-off.ogg", import.meta.url).href,
+  "deafen-on": new URL("../assets/sounds/deafen-on.ogg", import.meta.url).href,
+  "deafen-off": new URL("../assets/sounds/deafen-off.ogg", import.meta.url).href,
+  dropped: new URL("../assets/sounds/dropped.ogg", import.meta.url).href,
+  share: new URL("../assets/sounds/share.ogg", import.meta.url).href,
+  mention: new URL("../assets/sounds/mention.ogg", import.meta.url).href,
+  message: new URL("../assets/sounds/message.ogg", import.meta.url).href,
+  dm: new URL("../assets/sounds/dm.ogg", import.meta.url).href,
+  arrive: new URL("../assets/sounds/arrive.ogg", import.meta.url).href,
+  send: new URL("../assets/sounds/send.ogg", import.meta.url).href,
+  tick: new URL("../assets/sounds/tick.ogg", import.meta.url).href,
+  nope: new URL("../assets/sounds/nope.ogg", import.meta.url).href,
+  done: new URL("../assets/sounds/done.ogg", import.meta.url).href,
+  "ring-classic": new URL("../assets/sounds/ring-classic.ogg", import.meta.url).href,
+  "ring-digital": new URL("../assets/sounds/ring-digital.ogg", import.meta.url).href,
+  "ring-chime": new URL("../assets/sounds/ring-chime.ogg", import.meta.url).href,
+  "ring-marimba": new URL("../assets/sounds/ring-marimba.ogg", import.meta.url).href,
+  "ring-pulse": new URL("../assets/sounds/ring-pulse.ogg", import.meta.url).href,
+};
+
+const cueBuffers = new Map();
+let cueLoading = null;
+
+// decodeAudioData's promise form is missing from older WebKit; the callback
+// form works everywhere, so take whichever answers.
+function decodeWith(ac, bytes) {
+  return new Promise((res, rej) => {
+    const p = ac.decodeAudioData(bytes, res, rej);
+    if (p && typeof p.then === "function") p.then(res, rej);
+  });
+}
+
+// loadCues fetches and decodes every cue once. An OfflineAudioContext decodes
+// without a user gesture, so this runs while the app boots and the first chime
+// is ready before anyone joins anything; without one, the live context does it
+// on the first sound. Resolves with how many decoded. A cue that fails to decode
+// stays silent rather than retrying on every press.
+export function loadCues(ac) {
+  if (cueLoading) return cueLoading;
+  let dec = ac;
+  if (!dec && typeof OfflineAudioContext !== "undefined") dec = new OfflineAudioContext(1, 1, 48000);
+  if (!dec || typeof fetch !== "function") return Promise.resolve(0);
+  cueLoading = Promise.all(
+    Object.entries(CUES).map(([name, url]) =>
+      fetch(url)
+        .then((r) => r.arrayBuffer())
+        .then((bytes) => decodeWith(dec, bytes))
+        .then(
+          (buf) => {
+            buf.concordCue = name; // what e2e reads to tell one cue from another
+            cueBuffers.set(name, buf);
+          },
+          () => {},
+        ),
+    ),
+  ).then(() => cueBuffers.size);
+  return cueLoading;
+}
+if (typeof window !== "undefined" && typeof fetch === "function" && typeof OfflineAudioContext !== "undefined") {
+  (window.requestIdleCallback || setTimeout)(() => loadCues());
+}
+
+function startCue(ac, buf) {
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  src.connect(master(ac));
+  src.start();
+}
+
+// playCue plays one cue through the master gain. `force` bypasses the mute
+// switch (auditioning a ringtone in settings).
+function playCue(name, force = false) {
+  if (!enabled && !force) return false;
+  return withAudio((ac) => {
+    const buf = cueBuffers.get(name);
+    if (buf) return startCue(ac, buf);
+    loadCues(ac).then(() => {
+      const b = cueBuffers.get(name);
+      if (b && ctx === ac && ac.state === "running") startCue(ac, b);
+    });
   });
 }
 
 // ---- the voice room's join/leave sounds ----
 //
-// These two get a synthesizer of their own rather than using tone() above,
-// because a bare oscillator pair reads as a beep from a microwave. Three things
-// separate "chime" from something with weight, and all three are cheap:
+// On the phone these go through an <audio> element rather than Web Audio. Web
+// Audio through Android's call-route flips failed twice: rebuilding the context
+// around every transition still left chimes "clunky, timed off, or not heard
+// sometimes". An <audio> element is Android's ordinary media pipeline, which
+// survives route changes because every media app depends on it. The element
+// takes the volume setting directly, since it bypasses the master gain.
+function playCueElement(name) {
+  if (typeof window === "undefined" || !window.Capacitor) return false;
+  try {
+    const el = new Audio(CUES[name]);
+    el.volume = volume;
+    el.play().catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Someone joined: a rising fifth, D4 leaning up into A4, with a faint D5 above.
+export function playVoiceJoin() {
+  if (!enabled) return;
+  if (playCueElement("join")) return;
+  playCue("join");
+}
+
+// Someone left: the same fifth falling and settling onto a low A, in a darker
+// room — a door closing down the hall rather than one slammed next to you.
+export function playVoiceLeave() {
+  if (!enabled) return;
+  if (playCueElement("leave")) return;
+  playCue("leave");
+}
+
+// ---- reverb and weight, for the soundboard ----
 //
-//   • a room. Reverb is most of what "ambient" means — the tail is the sound
-//     continuing to exist after the note stops. Built here, not loaded: a
-//     ConvolverNode fed a procedurally generated impulse response.
-//   • a body. One sine at one frequency is a test tone. Two detuned a few cents
-//     apart beat against each other (warmth), and an octave below adds the
-//     weight you feel rather than hear.
-//   • a landing. A short pitch-dropping thump under the first note, so the
-//     sound arrives instead of merely beginning.
+// The soundboard is still synthesized live (a press is a recipe on the wire,
+// rendered by every client), and these are what keep it from sounding like a
+// microwave: a room — a ConvolverNode fed a procedurally generated impulse
+// response — and a landing, a short pitch-dropping thump.
 
 // Impulse responses are expensive to generate (a few hundred thousand randoms)
 // and identical every time, so they're built once per shape and reused.
@@ -345,9 +471,9 @@ function impulse(ac, seconds, decay) {
   return buf;
 }
 
-// A dry/wet bus into a limiter. The limiter isn't for loudness — layering a
-// sub, two detuned oscillators and a transient can sum past 1.0 on the loudest
-// note, and clipping in WebAudio is an ugly digital crunch rather than warmth.
+// A dry/wet bus into a limiter. The limiter isn't for loudness — layered
+// sources can sum past 1.0 on the loudest hit, and clipping in WebAudio is an
+// ugly digital crunch rather than warmth.
 function roomBus(ac, { seconds, decay, wet, damp, level = 1 }) {
   const inp = ac.createGain();
   const comp = ac.createDynamicsCompressor();
@@ -356,12 +482,8 @@ function roomBus(ac, { seconds, decay, wet, damp, level = 1 }) {
   comp.ratio.value = 6;
   comp.attack.value = 0.004;
   comp.release.value = 0.2;
-  // One master trim after the limiter, so the mix of the parts below can be
-  // tuned by ear-shape (how much thump vs note) without also changing how loud
-  // the whole thing is. These sit at roughly twice the old chime's level: they
-  // should feel more present, but a voice channel you join often must not
-  // startle you, and much of the added weight is sub-bass a laptop speaker
-  // won't reproduce anyway.
+  // One master trim after the limiter, so the mix of the parts can be tuned
+  // without also changing how loud the whole thing is.
   const out = ac.createGain();
   out.gain.value = level;
   comp.connect(out).connect(master(ac));
@@ -370,7 +492,7 @@ function roomBus(ac, { seconds, decay, wet, damp, level = 1 }) {
   send.gain.value = wet;
   const conv = ac.createConvolver();
   conv.buffer = impulse(ac, seconds, decay);
-  // Roll the top off the tail. An undamped reverb on a short chime reads as a
+  // Roll the top off the tail. An undamped reverb on a short hit reads as a
   // cheap spring plate; darkening it reads as a room.
   const lp = ac.createBiquadFilter();
   lp.type = "lowpass";
@@ -379,37 +501,8 @@ function roomBus(ac, { seconds, decay, wet, damp, level = 1 }) {
   return inp;
 }
 
-// One note, but thick — see "a body" above.
-function note(ac, sink, freq, start, dur, peak) {
-  const t0 = ac.currentTime + start;
-  const g = ac.createGain();
-  g.gain.setValueAtTime(0, t0);
-  // 25ms rather than 15: enough to read as a swell instead of a click, still
-  // far too fast to feel slow.
-  g.gain.linearRampToValueAtTime(peak, t0 + 0.025);
-  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-  g.connect(sink);
-  // [frequency multiplier, detune cents, level, waveform]
-  for (const [mult, cents, level, wave] of [
-    [1, -7, 0.55, "sine"],
-    [1, 7, 0.55, "sine"],
-    [0.5, 0, 0.45, "sine"], // sub-octave: the weight
-    [2, 0, 0.09, "triangle"], // one upper harmonic, so it still cuts through
-  ]) {
-    const osc = ac.createOscillator();
-    osc.type = wave;
-    osc.frequency.value = freq * mult;
-    osc.detune.value = cents;
-    const lg = ac.createGain();
-    lg.gain.value = level;
-    osc.connect(lg).connect(g);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.05);
-  }
-}
-
 // The landing: a fast downward pitch sweep, lowpassed so it thumps rather than
-// clicks. This is the single biggest contributor to "heavy".
+// clicks.
 function thump(ac, sink, start, from, to, peak) {
   const t0 = ac.currentTime + start;
   const osc = ac.createOscillator();
@@ -427,184 +520,33 @@ function thump(ac, sink, start, from, to, peak) {
   osc.stop(t0 + 0.36);
 }
 
-// Someone joined: a rising fifth, C4 up to G4. The old pair sat an octave
-// higher, which is exactly why it sounded thin — up there a sine has nothing
-// underneath it.
-function buildJoin(ac) {
-  const bus = roomBus(ac, { seconds: 1.7, decay: 2.4, wet: 0.32, damp: 2800, level: 0.62 });
-  // The thump sits UNDER the notes, not over them. At the level this started
-  // out (3x the notes) it read as a boom with a chime somewhere behind it —
-  // measurably, two thirds of the sound's energy was below 200 Hz.
-  thump(ac, bus, 0, 150, 52, 0.19);
-  note(ac, bus, 261.63, 0.0, 0.75, 0.15);
-  note(ac, bus, 392.0, 0.085, 1.0, 0.17);
-}
-
-export function playVoiceJoin() {
-  if (!enabled) return;
-  if (playChimeBlob("join")) return;
-  withAudio(buildJoin);
-}
-
-// Someone left: the same interval falling, darker and with a longer, quieter
-// room — a door closing down the hall rather than one slammed next to you.
-function buildLeave(ac) {
-  const bus = roomBus(ac, { seconds: 2.0, decay: 2.9, wet: 0.34, damp: 1900, level: 0.6 });
-  thump(ac, bus, 0, 120, 44, 0.13);
-  note(ac, bus, 392.0, 0.0, 0.7, 0.15);
-  note(ac, bus, 261.63, 0.09, 1.15, 0.16);
-}
-
-export function playVoiceLeave() {
-  if (!enabled) return;
-  if (playChimeBlob("leave")) return;
-  withAudio(buildLeave);
-}
-
-// ---- pre-rendered chimes for the phone --------------------------------------
-// Web Audio through Android's call-route flips has now failed twice: rebuilding
-// the context around every transition still left chimes "clunky, timed off, or
-// not heard sometimes" on the actual phone. So on Capacitor the join/leave
-// chimes stop being live synthesis at all: each is rendered ONCE offline (same
-// builders, same 48kHz, byte-identical sound) into a WAV blob, and played
-// through an <audio> element — Android's ordinary media pipeline, which survives
-// route changes as a matter of course because every media app depends on it.
-// Desktop keeps the live path; it has never misbehaved there.
-const chimeBlobs = { join: null, leave: null };
-let chimePriming = null;
-
-function wavFromBuffer(buf) {
-  const ch = buf.numberOfChannels, len = buf.length, rate = buf.sampleRate;
-  const bytes = 44 + len * ch * 2;
-  const out = new DataView(new ArrayBuffer(bytes));
-  const str = (o, s2) => { for (let i = 0; i < s2.length; i++) out.setUint8(o + i, s2.charCodeAt(i)); };
-  str(0, "RIFF"); out.setUint32(4, bytes - 8, true); str(8, "WAVE");
-  str(12, "fmt "); out.setUint32(16, 16, true); out.setUint16(20, 1, true);
-  out.setUint16(22, ch, true); out.setUint32(24, rate, true);
-  out.setUint32(28, rate * ch * 2, true); out.setUint16(32, ch * 2, true);
-  out.setUint16(34, 16, true); str(36, "data"); out.setUint32(40, len * ch * 2, true);
-  let o = 44;
-  const chans = []; for (let c = 0; c < ch; c++) chans.push(buf.getChannelData(c));
-  for (let i = 0; i < len; i++)
-    for (let c = 0; c < ch; c++) {
-      const v = Math.max(-1, Math.min(1, chans[c][i]));
-      out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true);
-      o += 2;
-    }
-  return new Blob([out.buffer], { type: "audio/wav" });
-}
-
-async function renderChime(builder, seconds) {
-  const oc = new OfflineAudioContext(2, Math.ceil(seconds * 48000), 48000);
-  builder(oc);
-  const rendered = await oc.startRendering();
-  return URL.createObjectURL(wavFromBuffer(rendered));
-}
-
-// primeChimes renders both blobs; kicked at module init on Capacitor so they
-// are ready long before the first call.
-function primeChimes() {
-  if (chimePriming) return chimePriming;
-  chimePriming = Promise.all([
-    renderChime(buildJoin, 4.2).then((u) => (chimeBlobs.join = u)),
-    renderChime(buildLeave, 4.8).then((u) => (chimeBlobs.leave = u)),
-  ]).catch(() => (chimePriming = null));
-  return chimePriming;
-}
-if (typeof window !== "undefined" && window.Capacitor) {
-  // Offline rendering needs no user gesture; do it while the app boots.
-  (window.requestIdleCallback || setTimeout)(() => primeChimes());
-}
-
-// playChimeBlob plays the pre-rendered chime on Capacitor. Returns true when it
-// owned the playback; false hands the caller back to the live path (desktop,
-// or a phone whose render has not landed yet — better a live chime than none).
-function playChimeBlob(which) {
-  if (typeof window === "undefined" || !window.Capacitor) return false;
-  const url = chimeBlobs[which];
-  if (!url) {
-    primeChimes();
-    return false;
-  }
-  try {
-    const el = new Audio(url);
-    el.volume = 1;
-    el.play().catch(() => {});
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Soft single ping for an @mention / notification.
+// A bright single note with an octave shimmer, for an @mention.
 export function playMention() {
-  play([[880, 0, 0.16, 0.1]]);
+  playCue("mention");
 }
 
 // A message in another channel, one that names nobody: one soft note, quieter
-// than the mention ping and lower, so the three received sounds (message,
-// mention, DM) can be told apart without looking.
+// than the mention and lower and duller, so the three received sounds
+// (message, mention, DM) can be told apart without looking.
 export function playMessage() {
-  play([[659.25, 0, 0.14, 0.07]]);
+  playCue("message");
 }
 
-// Warm two-note bloop for an incoming direct message — distinct from the
-// single @mention ping so a DM is recognizable without looking.
+// Two quick notes up a fifth for an incoming direct message — distinct from
+// the single @mention note so a DM is recognizable without looking.
 export function playDM() {
-  play([
-    [587.33, 0, 0.14, 0.11],
-    [880, 0.11, 0.2, 0.11],
-  ]);
+  playCue("dm");
 }
 
-// Ringtones — one "brring" each; the ring loop (App.svelte) repeats it while a
-// call is incoming. Pick one in Settings → Sounds.
+// Ringtones — one ring each; the ring loop (App.svelte) plays it every 2.4 s
+// while a call is incoming, and every file is silent well before then, so the
+// loop never overlaps itself. Pick one in Settings → Sounds.
 const RINGTONES = {
-  classic: {
-    label: "Classic",
-    wave: "sine",
-    notes: [
-      [480, 0, 0.28, 0.13],
-      [620, 0, 0.28, 0.13],
-      [480, 0.4, 0.28, 0.13],
-      [620, 0.4, 0.28, 0.13],
-    ],
-  },
-  digital: {
-    label: "Digital",
-    wave: "square",
-    notes: [
-      [880, 0, 0.08, 0.07],
-      [880, 0.13, 0.08, 0.07],
-      [1100, 0.27, 0.12, 0.07],
-    ],
-  },
-  chime: {
-    label: "Chime",
-    wave: "sine",
-    notes: [
-      [523.25, 0, 0.3, 0.11],
-      [659.25, 0.13, 0.3, 0.11],
-      [783.99, 0.26, 0.46, 0.11],
-    ],
-  },
-  marimba: {
-    label: "Marimba",
-    wave: "triangle",
-    notes: [
-      [392, 0, 0.16, 0.13],
-      [523.25, 0.13, 0.16, 0.13],
-      [392, 0.3, 0.22, 0.13],
-    ],
-  },
-  pulse: {
-    label: "Pulse",
-    wave: "sine",
-    notes: [
-      [300, 0, 0.45, 0.14],
-      [300, 0.62, 0.45, 0.14],
-    ],
-  },
+  classic: { label: "Classic", cue: "ring-classic" },
+  digital: { label: "Digital", cue: "ring-digital" },
+  chime: { label: "Chime", cue: "ring-chime" },
+  marimba: { label: "Marimba", cue: "ring-marimba" },
+  pulse: { label: "Pulse", cue: "ring-pulse" },
 };
 
 export const RINGTONE_OPTIONS = Object.entries(RINGTONES).map(([id, r]) => ({ id, label: r.label }));
@@ -632,14 +574,12 @@ export function setRingtone(id) {
 }
 
 export function playRing() {
-  const r = RINGTONES[ringtone] || RINGTONES.classic;
-  play(r.notes, r.wave);
+  playCue((RINGTONES[ringtone] || RINGTONES.classic).cue);
 }
 
 // Preview a ringtone (plays even while sounds are muted, so you can audition).
 export function previewRingtone(id) {
-  const r = RINGTONES[id] || RINGTONES.classic;
-  play(r.notes, r.wave, true);
+  playCue((RINGTONES[id] || RINGTONES.classic).cue, true);
 }
 
 // A one-shot burst of white noise. Oscillators can't make air; anything that
@@ -653,158 +593,91 @@ function noiseSource(ac, dur) {
   return src;
 }
 
-// The send tick: two tiny ascending notes riding the same mute switch as
-// everything else. Quiet on purpose — sending happens hundreds of times a day,
-// so this has to disappear into muscle memory as confirmation, not fanfare.
+// The send cue: a puff of air and a small high tap. Quiet on purpose — sending
+// happens hundreds of times a day, so this has to disappear into muscle memory
+// as confirmation, not fanfare.
 export function playSend() {
-  play(
-    [
-      [1320, 0, 0.05, 0.045],
-      [1760, 0.045, 0.07, 0.04],
-    ],
-    "triangle",
-  );
+  playCue("send");
 }
 
 // ---- the three confirmations ----
 //
-// The synthesis in this file is genuinely good and, for a long time, it was
-// used for seven events: send, mention, DM, voice in, voice out, ring,
-// soundboard. Nothing at all confirmed a reaction, an error or a save — the
-// "Microphone access denied" toast was silent — so the app's voice went quiet
-// at exactly the moments a person is asking "did that work?".
-//
-// All three are built from the primitives already here, and all three are
-// deliberately SMALLER than the chimes above: these fire often, and a
-// confirmation that demands attention becomes something you turn off.
+// A reaction, an error, a save: the moments a person is asking "did that
+// work?". All three are deliberately SMALLER than the chimes above: these fire
+// often, and a confirmation that demands attention becomes something you turn
+// off.
 
-// A tick. Thirty milliseconds of nothing but an edge — the sound a switch
-// makes, not the sound a notification makes. For a reaction landing and for
-// anything else that toggles.
+// A small wooden tock — the sound a switch makes, not the sound a notification
+// makes. For a reaction landing and for anything else that toggles.
 export function playTick() {
-  play([[2100, 0, 0.03, 0.03]], "triangle");
+  playCue("tick");
 }
 
-// Two notes down a minor third. Descending is the whole grammar of "no" in
-// every interface that has ever had one; keeping it soft is what stops it
-// being a scold.
+// Two notes down a minor third. Descending is the whole grammar of "no";
+// keeping it soft is what stops it being a scold.
 export function playNope() {
-  play(
-    [
-      [392, 0, 0.1, 0.06],
-      [311.13, 0.09, 0.16, 0.055],
-    ],
-    "triangle",
-  );
+  playCue("nope");
 }
 
-// Two notes up a fourth, the second a touch quieter so it settles rather than
-// announcing. The counterpart to the nope, and the reason they are a pair.
+// Two notes up a fourth, the second settling rather than announcing. The
+// counterpart to the nope, and the reason they are a pair.
 export function playDone() {
-  play(
-    [
-      [659.25, 0, 0.08, 0.05],
-      [880, 0.07, 0.16, 0.04],
-    ],
-  );
+  playCue("done");
 }
 
 // ---- the call's own switches ----
 //
 // Mute is the one control in this app you press without looking at it — the
-// hand goes to the key while the eyes stay on the person talking — and until
-// now it made no sound at all, so the only confirmation was a badge you had
-// stopped watching. That is how "you're on mute" happens.
-//
-// Two notes, and the interval carries the meaning: down for off, up for on, so
-// the pair is an answer rather than two unrelated beeps. Deafen says the same
-// thing an octave lower and a little slower, because it is the bigger door:
-// muting stops them hearing you, deafening stops the room existing.
-//
-// All four are deliberately tiny — 120ms end to end, well under the join
-// chime — and they ride the same master gain and mute switch as everything
-// else in this file.
+// hand goes to the key while the eyes stay on the person talking — so its
+// sound is the confirmation. A key's click, then a tone that slides a fourth:
+// down for off, up for on, the two files mirror images of each other. Deafen
+// makes the same gesture an octave lower with weight under it, because it is
+// the bigger door: muting stops them hearing you, deafening stops the room
+// existing.
 
-// Mic off: G5 down to C5, a perfect fourth falling.
+// Mic off: the click, then F5 sliding down to C5.
 export function playMuteOn() {
-  play(
-    [
-      [783.99, 0, 0.055, 0.05],
-      [523.25, 0.05, 0.09, 0.045],
-    ],
-    "triangle",
-  );
+  playCue("mute-on");
 }
 
-// Mic on: the same fourth climbing back. Two presses of the toggle are two
-// halves of one gesture, and they sound like it.
+// Mic on: the same slide climbing back.
 export function playMuteOff() {
-  play(
-    [
-      [523.25, 0, 0.055, 0.045],
-      [783.99, 0.05, 0.09, 0.05],
-    ],
-    "triangle",
-  );
+  playCue("mute-off");
 }
 
-// Deafen: an octave below the mute pair, on sines rather than triangles, so it
-// reads as the heavier of the two without being any louder.
+// Deafen: the mute gesture an octave below, F4 down to C4.
 export function playDeafenOn() {
-  play([
-    [392, 0, 0.07, 0.055],
-    [261.63, 0.065, 0.13, 0.05],
-  ]);
+  playCue("deafen-on");
 }
 
 export function playDeafenOff() {
-  play([
-    [261.63, 0, 0.07, 0.05],
-    [392, 0.065, 0.13, 0.055],
-  ]);
+  playCue("deafen-off");
 }
 
 // You were disconnected — the call is still on your screen and you are no
 // longer in it. Distinct from the leave chime on purpose: leaving is something
-// you did, and this is something that happened to you. Three notes down a minor
-// triad through the leave chime's darker room, so it lands as a fall rather
-// than as a farewell.
+// you did, and this is something that happened to you. Three notes down a D
+// minor triad with a low D under the last, in a darker room still.
 export function playCallDropped() {
-  if (!enabled) return;
-  withAudio((ac) => {
-    const bus = roomBus(ac, { seconds: 2.2, decay: 3.1, wet: 0.36, damp: 1600, level: 0.6 });
-    thump(ac, bus, 0, 110, 40, 0.14);
-    note(ac, bus, 440.0, 0.0, 0.5, 0.14);
-    note(ac, bus, 349.23, 0.11, 0.55, 0.14);
-    note(ac, bus, 261.63, 0.22, 1.3, 0.15);
-  });
+  playCue("dropped");
 }
 
-// Someone put their screen up. A soft two-note rise with a little room on it —
-// enough to make you look, nowhere near enough to interrupt whoever is talking
-// over it. Quieter than the join chime, because a share is an addition to a
-// call you are already in.
+// Someone put their screen up: a light glassy step up a fifth, high and short —
+// enough to make you look, nowhere near enough to interrupt whoever is talking.
 export function playShareStart() {
-  if (!enabled) return;
-  withAudio((ac) => {
-    const bus = roomBus(ac, { seconds: 1.1, decay: 2.6, wet: 0.24, damp: 3400, level: 0.42 });
-    note(ac, bus, 587.33, 0.0, 0.34, 0.1);
-    note(ac, bus, 880.0, 0.075, 0.52, 0.1);
-  });
+  playCue("share");
 }
 
 // A message arriving in the channel you are LOOKING at. Off by default and it
 // has to be: a chime for something already on screen is the definition of a
-// notification nobody asked for. It exists because in a quiet room some people
-// want to hear the room. Quieter than the mention ping, and lower, so the two
-// can never be confused.
+// notification nobody asked for. Quieter and shorter than the message cue.
 export function playArrive() {
-  play([[523.25, 0, 0.09, 0.035]], "triangle");
+  playCue("arrive");
 }
 
 // ---- the voice-room soundboard ----
-// Six effects built from oscillators and noise, honoring the file's vow: there
-// are no audio files in this app and there must not be. On the wire a
+// Six effects built from oscillators and noise, synthesized live rather than
+// shipped as files like the cues above, because of how they travel. On the wire a
 // soundboard press is a ~30-byte trigger on the room's voice topic; every
 // client synthesizes the sound LOCALLY from the same recipe — nothing to
 // download, nothing to cache, and an airhorn arrives as fast as a heartbeat.
@@ -1037,8 +910,7 @@ export function playSfxTrigger(target) {
 }
 
 // Easter egg: the home button's logo is a Concorde, so hammering it flies one
-// past you. Synthesized like everything else here — there are no audio files in
-// this app and there must not be.
+// past you. Synthesized live, like the soundboard.
 //
 // It obeys the mute, and used to claim not to. The claim was that eight
 // deliberate clicks are a request for sound and staying silent there looks like
