@@ -43,6 +43,10 @@ import (
 // Keeping this layer free of any Wails or HTTP dependency is what lets the
 // identical UI run either as a native window or in a browser.
 type Bridge struct {
+	// The guilds' Discord bridges this computer runs (discordhost.go).
+	hostOnce sync.Once
+	dhost    *discordHost
+
 	ctx context.Context
 
 	// Fingerprint unlock (devslot.go). enrolUntil, wrapperID and
@@ -278,6 +282,9 @@ func (b *Bridge) Close() {
 // sessionEnded tells OnSessionEnd; mu is held. Every place that drops svc
 // calls it, so nothing the shell shows outlives the session.
 func (b *Bridge) sessionEnded() {
+	if b.dhost != nil {
+		b.dhost.stopAll()
+	}
 	b.clearVoiceSeats()
 	if b.OnSessionEnd != nil {
 		b.OnSessionEnd()
@@ -1264,6 +1271,8 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 		}
 	})
 	b.svc = svc
+	// The Discord bridges this computer runs start with the session.
+	go b.startHostedBridges(svc)
 	// A start-over confirmation was opened on the lock screen as it was before
 	// this unlock; it is for nothing now.
 	b.startOver = startOverTicket{}
@@ -5967,6 +5976,24 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.AdoptBridgeRoom(argStr(args, 0), argStr(args, 1), argBool(args, 2))
 	case "RecheckBridgeRoom":
 		return b.RecheckBridgeRoom(argStr(args, 0), argStr(args, 1), argInt(args, 2))
+	case "DiscordHostStatus":
+		return b.DiscordHostStatus(argStr(args, 0))
+	case "DiscordHostBegin":
+		return b.DiscordHostBegin(argStr(args, 0))
+	case "DiscordHostCheck":
+		return b.DiscordHostCheck(argStr(args, 0), argStr(args, 1))
+	case "DiscordHostServers":
+		return b.DiscordHostServers(argStr(args, 0))
+	case "DiscordHostRooms":
+		return b.DiscordHostRooms(argStr(args, 0), argStr(args, 1))
+	case "DiscordHostKeep":
+		return b.DiscordHostKeep(argStr(args, 0))
+	case "DiscordHostConnect":
+		return b.DiscordHostConnect(argStr(args, 0), argStr(args, 1))
+	case "DiscordConnectLine":
+		return b.DiscordConnectLine(argStr(args, 0), argStr(args, 1))
+	case "DiscordConnectRemote":
+		return b.DiscordConnectRemote(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	default:
 		if e2eDispatch != nil {
 			if v, ok, err := e2eDispatch(b, method, args); ok {

@@ -16,6 +16,10 @@ import (
 // ChildFlag is the argument that starts the binary as a bridge child.
 const ChildFlag = "--bridge-child"
 
+// ExitTokenRefused is the child's exit status when Discord refuses the
+// stored token: the app waits for a new one instead of starting it again.
+const ExitTokenRefused = 3
+
 // MaxLine bounds one line either way.
 const MaxLine = 1 << 20
 

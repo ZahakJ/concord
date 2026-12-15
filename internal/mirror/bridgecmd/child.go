@@ -28,10 +28,6 @@ import (
 // closes (the app quit, or stopped it) this process ends, so it never
 // outlives the app that supervises it.
 
-// ExitTokenRefused is the child's exit status when Discord refuses the
-// stored token: the supervisor waits for a new one instead of retrying.
-const ExitTokenRefused = 3
-
 // RunChild runs the child until stdin closes. It returns the exit status.
 func RunChild(env Env) int {
 	log.SetOutput(RedactWriter{os.Stderr})
@@ -40,7 +36,7 @@ func RunChild(env Env) int {
 	case err == nil, errors.Is(err, context.Canceled):
 		return 0
 	case errors.Is(err, ErrTokenRefused):
-		return ExitTokenRefused
+		return hostproto.ExitTokenRefused
 	}
 	log.Printf("bridge: %v", err)
 	return 1
