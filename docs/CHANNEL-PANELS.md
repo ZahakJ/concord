@@ -334,7 +334,10 @@ banned, may see the channel; and for a cell signed by a member account, that
 account is in the group, is not muted and may post in the channel. These are
 arrival-time checks, as they are for messages, and they are advisory in the
 same sense: they keep a muted member's new writes out, and the render rules
-above are what the panel's content finally rests on.
+above are what the panel's content finally rests on. Mute
+in particular is advisory for cells: a muted member with a modified client can
+still have its cells taken by anyone who syncs from it. Rendering does not ask
+it.
 
 ---
 
@@ -502,6 +505,11 @@ person": `PanelCreate`, `PanelConfigure`, `PanelRemoveItem`, `PanelDelete`.
 target is a panel anchor. The read calls (`Panel`, `PanelItemVersions`) are
 open.
 
+The bot mark is asked when a pin or delete arrives, and the answer is
+recorded: a device that has not folded the mark yet applies a marked bot's
+delete of an anchor, and if that device is a sync host its tombstone spreads.
+That is the standing of `mayPin` and of every delete, not something panels add.
+
 The bridge refusals stop an honest binary. A modified one is stopped by the
 receivers, which is where the table at the top of this section is enforced.
 
@@ -612,7 +620,10 @@ A panel anchor from an account that is a bot in fact but unmarked is a panel.
 
 ## 10. Older builds
 
-A build that predates panels:
+A build from 0.65.0 that predates panels (builds at 0.63.1 or older are not
+supported peers: they store each `panel_cell` frame as a row, and the state
+floor of 0.69.15 already cuts them off from upgrades, so no compatibility work
+is done for them):
 
 - shows the anchor as a message: the text the creator's client wrote, then
   the literal marker. The text is a sentence, for example *"Panel: Projects.
@@ -1143,3 +1154,18 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
   the rest. A resume point is dropped as soon as an answer from that peer does
   not name its panel.
 - **The receive limiter is one table per guild.**
+
+### After slices 5–7
+
+- **The config is read through a frozen v1 parser** (`ParseConfig`): exact
+  keys, `title`, `open`, `group` and `allow` with today's checks; a v1 field
+  of the wrong type voids the config; every later field (`w` in phase 2) is
+  decoded on its own and one that fails is ignored by itself. `name` and
+  `feed` inside an allow entry are advisory in the same way. A golden list of
+  accepted and refused bodies (`TestConfigGolden`) is what later builds keep.
+- **The envelope is frozen by a golden table** (`TestEnvelopeGolden`). A later
+  kind takes the 4 KiB cap and never another.
+- **An unverified row is not an anchor.**
+- **A panel stands while its owner does.** Rendering asks that the anchor's
+  author is a member of the guild now and not banned; otherwise the anchor is
+  drawn as the text it is.
