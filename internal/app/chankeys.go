@@ -827,7 +827,7 @@ var accessKinds = map[string]bool{
 	"channel_access": true, "bot_mark": true, "ban": true, "unban": true,
 	"remove_member": true, "readmit": true, "role_assign": true,
 	"role_upsert": true, "role_delete": true, "transfer_owner": true, "claim_heir": true,
-	"thread_bind": true, "thread_unbind": true,
+	"thread_bind": true, "thread_unbind": true, "bot_access": true,
 }
 
 // govHead is this node's access head for a guild: the hash of the newest op

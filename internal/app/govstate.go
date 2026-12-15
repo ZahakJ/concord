@@ -199,6 +199,17 @@ type GuildState struct {
 	// still counts as a bot, a held unmark is no decision.
 	Held     map[string]ChanACL
 	HeldBots map[string]bool
+	// BotAccess is the guild's bot_access record of this reign (botaccess.go),
+	// nil with none; BotAccessVer the version its op carried. HeldBotAccess
+	// is an earlier reign's record the current owner has not signed again,
+	// or, while the owner is unverified or disputed and the log names a
+	// record, a deny with no grants. While a record is held and none of this
+	// reign is folded, no bot passes the gate (BOT-ACCESS.md §3.3 rule 4).
+	// Records are never mutated after parse, so copies share them.
+	BotAccess        *BotAccessRec
+	BotAccessVer     int64
+	HeldBotAccess    *BotAccessRec
+	heldBotAccessVer int64
 	// handovers are the transfer_owner and claim_heir ops the fold applied,
 	// in order: what the service pins on first sight (review O2).
 	handovers []govOp
@@ -707,7 +718,7 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if !fprRe.MatchString(o.Target) || o.Name == "" {
 			return false
 		}
-	case "channel_access", "bot_mark", "thread_bind", "thread_unbind":
+	case "channel_access", "bot_mark", "thread_bind", "thread_unbind", "bot_access":
 		return st.applyChanAccessOp(cur, signer, o)
 	default:
 		// An op type this build does not know folds to nothing, and says so.
