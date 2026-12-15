@@ -420,6 +420,13 @@ func resetDataIn(dataDir string) error {
 	if err := os.RemoveAll(largeFilesDir(dataDir)); err != nil {
 		left = append(left, "files")
 	}
+	// The Discord bridges this computer ran for the account's guilds, each a
+	// profile of its own under bridges/<guild id>: the guild's id in its
+	// name, the bridge's remembered peers in plaintext, downloads in flight,
+	// and a bot token sealed under a passphrase that went with the database.
+	if err := os.RemoveAll(hostedBridgesDir(dataDir)); err != nil {
+		left = append(left, "bridges")
+	}
 	// The linked-device marker goes last, and only once everything else is
 	// gone. It is the certificate saying "the account key signed FOR this
 	// device key". The device key does not survive here — the next unlock
@@ -458,6 +465,10 @@ func resetDataIn(dataDir string) error {
 	}
 	return nil
 }
+
+// hostedBridgesDir is where the app keeps the profiles of the bridge
+// children it runs (internal/bridge/discordhost.go).
+func hostedBridgesDir(dataDir string) string { return filepath.Join(dataDir, "bridges") }
 
 // syncDataDir is identity.SyncDir, a variable so a test can see it run.
 var syncDataDir = identity.SyncDir

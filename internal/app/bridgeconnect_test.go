@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -84,5 +86,27 @@ func TestConnectDiscordEndToEnd(t *testing.T) {
 	in.Space = "1301234567890777779"
 	if _, err := a.StartBridge(g.ID, in); err == nil || !strings.Contains(err.Error(), "already connected") {
 		t.Fatalf("a second server: %v", err)
+	}
+}
+
+// Erasing the account from the device takes the bridges it hosted with it:
+// nothing under bridges/ (a guild's id, the bridge's peers, its sealed
+// token) is left for whoever has the machine next.
+func TestEraseRemovesHostedBridges(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "bridges", "g1")
+	if err := os.MkdirAll(filepath.Join(home, "bridge-tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"keystore.json", "concord.db", "hosted", filepath.Join("bridge-tmp", "x")} {
+		if err := os.WriteFile(filepath.Join(home, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := resetDataIn(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "bridges")); !os.IsNotExist(err) {
+		t.Fatalf("bridges/ outlived the erase: %v", err)
 	}
 }
