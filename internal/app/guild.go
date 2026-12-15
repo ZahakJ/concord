@@ -3056,15 +3056,6 @@ type guildMeta struct {
 	// storyDel: the author's signed retraction of one of their stories —
 	// signed for the same reason the story itself is.
 	StoryDel *storyDelete `json:"storyDel,omitempty"`
-
-	// profile: an owner's signed word that the sender is their agent, and an
-	// owner's stamp voiding their older grants (agentlink.go). Older builds
-	// neither send nor read them.
-	Agent      *AgentGrant `json:"agent,omitempty"`
-	AgentEpoch *AgentEpoch `json:"agentEpoch,omitempty"`
-	// AgentEpochs: other owners' stamps this member passes on, so a revoked
-	// tag dies where its owner is absent. Each carries its own signature.
-	AgentEpochs []AgentEpoch `json:"agentEpochs,omitempty"`
 }
 
 // applyProfileMeta is the receive half of a gossiped profile announce. Its own
@@ -3093,9 +3084,6 @@ func (s *Service) applyProfileMeta(guildID, actor string, m guildMeta) {
 	if m.Bot {
 		s.noteDeclaredBot(actor)
 		s.autoMarkBot(guildID, actor, false)
-	}
-	if s.learnAgentLink(actor, m.Bot, m.Agent, m.AgentEpoch, m.AgentEpochs) {
-		s.emitGuildUpdate() // the member list shows whose agent it is
 	}
 	s.keepProfileRecord(actor, profileFromFrame(m), m.ProfileSeal)
 }
@@ -3219,10 +3207,6 @@ func (s *Service) publishProfile(guildID string, force bool) bool {
 	}
 	meta := profileFrame(s.selfWireProfile(), s.id.Fingerprint())
 	meta.ProfileSeal = s.profileSealFor(profileFromFrame(meta))
-	// Part of the payload, so a new grant or stamp counts as a change below
-	// and is announced once.
-	meta.Agent, meta.AgentEpoch = s.ownAgentLink()
-	meta.AgentEpochs = s.relayedAgentEpochs()
 	payload, _ := json.Marshal(meta)
 	// The nickname rides along, so it is part of what "unchanged" means.
 	nick := s.NickOf(guildID, s.id.Fingerprint())

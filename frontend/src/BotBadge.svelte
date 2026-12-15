@@ -6,13 +6,27 @@
   //
   // `claimed`: the account says it is a bot and no moderator has marked it.
   // Shown only where someone could mark it; outlined and quieter, with a "?".
-  let { claimed = false, title = "" } = $props();
+  //
+  // `owner` / `ownerName`: the guild owner's mark says the bot is theirs (an
+  // agent they paired; the mark can name nobody else), so the pill reads
+  // "Bot · <owner>".
+  import { botOwnerLabel } from "./lib/agentbadge.js";
+  let { claimed = false, title = "", owner = "", ownerName = "" } = $props();
+  const whose = $derived(claimed ? null : botOwnerLabel(owner, ownerName));
   const tip = $derived(
-    title || (claimed ? "Says it is a bot; not marked. Mark it from its menu." : "Bot — marked by the guild's moderators"),
+    title ||
+      whose?.title ||
+      (claimed ? "Says it is a bot; not marked. Mark it from its menu." : "Bot — marked by the guild's moderators"),
   );
 </script>
 
-<span class="bot-badge" class:claimed role="img" aria-label={claimed ? "Says it is a bot" : "Bot"} title={tip}>
+<span
+  class="bot-badge"
+  class:claimed
+  role="img"
+  aria-label={claimed ? "Says it is a bot" : whose ? `Bot of ${whose.name}` : "Bot"}
+  title={tip}
+>
   <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
     <path d="M6 1.4v1.8" />
     <circle cx="6" cy="1.3" r="0.7" class="fill" />
@@ -20,7 +34,7 @@
     <circle cx="4.5" cy="6.5" r="0.85" class="fill" />
     <circle cx="7.5" cy="6.5" r="0.85" class="fill" />
   </svg>
-  <span class="t">Bot{#if claimed}?{/if}</span>
+  <span class="t">Bot{#if claimed}?{:else if whose}&nbsp;· {whose.name}{/if}</span>
 </span>
 
 <style>
@@ -57,6 +71,10 @@
     stroke: none;
   }
   .t {
+    /* The owner's name makes the pill long; it gives way before the row does. */
+    max-width: 14em;
+    overflow: hidden;
+    text-overflow: ellipsis;
     /* The word sits optically centred on the pill: the x-height, not the
        ascenders, decides where the eye puts the middle. */
     transform: translateY(0.2px);

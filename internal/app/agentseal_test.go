@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
-	"github.com/ZahakJ/concord/internal/identity"
 )
 
 // REVIEW-1849 F1: a sealed pairing DM stays closed after the agent is
@@ -80,71 +79,41 @@ func TestAgentSealLearnedFromOwnDevicesOnly(t *testing.T) {
 	}
 }
 
-// F6: a stamp counts whoever passes it on, for an owner whose grant we hold;
-// a passed-on stamp for an owner we know nothing of is not kept.
-func TestAgentStampRelayed(t *testing.T) {
-	owner, bot, relayer, nobody := mustID(t), mustID(t), mustID(t), mustID(t)
-	viewer := recordService(t, mustID(t))
-	g := signAgentGrant(owner, bot.Fingerprint(), 1000)
-	viewer.applyProfileMeta("g", bot.Fingerprint(), botFrame(t, bot, &g))
-
-	stamp, stray := signAgentEpoch(owner, 2000), signAgentEpoch(nobody, 2000)
-	m := ownerFrame(t, relayer, nil)
-	m.AgentEpochs = []AgentEpoch{stray, stamp}
-	viewer.applyProfileMeta("g", relayer.Fingerprint(), overWire(t, m))
-	if viewer.AgentOwner(bot.Fingerprint()) != "" {
-		t.Fatal("a relayed stamp did not void the grant")
-	}
-	viewer.agentMu.Lock()
-	_, kept := viewer.agentsLocked().epochs[nobody.Fingerprint()]
-	viewer.agentMu.Unlock()
-	if kept {
-		t.Fatal("a relayed stamp of an owner we hold no grant from was kept")
-	}
-	// And the viewer passes it on in turn.
-	if r := viewer.relayedAgentEpochs(); len(r) != 1 || identity.FingerprintOf(r[0].Owner) != owner.Fingerprint() {
-		t.Fatalf("relayed = %+v", r)
-	}
-}
-
-// F5: another device of the account revokes an agent it did not pair (the
-// grant is the account's), and a revoke re-grants every agent the account
-// keeps, not only this device's.
-func TestAgentRevokeFromAnyDevice(t *testing.T) {
+// F5: a revoke on another device of the account closes the seal, and that
+// takes the agent off this device's list too, though this device paired it.
+func TestAgentRevokedOnAnotherDevice(t *testing.T) {
 	me := mustID(t)
 	dev := recordService(t, me)
-	paired, kept, gone := mustID(t), mustID(t), mustID(t)
-	g1 := signAgentGrant(me, paired.Fingerprint(), 1000)
-	g2 := signAgentGrant(me, kept.Fingerprint(), 1000)
-	old := signAgentGrant(me, gone.Fingerprint(), 500)
-	stamp := signAgentEpoch(me, 900) // another device already revoked "gone"
-	dev.applyProfileMeta("g", paired.Fingerprint(), botFrame(t, paired, &g1))
-	dev.applyProfileMeta("g", kept.Fingerprint(), botFrame(t, kept, &g2))
-	dev.applyProfileMeta("g", gone.Fingerprint(), botFrame(t, gone, &old))
-	dev.applyProfileMeta("g", me.Fingerprint(), ownerFrame(t, me, &stamp))
-
-	if err := dev.RevokeAgent(mustID(t).Fingerprint()); err != errNotOurAgent {
-		t.Fatalf("revoking a stranger = %v", err)
-	}
-	if err := dev.RevokeAgent(gone.Fingerprint()); err != errNotOurAgent {
-		t.Fatalf("revoking an already-voided agent = %v", err)
-	}
-	// No pairing DM on this device: the stamp still goes out, and says so.
-	_ = dev.RevokeAgent(paired.Fingerprint())
-	if dev.AgentOwner(paired.Fingerprint()) != "" {
-		t.Fatal("the agent another device paired was not revoked")
+	bot, kept := mustID(t), mustID(t)
+	dev.guilds = map[string]*domain.Guild{
+		"pair":  {ID: "pair", Kind: "dm", OwnerID: []byte(me.PublicKey())},
+		"pair2": {ID: "pair2", Kind: "dm", OwnerID: []byte(me.PublicKey())},
 	}
 	dev.agentMu.Lock()
 	a := dev.agentsLocked()
-	fresh, ok := a.grants[kept.Fingerprint()]
-	nb := a.epochs[me.Fingerprint()].NotBefore
-	_, regranted := a.grants[gone.Fingerprint()]
+	a.list = append(a.list,
+		OwnedAgent{Fingerprint: bot.Fingerprint(), Guild: "pair", Channel: "pairc", Since: 1},
+		OwnedAgent{Fingerprint: kept.Fingerprint(), Guild: "pair2", Channel: "pair2c", Since: 2})
 	dev.agentMu.Unlock()
-	if !ok || fresh.At < nb || !fresh.valid() {
-		t.Fatal("an agent the account keeps was not given a fresh grant")
+	dev.sealAgentPairing("pair", bot.Fingerprint())
+	dev.sealAgentPairing("pair2", kept.Fingerprint())
+	if got := dev.Agents(); len(got) != 2 {
+		t.Fatalf("Agents = %+v, want both", got)
 	}
-	if regranted && a.grants[gone.Fingerprint()].At >= nb {
-		t.Fatal("an agent revoked earlier was re-granted")
+	// Another device of ours revoked bot: its agent_seal says nobody.
+	dev.learnAgentSeal("pair", me.Fingerprint(), "")
+	got := dev.Agents()
+	if len(got) != 1 || got[0].Fingerprint != kept.Fingerprint() {
+		t.Fatalf("Agents after a revoke elsewhere = %+v, want only the kept one", got)
+	}
+	if _, ours := dev.ourAgent(bot.Fingerprint()); ours {
+		t.Fatal("a revoked agent is still ours")
+	}
+	if err := dev.RevokeAgent(bot.Fingerprint()); err != errNotOurAgent {
+		t.Fatalf("revoking it again = %v", err)
+	}
+	if !dev.pairingClosedTo("pair", bot.Fingerprint()) {
+		t.Fatal("a revoked agent's pairing DM still admits it")
 	}
 }
 
@@ -195,12 +164,19 @@ func TestAgentPairingCodeDeadAfterRevokeAndCancel(t *testing.T) {
 	if _, err := stranger.JoinViaInvite(code); err == nil {
 		t.Fatal("a stranger joined an approved agent's sealed pairing DM")
 	}
-	// And that device can revoke it (F5): it finds the pairing DM itself.
+	// It knows the agent by the seal (F5).
+	if got := owner.Agents(); len(got) != 1 || got[0].Fingerprint != bot.Fingerprint() || got[0].Guild != gid {
+		t.Fatalf("Agents from the seal = %+v", got)
+	}
+	// And that device can revoke it: it finds the pairing DM itself.
 	if err := owner.RevokeAgent(bot.Fingerprint()); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	if _, err := stranger.JoinViaInvite(code); err == nil {
 		t.Fatal("a stranger joined a revoked agent's pairing DM with its old code")
+	}
+	if got := owner.Agents(); len(got) != 0 {
+		t.Fatalf("a revoked agent is still listed: %+v", got)
 	}
 	// Kept for the agent to read its revoke from history, out of sight.
 	owner.mu.RLock()

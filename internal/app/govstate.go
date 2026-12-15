@@ -182,6 +182,10 @@ type GuildState struct {
 	// BotDecided holds every account a bot_mark op has named, either way: a
 	// moderator's decision, which a bot's own declaration never overrides.
 	BotDecided map[string]bool
+	// BotOwners: a marked bot -> the owner who marked it as their own bot
+	// (the op's Name was the signer's own fingerprint). What draws "Bot ·
+	// <owner>" (agentlink.go). It never outlives the mark or the reign.
+	BotOwners map[string]string
 	// ThreadBinds: thread channel id -> the parents signed thread_bind ops
 	// tie it to (chanaccess.go). A thread may be read only by who may read
 	// every parent it has, by record or by binding.
@@ -242,6 +246,7 @@ func newGuildState() GuildState {
 		ChanAccess:  map[string]ChanACL{},
 		Bots:        map[string]bool{},
 		BotDecided:  map[string]bool{},
+		BotOwners:   map[string]string{},
 		ThreadBinds: map[string][]threadBind{},
 		Held:        map[string]ChanACL{},
 		HeldBots:    map[string]bool{},
