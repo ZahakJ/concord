@@ -438,7 +438,24 @@ func TestPanelAuthorityAtRender(t *testing.T) {
 		_ = d.syncGuildFromPeer(gid, a.host.PeerID())
 		return titles(t, d, ch, anchorID) == "b1" && d.IsMarkedBot(gid, bFpr)
 	}, "the late joiner never caught up from a")
-	want, _, _ := a.PanelView(ch, anchorID)
+	// A panel stands while its owner does: banned, its owner's panel is drawn
+	// as its anchor text on every node.
+	aAnchor, err := a.SendMessage(ch, panelAnchorText, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Service{owner, b} {
+		s := s
+		waitUntil(t, 30*time.Second, func() bool { _, ok, _ := s.PanelView(ch, aAnchor.ID); return ok }, "a's panel never stood")
+	}
+	if err := owner.BanMember(gid, a.id.Fingerprint(), "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Service{owner, b, d} {
+		s := s
+		waitUntil(t, 30*time.Second, func() bool { _, ok, _ := s.PanelView(ch, aAnchor.ID); return !ok }, "a banned owner's panel still stands")
+	}
+	want, _, _ := b.PanelView(ch, anchorID)
 	got, _, _ := d.PanelView(ch, anchorID)
 	wj, _ := json.Marshal(want)
 	gj, _ := json.Marshal(got)
