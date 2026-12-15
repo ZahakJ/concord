@@ -3848,12 +3848,17 @@
     min-height: 0;
   }
   /* The overlay's place: over the conversation's right edge, below the header
-     (the panel paints its own lifted surface). */
+     and ABOVE the composer (the panel paints its own lifted surface). It used
+     to run to the bottom of the window, which in a desktop window too narrow
+     to dock it put the panel over the composer's send row and the right half
+     of the input. --composer-h is the composer's live height (Composer.svelte
+     publishes it, and removes it where there is no composer, such as a forum
+     board), so the panel ends where the composer begins as the draft grows. */
   .insp-slot.overlay {
     position: absolute;
     top: var(--header-h);
     right: 0;
-    bottom: 0;
+    bottom: var(--composer-h, 0px);
     width: min(var(--insp-w), calc(100% - var(--rail-w) - var(--sb-w)));
     z-index: var(--z-raised);
   }
