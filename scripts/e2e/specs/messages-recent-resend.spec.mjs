@@ -81,7 +81,11 @@ async function carolSends(world, alice, carol, twoChannels = [], into = "general
 async function checkResent(assert, bashir, ch2, msg, src, expect) {
   const got = tokens(msg.content);
   assert.equal(got.length, 1, "one attachment in the re-sent message");
-  const t = got[0];
+  await checkToken(assert, bashir, ch2, got[0], src, expect);
+}
+
+// One re-sent attachment token: sealed again, opened in guild Two only.
+async function checkToken(assert, bashir, ch2, t, src, expect) {
   assert.notEqual(t.blob, src.blob, "a new blob, not the first conversation's");
   assert.notEqual(t.key, src.key, "a new key, not the first conversation's");
   const opened = t.type === "attach" ? await bashir.rpc("FetchAttachment", ch2, t.blob, t.key, "png") : await bashir.rpc("FetchFile", ch2, t.blob, t.key, "application/pdf");
@@ -250,13 +254,17 @@ test("phone: the + sheet's Recent row stages several picks, and both go out seal
   await capture(a, "phone-staged");
   await a.send("both again");
 
+  // Two picks and the text go as one message, an album (08e8273a).
   const msgs = async () => (await bashir.messages(ch2.id)).filter((m) => tokens(m.content).length);
-  await waitFor(async () => (await msgs()).length === 2, { timeout: 60000, message: "Bashir to receive both" });
+  await waitFor(async () => (await msgs()).some((m) => tokens(m.content).length === 2), { timeout: 60000, message: "Bashir to receive both as one message" });
   const got = await msgs();
-  const picMsg = got.find((m) => m.content.includes("concord://attach/"));
-  const pdfMsg = got.find((m) => m.content.includes("concord://file/"));
-  assert.ok(picMsg && pdfMsg, "one picture and one file");
-  await checkResent(assert, bashir, ch2.id, picMsg, picTok, dataUrl(pic));
-  await checkResent(assert, bashir, ch2.id, pdfMsg, pdfTok, dataUrl(PDF, "application/pdf"));
+  assert.equal(got.length, 1, "both picks arrive as one message");
+  assert.ok(got[0].content.includes("both again"), "the text rides with the files");
+  const toks = tokens(got[0].content);
+  const picT = toks.find((t) => t.type === "attach");
+  const pdfT = toks.find((t) => t.type === "file");
+  assert.ok(picT && pdfT, "one picture and one file");
+  await checkToken(assert, bashir, ch2.id, picT, picTok, dataUrl(pic));
+  await checkToken(assert, bashir, ch2.id, pdfT, pdfTok, dataUrl(PDF, "application/pdf"));
   assert.equal(a.errors.length, 0, `page errors: ${a.errors.join(" | ")}`);
 });
