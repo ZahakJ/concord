@@ -42,7 +42,16 @@ func RunChild(env Env) int {
 	return 1
 }
 
+// ErrNoChildHome: the child was started without a directory of its own.
+var ErrNoChildHome = errors.New("the bridge child runs only in the directory the app names in CONCORD_HOME")
+
 func runChild(env Env, in io.Reader, out io.Writer) error {
+	// The app always names the bridge's directory. Without it this would
+	// open the default profile, the owner's own, as a bot: refused before a
+	// line is read, whoever started the binary this way.
+	if os.Getenv("CONCORD_HOME") == "" {
+		return ErrNoChildHome
+	}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64*1024), hostproto.MaxLine)
 	if !sc.Scan() {

@@ -1661,8 +1661,10 @@ live path at the paced rate.
 **[SR] The bridge child.** The desktop app (and the web build) starts *its
 own binary* with the single argument `--bridge-child`, checked first in
 `main` before any install step, window or profile, with `CONCORD_HOME` set
-to `<profile>/bridges/<guild id>/` and `CONCORD_PASSPHRASE` removed from its
-environment. The bridge code (`internal/mirror/bridgecmd`) is therefore
+to `<profile>/bridges/<guild id>/` and `CONCORD_PASSPHRASE` and
+`CONCORD_PASSPHRASE_FILE` removed from its environment. Started any other
+way, without `CONCORD_HOME`, the child mode stops before it reads a line: it
+never opens the default profile, which is the owner's. The bridge code (`internal/mirror/bridgecmd`) is therefore
 linked into the app's binary; it runs only in that mode, and the import
 rule now reads: `internal/discord` only from `discordnet`,
 `discordnet` only from `bridgecmd` and `cmd/concord`, `bridgecmd` only from
@@ -1686,7 +1688,13 @@ token's last four, never the token; every line the child writes, on stdout
 and stderr, passes the token redactor, and the parent logs the child's
 stderr through a second token-shape filter, for what a crash prints past
 the logger. The page clears the field once the token is checked and has no
-copy afterwards. All the methods are human-only (`botrpc.go`).
+copy afterwards. The parent takes what the child answers by its shape and
+nothing more (`cleanEvent`): a problem code, ids that are Discord ids, a
+channel kind from the list, names cut to length and drawn as text, no icon
+hash. The invite link is made in the parent from the application id, with
+`permissions=66560` and `scope=bot`; a link the child sends is dropped. A
+line longer than the bound, on either pipe, is passed over and the reading
+goes on. All the methods are human-only (`botrpc.go`).
 
 **[SR] Naming the bridge.** No pairing code on the same computer. The
 owner's device mints an invite code and hands it to the child in `keep`;
@@ -1703,7 +1711,10 @@ which the owner chose to name.
 **[SR] Supervision.** The app starts each hosted bridge at unlock (every
 `bridges/<guild id>` directory whose token was kept, with a passphrase in the store; a wizard left before that starts nothing) and stops it
 at lock and quit by closing its stdin; a child whose stdin closes ends, so
-none outlives its app. A child that dies is started again after 1 second,
+none outlives its app, and one that has not ended ten seconds after a stop
+is killed. Once the session has ended nothing starts until the next unlock.
+Erasing the account from the device kills the children at once and removes
+`bridges/` with the rest of the account's data. A child that dies is started again after 1 second,
 doubling to 5 minutes, back to 1 second once it ran ten minutes. A token
 Discord refuses stops the mirror but not the child, which waits for a new
 one: **Replace token** on the status page sends `check` and `keep` again
@@ -1730,7 +1741,10 @@ Tests: `TestApplicationAndServers`, `TestInviteLinkPermissionsExact`,
 `TestSetupWrongServer`, `TestChildBadToken`, `TestChildWrongServer`,
 `TestChildRunnerStopsReported`, `TestHostRestartsDeadChild`,
 `TestHostTokenRefusedStops`, `TestHostAskAndStop`, `TestHostTokenNeverLogged`,
-`TestChildEnvIsolated`, `TestDiscordHostOwnerOnly`,
+`TestChildEnvIsolated`, `TestChildNeedsItsOwnHome`, `TestHostTakesChildByShape`,
+`TestHostSurvivesLongLine`, `TestHostKillsDeafChild`,
+`TestHostStartsNothingAfterSessionEnd`, `TestHostKillAllForErase`,
+`TestEraseRemovesHostedBridges`, `TestDiscordHostOwnerOnly`,
 `TestStartBridgeOwnerOnly`, `TestConnectDiscordEndToEnd`, the guild
 settings gate in `guildnav.test.mjs`, and the frames of
 `shots-connect-discord.spec.mjs`.

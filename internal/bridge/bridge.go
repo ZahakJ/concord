@@ -1272,6 +1272,7 @@ func (b *Bridge) startLocked(cfg appsvc.Config) error {
 	})
 	b.svc = svc
 	// The Discord bridges this computer runs start with the session.
+	b.host().open()
 	go b.startHostedBridges(svc)
 	// A start-over confirmation was opened on the lock screen as it was before
 	// this unlock; it is for nothing now.
