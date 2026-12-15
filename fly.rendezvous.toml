@@ -24,6 +24,10 @@ primary_region = "iad"
   # relay refuses private/loopback peers (SSRF guard). Clients that can't reach
   # the relay simply fall back to a direct call.
   CONCORD_TURN_PORT = "3478"
+  # STUN responder (cmd/rendezvous/stun.go): gives callers their public address
+  # without asking a third party. fly delivers UDP only on fly-global-services.
+  CONCORD_STUN_PORT = "3478"
+  CONCORD_STUN_LISTEN = "fly-global-services"
   # GIF search proxy (see cmd/rendezvous/gifsearch.go). Off until a key is set:
   # with none, peers are simply told it is unavailable, which the picker explains.
   # The provider is pluggable because hardcoding one burned us — Google
@@ -83,21 +87,15 @@ primary_region = "iad"
     port = 443
     handlers = ["tls", "http"]
 
-# STUN responder (see cmd/rendezvous/stun.go): OFF until you turn it on. It is
-# what lets two callers behind home routers connect directly without the app
-# asking a third party for their addresses. To enable it, uncomment this block
-# and add to [env] above:
-#   CONCORD_STUN_PORT = "3478"
-#   CONCORD_STUN_LISTEN = "fly-global-services"   # fly delivers UDP only there
-# UDP on fly needs a dedicated IPv4 (fly ips allocate-v4). NOT tested on fly by
-# whoever wrote this block: after deploying, send a STUN Binding request to
-# <your-app>.fly.dev:3478 from outside and check that it is answered.
-#
-# [[services]]
-#   internal_port = 3478
-#   protocol = "udp"
-#   [[services.ports]]
-#     port = 3478
+# STUN responder on UDP 3478 (env above). UDP on fly needs a dedicated IPv4
+# (fly ips allocate-v4). Tested on fly 2026-12-15: a Binding request to
+# <your-app>.fly.dev:3478 is answered with the caller's mapped address, and
+# GET /turn lists stun:<host>:3478.
+[[services]]
+  internal_port = 3478
+  protocol = "udp"
+  [[services.ports]]
+    port = 3478
 
 # TURN relay: DISABLED on this host, deliberately. The design assumed the
 # relay could bridge its two TCP allocations internally; measured against the
