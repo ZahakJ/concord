@@ -1516,6 +1516,15 @@ export class VoiceMesh {
       if (pc.signalingState === "stable" && pc.remoteDescription) peer.everStable = true;
     };
     const negotiate = async () => {
+      // An offer being made, or one on the table, is already the offer.
+      // restartIce() fires negotiationneeded while _renegotiate is making its
+      // own ICE-restart offer. Two offers set back to back get two answers:
+      // the first answer lands on the second offer, the two ends then hold
+      // different ICE credentials, and one side connects while the other
+      // checks for good. That was a call heard one way only after a reload
+      // and Rejoin, whose member relay arrived and restarted ICE. A need
+      // raised meanwhile is raised again once the state is stable.
+      if (peer.makingOffer || pc.signalingState !== "stable") return;
       try {
         peer.makingOffer = true;
         // Created explicitly (rather than the implicit setLocalDescription())

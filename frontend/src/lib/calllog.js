@@ -65,17 +65,19 @@ export function errToken(err) {
 }
 
 // throttled wraps send so a storm of events (a flapping connection) costs at
-// most `burst` calls per second.
+// most `burst` calls per second. Candidates are counted apart from the rest:
+// one connection gathers seventeen or more in its first half second, and
+// sharing one budget, they used up the second in which the same connection
+// went checking, connected and complete. A real log (2026-12-15) held four
+// connections and not one state change of any of them.
 export function throttled(send, burst = 20, now = () => Date.now()) {
-  let windowStart = 0;
-  let n = 0;
+  const windows = new Map(); // "cand" | "rest" -> { start, n }
   return (kind, fields) => {
     const t = now();
-    if (t - windowStart >= 1000) {
-      windowStart = t;
-      n = 0;
-    }
-    if (++n > burst) return;
+    const key = kind === "ice.candidate" ? "cand" : "rest";
+    let w = windows.get(key);
+    if (!w || t - w.start >= 1000) windows.set(key, (w = { start: t, n: 0 }));
+    if (++w.n > burst) return;
     try {
       Promise.resolve(send(kind, fields)).catch(() => {});
     } catch {}

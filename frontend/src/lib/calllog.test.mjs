@@ -35,6 +35,13 @@ test("a storm of events is held to a burst a second", () => {
   t = 1000;
   log("pc.state", {});
   assert.equal(sent.length, 4);
+  // A burst of candidates does not use up the second's state changes.
+  const seen = [];
+  const log2 = throttled((k) => seen.push(k), 3, () => 5000);
+  for (let i = 0; i < 10; i++) log2("ice.candidate", {});
+  log2("ice.state", {});
+  log2("pc.state", {});
+  assert.deepEqual(seen, ["ice.candidate", "ice.candidate", "ice.candidate", "ice.state", "pc.state"]);
   // A send that throws or rejects never reaches the caller.
   const bad = throttled(() => {
     throw new Error("x");
