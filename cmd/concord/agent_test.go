@@ -146,7 +146,7 @@ func startAgent(t *testing.T, c agentConfig, before ...domain.Message) *agentHar
 		members: map[string][]string{"pair": {"SELF", "OWNER"}, "g1": {"SELF", "OWNER", "ALICE"}, "own": {"SELF"}},
 	}}
 	c.Owner, c.Guild, c.Channel = "OWNER", "pair", "pairc"
-	h := &agentHarness{t: t, svc: svc, rt: &echoRuntime{}, home: privateDir(t), done: make(chan error, 1), t0: time.Now()}
+	h := &agentHarness{t: t, svc: svc, rt: &echoRuntime{}, home: privateTestDir(t), done: make(chan error, 1), t0: time.Now()}
 	h.a = newAgent(svc, h.home, c, h.rt)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -649,7 +649,7 @@ func TestAgentRuntimeFailure(t *testing.T) {
 
 // Pairing refuses any directory that is not an agent's own.
 func TestClaimAgentHome(t *testing.T) {
-	fresh := privateDir(t)
+	fresh := privateTestDir(t)
 	if _, err := claimAgentHome(fresh); err != nil {
 		t.Fatalf("an empty directory was refused: %v", err)
 	}
@@ -657,7 +657,7 @@ func TestClaimAgentHome(t *testing.T) {
 		t.Fatalf("a claimed, unpaired directory was refused: %v", err)
 	}
 
-	person := privateDir(t)
+	person := privateTestDir(t)
 	if _, _, err := identity.LoadOrCreate(filepath.Join(person, "keystore.json"), "pass"); err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestClaimAgentHome(t *testing.T) {
 		t.Fatal("pairing wrote into a person's profile directory")
 	}
 
-	paired := privateDir(t)
+	paired := privateTestDir(t)
 	if err := saveAgentConfig(paired, agentConfig{Owner: "OWNER", Granted: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +677,7 @@ func TestClaimAgentHome(t *testing.T) {
 	}
 
 	// Paired but never approved: it has no owner yet, and may start over.
-	waiting := privateDir(t)
+	waiting := privateTestDir(t)
 	if err := saveAgentConfig(waiting, agentConfig{Owner: "OWNER", Guild: "pair"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1028,9 +1028,9 @@ func TestLocalRuntime(t *testing.T) {
 	}
 }
 
-// privateDir is a temporary directory only its owner may use, as an agent's
+// privateTestDir is a temporary directory only its owner may use, as an agent's
 // home must be (checkAgentHome): t.TempDir follows the umask.
-func privateDir(t *testing.T) string {
+func privateTestDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {

@@ -77,7 +77,7 @@ func TestAgentEndToEnd(t *testing.T) {
 	if c.Owner != owner.Fingerprint() {
 		t.Fatalf("the agent took %q for its owner, want %q", c.Owner, owner.Fingerprint())
 	}
-	home := privateDir(t)
+	home := privateTestDir(t)
 	rt := &echoRuntime{}
 	a := newAgent(agentSvc, home, c, rt)
 	done := make(chan error, 1)
