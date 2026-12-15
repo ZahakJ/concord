@@ -481,8 +481,12 @@ would stop working if the rule simply arrived.
 
 ### 6.2 New guilds
 
-A guild created by a build that has the feature signs `bot_access` with
-"deny" at creation. With no marked bot it seals nothing and costs nothing.
+Decided by the owner: opt-in only. A new guild signs nothing at creation,
+and no build makes deny the default anywhere. Bots read as any member does
+until the guild's owner signs a `bot_access` record that turns deny on, and
+the existing per-channel "keep bots out" rule of a restricted channel goes
+on working as it does today. Nothing in the mechanism depends on deny being
+the default: with no record, rule 3 of §3.3 passes everyone.
 
 ### 6.3 Old clients
 
@@ -788,8 +792,10 @@ they are online.
 
 ## 11. Open questions for the owner
 
-1. **New guilds: deny from creation?** Recommended: yes. It costs nothing
-   until the first bot.
+1. **New guilds: deny from creation?** Decided: no, opt-in only. Bots act
+   like any member in every channel, with the exceptions the owner makes:
+   the per-channel "keep bots out" rule, and a `bot_access` record the
+   owner signs for the guild. No build signs one by default (§6.2).
 2. **Offer "every channel" at all?** It keeps a trusted bot working with
    no upkeep, and it is today's behaviour for that bot, including in
    channels made later. Recommended: keep it, as an explicit per-bot
