@@ -27,6 +27,9 @@
   import { S, activeGuild, refreshGuilds, refreshRightPanel, flash, memberByFpr, openGuildPage } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { plural } from "../lib/plural.js";
+  import Switch from "../Switch.svelte";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
+  import { draftOf, setChannel, toWire, changes, reasonText } from "../lib/botaccess.js";
 
   let { channel, onClose, onDirty } = $props();
   const gid = activeGuild()?.id || S.activeGuildId;
@@ -125,6 +128,37 @@
   const marked = $derived(preview?.bots || current?.bots || []);
   const unmarked = $derived((S.members || []).filter((m) => m.declaresBot && !m.bot && !m.isSelf));
   const canMark = $derived(!!activeGuild()?.isOwner);
+
+  // Bots that read this channel (docs/BOT-ACCESS.md §5): the gate's answer
+  // for each marked bot, from ChannelAccess. The owner, with the guild's bot
+  // rule on, lets one in or out from here too: the same record the Bots page
+  // edits, signed after a confirmation that says what changes.
+  const readers = $derived(current?.botReaders || []);
+  let botRule = $state(null); // BotAccess, loaded when there are bots to show
+  let botAsk = $state(null); // { fpr, on, said, wire }
+  $effect(() => {
+    if (readers.length && !botRule) api.botAccess(gid).then((v) => (botRule = v)).catch(() => {});
+  });
+  const botToggles = $derived(!!botRule?.canEdit && !!botRule?.record?.deny);
+  function askBot(r) {
+    const d = draftOf(botRule.record, null);
+    setChannel(d, r.fingerprint, channel.id, !r.canRead);
+    const wire = toWire(d);
+    const said = changes(botRule.record, d, nameOf, () => channel.name);
+    botAsk = { fpr: r.fingerprint, on: !r.canRead, said, wire };
+  }
+  async function signBot() {
+    const ask = botAsk;
+    botAsk = null;
+    try {
+      await api.setBotAccess(gid, ask.wire, botRule.version, false);
+      botRule = await api.botAccess(gid);
+      current = await api.channelAccess(gid, channel.id);
+      flash(ask.on ? `${nameOf(ask.fpr)} reads #${channel.name} from now on` : `${nameOf(ask.fpr)} no longer reads #${channel.name}`, "success");
+    } catch (err) {
+      flash(err);
+    }
+  }
 
   async function mark(fpr) {
     try {
@@ -426,7 +460,7 @@
     <div class="sum-ic"><Icon name={restricting ? "lock" : "globe"} size={18} /></div>
     <div class="sum-body">
       <p class="sum-line">
-        <strong>{sentence(view)}</strong>
+        <strong>{sentence(view)}</strong>{#if current?.sealed && !current?.restricted && view.m === "open"}<span class="sub">{" except the bots not chosen for it"}</span>{/if}
         can see <span class="chan">#{channel.name}</span>
       </p>
       {#if preview}
@@ -524,6 +558,26 @@
     {/if}
   </section>
 
+  {#if readers.length}
+    <section class="bot-readers" aria-label="Bots that read this channel">
+      <h4 class="sub-h">Bots that read this channel</h4>
+      {#each readers as r (r.fingerprint)}
+        <div class="bot-row">
+          <span class="bot-ico"><Icon name="bot" size={16} /></span>
+          <span class="bot-txt">
+            <strong>{r.name}</strong>
+            <span class="muted">{r.canRead ? "Reads it" : "Can't read it"} · {reasonText(r.reason)}</span>
+          </span>
+          {#if botToggles && r.reason !== "channel rule" && r.reason !== "every channel"}
+            <button class="bot-sw" role="switch" aria-checked={r.canRead} aria-label={`${r.name} reads #${channel.name}`} onclick={() => askBot(r)}>
+              <Switch on={r.canRead} />
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </section>
+  {/if}
+
   <details class="enforced">
     <summary><Icon name="shield" size={14} /> What is enforced</summary>
     <ul>
@@ -556,6 +610,16 @@
       <button class="primary" disabled={!changed} onclick={() => (reviewing = true)}>Review…</button>
     {/if}
   </div>
+{/if}
+
+{#if botAsk}
+  <ConfirmDialog
+    title={botAsk.on ? `Let ${nameOf(botAsk.fpr)} read #${channel.name}?` : `Stop ${nameOf(botAsk.fpr)} reading #${channel.name}?`}
+    body={botAsk.said.join(" ") + " Signed with your key and checked on every member's device."}
+    confirmLabel={botAsk.on ? "Let it read" : "Stop it reading"}
+    onConfirm={signBot}
+    onClose={() => (botAsk = null)}
+  />
 {/if}
 
 <style>
@@ -1006,6 +1070,43 @@
 
   .enforced {
     border-top: 1px solid var(--hairline);
+  }
+  .bot-readers {
+    border-top: 1px solid var(--hairline);
+    padding: var(--sp-2) 0;
+  }
+  .bot-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 44px;
+  }
+  .bot-ico {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-3);
+    color: var(--text-muted);
+  }
+  .bot-txt {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    font-size: var(--fs-ui);
+  }
+  .bot-txt .muted {
+    font-size: var(--fs-small);
+  }
+  .bot-sw {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    background: transparent;
+    padding: 6px 0 6px 6px;
   }
   .enforced summary {
     display: flex;

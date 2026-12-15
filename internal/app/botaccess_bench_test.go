@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -137,5 +138,46 @@ func BenchmarkAudienceSeal1KB(b *testing.B) {
 		if _, _, _, err := chanseal.OpenAudience(k, "g", f); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// One human leave at N = 50, 500 and 2,000 with two audiences in use: the
+// time to mint both keys for the members who remain, and the bytes of the
+// two grants as they go on the wire.
+func BenchmarkAudienceLeave(b *testing.B) {
+	for _, n := range []int{50, 500, 2000} {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			g := newBenchGuild(b, n+1, 10)
+			g.roster = g.roster[:n] // the leaver is gone from the roster
+			_, minter, _ := ed25519.GenerateKey(rand.Reader)
+			var bytes int
+			for b.Loop() {
+				bytes = 0
+				seen := map[string]bool{}
+				for _, ch := range g.chans {
+					if !g.st.GatedIn(ch, "") {
+						continue
+					}
+					aud := audienceID("g", g.st.audienceBots(ch, ""))
+					if seen[aud] {
+						continue
+					}
+					seen[aud] = true
+					set := g.st.AllowedSetIn(ch, "", g.roster)
+					rs := make([]chanseal.Recipient, len(set))
+					for i, f := range set {
+						rs[i] = chanseal.Recipient{Fingerprint: f, AccountKey: g.keys[f]}
+					}
+					k, _ := chanseal.NewKey()
+					gr, err := chanseal.MintAudience(k, "g", aud, rs, minter, time.Now().Unix(), "")
+					if err != nil {
+						b.Fatal(err)
+					}
+					raw, _ := json.Marshal(gr)
+					bytes += len(raw)
+				}
+			}
+			b.ReportMetric(float64(bytes)/1024, "grantKB")
+		})
 	}
 }
