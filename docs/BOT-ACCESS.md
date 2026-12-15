@@ -906,7 +906,7 @@ What the code does where the text above left a choice, or where it differs.
 - **The unprotected flag** is kept in a table of its own rather than a
   column, so message rows keep the layout the secure-delete scrub is
   measured against.
-- **Review, before merge.** Three changes. (1) A grant for an audience
+- **Review, before merge.** Four changes. (1) A grant for an audience
   this node's fold does not have is kept only if it wraps a key to this
   account, names no more recipients than twice the roster and a small
   slack, and at most eight such grants are held per guild, the oldest
@@ -918,7 +918,12 @@ What the code does where the text above left a choice, or where it differs.
   that starts waiting starts a catch-up, at most one per guild in ten
   seconds. A grant is published once, so a device that was offline when
   a key was minted used to read every message under it up to a minute
-  late, by history sync, for as long as that key stayed in use. (3) §2.2
+  late, by history sync, for as long as that key stayed in use. (3) The
+  first copy of a member's profile, when it comes from a third party's
+  sync answer, no longer carries that party's word that the member is a
+  bot. The sender rule leaves an undecided declared bot out of every key,
+  so under the rule one member could cut a person off from the messages
+  of every device it reached first. (4) §2.2
   and §6.4 said more than is true about traffic on per-channel topics and
   about what an old build serves; both now state the limit.
 - **Known and left.** A member with a modified client can seal a message
