@@ -481,6 +481,11 @@
   $effect(() => {
     if (S.modal && panelOpen) untrack(() => dockEv("openModal"));
   });
+  // ...and so does Select: the pick bar takes the composer's place, and an
+  // emoji panel left under it would type into the hidden draft.
+  $effect(() => {
+    if (pick.on && panelOpen) untrack(() => dockEv("reset"));
+  });
 
   // Publish the composer's height as --composer-h, so the toast stack can sit
   // ABOVE it instead of on top of it. Toasts were pinned to the bottom-right

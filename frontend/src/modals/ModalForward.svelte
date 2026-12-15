@@ -35,6 +35,11 @@
     }
   }
 
+  // How many of `messages` have gone; a retry after a failure part way
+  // carries on from there rather than sending the first ones twice.
+  let sent = 0;
+  let sentTo = "";
+
   let query = $state("");
   let busy = $state(false);
 
@@ -76,7 +81,10 @@
     busy = true;
     try {
       if (items) await sendItems(dest.id);
-      else if (messages) for (const m of messages) await forwardMessage(m, dest.id);
+      else if (messages) {
+        if (sentTo !== dest.id) [sent, sentTo] = [0, dest.id];
+        for (; sent < messages.length; sent++) await forwardMessage(messages[sent], dest.id);
+      }
       else await forwardMessage(message, dest.id);
       await jumpToChannel(dest.id);
       onClose();

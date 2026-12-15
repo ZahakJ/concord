@@ -132,7 +132,7 @@
   import { rectOf, viewport } from "./lib/place.js";
   import { addReminder } from "./lib/scheduled.svelte.js";
   import { longpress, haptic } from "./lib/touch.js";
-  import { pick, startPick, togglePick, rangePick } from "./lib/msgpick.svelte.js";
+  import { pick, startPick, togglePick, addPick, rangePick } from "./lib/msgpick.svelte.js";
   import { holdKeyboard, keepInView } from "./lib/kbfocus.js";
   import { PERM, has } from "./lib/perms.js";
   import {
@@ -190,13 +190,13 @@
     e.preventDefault();
     e.stopPropagation();
     if (m.deleted) return;
-    if (e.shiftKey && pick.anchor) rangePick(m, S.messages);
+    if (e.shiftKey && pick.anchor) rangePick(m);
     else togglePick(m);
   }
   function rowMenu(e) {
     if (!picking) return messageMenu(e);
     e.preventDefault?.();
-    if (!m.deleted) togglePick(m);
+    if (!m.deleted) addPick(m);
   }
 
   // Touch device? Drives which gesture owns the context menu (see the .msg div).
@@ -1387,7 +1387,7 @@
       // Space or Enter ticks the focused row; every other letter stands down.
       if (e.key === " " || e.key === "Enter") {
         e.preventDefault();
-        if (e.shiftKey && pick.anchor) rangePick(m, S.messages);
+        if (e.shiftKey && pick.anchor) rangePick(m);
         else togglePick(m);
       }
       return;
@@ -2116,12 +2116,18 @@
   /* Select mode (lib/msgpick.svelte.js): every row wears an empty ring on its
      end edge, a picked one fills it and takes the accent wash. The hover bar
      stands down; a tap on the row is a tick now, not its buttons. */
+  /* Nothing inside a picked row answers a touch: a video would play, an
+     embed's iframe would swallow the tap, a photo or a reaction pill would
+     raise its own sheet. Every press lands on the row, which ticks it. No
+     text selection either, or a shift-click would smear one across the run. */
   .msg.picking {
     cursor: pointer;
     padding-right: 34px;
+    user-select: none;
+    -webkit-user-select: none;
   }
-  .msg.picking :global(*) {
-    cursor: pointer;
+  .msg.picking > :global(*) {
+    pointer-events: none;
   }
   .msg.picked,
   :global(:root[data-theme]) .msg.picked {

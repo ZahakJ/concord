@@ -4,6 +4,7 @@
   // pick is on, so every shell (desktop, phone, Pocket's embed) gets the same
   // bar where the thumb already is.
   import Icon from "./Icon.svelte";
+  import KitSelectBar from "./lib/kit/SelectBar.svelte";
   import { S, nameFor, clockOpts, appLocale, flash } from "./lib/state.svelte.js";
   import { pick, pickCount, endPick } from "./lib/msgpick.svelte.js";
   import { formatPicked } from "./lib/cleancopy.js";
@@ -59,12 +60,15 @@
   async function copy() {
     const list = picked();
     if (!list.length) return endPick();
-    const opts = { dateStyle: "short", timeStyle: "short", ...clockOpts() };
+    // The time as the feed shows it; the date only when it is not today.
+    const today = new Date().toDateString();
     const text = formatPicked(list, {
       nameOf: (m) => (m.kind === "guest" ? m.senderName || "Guest" : nameFor(m.sender, m.senderName)),
       timeOf: (t) => {
         const d = new Date(t);
-        return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(appLocale(), opts);
+        if (Number.isNaN(d.getTime())) return "";
+        const opts = { ...(d.toDateString() === today ? {} : { dateStyle: "short" }), timeStyle: "short", ...clockOpts() };
+        return d.toLocaleString(appLocale(), opts);
       },
     });
     if (await writeClipboard(text)) {
@@ -84,64 +88,31 @@
   }
 </script>
 
-<div class="pick-bar" role="toolbar" aria-label="Selected messages">
-  <button class="pb-btn pb-cancel" onclick={endPick} aria-label="Cancel selection">
-    <Icon name="close" size={18} />
-  </button>
-  <span class="pb-count" role="status" aria-live="polite">{count} selected</span>
-  <button class="pb-btn" onclick={copy} disabled={!count}>
-    <Icon name="copy" size={16} /><span>Copy</span>
-  </button>
-  <button class="pb-btn" onclick={forward} disabled={!count}>
-    <Icon name="forward" size={16} /><span>Forward</span>
-  </button>
+<!-- The kit's select-mode bar (close, count), with this mode's two verbs. -->
+<div class="pick-bar">
+  <KitSelectBar {count} onClose={endPick}>
+    <button class="k-act pb-act" onclick={copy} disabled={!count}>
+      <Icon name="copy" size={16} /><span>Copy</span>
+    </button>
+    <button class="k-act pb-act" onclick={forward} disabled={!count}>
+      <Icon name="forward" size={16} /><span>Forward</span>
+    </button>
+  </KitSelectBar>
 </div>
 
 <style>
+  /* The kit bar runs edge to edge in a panel; here it sits where the
+     composer was, so it gets the composer's inset and ground. */
   .pick-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
     margin: 0 var(--sp-3) var(--sp-3);
-    padding: 6px 8px;
-    min-height: 48px;
+    padding: 0 var(--sp-2);
     border-radius: var(--radius-md, 10px);
     background: var(--bg-elevated, var(--bg-1));
-    border: 1px solid var(--border);
   }
-  .pb-count {
-    flex: 1;
-    font-weight: 600;
-    font-size: var(--fs-ui);
-    font-variant-numeric: tabular-nums;
-  }
-  .pb-btn {
+  .pb-act {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 36px;
-    padding: 0 12px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-0);
-    color: var(--text);
-    border: 1px solid var(--border);
-    font-size: var(--fs-ui);
     cursor: pointer;
-  }
-  .pb-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .pb-cancel {
-    padding: 0;
-    width: 36px;
-    justify-content: center;
-    background: transparent;
-    border-color: transparent;
-  }
-  @media (pointer: fine) {
-    .pb-btn:not(:disabled):hover {
-      background: var(--accent-soft);
-    }
   }
 </style>
