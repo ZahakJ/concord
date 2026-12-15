@@ -134,7 +134,7 @@
           {/if}
         </div>
         <span class="muted small">
-          {#if head?.synced}{head.synced} · {/if}{owner ? hostLine : `via ${bridgeName}`}
+          {#if head?.synced}{head.synced}{" · "}{/if}{owner ? hostLine : `via ${bridgeName}`}
         </span>
       </div>
       {#if owner && policy.state !== "off"}
@@ -223,7 +223,7 @@
       </label>
       {#if runsHere && host.problem !== "token-invalid" && !replacing}
         <div class="field inline">
-          <span>Bot token{#if host.last4} <span class="muted">ending {host.last4.replace("…", "")}</span>{/if}</span>
+          <span>Bot token{#if host.last4}{" "}<span class="muted">ending {host.last4.replace("…", "")}</span>{/if}</span>
           <button class="quiet" onclick={() => (replacing = true)}>Replace…</button>
         </div>
       {/if}
