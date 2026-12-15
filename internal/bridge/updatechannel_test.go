@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
+	"github.com/ZahakJ/concord/internal/version"
 )
 
 // The update channel. Stable never sees a prerelease; Dev takes the newest of
@@ -382,5 +384,54 @@ func TestChannelFileOnlyDevMeansDev(t *testing.T) {
 	}
 	if err := setUpdateChannel("nightly", "v1.0.0"); err == nil {
 		t.Fatal("an unknown channel was accepted")
+	}
+}
+
+// Review 37, S1. From 0.69.15 the stored MLS group state is in a form that
+// v0.69.14 and earlier cannot load. A device that has run such a build never
+// installs one below it, by Back to stable or by any other resolve, and is
+// told why; below the line, and above it, nothing changes.
+func TestNothingInstallsBelowTheMLSStateFloor(t *testing.T) {
+	f := newFeed(t)
+	onChannel(t, channelDev)
+
+	step := func(name, cur, latest string, want bool) {
+		t.Helper()
+		f.latest = rel(latest, false, "concord-linux-amd64-"+latest)
+		v := checkBackToStable(cur, "")
+		if v.Available != want {
+			t.Errorf("%s: %s back to %s: available=%v, want %v", name, cur, latest, v.Available, want)
+		}
+		if !want && crossesStateFloor(cur, latest) && !strings.Contains(v.Refused, "0.69.14") {
+			t.Errorf("%s: refused without saying why: %+v", name, v)
+		}
+	}
+	step("a 0.69.15 dev build onto 0.69.14", "v0.69.15-dev.2", "v0.69.14", false)
+	step("a 0.70 dev build onto 0.69.14", "v0.70.0-dev.1", "v0.69.14", false)
+	step("a 0.69.15 dev build onto 0.69.15", "v0.69.15-dev.2", "v0.69.15", true)
+	step("a 0.70 dev build onto 0.69.15", "v0.70.0-dev.1", "v0.69.15", true)
+	step("a 0.69.14 dev build onto 0.69.13: below the line, as before", "v0.69.14-dev.1", "v0.69.13", true)
+
+	// The RPC the page calls answers with the reason as an error.
+	f.latest = rel("v0.69.14", false, "concord-linux-amd64-v0.69.14")
+	old := version.Version
+	t.Cleanup(func() { version.Version = old })
+	version.Version = "v0.69.15-dev.2"
+	b := &Bridge{ctx: context.Background()}
+	if _, err := b.CheckBackToStable(); err == nil || !strings.Contains(err.Error(), "0.69.15") {
+		t.Fatalf("CheckBackToStable onto v0.69.14: err %v", err)
+	}
+
+	// The install path refuses whatever resolved the build, and says why.
+	run, ok := b.beginUpdate(true)
+	if !ok {
+		t.Fatal("could not begin an update run")
+	}
+	b.runUpdate(run, func() (UpdateView, error) {
+		return UpdateView{Available: true, Current: version.Version, Latest: "v0.69.14",
+			Download: "https://example.invalid/dl/x", Asset: "concord-linux-amd64-v0.69.14"}, nil
+	})
+	if st := b.UpdateState(); st.Phase != "error" || !strings.Contains(st.Error, "0.69.14") {
+		t.Fatalf("an install below the state floor was not refused: %+v", st)
 	}
 }

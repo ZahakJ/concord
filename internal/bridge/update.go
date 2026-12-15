@@ -152,6 +152,27 @@ type UpdateView struct {
 	Channel string `json:"channel"`
 	// Downgrade marks a BackToStable target older than the running build.
 	Downgrade bool `json:"downgrade,omitempty"`
+	// Refused says why a build that was found may not be installed here (it
+	// predates a change to what this device keeps on disk). Empty otherwise.
+	Refused string `json:"refused,omitempty"`
+}
+
+// mlsStateFloor is the first build whose stored MLS group state an older
+// build cannot read: 0.69.15 stopped keeping each epoch's encryption secret
+// (review 37, S1), and a state converted to the new form does not load in
+// v0.69.14 or earlier. A device running this build or a later one, dev
+// builds of 0.69.15 included, has converted its groups, so no path of the
+// updater may install anything below it there: every group the device had
+// touched would be unreadable until it was re-added.
+const mlsStateFloor = "v0.69.15-dev.1"
+
+// errBelowStateFloor is what the user is told when that is asked for.
+var errBelowStateFloor = errors.New("Concord 0.69.14 and earlier cannot read the encrypted conversations this version has stored (their format changed in 0.69.15). Going back would leave them unreadable there, so this device stays on this build until a newer release")
+
+// crossesStateFloor reports whether installing target over cur would go from
+// a build that stores the new MLS state to one that cannot read it.
+func crossesStateFloor(cur, target string) bool {
+	return !semverLess(cur, mlsStateFloor) && isSemver(cur) && semverLess(target, mlsStateFloor)
 }
 
 // ghRelease is the part of a GitHub release the updater reads.
@@ -287,7 +308,11 @@ func checkChannel(cur, ch string) UpdateView {
 // explicit word; everything after the choice (the asset binding, the
 // signature, the checksum) is the same as for any update.
 func (b *Bridge) CheckBackToStable() (UpdateView, error) {
-	return checkBackToStable(version.Version, channelFloor()), nil
+	v := checkBackToStable(version.Version, channelFloor())
+	if v.Refused != "" {
+		return v, errors.New(v.Refused)
+	}
+	return v, nil
 }
 
 // backToStableFloor is the lowest release Back to stable may install on a dev
@@ -329,6 +354,11 @@ func checkBackToStable(cur, floor string) UpdateView {
 	min, ok1 := backToStableFloor(cur, floor)
 	tag, ok2 := parseSemver(r.TagName)
 	if !ok1 || !ok2 || tag.Less(min) {
+		return none
+	}
+	if crossesStateFloor(cur, r.TagName) {
+		none.Latest = r.TagName
+		none.Refused = errBelowStateFloor.Error()
 		return none
 	}
 	v := viewOf(cur, channelStable, r)
