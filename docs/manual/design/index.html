@@ -1882,6 +1882,18 @@ client shows it as unverified beside the timestamp, because the name on it is
 the serving member's claim and not a proof. Refusing unsigned messages outright
 becomes possible only once the field is everywhere, and that is a later
 decision, not this one.</p>
+<p>What can be refused now is refused. Every build since 0.58 signs every message,
+so an account's unsigned messages all come before its first signed one. A
+device keeps, per account, the date of the earliest message it has seen that
+account sign, on either lane. An unsigned message that another member serves
+under that account's name, dated on or after that, is not history and is
+dropped, as the live lane drops an unsigned frame from an account it has seen
+signing. What is still stored and marked is what could be honest: a message
+dated before the account began to sign, or under a key never seen signing. A
+marked message is never news whatever date it carries. It raises no
+notification, mentions nobody, is in no inbox, and reaches no bot as a new
+message. The date on it is the serving member's to choose, and all it buys is
+a marked line in the past.</p>
 <h3 id="113-attachments"><a class="anchor" href="#113-attachments" aria-hidden="true">#</a>11.3 Attachments</h3>
 <p>Images and files never travel inline. Each is sealed with a fresh random key,
 content-addressed by the SHA-256 of its <em>ciphertext</em>, and referenced from the

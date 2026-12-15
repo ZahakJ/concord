@@ -17,3 +17,10 @@ for (const c of cases.rows) {
   }
 }
 console.log(`mention: ${cases.rows.length} cases agree with the core's table`);
+
+// An unsigned copy from another member's history addresses nobody: the core
+// refuses it a mention too (MentionReasons, review §40 N3).
+for (const content of ["hey @ada, look", "@everyone the release is out", "calling @Moderator now"]) {
+  const m = { kind: "", sender: "OTHR 1111", content, unverified: true };
+  assert.equal(mentionsSelf(m, { self: cases.self, name: cases.name, roles: () => cases.roles }), false, content);
+}

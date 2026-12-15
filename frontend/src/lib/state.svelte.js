@@ -2429,6 +2429,9 @@ export function alertWordIn(m) {
   if (!S.alertWords.length) return "";
   if (m.kind !== "" && m.kind !== "guest") return "";
   if (m.sender === S.identity.fingerprint) return "";
+  // An unsigned copy from another member's history alerts nobody, as it
+  // mentions nobody (lib/mention.js); the inbox leaves it out too.
+  if (m.unverified) return "";
   return matchedAlertWord(m.content, S.alertWords);
 }
 

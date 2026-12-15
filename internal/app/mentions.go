@@ -72,7 +72,9 @@ func mentionReasons(body, kind string, mirrored, fromSelf bool, selfName string,
 // A channel this account may not read addresses it with nothing: a ping there
 // is meant for the people who can see it.
 func (s *Service) MentionReasons(m domain.Message) []string {
-	if m.Deleted || m.Expired || !strings.Contains(m.Content, "@") {
+	// m.Unverified: a row another member served with nothing proving who
+	// wrote it speaks for nobody, so it calls nobody (unsignedrule.go).
+	if m.Deleted || m.Expired || m.Unverified || !strings.Contains(m.Content, "@") {
 		return nil
 	}
 	self := s.id.Fingerprint()

@@ -12,6 +12,9 @@ export function mentionsSelf(m, { self, name, roles }) {
   // Discord, to Discord's members (DISCORD-BRIDGE 6.1). Any origin counts,
   // honoured or not.
   if (m.origin || m.mirror) return false;
+  // Nor does an unsigned copy from another member's history: nothing proves
+  // who wrote it (the core's MentionReasons says the same).
+  if (m.unverified) return false;
   // @everyone / @here ping every member, but ONLY a real member may wield
   // them. A guest is chat-scoped; their message is relayed under the host's
   // key, so without this guard a guest typing "@everyone" would ping the

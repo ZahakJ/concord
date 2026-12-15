@@ -90,6 +90,15 @@ Notes:
 - History is not reported: neither what arrives by sync nor anything sent more
   than a few minutes before the bot started. A bot does not answer week-old
   commands on restart.
+- A message is reported once. The bot remembers the last 131,072 message ids
+  it has seen, and when it lets one go, nothing sent before that message is
+  reported again, so a reaction on an old command never brings the command
+  back as new. A message dated more than a few minutes ahead of now is not
+  reported either.
+- A message that arrives by catch-up with no signature is history whatever
+  date it carries, so it is never a `message` event. The core also refuses
+  such a row outright when it names an account that signs and is dated since
+  that account began to.
 - `sender` is the authenticated identity, with two exceptions that the event
   marks. `unverified` is set on a message that reached the bot through
   another member's catch-up with no signature on it: `sender` is then that

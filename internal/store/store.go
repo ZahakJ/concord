@@ -2278,6 +2278,20 @@ func (s *Store) PropsFor(guildID, fingerprint string, fprOf func(sender []byte) 
 	return tally[fingerprint], nil
 }
 
+// FirstSignedSent reports when the earliest message held that carries its
+// sender's signature was sent (UnixNano). It reads every row, and is asked
+// once per account (app/unsignedrule.go).
+func (s *Store) FirstSignedSent(sender []byte) (int64, bool, error) {
+	var at sql.NullInt64
+	err := s.rd().QueryRow(
+		`SELECT MIN(sent) FROM messages WHERE sender = ? AND sig IS NOT NULL AND unverified = 0 AND deleted = 0 AND sent > 0`,
+		sender).Scan(&at)
+	if err != nil {
+		return 0, false, err
+	}
+	return at.Int64, at.Valid, nil
+}
+
 // MessageByID loads a single message (with reactions) for post-reaction refresh.
 func (s *Store) MessageByID(id string) (domain.Message, bool, error) {
 	if err := s.failAt(OpReadMessage); err != nil {
@@ -2470,7 +2484,9 @@ func (s *Store) InboxCandidates(self []byte, terms []string, beforeNano, afterNa
 		}
 	}
 
-	where := `m.deleted = 0 AND m.kind = '' AND m.sender <> ? ` + "AND m.id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1)"
+	// m.unverified = 0: a row nobody proved (it came unsigned through another
+	// member's history) addresses nobody, by name, by reply or by alert word.
+	where := `m.deleted = 0 AND m.kind = '' AND m.unverified = 0 AND m.sender <> ? ` + "AND m.id NOT IN (SELECT message_id FROM hidden_messages WHERE hidden = 1)"
 	args := []any{self}
 	if afterNano > 0 {
 		where += ` AND m.sent > ?`
