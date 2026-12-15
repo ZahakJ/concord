@@ -114,6 +114,9 @@ type syncRequest struct {
 	// Panels: this build takes panel cells, and holds these (panelsync.go).
 	PanelsOK bool                 `json:"pno,omitempty"`
 	Panels   map[string]panelHave `json:"pn,omitempty"`
+	// PanelSkip: panels whose cells this requester dropped from this
+	// responder's last answers for want of the anchor; not to be sent again.
+	PanelSkip []string `json:"pskip,omitempty"`
 }
 
 // syncMarks is the marked half of a request.
@@ -194,6 +197,12 @@ type syncPayload struct {
 	// should keep, at most panelCutMax (panelsync.go).
 	Cells    []panel.Cell `json:"cells,omitempty"`
 	PanelCut []string     `json:"pcut,omitempty"`
+	// SealedCells: a restricted channel's cells, sealed under its key; the
+	// grant that opens it rides in Grants.
+	SealedCells map[string][]byte `json:"scells,omitempty"`
+	// servedBy: the account whose MLS leaf encrypted this payload, as
+	// openSyncSealed judges restricted rows by. Not on the wire.
+	servedBy string
 	// Space names the responder's change numbering, and Through says, per
 	// channel, how far through it this payload reached (see syncMarks). Sent
 	// only to a requester that keeps marks; absent from older responders.
@@ -362,8 +371,9 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	if req.PanelsOK {
 		used, _ := json.Marshal(payload)
 		var more bool
-		payload.Cells, payload.PanelCut, more = s.servePanelCells(guild, src.reqFpr, req.Panels, syncSealedCap-len(used)-4096)
-		if more {
+		var sealed map[string][]panel.Cell
+		payload.Cells, sealed, payload.PanelCut, more = s.servePanelCells(guild, src.reqFpr, req.Panels, req.PanelSkip, syncSealedCap-len(used)-4096)
+		if s.sealPanelCells(guild.ID, &payload, sealed) || more {
 			truncated = true
 		}
 	}
@@ -939,13 +949,15 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 		// difference instead of rebuilding the whole guild (syncdigest.go).
 		// Recomputed each round: the last round's answer is exactly what must
 		// not come back again.
+		have, skip := s.panelSyncHave(guild, p)
 		reqBytes, _ := json.Marshal(syncRequest{
 			GuildID: guildID, Epoch: epoch, Since: cur.since,
 			Have:       s.syncDigestFor(guildID, guild, time.Now().Unix()),
 			Marks:      cur.marks,
 			OwnerChain: s.ownsGuild(guildID),
 			PanelsOK:   true,
-			Panels:     s.panelSyncHave(guild, p),
+			Panels:     have,
+			PanelSkip:  skip,
 		})
 		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 		ask := s.host.RequestSync
@@ -1069,7 +1081,7 @@ func (s *Service) syncGuildFromPeerOnce(guildID string, p peer.ID) error {
 			payloadOK, payload, failed = s.applySyncPayloadFrom(guildID, guild.GroupID, resp.Payload, s.presence(p).Fingerprint)
 			if payload != nil {
 				s.advanceSyncCursor(p, cur, payload, failed)
-				s.applySyncedCells(guildID, p, payload.Cells, payload.PanelCut)
+				s.applySyncedCells(guildID, p, payload.Cells, s.openPanelCells(guildID, payload, payload.servedBy), payload.PanelCut)
 			}
 		}
 		// Only a payload we could actually READ proves the ratchet is whole
@@ -1390,6 +1402,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	// Restricted channels: open what came sealed, refuse what came from a
 	// responder not allowed in the channel (chanlane.go).
 	s.openSyncSealed(guildID, &payload, accountFingerprintOf(dec.SenderID))
+	payload.servedBy = accountFingerprintOf(dec.SenderID)
 	anyNew := false
 	refused := 0
 	failed := map[string]bool{}

@@ -195,7 +195,7 @@ func (s *Service) admitPanelCell(guildID, channelID string, c panel.Cell, live b
 			return false, nil
 		}
 	}
-	stored, err := s.store.PutPanelCell(c, func(held panel.Cell) bool {
+	stored, err := s.store.PutPanelCell(c, panel.Tie(guildID, channelID, c), func(held panel.Cell) bool {
 		return panel.Beats(guildID, channelID, c, held)
 	})
 	if err != nil || !stored {

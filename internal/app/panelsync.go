@@ -8,6 +8,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/ZahakJ/concord/internal/chanseal"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/panel"
 )
@@ -31,9 +32,14 @@ import (
 // says under its author's signature how new it is, so any member may bring a
 // newer cell and nobody can bring an older one.
 //
-// Restricted channels are not served here yet: their cells reach members by
-// the live lane and the mailbox only, until they travel sealed under the
-// channel key as their rows do.
+// A restricted channel's panels are digested, served and pruned like any
+// other, but only between two devices that may both read the channel by this
+// device's fold, and its cells travel sealed under the channel key with the
+// grant that opens it, as its rows do (sealPanelCells, openPanelCells).
+//
+// A requester names the panels whose cells it dropped for want of their
+// anchor (its retention pruned an unpinned one, or it refused the row), and
+// the responder skips them, so they are not sent again on every pass.
 
 // panelHave is what the requester holds of one panel.
 type panelHave struct {
@@ -43,7 +49,7 @@ type panelHave struct {
 
 // panelSyncBudget bounds the cell bytes in one answer. The rest is cut and
 // asked for again.
-const panelSyncBudget = 192 << 10
+var panelSyncBudget = 192 << 10 // a var for tests only
 
 type panelResume struct {
 	mu    sync.Mutex
@@ -87,16 +93,118 @@ func (r *panelResume) settle(p peer.ID, cut map[string]bool) {
 	}
 }
 
-// panelSyncChannels are the channels of a guild whose panel cells travel by
-// sync: those not restricted.
-func (s *Service) panelSyncChannels(guild domain.Guild) []string {
-	var out []string
+// panelChan is one channel whose panels travel by sync to or from a peer.
+type panelChan struct {
+	id         string
+	restricted bool
+}
+
+// panelSyncChannels are the channels of a guild whose panel cells may pass
+// between this device and the account peerFpr: every channel the peer may
+// read, and a restricted one only when this device may read it too and its
+// key heads are clear, the condition its rows are served under.
+func (s *Service) panelSyncChannels(guild domain.Guild, peerFpr string) []panelChan {
+	self := s.id.Fingerprint()
+	var out []panelChan
 	for _, ch := range guild.Channels {
-		if !s.channelRestricted(guild.ID, ch.ID) {
-			out = append(out, ch.ID)
+		r := s.channelRestricted(guild.ID, ch.ID)
+		if !s.canSeeChannel(guild.ID, ch.ID, peerFpr) {
+			continue
 		}
+		if r && (!s.headsClear(guild.ID, ch.ID) || !s.canSeeChannel(guild.ID, ch.ID, self)) {
+			continue
+		}
+		out = append(out, panelChan{id: ch.ID, restricted: r})
 	}
 	return out
+}
+
+// panelDigest is the digest of what this device would serve of a panel. It
+// reads the ties stored beside the cells and asks standing of each register,
+// so no body but the config's is opened; a row from before the tie column
+// sends it to the slow path once.
+func (s *Service) panelDigest(guildID, ch, panelID string, owner []byte) (string, bool) {
+	regs, err := s.store.PanelTriples(panelID)
+	if err != nil {
+		return "", false
+	}
+	env := s.panelAdmitEnv(guildID, ch, owner, s.panelConfig(panelID, owner))
+	banned := map[string]bool{}
+	keep := regs[:0]
+	for _, r := range regs {
+		if len(r.Tie) == 0 {
+			cells, err := s.panelServable(guildID, ch, panelID, owner)
+			if err != nil {
+				return "", false
+			}
+			return panel.DigestOf(guildID, ch, cells), true
+		}
+		if panel.Standing(env, panel.Cell{Panel: panelID, Author: r.Author, Slot: r.Slot}) != nil {
+			continue
+		}
+		b, asked := banned[string(r.Author)]
+		if !asked {
+			b = s.isBanned(guildID, accountFingerprintOf(r.Author))
+			banned[string(r.Author)] = b
+		}
+		if !b {
+			keep = append(keep, r)
+		}
+	}
+	return panel.Digest(keep), true
+}
+
+// panelNoAnchor remembers, per peer and bounded, the panels whose cells this
+// device dropped from that peer's answer for want of the anchor (B4).
+type panelNoAnchor struct {
+	mu  sync.Mutex
+	ids map[string][]string // peer -> panel ids, oldest first
+}
+
+const (
+	panelNoAnchorPerPeer = 64
+	panelNoAnchorPeers   = 256
+)
+
+func (n *panelNoAnchor) add(p peer.ID, id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.ids == nil {
+		n.ids = map[string][]string{}
+	}
+	l := n.ids[string(p)]
+	for _, x := range l {
+		if x == id {
+			return
+		}
+	}
+	if l == nil && len(n.ids) >= panelNoAnchorPeers {
+		clear(n.ids)
+	}
+	if len(l) >= panelNoAnchorPerPeer {
+		l = l[1:]
+	}
+	n.ids[string(p)] = append(l, id)
+}
+
+// list returns p's remembered panels whose anchor is still not held, and
+// forgets the rest.
+func (n *panelNoAnchor) list(p peer.ID, held func(string) bool) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	l := n.ids[string(p)]
+	keep := l[:0]
+	for _, id := range l {
+		if !held(id) {
+			keep = append(keep, id)
+		}
+	}
+	if len(keep) == 0 {
+		delete(n.ids, string(p))
+		return nil
+	}
+	n.ids[string(p)] = keep
+	return append([]string(nil), keep...)
 }
 
 // panelServable returns the cells of a panel this device would serve now, in
@@ -127,28 +235,42 @@ func (s *Service) panelServable(guildID, ch, panelID string, owner []byte) ([]pa
 	return out, nil
 }
 
-// panelSyncHave builds the requester's half.
-func (s *Service) panelSyncHave(guild domain.Guild, p peer.ID) map[string]panelHave {
-	have := map[string]panelHave{}
-	for _, ch := range s.panelSyncChannels(guild) {
-		ids, err := s.store.PanelsWithCells(ch, panel.MaxPanelsSync)
+// panelSyncHave builds the requester's half: digests and resume points for
+// the panels it may exchange with p, and the panels it lacks the anchor of.
+// It first drops, in every channel, the cells that have lost their standing.
+func (s *Service) panelSyncHave(guild domain.Guild, p peer.ID) (map[string]panelHave, []string) {
+	for _, ch := range guild.Channels {
+		ids, err := s.store.PanelsWithCells(ch.ID, panel.MaxPanelsSync)
 		if err != nil {
 			continue
 		}
 		for _, id := range ids {
-			owner, ok := s.panelAnchor(guild.ID, ch, id)
+			if owner, ok := s.panelAnchor(guild.ID, ch.ID, id); ok {
+				s.prunePanel(guild.ID, ch.ID, id, owner)
+			}
+		}
+	}
+	have := map[string]panelHave{}
+	for _, ch := range s.panelSyncChannels(guild, s.presence(p).Fingerprint) {
+		ids, err := s.store.PanelsWithCells(ch.id, panel.MaxPanelsSync)
+		if err != nil {
+			continue
+		}
+		for _, id := range ids {
+			owner, ok := s.panelAnchor(guild.ID, ch.id, id)
 			if !ok {
 				continue
 			}
-			s.prunePanel(guild.ID, ch, id, owner)
-			cells, err := s.panelServable(guild.ID, ch, id, owner)
-			if err != nil {
-				continue
+			if d, ok := s.panelDigest(guild.ID, ch.id, id, owner); ok {
+				have[id] = panelHave{D: d, After: s.panelResume.get(p, id)}
 			}
-			have[id] = panelHave{D: panel.DigestOf(guild.ID, ch, cells), After: s.panelResume.get(p, id)}
 		}
 	}
-	return have
+	skip := s.panelMissing.list(p, func(id string) bool {
+		m, ok, err := s.store.MessageByID(id)
+		return err == nil && ok && !m.Deleted
+	})
+	return have, skip
 }
 
 func parseOrderKey(k string) ([]byte, uint16, bool) {
@@ -173,11 +295,12 @@ func parseOrderKey(k string) ([]byte, uint16, bool) {
 // so they are few and are counted.
 const panelCutMax = 16
 
-// servePanelCells is the responder's half: the cells the requester lacks, the
-// panels whose resume point it should keep (cut), and whether more is left
-// than this answer had room for. It serves only cells it would admit itself
-// now, so a config that has unlisted an author stops their cells spreading.
-func (s *Service) servePanelCells(guild domain.Guild, reqFpr string, have map[string]panelHave, budget int) (out []panel.Cell, cut []string, more bool) {
+// servePanelCells is the responder's half: the cells the requester lacks,
+// those of restricted channels apart by channel for sealing, the panels whose
+// resume point it should keep (cut), and whether more is left than this
+// answer had room for. It serves only cells it would admit itself now, so a
+// config that has unlisted an author stops their cells spreading.
+func (s *Service) servePanelCells(guild domain.Guild, reqFpr string, have map[string]panelHave, skip []string, budget int) (out []panel.Cell, sealed map[string][]panel.Cell, cut []string, more bool) {
 	left := min(budget, panelSyncBudget)
 	keep := func(id string) {
 		if len(cut) < panelCutMax {
@@ -185,25 +308,34 @@ func (s *Service) servePanelCells(guild domain.Guild, reqFpr string, have map[st
 			left -= len(id) + 3
 		}
 	}
-	for _, ch := range s.panelSyncChannels(guild) {
-		if !s.canSeeChannel(guild.ID, ch, reqFpr) {
-			continue
+	skipped := map[string]bool{}
+	for i, id := range skip {
+		if i == panelNoAnchorPerPeer {
+			break
 		}
-		ids, err := s.store.PanelsWithCells(ch, panel.MaxPanelsSync)
+		skipped[id] = true
+	}
+	for _, ch := range s.panelSyncChannels(guild, reqFpr) {
+		ids, err := s.store.PanelsWithCells(ch.id, panel.MaxPanelsSync)
 		if err != nil {
 			continue
 		}
 		for _, id := range ids {
-			owner, ok := s.panelAnchor(guild.ID, ch, id)
+			if skipped[id] {
+				continue
+			}
+			owner, ok := s.panelAnchor(guild.ID, ch.id, id)
 			if !ok {
 				continue
 			}
-			cells, err := s.panelServable(guild.ID, ch, id, owner)
-			if err != nil {
-				continue
-			}
 			h, asked := have[id]
-			if asked && h.After == "" && h.D == panel.DigestOf(guild.ID, ch, cells) {
+			if asked && h.After == "" {
+				if d, ok := s.panelDigest(guild.ID, ch.id, id, owner); ok && d == h.D {
+					continue
+				}
+			}
+			cells, err := s.panelServable(guild.ID, ch.id, id, owner)
+			if err != nil {
 				continue
 			}
 			if asked && h.After != "" {
@@ -229,11 +361,15 @@ func (s *Service) servePanelCells(guild domain.Guild, reqFpr string, have map[st
 				continue
 			}
 			for i, c := range cells {
-				if !panel.Verify(guild.ID, ch, c) {
+				if !panel.Verify(guild.ID, ch.id, c) {
 					continue
 				}
 				raw, _ := json.Marshal(c)
-				if len(raw)+1 > left {
+				cost := len(raw) + 1
+				if ch.restricted {
+					cost = cost*4/3 + 1 // sealed, then base64 in the payload
+				}
+				if cost > left {
 					more = true
 					if i > 0 || (asked && h.After != "") {
 						keep(id)
@@ -241,17 +377,92 @@ func (s *Service) servePanelCells(guild domain.Guild, reqFpr string, have map[st
 					left = 0
 					break
 				}
-				left -= len(raw) + 1
-				out = append(out, c)
+				left -= cost
+				if ch.restricted {
+					if sealed == nil {
+						sealed = map[string][]panel.Cell{}
+					}
+					sealed[ch.id] = append(sealed[ch.id], c)
+				} else {
+					out = append(out, c)
+				}
 			}
 		}
 	}
-	return out, cut, more
+	return out, sealed, cut, more
 }
 
-// applySyncedCells admits the cells a sync answer carried, and keeps where
-// to resume for each panel it cut short.
-func (s *Service) applySyncedCells(guildID string, p peer.ID, cells []panel.Cell, cut []string) {
+// sealPanelCells seals each restricted channel's cells under a current key
+// of that channel, with the grant that opens it, into the payload. A channel
+// it cannot seal for is left out, and reported, so the answer says more.
+func (s *Service) sealPanelCells(guildID string, p *syncPayload, sealed map[string][]panel.Cell) (heldBack bool) {
+	for ch, cells := range sealed {
+		mode, k, err := s.channelSealAs(guildID, ch, true)
+		if err != nil || mode != sealWith {
+			heldBack = true
+			continue
+		}
+		raw, _ := json.Marshal(cells)
+		frame, err := chanseal.Seal(k, guildID, ch, raw)
+		if err != nil {
+			heldBack = true
+			continue
+		}
+		if p.SealedCells == nil {
+			p.SealedCells = map[string][]byte{}
+		}
+		p.SealedCells[ch] = frame
+		if p.Grants == nil {
+			p.Grants = map[string][]json.RawMessage{}
+		}
+		if len(p.Grants[ch]) == 0 {
+			id := chanseal.IDOf(k)
+			s.chanKeys.mu.Lock()
+			if gr := s.chanKeysLocked().grants[ch][id]; gr != nil {
+				p.Grants[ch] = []json.RawMessage{gr.raw}
+			}
+			s.chanKeys.mu.Unlock()
+		}
+	}
+	return heldBack
+}
+
+// openPanelCells is the requester's half for restricted channels: each sealed
+// set opened under the channel's key, taken only when this device and the
+// responder may both read the channel by this device's fold.
+func (s *Service) openPanelCells(guildID string, p *syncPayload, servedBy string) map[string][]panel.Cell {
+	out := map[string][]panel.Cell{}
+	self := s.id.Fingerprint()
+	for ch, frame := range p.SealedCells {
+		if !s.channelRestricted(guildID, ch) || !s.canSeeChannel(guildID, ch, self) || !s.canSeeChannel(guildID, ch, servedBy) {
+			continue
+		}
+		fch, id, ok := chanseal.Peek(frame)
+		if !ok || fch != ch {
+			continue
+		}
+		k, ok := s.keyForFrame(guildID, ch, id)
+		if !ok {
+			continue
+		}
+		opened, pt, err := chanseal.Open(k, guildID, frame)
+		if err != nil || opened != ch {
+			continue
+		}
+		var cells []panel.Cell
+		if json.Unmarshal(pt, &cells) != nil {
+			continue
+		}
+		out[ch] = cells
+	}
+	return out
+}
+
+// applySyncedCells admits the cells a sync answer carried, in the clear for
+// open channels and opened from their seal for restricted ones, and keeps
+// where to resume for each panel it cut short. A cell whose anchor is not
+// held is dropped and its panel remembered for p (panelNoAnchor).
+func (s *Service) applySyncedCells(guildID string, p peer.ID, cells []panel.Cell, sealed map[string][]panel.Cell, cut []string) {
 	isCut := map[string]bool{}
 	for i, id := range cut {
 		if i == panelCutMax {
@@ -261,16 +472,26 @@ func (s *Service) applySyncedCells(guildID string, p peer.ID, cells []panel.Cell
 	}
 	last := map[string]string{}
 	stored, refused := 0, 0
-	for _, c := range cells {
+	self := s.id.Fingerprint()
+	take := func(c panel.Cell, sealedIn string) {
 		m, ok, err := s.store.MessageByID(c.Panel)
-		if err != nil || !ok {
-			continue
+		if err != nil {
+			return
+		}
+		if !ok {
+			s.panelMissing.add(p, c.Panel)
+			return
 		}
 		s.mu.RLock()
 		g := s.channelToGuild[m.ChannelID]
 		s.mu.RUnlock()
-		if g != guildID || s.channelRestricted(guildID, m.ChannelID) || !s.canSeeChannel(guildID, m.ChannelID, s.id.Fingerprint()) {
-			continue
+		if g != guildID || !s.canSeeChannel(guildID, m.ChannelID, self) {
+			return
+		}
+		// A restricted channel's cells are taken only from its seal, and a
+		// sealed cell only for the channel its seal names.
+		if r := s.channelRestricted(guildID, m.ChannelID); r != (sealedIn != "") || (r && m.ChannelID != sealedIn) {
+			return
 		}
 		if ok, _ := s.admitPanelCell(guildID, m.ChannelID, c, false); ok {
 			stored++
@@ -278,6 +499,14 @@ func (s *Service) applySyncedCells(guildID string, p peer.ID, cells []panel.Cell
 			refused++
 		}
 		last[c.Panel] = panel.OrderKey(c.Author, c.Slot)
+	}
+	for _, c := range cells {
+		take(c, "")
+	}
+	for ch, cs := range sealed {
+		for _, c := range cs {
+			take(c, ch)
+		}
 	}
 	s.panelStats.add(0, refused, stored, 0)
 	s.panelResume.settle(p, isCut)
