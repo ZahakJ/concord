@@ -58,6 +58,9 @@ func decodeInviteCode(code string) (inviteCode, error) {
 	if rest, ok := strings.CutPrefix(code, invitePrefix); ok {
 		return decodeInviteV1(rest)
 	}
+	if rest, ok := strings.CutPrefix(code, botInvitePrefix); ok {
+		return decodeBotInvite(rest)
+	}
 	// Legacy: base64url(JSON).
 	raw, err := base64.RawURLEncoding.DecodeString(code)
 	if err != nil {
