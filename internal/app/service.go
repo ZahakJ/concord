@@ -1197,10 +1197,16 @@ func validBanner(b string) bool {
 	return true
 }
 
-// validGameCover admits only https images on Steam's CDNs. This is a security
-// gate, not pedantry: covers arrive in PEERS' profile broadcasts and render as
-// <img> for everyone, so without an allowlist a peer could plant a tracking
-// URL that leaks every viewer's IP to a host they control.
+// validGameCover admits only the Steam images Concord itself puts on a game:
+// the portrait library art of a store app (the cover, games.go) and the
+// capsule the store search returns (the thumbnail), on Steam's image CDNs.
+// This is a security gate, not pedantry: covers arrive in PEERS' profile
+// broadcasts and render as <img> for everyone, so without an allowlist a peer
+// could plant a tracking URL that leaks every viewer's IP to a host they
+// control. The path is held as tightly as the host (review 37, B3): any path
+// on a Steam host was also any page of the storefront, whose own logs see the
+// viewer and whatever the path carries. The page's img-src names the same
+// hosts (frontend/index.html; csp.test.mjs holds the two lists together).
 func validGameCover(u string) bool {
 	if u == "" || len(u) > maxGameCoverBytes {
 		return false
@@ -1210,14 +1216,18 @@ func validGameCover(u string) bool {
 		"https://cdn.akamai.steamstatic.com/",
 		"https://shared.cloudflare.steamstatic.com/",
 		"https://shared.akamai.steamstatic.com/",
-		"https://store.steampowered.com/",
 	} {
-		if strings.HasPrefix(u, prefix) {
-			return true
+		if rest, ok := strings.CutPrefix(u, prefix); ok {
+			return gameCoverPath.MatchString(rest)
 		}
 	}
 	return false
 }
+
+// gameCoverPath is the path of a cover or a thumbnail after the host:
+// steam/apps/<id>/library_600x900.jpg, or the store's
+// store_item_assets/steam/apps/<id>/[<hash>/]capsule_231x87.jpg?t=<stamp>.
+var gameCoverPath = regexp.MustCompile(`^(store_item_assets/)?steam/apps/[0-9]{1,10}/([0-9a-f]{40}/)?(library_600x900|capsule_231x87)\.jpg(\?t=[0-9]{1,12})?$`)
 
 // sanitizeGames normalizes a game collection: trimmed, non-empty, deduped
 // (case-insensitively), names bounded, covers allowlisted, at most maxGames
