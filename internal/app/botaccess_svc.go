@@ -404,3 +404,36 @@ func (s *Service) SetBotAccess(guildID string, rec BotAccessRec, baseVersion int
 	}
 	return nil
 }
+
+// ChannelBotsReading names the marked bots that may read the channel, sorted
+// by name: the channel header's "who is listening". Nil when none is marked.
+func (s *Service) ChannelBotsReading(guildID, channelID string) []string {
+	s.mu.RLock()
+	st, ok := s.accessStateLocked(guildID)
+	if !ok || len(st.Bots)+len(st.HeldBots) == 0 {
+		s.mu.RUnlock()
+		return nil
+	}
+	if st.owner == "" {
+		st.owner = s.effectiveOwnerLocked(guildID)
+	}
+	rec := s.recordParentLocked(guildID, channelID)
+	var fprs []string
+	for _, b := range st.markedBots() {
+		if b != st.owner && st.CanSeeIn(channelID, rec, b) {
+			fprs = append(fprs, b)
+		}
+	}
+	s.mu.RUnlock()
+	if len(fprs) == 0 {
+		return nil
+	}
+	var names []string
+	for _, f := range fprs {
+		if s.guildHasMember(guildID, f) { // a mark made ahead of admission is nobody here yet
+			names = append(names, s.govActorName(guildID, f))
+		}
+	}
+	sort.Strings(names)
+	return names
+}
