@@ -31,4 +31,18 @@ assert.deepEqual(
   "frames from YouTube's privacy-enhanced player and Instagram's embed only",
 );
 assert.ok(!(csp["img-src"] || []).some((s) => /instagram|cdninstagram|fbcdn/.test(s)), "no picture is loaded from Meta by the app itself");
+// Game box art: exactly the Steam hosts validGameCover admits (service.go),
+// and nothing wider. Missing, every cover was blocked and the collection showed
+// generated tiles with "Game box art" on; the switch in Privacy & safety is
+// what keeps them from loading while it is off.
+const goSrc = readFileSync(new URL("../../../internal/app/service.go", import.meta.url), "utf8");
+const gate = goSrc.slice(goSrc.indexOf("func validGameCover"));
+const coverHosts = [...gate.slice(0, gate.indexOf("\n}\n")).matchAll(/"(https:\/\/[^/"]+)\/"/g)].map((x) => x[1]).sort();
+assert.ok(coverHosts.length >= 4, "found validGameCover's hosts");
+assert.deepEqual(
+  (csp["img-src"] || []).filter((s) => /steam/.test(s)).sort(),
+  coverHosts,
+  "img-src admits the game-cover hosts and no other Steam host",
+);
+assert.ok(!(csp["img-src"] || []).some((s) => s.includes("*") || s === "https:"), "no wildcard image source");
 console.log("csp: ok");

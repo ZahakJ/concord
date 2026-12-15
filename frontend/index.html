@@ -12,10 +12,12 @@
          be inline (Svelte's style attributes, theme packs). The mobile core's
          API is on loopback (main.js); YouTube and Instagram are the only
          embeds, framed only after a tap. data: and
-         blob: carry decrypted pictures, voice and files. -->
+         blob: carry decrypted pictures, voice and files. Steam's image hosts
+         are the ones validGameCover (internal/app/service.go) admits for game
+         box art, which loads only while "Game box art" is on. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com; media-src 'self' data: blob: http://127.0.0.1:*; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* data: blob:; frame-src https://www.youtube-nocookie.com https://www.instagram.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com https://cdn.cloudflare.steamstatic.com https://cdn.akamai.steamstatic.com https://shared.cloudflare.steamstatic.com https://shared.akamai.steamstatic.com https://store.steampowered.com; media-src 'self' data: blob: http://127.0.0.1:*; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* data: blob:; frame-src https://www.youtube-nocookie.com https://www.instagram.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="theme-color" content="#14a394" />
     <title>Concord</title>
