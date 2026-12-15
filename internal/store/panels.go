@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"golang.org/x/crypto/nacl/secretbox"
 
@@ -50,6 +51,12 @@ CREATE TABLE IF NOT EXISTS panel_cell_versions (
   at       INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_panel_cell_versions ON panel_cell_versions(panel_id, author, slot, seq)`); err != nil {
+		return fmt.Errorf("store: migrate panels: %w", err)
+	}
+	// tie: panel.Tie of the cell held, so a sync digest is built without
+	// opening a body. NULL on a row written before the column; the caller
+	// then opens the cells instead.
+	if _, err := s.db.Exec(`ALTER TABLE panel_cells ADD COLUMN tie BLOB`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return fmt.Errorf("store: migrate panels: %w", err)
 	}
 	return nil
@@ -123,7 +130,7 @@ func (s *Store) panelCellQ(q querier, panelID string, author []byte, slot uint16
 // It writes only to a register whose anchor this device holds, live, in the
 // table of messages: a cell for a row that is gone, or never was, would sit
 // outside every cascade.
-func (s *Store) PutPanelCell(c panel.Cell, beats func(held panel.Cell) bool) (bool, error) {
+func (s *Store) PutPanelCell(c panel.Cell, tie []byte, beats func(held panel.Cell) bool) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
@@ -147,10 +154,10 @@ func (s *Store) PutPanelCell(c panel.Cell, beats func(held panel.Cell) bool) (bo
 	if err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(`INSERT INTO panel_cells (`+panelCellCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if _, err := tx.Exec(`INSERT INTO panel_cells (`+panelCellCols+`, tie) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (panel_id, author, slot) DO UPDATE SET rev = excluded.rev, kind = excluded.kind, at = excluded.at,
-		  body_enc = excluded.body_enc, nonce = excluded.nonce, sig = excluded.sig`,
-		c.Panel, c.Author, int64(c.Slot), int64(c.Rev), c.Kind, c.At, enc, nonce, c.Sig); err != nil {
+		  body_enc = excluded.body_enc, nonce = excluded.nonce, sig = excluded.sig, tie = excluded.tie`,
+		c.Panel, c.Author, int64(c.Slot), int64(c.Rev), c.Kind, c.At, enc, nonce, c.Sig, nilIfEmpty(tie)); err != nil {
 		return false, err
 	}
 	if ok && held.Kind == panel.KindItem && len(held.Body) > 0 && !bytes.Equal(held.Body, c.Body) {
@@ -258,10 +265,10 @@ func (s *Store) PanelCells(panelID string, afterAuthor []byte, afterSlot uint16,
 }
 
 // PanelTriples returns a panel's registers as (author, slot, rev), in key
-// order, without opening a body. The tie is not filled in: it needs the
-// cell's signing bytes, so a sync digest is built from PanelCells instead.
+// order, with the tie stored beside each, without opening a body. A row
+// written before the tie column has none; the caller opens its cells then.
 func (s *Store) PanelTriples(panelID string) ([]panel.Triple, error) {
-	rows, err := s.rd().Query(`SELECT author, slot, rev FROM panel_cells WHERE panel_id = ? ORDER BY author, slot`, panelID)
+	rows, err := s.rd().Query(`SELECT author, slot, rev, tie FROM panel_cells WHERE panel_id = ? ORDER BY author, slot`, panelID)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +277,7 @@ func (s *Store) PanelTriples(panelID string) ([]panel.Triple, error) {
 	for rows.Next() {
 		var t panel.Triple
 		var slot, rev int64
-		if err := rows.Scan(&t.Author, &slot, &rev); err != nil {
+		if err := rows.Scan(&t.Author, &slot, &rev, &t.Tie); err != nil {
 			return nil, err
 		}
 		t.Slot, t.Rev = uint16(slot), uint64(rev)

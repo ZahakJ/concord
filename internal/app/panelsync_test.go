@@ -102,7 +102,8 @@ func TestPanelSyncDigest(t *testing.T) {
 	}
 	waitUntil(t, 60*time.Second, func() bool {
 		_ = b.syncGuildFromPeerOnce(gid, owner.host.PeerID())
-		cells, _, more := owner.servePanelCells(guildCopy(owner, gid), b.id.Fingerprint(), b.panelSyncHave(guildCopy(b, gid), owner.host.PeerID()), 1<<20)
+		have, skip := b.panelSyncHave(guildCopy(b, gid), owner.host.PeerID())
+		cells, _, _, more := owner.servePanelCells(guildCopy(owner, gid), b.id.Fingerprint(), have, skip, 1<<20)
 		return len(cells) == 0 && !more
 	}, "a cell b holds and nobody would serve keeps the panel out of step: the owner still answers b with cells")
 	if _, ok := cellOn(owner, anchorID, b.PublicKey(), 16); ok {
@@ -120,13 +121,13 @@ func TestPanelSyncDigest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cells, cut, more := owner.servePanelCells(guildCopy(owner, gid), b.id.Fingerprint(), nil, 0)
+	cells, _, cut, more := owner.servePanelCells(guildCopy(owner, gid), b.id.Fingerprint(), nil, nil, 0)
 	if len(cells) != 0 || len(cut) != 0 || !more {
 		t.Fatalf("no room: %d cells, %d panels named, more=%v; want none, none, more", len(cells), len(cut), more)
 	}
 	// A requester part of the way through a panel is told to keep its place.
-	_, cut, _ = owner.servePanelCells(guildCopy(owner, gid), b.id.Fingerprint(),
-		map[string]panelHave{anchorID: {D: "x", After: panel.OrderKey(make([]byte, 32), 0)}}, 0)
+	_, _, cut, _ = owner.servePanelCells(guildCopy(owner, gid), b.id.Fingerprint(),
+		map[string]panelHave{anchorID: {D: "x", After: panel.OrderKey(make([]byte, 32), 0)}}, nil, 0)
 	if len(cut) != 1 || cut[0] != anchorID {
 		t.Fatalf("a resumed panel with no room: cut = %v, want the panel", cut)
 	}
@@ -134,12 +135,12 @@ func TestPanelSyncDigest(t *testing.T) {
 	// 4. A resume point does not outlive the answer that had nothing past it.
 	p := owner.host.PeerID()
 	b.panelResume.set(p, anchorID, panel.OrderKey(a.PublicKey(), 16))
-	b.applySyncedCells(gid, p, nil, nil)
+	b.applySyncedCells(gid, p, nil, nil, nil)
 	if got := b.panelResume.get(p, anchorID); got != "" {
 		t.Fatalf("a resume point stayed after an answer that did not cut the panel: %q", got)
 	}
 	b.panelResume.set(p, anchorID, panel.OrderKey(a.PublicKey(), 16))
-	b.applySyncedCells(gid, p, nil, []string{anchorID})
+	b.applySyncedCells(gid, p, nil, nil, []string{anchorID})
 	if got := b.panelResume.get(p, anchorID); got == "" {
 		t.Fatal("a resume point was dropped though the answer said the panel is cut short")
 	}

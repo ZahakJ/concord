@@ -1169,3 +1169,13 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
 - **A panel stands while its owner does.** Rendering asks that the anchor's
   author is a member of the guild now and not banned; otherwise the anchor is
   drawn as the text it is.
+- **Sync, slice 5.** Restricted channels' panels are digested, served and
+  pruned like any other, but only between two devices that may both read the
+  channel by this device's fold (and whose key heads are clear, as for rows);
+  their cells travel in `scells`, sealed under a current channel key with the
+  grant that opens it, and the requester takes a restricted channel's cells
+  only from that seal, judged against the account whose MLS leaf encrypted the
+  payload. A requester names, in `pskip`, up to 64 panels whose cells it
+  dropped from that peer's answers for want of the anchor, kept per peer while
+  the anchor stays missing; the responder skips them. Each stored cell keeps
+  its tie beside it, so a digest reads no body but the config's.

@@ -43,7 +43,7 @@ func anchor(t *testing.T, s *Store, ch string) domain.Message {
 
 func put(t *testing.T, s *Store, c panel.Cell) bool {
 	t.Helper()
-	ok, err := s.PutPanelCell(c, beatsIn(c))
+	ok, err := s.PutPanelCell(c, panel.Tie(pGuild, pChan, c), beatsIn(c))
 	if err != nil {
 		t.Fatal(err)
 	}
