@@ -385,3 +385,36 @@ func TestInstallKeepsThePreviousBinary(t *testing.T) {
 		t.Fatalf(".bak holds %q, want the build that was running", got)
 	}
 }
+
+// A run cancelled while it was still resolving the release reaches stageAPK
+// late, after the run that replaced it has staged its APK. It must leave that
+// alone: it used to unstage it and delete the file, so "ready" had nothing
+// behind it.
+func TestALateLoserLeavesTheWinnersAPKStaged(t *testing.T) {
+	r := &apkRelease{tag: "v1.3.0", asset: "concord-1.3.0-android.apk", body: apkBody()}
+	srv := serveAPKRelease(t, r)
+	_, sk := androidUpdater(t, srv)
+	r.genuine(sk)
+
+	b := &Bridge{ctx: context.Background()}
+	cv := UpdateView{Available: true, Latest: r.tag, Asset: r.asset, Download: srv.URL + "/dl/apk"}
+	loser, _ := b.beginUpdate(true)
+	winner, _ := b.beginUpdate(true) // preempts the loser
+	b.stageAPK(winner, cv, "v1.2.0")
+	st, ok := StagedUpdate()
+	if !ok {
+		t.Fatalf("the winner staged nothing: %+v", b.UpdateState())
+	}
+
+	b.stageAPK(loser, cv, "v1.2.0")
+	after, ok := StagedUpdate()
+	if !ok || after != st {
+		t.Fatalf("the late run changed what is staged: %+v, %v", after, ok)
+	}
+	if got, err := hashFile(st.Path); err != nil || got != st.SHA256 {
+		t.Fatalf("the staged file after the late run: %q, %v", got, err)
+	}
+	if p := b.UpdateState(); p.Phase != "ready" {
+		t.Fatalf("state after the late run: %+v", p)
+	}
+}

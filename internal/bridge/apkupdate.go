@@ -121,8 +121,22 @@ var errAPKNotNewer = errors.New("that build is not newer than this one — Andro
 // stageAPK downloads, verifies and stages the APK cv names. cur is the running
 // version.
 func (b *Bridge) stageAPK(run *updateRun, cv UpdateView, cur string) {
-	// Whatever was staged before is no longer what the user is being offered.
-	setStaged(nil)
+	dir, err := updatesDir()
+	if err != nil {
+		run.fail("update storage: %v", err)
+		return
+	}
+	// Whatever was staged before is no longer what the user is being offered,
+	// and earlier downloads go. Both only while this run owns the updater: a
+	// run that was cancelled while it was still resolving the release arrives
+	// here late, after the run that replaced it has begun or even finished,
+	// and it used to unstage that run's verified APK and delete its file.
+	if !run.current(func() {
+		setStaged(nil)
+		clearUpdatesDir(dir)
+	}) {
+		return
+	}
 	if err := vetAPKAsset(cv.Latest, cv.Asset); err != nil {
 		run.fail("%v", err)
 		return
@@ -133,12 +147,6 @@ func (b *Bridge) stageAPK(run *updateRun, cv UpdateView, cur string) {
 		run.fail("%v", errAPKNotNewer)
 		return
 	}
-	dir, err := updatesDir()
-	if err != nil {
-		run.fail("update storage: %v", err)
-		return
-	}
-	clearUpdatesDir(dir)
 	path := filepath.Join(dir, fmt.Sprintf("concord-update-%d.apk", run.gen))
 	run.set(UpdateProgress{Phase: "downloading", Version: cv.Latest})
 	if err := downloadWithProgress(run, cv.Download, path, cv.Latest); err != nil {
@@ -171,14 +179,12 @@ func (b *Bridge) stageAPK(run *updateRun, cv UpdateView, cur string) {
 	// Staged only if this run still owns the updater, decided under the same
 	// lock CancelUpdate takes: a run cancelled while it was verifying must not
 	// leave its file offered to the installer.
-	updMu.Lock()
-	defer updMu.Unlock()
-	if run.gen != updGen {
+	if !run.current(func() {
+		setStaged(&StagedAPK{Path: path, SHA256: strings.ToLower(sum), Version: cv.Latest, Size: fi.Size()})
+		updNow = UpdateProgress{Phase: "ready", Percent: 100, Done: fi.Size(), Total: fi.Size(), Version: cv.Latest, Install: "android"}
+	}) {
 		os.Remove(path)
-		return
 	}
-	setStaged(&StagedAPK{Path: path, SHA256: strings.ToLower(sum), Version: cv.Latest, Size: fi.Size()})
-	updNow = UpdateProgress{Phase: "ready", Percent: 100, Done: fi.Size(), Total: fi.Size(), Version: cv.Latest, Install: "android"}
 }
 
 // clearUpdatesDir removes earlier downloads. Only files this code names are
