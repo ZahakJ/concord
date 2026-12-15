@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -112,13 +113,43 @@ func newDiscordHost() *discordHost {
 
 // childCommand is this binary as a bridge child in home.
 func childCommand(home string) (*exec.Cmd, error) {
-	exe, err := os.Executable()
+	exe, err := childExe()
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(exe, hostproto.ChildFlag)
 	cmd.Env = childEnv(os.Environ(), home)
 	return cmd, nil
+}
+
+// childExe is the image the child runs: this one, so parent and child
+// speak the same protocol. After a self-update the running image was
+// renamed to <exe>.bak, and the updater may since have deleted it
+// (review 38). On Linux /proc/self/exe runs this image even then; elsewhere
+// the path is used while it exists, and the installed copy beside it after.
+func childExe() (string, error) {
+	if runtime.GOOS == "linux" {
+		if _, err := os.Stat("/proc/self/exe"); err == nil {
+			return "/proc/self/exe", nil
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return existingExe(exe, func(p string) bool { _, err := os.Stat(p); return err == nil }), nil
+}
+
+// existingExe is exe, or when it is gone, the path it had before the
+// updater parked it as .bak (or .old).
+func existingExe(exe string, exists func(string) bool) string {
+	if exists(exe) {
+		return exe
+	}
+	if orig := strings.TrimSuffix(strings.TrimSuffix(exe, ".old"), ".bak"); orig != exe && exists(orig) {
+		return orig
+	}
+	return exe
 }
 
 // childEnv is the app's environment with the profile and passphrase
@@ -771,6 +802,21 @@ func (b *Bridge) DiscordHostRooms(guildID, space string) (HostReply, error) {
 // DiscordHostKeep seals a newly checked token in the running bridge, which
 // starts over with it: Replace the token.
 func (b *Bridge) DiscordHostKeep(guildID string) (HostReply, error) {
+	svc, err := b.ownerService(guildID)
+	if err != nil {
+		return HostReply{}, err
+	}
+	// A new token must be a bot in the server the guild mirrors: a token
+	// of another bot would leave the mirror reading nothing (review 38).
+	if pol := svc.MirrorPolicy(guildID, "discord"); pol != nil && pol.Space != "" {
+		r, _, err := b.hostAsk(guildID, hostproto.Request{Op: "servers"})
+		if err != nil || !r.OK {
+			return r, err
+		}
+		if !botInServer(r.Probe, pol.Space) {
+			return HostReply{Error: "not-in-server"}, nil
+		}
+	}
 	r, _, err := b.hostAsk(guildID, hostproto.Request{Op: "keep"})
 	if err == nil && r.OK {
 		if svc, e := b.service(); e == nil {
@@ -778,6 +824,19 @@ func (b *Bridge) DiscordHostKeep(guildID string) (HostReply, error) {
 		}
 	}
 	return r, err
+}
+
+// botInServer reports whether the bot a probe describes is in space.
+func botInServer(p *hostproto.Probe, space string) bool {
+	if p == nil || space == "" {
+		return false
+	}
+	for _, sv := range p.Servers {
+		if sv.ID == space {
+			return true
+		}
+	}
+	return false
 }
 
 // hostJoinWait bounds the wait for the bridge's admission to the guild.
