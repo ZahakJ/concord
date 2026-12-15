@@ -73,6 +73,11 @@ Options for pair:
   --url U       the local server's base URL
                 (default http://127.0.0.1:11434/v1)
   --name N      the agent's display name (default "Agent")
+  --adopt       make an existing bot's account (CONCORD_HOME, one that has
+                run as concord --bot) this agent: its key, guilds and
+                history are kept. Once approved it leaves, for good, every
+                guild and chat its owner is not in. Its passphrase must be
+                in CONCORD_PASSPHRASE or the directory's agent.pass
   -- command    instead of a preset, run this command for each message: it
                 gets the message on standard input and its output is the reply.
                 The presets run with their tools off; what your command can
@@ -142,6 +147,7 @@ type agentConfig struct {
 	// looked at, which answers nowhere until migratePolicy has decided.
 	Default string `json:"default,omitempty"`
 	Granted bool   `json:"granted,omitempty"` // the owner approved it
+	Adopted bool   `json:"adopted,omitempty"` // an existing bot's account, taken on with --adopt
 	Revoked bool   `json:"revoked,omitempty"` // the owner ended it: it never starts again
 	// Handled names the control lines already dealt with, by message id,
 	// oldest first, so each is applied once. Newest is when the newest of
@@ -277,11 +283,14 @@ func agentPassphrase(home string, create bool) (string, error) {
 
 // claimAgentHome makes sure home is an agent's and nobody else's, and
 // returns its config. An empty directory becomes an agent's by getting a
-// config before it gets an identity; a directory that holds an identity and
-// no config is somebody's profile, and pairing refuses it. An agent whose
-// pairing was never approved has no owner yet and can be paired again: the
-// dialog was closed, or the code went to the wrong person.
-func claimAgentHome(home string) (agentConfig, error) {
+// config before it gets an identity. A directory that holds an identity and
+// no config is somebody's account: pairing refuses it, unless adopt is set
+// and the account is a bot's (isBotHome), which keeps its key and history.
+// An agent whose pairing was never approved has no owner yet and can be
+// paired again: the dialog was closed, or the code went to the wrong person.
+// One that was approved is its owner's, and is never paired to anyone again
+// (pairWith checks the same).
+func claimAgentHome(home string, adopt bool) (agentConfig, error) {
 	c, have, err := loadAgentConfig(home)
 	if err != nil {
 		return c, err
@@ -290,9 +299,20 @@ func claimAgentHome(home string) (agentConfig, error) {
 	case have && c.Revoked:
 		return c, fmt.Errorf("the agent in %s was revoked by its owner; use another directory (CONCORD_HOME) for a new one", home)
 	case have && c.Owner != "" && c.Granted:
-		return c, fmt.Errorf("the agent in %s is already paired; start it with `concord agent`, or set CONCORD_HOME for another", home)
-	case !have && app.HasIdentity(home):
+		return c, fmt.Errorf("the agent in %s is already paired to its owner; start it with `concord agent`, or set CONCORD_HOME for another", home)
+	case !have && app.HasIdentity(home) && !adopt:
+		if isBotHome(home) {
+			return c, fmt.Errorf("%s holds a bot's account; to make it this agent, keeping its key and history, pair with --adopt", home)
+		}
 		return c, fmt.Errorf("%s holds a Concord profile that is not an agent's; an agent never shares an account, so set CONCORD_HOME to an empty directory", home)
+	case !have && app.HasIdentity(home):
+		if !isBotHome(home) {
+			return c, fmt.Errorf("%s holds an account that has never run as a bot (concord --bot), so it is not adopted: an agent never takes a person's account", home)
+		}
+		c.Adopted = true
+		return c, saveAgentConfig(home, c)
+	case adopt && !c.Adopted:
+		return c, fmt.Errorf("--adopt: %s holds no bot's account to adopt", home)
 	case !have:
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			return c, err
@@ -307,11 +327,35 @@ func claimAgentHome(home string) (agentConfig, error) {
 	return c, nil
 }
 
+// botMarkerFile is written into a profile directory each time it runs as
+// `concord --bot`: the one record a directory keeps that its account is a
+// bot's. The bot flag itself is said live, never stored.
+const botMarkerFile = "bot.declared"
+
+// isBotHome reports whether a profile directory has run as a bot.
+func isBotHome(home string) bool {
+	fi, err := os.Lstat(filepath.Join(home, botMarkerFile))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// markBotHome records that a profile directory runs as a bot.
+func markBotHome(home string) error {
+	if isBotHome(home) {
+		return nil
+	}
+	return writePrivate(filepath.Join(home, botMarkerFile), []byte("This account runs as a bot (concord --bot).\n"))
+}
+
 // pairWith joins the owner's pairing DM. The owner is whoever founded the DM
 // the code leads to: the operator typed that code, and that is the whole of
 // the agent's reason to trust them. A pairing that was never approved is
 // dropped first.
 func pairWith(svc agentService, code string, c agentConfig) (agentConfig, error) {
+	// An approved agent is its owner's for good: a second code, from them or
+	// anyone, is not a way to rebind it.
+	if c.Granted || c.Revoked {
+		return c, errors.New("this agent is already paired; it is never paired again")
+	}
 	if c.Guild != "" {
 		_ = svc.LeaveForGood(c.Guild)
 	}
@@ -360,6 +404,25 @@ func runAgentCommand(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// takeFlag removes a bare flag from the options (before any "--") and
+// reports whether it was there.
+func takeFlag(args []string, flag string) (bool, []string) {
+	out := make([]string, 0, len(args))
+	found := false
+	for i, a := range args {
+		if a == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if a == flag {
+			found = true
+			continue
+		}
+		out = append(out, a)
+	}
+	return found, out
 }
 
 // parsePairArgs reads `pair`'s arguments (options, then an optional command
@@ -417,6 +480,7 @@ func agentPair(args []string) error {
 	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
 		fmt.Fprint(os.Stderr, "Pairing code (from the app): ")
 	}
+	adopt, args := takeFlag(args, "--adopt")
 	code, name, rc, err := parsePairArgs(args, os.Stdin)
 	if err != nil {
 		return err
@@ -425,14 +489,21 @@ func agentPair(args []string) error {
 	if err != nil {
 		return err
 	}
-	c, err := claimAgentHome(home)
+	c, err := claimAgentHome(home, adopt)
 	if err != nil {
 		return err
 	}
+	if c.Adopted {
+		fmt.Fprintf(os.Stderr, "Adopting the bot account in %s: its key, guilds and history are kept.\n", home)
+		fmt.Fprintln(os.Stderr, "Once its owner approves it, it leaves, for good, every guild and chat its owner is not in.")
+	}
 	c.Runtime = rc
 	return agentStart(home, c, func(svc agentService) (agentConfig, error) {
-		if err := svc.SetDisplayName(name); err != nil {
-			return c, err
+		// An adopted bot keeps the name it has unless one was asked for.
+		if !c.Adopted || name != "Agent" {
+			if err := svc.SetDisplayName(name); err != nil {
+				return c, err
+			}
 		}
 		c, err := pairWith(svc, code, c)
 		if err != nil {
@@ -479,7 +550,9 @@ func agentStart(home string, c agentConfig, setup func(agentService) (agentConfi
 	if err != nil {
 		return err
 	}
-	pass, err := agentPassphrase(home, setup != nil)
+	// A new agent makes its passphrase; an adopted bot's keystore already
+	// has one, which must be given.
+	pass, err := agentPassphrase(home, setup != nil && !c.Adopted)
 	if err != nil {
 		return err
 	}
@@ -762,7 +835,9 @@ func (a *agent) keepToOwner() {
 			}
 			continue
 		}
-		if !with && !alone {
+		// Only an approved agent leaves: until then it answers nobody, and an
+		// adopted bot whose pairing was turned down keeps the guilds it had.
+		if !with && !alone && c.Granted {
 			log.Printf("concord agent: its owner is not in %s; leaving", oneLine(g.Name, 64))
 			_ = a.svc.LeaveForGood(g.ID)
 		}

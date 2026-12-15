@@ -261,6 +261,29 @@ directory. It is never a person's profile: pairing refuses a directory that
 already holds one, and every command refuses a directory that anyone but you
 may read or write, or that is a symlink. When <code>CONCORD_PASSPHRASE</code> is unset the agent makes a
 passphrase and keeps it in that directory, readable by you alone.</p>
+<h4 id="adopting-a-bot-you-already-run"><a class="anchor" href="#adopting-a-bot-you-already-run" aria-hidden="true">#</a>Adopting a bot you already run</h4>
+<p>A bot that already runs as <code>concord --bot</code> can become an agent and keep its
+account: its key, its guilds, its history and the fingerprint people verified.
+Point <code>CONCORD_HOME</code> at its directory, give its passphrase in
+<code>CONCORD_PASSPHRASE</code>, and pair with <code>--adopt</code>:</p>
+<pre data-lang="sh"><code class="language-sh">CONCORD_HOME=~/bots/ledger CONCORD_PASSPHRASE=… concord agent pair --adopt</code></pre>
+<p>Approval is the same as for a new agent: the code, then the fingerprint
+compared and approved in the app. What is refused, and why:</p>
+<ul>
+<li>A directory whose account has never run as <code>concord --bot</code>. Every start of
+<code>concord --bot</code> leaves a <code>bot.declared</code> file in its directory (the bot flag
+itself is said live and never stored), and that file is the test. A
+person's profile has none, so it is never adopted. A bot last started by a
+build older than this one needs one start with the new build first.</li>
+<li>A directory whose agent its owner already approved, whoever's code is
+given. An approved agent is never paired again, so a second code is not a
+way to move it to another owner. A pairing never approved can be started
+over, as for a new agent.</li>
+<li>A bot's directory without <code>--adopt</code>. Nothing is rebound silently.</li>
+</ul>
+<p>Until its owner approves it, an adopted bot keeps every guild it is in. Once
+approved, it leaves, for good, every guild and chat its owner is not a member
+of (see &quot;What it answers&quot;).</p>
 <h3 id="what-it-answers"><a class="anchor" href="#what-it-answers" aria-hidden="true">#</a>What it answers</h3>
 <ul>
 <li>It reads every channel it is a member of, as any member does. It answers a

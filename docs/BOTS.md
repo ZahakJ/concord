@@ -347,6 +347,35 @@ already holds one, and every command refuses a directory that anyone but you
 may read or write, or that is a symlink. When `CONCORD_PASSPHRASE` is unset the agent makes a
 passphrase and keeps it in that directory, readable by you alone.
 
+#### Adopting a bot you already run
+
+A bot that already runs as `concord --bot` can become an agent and keep its
+account: its key, its guilds, its history and the fingerprint people verified.
+Point `CONCORD_HOME` at its directory, give its passphrase in
+`CONCORD_PASSPHRASE`, and pair with `--adopt`:
+
+```sh
+CONCORD_HOME=~/bots/ledger CONCORD_PASSPHRASE=… concord agent pair --adopt
+```
+
+Approval is the same as for a new agent: the code, then the fingerprint
+compared and approved in the app. What is refused, and why:
+
+- A directory whose account has never run as `concord --bot`. Every start of
+  `concord --bot` leaves a `bot.declared` file in its directory (the bot flag
+  itself is said live and never stored), and that file is the test. A
+  person's profile has none, so it is never adopted. A bot last started by a
+  build older than this one needs one start with the new build first.
+- A directory whose agent its owner already approved, whoever's code is
+  given. An approved agent is never paired again, so a second code is not a
+  way to move it to another owner. A pairing never approved can be started
+  over, as for a new agent.
+- A bot's directory without `--adopt`. Nothing is rebound silently.
+
+Until its owner approves it, an adopted bot keeps every guild it is in. Once
+approved, it leaves, for good, every guild and chat its owner is not a member
+of (see "What it answers").
+
 ### What it answers
 
 - It reads every channel it is a member of, as any member does. It answers a

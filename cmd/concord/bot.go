@@ -1007,6 +1007,11 @@ func runBot(allowFlag, allowFile string) error {
 	}
 	defer svc.Close()
 	fmt.Fprintf(os.Stderr, "concord bot %s running in %s\n", svc.Fingerprint(), dataDir)
+	// The one stored record that this account is a bot's: what lets
+	// `concord agent pair --adopt` take it on, and refuse a person's.
+	if err := markBotHome(dataDir); err != nil {
+		log.Printf("concord bot: could not record that this is a bot's account: %v", err)
+	}
 	b := newBot(svc)
 	b.allow = allow
 	b.rpc = bridge.Attach(ctx, svc)

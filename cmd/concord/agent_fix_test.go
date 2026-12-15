@@ -59,7 +59,7 @@ func TestAgentHomeMustBePrivate(t *testing.T) {
 	if _, _, err := loadAgentConfig(home); err == nil {
 		t.Fatal("a group-writable agent home was trusted")
 	}
-	if _, err := claimAgentHome(home); err == nil {
+	if _, err := claimAgentHome(home, false); err == nil {
 		t.Fatal("pairing claimed a group-writable agent home")
 	}
 	_ = os.Chmod(home, 0o700)

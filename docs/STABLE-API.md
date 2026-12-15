@@ -75,7 +75,9 @@ internal. `Agents` answers, per agent, `channels` (channel id to `off`,
 `owner` or `anyone`) and `default`, what it does in a channel not named:
 `anyone` (it answers like any member; every new pairing) or `off`
 (an older pairing whose owner had chosen channels). A client showing an
-agent's channels reads both.
+agent's channels reads both. An agent adopted from an existing bot
+(`concord agent pair --adopt`) is listed like any other: adoption changes
+nothing on the owner's side.
 
 ## Asking for more
 
