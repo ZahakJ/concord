@@ -8,8 +8,9 @@
   // is behind it. Nothing here is a setting: it is the map, and every page it
   // opens onto has the rail (desktop) or a back bar (phone).
   //
-  // On a desktop the box is the railed box with no rail in it (Modal `boxed`),
-  // so going from a tile to its page changes the contents and nothing else.
+  // On a desktop the box is the railed box with no rail in it (Modal `boxed`):
+  // the pages' width and top edge, only as tall as the tiles, so going from a
+  // tile to its page grows the box downward and moves nothing else.
   import Modal from "./Modal.svelte";
   import SettingsSearch from "./SettingsSearch.svelte";
   import Icon from "../Icon.svelte";
@@ -120,11 +121,6 @@
           {/each}
         </div>
       </nav>
-      {#if !S.isMobile}
-        <p class="tip" aria-hidden="true">
-          <kbd>/</kbd> to search · <kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> to move · <kbd>Enter</kbd> to open
-        </p>
-      {/if}
     {/if}
   </div>
 </Modal>
@@ -322,27 +318,6 @@
     translate: none !important;
   }
 
-  .tip {
-    margin: auto 0 0;
-    padding-top: var(--sp-2);
-    text-align: center;
-    font-size: var(--fs-small);
-    color: var(--text-faint);
-  }
-  .tip kbd {
-    display: inline-grid;
-    place-items: center;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 4px;
-    margin: 0 1px;
-    border-radius: 5px;
-    border: 1px solid var(--hairline);
-    background: var(--bg-3);
-    font: inherit;
-    font-size: var(--fs-tiny);
-    color: var(--text-muted);
-  }
 
   /* A narrow desktop window: three across. */
   @media (max-width: 1150px) {

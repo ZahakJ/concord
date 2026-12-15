@@ -62,9 +62,10 @@
   // M 560 (most forms), L 720 (lists and tables) and XL 900 (a workspace, and
   // every railed page). `wide` and `lg` are the older names for M and L, kept
   // so a caller that says them still gets the size it meant.
-  // `boxed` is the railed box with no rail in it: the settings overview, which
-  // must be exactly the size of the pages it opens onto so that going from
-  // the tiles to a page moves nothing but the contents.
+  // `boxed` is the railed box with no rail in it: the settings overview. It is
+  // as wide as the pages it opens onto and starts at their top edge, but only
+  // as tall as its tiles (scrolling inside past the page height), so going
+  // from the tiles to a page grows the box downward and moves nothing else.
   // `pushed`: on a phone this panel is a full-height page pushed over the
   // shell, with the PageBar (Back, title, one action, an overflow) and no
   // grip or ×: a settings page is somewhere you go, not a sheet you brush
@@ -575,7 +576,19 @@
     overflow: hidden;
   }
   .dialog.railed.solo {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    max-height: min(800px, calc(90 * var(--vh)));
+    max-height: min(800px, calc(90 * var(--dvh)));
+    /* The railed page's top edge, so opening a page only moves the bottom. */
+    align-self: start;
+    margin-top: calc((100 * var(--vh) - min(800px, calc(90 * var(--vh)))) / 2);
+    margin-top: calc((100 * var(--dvh) - min(800px, calc(90 * var(--dvh)))) / 2);
+  }
+  .dialog.railed.solo > .pane {
+    flex: 0 1 auto;
+    min-height: 0;
   }
   /* The rail keeps its words at every desktop and tablet width; at the phone
      contract the railed dialog is a page with no rail. See SettingsRail. */

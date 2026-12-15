@@ -1,6 +1,7 @@
 // Settings opens on the overview: a search box, the account card and a tile
 // per page. On a desktop the tiles are walked with the arrow keys and opened
-// with Enter, the page opens beside the rail in the same box, and the rail's
+// with Enter, the page opens beside the rail in a box with the same width and
+// top edge (the overview is only as tall as its tiles), and the rail's
 // "All settings" goes back. Searching from the overview lands on the row.
 import { test } from "../harness.mjs";
 
@@ -37,7 +38,9 @@ test("desktop: the overview's tiles are walked with arrows and open beside the r
   await page.keyboard.press("ArrowUp");
   assert.equal(await focused(), titles[2], "and up comes back");
 
-  step("Enter opens the page beside the rail, in the same box");
+  step("Enter opens the page beside the rail: same width and top edge, no taller overview than its tiles");
+  const lastTile = await doors.last().boundingBox();
+  assert.ok(box0.y + box0.height - (lastTile.y + lastTile.height) < 64, "no empty band under the tiles");
   await page.keyboard.press("Enter");
   const rail = page.locator('nav[aria-label="Settings sections"]');
   await rail.waitFor();
@@ -47,9 +50,9 @@ test("desktop: the overview's tiles are walked with arrows and open beside the r
   await waitFor(
     async () => {
       const b = await app.dialog().boundingBox();
-      return Math.abs(b.width - box0.width) < 2 && Math.abs(b.height - box0.height) < 2;
+      return Math.abs(b.width - box0.width) < 2 && Math.abs(b.y - box0.y) < 2 && b.height >= box0.height - 2;
     },
-    { timeout: 3000, message: "the same box for the page as for the overview" },
+    { timeout: 3000, message: "the page's box: the overview's width and top edge" },
   );
 
   step("All settings goes back to the overview");
