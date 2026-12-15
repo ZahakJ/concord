@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -343,5 +344,66 @@ func TestParseRemovals(t *testing.T) {
 	b, _ = json.Marshal(many)
 	if ParseRemovals(b) != nil {
 		t.Fatal("65 removals accepted")
+	}
+}
+
+func TestRenderAuthority(t *testing.T) {
+	owner, a, mod, ex := keyFrom(80), keyFrom(81), keyFrom(82), keyFrom(83)
+	cfgB, _ := json.Marshal(Config{Title: "P", Allow: []Allow{{A: pub(a), N: 4}, {A: pub(ex), N: 4}}})
+	rm := func(k ed25519.PrivateKey, slot uint16) Cell {
+		b, _ := json.Marshal(Removals{Rm: []Removal{{A: pub(a), S: slot, R: 1}}})
+		return signed(k, 1, 1, KindRm, string(b))
+	}
+	cells := []Cell{
+		signed(owner, 0, 1, KindConfig, string(cfgB)),
+		signed(a, 16, 1, KindItem, `{"t":"one","ord":2}`),
+		signed(a, 17, 1, KindItem, `{"t":"two","ord":1}`),
+		signed(a, 18, 1, KindItem, `{"t":"three"}`),
+		signed(ex, 16, 1, KindItem, `{"t":"banned"}`),
+		signed(a, 19, 1, "gizmo", `{}`),
+		signed(a, 20, 1, KindItem, `{"t":"past quota"}`),
+		rm(owner, 16), rm(mod, 17), rm(ex, 18),
+	}
+	env := ViewEnv{Owner: pub(owner),
+		IsBanned:  func(k []byte) bool { return bytes.Equal(k, pub(ex)) },
+		MayRemove: func(k []byte) bool { return bytes.Equal(k, pub(mod)) }}
+	got := func(v View) string {
+		var s []string
+		for _, it := range v.Items {
+			s = append(s, it.Item.T)
+		}
+		return strings.Join(s, ",")
+	}
+	v := Render(tPanel, env, cells)
+	if g := got(v); g != "three" || len(v.Unknown) != 1 || v.Title != "P" {
+		t.Fatalf("got %q unknown=%d", g, len(v.Unknown))
+	}
+	env.MayRemove = nil // the moderator is demoted
+	if g := got(Render(tPanel, env, cells)); g != "three,two" {
+		t.Fatalf("after demotion: %q", g)
+	}
+	// Any order of cells renders alike.
+	rev := append([]Cell(nil), cells...)
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	a1, _ := json.Marshal(Render(tPanel, env, cells))
+	a2, _ := json.Marshal(Render(tPanel, env, rev))
+	if !bytes.Equal(a1, a2) {
+		t.Fatal("render depends on order")
+	}
+}
+
+func TestParseItemCleans(t *testing.T) {
+	it, ok := ParseItem([]byte(`{"t":" a‮b​c\u0007 ","st":"building","eta":"2026-13-01","l":"javascript:alert(1)","o":"Jabir"}`))
+	if !ok || it.T != "abc" || it.Eta != "" || it.L != "" {
+		t.Fatalf("%+v", it)
+	}
+	if _, ok := ParseItem([]byte(`{"t":"​"}`)); ok {
+		t.Fatal("an invisible title is an item")
+	}
+	it, _ = ParseItem([]byte(`{"t":"x","l":"https://example.org/a","eta":"2026-12-20"}`))
+	if it.L == "" || it.Eta == "" {
+		t.Fatalf("%+v", it)
 	}
 }
