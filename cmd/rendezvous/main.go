@@ -63,8 +63,8 @@ Environment:
   CONCORD_STUN_LISTEN        address the STUN responder binds
   CONCORD_TURN_SECRET        turns the TURN relay on (off when unset)
   CONCORD_TURN_PORT          TURN TCP port (default 3478)
-  CONCORD_TURN_RELAY_IP      this host's routable IP for relayed media
-  CONCORD_TURN_ALLOW_PRIVATE set to 1 to relay to private addresses (testing)
+  CONCORD_TURN_ADVERTISE     set to 1 to list the relay at /turn; unset, it
+                             answers only /turn?staged=1 (the release probe)
   CONCORD_RELAY_CIRCUIT_BYTES, CONCORD_RELAY_CIRCUIT_DURATION,
   CONCORD_RELAY_MAX_CIRCUITS, CONCORD_RELAY_MAX_RESERVATIONS,
   CONCORD_RELAY_MAX_RESERVATIONS_PER_PEER, CONCORD_RELAY_MAX_RESERVATIONS_PER_IP

@@ -36,6 +36,9 @@ import (
 
 	"github.com/pion/logging"
 	"github.com/pion/turn/v4"
+
+	"github.com/ZahakJ/concord/internal/mediarelay"
+	"github.com/ZahakJ/concord/internal/relayprobe"
 )
 
 // turnCredTTL is how long an issued TURN credential is valid. Short: a client
@@ -54,11 +57,46 @@ const (
 	turnCredsBurst = 20.0
 )
 
+// The relay's ceilings. Tunables to set by measurement (docs/CALL-RELAY.md),
+// not promises.
+const (
+	// turnMaxAllocs bounds the allocations held at once. A call between two
+	// people holds two; an ICE restart briefly holds a third and fourth.
+	turnMaxAllocs = 64
+	// turnAllocRate is the most one allocation may send, in bytes per second:
+	// 512 kbit/s, voice and low-bitrate video, the same ceiling a call takes
+	// on a circuit through this node.
+	turnAllocRate = 512e3 / 8
+	// turnGlobalRate is the most the whole relay carries: 8 Mbit/s.
+	turnGlobalRate = 8e6 / 8
+)
+
 // serveTURN starts the TURN relay when CONCORD_TURN_SECRET is set (no secret =
-// feature off, and clients fall back to plain peer-to-peer). It listens on
-// CONCORD_TURN_PORT (default 3478) over TCP — TCP works through the restrictive
-// networks that most need a relay, and fly.io forwards TCP cleanly (its UDP
-// path is finicky). realm/publicIP describe how clients reach it.
+// feature off). It listens on CONCORD_TURN_PORT (default 3478) over TCP, which
+// passes the restrictive networks that most need a relay.
+//
+// The relay binds no relayed socket. A TURN server normally gives each client
+// a UDP port on the host and advertises it, and two clients that both relay
+// then need the host to deliver a packet addressed to its own public address.
+// A container behind a proxy edge cannot: on fly.io those packets were dropped
+// (measured, July 2026), so the relay authenticated, allocated and carried
+// nothing. Here an allocation's relayed address is a queue in this process
+// (internal/mediarelay, the data plane the member relay already uses), and a
+// packet from one allocation to another never leaves it. Both ends of a call
+// allocate on this node, so that is the only path a call needs.
+//
+// It is also the only path there is. The relay has no code that sends to an
+// IP address, so it cannot be an open relay, an amplifier, or a pivot into the
+// operator's network: a permission is granted only towards a live allocation,
+// and a packet for anything else is dropped. The filter that used to refuse
+// private addresses is gone because there is nothing left for it to filter.
+//
+// A relay that starts is not yet a relay that is listed. /turn names it only
+// when CONCORD_TURN_ADVERTISE=1 and the node has carried bytes between two
+// allocations of its own at start; until then it answers only /turn?staged=1,
+// which is what the release probe asks (scripts/release-rendezvous.sh relay
+// --staged) to prove the deployed relay from outside before any app is told
+// about it.
 func serveTURN(ctx context.Context) *turnServer {
 	secret := os.Getenv("CONCORD_TURN_SECRET")
 	if secret == "" {
@@ -69,99 +107,81 @@ func serveTURN(ctx context.Context) *turnServer {
 	if port == "" {
 		port = "3478"
 	}
-
-	ts := &turnServer{secret: secret, public: public, port: port}
-
-	// The relay hands out ephemeral relayed transport addresses. We bind the
-	// listener on all interfaces but ADVERTISE a routable address, so a client
-	// behind NAT is told somewhere it can actually send media.
-	//
-	// Getting this wrong fails in the worst possible way, and it did in
-	// production: with no relay IP the old default advertised 0.0.0.0, Allocate
-	// SUCCEEDED, and clients were handed 0.0.0.0:port as the relayed transport
-	// address — a place nobody can send anything. Because the allocation
-	// succeeded, /turn still reported a relay as available, so the app forced
-	// iceTransportPolicy:"relay" for guest meetings and for "hide my IP". Those
-	// calls then had exactly one candidate and it was useless: chat kept working
-	// (it is libp2p, not WebRTC), while audio never arrived and shared screens
-	// stayed black.
-	//
-	// So: resolve the public hostname when no IP is given, and if we cannot
-	// produce a routable address, refuse to run the relay at all. No relay means
-	// no /turn, relayAvailable is false, and calls connect
-	// directly — without IP privacy, which is a real loss, but a working call
-	// beats a private one that cannot carry sound.
-	relayIP := os.Getenv("CONCORD_TURN_RELAY_IP") // the machine's own routable IP
-	if relayIP == "" {
-		relayIP = resolveRelayIP(public)
-	}
-	if ip := net.ParseIP(relayIP); ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() {
-		fmt.Fprintf(os.Stderr,
-			"turn: refusing to start — no routable relay address (got %q). "+
-				"Set CONCORD_TURN_RELAY_IP to this host's public IP, or leave the relay off. "+
-				"Advertising an unroutable relay is worse than none: calls that force relaying "+
-				"would connect their signalling and carry no media.\n", relayIP)
-		return nil
-	}
-
 	tcpListener, err := net.Listen("tcp", "0.0.0.0:"+port)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "turn: listen:", err)
 		return nil
 	}
-
 	realm := public
 	if realm == "" {
 		realm = "concord"
 	}
-	server, err := turn.NewServer(turn.ServerConfig{
-		Realm: realm,
-		// Time-windowed credentials: the same HMAC(secret, username) the
-		// credential endpoint below issues.
-		AuthHandler: turn.NewLongTermAuthHandler(secret, logging.NewDefaultLoggerFactory().NewLogger("turn")),
-		ListenerConfigs: []turn.ListenerConfig{{
-			Listener: tcpListener,
-			RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{
-				RelayAddress: net.ParseIP(relayIP),
-				Address:      "0.0.0.0",
-			},
-			// CRITICAL: without a PermissionHandler, pion admits ALL peer
-			// addresses — turning this internet-exposed relay into an SSRF pivot
-			// (a client could Allocate then relay UDP to 127.0.0.1 or an RFC1918
-			// neighbour, reaching internal services). A media relay only ever
-			// needs to reach other public peers, so we refuse everything else.
-			PermissionHandler: publicPeersOnly,
-		}},
-	})
-	if err != nil {
+	ts := &turnServer{secret: secret, public: public, port: port, advertise: os.Getenv("CONCORD_TURN_ADVERTISE") == "1"}
+	if err := ts.start(tcpListener, realm); err != nil {
 		fmt.Fprintln(os.Stderr, "turn: start:", err)
 		_ = tcpListener.Close()
 		return nil
 	}
-	ts.server = server
 	fmt.Println("TURN relay listening on :" + port + " (tcp) realm=" + realm)
-	if allowPrivatePeers {
-		// Said out loud at every start: this is a local-development switch, and a
-		// node that has it set on the public internet is an open pivot into its
-		// operator's network. See allowPrivatePeers.
-		fmt.Fprintln(os.Stderr,
-			"turn: WARNING — CONCORD_TURN_ALLOW_PRIVATE=1: this relay will forward to loopback, "+
-				"private and cloud-metadata addresses. That is for local development only; unset it on any node "+
-				"reachable from the internet.")
+
+	// A dead relay is worse than none, so the node proves its own before it
+	// lists it: two allocations through the real listener, bytes each way.
+	// This catches a broken data plane. It cannot catch a platform that does
+	// not deliver the port from outside; the release probe does that.
+	user, pass, _ := ts.credentials()
+	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	_, err = relayprobe.Carry(pctx, "turn:"+net.JoinHostPort("127.0.0.1", port)+"?transport=tcp", user, pass)
+	cancel()
+	switch {
+	case err != nil:
+		ts.advertise = false
+		fmt.Fprintln(os.Stderr, "turn: NOT LISTED: the relay failed to carry bytes between two allocations of its own:", err)
+	case !ts.advertise:
+		fmt.Println("TURN relay carries bytes but is not listed: /turn?staged=1 only, until CONCORD_TURN_ADVERTISE=1.")
+	default:
+		fmt.Println("TURN relay carries bytes and is listed at /turn.")
 	}
 
 	go func() {
 		<-ctx.Done()
-		_ = server.Close()
+		_ = ts.server.Close()
+		ts.sw.Close()
 	}()
 	return ts
 }
 
+// start runs the relay on ln.
+func (t *turnServer) start(ln net.Listener, realm string) error {
+	lf := logging.NewDefaultLoggerFactory()
+	lf.DefaultLogLevel = logging.LogLevelError
+	t.sw = mediarelay.NewSwitch(turnMaxAllocs, turnAllocRate, turnGlobalRate)
+	server, err := turn.NewServer(turn.ServerConfig{
+		Realm:         realm,
+		LoggerFactory: lf,
+		// Time-windowed credentials: the same HMAC(secret, username) the
+		// credential endpoint below issues.
+		AuthHandler: turn.NewLongTermAuthHandler(t.secret, lf.NewLogger("turn")),
+		ListenerConfigs: []turn.ListenerConfig{{
+			Listener:              ln,
+			RelayAddressGenerator: t.sw.Generator(),
+			PermissionHandler:     t.sw.Permit,
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	t.server = server
+	return nil
+}
+
 type turnServer struct {
 	server *turn.Server
+	sw     *mediarelay.Switch
 	secret string
 	public string
 	port   string
+	// advertise: /turn lists the relay. Off, only /turn?staged=1 does.
+	advertise bool
 	// stunPort is the UDP port of this node's own STUN responder (stun.go),
 	// empty when it is off. When set, /turn lists it. A node may run the
 	// responder without the relay: then secret is empty and /turn lists the
@@ -172,69 +192,6 @@ type turnServer struct {
 	// value works, so a turnServer built anywhere is never one credential
 	// handler away from a nil dereference.
 	creds ipLimiter
-}
-
-// publicPeersOnly is the TURN permission filter: relay ONLY toward globally
-// routable addresses. It denies loopback, unspecified, link-local (incl. cloud
-// metadata 169.254.169.254), multicast, RFC1918/ULA private ranges, and RFC6598
-// CGNAT space — every address class an attacker could use to pivot from this
-// public relay into a private network or the relay host itself.
-//
-// CONCORD_TURN_ALLOW_PRIVATE=1 turns the filter OFF. It exists because a local
-// development run has peers at 127.0.0.1 and the filter would refuse every one
-// of them, so there is no way to exercise the relay without it.
-//
-// What setting it costs, spelled out because the one-line version has been
-// misread as a tuning knob: with the filter off, anyone who can reach this
-// relay — it is on the public internet, and /turn hands out credentials to
-// unauthenticated callers by design — can Allocate and then have the relay
-// send UDP to any address they name. That is 127.0.0.1 and every service bound
-// to it, the operator's RFC1918 neighbours, and 169.254.169.254, which on every
-// major cloud answers with instance credentials. The relay becomes a general
-// pivot into whatever network it is running in. Set it on a laptop; never on a
-// deployed node.
-var allowPrivatePeers = os.Getenv("CONCORD_TURN_ALLOW_PRIVATE") == "1"
-
-// resolveRelayIP finds a routable address for the hostname clients dial. It is
-// the same machine, so its own DNS name is the best available answer when the
-// deployment has not been told its public IP explicitly — a container behind a
-// proxy usually cannot discover it from its interfaces, which is exactly how the
-// 0.0.0.0 default came to be used in production.
-func resolveRelayIP(host string) string {
-	if host == "" {
-		return ""
-	}
-	addrs, err := net.LookupIP(host)
-	if err != nil {
-		return ""
-	}
-	// IPv4 first: a relayed IPv6 address is useless to a peer without IPv6.
-	for _, want4 := range []bool{true, false} {
-		for _, ip := range addrs {
-			is4 := ip.To4() != nil
-			if is4 != want4 || !ip.IsGlobalUnicast() || ip.IsPrivate() {
-				continue
-			}
-			return ip.String()
-		}
-	}
-	return ""
-}
-
-func publicPeersOnly(_ net.Addr, peerIP net.IP) bool {
-	if allowPrivatePeers {
-		return true
-	}
-	if peerIP == nil || peerIP.IsLoopback() || peerIP.IsUnspecified() ||
-		peerIP.IsPrivate() || peerIP.IsLinkLocalUnicast() ||
-		peerIP.IsLinkLocalMulticast() || peerIP.IsMulticast() {
-		return false
-	}
-	// RFC 6598 shared/CGNAT space (100.64.0.0/10) — not covered by IsPrivate.
-	if v4 := peerIP.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
-		return false
-	}
-	return true
 }
 
 // credentials mints a fresh time-windowed username/password. Username is the
@@ -292,7 +249,9 @@ func (t *turnServer) handleTURNCreds(w http.ResponseWriter, r *http.Request) {
 	if t.stunPort != "" {
 		resp.IceServers = append(resp.IceServers, iceServer{URLs: []string{"stun:" + net.JoinHostPort(host, t.stunPort)}})
 	}
-	if t.secret != "" { // the relay is on (a node can run the STUN responder alone)
+	// The relay is listed when it is on and advertised; a relay still being
+	// proved answers only the probe's ?staged=1, which no app sends.
+	if t.secret != "" && (t.advertise || r.URL.Query().Get("staged") == "1") {
 		user, pass, ttl := t.credentials()
 		resp.TTL = ttl
 		resp.IceServers = append(resp.IceServers, iceServer{

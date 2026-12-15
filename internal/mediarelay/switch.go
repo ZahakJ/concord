@@ -67,6 +67,8 @@ type memSwitch struct {
 	rate func() float64
 	// global is the bucket every allocation on this node shares.
 	global *bucket
+	// max is the most allocations the switch holds; zero means a call's quota.
+	max int
 
 	delivered atomic.Int64
 	dropped   atomic.Int64
@@ -83,7 +85,11 @@ var errAllocations = errors.New("mediarelay: allocation quota reached")
 func (s *memSwitch) alloc() (*memPC, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.conns) >= maxAllocsPerCall {
+	max := s.max
+	if max == 0 {
+		max = maxAllocsPerCall
+	}
+	if len(s.conns) >= max {
 		return nil, errAllocations
 	}
 	// Addresses only move forward within a call, so a released one is not

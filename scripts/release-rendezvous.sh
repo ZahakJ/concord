@@ -26,6 +26,18 @@
 #       between two networks then offers local addresses and never connects:
 #       0.69.14 and 0.69.15 were published like that. Credentials in the
 #       answer are not printed.
+#
+#   scripts/release-rendezvous.sh relay [--staged] LIST
+#       Fails if a relay that rendezvous lists does not carry media. Listing
+#       one is not the proof: in July 2026 the relay authenticated, allocated
+#       and delivered nothing, and every check that stopped at the list or at
+#       the allocation called it healthy. This takes two allocations on each
+#       relay, as the two ends of a call do, and sends datagrams between them
+#       (cmd/relayprobe). A rendezvous that lists no relay passes: whether a
+#       release may go out without one is ice's question. With --staged it
+#       asks for the relay a node runs but does not list yet (/turn?staged=1),
+#       and none is then a failure: this is the check to pass before
+#       CONCORD_TURN_ADVERTISE=1 is set on a node.
 set -euo pipefail
 
 RELEASE_REPO="${RELEASE_REPO:-ZahakJ/concord}"
@@ -132,9 +144,37 @@ print(" ".join(sorted(kinds)))
   echo "==> $base/turn offers: $kinds"
 }
 
+relay() {
+  local staged="" base rc=0
+  [[ "${1:-}" == "--staged" ]] && { staged=--staged; shift; }
+  local list="${1:?usage: release-rendezvous.sh relay [--staged] LIST}"
+  base=$(gateway "$list") || { echo "error: no dns name in $list, so the app has no gateway to ask for call servers" >&2; return 1; }
+  # RELAYPROBE names another probe binary (the tests stub it).
+  local -a probe=(go run ./cmd/relayprobe)
+  [[ -n "${RELAYPROBE:-}" ]] && probe=("$RELAYPROBE")
+  "${probe[@]}" $staged "$base" || rc=$?
+  case $rc in
+    0) echo "==> every relay $base lists carries media" ;;
+    3)
+      if [[ -n "$staged" ]]; then
+        echo "error: $base runs no relay to prove (/turn?staged=1 lists none)." >&2
+        return 1
+      fi
+      echo "==> $base lists no relay: a call that cannot connect directly needs a member's computer"
+      ;;
+    *)
+      echo "error: a relay that $base hands to every install does not carry media." >&2
+      echo "error: a call that needs it would connect its signalling and stay silent; with a guest, or with the caller's IP hidden, every call would." >&2
+      echo "error: take the relay off the list (unset CONCORD_TURN_ADVERTISE on the node) or repair it, and try again." >&2
+      return 1
+      ;;
+  esac
+}
+
 case "${1:-}" in
+  relay) shift; relay "$@" ;;
   resolve) shift; resolve "$@" ;;
   check) shift; check "$@" ;;
   ice) shift; ice "$@" ;;
-  *) echo "usage: release-rendezvous.sh resolve [--no-rendezvous] | check LIST FILE... | ice LIST" >&2; exit 2 ;;
+  *) echo "usage: release-rendezvous.sh resolve [--no-rendezvous] | check LIST FILE... | ice LIST | relay [--staged] LIST" >&2; exit 2 ;;
 esac
