@@ -11,6 +11,8 @@
   import EmptyState from "./EmptyState.svelte";
   import { pushLayer } from "./lib/navstack.svelte.js";
   import Message from "./Message.svelte";
+  import PanelStrip from "./PanelStrip.svelte";
+  import { isPanelAnchor } from "./lib/panels.js";
   import ArchiveMessage from "./ArchiveMessage.svelte";
   import PendingMessage from "./PendingMessage.svelte";
   import CatchUpCard from "./CatchUpCard.svelte";
@@ -343,7 +345,9 @@
     await refreshGuilds();
   }
 
-  const pinned = $derived(S.messages.filter((m) => m.pinned && !m.deleted));
+  // A pinned panel anchor is already on screen as the channel's panel, so it
+  // stays out of the pinned-messages list (docs/CHANNEL-PANELS.md §2).
+  const pinned = $derived(S.messages.filter((m) => m.pinned && !m.deleted && !isPanelAnchor(m)));
   // Pins live in the inspector's Pins tab wherever the inspector can show (a
   // guild channel with room beside it). "Show pinned messages" from the
   // palette or a shortcut opens that tab; the popover below remains for the
@@ -1687,6 +1691,8 @@
     </BottomSheet>
   {/if}
 {/if}
+
+{#if S.activeChannelId}<PanelStrip channelId={S.activeChannelId} />{/if}
 
 <!-- The keydown listener is delegation, not an interactive element: the rows
      inside are what focus lands on (role=article, roving tabindex), and one

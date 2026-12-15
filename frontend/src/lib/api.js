@@ -1005,6 +1005,16 @@ export const api = {
   deleteStory: (storyID) => call("DeleteStory", storyID),
   verifyFingerprint: (fingerprint) => call("VerifyFingerprint", fingerprint),
   pinMessage: (channelID, messageID, sendId = actionId()) => call("PinMessage", channelID, messageID, sendId),
+  // Channel panels (docs/CHANNEL-PANELS.md). Items and settings go as JSON
+  // text; no revision ever comes back from the page.
+  channelPanels: (channelID) => call("ChannelPanels", channelID),
+  panel: (channelID, panelID) => call("Panel", channelID, panelID),
+  panelCreate: (channelID, title) => call("PanelCreate", channelID, title),
+  panelConfigure: (channelID, panelID, settings) => call("PanelConfigure", channelID, panelID, JSON.stringify(settings)),
+  panelAddItem: (channelID, panelID, item) => call("PanelAddItem", channelID, panelID, JSON.stringify(item)),
+  panelUpdateItem: (channelID, panelID, slot, item) => call("PanelUpdateItem", channelID, panelID, slot, JSON.stringify(item)),
+  panelRemoveItem: (channelID, panelID, author, slot) => call("PanelRemoveItem", channelID, panelID, author, slot),
+  panelItemVersions: (channelID, panelID, author, slot) => call("PanelItemVersions", channelID, panelID, author, slot),
   searchMessages: (query, from = "", inChannel = "") =>
     call("SearchMessages", query, from, inChannel),
   // The archive is a separate store and a separate pass — see SearchChronicle.
