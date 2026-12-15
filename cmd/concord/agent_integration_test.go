@@ -125,29 +125,8 @@ func TestAgentEndToEnd(t *testing.T) {
 		return friend.IsMarkedBot(g.ID, scout) && friend.BotOwner(g.ID, scout) == owner.Fingerprint()
 	})
 
-	// A member of the guild, and still it answers nobody: no channel is on.
-	// Say it until the agent has the message, as a client retries while the
-	// mesh warms.
-	eventually("the agent to hear a mention it may not answer", 90*time.Second, func() bool {
-		if _, err := friend.SendMessage(general.ID, "@Scout before you may", "", ""); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Second)
-		msgs, _ := agentSvc.Messages(general.ID, 50)
-		for _, m := range msgs {
-			if m.Content == "@Scout before you may" {
-				return true
-			}
-		}
-		return false
-	})
-
-	if err := owner.SetAgentChannel(scout, general.ID, "anyone"); err != nil {
-		t.Fatal(err)
-	}
-	eventually("the agent to be allowed the channel", 90*time.Second, func() bool {
-		return policy().Channels[policyKey(g.ID, general.ID)] == "anyone"
-	})
+	// A member of the guild, it answers like any member: no channel needs
+	// turning on.
 	var reply domain.Message
 	eventually("the friend to be answered", 90*time.Second, func() bool {
 		asked, err := friend.SendMessage(general.ID, "@Scout what is 2+2", "", "")
@@ -171,8 +150,30 @@ func TestAgentEndToEnd(t *testing.T) {
 	if reply.Content != "re: @​Scout what is 2+2" {
 		t.Fatalf("reply = %q", reply.Content)
 	}
-	if rt.saw("@Scout before you may") {
-		t.Fatal("the agent answered in a channel before its owner allowed it")
+
+	// Its owner turns the channel off: from then on it is silent there.
+	if err := owner.SetAgentChannel(scout, general.ID, "off"); err != nil {
+		t.Fatal(err)
+	}
+	eventually("the agent to take the channel off", 90*time.Second, func() bool {
+		return policy().Channels[policyKey(g.ID, general.ID)] == "off"
+	})
+	eventually("the agent to hear a mention it may not answer", 90*time.Second, func() bool {
+		if _, err := friend.SendMessage(general.ID, "@Scout after you were turned off", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		msgs, _ := agentSvc.Messages(general.ID, 50)
+		for _, m := range msgs {
+			if m.Content == "@Scout after you were turned off" {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(2 * time.Second)
+	if rt.saw("@Scout after you were turned off") {
+		t.Fatal("the agent answered in a channel its owner turned off")
 	}
 	for _, m := range rt.asked {
 		if strings.Contains(m, app.AgentControlPrefix) {

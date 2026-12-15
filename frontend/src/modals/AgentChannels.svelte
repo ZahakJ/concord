@@ -5,7 +5,7 @@
   // agent after a change and hands the new view back in.
   import { api } from "../lib/api.js";
   import { S, flash } from "../lib/state.svelte.js";
-  import { AGENT_MODES } from "../lib/agentbadge.js";
+  import { AGENT_MODES, agentChannelMode } from "../lib/agentbadge.js";
   import Segmented from "../Segmented.svelte";
 
   let { agent, onChange = () => {} } = $props();
@@ -40,8 +40,18 @@
 </script>
 
 <div class="where">
-  <p class="muted help">Off by default. It answers only when @mentioned, as a reply, and only in the channels you turn on here.</p>
-  <p class="muted help">"Answers anyone" sends other members' @mentions to the model the agent runs. With Claude Code, that is Anthropic.</p>
+  {#if agent.default === "off"}
+    <p class="muted help">Paired before agents answered by default, after you had chosen channels: your choices stand, and channels you did not name are off.</p>
+  {:else}
+    <p class="muted help">
+      Like any member, it answers whoever @mentions it or replies to it, in every channel it is in. Other members get at
+      most 20 answers in 10 minutes; you are not counted. Turn a channel off, or to you only, here.
+    </p>
+  {/if}
+  <p class="muted help">
+    "Answers anyone" sends other members' @mentions to the model the agent runs; "Answers everything" sends every
+    message there. With Claude Code, that is Anthropic.
+  </p>
   {#each rows as { g, member } (g.id)}
     <section class="guild">
       <h4>{g.name}</h4>
@@ -52,7 +62,7 @@
             <Segmented
               size="sm"
               label="Where {agent.name || 'the agent'} answers in {ch.name}"
-              value={agent.channels?.[ch.id] || "off"}
+              value={agentChannelMode(agent, ch.id)}
               options={AGENT_MODES}
               onChange={(v) => setMode(ch, v)}
             />

@@ -46,8 +46,8 @@
 
 <RailShell title="Agents" here="agents" {onClose}>
   <p class="muted">
-    Agents are AI bots with their own account. Each shows as a bot with your name in the guilds you own, answers only
-    where you allow, and can be revoked here.
+    Agents are AI bots with their own account. Each shows as a bot with your name in the guilds you own, answers
+    @mentions like any member except where you turn it off, and can be revoked here.
   </p>
   {#if list?.length}
     <ul class="agents">

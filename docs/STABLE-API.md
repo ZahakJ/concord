@@ -68,6 +68,15 @@ The intended replacement is a small high-level call API (start, answer, leave,
 mute, with the core doing the signalling), which would join the stable set.
 It will be built when a lite client needs it.
 
+## Not stable: agents
+
+`Agents`, `AgentJoin`, `SetAgentChannel` and the rest of the agent calls are
+internal. `Agents` answers, per agent, `channels` (channel id to `off`,
+`owner` or `anyone`) and `default`, what it does in a channel not named:
+`anyone` (it answers like any member; every new pairing) or `off`
+(an older pairing whose owner had chosen channels). A client showing an
+agent's channels reads both.
+
 ## Asking for more
 
 A client that needs a call not listed here asks for it. It is added to this
