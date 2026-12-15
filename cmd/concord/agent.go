@@ -84,15 +84,14 @@ Environment:
 `
 
 // agentService is what an agent uses of the Service: the bot protocol's
-// slice, and four calls of its own. The grant is how it shows whose it is;
-// leaving is what a revoked agent does; and it reads its pairing DM's stored
-// messages, because its owner's word must reach it even when it was sent
-// while the agent was not running (syncControl).
+// slice, and two calls of its own. Leaving is what a revoked agent does; and
+// it reads its pairing DM's stored messages, because its owner's word must
+// reach it even when it was sent while the agent was not running
+// (syncControl). Whose bot it is is not the agent's to say: its owner's mark
+// says it, in the guilds the owner owns (app/agentlink.go).
 type agentService interface {
 	botService
 	Messages(channelID string, limit int) ([]domain.Message, error)
-	SetAgentGrant(text, owner string) error
-	ClearAgentGrant()
 	LeaveForGood(guildID string) error
 }
 
@@ -659,9 +658,7 @@ func (a *agent) answered(ev agentEvent) {
 }
 
 // keepToOwner leaves every chat the agent's owner is not in. An agent is
-// somebody's and has no business where they are not. It is also only where
-// its owner is that everyone who sees its tag hears the owner take it back.
-// Anyone who has verified an agent can add it to a group; this is how it
+// somebody's and has no business where they are not. Anyone who has verified an agent can add it to a group; this is how it
 // declines one made without its owner.
 //
 // The pairing DM is the exception: it is not left, because it is where a
@@ -832,7 +829,7 @@ var agentChannelRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 // control obeys one control line and reports whether it was one. The list is
 // closed: a line that is not exactly one of these does nothing.
 //
-//	!agent grant <grant>                  the owner's signed grant, to present
+//	!agent approve                        the owner approved it
 //	!agent allow <guild> <channel> owner|anyone   answer @mentions in a channel
 //	!agent deny <guild> <channel>                 stop answering there
 //	!agent join <invite>                  join a guild
@@ -858,13 +855,7 @@ func (a *agent) control(line string, give bool) bool {
 		return true
 	case !give:
 		return false
-	case verb == "grant" && len(args) == 1:
-		// Only its own owner's grant: any account can sign one naming this
-		// agent, and presenting it would hang a stranger's name on it.
-		if err := a.svc.SetAgentGrant(args[0], a.ownerFpr()); err != nil {
-			log.Printf("concord agent: grant refused: %v", err)
-			return false
-		}
+	case verb == "approve" && len(args) == 0:
 		log.Printf("concord agent: approved by its owner")
 		return a.update(func(c *agentConfig) { c.Granted = true })
 	case verb == "allow" && len(args) == 3 && agentChannelRe.MatchString(args[0]) && agentChannelRe.MatchString(args[1]) &&
@@ -883,12 +874,6 @@ func (a *agent) control(line string, give bool) bool {
 		return true
 	}
 	return false
-}
-
-func (a *agent) ownerFpr() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.cfg.Owner
 }
 
 // update changes the config and writes it. A change that cannot be written
@@ -910,8 +895,7 @@ func (a *agent) update(change func(*agentConfig)) bool {
 	return true
 }
 
-// revoke is the owner ending the agent: it stops presenting the grant,
-// forgets where it could answer, leaves every chat and stops for good.
+// revoke is the owner ending the agent: it forgets where it could answer, leaves every chat and stops for good.
 func (a *agent) revoke() {
 	a.update(func(c *agentConfig) {
 		c.Revoked, c.Granted, c.Channels = true, false, nil
@@ -919,7 +903,6 @@ func (a *agent) revoke() {
 	a.mu.Lock()
 	a.cfg.Revoked, a.cfg.Granted, a.cfg.Channels = true, false, nil // even if the write failed
 	a.mu.Unlock()
-	a.svc.ClearAgentGrant()
 	for _, g := range a.svc.Guilds() {
 		if err := a.svc.LeaveForGood(g.ID); err != nil {
 			log.Printf("concord agent: could not leave %s: %v", oneLine(g.Name, 64), err)

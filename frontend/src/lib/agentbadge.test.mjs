@@ -1,6 +1,6 @@
-// The agent tag and the pairing command (`npm test` runs it). The command is
+// The bot owner label and the pairing command (`npm test` runs it). The command is
 // pasted into a shell, so the model text must never carry anything but a name.
-import { agentTag, pairCommand, pairReady, AGENT_RUNTIMES, AGENT_MODES } from "./agentbadge.js";
+import { botOwnerLabel, pairCommand, pairReady, AGENT_RUNTIMES, AGENT_MODES } from "./agentbadge.js";
 
 let failures = 0;
 const check = (name, ok) => {
@@ -10,18 +10,13 @@ const check = (name, ok) => {
   }
 };
 
-check("no tag for a normal member", agentTag({ fingerprint: "AB12" }) === null);
-check("no tag for nothing", agentTag(null) === null);
-check("no tag for an empty owner", agentTag({ agentOf: "" }) === null);
-check("label names the owner", agentTag({ agentOf: "ABCDEF0123456789", agentOfName: "Owner" })?.label === "BOT · Owner");
-check(
-  "label falls back to the short fingerprint",
-  agentTag({ agentOf: "ABCDEF0123456789", agentOfName: "" })?.label === "BOT · ABCDEF012",
-);
-check("title says whose", agentTag({ agentOf: "x", agentOfName: "Owner" })?.title.includes("Owner's"));
+check("no owner for a plain bot", botOwnerLabel("", "") === null && botOwnerLabel(undefined, "Owner") === null);
+check("names the owner", botOwnerLabel("ABCDEF0123456789", "Owner")?.name === "Owner");
+check("falls back to the short fingerprint", botOwnerLabel("ABCDEF0123456789", "")?.name === "ABCDEF012");
+check("title says whose", botOwnerLabel("x", "Owner")?.title.includes("Owner's bot"));
 check(
   "title carries the owner's fingerprint, which a copied name cannot",
-  agentTag({ agentOf: "ABCDEF0123456789", agentOfName: "Owner" })?.title.includes("ABCDEF0123456789"),
+  botOwnerLabel("ABCDEF0123456789", "Owner")?.title.includes("ABCDEF0123456789"),
 );
 
 check("claude omits --runtime", pairCommand("claude", "") === "concord agent pair");

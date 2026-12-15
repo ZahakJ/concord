@@ -7,6 +7,7 @@
   import { S, flash } from "../lib/state.svelte.js";
   import { AGENT_RUNTIMES, pairCommand, pairReady, validModel } from "../lib/agentbadge.js";
   import Modal from "./Modal.svelte";
+  import BotBadge from "../BotBadge.svelte";
   import Segmented from "../Segmented.svelte";
   import AgentChannels from "./AgentChannels.svelte";
 
@@ -169,8 +170,8 @@
   {:else if step === 3 && agent}
     <h3 class="step">3. Where it answers</h3>
     <p>
-      {agent.name || "Unnamed"} is your agent. In chats it shows as
-      <span class="bot-tag">BOT · {S.displayName}</span>
+      {agent.name || "Unnamed"} is your agent. In guilds you own it shows as
+      <BotBadge owner={S.identity.fingerprint || "you"} ownerName={S.displayName} />; elsewhere as a plain bot.
     </p>
     <AgentChannels {agent} onChange={reload} />
     <p class="muted">Change this any time in Settings, Agents. Revoke is one tap there.</p>
@@ -244,17 +245,5 @@
     to {
       transform: rotate(360deg);
     }
-  }
-  .bot-tag {
-    display: inline-block;
-    margin-left: var(--sp-1);
-    padding: 0 4px;
-    border-radius: 4px;
-    font-size: var(--fs-micro);
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    line-height: 15px;
-    background: var(--accent);
-    color: var(--on-accent, #fff);
   }
 </style>

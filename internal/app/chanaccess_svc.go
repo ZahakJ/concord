@@ -292,6 +292,20 @@ func (s *Service) issueChannelAccess(guildID, channelID, text string) error {
 // MarkBot marks or unmarks an account as a bot. Owner and Manage Members, the
 // people who admit and kick.
 func (s *Service) MarkBot(guildID, fpr string, bot bool) error {
+	name := ""
+	if bot {
+		// The owner's own agent keeps the owner's name on its mark.
+		if _, ours := s.ourAgent(fpr); ours {
+			name = s.id.Fingerprint()
+		}
+	}
+	return s.markBot(guildID, fpr, bot, name)
+}
+
+// markBot signs one bot_mark. owner is "" for a plain mark, or this
+// account's own fingerprint to say the bot is ours (agentlink.go); the fold
+// takes no other.
+func (s *Service) markBot(guildID, fpr string, bot bool, owner string) error {
 	if !chanAccessEnabled {
 		return errChanAccessOff
 	}
@@ -304,7 +318,22 @@ func (s *Service) MarkBot(guildID, fpr string, bot bool) error {
 	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return fmt.Errorf("app: only the guild's owner can mark bots")
 	}
-	return s.issueGovOp(guildID, govOp{Type: "bot_mark", Target: fpr, Add: bot, Color: guildBinding(guildID)})
+	if owner != "" && (!bot || owner != s.id.Fingerprint()) {
+		return fmt.Errorf("app: a bot can be marked as this account's only")
+	}
+	return s.issueGovOp(guildID, govOp{Type: "bot_mark", Target: fpr, Add: bot, Name: owner, Color: guildBinding(guildID)})
+}
+
+// BotOwner returns whose bot the guild owner's mark says an account is: the
+// owner's own fingerprint when they marked it as their bot, else "".
+func (s *Service) BotOwner(guildID, fpr string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.accessStateLocked(guildID)
+	if !ok {
+		return ""
+	}
+	return st.BotOwner(fpr)
 }
 
 // IsMarkedBot reports the governance bot mark for one account.
@@ -376,12 +405,18 @@ func (s *Service) autoMarkBot(guildID, fpr string, now bool) {
 	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return
 	}
+	// Our own agent is marked as ours. One marked plain before (it left and
+	// comes back) gets our name at admission, unless we said it is not a bot;
+	// never on a mere announce, where another device of ours may not have
+	// heard a revoke yet. ApproveAgent names it in guilds it is already in.
+	_, ours := s.ourAgent(fpr)
 	s.mu.RLock()
 	st, ok := s.accessStateLocked(guildID)
 	_, held := st.HeldBots[fpr]
 	decided := ok && (st.BotDecided[fpr] || held) // a held decision is re-signed (maybeResign)
+	upgrade := now && ok && ours && st.Bots[fpr] && st.BotOwner(fpr) != s.id.Fingerprint()
 	s.mu.RUnlock()
-	if !ok || decided {
+	if !ok || (decided && !upgrade) {
 		return
 	}
 	if now {

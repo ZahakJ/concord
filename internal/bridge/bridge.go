@@ -571,11 +571,11 @@ type MemberView struct {
 	// who could mark it until they do (app/chanaccess.go, D6).
 	Bot         bool `json:"bot,omitempty"`
 	DeclaresBot bool `json:"declaresBot,omitempty"`
-	// AgentOf: the account that vouches for this bot as its agent, by a
-	// grant this device checked (app/agentlink.go), and that account's name
-	// here. Empty for everyone else.
-	AgentOf     string `json:"agentOf,omitempty"`
-	AgentOfName string `json:"agentOfName,omitempty"`
+	// BotOwner: whose bot the guild owner's mark says it is, which is only
+	// ever the owner who signed the mark (app/agentlink.go), and that
+	// account's name here. Empty for everyone else.
+	BotOwner     string `json:"botOwner,omitempty"`
+	BotOwnerName string `json:"botOwnerName,omitempty"`
 }
 
 type ContactView struct {
@@ -2937,14 +2937,14 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 			Bot:         svc.IsMarkedBot(guildID, fpr),
 			DeclaresBot: p.Bot,
 		})
-		if owner := svc.AgentOwner(fpr); owner != "" {
+		if owner := svc.BotOwner(guildID, fpr); owner != "" {
 			row := &out[len(out)-1]
-			row.AgentOf = owner
-			if row.AgentOfName = svc.NickOf(guildID, owner); row.AgentOfName == "" {
-				row.AgentOfName = svc.ProfileName(owner)
+			row.BotOwner = owner
+			if row.BotOwnerName = svc.NickOf(guildID, owner); row.BotOwnerName == "" {
+				row.BotOwnerName = svc.ProfileName(owner)
 			}
 			if owner == svc.Fingerprint() {
-				row.AgentOfName = svc.DisplayName()
+				row.BotOwnerName = svc.DisplayName()
 			}
 		}
 	}

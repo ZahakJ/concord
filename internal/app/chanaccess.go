@@ -427,6 +427,15 @@ func (st GuildState) ChannelACL(channelID string) ChanACL {
 // held from an earlier reign still counts.
 func (st GuildState) IsBot(fpr string) bool { return st.Bots[fpr] || st.HeldBots[fpr] }
 
+// BotOwner is the account the owner's mark says the bot belongs to, "" for a
+// plain mark. Only a mark of this reign names one.
+func (st GuildState) BotOwner(fpr string) string {
+	if !st.Bots[fpr] {
+		return ""
+	}
+	return st.BotOwners[fpr]
+}
+
 // cutReign is what a change of owner does to access (review O1): every record
 // and bot decision so far is held, not counted, until the new owner signs it
 // again. A former owner can still sign ops dated inside their own reign; this
@@ -443,6 +452,7 @@ func (st *GuildState) cutReign(o govOp) {
 	}
 	st.Bots = map[string]bool{}
 	st.BotDecided = map[string]bool{}
+	st.BotOwners = map[string]string{}
 }
 
 // disputeAccess holds every record and mark, and closes every channel any
@@ -464,6 +474,7 @@ func (st *GuildState) disputeAccess(ops []govOp, verify func(govOp) bool) {
 	}
 	st.Bots = map[string]bool{}
 	st.BotDecided = map[string]bool{}
+	st.BotOwners = map[string]string{}
 	held := make(map[string]ChanACL, len(st.Held))
 	for c, a := range st.Held {
 		held[c] = a
@@ -580,6 +591,16 @@ func (st *GuildState) applyChanAccessOp(cur, signer string, o govOp) bool {
 			st.Bots[o.Target] = true
 		} else {
 			delete(st.Bots, o.Target)
+		}
+		// Name may say whose bot it is, and only ever the signer: an owner
+		// can call a bot their own and nobody else's. Any other Name is a
+		// plain mark, as it is to a build that does not read Name, so every
+		// build folds the same Bots. Name is an existing field: an older
+		// build relays the op unchanged (govOp).
+		if o.Add && o.Name != "" && o.Name == signer {
+			st.BotOwners[o.Target] = signer
+		} else {
+			delete(st.BotOwners, o.Target)
 		}
 		st.BotDecided[o.Target] = true
 		delete(st.HeldBots, o.Target)
