@@ -104,8 +104,9 @@ export const SETTINGS_INDEX = [
   { kind: "linkDevice", title: "Link a new device", keys: "add phone laptop qr pair" },
 
   // ---- Agents ----
-  { kind: "agents", title: "Add an agent", keys: "ai bot assistant claude model pair" },
-  { kind: "agents", title: "Revoke", keys: "ai agent bot remove stop" },
+  // Revoke is a row only once there is an agent, so it is a word for this
+  // one, which the page always has.
+  { kind: "agents", title: "Add an agent", keys: "ai bot assistant claude model pair revoke remove stop" },
 ];
 
 // Lower-case, accents folded, "&" read as "and", runs of space collapsed: what
