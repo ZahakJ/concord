@@ -45,10 +45,11 @@ type PubSub struct {
 // publisher. fn answers false for a peer that has no business with a topic.
 //
 // fn is called from gossipsub's event loop: it must answer from memory and
-// take no lock that is held across a Publish. Two things it does not do. The
-// topic's name is still told to every connected peer. And a peer already in
-// a topic's mesh stays in it if fn later turns it away, until it leaves or
-// disconnects; fn is asked when a peer comes into a mesh, not on each send.
+// take no lock that is held across a Publish. It is asked for every peer a
+// message, an IHAVE or an IDONTWANT would go to, so a peer it turns away
+// later is sent nothing more even while it is still in the mesh; that needs
+// the patched router in third_party/go-libp2p-pubsub (PATCHES.md). The
+// topic's name is still told to every connected peer.
 func (p *PubSub) SetPeerGate(fn func(pid peer.ID, topic string) bool) {
 	if fn == nil {
 		p.gate.Store(nil)
@@ -197,11 +198,10 @@ func (n *Host) NewPubSub(ctx context.Context) (*PubSub, error) {
 		topics: map[string]*pubsub.Topic{},
 		subs:   map[string]*pubsub.Subscription{},
 	}
-	// The gate (SetPeerGate) is gossipsub's peer filter: it is asked before a
-	// peer is taken into a topic's mesh, grafted, or gossiped to. It is not
-	// asked for a peer that speaks only floodsub, which is sent everything on
-	// every topic it names; no Concord build speaks floodsub, so the protocol
-	// is not offered at all.
+	// The gate (SetPeerGate) is gossipsub's peer filter. The vendored router
+	// asks it on every send of a topic's messages and message ids
+	// (third_party/go-libp2p-pubsub/PATCHES.md). No Concord build speaks
+	// floodsub, so the protocol is not offered at all.
 	var protos []protocol.ID
 	for _, id := range pubsub.GossipSubDefaultProtocols {
 		if id != pubsub.FloodSubID {

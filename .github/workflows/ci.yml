@@ -88,6 +88,8 @@ jobs:
       # integration job below.
       - name: Tests (race detector)
         run: go test -race -short -timeout 20m ./...
+      - name: Patched gossipsub keeps gated topics to their peers (third_party/go-libp2p-pubsub/PATCHES.md)
+        run: cd third_party/go-libp2p-pubsub && go test -race -count=3 -run TestConcord .
       - name: imgmeta on 32-bit
         run: GOARCH=386 go test ./internal/imgmeta/...
 
