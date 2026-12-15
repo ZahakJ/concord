@@ -370,6 +370,9 @@
     if (!S.voiceParticipants.length) return "";
     if (health.state === "connected") return "";
     if (health.state === "failed") {
+      // With no STUN server and no relay there was nothing to make them
+      // through: say that, and what changes it, in place of the bare failure.
+      if (S.callNoServers) return `Couldn't connect. ${S.callNoServers}`;
       return "Nobody can hear each other — these connections couldn't be made.";
     }
     if (health.state === "reconnecting") return "Reconnecting to the call…";

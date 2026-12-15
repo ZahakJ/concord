@@ -52,4 +52,29 @@ mkapk nolib.apk -
 "$S" check "$A,$B" "$T/good.apk" >/dev/null || fail "a good APK refused"
 if "$S" check "$A,$B" "$T/bare.apk" 2>/dev/null; then fail "an APK without the list accepted"; fi
 if "$S" check "$A" "$T/nolib.apk" 2>/dev/null; then fail "an APK without libgojni.so accepted"; fi
+
+# The rendezvous hands out a call server: a stub curl answers for it.
+cat >"$T/bin/curl" <<'EOF'
+#!/bin/sh
+# -o FILE receives $CURL_BODY, the status goes to stdout, the URL to $CURL_ASKED.
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; http*) printf '%s' "$1" >"$CURL_ASKED" ;; esac
+  shift
+done
+printf '%s' "$CURL_BODY" >"$out"
+printf '%s' "$CURL_CODE"
+EOF
+chmod +x "$T/bin/curl"
+export CURL_ASKED="$T/asked"
+STUN='{"iceServers":[{"urls":["stun:rdv.example.com:3478"]}],"ttl":3600}'
+TURN='{"iceServers":[{"urls":["turn:rdv.example.com:3478?transport=tcp"],"username":"1700000000","credential":"SECRETPASS"}],"ttl":3600}'
+out=$(CURL_CODE=200 CURL_BODY="$STUN" "$S" ice "$A,$B") || fail "a rendezvous with a STUN responder refused"
+[[ $(cat "$T/asked") == "https://rdv.example.com/turn" ]] || fail "asked $(cat "$T/asked"), not the gateway's /turn"
+out=$(CURL_CODE=200 CURL_BODY="$TURN" "$S" ice "$B" 2>&1) || fail "a rendezvous with a relay refused"
+[[ "$out" == *turn* && "$out" != *SECRETPASS* && "$out" != *1700000000* ]] || fail "the relay's credentials were printed: $out"
+if CURL_CODE=404 CURL_BODY="404 page not found" "$S" ice "$A" 2>/dev/null; then fail "a rendezvous with no /turn accepted"; fi
+if CURL_CODE=200 CURL_BODY='{"iceServers":[],"ttl":3600}' "$S" ice "$A" 2>/dev/null; then fail "an empty list of call servers accepted"; fi
+if CURL_CODE=200 CURL_BODY='{"iceServers":[{"urls":["https://rdv.example.com"]}]}' "$S" ice "$A" 2>/dev/null; then fail "a list with no stun: or turn: URL accepted"; fi
+if CURL_CODE=000 CURL_BODY="" "$S" ice "$A" 2>/dev/null; then fail "an unreachable gateway accepted"; fi
+if CURL_CODE=200 CURL_BODY="$STUN" "$S" ice "/ip4/203.0.113.7/tcp/4001/p2p/12D3KooWExample" 2>/dev/null; then fail "a list with no dns name accepted"; fi
 echo "release-rendezvous: ok"

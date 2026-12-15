@@ -16,6 +16,16 @@
 #       Fails unless every FILE carries every comma-separated address of
 #       LIST. An .apk is opened, and each native library is checked, since
 #       they are compressed inside it.
+#
+#   scripts/release-rendezvous.sh ice LIST
+#       Fails unless the rendezvous of LIST hands a client a call server: its
+#       gateway's /turn lists a stun: or a turn: URL. That is the request the
+#       app makes at every call start (internal/app/ice.go), to the same host
+#       it works out the same way. A release whose rendezvous answers 404
+#       there gives every install no STUN answer and no relay, and a call
+#       between two networks then offers local addresses and never connects:
+#       0.69.14 and 0.69.15 were published like that. Credentials in the
+#       answer are not printed.
 set -euo pipefail
 
 RELEASE_REPO="${RELEASE_REPO:-ZahakJ/concord}"
@@ -78,8 +88,53 @@ check() {
   return $bad
 }
 
+gateway() { # LIST: the https origin the app asks, the first dns name in LIST
+  local a i
+  IFS=',' read -ra addrs <<<"$1"
+  for a in "${addrs[@]}"; do
+    IFS='/' read -ra f <<<"$a"
+    for ((i = 0; i + 1 < ${#f[@]}; i++)); do
+      case "${f[i]}" in dns | dns4 | dns6) printf 'https://%s\n' "${f[i + 1]}"; return 0 ;; esac
+    done
+  done
+  return 1
+}
+
+ice() {
+  local list="${1:?usage: release-rendezvous.sh ice LIST}" base body code kinds
+  base=$(gateway "$list") || { echo "error: no dns name in $list, so the app has no gateway to ask for call servers" >&2; return 1; }
+  body=$(mktemp)
+  code=$(curl -s -m 20 --retry 2 -o "$body" -w '%{http_code}' "$base/turn" || true)
+  # Only the kinds of server are read out of the answer; the relay's
+  # credentials stay in the temporary file, which is removed.
+  kinds=$(python3 -I -c '
+import json, sys
+try:
+    servers = json.load(open(sys.argv[1])).get("iceServers") or []
+except Exception:
+    servers = []
+kinds = set()
+for s in servers:
+    urls = s.get("urls") or []
+    for u in [urls] if isinstance(urls, str) else urls:
+        k = str(u).split(":", 1)[0].lower()
+        if k in ("stun", "stuns", "turn", "turns"):
+            kinds.add(k)
+print(" ".join(sorted(kinds)))
+' "$body" 2>/dev/null || true)
+  rm -f "$body"
+  if [[ "$code" != 200 || -z "$kinds" ]]; then
+    echo "error: $base/turn answered ${code:-nothing} and lists no STUN server and no relay." >&2
+    echo "error: every install of this release would start its calls with no call server: local addresses only, no connection across networks." >&2
+    echo "error: turn on the rendezvous's STUN responder or relay (fly.rendezvous.toml) and try again; publish-release.sh --no-call-servers publishes anyway." >&2
+    return 1
+  fi
+  echo "==> $base/turn offers: $kinds"
+}
+
 case "${1:-}" in
   resolve) shift; resolve "$@" ;;
   check) shift; check "$@" ;;
-  *) echo "usage: release-rendezvous.sh resolve [--no-rendezvous] | check LIST FILE..." >&2; exit 2 ;;
+  ice) shift; ice "$@" ;;
+  *) echo "usage: release-rendezvous.sh resolve [--no-rendezvous] | check LIST FILE... | ice LIST" >&2; exit 2 ;;
 esac
