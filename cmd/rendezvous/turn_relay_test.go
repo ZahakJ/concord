@@ -584,3 +584,26 @@ func TestRelayCost(t *testing.T) {
 		}
 	}
 }
+
+// The load probe of proving step 3: pairs held at once, each in a room of its
+// own, carrying voice. Two pairs fit under one address's four allocations;
+// a third from the same address is refused, which is why the step runs it
+// from several networks.
+func TestHoldProbe(t *testing.T) {
+	r := newRelayRig(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := relayprobe.Hold(ctx, r.base, false, 2, 3*time.Second)
+	if err != nil {
+		t.Fatalf("two pairs for three seconds: %v", err)
+	}
+	for _, p := range res {
+		if p.AtoB < p.Sent*9/10 || p.BtoA < p.Sent*9/10 || p.Sent != 150 {
+			t.Fatalf("a pair lost more than a tenth: %+v", p)
+		}
+	}
+	waitFor(t, "the held allocations to go", func() bool { return liveAllocs(r) == 0 })
+	if _, err := relayprobe.Hold(ctx, r.base, false, 3, time.Second); err == nil {
+		t.Fatal("three pairs from one address were held, past its four allocations")
+	}
+}

@@ -426,7 +426,9 @@ done; the relay is not deployed.
    one of them a phone's carrier network. Then every ten minutes for a day:
    every run passes.
 3. Read the machine's CPU and memory with eight probe pairs held open for ten
-   minutes, and correct the capacity section above.
+   minutes, and correct the capacity section above. One client address holds
+   four allocations, so this is `relayprobe --staged --hold 10m --pairs 2
+   https://<host>` from four networks at once.
 4. Two phones on two carrier networks, a development build that asks for the
    staged relay: audio both ways, counted as RTP packets on both ends, for
    ten minutes; then the same with one phone on a network that drops UDP.
@@ -482,8 +484,15 @@ building them, where this page left it open or said otherwise:
 - **The guest page** fetches `/turn` again when the guest joins the call, so
   a guest who waits on the page longer than five minutes still begins in time.
 - **The development switch** is `CONCORD_DEV_STAGED_RELAY=1` in a core's
-  environment: it asks `/turn?staged=1`. The browser suite's rendezvous runs
-  its relay staged, and `voice-rendezvous-relay` uses the switch.
+  environment, or `make android-core DEV_STAGED_RELAY=1` for a phone: it asks
+  `/turn?staged=1`. `publish-release.sh` refuses to run with
+  `DEV_STAGED_RELAY` set. The browser suite's rendezvous runs its relay
+  staged, and `voice-rendezvous-relay` uses the switch.
+- **Watching** (layer 5, its outside half): `.github/workflows/relay-watch.yml`
+  runs the release probe hourly against the built-in rendezvous. The in-app
+  half (a silent relay-only call says so) is slice 4.
+- **The load probe**: `relayprobe --hold D --pairs N` holds N pairs at once,
+  each in a room of its own, carrying voice for D (proving step 3).
 
 ### The spike
 

@@ -12,8 +12,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,6 +74,31 @@ func Gateway(ctx context.Context, base string, staged bool) ([]Result, error) {
 	if staged {
 		u += "?staged=1"
 	}
+	servers, err := askGateway(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	var out []Result
+	for _, s := range servers {
+		for _, raw := range urls(s.URLs) {
+			if !strings.HasPrefix(raw, "turn:") && !strings.HasPrefix(raw, "turns:") {
+				continue
+			}
+			r, err := Carry(ctx, raw, s.Username, s.Credential)
+			out = append(out, r)
+			if err != nil {
+				return out, err
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNoRelay
+	}
+	return out, nil
+}
+
+// askGateway asks u for a server list, as the app does.
+func askGateway(ctx context.Context, u string) ([]iceServer, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -93,23 +120,7 @@ func Gateway(ctx context.Context, base string, staged bool) ([]Result, error) {
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<16)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("relayprobe: the gateway's answer is not a server list: %w", err)
 	}
-	var out []Result
-	for _, s := range body.IceServers {
-		for _, raw := range urls(s.URLs) {
-			if !strings.HasPrefix(raw, "turn:") && !strings.HasPrefix(raw, "turns:") {
-				continue
-			}
-			r, err := Carry(ctx, raw, s.Username, s.Credential)
-			out = append(out, r)
-			if err != nil {
-				return out, err
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil, ErrNoRelay
-	}
-	return out, nil
+	return body.IceServers, nil
 }
 
 func urls(v any) []string {
@@ -232,24 +243,65 @@ func Carry(ctx context.Context, rawURL, user, pass string) (Result, error) {
 		return r, fmt.Errorf("relayprobe: %s: %s: %w", rawURL, what, err)
 	}
 	t0 := time.Now()
-	a, err := Dial(ctx, rawURL, user, pass)
+	a, b, err := twoEnds(ctx, rawURL, user, user, pass, pass)
 	if err != nil {
-		return fail("first allocation", err)
+		return fail("allocations", err)
 	}
 	defer a.Close()
-	b, err := Dial(ctx, rawURL, user, pass)
-	if err != nil {
-		return fail("second allocation", err)
-	}
 	defer b.Close()
 	r.Allocate = time.Since(t0)
+	r.AtoB, r.BtoA, r.Median = exchange(ctx, a, b, packets)
+	if r.AtoB < needed || r.BtoA < needed {
+		return r, fmt.Errorf("relayprobe: %s authenticated and allocated twice, then carried %d of %d datagrams one way and %d of %d the other: this relay does not carry a call",
+			rawURL, r.AtoB, packets, r.BtoA, packets)
+	}
+	return r, nil
+}
+
+// twoEnds takes two allocations and opens a permission from each towards the
+// other.
+func twoEnds(ctx context.Context, rawURL, userA, userB, passA, passB string) (*End, *End, error) {
+	a, err := Dial(ctx, rawURL, userA, passA)
+	if err != nil {
+		return nil, nil, fmt.Errorf("first allocation: %w", err)
+	}
+	b, err := Dial(ctx, rawURL, userB, passB)
+	if err != nil {
+		a.Close()
+		return nil, nil, fmt.Errorf("second allocation: %w", err)
+	}
 	if err := a.Client.CreatePermission(b.Relay.LocalAddr()); err != nil {
-		return fail("permission towards the other allocation", err)
+		a.Close()
+		b.Close()
+		return nil, nil, fmt.Errorf("permission towards the other allocation: %w", err)
 	}
 	if err := b.Client.CreatePermission(a.Relay.LocalAddr()); err != nil {
-		return fail("permission towards the other allocation", err)
+		a.Close()
+		b.Close()
+		return nil, nil, fmt.Errorf("permission towards the other allocation: %w", err)
 	}
+	return a, b, nil
+}
 
+// exchange sends n voice-sized datagrams each way, one every spacing, and
+// counts those that arrive unchanged. A datagram's bytes are its sequence
+// number, its send time and a keyed digest of the sequence number, so any
+// change is seen without keeping what was sent.
+func exchange(ctx context.Context, a, b *End, n int) (atob, btoa int, median time.Duration) {
+	var key [32]byte
+	_, _ = rand.Read(key[:])
+	body := func(seq uint32) []byte {
+		p := make([]byte, packetSize)
+		binary.BigEndian.PutUint32(p, seq)
+		var block [36]byte
+		copy(block[:], key[:])
+		for off := 12; off < packetSize; off += sha256.Size {
+			binary.BigEndian.PutUint32(block[32:], seq<<8|uint32(off))
+			sum := sha256.Sum256(block[:])
+			copy(p[off:], sum[:])
+		}
+		return p
+	}
 	var (
 		wg    sync.WaitGroup
 		mu    sync.Mutex
@@ -257,50 +309,47 @@ func Carry(ctx context.Context, rawURL, user, pass string) (Result, error) {
 	)
 	run := func(from, to *End, got *int) {
 		defer wg.Done()
-		sent := make([][]byte, packets)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			buf := make([]byte, 2048)
-			seen := map[uint32]bool{}
-			_ = to.Relay.SetReadDeadline(time.Now().Add(packets*spacing + 5*time.Second))
-			for len(seen) < packets {
-				n, _, err := to.Relay.ReadFrom(buf)
+			seen := make(map[uint32]bool, n)
+			_ = to.Relay.SetReadDeadline(time.Now().Add(time.Duration(n)*spacing + 5*time.Second))
+			for len(seen) < n {
+				m, _, err := to.Relay.ReadFrom(buf)
 				if err != nil {
 					return
 				}
-				if n != packetSize {
+				if m != packetSize {
 					continue
 				}
 				seq := binary.BigEndian.Uint32(buf)
-				mu.Lock()
-				want := []byte(nil)
-				if int(seq) < packets {
-					want = sent[seq]
+				sent := time.Unix(0, int64(binary.BigEndian.Uint64(buf[4:])))
+				want := body(seq)
+				if int(seq) >= n || seen[seq] || !bytes.Equal(want[12:], buf[12:m]) {
+					continue
 				}
-				if want != nil && !seen[seq] && bytes.Equal(want, buf[:n]) {
-					seen[seq] = true
-					*got++
-					times = append(times, time.Since(time.Unix(0, int64(binary.BigEndian.Uint64(buf[4:])))))
+				seen[seq] = true
+				mu.Lock()
+				*got++
+				if len(times) < 100000 {
+					times = append(times, time.Since(sent))
 				}
 				mu.Unlock()
 			}
 		}()
-		for i := 0; i < packets; i++ {
-			p := make([]byte, packetSize)
-			_, _ = rand.Read(p)
-			binary.BigEndian.PutUint32(p, uint32(i))
+		tick := time.NewTicker(spacing)
+		defer tick.Stop()
+		for i := 0; i < n; i++ {
+			p := body(uint32(i))
 			binary.BigEndian.PutUint64(p[4:], uint64(time.Now().UnixNano()))
-			mu.Lock()
-			sent[i] = p
-			mu.Unlock()
 			_, _ = from.Relay.WriteTo(p, to.Relay.LocalAddr())
 			select {
 			case <-ctx.Done():
 				_ = to.Relay.SetReadDeadline(time.Now())
 				<-done
 				return
-			case <-time.After(spacing):
+			case <-tick.C:
 			}
 		}
 		select {
@@ -311,17 +360,77 @@ func Carry(ctx context.Context, rawURL, user, pass string) (Result, error) {
 		}
 	}
 	wg.Add(2)
-	go run(a, b, &r.AtoB)
-	go run(b, a, &r.BtoA)
+	go run(a, b, &atob)
+	go run(b, a, &btoa)
 	wg.Wait()
-
 	if len(times) > 0 {
 		sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
-		r.Median = times[len(times)/2]
+		median = times[len(times)/2]
 	}
-	if r.AtoB < needed || r.BtoA < needed {
-		return r, fmt.Errorf("relayprobe: %s authenticated and allocated twice, then carried %d of %d datagrams one way and %d of %d the other: this relay does not carry a call",
-			rawURL, r.AtoB, packets, r.BtoA, packets)
+	return atob, btoa, median
+}
+
+// Hold takes pairs pairs of allocations on the relay the gateway at base
+// lists, each pair in a room of its own (/turn?room=), and carries voice on
+// all of them at once, both ways, for d: what the node does with that many
+// calls up. It fails if any pair lost more than a tenth either way. The relay
+// holds one client address to four allocations, so more than two pairs need
+// more than one address.
+func Hold(ctx context.Context, base string, staged bool, pairs int, d time.Duration) ([]Result, error) {
+	type end2 struct{ a, b *End }
+	var ends []end2
+	defer func() {
+		for _, e := range ends {
+			e.a.Close()
+			e.b.Close()
+		}
+	}()
+	var out []Result
+	for i := 0; i < pairs; i++ {
+		var room [16]byte
+		_, _ = rand.Read(room[:])
+		q := "?room=" + hex.EncodeToString(room[:])
+		if staged {
+			q += "&staged=1"
+		}
+		servers, err := askGateway(ctx, strings.TrimRight(base, "/")+"/turn"+q)
+		if err != nil {
+			return nil, err
+		}
+		url, user, pass := "", "", ""
+		for _, s := range servers {
+			for _, raw := range urls(s.URLs) {
+				if url == "" && (strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:")) {
+					url, user, pass = raw, s.Username, s.Credential
+				}
+			}
+		}
+		if url == "" {
+			return nil, ErrNoRelay
+		}
+		t0 := time.Now()
+		a, b, err := twoEnds(ctx, url, user, user, pass, pass)
+		if err != nil {
+			return out, fmt.Errorf("relayprobe: pair %d: %w", i+1, err)
+		}
+		ends = append(ends, end2{a, b})
+		out = append(out, Result{URL: url, Allocate: time.Since(t0)})
 	}
-	return r, nil
+	n := int(d / spacing)
+	var wg sync.WaitGroup
+	for i := range ends {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			out[i].Sent = n
+			out[i].AtoB, out[i].BtoA, out[i].Median = exchange(ctx, ends[i].a, ends[i].b, n)
+		}(i)
+	}
+	wg.Wait()
+	for i, r := range out {
+		if r.AtoB*10 < n*9 || r.BtoA*10 < n*9 {
+			return out, fmt.Errorf("relayprobe: pair %d of %d carried %d and %d of %d datagrams: more than a tenth lost", i+1, pairs, r.AtoB, r.BtoA, n)
+		}
+	}
+	return out, nil
 }
