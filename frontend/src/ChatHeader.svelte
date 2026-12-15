@@ -1,4 +1,5 @@
 <script>
+  import { listening } from "./lib/botaccess.js";
   import { profileLink } from "./lib/profilelink.js";
   import { own } from "./lib/lookup.js";
   // Chat column header: channel name, search, pins, voice, guild actions.
@@ -310,6 +311,20 @@
           <Icon name="eye" size={11} />
           Read only
         </span>
+      {/if}
+      {#if ch.botsReading?.length}
+        <!-- Who is listening (docs/BOT-ACCESS.md §5): the bots that can read
+             this channel, named before anyone writes. It opens the channel's
+             Access, where the reason for each is given. -->
+        <button
+          class="access-pill bots-pill"
+          use:tooltip={`Bots that can read this channel: ${ch.botsReading.join(", ")}`}
+          aria-label={`Bots that can read this channel: ${ch.botsReading.join(", ")}`}
+          onclick={() => (S.modal = { kind: "channelAccess", channel: ch })}
+        >
+          <Icon name="bot" size={12} />
+          <span class="access-text">{listening(ch.botsReading)}</span>
+        </button>
       {/if}
       {#if bridgeChip}
         <button
@@ -1211,6 +1226,9 @@
   .access-pill :global(svg) {
     flex: none;
     color: var(--accent);
+  }
+  .bots-pill :global(svg) {
+    color: var(--text-muted);
   }
   .access-text {
     min-width: 0;

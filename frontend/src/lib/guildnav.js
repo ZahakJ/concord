@@ -118,6 +118,15 @@ export const GUILD_GROUPS = [
               : "Anyone with a code",
       },
       {
+        // Which channels each bot reads (docs/BOT-ACCESS.md). Not gated: the
+        // rule is in the guild's log, every member's device enforces it, and
+        // every member may see who is listening; only the owner changes it.
+        kind: "bots",
+        title: "Bots",
+        icon: "bot",
+        sub: (g) => (g?.isOwner ? "Which channels each bot reads" : "Which channels each bot can read"),
+      },
+      {
         // Not gated: the log is already on every member's disk, so hiding the
         // screen would hide the record from the people it is about and from
         // nobody else.

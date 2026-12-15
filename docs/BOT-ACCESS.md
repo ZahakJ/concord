@@ -147,6 +147,19 @@ some content, either that content is encrypted under a second key the
 member lacks, or the member is not in the group. Every option below is one
 of those two.
 
+**The layering.** Both keys sit inside the guild's MLS group. A grant, a
+sealed frame and everything else of this design travel as MLS application
+messages, so nobody outside the group sees a byte of them, and the group
+keeps its own forward secrecy and post-compromise recovery against the
+network. The inner key, a channel's or an audience's, has one job only: to
+separate the group's members from each other, so that a member holding every
+epoch secret still cannot open what was sealed for an audience it is not in.
+That is why a wrap needs no forward secrecy of its own (a member removed
+from the group loses the outer layer at the next epoch), and why the cost
+of an inner key is counted in members, not in network observers. The design
+is sound for that reason, and only for that one: the inner layer is never
+asked to protect anything against someone outside the group.
+
 ### 3.2 Options
 
 Costs are for a guild of N people and C channels. One §7.7 wrap is 48 bytes
@@ -345,6 +358,18 @@ already hand it to anyone, and honest senders still refuse a key that was
 ever wrapped to an account outside the audience. A join then costs one wrap
 per audience instead of N. It is a separate slice, built if measurements in
 a large guild ask for it.
+
+### 3.5a Future work: a ratchet on a human leave (not built)
+
+At N = 2,000 a human leave costs one fresh key per audience wrapped to
+every remaining member (§10 has the measurements). A large guild could
+instead ratchet the audience key on a leave: every remaining member derives
+the next key from the current one and the MLS epoch the leave commits, so
+nothing is wrapped. The departed member cannot follow, since it lacks the
+new epoch. The cost is a collusion window: a member still in the group can
+hand the departed one each new epoch's secret, and the inner key would
+follow; re-wrapping closes that, ratcheting does not. It is left for a
+guild that measures the re-wrap as too slow.
 
 ### 3.6 Receiving what was not sealed
 
@@ -792,7 +817,7 @@ they are online.
 
 ## 11. Open questions for the owner
 
-1. **New guilds: deny from creation?** Decided: no, opt-in only. Bots act
+1. **New guilds: deny from creation?** Decided: no. Opt-in per guild, never the default. Bots act
    like any member in every channel, with the exceptions the owner makes:
    the per-channel "keep bots out" rule, and a `bot_access` record the
    owner signs for the guild. No build signs one by default (§6.2).

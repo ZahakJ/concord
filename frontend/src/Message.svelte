@@ -34,6 +34,8 @@
   import Icon from "./Icon.svelte";
   import EditHistory from "./EditHistory.svelte";
   import { showUnsignedMark, UNSIGNED_TIP, UNSIGNED_LABEL } from "./lib/unsigned.js";
+  const UNPROTECTED_TIP =
+    "Sent in the clear in a channel bots are kept out of, so every bot in this guild could read it. The sender's app is older, or had not yet heard the owner's bot rule.";
   import { applyFormat as formatField, chordFor } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
   import EmojiPicker from "./EmojiPicker.svelte";
@@ -1574,6 +1576,12 @@
             aria-label={UNSIGNED_LABEL}><Icon name="info" size={11} /></span
           >
         {/if}
+        <!-- Sent in the clear where the guild's bot rule seals the channel
+             (docs/BOT-ACCESS.md §3.6): the sender's app is older, or had not
+             yet heard the owner mark a bot, and every bot here could read it. -->
+        {#if m.unprotected}
+          <span class="unprotected-mark" use:tooltip={UNPROTECTED_TIP}>Sent unprotected</span>
+        {/if}
       </div>
     {:else if m.pinned}
       <span class="pin-mark inline" role="img" use:tooltip={"Pinned"} aria-label="Pinned"
@@ -2435,6 +2443,10 @@
   }
   .mirror-sender {
     color: var(--text);
+  }
+  .unprotected-mark {
+    font-size: var(--fs-tiny);
+    color: var(--warn-text);
   }
   .unsigned-mark {
     display: inline-flex;

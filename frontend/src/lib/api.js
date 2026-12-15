@@ -830,6 +830,13 @@ export const api = {
   channelMembers: (guildID, channelID) => call("ChannelMembers", guildID, channelID),
   setChannelAccess: (guildID, channelID, acl) => call("SetChannelAccess", guildID, channelID, JSON.stringify(acl)),
   markBot: (guildID, fingerprint, bot) => call("MarkBot", guildID, fingerprint, bot),
+  // Bot access (docs/BOT-ACCESS.md §5): the guild's bot rule as folded, and
+  // signing a new one against the version read. override signs although some
+  // members were last seen on a version that cannot read what it seals.
+  botAccess: (guildID) => call("BotAccess", guildID),
+  setBotAccess: (guildID, record, baseVersion, override = false) =>
+    call("SetBotAccess", guildID, JSON.stringify(record), baseVersion, override),
+  botInviteCode: (guildID) => call("BotInviteCode", guildID),
   // Agents: an AI bot with its own account. agentInvite starts a pairing (a
   // one-time code and the pairing DM's id); agentPending is null until the
   // agent has joined it.
