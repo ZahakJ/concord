@@ -1,0 +1,324 @@
+package store
+
+import (
+	"bytes"
+	"crypto/rand"
+	"database/sql"
+	"fmt"
+
+	"golang.org/x/crypto/nacl/secretbox"
+
+	"github.com/ZahakJ/concord/internal/panel"
+)
+
+// Channel panels (docs/CHANNEL-PANELS.md §6.2). One row per register: the
+// cell a device holds for (panel, author, slot). The body is sealed whole
+// with the store key, a fresh nonce per write, and read back as the exact
+// bytes that arrived, so the author's signature stays true on every re-serve.
+// In the clear: the panel id, the author's key, the slot, the revision, the
+// kind and the author's time, the class of fact the messages table already
+// exposes.
+//
+// When an item cell is replaced the body it replaces is kept, sealed, up to
+// panel.MaxVersions per register, the first and the last always kept.
+//
+// Cells live and die with their anchor: every path that tombstones or removes
+// a message row removes the cells and versions of the panel it anchors, in
+// the same transaction (dropRemnants, the prune, the channel and guild drops).
+
+func (s *Store) migratePanels() error {
+	if _, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS panel_cells (
+  panel_id TEXT NOT NULL,
+  author   BLOB NOT NULL,
+  slot     INTEGER NOT NULL,
+  rev      INTEGER NOT NULL,
+  kind     TEXT NOT NULL,
+  at       INTEGER NOT NULL,
+  body_enc BLOB NOT NULL,
+  nonce    BLOB NOT NULL,
+  sig      BLOB NOT NULL,
+  PRIMARY KEY (panel_id, author, slot)
+);
+CREATE TABLE IF NOT EXISTS panel_cell_versions (
+  seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+  panel_id TEXT NOT NULL,
+  author   BLOB NOT NULL,
+  slot     INTEGER NOT NULL,
+  body_enc BLOB NOT NULL,
+  nonce    BLOB NOT NULL,
+  at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_panel_cell_versions ON panel_cell_versions(panel_id, author, slot, seq)`); err != nil {
+		return fmt.Errorf("store: migrate panels: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) sealBytes(plain []byte) (enc, nonce []byte, err error) {
+	var n [nonceSize]byte
+	if _, err := rand.Read(n[:]); err != nil {
+		return nil, nil, err
+	}
+	return secretbox.Seal(nil, plain, &n, &s.key), n[:], nil
+}
+
+func (s *Store) openBytes(enc, nonceB []byte) ([]byte, error) {
+	if len(nonceB) != nonceSize {
+		return nil, fmt.Errorf("store: bad nonce length %d", len(nonceB))
+	}
+	var n [nonceSize]byte
+	copy(n[:], nonceB)
+	plain, ok := secretbox.Open(nil, enc, &n, &s.key)
+	if !ok {
+		return nil, fmt.Errorf("store: panel cell decryption failed")
+	}
+	if len(plain) == 0 {
+		return nil, nil
+	}
+	return plain, nil
+}
+
+const panelCellCols = `panel_id, author, slot, rev, kind, at, body_enc, nonce, sig`
+
+func (s *Store) scanPanelCell(sc interface{ Scan(...any) error }) (panel.Cell, error) {
+	var c panel.Cell
+	var slot int64
+	var rev int64
+	var enc, nonce []byte
+	if err := sc.Scan(&c.Panel, &c.Author, &slot, &rev, &c.Kind, &c.At, &enc, &nonce, &c.Sig); err != nil {
+		return panel.Cell{}, err
+	}
+	c.Slot, c.Rev = uint16(slot), uint64(rev)
+	body, err := s.openBytes(enc, nonce)
+	if err != nil {
+		return panel.Cell{}, err
+	}
+	c.Body = body
+	return c, nil
+}
+
+// PanelCell returns the cell held in one register.
+func (s *Store) PanelCell(panelID string, author []byte, slot uint16) (panel.Cell, bool, error) {
+	return s.panelCellQ(s.rd(), panelID, author, slot)
+}
+
+func (s *Store) panelCellQ(q querier, panelID string, author []byte, slot uint16) (panel.Cell, bool, error) {
+	c, err := s.scanPanelCell(q.QueryRow(`SELECT `+panelCellCols+` FROM panel_cells WHERE panel_id = ? AND author = ? AND slot = ?`, panelID, author, int64(slot)))
+	if err == sql.ErrNoRows {
+		return panel.Cell{}, false, nil
+	}
+	if err != nil {
+		return panel.Cell{}, false, err
+	}
+	return c, true, nil
+}
+
+// PutPanelCell folds c into its register: it is written when the register is
+// empty or when beats says c replaces the held cell (panel.Beats, which needs
+// the guild and channel the caller knows). The read and the write are one
+// transaction, so two arrivals for one register cannot both win. It reports
+// whether c was written.
+//
+// It writes only to a register whose anchor this device holds, live, in the
+// table of messages: a cell for a row that is gone, or never was, would sit
+// outside every cascade.
+func (s *Store) PutPanelCell(c panel.Cell, beats func(held panel.Cell) bool) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	var live int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE id = ? AND deleted = 0`, c.Panel).Scan(&live); err != nil {
+		return false, err
+	}
+	if live == 0 {
+		return false, nil
+	}
+	held, ok, err := s.panelCellQ(tx, c.Panel, c.Author, c.Slot)
+	if err != nil {
+		return false, err
+	}
+	if ok && !beats(held) {
+		return false, nil
+	}
+	enc, nonce, err := s.sealBytes(c.Body)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO panel_cells (`+panelCellCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (panel_id, author, slot) DO UPDATE SET rev = excluded.rev, kind = excluded.kind, at = excluded.at,
+		  body_enc = excluded.body_enc, nonce = excluded.nonce, sig = excluded.sig`,
+		c.Panel, c.Author, int64(c.Slot), int64(c.Rev), c.Kind, c.At, enc, nonce, c.Sig); err != nil {
+		return false, err
+	}
+	if ok && held.Kind == panel.KindItem && len(held.Body) > 0 && !bytes.Equal(held.Body, c.Body) {
+		if err := s.keepPanelVersion(tx, held); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
+}
+
+// keepPanelVersion records a replaced item body and trims the register's
+// history to panel.MaxVersions, dropping the second-oldest until it fits, so
+// the first and the last survive.
+func (s *Store) keepPanelVersion(q querier, held panel.Cell) error {
+	enc, nonce, err := s.sealBytes(held.Body)
+	if err != nil {
+		return err
+	}
+	if _, err := q.Exec(`INSERT INTO panel_cell_versions (panel_id, author, slot, body_enc, nonce, at) VALUES (?, ?, ?, ?, ?, ?)`,
+		held.Panel, held.Author, int64(held.Slot), enc, nonce, held.At); err != nil {
+		return err
+	}
+	for {
+		rows, err := q.Query(`SELECT seq FROM panel_cell_versions WHERE panel_id = ? AND author = ? AND slot = ? ORDER BY seq`, held.Panel, held.Author, int64(held.Slot))
+		if err != nil {
+			return err
+		}
+		var seqs []int64
+		for rows.Next() {
+			var seq int64
+			if err := rows.Scan(&seq); err != nil {
+				rows.Close()
+				return err
+			}
+			seqs = append(seqs, seq)
+		}
+		rows.Close()
+		if len(seqs) <= panel.MaxVersions {
+			return nil
+		}
+		if _, err := q.Exec(`DELETE FROM panel_cell_versions WHERE seq = ?`, seqs[1]); err != nil {
+			return err
+		}
+	}
+}
+
+// PanelVersion is one body an item register held before it was replaced.
+type PanelVersion struct {
+	Body []byte
+	At   int64 // the author's time on the replaced cell, unix ms
+}
+
+// PanelVersions returns a register's kept bodies, oldest first.
+func (s *Store) PanelVersions(panelID string, author []byte, slot uint16) ([]PanelVersion, error) {
+	rows, err := s.rd().Query(`SELECT body_enc, nonce, at FROM panel_cell_versions WHERE panel_id = ? AND author = ? AND slot = ? ORDER BY seq`, panelID, author, int64(slot))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PanelVersion
+	for rows.Next() {
+		var enc, nonce []byte
+		var at int64
+		if err := rows.Scan(&enc, &nonce, &at); err != nil {
+			return nil, err
+		}
+		b, err := s.openBytes(enc, nonce)
+		if err != nil {
+			continue
+		}
+		out = append(out, PanelVersion{Body: b, At: at})
+	}
+	return out, rows.Err()
+}
+
+// PanelCells returns every cell of a panel in key order, (author, slot), from
+// just past after (panel.OrderKey of the last register already had; "" for
+// the start), at most limit (0 for all).
+func (s *Store) PanelCells(panelID string, afterAuthor []byte, afterSlot uint16, limit int) ([]panel.Cell, error) {
+	q := `SELECT ` + panelCellCols + ` FROM panel_cells WHERE panel_id = ?`
+	args := []any{panelID}
+	if len(afterAuthor) > 0 {
+		q += ` AND (author > ? OR (author = ? AND slot > ?))`
+		args = append(args, afterAuthor, afterAuthor, int64(afterSlot))
+	}
+	q += ` ORDER BY author, slot`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.rd().Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []panel.Cell
+	for rows.Next() {
+		c, err := s.scanPanelCell(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// PanelTriples returns a panel's registers as (author, slot, rev), in key
+// order, without opening a body: what panel.Digest reads.
+func (s *Store) PanelTriples(panelID string) ([]panel.Triple, error) {
+	rows, err := s.rd().Query(`SELECT author, slot, rev FROM panel_cells WHERE panel_id = ? ORDER BY author, slot`, panelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []panel.Triple
+	for rows.Next() {
+		var t panel.Triple
+		var slot, rev int64
+		if err := rows.Scan(&t.Author, &slot, &rev); err != nil {
+			return nil, err
+		}
+		t.Slot, t.Rev = uint16(slot), uint64(rev)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// PanelsWithCells lists the live anchors in a channel that hold any cell,
+// pinned first, then newest, at most limit.
+func (s *Store) PanelsWithCells(channelID string, limit int) ([]string, error) {
+	rows, err := s.rd().Query(`SELECT m.id FROM messages m
+		WHERE m.channel_id = ? AND m.deleted = 0 AND EXISTS (SELECT 1 FROM panel_cells c WHERE c.panel_id = m.id)
+		ORDER BY m.pinned DESC, m.sent DESC LIMIT ?`, channelID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// dropPanel removes a panel's cells and kept versions: its anchor is being
+// tombstoned or removed in the same transaction.
+func dropPanel(q querier, panelID string) error {
+	if _, err := q.Exec(`DELETE FROM panel_cell_versions WHERE panel_id = ?`, panelID); err != nil {
+		return fmt.Errorf("store: drop panel versions: %w", err)
+	}
+	if _, err := q.Exec(`DELETE FROM panel_cells WHERE panel_id = ?`, panelID); err != nil {
+		return fmt.Errorf("store: drop panel cells: %w", err)
+	}
+	return nil
+}
+
+// dropPanelsWhere removes the cells and versions of every panel whose anchor
+// id the subquery yields, with its arguments.
+func dropPanelsWhere(q querier, ids string, args ...any) error {
+	if _, err := q.Exec(`DELETE FROM panel_cell_versions WHERE panel_id IN (`+ids+`)`, args...); err != nil {
+		return fmt.Errorf("store: drop panel versions: %w", err)
+	}
+	if _, err := q.Exec(`DELETE FROM panel_cells WHERE panel_id IN (`+ids+`)`, args...); err != nil {
+		return fmt.Errorf("store: drop panel cells: %w", err)
+	}
+	return nil
+}
