@@ -1874,7 +1874,9 @@ that would not connect can be understood afterwards from the device alone
 (internal/calllog): states, the kinds of path ICE found (a candidate's type and
 whether its address is private or public, never the address), the relay asked
 for and granted, failures and timings. Peers and calls appear as short hashes
-of their IDs. Every event, from the core or the page, passes one allowlist that
+of their IDs keyed with a secret drawn at each start and never written, so the
+lines of one run can be followed but nobody holding the file can test it for a
+peer ID they know. Every event, from the core or the page, passes one allowlist that
 drops any event or field it does not know, keeps only short tokens, numbers and
 booleans, and strips addresses, URLs, host names and anything token-like from
 error text. The file is `calls.log` in the config directory, owner-only (0600),
