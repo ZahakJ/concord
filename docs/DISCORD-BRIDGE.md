@@ -1632,6 +1632,109 @@ the new owner signs an edition. He is asked on the day: *"This guild is
 mirrored from Discord by a bridge that **Avicenna** runs. Keep it, or stop
 it?"*
 
+### 9.7 As built in S8
+
+S8 as built is the wizard's short path and the status page, cut to what an
+owner who has never made a bot needs. Decisions marked **[SR]** are
+security-relevant and were made here, not in the sections above; the S8
+security review reads them first.
+
+**Where it starts.** Guild settings, **Data → Discord**, shown to the owner,
+and to every member once a mirror exists (the status page, read-only). The
+channel header's chip and the channel list's line still open the same page.
+The guild menu entry and *Bring your Discord server* on Create a guild are
+not built.
+
+**Four steps.** *Make a bot* (create an application, turn on Message
+Content Intent, paste the token), *Add it to your server* (Concord's invite
+link, then the server picked from the bot's own list), *Choose channels*,
+and *Tell people on Discord* with **Start**, disabled until the owner ticks
+that his members were told (decision 7). Step 1 of 9.2 is the wizard's
+opening screen, with the choice of where it runs. Only Message Content
+Intent is asked for: the runner does not yet read members, so Server
+Members Intent would be a switch with no effect. The disk check, the old
+members check and the full-history stages of 5.3 are not built; a channel
+the archive does not hold starts either at its first message (*Copy
+earlier messages too*, the default) or at the moment it was named, on the
+live path at the paced rate.
+
+**[SR] The bridge child.** The desktop app (and the web build) starts *its
+own binary* with the single argument `--bridge-child`, checked first in
+`main` before any install step, window or profile, with `CONCORD_HOME` set
+to `<profile>/bridges/<guild id>/` and `CONCORD_PASSPHRASE` removed from its
+environment. The bridge code (`internal/mirror/bridgecmd`) is therefore
+linked into the app's binary; it runs only in that mode, and the import
+rule now reads: `internal/discord` only from `discordnet`,
+`discordnet` only from `bridgecmd` and `cmd/concord`, `bridgecmd` only from
+the two binaries' main packages (`isolation_test.go`). The process holding
+the owner's account opens no connection to Discord: the token is checked in
+the child, and the wizard draws no server icons, which would be fetched from
+Discord's CDN.
+
+**[SR] The pipe.** Parent and child speak JSON lines on the child's stdin
+and stdout (`internal/mirror/hostproto`). The first line is the child's
+passphrase: 32 random bytes, kept in the owner's sealed store as
+`bridge.pass.<guild id>`, never in an argument or the environment. Then the
+wizard's requests: `check` carries the pasted token; the child parses it,
+asks Discord `GET /users/@me` (a personal account's token is refused and
+dropped), `GET /oauth2/applications/@me` (the application id for the
+invite link, and the intent flags) and `GET /users/@me/guilds`, and holds
+the token in memory. `rooms` lists a server's channels, refused before any
+request for a server the bot is not in. `keep` seals the token in the
+child's store and joins the guild. Answers carry problem codes and the
+token's last four, never the token; every line the child writes, on stdout
+and stderr, passes the token redactor, and the parent logs the child's
+stderr through a second token-shape filter, for what a crash prints past
+the logger. The page clears the field once the token is checked and has no
+copy afterwards. All the methods are human-only (`botrpc.go`).
+
+**[SR] Naming the bridge.** No pairing code on the same computer. The
+owner's device mints an invite code and hands it to the child in `keep`;
+the child joins with it as a bot (its profile says so). Once it is a member
+and declared a bot, the owner's device signs, in one call
+(`StartBridge`), a channel for each chosen Discord channel the archive does
+not hold (the id of `bridgeChannelID`, as for adopted channels) and the
+policy naming the bridge. `StartBridge` refuses a member that has not
+declared itself a bot, the owner himself, and a second server while a
+mirror runs. A bot's declaration is its own word: the rule keeps the owner
+from naming a person by mistake, not a member that lies about being a bot,
+which the owner chose to name.
+
+**[SR] Supervision.** The app starts each hosted bridge at unlock (every
+`bridges/<guild id>` directory with a passphrase in the store) and stops it
+at lock and quit by closing its stdin; a child whose stdin closes ends, so
+none outlives its app. A child that dies is started again after 1 second,
+doubling to 5 minutes, back to 1 second once it ran ten minutes. A token
+Discord refuses stops the mirror but not the child, which waits for a new
+one: **Replace token** on the status page sends `check` and `keep` again
+and the mirror starts over with it.
+
+**Another machine.** The wizard shows `CONCORD_HOME=~/concord-bridge concord
+--bridge setup <invite code>`. That command reads the token without echo,
+checks it, seals it, joins the guild, has the owner pick the server by
+number if the bot is in several, and prints one line, `concord-bridge:` and
+base64 JSON of the bridge's fingerprint, the bot's name, the server and its
+channels. Pasted into the wizard, it fills the channel step; the owner's
+device checks the fingerprint is a member that declared itself a bot, and
+signs as above. The line grants nothing. `concord --bridge` then runs it.
+
+**Status page.** The server's name with the state pill (9.3's table, from
+the status and the policy), where it runs (*this computer*, restarting, or
+another machine), **Pause** and **Resume**, the token's last four with
+**Replace…**, and everything S6 shows: channels with their state and
+**Re-check…**, new Discord channels, and what happens to the next ones.
+Move, Disconnect, Files and Activity are not built.
+
+Tests: `TestApplicationAndServers`, `TestInviteLinkPermissionsExact`,
+`TestProbeTellsIntentAndServers`, `TestSetupBadToken`,
+`TestSetupWrongServer`, `TestChildBadToken`, `TestChildWrongServer`,
+`TestChildRunnerStopsReported`, `TestHostRestartsDeadChild`,
+`TestHostTokenRefusedStops`, `TestHostAskAndStop`, `TestHostTokenNeverLogged`,
+`TestChildEnvIsolated`, `TestDiscordHostOwnerOnly`,
+`TestStartBridgeOwnerOnly`, `TestConnectDiscordEndToEnd`, the guild
+settings gate in `guildnav.test.mjs`, and the frames of
+`shots-connect-discord.spec.mjs`.
+
 ## 10. A bridge to anything: the adapter
 
 The runner knows nothing about Discord. It talks to one interface, and a

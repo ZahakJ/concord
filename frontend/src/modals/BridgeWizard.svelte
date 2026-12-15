@@ -123,7 +123,8 @@
     }, 3000);
     return () => clearInterval(t);
   });
-  const iconURL = (s) => (s?.icon ? `https://cdn.discordapp.com/icons/${s.id}/${s.icon}.png?size=64` : "");
+  // No server icons: drawing one would have this page fetch from Discord,
+  // and the account's process never talks to Discord (1.1).
 
   // ---- the channels
   let rooms = $state(null); // [{ id, name, kind, private, tags }]
@@ -364,7 +365,7 @@
         {#each probe.servers as s (s.id)}
           <li>
             <button class="server" class:on={space?.id === s.id} role="radio" aria-checked={space?.id === s.id} onclick={() => (space = s)}>
-              {#if iconURL(s)}<img src={iconURL(s)} alt="" />{:else}<span class="initial">{s.name.slice(0, 1)}</span>{/if}
+              <span class="initial">{s.name.slice(0, 1)}</span>
               <b>{s.name}</b>
               {#if space?.id === s.id}<Icon name="check" size={15} />{/if}
             </button>
@@ -748,7 +749,6 @@
   .server.on :global(svg) {
     color: var(--accent);
   }
-  .server img,
   .initial {
     width: 32px;
     height: 32px;
