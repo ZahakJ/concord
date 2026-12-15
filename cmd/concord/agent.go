@@ -128,6 +128,16 @@ const (
 	// in the same window: a per-member cap alone grows with the members, and
 	// with however many accounts one person makes.
 	agentOthersCap = 60
+
+	// A message is taken once. The bot's own memory of what it has reported
+	// is bounded (seenCap), and past it a reaction on an old message has the
+	// feed report that message again as new: anyone could have the owner's
+	// request of an hour ago run again, as the owner's. So the agent keeps
+	// the ids it has taken, and takes nothing dated more than agentNewsAge
+	// from now. Within that age fewer requests can be taken from everyone
+	// but the owner than agentTakenMax holds, so no member can push one out.
+	agentNewsAge  = 24 * time.Hour
+	agentTakenMax = 16384
 )
 
 // agentConfig is the agent's own record: who its owner is, how it thinks,
@@ -150,9 +160,14 @@ type agentConfig struct {
 	// owner had already chosen channels, and "" for an older pairing not yet
 	// looked at, which answers nowhere until migratePolicy has decided.
 	Default string `json:"default,omitempty"`
-	Granted bool   `json:"granted,omitempty"` // the owner approved it
-	Adopted bool   `json:"adopted,omitempty"` // an existing bot's account, taken on with --adopt
-	Revoked bool   `json:"revoked,omitempty"` // the owner ended it: it never starts again
+	// Settled is when migratePolicy made an older pairing answer by default
+	// (unix nanoseconds; 0 for a pairing that began that way). A channel line
+	// of the owner's written before then and heard only after is a choice the
+	// migration did not see, and takes the default back to "off" (syncControl).
+	Settled int64 `json:"settled,omitempty"`
+	Granted bool  `json:"granted,omitempty"` // the owner approved it
+	Adopted bool  `json:"adopted,omitempty"` // an existing bot's account, taken on with --adopt
+	Revoked bool  `json:"revoked,omitempty"` // the owner ended it: it never starts again
 	// Handled names the control lines already dealt with, by message id,
 	// oldest first, so each is applied once. Newest is when the newest of
 	// them that was obeyed was sent (unix nanoseconds, by its sender's clock,
@@ -310,6 +325,9 @@ func claimAgentHome(home string, adopt bool) (agentConfig, error) {
 		}
 		return c, fmt.Errorf("%s holds a Concord profile that is not an agent's; an agent never shares an account, so set CONCORD_HOME to an empty directory", home)
 	case !have && app.HasIdentity(home):
+		if isPersonsProfile(home) {
+			return c, fmt.Errorf("%s is the app's own profile on this machine, a person's account, and is not adopted; a bot to adopt runs in a directory of its own (CONCORD_HOME)", home)
+		}
 		if !isBotHome(home) {
 			return c, fmt.Errorf("%s holds an account that has never run as a bot (concord --bot), so it is not adopted: an agent never takes a person's account", home)
 		}
@@ -336,11 +354,19 @@ func claimAgentHome(home string, adopt bool) (agentConfig, error) {
 // bot's. The bot flag itself is said live, never stored.
 const botMarkerFile = "bot.declared"
 
-// isBotHome reports whether a profile directory has run as a bot.
+// isBotHome reports whether a profile directory has run as a bot: the marker
+// is a regular file of this user's own. A symlink is not one, and neither is
+// a file somebody else left in a directory that was once open to them.
 func isBotHome(home string) bool {
 	fi, err := os.Lstat(filepath.Join(home, botMarkerFile))
-	return err == nil && fi.Mode().IsRegular()
+	return err == nil && fi.Mode().IsRegular() && ownedByUs(fi)
 }
+
+// isPersonsProfile reports whether a directory is the app's own profile on
+// this machine: the one a person signs in to. It is never adopted, whatever
+// has run in it: one `concord --bot` there, tried once, leaves the marker for
+// good, and an approved agent leaves every guild its owner is not in.
+var isPersonsProfile = app.IsDefaultProfile
 
 // markBotHome records that a profile directory runs as a bot.
 func markBotHome(home string) error {
@@ -380,7 +406,7 @@ func pairWith(svc agentService, code string, c agentConfig) (agentConfig, error)
 		return c, err
 	}
 	c.Owner, c.Guild, c.Channel = owner, g.ID, g.Channels[0].ID
-	c.Channels, c.Default = nil, agentDefaultOn
+	c.Channels, c.Default, c.Settled = nil, agentDefaultOn, 0
 	return c, nil
 }
 
@@ -595,12 +621,18 @@ type agentEvent struct {
 	SenderName string `json:"senderName"`
 	Content    string `json:"content"`
 	ReplyTo    string `json:"replyTo"`
+	Sent       string `json:"sent"`
 	Kind       string `json:"kind"`
 	DM         bool   `json:"dm"`
 	Error      string `json:"error"`
 	// The bot event's own answer to "is this to me?" (app/mentions.go).
 	MentionsMe     bool     `json:"mentionsMe"`
 	MentionReasons []string `json:"mentionReasons"`
+	// Unverified: the row came through another member with nothing proving
+	// who wrote it, so Sender is that member's claim. Mirrored: a bridge's
+	// row, standing for somebody who is not a member. Neither is answered.
+	Unverified bool `json:"unverified"`
+	Mirrored   bool `json:"mirrored"`
 }
 
 // named reports whether the message calls on the agent itself: an @mention
@@ -628,12 +660,14 @@ type agent struct {
 	waiting map[string]int         // sender -> messages of theirs not yet answered
 	recent  map[string][]time.Time // sender (not the owner) -> when each was taken, within agentSenderWindow
 	others  []time.Time            // every request taken from someone not the owner, within agentSenderWindow
+	taken   map[string]bool        // message ids taken, so none is taken twice (agentTakenMax)
+	takenAt []string               // those ids, oldest first
 	now     func() time.Time
 	orphan  bool // its owner is not in the pairing DM: it answers nobody
 
 	jobs      chan agentEvent // messages waiting for the runtime
 	ownerJobs chan agentEvent // the owner's, which never wait behind anyone else's
-	cmds      chan []byte     // bot protocol lines waiting to be written
+	cmds      chan agentLine  // bot protocol lines waiting to be written
 	ctl       chan struct{}   // the pairing DM changed: look for control lines
 	asyncOK   bool            // its runtime is a command of the operator's, which may answer later
 	async     asyncState
@@ -643,24 +677,40 @@ type agent struct {
 func newAgent(svc agentService, home string, c agentConfig, rt agentRuntime) *agent {
 	return &agent{
 		svc: svc, home: home, rt: rt, cfg: c, timeout: agentTimeout, waiting: map[string]int{},
-		recent: map[string][]time.Time{}, now: time.Now,
+		recent: map[string][]time.Time{}, taken: map[string]bool{}, now: time.Now,
 		jobs: make(chan agentEvent, agentQueue), ownerJobs: make(chan agentEvent, agentQueue),
-		cmds: make(chan []byte, 64), ctl: make(chan struct{}, 1),
+		cmds: make(chan agentLine, 64), ctl: make(chan struct{}, 1),
 	}
+}
+
+// agentLine is one bot protocol line waiting to be written. still, when set,
+// is asked again as the line is written: a line may wait behind others, and
+// what let it be queued (the channel's mode, the approval, no revoke) is the
+// owner's to take back in the meantime.
+type agentLine struct {
+	line  []byte
+	still func() bool
 }
 
 // command queues one bot protocol line. It never blocks: the reader of the
 // bot's events must not wait on the bot's own input, or the two would stall
 // each other. A full queue drops the line and says so.
-func (a *agent) command(c map[string]any) {
+func (a *agent) command(c map[string]any) bool {
+	return a.commandIf(c, nil)
+}
+
+// commandIf is command for a line that is written only if still holds then.
+func (a *agent) commandIf(c map[string]any, still func() bool) bool {
 	line, err := json.Marshal(c)
 	if err != nil {
-		return
+		return false
 	}
 	select {
-	case a.cmds <- append(line, '\n'):
+	case a.cmds <- agentLine{append(line, '\n'), still}:
+		return true
 	default:
 		log.Printf("concord agent: busy; dropped a %v", c["cmd"])
+		return false
 	}
 }
 
@@ -680,8 +730,11 @@ func (a *agent) run(ctx context.Context) error {
 	go func() { // the one writer of the bot's input
 		for {
 			select {
-			case line := <-a.cmds:
-				if _, err := cmdW.Write(line); err != nil {
+			case l := <-a.cmds:
+				if l.still != nil && !l.still() {
+					continue // revoked, or turned off, while it waited
+				}
+				if _, err := cmdW.Write(l.line); err != nil {
 					return
 				}
 			case <-ctx.Done():
@@ -759,6 +812,9 @@ func (a *agent) onMessage(ev agentEvent) {
 		log.Printf("concord agent: over its cap for members other than its owner (%d each, %d in all, per %v); not answering", agentSenderCap, agentOthersCap, agentSenderWindow)
 		return
 	}
+	if !a.takeOnce(ev) {
+		return
+	}
 	a.mu.Lock()
 	queue := a.jobs
 	if ev.Sender == a.cfg.Owner {
@@ -782,6 +838,24 @@ func (a *agent) onMessage(ev agentEvent) {
 		}
 	}
 	log.Printf("concord agent: busy; not answering a message in %s", oneLine(ev.Channel, 64))
+}
+
+// takeOnce reports whether a message is one the agent has not taken before
+// and is dated within agentNewsAge of now, and records it as taken.
+func (a *agent) takeOnce(ev agentEvent) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sent, err := time.Parse(time.RFC3339Nano, ev.Sent)
+	if age := a.now().Sub(sent); err != nil || age > agentNewsAge || age < -agentNewsAge || a.taken[ev.MessageID] {
+		return false
+	}
+	a.taken[ev.MessageID] = true
+	a.takenAt = append(a.takenAt, ev.MessageID)
+	for len(a.takenAt) > agentTakenMax {
+		delete(a.taken, a.takenAt[0])
+		a.takenAt = a.takenAt[1:]
+	}
+	return true
 }
 
 func (a *agent) ownerFP() string {
@@ -816,7 +890,13 @@ func (a *agent) withinCap(sender string) bool {
 	}
 	a.others = all
 	if len(keep) >= agentSenderCap || len(all) >= agentOthersCap {
-		a.recent[sender] = keep
+		// An entry with nothing in it is never let go of above, and a refused
+		// member who was never answered would leave one for good.
+		if len(keep) == 0 {
+			delete(a.recent, sender)
+		} else {
+			a.recent[sender] = keep
+		}
 		return false
 	}
 	a.recent[sender] = append(keep, now)
@@ -911,6 +991,15 @@ func (a *agent) wants(ev agentEvent) bool {
 	if c.Revoked || !c.Granted || orphan || ev.Kind != "" || ev.Sender == "" || ev.MessageID == "" {
 		return false
 	}
+	// Who sent it is what every rule below turns on: the owner's channels,
+	// the caps, and the owner flag a runtime acts on. A row a member served
+	// from their own disk with no signature names whoever that member chose
+	// (the catch-up lane keeps it, marked), and one written inside the live
+	// window arrives as news: it is never answered. Nor is a bridge's row
+	// that stands for somebody outside: its @words address nobody here.
+	if ev.Unverified || ev.Mirrored {
+		return false
+	}
 	if ev.ChannelID == c.Channel {
 		return ev.Sender == c.Owner && !isControlLine(ev.Content) && a.pairingIsPrivate(c)
 	}
@@ -943,7 +1032,7 @@ func (a *agent) repliesToMe(ev agentEvent) bool {
 		return false
 	}
 	m, ok, err := a.svc.MessageByID(ev.ReplyTo)
-	return err == nil && ok && m.ChannelID == ev.ChannelID && m.Kind == "" &&
+	return err == nil && ok && m.ChannelID == ev.ChannelID && m.Kind == "" && !m.Unverified &&
 		a.svc.AccountFingerprintOf(m.Sender) == a.svc.Fingerprint()
 }
 
@@ -958,8 +1047,14 @@ const agentDefaultOn = "anyone"
 // cannot tell a channel never turned on from one turned on and then off
 // again (a deny deleted the entry), so "touched" is read wide: a channel
 // still allowed, or any allow or deny line of the owner's left in the
-// pairing DM however old, applied or not. When the DM cannot be read, nothing is decided
-// and the agent answers nowhere, as before, until it starts again.
+// pairing DM however old, applied or not. A line the owner deleted, or one a
+// disappearing-messages timer took, is gone from the DM but not from the
+// record: every control line dealt with is in Handled by id, so one of those
+// that can no longer be read, or reads as a channel line, counts as well. A
+// channel line written before this moment and heard only later (sent while
+// the agent was off, and not yet synced) is caught when it arrives (Settled).
+// When the DM cannot be read, nothing is decided and the agent answers
+// nowhere, as before, until it starts again.
 func (a *agent) migratePolicy() {
 	a.mu.Lock()
 	c := a.cfg
@@ -981,11 +1076,19 @@ func (a *agent) migratePolicy() {
 			}
 		}
 	}
-	def := agentDefaultOn
-	if touched {
-		def = "off"
+	for i := 0; !touched && i < len(c.Handled); i++ {
+		m, ok, err := a.svc.MessageByID(c.Handled[i])
+		if err != nil {
+			log.Printf("concord agent: could not read the pairing chat to settle its channels: %v", err)
+			return
+		}
+		touched = !ok || m.Deleted || m.Expired || m.Content == "" || app.IsAgentChannelLine(m.Content)
 	}
-	if a.update(func(c *agentConfig) { c.Default = def }) {
+	def, settled := agentDefaultOn, time.Now().UnixNano()
+	if touched {
+		def, settled = "off", 0
+	}
+	if a.update(func(c *agentConfig) { c.Default, c.Settled = def, settled }) {
 		log.Printf("concord agent: channels its owner has not chosen about: %s", def)
 	}
 }
@@ -1042,6 +1145,15 @@ func (a *agent) syncControl() {
 			continue
 		}
 		at := m.Sent.UnixNano()
+		// A choice about a channel made before the migration settled on
+		// answering by default, and not seen by it: under the rules it was
+		// made by, a channel not named was off, and so it is again.
+		if c.Settled != 0 && at < c.Settled && app.IsAgentChannelLine(m.Content) {
+			if a.update(func(c *agentConfig) { c.Default, c.Settled = "off", 0 }) {
+				log.Printf("concord agent: an older choice of its owner's arrived late; channels not chosen about: off")
+			}
+			c.Settled = 0
+		}
 		ok := a.control(m.Content, at >= c.Newest && a.pairingIsPrivate(c))
 		if a.revoked() {
 			return // it has left; there is nowhere to acknowledge
@@ -1247,7 +1359,8 @@ func (a *agent) answer(ctx context.Context, ev agentEvent) {
 		return
 	}
 	if text := agentReply(out); text != "" && a.wants(ev) {
-		a.command(map[string]any{"cmd": "send", "channel": ev.ChannelID, "text": text, "replyTo": ev.MessageID})
+		a.commandIf(map[string]any{"cmd": "send", "channel": ev.ChannelID, "text": text, "replyTo": ev.MessageID},
+			func() bool { return a.wants(ev) })
 	}
 }
 
