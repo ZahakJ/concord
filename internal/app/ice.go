@@ -16,6 +16,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"os"
 	"time"
@@ -39,58 +41,131 @@ type IceConfig struct {
 	// crosses it. Set only by CONCORD_E2E_PEER_RELAY_ONLY=1 in the core's
 	// environment, which the e2e harness alone sets.
 	PeerRelayOnly bool `json:"peerRelayOnly,omitempty"`
+	// Status says what the rendezvous answered: IceOK, or why IceServers is
+	// empty (IceNoRendezvous, IceNotOffered, IceUnreachable). A client shows
+	// the last three; a call started without saying so looks like one that is
+	// still connecting, for as long as anyone waits.
+	Status string `json:"status,omitempty"`
 }
 
-// defaultIce is the fallback when the rendezvous serves no ICE configuration:
-// no servers at all. This layer reports only what the rendezvous itself
-// offers; whether a public STUN server is added on top is the frontend's
-// decision, because it depends on a setting the user owns
-// (frontend/src/lib/callice.js).
-var defaultIce = IceConfig{
-	IceServers:     []IceServer{},
-	RelayAvailable: false,
-}
+// What the rendezvous said when asked for call servers (IceConfig.Status).
+const (
+	// IceOK: the rendezvous listed at least one server.
+	IceOK = "ok"
+	// IceNoRendezvous: no rendezvous with a gateway is configured, so there
+	// was nobody to ask.
+	IceNoRendezvous = "no-rendezvous"
+	// IceNotOffered: the rendezvous answered, and it runs neither a STUN
+	// responder nor a relay. A redeploy changes that; asking again does not.
+	IceNotOffered = "not-offered"
+	// IceUnreachable: the rendezvous did not give a usable answer in the time
+	// a call start can wait, after asking more than once.
+	IceUnreachable = "unreachable"
+)
+
+// How the gateway is asked. A call start waits on this, so the whole of it is
+// bounded: three tries of three seconds, a short pause between them.
+var (
+	iceFetchTries   = 3
+	iceFetchTimeout = 3 * time.Second
+	iceFetchPause   = 400 * time.Millisecond
+)
 
 // CallIceServers returns ICE configuration for a call, fetching fresh TURN
-// credentials from the rendezvous gateway when one is deployed. On any failure
-// it degrades to no servers of the rendezvous's (see defaultIce) — a call is
-// never blocked by the relay being absent or unreachable.
+// credentials from the rendezvous gateway when one is deployed. A call is
+// never blocked by the relay being absent or unreachable: it then gets no
+// server of the rendezvous's. It is never left to find that out by itself
+// either. An empty list is one of three things, Status says which, and each
+// is written to the log and the call log, because a call with no STUN answer
+// and no relay offers its local addresses alone and connects two people on
+// different networks only by luck, and used to do so without a word anywhere.
 func (s *Service) CallIceServers() IceConfig {
 	if os.Getenv("CONCORD_E2E_PEER_RELAY_ONLY") == "1" {
 		return IceConfig{IceServers: []IceServer{}, PeerRelayOnly: true}
 	}
-	base := s.guestGatewayBase()
-	if base == "" {
-		return defaultIce
+	cfg := fetchIce(s.ctx, s.guestGatewayBase())
+	if cfg.Status != IceOK {
+		log.Printf("concord/app: NO CALL SERVERS (%s): calls from this device offer local addresses only and will not connect across networks unless a member's computer relays them", cfg.Status)
+		s.LogCall("error", map[string]any{"reason": "ice-" + cfg.Status})
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	return cfg
+}
+
+// fetchIce asks the gateway at base for its call servers. A transport error,
+// a 5xx, a 429 and a body that is not the list are passing trouble and are
+// asked again; a 404 is the gateway saying it has neither server, and so is a
+// list with nothing in it.
+func fetchIce(ctx context.Context, base string) IceConfig {
+	none := noIce
+	if base == "" {
+		return none(IceNoRendezvous)
+	}
+	for try := 0; try < iceFetchTries; try++ {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return none(IceUnreachable)
+			case <-time.After(iceFetchPause):
+			}
+		}
+		servers, final, ok := fetchIceOnce(ctx, base)
+		if !ok {
+			if final {
+				return none(IceNotOffered)
+			}
+			continue
+		}
+		// A relay is present only if at least one server is a turn: URL.
+		relay := false
+		for _, srv := range servers {
+			for _, u := range srv.URLs {
+				if len(u) >= 5 && u[:5] == "turn:" {
+					relay = true
+				}
+			}
+		}
+		return IceConfig{IceServers: servers, RelayAvailable: relay, Status: IceOK}
+	}
+	return none(IceUnreachable)
+}
+
+// noIce is the configuration when the rendezvous gave no servers: none at all,
+// and why. This layer reports only what the rendezvous itself offers; whether
+// a public STUN server is added on top is the frontend's decision, because it
+// depends on a setting the user owns (frontend/src/lib/callice.js).
+func noIce(status string) IceConfig {
+	return IceConfig{IceServers: []IceServer{}, Status: status}
+}
+
+// fetchIceOnce is one request. ok: servers is the gateway's list. Otherwise
+// final says whether the answer was the gateway's own (it offers none) or
+// trouble that another try may get past.
+func fetchIceOnce(ctx context.Context, base string) (servers []IceServer, final, ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, iceFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/turn", nil)
 	if err != nil {
-		return defaultIce
+		return nil, true, false
 	}
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		return defaultIce // no relay on this deployment, or it's down
+	if err != nil {
+		return nil, false, false
 	}
 	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, true, false
+	case resp.StatusCode != http.StatusOK:
+		return nil, false, false
+	}
 	var out struct {
 		IceServers []IceServer `json:"iceServers"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || len(out.IceServers) == 0 {
-		return defaultIce
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
+		return nil, false, false
 	}
-	// A relay is present only if at least one server is a turn: URL.
-	relay := false
-	for _, srv := range out.IceServers {
-		for _, u := range srv.URLs {
-			if len(u) >= 5 && u[:5] == "turn:" {
-				relay = true
-			}
-		}
+	if len(out.IceServers) == 0 {
+		return nil, true, false
 	}
-	return IceConfig{IceServers: out.IceServers, RelayAvailable: relay}
+	return out.IceServers, false, true
 }
