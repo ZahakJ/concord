@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1375,6 +1376,7 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	refused := 0
 	failed := map[string]bool{}
 	arrived := s.guildArrivedNano(guildID)
+	var gate *syncGate
 	for chID, msgs := range payload.Messages {
 		// Only this guild's own channels: the payload was read under its group,
 		// and trust in it (trustedSyncSource) was judged in this guild.
@@ -1391,6 +1393,10 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			continue
 		}
 		accepted := make([]domain.Message, 0, len(msgs))
+		// Oldest first, so slow mode counts a sender's rows in the order they
+		// were written (syncgate.go).
+		msgs = slices.Clone(msgs)
+		slices.SortStableFunc(msgs, func(a, b domain.Message) int { return a.Sent.Compare(b.Sent) })
 		for _, m := range msgs {
 			// Never accept action kinds through sync (state already snapshotted)
 			// or rows claiming a different channel than the one they came under.
@@ -1416,6 +1422,19 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 				if _, held, err := s.store.MessageByID(m.ID); err != nil || !held {
 					continue
 				}
+			}
+			// The live lane's other posting gates, judged at the row's date
+			// in converged governance (syncgate.go). A row already held keeps
+			// its place and its updates.
+			if _, held, err := s.store.MessageByID(m.ID); err != nil || !held {
+				if gate == nil {
+					gate = s.newSyncGate(guildID)
+				}
+				fpr := accountFingerprintOf(m.Sender)
+				if gate.refuses(m, fpr) {
+					continue
+				}
+				gate.took(m, fpr)
 			}
 			// An origin is kept from a relay only when it proves itself.
 			s.screenOrigin(guildID, &m, false)

@@ -5147,3 +5147,17 @@ func throughMillis(sinceNano map[string]int64) map[string]int64 {
 	}
 	return out
 }
+
+// SenderPostedWithin reports whether the store holds a row of kind by sender
+// in channelID sent in [fromNano, toNano): the receive side's slow-mode check
+// for rows that arrive by history sync.
+func (s *Store) SenderPostedWithin(channelID string, sender []byte, kind string, fromNano, toNano int64) (bool, error) {
+	var one int
+	err := s.rd().QueryRow(
+		`SELECT 1 FROM messages WHERE channel_id = ? AND sent >= ? AND sent < ? AND sender = ? AND kind = ? LIMIT 1`,
+		channelID, fromNano, toNano, sender, kind).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}

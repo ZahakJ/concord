@@ -96,6 +96,12 @@ type Channel struct {
 	// Empty is the honest state after a history-sync snapshot, which attests
 	// no actor: the post is closed and nobody local can say by whom.
 	LockedBy string `json:"lockedBy,omitempty"`
+	// LockedAt is when the post was closed (unix seconds), as the closer's
+	// device or the first device to hear of it recorded it. History sync
+	// refuses a row in a closed post dated at or after it; a row dated before
+	// was written while the post was open and stays. Zero is unknown (a post
+	// closed by a build without the field), and then sync judges no row by it.
+	LockedAt int64 `json:"lockedAt,omitempty"`
 	// Banner is a FORUM's own artwork: either a small data-URI image or
 	// "preset:<id>" naming an entry in the client's banner library, exactly as a
 	// guild banner does.

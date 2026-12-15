@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -635,8 +636,9 @@ func (s *Service) SetPostLocked(guildID, postID string, locked bool) error {
 		// not carry a stale "closed by".
 		if locked {
 			c.LockedBy = s.id.Fingerprint()
+			c.LockedAt = time.Now().Unix()
 		} else {
-			c.LockedBy = ""
+			c.LockedBy, c.LockedAt = "", 0
 		}
 		return true
 	})
@@ -744,8 +746,9 @@ func (s *Service) applyPostMeta(guildID, actor string, m guildMeta) {
 			// is what makes "closed by X" a fact rather than a claim.
 			if c.Locked {
 				c.LockedBy = actor
+				c.LockedAt = time.Now().Unix()
 			} else {
-				c.LockedBy = ""
+				c.LockedBy, c.LockedAt = "", 0
 			}
 			changed = true
 		}
