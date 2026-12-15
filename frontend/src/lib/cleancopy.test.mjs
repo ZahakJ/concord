@@ -136,5 +136,10 @@ assert.doesNotMatch(pickCss, /\b(right|left|padding-right|padding-left):/);
 const bar = src("../SelectBar.svelte");
 assert.match(bar, /import \{ onDestroy \} from "svelte";/);
 assert.match(bar, /\n  onDestroy\(endPick\);/);
+// Leaving the conversation ends the pick: guarded by the feed, which every
+// conversation draws, not by the bar, which only a composer draws.
+const feed = src("../MessageList.svelte");
+assert.match(feed, /if \(pick\.on && pick\.channelId !== S\.activeChannelId\) endPick\(\);/);
+assert.doesNotMatch(bar, /pick\.channelId !== S\.activeChannelId/);
 
 console.log("cleancopy: ok");

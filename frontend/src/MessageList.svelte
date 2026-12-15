@@ -17,7 +17,7 @@
   import Avatar from "./Avatar.svelte";
   import BottomSheet from "./BottomSheet.svelte";
   import { haptic } from "./lib/touch.js";
-  import { pickFeed } from "./lib/msgpick.svelte.js";
+  import { pick, pickFeed, endPick } from "./lib/msgpick.svelte.js";
   import { pickable } from "./lib/pickrange.js";
   import { isEmote } from "./lib/emote.js";
   import {
@@ -468,6 +468,12 @@
   // tick (lib/msgpick.svelte.js). Hidden, folded and notice rows never are.
   $effect(() => {
     pickFeed.list = rows.filter((r) => pickable(r.m)).map((r) => r.m);
+  });
+  // A pick belongs to one conversation: leaving it drops the pick. Kept here,
+  // with the feed, not in the bar: a feed drawn without a composer (and so
+  // without SelectBar) must not leave rows stuck in pick mode.
+  $effect(() => {
+    if (pick.on && pick.channelId !== S.activeChannelId) endPick();
   });
 
   const rows = $derived.by(() => {

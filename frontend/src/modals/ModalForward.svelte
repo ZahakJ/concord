@@ -35,9 +35,11 @@
     }
   }
 
-  // How many of `messages` have gone; a retry after a failure part way
-  // carries on from there rather than sending the first ones twice.
+  // How many of `messages` have gone, and how many parts (words, then each
+  // picture and file) of the one in flight: a retry after a failure part way
+  // carries on from there rather than sending anything twice.
   let sent = 0;
+  let part = { done: 0 };
   let sentTo = "";
 
   let query = $state("");
@@ -82,10 +84,12 @@
     try {
       if (items) await sendItems(dest.id);
       else if (messages) {
-        if (sentTo !== dest.id) [sent, sentTo] = [0, dest.id];
-        for (; sent < messages.length; sent++) await forwardMessage(messages[sent], dest.id);
+        if (sentTo !== dest.id) [sent, part, sentTo] = [0, { done: 0 }, dest.id];
+        for (; sent < messages.length; sent++, part = { done: 0 }) await forwardMessage(messages[sent], dest.id, part);
+      } else {
+        if (sentTo !== dest.id) [part, sentTo] = [{ done: 0 }, dest.id];
+        await forwardMessage(message, dest.id, part);
       }
-      else await forwardMessage(message, dest.id);
       await jumpToChannel(dest.id);
       onClose();
     } catch (err) {

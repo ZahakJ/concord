@@ -19,11 +19,9 @@
   // Back (Android) and Escape (desktop) cancel the pick like any other layer.
   syncLayer("pick", () => pick.on, endPick, { restore: false });
 
-  // A pick belongs to one conversation: leaving it drops the pick.
-  $effect(() => {
-    if (pick.on && pick.channelId !== S.activeChannelId) endPick();
-  });
-  // ...and so does leaving the composer it stands in: backing out of a forum
+  // A pick belongs to one conversation: leaving it drops the pick. That guard
+  // lives with the feed (MessageList.svelte), which every conversation draws,
+  // composer or not. Leaving the composer it stands in: backing out of a forum
   // post to its board drops the composer, and with it this bar. A pick left
   // on there had no bar and no way out, and came back on the next visit.
   onDestroy(endPick);
