@@ -11,7 +11,7 @@
   import { linkURLFor } from "../lib/deeplink.js";
   import { flash } from "../lib/state.svelte.js";
   import { humanError } from "../lib/errors.js";
-  import { newlyLinked } from "../lib/linkwatch.js";
+  import { newlyLinked, shownDevices } from "../lib/linkwatch.js";
   import { unlinkReport } from "../lib/unlinkresult.js";
   import RailShell from "./RailShell.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -181,13 +181,13 @@
     {:else if devices === null}
       <LoadError what="your devices" reason={listErr} busy={listBusy} onRetry={async () => ((listBusy = true), await refresh(), (listBusy = false))} />
     {/if}
-    {#if devices?.length}
+    {#if shownDevices(devices).length}
       <SettingsSection label="Devices">
         <div role="list" aria-label="Your devices">
-          {#each devices as d (d.key)}
+          {#each shownDevices(devices) as d (d.key)}
             <ListRow
               primary={d.name || "Linked device"}
-              secondary={d.thisOne ? (/^this device$/i.test(d.name || "") ? "" : "This device") : d.revokedAt ? "Unlinked" : d.online ? "Online" : `Last seen ${fmtAgo(d.lastSeen)}`}
+              secondary={d.thisOne ? (/^this device$/i.test(d.name || "") ? "" : "This device") : d.online ? "Online" : `Last seen ${fmtAgo(d.lastSeen)}`}
               data-device={d.key}
             >
               {#snippet leading()}
@@ -197,7 +197,7 @@
                 </span>
               {/snippet}
               {#snippet trailing()}
-                {#if !d.thisOne && !d.revokedAt}
+                {#if !d.thisOne}
                   <button class="ghost unlink" onclick={() => (confirming = d)}>Unlink</button>
                 {/if}
               {/snippet}

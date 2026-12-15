@@ -9,6 +9,7 @@
   import { api } from "../lib/api.js";
   import { haptic } from "../lib/touch.js";
   import { reducedMotion } from "../lib/motion.js";
+  import { shownDevices } from "../lib/linkwatch.js";
 
   let { onClose } = $props();
 
@@ -470,11 +471,11 @@
        thing for your desktop to call your phone. -->
   <section>
     <strong class="label">Your devices</strong>
-    {#if ns?.deviceList?.length}
+    {#if shownDevices(ns?.deviceList).length}
       <div class="peers">
-        {#each ns.deviceList as d (d.key)}
-          <div class="peer dev" class:gone={!d.online} class:revoked={d.revokedAt}>
-            <span class="pdot" class:relay={d.relayed} class:off={!d.online} class:infra={d.revokedAt}></span>
+        {#each shownDevices(ns.deviceList) as d (d.key)}
+          <div class="peer dev" class:gone={!d.online}>
+            <span class="pdot" class:relay={d.relayed} class:off={!d.online}></span>
             <span class="pname">{d.name || "Linked device"}</span>
             <!-- What the device RUNS, not just whether it is here. A fix
                  "shipped to the phone" three times while the phone quietly ran
@@ -482,12 +483,6 @@
             {#if d.appVersion}<span class="pver">{d.appVersion}</span>{/if}
             {#if d.thisOne}
               <span class="pdev">this one</span>
-            {:else if d.revokedAt}
-              <span class="pdev">unlinked</span>
-              <InfoDot
-                text="Unlinked. It erases itself when it next connects."
-                label="What does unlinked mean?"
-              />
             {/if}
             <button class="pid" onclick={() => copyId(d.peerId)} title="Copy full ID">
               {copied === d.peerId ? "copied" : `${d.peerId.slice(0, 12)}…${d.peerId.slice(-6)}`}
@@ -498,7 +493,7 @@
             {#if d.rttMs > 0}<span class="prtt muted">{d.rttMs} ms</span>{/if}
             {#if d.transport}<span class="ptag">{transportLabel[d.transport] || d.transport}</span>{/if}
             {#if d.direction}<span class="pdir muted">{d.direction}</span>{/if}
-            {#if !d.thisOne && !d.revokedAt}
+            {#if !d.thisOne}
               <button class="unlink" disabled={unlinking === d.key} onclick={() => (confirming = d)}>
                 {unlinking === d.key ? "…" : "Unlink"}
               </button>
@@ -1084,9 +1079,6 @@
   }
   .peer.gone {
     opacity: 0.72;
-  }
-  .peer.revoked .pname {
-    text-decoration: line-through;
   }
   .unlink {
     flex: none;
