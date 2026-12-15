@@ -307,8 +307,8 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   // pass so a member who happens to be named "everyone" can't turn a broadcast
   // into a single ping — matching isMentionOfSelf (state.svelte.js), which
   // counts these as a broadcast regardless of any same-named member.
-  s = s.replace(/@(everyone|here)(?![\w])/g, (_, name) =>
-    stash(`<span class="mention mention-self" data-mention="${name}">@${name}</span>`),
+  s = s.replace(/@(everyone|here)(?![\w])/g, (whole, name, at, str) =>
+    standsAlone(str, at) ? stash(`<span class="mention mention-self" data-mention="${name}">@${name}</span>`) : whole,
   );
 
   // People. Longest name first so "@Ann Lee" wins over "@Ann". Names arrive
@@ -317,8 +317,10 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
   for (const n of byLongest(mentionNames)) {
     // data-mention carries the raw name so the click handler can resolve the
     // member; it's escaped, so it's inert as an attribute value.
-    s = s.replace(new RegExp(`@(${n.esc})(?![\\w])`, "g"), (_, name) =>
-      stash(`<span class="mention${n.self ? " mention-self" : ""}" data-mention="${name}">@${name}</span>`),
+    s = s.replace(new RegExp(`@(${n.esc})(?![\\w])`, "g"), (whole, name, at, str) =>
+      standsAlone(str, at)
+        ? stash(`<span class="mention${n.self ? " mention-self" : ""}" data-mention="${name}">@${name}</span>`)
+        : whole,
     );
   }
 
@@ -331,11 +333,13 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
     // check, because this is the one place a user-supplied string would reach
     // a style attribute. Anything else renders uncoloured rather than raw.
     const hex = /^#[0-9a-fA-F]{3,6}$/.test(r.color || "") ? r.color : "";
-    s = s.replace(new RegExp(`@(${r.esc})(?![\\w])`, "g"), (_, name) =>
-      stash(
-        `<span class="mention mention-role${r.self ? " mention-self" : ""}"` +
-          `${hex ? ` style="color:${hex}"` : ""} data-role="${name}">@${name}</span>`,
-      ),
+    s = s.replace(new RegExp(`@(${r.esc})(?![\\w])`, "g"), (whole, name, at, str) =>
+      standsAlone(str, at)
+        ? stash(
+            `<span class="mention mention-role${r.self ? " mention-self" : ""}"` +
+              `${hex ? ` style="color:${hex}"` : ""} data-role="${name}">@${name}</span>`,
+          )
+        : whole,
     );
   }
 
@@ -480,8 +484,20 @@ function renderBlocks(s, mentionNames, customEmoji, refs, opts) {
 }
 
 // containsMention: does this message body @-mention one of the given names?
+// The "@" must stand alone, so x@ada.com mentions nobody (standsAlone).
 export function containsMention(text, names) {
-  return names.some(
-    (n) => n && new RegExp(`@${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w])`).test(text),
-  );
+  return names.some((n) => {
+    if (!n) return false;
+    const re = new RegExp(`@${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w])`, "g");
+    for (const m of text.matchAll(re)) if (standsAlone(text, m.index)) return true;
+    return false;
+  });
+}
+
+// standsAlone: is the "@" at index at not glued to a word before it? A letter,
+// digit or underscore there makes it an address (x@ada.com), not a mention.
+// The core's mentionsWord (internal/app/inbox.go) draws the same edge.
+const WORD_BEFORE = /[\p{L}\p{N}_]$/u;
+function standsAlone(str, at) {
+  return !WORD_BEFORE.test(str.slice(Math.max(0, at - 2), at));
 }

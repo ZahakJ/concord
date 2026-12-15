@@ -82,9 +82,9 @@ func TestAlertWordBoundariesAreUnicodeAware(t *testing.T) {
 	}
 }
 
-// A mention has a trailing boundary and no leading one, matching the renderer's
-// own containsMention. "hi@ada" IS a mention there, and the two must agree or a
-// row would highlight without an inbox entry to go with it.
+// A mention has both edges, matching the renderer's own containsMention: the
+// two must agree or a row would highlight without an inbox entry to go with
+// it. The leading edge is what keeps an email address from pinging anyone.
 func TestMentionMatchesTheRenderersRule(t *testing.T) {
 	cases := []struct {
 		body, name string
@@ -92,7 +92,9 @@ func TestMentionMatchesTheRenderersRule(t *testing.T) {
 	}{
 		{"hey @ada can you look", "ada", true},
 		{"hey @Ada", "ada", true},
-		{"hi@ada", "ada", true},    // no leading boundary, deliberately
+		{"hi@ada", "ada", false}, // glued to a word: an address, not a mention
+		{"mail x@ada.com", "ada", false},
+		{"(@ada)", "ada", true},
 		{"@adamant", "ada", false}, // trailing boundary is required
 		{"@ada!", "ada", true},     // punctuation ends the name
 		{"ada", "ada", false},      // no @, no mention
@@ -154,7 +156,7 @@ func TestInboxReasonPrefersTheMostSpecificClaim(t *testing.T) {
 
 	// A role you hold reaches you, and says which role did it.
 	role := hitWith("@moderators please look", false)
-	r, term = s.inboxReason(role, "ada", []string{"moderators"}, nil)
+	r, term = s.inboxReason(role, "ada", []heldRole{{ID: "r1", Name: "moderators"}}, nil)
 	if r != InboxMention || term != "moderators" {
 		t.Fatalf("expected a role mention naming the role, got %q/%q", r, term)
 	}
@@ -395,11 +397,11 @@ func TestMirroredRowMentionsNobody(t *testing.T) {
 	s := &Service{}
 	for _, body := range []string{"hey @ada", "@everyone look", "@here", "calling @Moderator"} {
 		h := hitWith(body, false)
-		if r, _ := s.inboxReason(h, "ada", []string{"Moderator"}, nil); r != InboxMention {
+		if r, _ := s.inboxReason(h, "ada", []heldRole{{ID: "r1", Name: "Moderator"}}, nil); r != InboxMention {
 			t.Fatalf("setup: %q from a member is not a mention", body)
 		}
 		h.Mirrored = true
-		if r, _ := s.inboxReason(h, "ada", []string{"Moderator"}, nil); r == InboxMention {
+		if r, _ := s.inboxReason(h, "ada", []heldRole{{ID: "r1", Name: "Moderator"}}, nil); r == InboxMention {
 			t.Fatalf("mirrored %q is a mention", body)
 		}
 	}
@@ -435,7 +437,11 @@ func TestMentionCasesAgreeWithClient(t *testing.T) {
 	for _, c := range cases.Rows {
 		h := hitWith(c.Content, false)
 		h.Mirrored = c.Mirrored
-		r, _ := s.inboxReason(h, cases.Name, cases.Roles, nil)
+		var held []heldRole
+		for i, n := range cases.Roles {
+			held = append(held, heldRole{ID: fmt.Sprint("r", i), Name: n})
+		}
+		r, _ := s.inboxReason(h, cases.Name, held, nil)
 		if (r == InboxMention) != c.Mention {
 			t.Fatalf("%+v: the inbox says %q", c, r)
 		}

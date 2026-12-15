@@ -21,7 +21,7 @@ func asyncHarness(t *testing.T) (*agentHarness, string, agentEvent) {
 	if err := h.a.serveAsync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	ev := agentEvent{Type: "message", GuildID: "g1", ChannelID: "c2", Channel: "open", MessageID: "ask1", Sender: "ALICE", Content: "@Scout look into it"}
+	ev := agentEvent{Type: "message", GuildID: "g1", ChannelID: "c2", Channel: "open", MessageID: "ask1", Sender: "ALICE", Content: "@Scout look into it", MentionReasons: []string{"user"}}
 	tk := h.a.issueTicket(ev)
 	if tk == "" {
 		t.Fatal("no ticket")

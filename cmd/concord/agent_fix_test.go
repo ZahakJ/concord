@@ -12,7 +12,7 @@ import (
 // another guild is not allowed with it.
 func TestAgentPolicyIsPerGuild(t *testing.T) {
 	h := startAgent(t, agentConfig{Granted: true, Channels: map[string]string{"g1/c2": "anyone"}})
-	here := agentEvent{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "a", Sender: "ALICE", Content: "@Scout hi"}
+	here := agentEvent{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "a", Sender: "ALICE", Content: "@Scout hi", MentionReasons: []string{"user"}}
 	if !h.a.wants(here) {
 		t.Fatal("an allowed channel is not answered")
 	}

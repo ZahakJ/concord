@@ -122,7 +122,7 @@ func TestAgentLeavesNothingBeforeApproval(t *testing.T) {
 	if left != "" {
 		t.Fatalf("an unapproved agent left %q", left)
 	}
-	if h.a.wants(agentEvent{Type: "message", GuildID: "g1", ChannelID: "c1", MessageID: "x", Sender: "ALICE", Content: "@Scout hi"}) {
+	if h.a.wants(agentEvent{Type: "message", GuildID: "g1", ChannelID: "c1", MessageID: "x", Sender: "ALICE", Content: "@Scout hi", MentionReasons: []string{"user"}}) {
 		t.Fatal("an unapproved agent would answer")
 	}
 }

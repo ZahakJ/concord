@@ -72,7 +72,7 @@ Every line is one JSON object with a `type`.
 | `type` | When | Fields |
 |---|---|---|
 | `ready` | Once, at start | `fingerprint`, `peerId`, `name`, `guilds` (see `list`) |
-| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`? |
+| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`?, `mentionsMe`, `mentionReasons`? |
 | `edit` | A message the bot saw was edited | `guildId`, `channelId`, `channel`, `messageId`, `sender`, `content` |
 | `reaction` | Someone added (`action: "add"`) or removed (`"remove"`) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported | `action`, `emoji`, `guildId`, `channelId`, `channel`, `messageId`, `sender` (who reacted), `senderName`, `messageSender`, `onOwnMessage`, `dm` |
 | `delete` | A message the bot saw was deleted | `guildId`, `channelId`, `channel`, `messageId` |
@@ -92,6 +92,16 @@ Notes:
   commands on restart.
 - `sender` is the authenticated identity. `senderName` is self-chosen and
   decorative; never authorize anything by it.
+- `mentionsMe` says the message is addressed to the bot, and
+  `mentionReasons` says how, in this order: `"user"` (an @mention of the
+  bot's name), `"role:<id>"` for each role the bot holds that was pinged,
+  `"everyone"`, `"here"`. Roles are named by id, so a renamed or new role
+  needs no change in the bot. It is the app's own rule, judged against the
+  roles the bot holds when the message arrives (for `history`, when asked):
+  an address like `x@name.com` is no mention, only a member (not a relayed
+  guest) can reach a role, @everyone or @here, a row mirrored from Discord
+  addresses nobody, and a ping in a channel the bot may not read does not
+  count.
 
 ## Commands (stdin)
 
@@ -379,8 +389,8 @@ of (see "What it answers").
 ### What it answers
 
 - It reads every channel it is a member of, as any member does. It answers a
-  message that @mentions it by name or replies to one of its own, as a
-  threaded reply. In the pairing chat it answers its owner without a mention,
+  message that @mentions it by name or a role it holds, or replies to one of
+  its own, as a threaded reply. @everyone and @here do not ask it to speak. In the pairing chat it answers its owner without a mention,
   while that chat holds only the two of them.
 - That is every channel's default (**Answers anyone**). Its owner can turn a
   channel **Off**, or to **Answers me** (their own @mentions and replies only).

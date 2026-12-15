@@ -20,9 +20,11 @@ its lists, and another fails when this page disagrees with it. On top of
 that, the operator chooses what each bot may do when starting it (`--allow`).
 
 An agent (`concord agent`, docs/BOTS.md) is a bot like these and a member
-like any other: it answers @mentions in every channel it is in. Its owner may
-turn a channel off or to their own @mentions, which only narrows that. An
-existing bot can be adopted as an agent with its account kept
+like any other: it answers @mentions of it, and of roles it holds, in every
+channel it is in. A bot learns the same from the `message` event's
+`mentionsMe` and `mentionReasons` (docs/BOTS.md), the app's own rule. Its
+owner may turn a channel off or to their own @mentions, which only narrows
+that. An existing bot can be adopted as an agent with its account kept
 (`concord agent pair --adopt`). Its runtime may answer later, through
 the agent's own socket and under the same rules as an answer at once. The agent calls in the table are human only
 because they are the owner steering their agent, not because an agent is less

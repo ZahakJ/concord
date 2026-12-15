@@ -154,6 +154,7 @@ type fakeService struct {
 	joinErr  error
 	files    []fileCall
 	ingested []string
+	mentions func(domain.Message) []string
 }
 
 func (f *fakeService) Fingerprint() string { return "SELF" }
@@ -217,6 +218,22 @@ func (f *fakeService) FetchAttachment(channelID, blobID, keys, subtype string) (
 	return "data:image/" + subtype + ";base64,aGVsbG8=", nil
 }
 func (f *fakeService) SelfProfile() app.Profile { return f.profile }
+
+// MentionReasons stands in for the core's rule (app/mentions.go, tested
+// there): a plain @name of the bot is "user", and mentions, when set, answers
+// instead.
+func (f *fakeService) MentionReasons(m domain.Message) []string {
+	f.mu.Lock()
+	name, fn := f.name, f.mentions
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(m)
+	}
+	if mentionsName(m.Content, name) {
+		return []string{"user"}
+	}
+	return nil
+}
 func (f *fakeService) StartDM(fpr string) (domain.Guild, error) {
 	return domain.Guild{ID: "dm-" + fpr, Kind: "dm", Channels: []domain.Channel{{ID: "dmc-" + fpr, Name: "dm"}}}, nil
 }
@@ -916,5 +933,36 @@ func TestBotAttachRefusesBadPaths(t *testing.T) {
 		if _, err := parseBotCommand([]byte(line)); err == nil {
 			t.Errorf("%s accepted", line)
 		}
+	}
+}
+
+// The message event carries the core's answer to "is this to me?": the bot
+// reads mentionsMe and mentionReasons, and never re-derives them from text.
+func TestBotMessageSaysWhetherItIsAddressed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := &fakeService{guilds: testGuilds()[:2], members: map[string][]string{"g1": {"SELF", "ALICE"}}, name: "bot",
+		mentions: func(m domain.Message) []string {
+			if strings.Contains(m.Content, "@mods") {
+				return []string{"role:r-mods", "everyone"}
+			}
+			return nil
+		}}
+	h := startBot(t, ctx, f)
+	h.expect("ready")
+	now := time.Now()
+	f.deliver(domain.Message{ID: "a1", ChannelID: "c1", Sender: []byte("ALICE"), Content: "@mods @everyone look", Sent: now})
+	msg := h.expect("message")
+	why, _ := msg["mentionReasons"].([]any)
+	if msg["mentionsMe"] != true || len(why) != 2 || why[0] != "role:r-mods" || why[1] != "everyone" {
+		t.Fatalf("addressed message = %v", msg)
+	}
+	f.deliver(domain.Message{ID: "a2", ChannelID: "c1", Sender: []byte("ALICE"), Content: "nothing for the bot", Sent: now})
+	msg = h.expect("message")
+	if v, ok := msg["mentionsMe"]; !ok || v != false {
+		t.Fatalf("mentionsMe must be present and false: %v", msg)
+	}
+	if _, ok := msg["mentionReasons"]; ok {
+		t.Fatalf("no reasons expected: %v", msg)
 	}
 }
