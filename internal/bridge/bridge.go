@@ -3778,6 +3778,41 @@ func (b *Bridge) ChannelAccess(guildID, channelID, previewJSON string) (appsvc.C
 	return svc.ChannelAccess(guildID, channelID, preview), nil
 }
 
+// BotAccess is the guild's bot rule as folded, its bots, and what the Bots
+// screen needs to draw it (docs/BOT-ACCESS.md §5).
+func (b *Bridge) BotAccess(guildID string) (appsvc.BotAccessView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.BotAccessView{}, err
+	}
+	return svc.BotAccess(guildID), nil
+}
+
+// SetBotAccess signs the guild's bot rule (owner only). baseVersion is the
+// version the screen read; override signs although members were last seen on
+// builds that cannot read what the rule seals.
+func (b *Bridge) SetBotAccess(guildID, recordJSON string, baseVersion int64, override bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	var r appsvc.BotAccessRec
+	if err := json.Unmarshal([]byte(recordJSON), &r); err != nil {
+		return fmt.Errorf("bridge: bad bot rule: %w", err)
+	}
+	return svc.SetBotAccess(guildID, r, baseVersion, override)
+}
+
+// BotInviteCode makes a one-use invite that marks whoever redeems it a bot
+// before it is admitted (owner only).
+func (b *Bridge) BotInviteCode(guildID string) (string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return "", err
+	}
+	return svc.BotInviteCode(guildID)
+}
+
 // SetChannelAccess replaces a channel's access record (owner, manage-guild).
 func (b *Bridge) SetChannelAccess(guildID, channelID, aclJSON string) error {
 	svc, err := b.service()
@@ -5781,6 +5816,12 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetChannelAccess(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "MarkBot":
 		return nil, b.MarkBot(argStr(args, 0), argStr(args, 1), argBool(args, 2))
+	case "BotAccess":
+		return b.BotAccess(argStr(args, 0))
+	case "SetBotAccess":
+		return nil, b.SetBotAccess(argStr(args, 0), argStr(args, 1), argInt64(args, 2), argBool(args, 3))
+	case "BotInviteCode":
+		return b.BotInviteCode(argStr(args, 0))
 	case "AgentInvite":
 		return b.AgentInvite()
 	case "CancelAgentInvite":

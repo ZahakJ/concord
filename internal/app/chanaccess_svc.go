@@ -114,6 +114,22 @@ type ChannelAccessView struct {
 	OldBuilds int `json:"oldBuilds"`
 	// Bots is the members marked as bots, sorted: what "Bots" switches off.
 	Bots []string `json:"bots"`
+	// Sealed: the channel's messages travel sealed, by its own record or by
+	// the guild's bot rule (BOT-ACCESS.md). BotReaders is every marked bot,
+	// whether it may read the channel, and why, in the gate's words.
+	Sealed     bool        `json:"sealed"`
+	BotReaders []BotReader `json:"botReaders"`
+}
+
+// BotReader is one marked bot as a channel's screen shows it.
+type BotReader struct {
+	Fingerprint string `json:"fingerprint"`
+	Name        string `json:"name"`
+	CanRead     bool   `json:"canRead"`
+	// Reason: "granted", "every channel", "open to all", "channel rule",
+	// "denied", "held", "owner".
+	Reason string `json:"reason"`
+	From   int64  `json:"from,omitempty"`
 }
 
 // ChannelAccess answers for one channel. preview, when non-nil, is a record not
@@ -171,6 +187,17 @@ func (s *Service) ChannelAccess(guildID, channelID string, preview *ChanACL) Cha
 		Legacy:     legacy,
 		Held:       st.held(channelID),
 		Disputed:   st.accessDisputed,
+		Sealed:     st.SealedIn(channelID, rec),
+		BotReaders: []BotReader{},
+	}
+	for _, b := range st.markedBots() {
+		r := BotReader{Fingerprint: b, Name: s.govActorName(guildID, b), CanRead: st.CanSeeIn(channelID, rec, b), Reason: st.botReadReason(channelID, rec, b)}
+		if g := st.BotAccess.grantOf(b); g != nil && st.BotAccess.Deny {
+			if cg, ok := g.channel(channelID); ok {
+				r.From = cg.From
+			}
+		}
+		v.BotReaders = append(v.BotReaders, r)
 	}
 	for _, f := range roster {
 		if st.IsBot(f) {
@@ -383,7 +410,8 @@ func (s *Service) ChannelAccessFlags(guildID, channelID string) (restricted, can
 			break
 		}
 	}
-	if !has {
+	// The bot rule may keep this account out of a channel no record names.
+	if !has && !st.botAccessClosing() {
 		return false, true, true
 	}
 	if st.owner == "" {
@@ -699,7 +727,23 @@ func (s *Service) bindThreadsOf(guildID, parentID string) {
 	var ths []string
 	if g := s.guilds[guildID]; g != nil {
 		for i := len(g.Channels) - 1; i >= 0 && len(ths) < maxBindOnRestrict; i-- {
-			if c := g.Channels[i]; c.Parent == parentID {
+			c := g.Channels[i]
+			if c.Parent != parentID {
+				continue
+			}
+			// A record's Parent is unsigned. A thread whose id was made under
+			// another channel belongs to that one, whatever its record says;
+			// binding it here would let whoever reads parentID (a bot granted
+			// it, BOT-ACCESS.md §3.3) into a thread of a channel they may not
+			// read.
+			other := false
+			for _, x := range g.Channels {
+				if x.ID != parentID && domain.ThreadOf(c.ID, x.ID) {
+					other = true
+					break
+				}
+			}
+			if !other {
 				ths = append(ths, c.ID)
 			}
 		}
