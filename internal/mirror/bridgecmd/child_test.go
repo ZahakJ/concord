@@ -159,3 +159,30 @@ func TestChildRunnerStopsReported(t *testing.T) {
 	default:
 	}
 }
+
+// The child mode started by hand, or by anything that is not the app, has
+// no directory named for it: it stops before reading a line, and never
+// opens the default profile.
+func TestChildNeedsItsOwnHome(t *testing.T) {
+	t.Setenv("CONCORD_HOME", "")
+	in := &countingReader{r: strings.NewReader(`{"pass":"x"}` + "\n")}
+	var out bytes.Buffer
+	err := runChild(Env{}, in, &out)
+	if !errors.Is(err, ErrNoChildHome) {
+		t.Fatalf("a child without CONCORD_HOME: %v", err)
+	}
+	if in.n != 0 || out.Len() != 0 {
+		t.Fatalf("it read %d bytes and wrote %q before refusing", in.n, out.String())
+	}
+}
+
+type countingReader struct {
+	r interface{ Read([]byte) (int, error) }
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}

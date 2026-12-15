@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/mirror/hostproto"
@@ -43,6 +45,9 @@ const (
 	hostAnswer = 45 * time.Second
 	// hostReady bounds the child's start: opening its store and network.
 	hostReady = 90 * time.Second
+	// hostGrace is how long a stopped child has to end by itself, once its
+	// stdin is closed, before it is killed.
+	hostGrace = 10 * time.Second
 )
 
 var guildIDShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -93,12 +98,16 @@ type discordHost struct {
 	kids map[string]*hostKid
 	// cmd builds the child's command; tests stand in a fake child.
 	cmd func(home string) (*exec.Cmd, error)
-	// backoffMin is hostBackoffMin but for tests.
+	// backoffMin is hostBackoffMin but for tests; grace is hostGrace.
 	backoffMin time.Duration
+	grace      time.Duration
+	// off: the session ended. Nothing starts until the next one opens it,
+	// so a start that was on its way when the app locked runs no child.
+	off bool
 }
 
 func newDiscordHost() *discordHost {
-	return &discordHost{kids: map[string]*hostKid{}, cmd: childCommand, backoffMin: hostBackoffMin}
+	return &discordHost{kids: map[string]*hostKid{}, cmd: childCommand, backoffMin: hostBackoffMin, grace: hostGrace}
 }
 
 // childCommand is this binary as a bridge child in home.
@@ -117,7 +126,11 @@ func childCommand(home string) (*exec.Cmd, error) {
 func childEnv(env []string, home string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "CONCORD_HOME=") || strings.HasPrefix(kv, "CONCORD_PASSPHRASE=") {
+		// CONCORD_PASSPHRASE_FILE names the file the web build reads the
+		// owner's passphrase from: the child is told neither it nor where
+		// it is kept.
+		if strings.HasPrefix(kv, "CONCORD_HOME=") || strings.HasPrefix(kv, "CONCORD_PASSPHRASE=") ||
+			strings.HasPrefix(kv, "CONCORD_PASSPHRASE_FILE=") {
 			continue
 		}
 		out = append(out, kv)
@@ -134,6 +147,7 @@ type hostKid struct {
 
 	mu       sync.Mutex
 	stdin    io.WriteCloser
+	proc     *os.Process
 	alive    bool
 	readyCh  chan struct{}
 	ready    hostproto.Event
@@ -148,10 +162,14 @@ type hostKid struct {
 	stopCh   chan struct{}
 }
 
-// start runs a child for guildID, unless one runs already.
+// start runs a child for guildID, unless one runs already. It returns nil
+// when the session has ended (stopAll): nothing starts behind a locked app.
 func (h *discordHost) start(guildID, home, pass string, bootstrap []string) *hostKid {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.off {
+		return nil
+	}
 	if k := h.kids[guildID]; k != nil {
 		k.mu.Lock()
 		live := !k.stopped && k.state != "stopped"
@@ -174,18 +192,56 @@ func (h *discordHost) kid(guildID string) *hostKid {
 	return h.kids[guildID]
 }
 
-// stopAll stops every child: the session ended.
+// stopAll stops every child: the session ended. No other starts until open.
 func (h *discordHost) stopAll() {
 	h.mu.Lock()
 	kids := h.kids
 	h.kids = map[string]*hostKid{}
+	h.off = true
 	h.mu.Unlock()
 	for _, k := range kids {
 		k.stop()
 	}
 }
 
-// stop closes the child's stdin, which ends it, and starts no other.
+// killAll is stopAll for an erase: the children are killed at once and
+// waited for, so none writes into its directory while it is removed.
+func (h *discordHost) killAll() {
+	h.mu.Lock()
+	kids := h.kids
+	h.kids = map[string]*hostKid{}
+	h.off = true
+	h.mu.Unlock()
+	for _, k := range kids {
+		k.stop()
+		k.mu.Lock()
+		p := k.proc
+		k.mu.Unlock()
+		if p != nil {
+			_ = p.Kill()
+		}
+	}
+	end := time.After(5 * time.Second)
+	for _, k := range kids {
+		select {
+		case <-k.done:
+		case <-end:
+			return
+		}
+	}
+}
+
+// open lets children start again: a session began.
+func (h *discordHost) open() {
+	h.mu.Lock()
+	h.off = false
+	h.mu.Unlock()
+}
+
+// stop closes the child's stdin, which ends it, and starts no other. A
+// child that has not ended by itself after the grace is killed: one stuck
+// in a call does not go on running, with its store open and its token in
+// memory, behind an app that locked.
 func (k *hostKid) stop() {
 	k.mu.Lock()
 	if k.stopped {
@@ -198,6 +254,18 @@ func (k *hostKid) stop() {
 		_ = k.stdin.Close()
 	}
 	k.mu.Unlock()
+	go func() {
+		select {
+		case <-k.done:
+		case <-time.After(k.h.grace):
+			k.mu.Lock()
+			p := k.proc
+			k.mu.Unlock()
+			if p != nil {
+				_ = p.Kill()
+			}
+		}
+	}()
 }
 
 // supervise runs the child, and runs it again when it dies, waiting
@@ -266,7 +334,7 @@ func (k *hostKid) runOnce() int {
 		return -1
 	}
 	k.mu.Lock()
-	k.stdin, k.alive, k.since, k.problem = stdin, true, time.Now(), ""
+	k.stdin, k.proc, k.alive, k.since, k.problem = stdin, cmd.Process, true, time.Now(), ""
 	// A fresh wait for this start's hello, unless nobody has seen the last
 	// one close (a request may be waiting on it already).
 	select {
@@ -289,7 +357,7 @@ func (k *hostKid) runOnce() int {
 	err = cmd.Wait()
 	k.mu.Lock()
 	k.alive = false
-	k.stdin = nil
+	k.stdin, k.proc = nil, nil
 	for id, ch := range k.waiters {
 		close(ch)
 		delete(k.waiters, id)
@@ -305,16 +373,51 @@ func (k *hostKid) runOnce() int {
 	return -1
 }
 
+// eachLine calls fn with every line of r. A line longer than max is passed
+// over, not fatal: the reading goes on to the end of the stream, so a child
+// that wrote one is neither left blocked on a full pipe nor unheard after.
+func eachLine(r io.Reader, max int, fn func([]byte)) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var buf []byte
+	over := false
+	for {
+		part, err := br.ReadSlice('\n')
+		if !over {
+			if len(buf)+len(part) > max {
+				over, buf = true, buf[:0]
+			} else {
+				buf = append(buf, part...)
+			}
+		}
+		switch err {
+		case bufio.ErrBufferFull:
+		case nil:
+			if !over {
+				fn(bytes.TrimRight(buf, "\r\n"))
+			}
+			buf, over = buf[:0], false
+		default:
+			if !over && len(buf) > 0 {
+				fn(buf)
+			}
+			return
+		}
+	}
+}
+
 // read takes the child's events.
 func (k *hostKid) read(r io.Reader) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), hostproto.MaxLine)
-	for sc.Scan() {
+	eachLine(r, hostproto.MaxLine, func(line []byte) {
 		var ev hostproto.Event
-		if json.Unmarshal(sc.Bytes(), &ev) != nil {
-			continue
+		if json.Unmarshal(line, &ev) != nil {
+			return
+		}
+		ev, ok := cleanEvent(ev)
+		if !ok {
+			return
 		}
 		k.mu.Lock()
+		defer k.mu.Unlock()
 		switch ev.T {
 		case "ready":
 			k.ready = ev
@@ -340,8 +443,102 @@ func (k *hostKid) read(r io.Reader) {
 				delete(k.waiters, ev.ID)
 			}
 		}
-		k.mu.Unlock()
+	})
+}
+
+// What the child says is taken by its shape only. The child is the process
+// that reads Discord, and this one holds the owner's account: an answer is
+// a problem code, ids, and names the page draws as text, and the link the
+// owner follows to add the bot is made here, never taken from the child.
+var (
+	hostCodeShape  = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+	hostIDShape    = regexp.MustCompile(`^[0-9]{17,20}$`)
+	hostFprShape   = regexp.MustCompile(`^[A-Za-z0-9 ]{16,80}$`)
+	hostRunStates  = map[string]bool{"waiting": true, "running": true, "stopped": true}
+	hostRoomKinds  = map[string]bool{"": true, "text": true, "announcement": true, "forum": true}
+	hostMaxName    = 256
+	hostMaxServers = 200
+	hostMaxRooms   = 1000
+	hostMaxTags    = 64
+)
+
+// hostInviteLink is the link that adds the application's bot to a server:
+// View Channels and Read Message History (66560), the bot scope, and
+// nothing else (9.2, step 4).
+func hostInviteLink(appID string) string {
+	if !hostIDShape.MatchString(appID) {
+		return ""
 	}
+	return "https://discord.com/oauth2/authorize?client_id=" + appID + "&permissions=66560&scope=bot"
+}
+
+// clip cuts s to at most n bytes, on a character.
+func clip(s string, n int) string {
+	if !utf8.ValidString(s) {
+		return ""
+	}
+	for len(s) > n {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
+	}
+	return s
+}
+
+// cleanEvent is ev with everything outside its shape dropped; false for an
+// event this side does not know.
+func cleanEvent(ev hostproto.Event) (hostproto.Event, bool) {
+	switch ev.T {
+	case "ready", "reply":
+	case "run":
+		if !hostRunStates[ev.State] {
+			return ev, false
+		}
+	default:
+		return ev, false
+	}
+	if ev.Error != "" && !hostCodeShape.MatchString(ev.Error) {
+		ev.Error = "unexpected"
+	}
+	if ev.Fpr != "" && !hostFprShape.MatchString(ev.Fpr) {
+		ev.Fpr = ""
+	}
+	ev.Last4 = clip(ev.Last4, 8)
+	if p := ev.Probe; p != nil {
+		out := &hostproto.Probe{Name: clip(p.Name, hostMaxName), Content: p.Content, Servers: []hostproto.Server{}}
+		if hostIDShape.MatchString(p.AppID) {
+			out.AppID = p.AppID
+		}
+		out.Invite = hostInviteLink(out.AppID)
+		for _, sv := range p.Servers {
+			if hostIDShape.MatchString(sv.ID) && len(out.Servers) < hostMaxServers {
+				// No icon: the page draws none, and is given no name of a
+				// file on Discord's hosts to draw.
+				out.Servers = append(out.Servers, hostproto.Server{ID: sv.ID, Name: clip(sv.Name, hostMaxName)})
+			}
+		}
+		ev.Probe = out
+	}
+	if ev.Rooms != nil {
+		rooms := make([]hostproto.Room, 0, len(ev.Rooms))
+		for _, r := range ev.Rooms {
+			if !hostIDShape.MatchString(r.ID) || len(rooms) >= hostMaxRooms {
+				continue
+			}
+			if !hostRoomKinds[r.Kind] {
+				r.Kind = ""
+			}
+			r.Name = clip(r.Name, hostMaxName)
+			if len(r.Tags) > hostMaxTags {
+				r.Tags = r.Tags[:hostMaxTags]
+			}
+			for i := range r.Tags {
+				r.Tags[i] = clip(r.Tags[i], hostMaxName)
+			}
+			rooms = append(rooms, r)
+		}
+		ev.Rooms = rooms
+	}
+	return ev, true
 }
 
 // tokenish is anything long enough to be a token, in a line from the
@@ -350,11 +547,9 @@ func (k *hostKid) read(r io.Reader) {
 var tokenish = regexp.MustCompile(`[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}`)
 
 func logChild(r io.Reader) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), hostproto.MaxLine)
-	for sc.Scan() {
-		log.Printf("bridge child: %s", tokenish.ReplaceAllString(sc.Text(), "[redacted]"))
-	}
+	eachLine(r, hostproto.MaxLine, func(line []byte) {
+		log.Printf("bridge child: %s", tokenish.ReplaceAllString(string(line), "[redacted]"))
+	})
 }
 
 var errHostDown = errors.New("the bridge on this computer is not running")
@@ -471,7 +666,11 @@ func (b *Bridge) startHosted(svc *appsvc.Service, guildID string, create bool) (
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return nil, err
 	}
-	return b.host().start(guildID, home, string(raw), appsvc.LoadNetConfig(svc.Home()).Bootstrap), nil
+	k := b.host().start(guildID, home, string(raw), appsvc.LoadNetConfig(svc.Home()).Bootstrap)
+	if k == nil {
+		return nil, errHostDown
+	}
+	return k, nil
 }
 
 // startHostedBridges starts, at unlock, the child of every guild this
