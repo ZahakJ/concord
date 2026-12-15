@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ZahakJ/concord/internal/discord"
 	"github.com/ZahakJ/concord/internal/mirror"
 	"github.com/ZahakJ/concord/internal/mirror/discordnet"
 	"github.com/ZahakJ/concord/internal/mirror/hostproto"
@@ -29,7 +28,7 @@ type fakeDiscord struct {
 func (f *fakeDiscord) Parse(s string) (discordnet.Token, error) { return discordnet.ParseToken(s) }
 func (f *fakeDiscord) Probe(_ context.Context, _ discordnet.Token) (discordnet.Probe, error) {
 	if f.refuse {
-		return discordnet.Probe{}, fmt.Errorf("401 for Authorization: Bot %s: %w", testToken, discord.ErrUnauthorized)
+		return discordnet.Probe{}, fmt.Errorf("401 for Authorization: Bot %s: %w", testToken, discordnet.ErrUnauthorized)
 	}
 	return discordnet.Probe{Name: "Concord Bridge", AppID: "1100000000000000009", Content: true, Servers: f.servers,
 		Invite: discordnet.InviteURL("1100000000000000009")}, nil
