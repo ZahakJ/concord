@@ -47,11 +47,20 @@ const (
 	whyCall     = "calls and voice need a media stack the headless binary does not have"
 	whyHouse    = "erases data stored on this device; the operator's housekeeping"
 	whySetting  = "a setting of this device the operator chooses"
+	whyAgent    = "pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do"
 	whyConsent  = "signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet"
 )
 
 // humanOnly are the methods a bot may not call, with the reason.
 var humanOnly = map[string]string{
+	"AgentInvite":               whyAgent,
+	"AgentPending":              whyAgent,
+	"ApproveAgent":              whyAgent,
+	"CancelAgentInvite":         whyAgent,
+	"Agents":                    whyAgent,
+	"AgentJoin":                 whyAgent,
+	"SetAgentChannel":           whyAgent,
+	"RevokeAgent":               whyAgent,
 	"EmptyTrash":                whyHouse,
 	"PersonalInviteAccept":      whyConsent,
 	"SweepUnstampedAttachments": whyHouse,

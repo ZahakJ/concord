@@ -30,6 +30,14 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `AddGuildGif` | `call` |
 | `AddMember` | `call` |
 | `AdoptBridgeRoom` | `call` |
+| `AgentInvite` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `AgentPending` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `ApproveAgent` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `CancelAgentInvite` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `Agents` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `AgentJoin` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `SetAgentChannel` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `RevokeAgent` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `AppLock` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
 | `ApplyPeerUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `ApplyUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |

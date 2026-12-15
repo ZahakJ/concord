@@ -109,6 +109,7 @@ export const SETTINGS_GROUPS = [
         kind: "agents",
         title: "Agents",
         icon: "spark",
+        hue: "#7c8a9e",
         sub: "AI bots with their own account",
       },
     ],

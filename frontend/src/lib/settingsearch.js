@@ -102,6 +102,10 @@ export const SETTINGS_INDEX = [
 
   // ---- Your devices ----
   { kind: "linkDevice", title: "Link a new device", keys: "add phone laptop qr pair" },
+
+  // ---- Agents ----
+  { kind: "agents", title: "Add an agent", keys: "ai bot assistant claude model pair" },
+  { kind: "agents", title: "Revoke", keys: "ai agent bot remove stop" },
 ];
 
 // Lower-case, accents folded, "&" read as "and", runs of space collapsed: what
