@@ -362,6 +362,9 @@ type Service struct {
 	// botFrom: for this account, if it is a marked bot, the from-time of its
 	// grant per channel as last seen (botaccess_svc.go). Guarded by exclMu.
 	botFrom map[string]int64
+	// botInv: bot invites this device issued, and bots waiting for the
+	// owner (botinvite.go). Its own lock.
+	botInv botInviteState
 	// sealedWaiting holds sealed frames that arrived before their key (chanlane.go).
 	sealedWaiting sealedStash
 	// declaredBot is Config.Bot: this account says it is a bot.
