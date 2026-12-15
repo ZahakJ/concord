@@ -145,15 +145,15 @@ func (s *Service) Inbox(words []string, beforeNano int64, limit int, unreadOnly 
 	// The scan's needles: everything that could possibly make a message ours.
 	// Over-matching here is harmless — every candidate is re-tested precisely
 	// below — while under-matching would silently lose a mention.
-	roleNames := s.myRoleNamesByGuild()
+	myRoles := s.myRolesByGuild()
 	terms := []string{"@everyone", "@here"}
 	if selfName != "" {
 		terms = append(terms, "@"+selfName)
 	}
 	seenRole := map[string]bool{}
-	for _, names := range roleNames {
-		for _, n := range names {
-			if n != "" && !seenRole[strings.ToLower(n)] {
+	for _, rs := range myRoles {
+		for _, r := range rs {
+			if n := r.Name; n != "" && !seenRole[strings.ToLower(n)] {
 				seenRole[strings.ToLower(n)] = true
 				terms = append(terms, "@"+n)
 			}
@@ -198,7 +198,7 @@ func (s *Service) Inbox(words []string, beforeNano int64, limit int, unreadOnly 
 			continue
 		}
 		guildID, _ := s.channelGuild(h.ChannelID)
-		reason, term := s.inboxReason(h, selfName, roleNames[guildID], clean)
+		reason, term := s.inboxReason(h, selfName, myRoles[guildID], clean)
 		if reason == "" {
 			continue
 		}
@@ -280,7 +280,7 @@ func (s *Service) inboxReadAt() int64 {
 // mention; a message that replies to you and happens to contain one of your
 // alert words is a reply. The most specific true statement wins, because the
 // row has one line to say it in.
-func (s *Service) inboxReason(h store.InboxHit, selfName string, myRoles []string, words []string) (string, string) {
+func (s *Service) inboxReason(h store.InboxHit, selfName string, myRoles []heldRole, words []string) (string, string) {
 	body := h.Content
 
 	// An event announcement is a card, not a sentence: nothing in it can match
@@ -289,32 +289,11 @@ func (s *Service) inboxReason(h store.InboxHit, selfName string, myRoles []strin
 		return InboxEvent, ""
 	}
 
-	// @everyone / @here address every member, so they count without a name to
-	// match. They only count from a real member: a guest's message is relayed
-	// under the host's key, and letting a guest reach the whole guild by typing
-	// a word would be a broadcast nobody authorised. Guests never reach here
-	// anyway (the scan is kind = ''), but the rule is written down because the
-	// frontend's isMentionOfSelf states it and the two must agree.
-	//
-	// A mirrored row mentions nobody: its @words were written on Discord to
-	// Discord's members, and a name or role that happens to match one here
-	// is a coincidence a Discord user could aim (DISCORD-BRIDGE 6.1). Mapping
-	// a Discord mention of a linked member to a real one is a later slice.
-	if !h.Mirrored {
-		if mentionsWord(body, "everyone") || mentionsWord(body, "here") {
-			return InboxMention, ""
-		}
-		if selfName != "" && mentionsWord(body, selfName) {
-			return InboxMention, ""
-		}
-		// A role you hold, in the guild this message landed in. A role name is
-		// not portable: holding "Moderator" in one guild must not light up a
-		// message addressed to a different guild's moderators.
-		for _, r := range myRoles {
-			if r != "" && mentionsWord(body, r) {
-				return InboxMention, r
-			}
-		}
+	// Who and what a row may address is mentionReasons' rule (mentions.go),
+	// shared with the live event. The scan is kind = '' and never your own
+	// rows, so neither guard applies here.
+	if why := mentionReasons(body, "", h.Mirrored, false, selfName, myRoles); len(why) > 0 {
+		return InboxMention, roleTerm(why, myRoles)
 	}
 	if h.RepliesToYou {
 		// Set by the store, and only when SQL proved the parent is ours.
@@ -328,12 +307,13 @@ func (s *Service) inboxReason(h store.InboxHit, selfName string, myRoles []strin
 	return "", ""
 }
 
-// mentionsWord matches "@name" where the match does not run into a longer word.
-// It mirrors containsMention in frontend/src/lib/markdown.js — the same trailing
-// word-boundary rule, and deliberately no LEADING one, so "hi@ada" still counts
-// the way the renderer counts it.
+// mentionsWord matches "@name" standing on its own: no letter, digit or
+// underscore just before the "@" or just after the name. The leading edge is
+// what keeps an address like x@ada.com from pinging ada; the trailing one
+// keeps @adamant from it. It mirrors containsMention in
+// frontend/src/lib/markdown.js, and the two must agree.
 func mentionsWord(body, name string) bool {
-	return findBounded(body, "@"+name, false)
+	return findBounded(body, "@"+name, true)
 }
 
 // containsWholeWord is the alert-word rule: the term has to stand on its own.
@@ -416,29 +396,22 @@ func cleanAlertWords(words []string) []string {
 	return out
 }
 
-// myRoleNamesByGuild lists, per guild, the names of the roles this account
-// holds there. Roles are per-guild, so the map is too.
-func (s *Service) myRoleNamesByGuild() map[string][]string {
-	self := s.id.Fingerprint()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make(map[string][]string, len(s.guilds))
-	for gid := range s.guilds {
-		st, ok := s.govState[gid]
-		if !ok {
-			continue
-		}
-		var names []string
-		for _, rid := range st.MemberRoles[self] {
-			if r, ok := st.Roles[rid]; ok && r.Name != "" {
-				names = append(names, r.Name)
-			}
-		}
-		if len(names) > 0 {
-			out[gid] = names
+// roleTerm is the role an inbox row names: the first role a mention arrived
+// through, when it arrived through roles alone. A plain @you, @everyone or
+// @here names nothing, because the person is the more specific claim.
+func roleTerm(why []string, roles []heldRole) string {
+	for _, w := range why {
+		if !strings.HasPrefix(w, MentionRolePrefix) {
+			return ""
 		}
 	}
-	return out
+	id := strings.TrimPrefix(why[0], MentionRolePrefix)
+	for _, r := range roles {
+		if r.ID == id {
+			return r.Name
+		}
+	}
+	return ""
 }
 
 // fillInboxPlace names the conversation an entry landed in. A DM has no guild

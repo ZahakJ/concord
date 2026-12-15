@@ -36,7 +36,8 @@ seals one attachment without sending it and answers its id; `item` is
 `{"kind":"file","dataUrl","filename","mode","poster","w","h","durMs"}`, with
 the fields and refusals of `SendAttachment` and `SendFile`.
 `SendAlbum(channelID, parts, text, replyTo, dir, sendID)` then sends up to
-ten parts, in order, as one message with `text` under them, and answers its
+thirty parts (what one message keeps: 64 blobs, two per part at most, four
+left for the caption), in order, as one message with `text` under them, and answers its
 id. A part is `{"prepared": id}` or a staged large file, `{"staged": id,
 "mode"}`. A part that cannot go fails the whole album before anything is
 sent; the error ends `(album part N)`. A prepared attachment not sent is let
@@ -51,6 +52,11 @@ go with `DiscardPreparedAttachment(id)`, or after six hours.
 **Other**: `SetClientVisible`, `AppVersion`.
 
 **Events**: `message`, `voice-presence`, `voice-seat`.
+
+The live `message` event carries `mentionsMe` and `mentionReasons` when the
+message addresses this account: `"user"`, `"role:<id>"` for each role it
+holds that was pinged, `"everyone"`, `"here"`, judged against its roles as the
+message arrived. Rows from `Messages` and the other lists do not carry them.
 
 **HTTP**: `/rpc`, `/events`, `/launch`, `/files/read`. `/events` takes an
 optional `?client=<id>` naming the page that holds the stream; the stream's
@@ -76,7 +82,20 @@ notes of the release that makes it, not one release ahead.
 
 The intended replacement is a small high-level call API (start, answer, leave,
 mute, with the core doing the signalling), which would join the stable set.
-It will be built when a lite client needs it.
+Its design is docs/CALL-API.md.
+
+## Not stable: agents
+
+`Agents`, `AgentJoin`, `SetAgentChannel` and the rest of the agent calls are
+internal. `Agents` answers, per agent, `channels` (channel id to `off`,
+`owner` or `anyone`) and `default`, what it does in a channel not named:
+`anyone` (it answers like any member; every new pairing) or `off`
+(an older pairing whose owner had chosen channels). A client showing an
+agent's channels reads both. An agent adopted from an existing bot
+(`concord agent pair --adopt`) is listed like any other: adoption changes
+nothing on the owner's side. An agent's runtime may answer later through
+a socket of the agent's own (docs/BOTS.md, "Answering later"); that is the
+agent's, not the bridge's, and adds nothing here.
 
 ## Asking for more
 

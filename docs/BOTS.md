@@ -72,7 +72,7 @@ Every line is one JSON object with a `type`.
 | `type` | When | Fields |
 |---|---|---|
 | `ready` | Once, at start | `fingerprint`, `peerId`, `name`, `guilds` (see `list`) |
-| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`? |
+| `message` | Someone else posted | `guildId`, `guild`, `channelId`, `channel`, `messageId`, `sender` (fingerprint), `senderName`, `content`, `sent` (RFC 3339, UTC), `replyTo`?, `kind`?, `dm`?, `mentionsMe`, `mentionReasons`? |
 | `edit` | A message the bot saw was edited | `guildId`, `channelId`, `channel`, `messageId`, `sender`, `content` |
 | `reaction` | Someone added (`action: "add"`) or removed (`"remove"`) a reaction on a message the bot saw, its own included. Reactions already on a message when the bot first saw it, and the bot's own, are not reported | `action`, `emoji`, `guildId`, `channelId`, `channel`, `messageId`, `sender` (who reacted), `senderName`, `messageSender`, `onOwnMessage`, `dm` |
 | `delete` | A message the bot saw was deleted | `guildId`, `channelId`, `channel`, `messageId` |
@@ -92,6 +92,16 @@ Notes:
   commands on restart.
 - `sender` is the authenticated identity. `senderName` is self-chosen and
   decorative; never authorize anything by it.
+- `mentionsMe` says the message is addressed to the bot, and
+  `mentionReasons` says how, in this order: `"user"` (an @mention of the
+  bot's name), `"role:<id>"` for each role the bot holds that was pinged,
+  `"everyone"`, `"here"`. Roles are named by id, so a renamed or new role
+  needs no change in the bot. It is the app's own rule, judged against the
+  roles the bot holds when the message arrives (for `history`, when asked):
+  an address like `x@name.com` is no mention, only a member (not a relayed
+  guest) can reach a role, @everyone or @here, a row mirrored from Discord
+  addresses nobody, and a ping in a channel the bot may not read does not
+  count.
 
 ## Commands (stdin)
 
@@ -294,8 +304,9 @@ mailboxes instead of arriving.
 
 ## Agents
 
-An agent is a bot with an owner. It answers @mentions through an AI model, in
-the channels its owner turned on. In a guild its owner owns, everyone sees
+An agent is a bot with an owner. It answers @mentions through an AI model in
+every channel it is a member of, as any member would, except where its owner
+turned a channel off. In a guild its owner owns, everyone sees
 whose it is: its bot badge reads `Bot · <owner's name>`. `concord agent` is
 that bot, ready-made. It drives the
 line protocol above from inside the same process, so it can do nothing a bot
@@ -309,8 +320,8 @@ script cannot.
    when it asks. It creates the agent's own account in its own directory,
    joins a private chat with you and prints its fingerprint.
 3. Back in the app, compare the fingerprint with the terminal and **Approve**.
-4. Add the agent to a guild and pick its channels. Each is **Off** (the
-   default), **Answers me** or **Answers anyone**.
+4. Add the agent to a guild. In each of its channels it is **Answers anyone**
+   until you choose **Answers me** or **Off** there.
 
 The command is one of:
 
@@ -346,13 +357,53 @@ already holds one, and every command refuses a directory that anyone but you
 may read or write, or that is a symlink. When `CONCORD_PASSPHRASE` is unset the agent makes a
 passphrase and keeps it in that directory, readable by you alone.
 
+#### Adopting a bot you already run
+
+A bot that already runs as `concord --bot` can become an agent and keep its
+account: its key, its guilds, its history and the fingerprint people verified.
+Point `CONCORD_HOME` at its directory, give its passphrase in
+`CONCORD_PASSPHRASE`, and pair with `--adopt`:
+
+```sh
+CONCORD_HOME=~/bots/ledger CONCORD_PASSPHRASE=… concord agent pair --adopt
+```
+
+Approval is the same as for a new agent: the code, then the fingerprint
+compared and approved in the app. What is refused, and why:
+
+- A directory whose account has never run as `concord --bot`. Every start of
+  `concord --bot` leaves a `bot.declared` file in its directory (the bot flag
+  itself is said live and never stored), and that file is the test. A
+  person's profile has none, so it is never adopted. A bot last started by a
+  build older than this one needs one start with the new build first.
+- A directory whose agent its owner already approved, whoever's code is
+  given. An approved agent is never paired again, so a second code is not a
+  way to move it to another owner. A pairing never approved can be started
+  over, as for a new agent.
+- A bot's directory without `--adopt`. Nothing is rebound silently.
+
+Until its owner approves it, an adopted bot keeps every guild it is in. Once
+approved, it leaves, for good, every guild and chat its owner is not a member
+of (see "What it answers").
+
 ### What it answers
 
-- Only messages that @mention it by name, as a threaded reply. In the pairing
-  chat it answers its owner without a mention, while that chat holds only the
-  two of them.
-- Only in a channel its owner turned on, and in an "Answers me" channel only
-  its owner.
+- It reads every channel it is a member of, as any member does. It answers a
+  message that @mentions it by name or a role it holds, or replies to one of
+  its own, as a threaded reply. @everyone and @here do not ask it to speak. In the pairing chat it answers its owner without a mention,
+  while that chat holds only the two of them.
+- That is every channel's default (**Answers anyone**). Its owner can turn a
+  channel **Off**, or to **Answers me** (their own @mentions and replies only).
+  **Answers everything** (every message there, unprompted) is never a default:
+  only its owner can turn it on, channel by channel.
+- A bot is answered only when it @mentions the agent: never for replying to
+  it, nor in an **Answers everything** channel, so two agents cannot keep
+  answering each other.
+- A member other than its owner is answered at most 20 times in 10 minutes,
+  and all such members together at most 60 times in 10 minutes, since a cap
+  per member grows with the members and with however many accounts one
+  person makes. Past either, the agent passes over their messages until the
+  window moves on. Its owner is not counted in either.
 - Only where its owner is. It leaves (for real, 1:1 chats included) any guild
   or chat its owner is not a member of, and if its owner leaves the pairing chat it answers nobody.
 - Only what a member typed: never a system notice, a relayed guest, an edit or
@@ -362,7 +413,14 @@ passphrase and keeps it in that directory, readable by you alone.
   out. A message it could not answer gets a ⚠️ reaction.
 - A reply mentions nobody. Every `@` in it is defused, so an agent cannot ping
   `@everyone` or set off another agent.
-- Each message stands alone. The agent keeps no memory of earlier ones.
+- A reply carries no link card. The agent never fetches one, and any
+  `[...](...)` markup in what the model wrote is broken up, so it cannot draw
+  a card, a picture or an embed either. A link stays a plain link that no
+  member's app opens until it is tapped.
+- Each message stands alone, and what the model sees comes only from the
+  channel the reply goes to: that one message, with the name of its channel
+  and sender. The agent keeps no memory of earlier ones and reads no other
+  channel for it.
 
 ### Runtimes
 
@@ -398,8 +456,59 @@ Message:
 @Agent what is 2+2
 ```
 
+Who sent it comes out of band, in the command's environment, never in that
+text, where a member could type a line that looks the same:
+
+| Variable | Value |
+|---|---|
+| `CONCORD_AGENT_SENDER_IS_OWNER` | `yes` when the sender is the agent's owner, else `no` |
+| `CONCORD_AGENT_SENDER` | the sender's fingerprint |
+| `CONCORD_AGENT_CHANNEL` | the id of the channel the reply goes to |
+
 Whatever it prints is the reply. A non-zero exit, or no output, posts nothing.
-Treat everything after `Message:` as text from a stranger.
+
+#### Answering later
+
+A command of your own need not answer within the two minutes. Each request
+also gets, in its environment, `CONCORD_AGENT_TICKET` and
+`CONCORD_AGENT_POST_SOCKET`: a ticket for that one request, and a Unix socket
+in a directory only you can read. Whatever holds the ticket can post the
+answer later by writing a bot protocol line to the socket:
+
+```
+{"cmd":"send","ticket":"…","text":"Done: the build passed."}
+```
+
+The agent answers `{"type":"sent"}` or `{"type":"error","error":"…"}`. The
+ticket decides where the post goes: the request's channel, as a reply to its
+message. A line cannot name another channel, another message or another
+sender, and `send` is the only command taken there.
+
+A later answer is held to every rule a reply on standard output is, checked
+when it is posted, not when it was asked:
+
+- not after a revoke (the socket closes when the agent stops), and not where
+  its owner has since turned the channel **Off**, or to **Answers me** when
+  the request was a member's;
+- not in a chat its owner is no longer in;
+- the member's own caps (20 each, 60 for all members together, per 10
+  minutes) count each post;
+- one ticket posts at most 5 times and lasts an hour, and one channel takes
+  at most 20 later answers per 10 minutes, so a runtime that runs away cannot
+  flood it;
+- its text is defused like any reply.
+
+The presets never answer later: they have no tools to do it with.
+
+A command that can act (run a tool, touch a file, call out) must decide that
+from `CONCORD_AGENT_SENDER_IS_OWNER`, in its own code, and never from what the
+model says: everything after `Message:` is text from a stranger, and no tool
+or program should run on a non-owner's say-so. Telling the model which text is
+a stranger's is not a defence. Instructions and labels are broken by adaptive
+prompt injection most of the time, and Concord cannot make a model obey them.
+The controls that hold are the presets (no tools, one message at a time, no
+session) and channel access: which channels the agent is in, and whom it
+answers there.
 
 ### How the owner controls it
 
@@ -409,9 +518,10 @@ also the record of everything the agent was told:
 | Line | Meaning |
 |---|---|
 | `!agent approve` | The owner approved it. Sent on Approve; until then it answers nobody |
-| `!agent allow <guild id> <channel id> owner` | Answer the owner in that channel |
-| `!agent allow <guild id> <channel id> anyone` | Answer any member there |
-| `!agent deny <guild id> <channel id>` | Stop answering there |
+| `!agent allow <guild id> <channel id> owner` | Answer only the owner's @mentions and replies there |
+| `!agent allow <guild id> <channel id> anyone` | Answer any member who @mentions it or replies to it there (the default) |
+| `!agent allow <guild id> <channel id> all` | Answer every message there, unprompted |
+| `!agent deny <guild id> <channel id>` | Never answer there (Off) |
 | `!agent join <invite>` | Join a guild |
 | `!agent revoke` | Stop for good |
 
@@ -430,6 +540,15 @@ The two kinds of line are held to different rules:
 - A line that takes something away (`deny`, `revoke`) is always obeyed.
   Neither a third account in the chat nor a wrong clock can keep an agent
   answering after its owner said stop.
+
+A channel the owner never chose about is on. An agent paired before that
+became the default is settled once, the first time a build with it starts:
+if its owner never chose about any channel, it answers by default like a new
+one; if they did, every choice stands and the channels they did not name stay
+off. The old record cannot tell a channel never turned on from one turned on
+and later off, so any `allow` or `deny` left in the pairing chat, or any
+channel still on, counts as having chosen. The app reads the pairing the same
+way, and Settings, Agents says which of the two an agent is.
 
 ### Whose it is, and revoking
 

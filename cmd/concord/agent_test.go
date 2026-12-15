@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -51,6 +53,20 @@ func (f *fakeAgentService) hear(m domain.Message) {
 	f.amu.Unlock()
 	f.deliver(m)
 }
+
+func (f *fakeAgentService) MessageByID(id string) (domain.Message, bool, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	for _, m := range f.history {
+		if m.ID == id {
+			return m, true, nil
+		}
+	}
+	return domain.Message{}, false, nil
+}
+
+func (f *fakeAgentService) IsDeclaredBot(fpr string) bool  { return strings.HasPrefix(fpr, "BOT") }
+func (f *fakeAgentService) IsMarkedBot(_, fpr string) bool { return false }
 
 func (f *fakeAgentService) LeaveForGood(id string) error {
 	f.amu.Lock()
@@ -115,6 +131,13 @@ type agentHarness struct {
 // are messages already in the pairing DM when it starts.
 func startAgent(t *testing.T, c agentConfig, before ...domain.Message) *agentHarness {
 	t.Helper()
+	return startAgentWith(t, c, nil, before...)
+}
+
+// startAgentWith is startAgent with a runtime of the test's own, run with
+// later answers on.
+func startAgentWith(t *testing.T, c agentConfig, rt agentRuntime, before ...domain.Message) *agentHarness {
+	t.Helper()
 	svc := &fakeAgentService{history: before, fakeService: &fakeService{
 		name: "Scout",
 		guilds: []domain.Guild{
@@ -128,6 +151,9 @@ func startAgent(t *testing.T, c agentConfig, before ...domain.Message) *agentHar
 	c.Owner, c.Guild, c.Channel = "OWNER", "pair", "pairc"
 	h := &agentHarness{t: t, svc: svc, rt: &echoRuntime{}, home: privateTestDir(t), done: make(chan error, 1), t0: time.Now()}
 	h.a = newAgent(svc, h.home, c, h.rt)
+	if rt != nil {
+		h.a.rt, h.a.asyncOK = rt, true
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { h.done <- h.a.run(ctx) }()
@@ -263,7 +289,7 @@ func TestAgentAnswersOnlyWhereAllowed(t *testing.T) {
 func TestAgentAnswersNothingBeforeApproval(t *testing.T) {
 	h := startAgent(t, agentConfig{Channels: map[string]string{"g1/c2": "anyone"}})
 	asks := []agentEvent{
-		{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "a", Sender: "ALICE", Content: "@Scout are you there"},
+		{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "a", Sender: "ALICE", Content: "@Scout are you there", MentionReasons: []string{"user"}},
 		{Type: "message", ChannelID: "pairc", MessageID: "b", Sender: "OWNER", Content: "hello?"},
 	}
 	for _, ev := range asks {
@@ -348,7 +374,7 @@ func TestAgentControl(t *testing.T) {
 	}
 	id = h.say("pairc", "OWNER", "!agent deny g1 c2")
 	h.until("deny to be obeyed", func() bool { return h.reacted(id, "✅") })
-	if got := h.config().Channels; got["g1/c2"] != "" || got["g1/c3"] != "owner" {
+	if got := h.config().Channels; got["g1/c2"] != "off" || got["g1/c3"] != "owner" {
 		t.Fatalf("saved channels after deny = %v", got)
 	}
 	id = h.say("pairc", "OWNER", "!agent join some-invite-code")
@@ -374,7 +400,7 @@ func TestAgentControl(t *testing.T) {
 			t.Errorf("the runtime was shown the control line %q", obeyed)
 		}
 	}
-	if got := h.config().Channels; len(got) != 1 || got["g1/c3"] != "owner" {
+	if got := h.config().Channels; allowed(got) != 1 || got["g1/c3"] != "owner" {
 		t.Fatalf("a refused line changed the policy: %v", got)
 	}
 }
@@ -390,7 +416,7 @@ func TestAgentObeysWhatWasSentWhileItWasOff(t *testing.T) {
 		line(1, "!agent allow g1 c2 owner"), line(2, "!agent deny g1 c1"))
 	h.until("the stored lines to be obeyed", func() bool {
 		got := h.channels()
-		return got["g1/c2"] == "owner" && got["g1/c1"] == ""
+		return got["g1/c2"] == "owner" && got["g1/c1"] == "off"
 	})
 	if c := h.config(); strings.Join(c.Handled, ",") != "old1,old2" {
 		t.Fatalf("the lines dealt with are %q, want old1,old2", c.Handled)
@@ -400,7 +426,7 @@ func TestAgentObeysWhatWasSentWhileItWasOff(t *testing.T) {
 	h = startAgent(t, agentConfig{Granted: true, Channels: map[string]string{"g1/c1": "anyone"}, Handled: []string{"old1", "old2"}},
 		line(1, "!agent allow g1 c2 owner"), line(2, "!agent deny g1 c1"))
 	h.settleControl()
-	if got := h.channels(); len(got) != 1 || got["g1/c1"] != "anyone" {
+	if got := h.channels(); allowed(got) != 1 || got["g1/c1"] != "anyone" {
 		t.Fatalf("lines already dealt with were obeyed again: %v", got)
 	}
 
@@ -411,9 +437,9 @@ func TestAgentObeysWhatWasSentWhileItWasOff(t *testing.T) {
 	h = startAgent(t, agentConfig{Granted: true, Channels: map[string]string{"g1/c1": "anyone"},
 		Handled: []string{"old3"}, Newest: at.Add(3 * time.Second).UnixNano()},
 		line(1, "!agent deny g1 c1"), line(2, "!agent allow g1 c2 anyone"), line(3, "!agent allow g1 c3 owner"))
-	h.until("the deny with the earlier time to be obeyed", func() bool { return h.channels()["g1/c1"] == "" })
+	h.until("the deny with the earlier time to be obeyed", func() bool { return h.channels()["g1/c1"] == "off" })
 	h.settleControl()
-	if got := h.channels(); len(got) != 0 {
+	if got := h.channels(); allowed(got) != 0 {
 		t.Fatalf("policy = %v, want empty: old2 is stale and old3 was dealt with before", got)
 	}
 	if !h.reacted("old1", "✅") || !h.reacted("old2", "❌") {
@@ -468,7 +494,7 @@ func TestAgentControlNeedsAPrivatePairing(t *testing.T) {
 
 	id := h.say("pairc", "OWNER", "!agent deny g1 c2")
 	h.until("the deny to be obeyed", func() bool { return h.reacted(id, "✅") })
-	if got := h.channels(); len(got) != 0 {
+	if got := h.channels(); allowed(got) != 0 {
 		t.Fatalf("a deny was not obeyed in a group: %v", got)
 	}
 	h.say("pairc", "OWNER", "!agent revoke")
@@ -529,7 +555,7 @@ func TestAgentKeepsToItsOwner(t *testing.T) {
 		defer h.svc.amu.Unlock()
 		return strings.Join(h.svc.left, ",")
 	}
-	mention := agentEvent{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "x", Sender: "ALICE", Content: "@Scout hi"}
+	mention := agentEvent{Type: "message", GuildID: "g1", ChannelID: "c2", MessageID: "x", Sender: "ALICE", Content: "@Scout hi", MentionReasons: []string{"user"}}
 	if left() != "" || !h.a.wants(mention) {
 		t.Fatalf("with its owner everywhere it left %q, or would not answer", left())
 	}
@@ -578,7 +604,7 @@ func TestAgentKeepsToItsOwner(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("an agent whose pairing was closed kept waiting")
 	}
-	if _, err := claimAgentHome(h.home); err != nil {
+	if _, err := claimAgentHome(h.home, false); err != nil {
 		t.Fatalf("an agent that was never approved cannot be paired again: %v", err)
 	}
 }
@@ -606,7 +632,7 @@ func TestAgentRevoke(t *testing.T) {
 	if left != "pair,g1,own" {
 		t.Fatalf("left = %q; want every chat left", left)
 	}
-	if _, err := claimAgentHome(h.home); err == nil || !strings.Contains(err.Error(), "revoked") {
+	if _, err := claimAgentHome(h.home, false); err == nil || !strings.Contains(err.Error(), "revoked") {
 		t.Fatalf("a revoked agent's directory can be paired again: %v", err)
 	}
 }
@@ -633,10 +659,10 @@ func TestAgentRuntimeFailure(t *testing.T) {
 // Pairing refuses any directory that is not an agent's own.
 func TestClaimAgentHome(t *testing.T) {
 	fresh := privateTestDir(t)
-	if _, err := claimAgentHome(fresh); err != nil {
+	if _, err := claimAgentHome(fresh, false); err != nil {
 		t.Fatalf("an empty directory was refused: %v", err)
 	}
-	if _, err := claimAgentHome(fresh); err != nil {
+	if _, err := claimAgentHome(fresh, false); err != nil {
 		t.Fatalf("a claimed, unpaired directory was refused: %v", err)
 	}
 
@@ -644,7 +670,7 @@ func TestClaimAgentHome(t *testing.T) {
 	if _, _, err := identity.LoadOrCreate(filepath.Join(person, "keystore.json"), "pass"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimAgentHome(person); err == nil || !strings.Contains(err.Error(), "not an agent's") {
+	if _, err := claimAgentHome(person, false); err == nil || !strings.Contains(err.Error(), "not an agent's") {
 		t.Fatalf("a person's profile directory was taken for an agent: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(person, agentConfigFile)); err == nil {
@@ -655,7 +681,7 @@ func TestClaimAgentHome(t *testing.T) {
 	if err := saveAgentConfig(paired, agentConfig{Owner: "OWNER", Granted: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimAgentHome(paired); err == nil || !strings.Contains(err.Error(), "already paired") {
+	if _, err := claimAgentHome(paired, false); err == nil || !strings.Contains(err.Error(), "already paired") {
 		t.Fatalf("a paired agent was paired again: %v", err)
 	}
 
@@ -664,7 +690,7 @@ func TestClaimAgentHome(t *testing.T) {
 	if err := saveAgentConfig(waiting, agentConfig{Owner: "OWNER", Guild: "pair"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimAgentHome(waiting); err != nil {
+	if _, err := claimAgentHome(waiting, false); err != nil {
 		t.Fatalf("an unapproved pairing could not be started over: %v", err)
 	}
 
@@ -694,7 +720,7 @@ func TestPairWith(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Owner != owner.Fingerprint() || c.Guild != "pair" || c.Channel != "pairc" || c.Granted {
+	if c.Owner != owner.Fingerprint() || c.Guild != "pair" || c.Channel != "pairc" || c.Granted || c.Default != agentDefaultOn {
 		t.Fatalf("paired config = %+v", c)
 	}
 	if len(svc.verified) != 1 || svc.verified[0] != owner.Fingerprint() {
@@ -818,6 +844,16 @@ func agentTestRuntime() {
 	switch strings.TrimPrefix(os.Args[1], agentTestArg) {
 	case "sleep":
 		time.Sleep(time.Minute)
+	case "later": // answer nothing now, then post through the socket
+		_, _ = io.ReadAll(os.Stdin)
+		conn, err := net.Dial("unix", os.Getenv("CONCORD_AGENT_POST_SOCKET"))
+		if err != nil {
+			os.Exit(1)
+		}
+		line, _ := json.Marshal(map[string]string{"cmd": "send", "ticket": os.Getenv("CONCORD_AGENT_TICKET"), "text": "answered later"})
+		_, _ = conn.Write(append(line, '\n'))
+		_, _ = bufio.NewReader(conn).ReadBytes('\n')
+		_ = conn.Close()
 	default:
 		in, _ := io.ReadAll(os.Stdin)
 		dir, _ := os.Getwd()
@@ -1042,5 +1078,36 @@ func TestAgentFutureClockDoesNotBlockLaterLines(t *testing.T) {
 	h.until("the far-future deny to be obeyed", func() bool { return h.reacted("far2", "✅") })
 	if n := h.config().Newest; n > time.Now().Add(agentClockSkew).UnixNano() {
 		t.Fatalf("an obeyed line moved the mark past the agent's clock: %v", time.Unix(0, n))
+	}
+}
+
+// A ping to a role the agent holds calls on it as an @mention does; the
+// event's mentionReasons decide, not a name the agent matches itself.
+// @everyone and @here do not ask it to speak.
+func TestAgentAnswersItsRoles(t *testing.T) {
+	h := startAgent(t, agentConfig{Granted: true, Channels: map[string]string{"g1/c2": "anyone"}})
+	h.svc.mu.Lock()
+	h.svc.mentions = func(m domain.Message) []string {
+		switch {
+		case strings.Contains(m.Content, "@crew"):
+			return []string{"role:r-crew"}
+		case strings.Contains(m.Content, "@everyone"):
+			return []string{"everyone"}
+		}
+		return nil
+	}
+	h.svc.mu.Unlock()
+	role := h.say("c2", "ALICE", "@crew who is on tonight")
+	all := h.say("c2", "ALICE", "@everyone the release is out")
+	h.settle()
+	got := map[string]bool{}
+	for _, m := range h.replies() {
+		got[m.ReplyTo] = true
+	}
+	if !got[role] {
+		t.Error("a role ping went unanswered")
+	}
+	if got[all] {
+		t.Error("@everyone made the agent speak")
 	}
 }

@@ -64,8 +64,79 @@ type OwnedAgent struct {
 	Guild       string `json:"guild"`   // the pairing DM
 	Channel     string `json:"channel"` // its one channel: where control lines go
 	Since       int64  `json:"since"`   // unix milliseconds
-	// Channels: channel id -> "owner" or "anyone". A channel not named is off.
+	// Channels: channel id -> "off", "owner", "anyone" or "all", as the owner chose.
 	Channels map[string]string `json:"channels,omitempty"`
+	// Default is what it does in a channel not named: "anyone" (it answers
+	// @mentions like any member) or "off" (a pairing from before agents
+	// answered by default, whose owner had chosen channels). It is settled
+	// the way the agent settles its own (agentDefault).
+	Default string `json:"default,omitempty"`
+}
+
+// AgentDefaultOn is what an agent does in a channel its owner has not chosen
+// about: answer whoever @mentions it, as a person would.
+const AgentDefaultOn = "anyone"
+
+// agentControlScan is how much of the pairing DM is read for allow and deny
+// lines: all of it (0), as the agent reads it, so both reach the same answer
+// however long the owner has been talking to it there.
+const agentControlScan = 0
+
+// IsAgentChannelLine reports whether text is an allow or deny control line:
+// the owner choosing about a channel.
+func IsAgentChannelLine(text string) bool {
+	return strings.HasPrefix(text, AgentControlPrefix+"allow ") || strings.HasPrefix(text, AgentControlPrefix+"deny ")
+}
+
+// agentDefault settles Default for a pairing recorded before there was one.
+// It reads as the agent does (cmd/concord/agent.go, migratePolicy): an owner
+// who never chose about a channel gets an agent that answers by default; one
+// who did keeps every choice, and the channels they did not name stay off.
+// A channel still on, or any allow or deny line in the pairing DM, counts as
+// having chosen. ok is false when the DM could not be read.
+func (s *Service) agentDefault(o OwnedAgent) (def string, ok bool) {
+	if o.Default != "" {
+		return o.Default, true
+	}
+	if len(o.Channels) > 0 {
+		return "off", true
+	}
+	msgs, err := s.Messages(o.Channel, agentControlScan)
+	if err != nil {
+		return "", false
+	}
+	for _, m := range msgs {
+		if IsAgentChannelLine(m.Content) && accountFingerprintOf(m.Sender) == s.id.Fingerprint() {
+			return "off", true
+		}
+	}
+	return AgentDefaultOn, true
+}
+
+// agentChoices reads an agent's channel choices back from its pairing DM:
+// for an agent another device of the account paired, of which this device
+// holds no record. Lines are applied oldest first, as the agent applies them.
+func (s *Service) agentChoices(channel string) map[string]string {
+	out := map[string]string{}
+	msgs, err := s.Messages(channel, agentControlScan)
+	if err != nil {
+		return out
+	}
+	sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].Sent.Before(msgs[j].Sent) })
+	for _, m := range msgs {
+		if m.Kind != "" || m.Deleted || m.Expired || m.Edited || m.Unverified || !IsAgentChannelLine(m.Content) ||
+			accountFingerprintOf(m.Sender) != s.id.Fingerprint() {
+			continue
+		}
+		f := strings.Fields(m.Content)
+		switch {
+		case len(f) == 5 && f[1] == "allow" && (f[4] == "owner" || f[4] == "anyone" || f[4] == "all"):
+			out[f[3]] = f[4]
+		case len(f) == 4 && f[1] == "deny":
+			out[f[3]] = "off"
+		}
+	}
+	return out
 }
 
 // agentState is everything the Service keeps about agents. It has its own
@@ -309,11 +380,14 @@ func (s *Service) ApproveAgent(guildID, fingerprint string) error {
 	}
 	oldGuild := ""
 	if idx < 0 {
-		a.list = append(a.list, OwnedAgent{Fingerprint: fingerprint, Guild: guildID, Channel: channel, Since: now})
+		a.list = append(a.list, OwnedAgent{Fingerprint: fingerprint, Guild: guildID, Channel: channel, Since: now,
+			Default: AgentDefaultOn})
 	} else {
-		// Paired again: its orders go to the new DM from now on.
+		// Paired again: its orders go to the new DM from now on, and it starts
+		// over as a new pairing does (pairWith clears the agent's own).
 		oldGuild = a.list[idx].Guild
 		a.list[idx].Guild, a.list[idx].Channel = guildID, channel
+		a.list[idx].Channels, a.list[idx].Default = nil, AgentDefaultOn
 	}
 	s.saveAgentSetting(agentListKey, a.list)
 	s.agentMu.Unlock()
@@ -511,10 +585,15 @@ func (s *Service) Agents() []OwnedAgent {
 			since = g.Created.UnixMilli()
 		}
 		s.mu.RUnlock()
+		// Another device paired it: its choices are read back from the DM.
+		// Whether it is an older pairing cannot be told from here, so a
+		// channel not named is shown as on. Shown on when it is off, the owner
+		// may turn off what already is; the other way, they would never know.
 		out = append(out, OwnedAgent{Fingerprint: agent, Guild: guild, Channel: ch, Since: since,
-			Channels: map[string]string{}})
+			Channels: s.agentChoices(ch), Default: AgentDefaultOn})
 		listed[agent] = true
 	}
+	s.settleAgentDefaults(out)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Since != out[j].Since {
 			return out[i].Since < out[j].Since
@@ -522,6 +601,36 @@ func (s *Service) Agents() []OwnedAgent {
 		return out[i].Fingerprint < out[j].Fingerprint
 	})
 	return out
+}
+
+// settleAgentDefaults fills in Default for this device's pairings recorded
+// before there was one, in out and in the stored list.
+func (s *Service) settleAgentDefaults(out []OwnedAgent) {
+	settled := map[string]string{}
+	for i := range out {
+		if out[i].Default != "" {
+			continue
+		}
+		def, ok := s.agentDefault(out[i])
+		if !ok {
+			def = "off" // shown as it acts: the agent answers nowhere until it has decided
+		} else {
+			settled[out[i].Fingerprint] = def
+		}
+		out[i].Default = def
+	}
+	if len(settled) == 0 {
+		return
+	}
+	s.agentMu.Lock()
+	a := s.agentsLocked()
+	for i := range a.list {
+		if def, ok := settled[a.list[i].Fingerprint]; ok && a.list[i].Default == "" {
+			a.list[i].Default = def
+		}
+	}
+	s.saveAgentSetting(agentListKey, a.list)
+	s.agentMu.Unlock()
 }
 
 // ourAgent returns one of this account's agents.
@@ -723,8 +832,8 @@ func (s *Service) tellAgent(fingerprint, line string, private bool) error {
 }
 
 // AgentJoin asks an agent to join a guild, with an invite this account may
-// give. Being a member lets it answer nowhere yet: each channel is its own
-// choice (SetAgentChannel). A direct message is not a guild: an agent gets
+// give. Once a member it answers @mentions there like anyone else, unless
+// its owner turns a channel off (SetAgentChannel). A direct message is not a guild: an agent gets
 // into a group DM the way a person does, by being added when it is made.
 //
 // The invite is a bearer code and stays in the pairing DM's history. That
@@ -750,12 +859,13 @@ func (s *Service) AgentJoin(fingerprint, guildID string) error {
 	return s.tellAgent(fingerprint, "join "+code, true)
 }
 
-// SetAgentChannel tells an agent where it may answer. mode is "off", "owner"
-// (it answers this account only) or "anyone". The line names the guild as
+// SetAgentChannel tells an agent how it answers in one channel. mode is
+// "off", "owner" (it answers this account's @mentions and replies only),
+// "anyone" (anyone's, the default) or "all" (every message, unprompted). The line names the guild as
 // well as the channel, so an allow cannot carry over to a channel of the
 // same id elsewhere.
 func (s *Service) SetAgentChannel(fingerprint, channelID, mode string) error {
-	if mode != "off" && mode != "owner" && mode != "anyone" {
+	if mode != "off" && mode != "owner" && mode != "anyone" && mode != "all" {
 		return fmt.Errorf("app: unknown mode %q", mode)
 	}
 	if channelID == "" || strings.ContainsAny(channelID, " \t\r\n") {
@@ -784,7 +894,7 @@ func (s *Service) SetAgentChannel(fingerprint, channelID, mode string) error {
 			a.list[i].Channels = map[string]string{}
 		}
 		if mode == "off" {
-			delete(a.list[i].Channels, channelID)
+			a.list[i].Channels[channelID] = "off"
 		} else if _, had := a.list[i].Channels[channelID]; had || len(a.list[i].Channels) < maxAgentChannels {
 			a.list[i].Channels[channelID] = mode
 		}

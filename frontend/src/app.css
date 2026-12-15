@@ -2854,12 +2854,26 @@ textarea[aria-invalid="true"] {
    nothing lingers to cost frames after the moment passes. Transform/opacity
    only, same as the looped kinds. JS already bails under reduced motion; the
    guard below is belt-and-braces for anything that slipped through. */
-/* A one-shot layer never contributes layout or paint to anything around it.
-   `paint` is the load-bearing half: without it the glyphs of a burst extend
-   the scroll box they sit in, and a page whose scroll box is growing every
-   frame is a page that never holds still. */
+/* ONE overlay for every one-shot effect: fixed to the viewport, above the
+   feed and the app's chrome, never taking a tap. `contain: strict` means
+   nothing inside it can lay out, size or scroll anything outside it, so a
+   burst never moves the page underneath it. Effects used to be painted inside
+   their message row, whose clip chopped them off at the row's edges. */
+.fx-once-root {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+/* Light: a celebration is seen through, not stared at. Reactions' small
+   radial bursts set their own full opacity inline. */
 .fx-once {
-  contain: layout style paint;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.55;
 }
 .fxo {
   position: absolute;
@@ -2873,12 +2887,17 @@ textarea[aria-invalid="true"] {
 .fxo::before {
   content: attr(data-g);
 }
+/* Every keyframe starts transparent, so a piece waiting on its delay (a shell
+   that has not burst yet) is not sitting visible at its origin. */
 .fxo-radial {
-  animation: fxo-radial var(--du) var(--ease-out) 1 forwards;
+  animation: fxo-radial var(--du) var(--ease-out) var(--d, 0s) 1 both;
 }
 @keyframes fxo-radial {
   from {
     transform: translate(-50%, -50%) scale(0.4) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
     opacity: 1;
   }
   to {
@@ -2890,41 +2909,96 @@ textarea[aria-invalid="true"] {
   top: -5%;
   animation: fxo-fall var(--du) ease-in var(--d, 0s) 1 both;
 }
+/* Hearts: rise, sway out, grow a little, and fade before the top. */
+.fxo-rise {
+  animation: fxo-rise var(--du) cubic-bezier(0.25, 0.6, 0.4, 1) var(--d, 0s) 1 both;
+}
+@keyframes fxo-rise {
+  from {
+    transform: translate3d(-50%, -50%, 0) scale(0.5) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.85;
+  }
+  to {
+    transform: translate3d(calc(var(--dx) - 50%), calc(var(--dy) - 50%), 0) scale(1.15) rotate(var(--rot));
+    opacity: 0;
+  }
+}
+/* Confetti from a point: a fast pop up and out, then a long fall. */
+.fxo-pop {
+  animation: fxo-pop var(--du) linear var(--d, 0s) 1 both;
+}
+@keyframes fxo-pop {
+  from {
+    transform: translate3d(-50%, -50%, 0) rotate(0deg);
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.15, 0.8, 0.3, 1);
+  }
+  4% {
+    opacity: 1;
+  }
+  22% {
+    transform: translate3d(calc(var(--bx) - 50%), calc(var(--by) - 50%), 0) rotate(calc(var(--rot) * 0.25));
+    animation-timing-function: cubic-bezier(0.45, 0, 0.9, 0.6);
+  }
+  85% {
+    opacity: 1;
+  }
+  to {
+    transform: translate3d(calc(var(--dx) - 50%), calc(var(--dy) - 50%), 0) rotate(var(--rot));
+    opacity: 0;
+  }
+}
 /* Fireworks-only pieces. Glow is a STATIC text-shadow (never animated — the
-   codebase's own GPU rule), affordable because a show is ~50 one-shot glyphs. */
+   codebase's own GPU rule), affordable because a show is under 90 glyphs. */
 .fxo-glow::before {
   text-shadow: 0 0 7px var(--c);
 }
-/* The rocket: a glowing streak climbing to its apex, gone at the top. */
+/* The rocket: a glowing streak climbing from the emoji to its apex, pointed
+   the way it flies, gone at the top. */
 .fxo-shot {
   width: 3px;
   height: 14px;
   border-radius: 2px;
   background: linear-gradient(to top, transparent, var(--c) 55%, #fff);
   box-shadow: 0 0 6px var(--c);
-  animation: fxo-shot var(--du) var(--ease-out) 1 both;
+  animation: fxo-shot var(--du) var(--ease-out) var(--d, 0s) 1 both;
 }
 .fxo-shot::before {
   content: none;
 }
 @keyframes fxo-shot {
   from {
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(-50%, -50%, 0) rotate(var(--tilt, 0deg));
+    opacity: 0;
+  }
+  10% {
     opacity: 1;
   }
-  to {
-    transform: translate3d(0, var(--apex), 0);
+  90% {
     opacity: 0.9;
+  }
+  to {
+    transform: translate3d(calc(var(--rx, 0px) - 50%), calc(var(--ry, 0px) - 50%), 0) rotate(var(--tilt, 0deg));
+    opacity: 0;
   }
 }
 /* The shell: expands fast, hangs bright, then droops under gravity and dies —
    the droop is what separates a firework from a dandelion. */
 .fxo-shell {
-  animation: fxo-shell var(--du) var(--ease-out) 1 forwards;
+  animation: fxo-shell var(--du) var(--ease-out) var(--d, 0s) 1 both;
 }
 @keyframes fxo-shell {
   from {
     transform: translate(-50%, -50%) scale(0.3) rotate(0deg);
+    opacity: 0;
+  }
+  5% {
     opacity: 1;
   }
   55% {
@@ -2945,10 +3019,7 @@ textarea[aria-invalid="true"] {
     opacity: 1;
   }
   to {
-    /* --fall-h is handed over in PIXELS by a hosted layer: a translate
-       percentage resolves against the moving element, not its container, so
-       "fall the height of this message" cannot be written as a percentage. */
-    transform: translate3d(var(--dx), var(--fall-h, 108vh), 0) rotate(var(--rot));
+    transform: translate3d(var(--dx), 108vh, 0) rotate(var(--rot));
     opacity: 0;
   }
 }

@@ -62,6 +62,9 @@ type botService interface {
 	SetChatTimer(chatID string, secs int64) error
 	SelfProfile() app.Profile
 	SetProfile(p app.Profile) error
+	// Why a message addresses this account: an @mention of it, a role it
+	// holds, @everyone or @here (app/mentions.go).
+	MentionReasons(m domain.Message) []string
 
 	// The composer's file path, for "attach" (botattach.go).
 	SendAttachment(channelID, dataURL string, w, h int, replyTo string, spoiler bool, name, desc, text, dir string, sendID ...string) (domain.Message, error)
@@ -315,6 +318,11 @@ type botMessageEvent struct {
 	Sent       string `json:"sent"`
 	Kind       string `json:"kind,omitempty"`
 	DM         bool   `json:"dm,omitempty"`
+	// MentionsMe says the message addresses this bot; MentionReasons says
+	// how: "user" (an @mention of it), "role:<id>" (a role it holds),
+	// "everyone", "here". Judged against the bot's roles when it is reported.
+	MentionsMe     bool     `json:"mentionsMe"`
+	MentionReasons []string `json:"mentionReasons,omitempty"`
 	// Set on stored messages ("history", "replies", "search").
 	Edited bool `json:"edited,omitempty"`
 	Pinned bool `json:"pinned,omitempty"`
@@ -478,11 +486,12 @@ func (b *bot) onMessage(m domain.Message) {
 		if name == "" {
 			name = b.svc.ProfileName(sender)
 		}
+		why := b.svc.MentionReasons(m)
 		b.emit(botMessageEvent{
 			Type: "message", GuildID: g.ID, Guild: g.Name, ChannelID: c.ID, Channel: c.Name,
 			MessageID: m.ID, Sender: sender, SenderName: name, Content: m.Content,
 			ReplyTo: m.ReplyTo, Sent: m.Sent.UTC().Format(time.RFC3339Nano), Kind: m.Kind,
-			DM: g.Kind == "dm",
+			DM: g.Kind == "dm", MentionsMe: len(why) > 0, MentionReasons: why,
 		})
 	case fresh:
 	case m.Deleted:
@@ -1007,6 +1016,11 @@ func runBot(allowFlag, allowFile string) error {
 	}
 	defer svc.Close()
 	fmt.Fprintf(os.Stderr, "concord bot %s running in %s\n", svc.Fingerprint(), dataDir)
+	// The one stored record that this account is a bot's: what lets
+	// `concord agent pair --adopt` take it on, and refuse a person's.
+	if err := markBotHome(dataDir); err != nil {
+		log.Printf("concord bot: could not record that this is a bot's account: %v", err)
+	}
 	b := newBot(svc)
 	b.allow = allow
 	b.rpc = bridge.Attach(ctx, svc)

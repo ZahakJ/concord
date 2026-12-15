@@ -16,7 +16,7 @@
   import { stripEphemeral } from "./lib/ephemeral.svelte.js";
   import { stripTimestamp } from "./lib/timestamp.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { retry, discard, sendAsIs, sendRemovingText } from "./lib/outbox.svelte.js";
+  import { retry, discard, sendAsIs, sendRemovingText, sendWithout } from "./lib/outbox.svelte.js";
   import { parseCard, restForDisplay, LINK_CARDS } from "./lib/linkcard.js";
   import { linkDomain } from "./lib/regdomain.js";
   import LinkPreview from "./LinkPreview.svelte";
@@ -108,12 +108,12 @@
       {#if pics.length}
         <div class="pgrid" data-n={Math.min(pics.length, 5)}>
           {#each pics as { a, i } (i)}
-            <img src={a.dataUrl} alt="" class:held={failed && entry.heldPart === i} />
+            <img src={a.dataUrl} alt="" class:held={failed && entry.failedPart === i} />
           {/each}
         </div>
       {/if}
       {#each others as { a, i } (i)}
-        <span class="pfile prow" class:held={failed && entry.heldPart === i}>
+        <span class="pfile prow" class:held={failed && entry.failedPart === i}>
           <Icon name="attach" size={14} />
           <span class="pname">{a.name || "file"}</span>
           {#if a.large && !failed && !entry.parts?.[i]}<span class="pprog">Preparing {Math.floor(a.ls?.pct || 0)}%</span>{/if}
@@ -167,6 +167,10 @@
           <button type="button" class="pbtn" disabled={waitLeft > 0} onclick={() => retry(entry.id)}>
             Retry
           </button>
+        {/if}
+        {#if entry.kind === "album" && entry.failedPart >= 0 && entry.atts?.length > 1}
+          <!-- The rest of the album need not wait on one file. -->
+          <button type="button" class="pbtn" onclick={() => sendWithout(entry.id)}>Send without it</button>
         {/if}
         <button type="button" class="pbtn quiet" onclick={() => discard(entry.id)}>Discard</button>
       </div>

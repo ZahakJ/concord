@@ -17,6 +17,7 @@
   import { setPostLocked } from "./lib/postactions.svelte.js";
   import { mirrorOnlyNote } from "./lib/bridgechip.js";
   import { sendText as outSendText, sendAttachment as outSendAttachment, sendAlbum as outSendAlbum } from "./lib/outbox.svelte.js";
+  import { ALBUM_MAX } from "./lib/album.js";
   import { nativePicture } from "./lib/postdraft.js";
   import { makePoster } from "./lib/poster.js";
   import { roving } from "./lib/roving.js";
@@ -55,7 +56,7 @@
   import { resampleEnvelope, voiceFileName } from "./lib/voicemsg.js";
   import { encodeFx, FX_EFFECTS } from "./lib/fxtoken.js";
   import { noteDraft } from "./lib/drafts.svelte.js";
-  import { stashStaged, takeStaged, addStaged, isBlankText } from "./lib/compose.js";
+  import { stashStaged, takeStaged, addStaged, stagedCount, isBlankText } from "./lib/compose.js";
   import Avatar from "./Avatar.svelte";
   import { isNotesLike } from "./lib/notes.js";
   import { stagedImage, dataUrlBytes, sentAsIs, AS_IS_NOTE, sentSize, canSendOriginal, SCALE_IN_MAX_BYTES } from "./lib/attachopts.js";
@@ -725,8 +726,8 @@
       },
     },
     // Send effects: the token rides the message itself (lib/fxtoken.js), so
-    // every peer's client plays the burst when the row first scrolls into
-    // view. Sent bare, the effect's emoji stands in as the body — a message
+    // every peer's client plays the burst as it arrives, out of the message's
+    // emoji. Sent bare, the effect's emoji stands in as the body — a message
     // that is pure fireworks still needs a row to live in.
     { name: "confetti", usage: "/confetti [message]", desc: "Send with a confetti burst", args: true, expand: fxExpand("confetti") },
     { name: "fireworks", usage: "/fireworks [message]", desc: "Send with fireworks", args: true, expand: fxExpand("fireworks") },
@@ -1348,7 +1349,19 @@
   }
   // Reading a file takes a moment; the conversation may have changed by the
   // time it is done, and the file belongs to the one it was picked in.
+  // Several files go as one message, an album, which holds ALBUM_MAX
+  // (lib/album.js): the tray stops there.
+  const trayCount = (channelId) => (channelId === prevChannel ? pending.length : stagedCount(channelId));
+  function trayFull(channelId) {
+    if (trayCount(channelId) < ALBUM_MAX) return false;
+    flash(`One message holds up to ${ALBUM_MAX} files. Send these, then add the rest.`, "info");
+    return true;
+  }
   function stageInto(channelId, item) {
+    if (trayFull(channelId)) {
+      item.ls?.abort?.();
+      return;
+    }
     if (channelId === prevChannel) pending = [...pending, item];
     else addStaged(channelId, item);
   }
@@ -1421,6 +1434,7 @@
       flash(`${displayFileName(file.name) || "That file"} is empty — there's nothing in it to send`, "error");
       return;
     }
+    if (trayFull(S.activeChannelId)) return;
     if (file.type.startsWith("image/")) {
       if (await stageImage(file)) return;
       // Fell through: it is named as an image and is not one this renderer can

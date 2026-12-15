@@ -40,6 +40,12 @@ import (
 // store in between, or rows of a run that ended without Close. After a clean
 // close nothing lies past it, and the check is one query.
 
+// BlobRefsPerBody is the most blob ids one message body is indexed under,
+// and so kept, served and released with it. A body that names more leaves
+// the rest unindexed: evictable while the message still shows them. The app
+// bounds an album by it (app/album.go maxAlbumParts).
+const BlobRefsPerBody = 64
+
 const (
 	settingBlobRefsCursor = "blob_refs_backfill_rowid"
 	// blobRefsBatch bounds one backfill transaction, as pruneBatch does a
@@ -57,7 +63,7 @@ const (
 	// above the pictures, files and link previews of any message a person
 	// writes. Reading stops there, so a body's cost to store and to release
 	// is bounded by this, not by its length.
-	blobRefsPerBody = 64
+	blobRefsPerBody = BlobRefsPerBody
 	// lpTokenMax bounds the link-preview payload read for picture ids, as
 	// the app does on receipt (linkEmbedTokenMax).
 	lpTokenMax = 8192

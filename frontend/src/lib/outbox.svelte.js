@@ -65,6 +65,7 @@ import { CARD_WAIT_MS, cardLink, bodyLink, wantsThumb, withCard, sendingCards, c
 import { youtubeID, instagramID } from "./embeds.js";
 import { heldRow, fileSendOp } from "./mediastrip.js";
 import { acct, onAccountOpen } from "./pagestore.js";
+import { albumPart, withoutPart } from "./album.js";
 
 let seq = 0;
 
@@ -407,11 +408,6 @@ function fileMode(a) {
   return "clean";
 }
 
-// The part of an album a refusal names: the core ends it "(album part N)".
-function albumPart(err) {
-  const m = String(err?.message ?? err ?? "").match(/\(album part (\d+)\)/);
-  return m ? Number(m[1]) - 1 : -1;
-}
 
 async function deliverAlbum(entry, arm) {
   const parts = [...(entry.parts || [])];
@@ -555,9 +551,11 @@ async function run(entry) {
     const held = heldRow(err);
     if (held) {
       // In an album, the file it is about.
-      patch(entry.id, entry.kind === "album" ? { ...held, heldPart: err?.albumPart ?? -1 } : held);
+      patch(entry.id, entry.kind === "album" ? { ...held, heldPart: err?.albumPart ?? -1, failedPart: err?.albumPart ?? -1 } : held);
       return false;
     }
+    // An album remembers which file failed, for "Send without it".
+    if (entry.kind === "album") patch(entry.id, { failedPart: err?.albumPart ?? albumPart(err) });
     const wait = slowModeWait(err);
     // The guild's kind only picks a noun ("guild" or "conversation") for the
     // one refusal that names it: a copy that cannot be repaired from here.
@@ -667,8 +665,23 @@ function chooseForPart(entry, flag, choice) {
   const atts = entry.atts.map((a, j) => (j === i ? { ...a, ...choice } : a));
   const parts = [...(entry.parts || [])];
   parts[i] = null;
-  const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, atts, parts };
+  const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, failedPart: -1, atts, parts };
   patch(entry.id, fields);
+  run({ ...entry, ...fields });
+}
+
+// sendWithout: the album goes without the file that failed or was held, the
+// rest as they are. The file left out is let go of in the core.
+export function sendWithout(id) {
+  const entry = S.outbox.find((e) => e.id === id);
+  if (!entry || entry.kind !== "album" || entry.state !== "failed") return;
+  const r = withoutPart(entry.atts, entry.parts, entry.failedPart);
+  if (!r) return;
+  const gone = (entry.parts || [])[entry.failedPart];
+  if (gone?.prepared) api.discardPreparedAttachment(gone.prepared).catch(() => {});
+  if (r.dropped.large) r.dropped.ls?.abort?.();
+  const fields = { state: "sending", error: "", asIs: "", textTracks: false, heldPart: -1, failedPart: -1, atts: r.atts, parts: r.parts };
+  patch(id, fields);
   run({ ...entry, ...fields });
 }
 
