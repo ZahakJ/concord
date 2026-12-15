@@ -311,6 +311,27 @@ func (s *Service) audienceRep(guildID, aud string) string {
 	return ""
 }
 
+// audiencesNow is every audience some channel of guildID belongs to by this
+// node's fold.
+func (s *Service) audiencesNow(guildID string) map[string]bool {
+	s.mu.RLock()
+	g := s.guilds[guildID]
+	var ids []string
+	if g != nil {
+		for _, c := range g.Channels {
+			ids = append(ids, c.ID)
+		}
+	}
+	s.mu.RUnlock()
+	out := map[string]bool{}
+	for _, ch := range ids {
+		if k, sc := s.sealScope(guildID, ch); k == scopeAudience {
+			out[sc] = true
+		}
+	}
+	return out
+}
+
 // audienceMinterOK is acceptGrant's test of an audience grant's minter. With
 // the audience known here, the minter must be one of its readers. With it
 // not known (this node has not folded the first mark yet, or the change that

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -99,6 +101,133 @@ const (
 type sealedStash struct {
 	mu sync.Mutex
 	q  []sealedWait
+	// asked: when a guild's waiting frames last started a catch-up to fetch
+	// their keys (askForWaitedKeys).
+	asked map[string]time.Time
+}
+
+// keyAsk names one key a sync requester lacks the grant of: the channel or
+// audience it is for, and the key id in hex.
+type keyAsk struct {
+	Scope string `json:"s"`
+	ID    string `json:"k"`
+}
+
+// maxKeyAsks bounds the keys one request asks for and one answer serves.
+const maxKeyAsks = 8
+
+// waitedKeyAskEvery is how often a guild's waiting frames may start a
+// catch-up of their own.
+const waitedKeyAskEvery = 10 * time.Second
+
+// keysWaited lists the keys the guild's waiting frames name, newest first.
+func (st *sealedStash) keysWaited(carrier string) []keyAsk {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var out []keyAsk
+	seen := map[keyAsk]bool{}
+	for i := len(st.q) - 1; i >= 0 && len(out) < maxKeyAsks; i-- {
+		w := st.q[i]
+		if w.carrier != carrier {
+			continue
+		}
+		sc, id, _, ok := chanseal.PeekScope(w.frame)
+		if !ok {
+			continue
+		}
+		a := keyAsk{Scope: sc, ID: hex.EncodeToString(id[:])}
+		if !seen[a] {
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// mayAsk reports whether the guild's waiting frames may start a catch-up now,
+// and notes that they did.
+func (st *sealedStash) mayAsk(carrier string, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if at, ok := st.asked[carrier]; ok && now.Sub(at) < waitedKeyAskEvery {
+		return false
+	}
+	if st.asked == nil || len(st.asked) > 1024 {
+		st.asked = map[string]time.Time{}
+	}
+	st.asked[carrier] = now
+	return true
+}
+
+// askForWaitedKeys starts a catch-up for a guild that has a sealed frame
+// waiting for its key (review A2). A grant is published once, when its key is
+// minted; a device that was offline then holds no grant, and every frame under
+// that key waited here until a catch-up brought the same rows as history, up
+// to a minute later, for as long as the key stayed in use. The request names
+// the keys (NeedKeys) and a member that holds a grant sends it.
+func (s *Service) askForWaitedKeys(guildID string) {
+	if s.host == nil || !s.sealedWaiting.mayAsk(guildID, time.Now()) {
+		return
+	}
+	go s.syncGuildFromAnyPeer(guildID)
+}
+
+// serveAskedGrants adds to a sync answer the grants the requester asked for
+// by key: only ones this node holds, of this guild, that name the requester
+// among their recipients, and only while the answer stays inside its cap. A
+// grant is its minter's signed, public statement and its wraps open for their
+// recipients alone, so relaying one tells the requester nothing it was not
+// sent already.
+func (s *Service) serveAskedGrants(guildID, requester string, asks []keyAsk, p *syncPayload) {
+	if len(asks) == 0 || requester == "" {
+		return
+	}
+	if len(asks) > maxKeyAsks {
+		asks = asks[:maxKeyAsks]
+	}
+	var used int
+	for _, a := range asks {
+		raw, err := hex.DecodeString(a.ID)
+		if err != nil || len(raw) != chanseal.IDSize || len(a.Scope) > maxAccessIDLen {
+			continue
+		}
+		var id chanseal.ID
+		copy(id[:], raw)
+		s.chanKeys.mu.Lock()
+		gr := s.chanKeysLocked().grants[a.Scope][id]
+		s.chanKeys.mu.Unlock()
+		if gr == nil || gr.g.Guild != guildID || !containsSorted(gr.g.Recipients, requester) {
+			continue
+		}
+		// A channel's grant only to an account that may read the channel now.
+		if gr.g.V != chanseal.GrantAudience && !s.canSeeChannel(guildID, a.Scope, requester) {
+			continue
+		}
+		already := false
+		for _, have := range p.Grants[a.Scope] {
+			if bytes.Equal(have, gr.raw) {
+				already = true
+				break
+			}
+		}
+		if already {
+			continue
+		}
+		if used == 0 {
+			b, _ := json.Marshal(p)
+			used = len(b)
+		}
+		// base64 inside JSON, and the key and punctuation around it.
+		cost := len(gr.raw) + len(a.Scope) + 16
+		if used+cost > syncSealedCap {
+			continue
+		}
+		used += cost
+		if p.Grants == nil {
+			p.Grants = map[string][]json.RawMessage{}
+		}
+		p.Grants[a.Scope] = append(p.Grants[a.Scope], gr.raw)
+	}
 }
 
 func (st *sealedStash) add(w sealedWait) {
@@ -204,6 +333,7 @@ func (s *Service) deliverInner(carrier string, plaintext, senderID, senderKey []
 		case frameWait:
 			s.sealedWaiting.add(sealedWait{carrier: carrier, frame: append([]byte(nil), plaintext...),
 				senderID: senderID, sendKey: senderKey, flagged: flagged, at: time.Now()})
+			s.askForWaitedKeys(carrier)
 		}
 		return
 	}
