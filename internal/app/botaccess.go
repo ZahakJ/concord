@@ -20,8 +20,10 @@ import (
 // still applies, so a channel that keeps bots out keeps out a bot the table
 // grants, and an account that is not a marked bot is never touched by it.
 
-// botAccessIssuing gates ISSUING bot_access (and so the Bots screen's Save, and
-// the deny a new guild signs at creation). Off in this release: the first
+// botAccessIssuing gates ISSUING bot_access (and so the Bots screen's Save).
+// The rule is opt-in, per guild: no build signs it on its own, a new guild
+// included (BOT-ACCESS.md §6.2); only the guild's owner turns deny on. Off in
+// this release: the first
 // release ships everything that reads (the fold, audience keys, the tolerant
 // receiver, chanSeal 2 in hello), and only the next turns issuing on, once
 // self-update has moved most devices (BOT-ACCESS.md §6.3). CONCORD_BOT_ACCESS=1
@@ -324,11 +326,15 @@ func (st GuildState) SealedIn(channelID, rec string) bool {
 // never be the same string in the key tables.
 const audiencePrefix = "aud:"
 
-// audienceID names the audience of a set of bots (sorted fingerprints): the
-// guild's people plus those bots.
-func audienceID(bots []string) string {
+// audienceID names the audience of a set of bots (sorted fingerprints) in a
+// guild: the guild's people plus those bots. The guild is in the hash so an
+// id is never shared between guilds in the key tables, which are keyed by
+// scope alone.
+func audienceID(guildID string, bots []string) string {
 	h := sha256.New()
 	h.Write([]byte("concord audience v1\x00"))
+	h.Write([]byte(guildID))
+	h.Write([]byte{0})
 	for _, b := range bots {
 		h.Write([]byte(b))
 		h.Write([]byte{0})
