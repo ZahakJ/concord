@@ -156,3 +156,5 @@ require (
 )
 
 replace github.com/thomas-vilte/mls-go => ./third_party/mls-go
+
+replace github.com/libp2p/go-libp2p-pubsub => ./third_party/go-libp2p-pubsub
