@@ -327,8 +327,11 @@ not stay in your shell's history or in the process list.
 model. After the first time, `concord agent` starts it again; keep it running.
 `concord agent --help` lists the rest.
 
-A code is good for one agent. Once you approve, the pairing chat admits
-nobody else, for good: revoking the agent does not reopen it, and every device
+A code is good for one agent, for fifteen minutes, on the device that made
+it: the first account to use it is the only one that device lets in, no other
+device of yours lets anyone in, and after fifteen minutes nobody gets in, even
+if the app was quit with the dialog still open. Once you approve, the pairing
+chat admits nobody else, for good: revoking the agent does not reopen it, and every device
 of your account holds that seal (it is told live, and again whenever your
 devices greet each other, so one that was off or takes the chat later has it
 too). Closing the dialog without approving seals the

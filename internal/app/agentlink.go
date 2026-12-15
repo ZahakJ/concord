@@ -28,8 +28,16 @@ import (
 // keys reaches it: the pairing code is an ordinary DM invite.
 
 const (
-	agentListKey   = "agent.list"   // settings: the agents this device paired
-	agentSealedKey = "agent.sealed" // settings: pairing DMs closed for good, guild -> agent
+	agentListKey    = "agent.list"    // settings: the agents this device paired
+	agentSealedKey  = "agent.sealed"  // settings: pairing DMs closed for good, guild -> agent
+	agentPendingKey = "agent.pending" // settings: pairings this device started, guild -> when
+
+	// agentSealPending is the seal a pairing DM carries from the moment it is
+	// made until it is approved or cancelled. It is no fingerprint, so a
+	// device that holds only the seal admits nobody: the one device that
+	// started the pairing admits, and only while the pairing is open
+	// (pairingClosedTo).
+	agentSealPending = "?"
 
 	// AgentControlPrefix starts a control line: what an owner's app sends its
 	// agent over their pairing DM (docs/BOTS.md).
@@ -40,6 +48,13 @@ const (
 	maxOwnedAgents   = 32
 	maxAgentChannels = 256
 )
+
+// agentPairingTTL is how long a pairing code works. A dialog that was closed
+// cancels its pairing at once; this is for the one that never got to: the app
+// was quit, the tab was closed, the device lost power. A var for tests.
+var agentPairingTTL = 15 * time.Minute
+
+var errPairingExpired = errors.New("app: this pairing code has expired; close this and start again")
 
 // OwnedAgent is one agent this device paired: where its pairing DM is, and
 // this device's copy of where it was told to answer. The copy is for display.
@@ -63,8 +78,26 @@ type agentState struct {
 	// each may still admit ("" for none). Kept for good: a seal only ever
 	// narrows, to "" when its agent is revoked, and every device of the
 	// account holds it. That is also how every device of the account knows
-	// its agents: a DM sealed to an agent that is still in it.
+	// its agents: a DM sealed to an agent that is still in it. A pairing not
+	// yet approved is sealed agentSealPending.
 	sealed map[string]string
+	// pending: the pairings this device started that are neither approved nor
+	// cancelled, by guild id, to when each was started (unix milliseconds).
+	// Kept on this device only.
+	pending map[string]int64
+}
+
+// sealedTo reports whether any pairing DM is still sealed to agent.
+func (a *agentState) sealedTo(agent string) bool {
+	if agent == "" || agent == agentSealPending {
+		return false
+	}
+	for _, to := range a.sealed {
+		if to == agent {
+			return true
+		}
+	}
+	return false
 }
 
 // agentsLocked returns the state, loading it once. Call with agentMu held.
@@ -75,6 +108,7 @@ func (s *Service) agentsLocked() *agentState {
 	}
 	a.loaded = true
 	a.sealed = map[string]string{}
+	a.pending = map[string]int64{}
 	if s.store == nil {
 		return a
 	}
@@ -85,8 +119,12 @@ func (s *Service) agentsLocked() *agentState {
 	}
 	read(agentListKey, &a.list)
 	read(agentSealedKey, &a.sealed)
+	read(agentPendingKey, &a.pending)
 	if a.sealed == nil {
 		a.sealed = map[string]string{}
+	}
+	if a.pending == nil {
+		a.pending = map[string]int64{}
 	}
 	return a
 }
@@ -107,8 +145,77 @@ func (s *Service) saveAgentSetting(key string, v any) {
 // NewAgentInvite starts a pairing: a fresh DM this account founds, and the
 // one-time code that lets an agent into it. The code is an ordinary DM
 // invite. It carries nothing of this account's keys.
+//
+// The code is good for one account, on this device, for agentPairingTTL. The
+// DM is sealed from the start (agentSealPending), so no other device of the
+// account admits anyone to it, and this one stops when the first account has
+// joined or the time is up (pairingClosedTo). That holds when no dialog is
+// left to cancel the pairing.
 func (s *Service) NewAgentInvite() (code, guildID string, err error) {
-	return s.newDMInvite()
+	s.ExpireAgentPairings()
+	code, guildID, err = s.newDMInvite()
+	if err != nil {
+		return "", "", err
+	}
+	s.agentMu.Lock()
+	a := s.agentsLocked()
+	a.pending[guildID] = time.Now().UnixMilli()
+	s.saveAgentSetting(agentPendingKey, a.pending)
+	s.agentMu.Unlock()
+	s.sealAgentPairing(guildID, agentSealPending)
+	return code, guildID, nil
+}
+
+// openPairing reports whether guildID is a pairing this device started that
+// is still open: errPairingExpired once its time is up, and another error
+// for a DM that is no pairing of this device's.
+func (s *Service) openPairing(guildID string) error {
+	s.agentMu.Lock()
+	at, ok := s.agentsLocked().pending[guildID]
+	s.agentMu.Unlock()
+	if !ok {
+		return errors.New("app: not a pairing this device started")
+	}
+	if agentPairingExpired(at) {
+		return errPairingExpired
+	}
+	return nil
+}
+
+func agentPairingExpired(startedMs int64) bool {
+	return time.Since(time.UnixMilli(startedMs)) > agentPairingTTL
+}
+
+// forgetPairing takes a pairing off the open ones: approved or cancelled.
+func (s *Service) forgetPairing(guildID string) {
+	s.agentMu.Lock()
+	a := s.agentsLocked()
+	if _, ok := a.pending[guildID]; ok {
+		delete(a.pending, guildID)
+		s.saveAgentSetting(agentPendingKey, a.pending)
+	}
+	s.agentMu.Unlock()
+}
+
+// ExpireAgentPairings cancels the pairings this device started whose time is
+// up: each is sealed to nobody and dropped, as closing its dialog would have.
+// The door is already shut to them (pairingClosedTo); this takes the empty
+// chats away.
+func (s *Service) ExpireAgentPairings() {
+	s.agentMu.Lock()
+	var gone []string
+	for g, at := range s.agentsLocked().pending {
+		if agentPairingExpired(at) {
+			gone = append(gone, g)
+		}
+	}
+	s.agentMu.Unlock()
+	for _, g := range gone {
+		if err := s.CancelAgentInvite(g); err != nil {
+			s.sealAgentPairing(g, "") // the DM is gone or not ours; the seal still closes it
+			s.forgetPairing(g)
+		}
+	}
 }
 
 // pairingDM checks that guildID is a DM this account founded and returns its
@@ -145,6 +252,9 @@ func (s *Service) pairingDM(guildID string) (channel string, others []string, er
 // PendingAgent reports who has joined a pairing DM: the account's
 // fingerprint and whether it says it is a bot. ok is false while nobody has.
 func (s *Service) PendingAgent(guildID string) (fingerprint string, declaresBot, ok bool, err error) {
+	if err := s.openPairing(guildID); err != nil {
+		return "", false, false, err
+	}
 	_, others, err := s.pairingDM(guildID)
 	if err != nil || len(others) == 0 {
 		return "", false, false, err
@@ -208,6 +318,7 @@ func (s *Service) ApproveAgent(guildID, fingerprint string) error {
 	s.saveAgentSetting(agentListKey, a.list)
 	s.agentMu.Unlock()
 	s.sealAgentPairing(guildID, fingerprint)
+	s.forgetPairing(guildID)
 	// The old pairing DM is closed to everyone, after the new one is sealed:
 	// left sealed to the agent, it would list the agent as ours again after a
 	// revoke (which closes only the DM it pairs in now), and go on admitting it.
@@ -242,19 +353,44 @@ func (s *Service) sealAgentPairing(guildID, agent string) {
 	if ok {
 		s.publishMeta(groupID, guildMeta{Type: "agent_seal", Fingerprint: agent})
 	}
+	// And in a hello to every device of the account that is connected now.
+	// The frame reaches only the ones already in the DM: one that is still
+	// taking it, or has not been offered it yet, would otherwise hold it with
+	// no seal until it next reconnected, and admit whoever held the code.
+	if s.host != nil {
+		go s.regreetOwnDevices()
+	}
 }
 
 // takeSealLocked records a seal and reports whether it changed anything. A
-// seal only ever narrows: a DM with none is sealed to an agent or to nobody,
+// seal only ever narrows: a DM with none is sealed pending, to an agent or to
+// nobody; a pending one is sealed to the agent approved in it or to nobody;
 // and one sealed to an agent is closed to nobody when that agent is revoked.
 // A late or replayed seal can never reopen a DM or point it at another
 // account. Call with agentMu held.
 func (s *Service) takeSealLocked(a *agentState, guildID, agent string) bool {
-	if prev, had := a.sealed[guildID]; had && (prev == "" || agent != "") {
+	prev, had := a.sealed[guildID]
+	switch {
+	case !had:
+	case prev == agentSealPending && agent != agentSealPending: // approved or cancelled
+	case prev != "" && prev != agentSealPending && agent == "": // revoked
+	default:
 		return false
 	}
 	a.sealed[guildID] = agent
 	return true
+}
+
+// sealChange is what taking one seal did to an agent of ours: closed names
+// the agent a DM was sealed to until now, opened the one it is sealed to now.
+func sealChange(had bool, prev, agent string) (closed, opened string) {
+	if had && prev != "" && prev != agentSealPending && agent == "" {
+		closed = prev
+	}
+	if agent != "" && agent != agentSealPending {
+		opened = agent
+	}
+	return closed, opened
 }
 
 // learnAgentSeal takes a seal another device of this account put on a DM the
@@ -273,33 +409,63 @@ func (s *Service) learnAgentSeal(guildID, actor, agent string) {
 	s.agentMu.Lock()
 	a := s.agentsLocked()
 	prev, had := a.sealed[guildID]
-	closed := ""
+	closed, opened := "", ""
 	if s.takeSealLocked(a, guildID, agent) {
 		s.saveAgentSetting(agentSealedKey, s.agents.sealed)
-		if had && prev != "" && agent == "" {
-			closed = prev
-		}
+		closed, opened = sealChange(had, prev, agent)
 	}
 	s.agentMu.Unlock()
 	s.unmarkRevokedAgents(closed)
+	s.remarkPairedAgents(opened)
 	s.emitGuildUpdate() // a revoke on another device takes the agent off the list
 }
 
 // unmarkRevokedAgents takes this account's name off the marks of agents
 // whose seal was just closed on another device, once nothing here still
 // makes them ours. A mark re-signed here at admission before the seal came
-// (autoMarkBot) would otherwise outlive the revoke. If the close was a
-// re-pair whose new seal has not reached this device yet, the name drops
-// until a mark is re-signed: the safe way to be wrong.
+// (autoMarkBot) would otherwise outlive the revoke.
+//
+// An agent that paired again has its old DM closed and a new one sealed to
+// it. Any seal still naming it keeps the name, whether or not this device
+// holds that DM yet. If the close reaches this device before the new seal
+// does, the name drops, the safe way to be wrong, and comes back when the new
+// seal arrives (remarkPairedAgents).
 func (s *Service) unmarkRevokedAgents(agents ...string) {
 	for _, agent := range agents {
 		if agent == "" {
+			continue
+		}
+		s.agentMu.Lock()
+		sealed := s.agentsLocked().sealedTo(agent)
+		s.agentMu.Unlock()
+		if sealed {
 			continue
 		}
 		if _, ours := s.ourAgent(agent); ours {
 			continue
 		}
 		s.markAgentInOwnGuilds(agent, false)
+	}
+}
+
+// remarkPairedAgents puts this account's name back on the marks of agents a
+// pairing DM was just sealed to on another device. Only an approval seals a
+// DM to an agent, and only this account's own devices are heard, so the seal
+// says what ApproveAgent said there. It matters when this device took the
+// name off first: the agent paired again, and the old DM's close got here
+// before the new DM's seal. A seal closed since (a revoke that overtook it)
+// marks nothing.
+func (s *Service) remarkPairedAgents(agents ...string) {
+	for _, agent := range agents {
+		if agent == "" {
+			continue
+		}
+		s.agentMu.Lock()
+		sealed := s.agentsLocked().sealedTo(agent)
+		s.agentMu.Unlock()
+		if sealed {
+			s.markAgentInOwnGuilds(agent, true)
+		}
 	}
 }
 
@@ -326,7 +492,7 @@ func (s *Service) Agents() []OwnedAgent {
 	}
 	others := map[string]string{} // pairing DM -> agent
 	for guild, agent := range a.sealed {
-		if agent != "" && !listed[agent] {
+		if agent != "" && agent != agentSealPending && !listed[agent] {
 			others[guild] = agent
 		}
 	}
@@ -433,17 +599,41 @@ func (s *Service) pairingClosedTo(guildID, fingerprint string) bool {
 		return false
 	}
 	s.agentMu.Lock()
-	defer s.agentMu.Unlock()
 	a := s.agentsLocked()
-	if agent, ok := a.sealed[guildID]; ok {
-		return agent == "" || fingerprint != agent
-	}
+	agent, sealed := a.sealed[guildID]
+	started, mine := a.pending[guildID]
+	listed := ""
 	for _, o := range a.list {
 		if o.Guild == guildID {
-			return fingerprint != o.Fingerprint
+			listed = o.Fingerprint
 		}
 	}
-	return false
+	s.agentMu.Unlock()
+	switch {
+	case sealed && agent != agentSealPending:
+		return agent == "" || fingerprint != agent
+	case listed != "":
+		return fingerprint != listed
+	case !sealed && !mine:
+		return false // no pairing: an ordinary DM
+	case !mine || agentPairingExpired(started):
+		// Not approved yet. Another device started it, or its time is up.
+		return true
+	}
+	// An open pairing this device started: the code is good for one account.
+	// Whoever joined first may come again (a heal, a second try); nobody
+	// else may, so a second holder of the code neither reads the chat nor
+	// spoils the pairing.
+	_, others, err := s.pairingDM(guildID)
+	if err != nil {
+		return true
+	}
+	for _, o := range others {
+		if o == fingerprint {
+			return false
+		}
+	}
+	return len(others) > 0
 }
 
 // maxAgentSeals bounds the seals taken from one hello.
@@ -476,10 +666,15 @@ func (s *Service) adoptAgentSeals(from peer.ID, seals map[string]string) {
 	if len(seals) == 0 || len(seals) > maxAgentSeals || !s.ownDevice(from) {
 		return
 	}
+	s.takeAgentSeals(seals)
+}
+
+// takeAgentSeals is adoptAgentSeals once the sender is known to be ours.
+func (s *Service) takeAgentSeals(seals map[string]string) {
 	s.agentMu.Lock()
 	a := s.agentsLocked()
 	changed := false
-	var closed []string
+	var closed, opened []string
 	for g, agent := range seals {
 		if g == "" || len(g) > 128 || len(agent) > 64 {
 			continue
@@ -487,16 +682,18 @@ func (s *Service) adoptAgentSeals(from peer.ID, seals map[string]string) {
 		prev, had := a.sealed[g]
 		if s.takeSealLocked(a, g, agent) {
 			changed = true
-			if had && prev != "" && agent == "" {
-				closed = append(closed, prev)
-			}
+			c, o := sealChange(had, prev, agent)
+			closed, opened = append(closed, c), append(opened, o)
 		}
 	}
 	if changed {
 		s.saveAgentSetting(agentSealedKey, a.sealed)
 	}
 	s.agentMu.Unlock()
+	// Every seal is in before any mark is touched: an agent that paired again
+	// arrives as one DM closed and another sealed to it, in no order.
 	s.unmarkRevokedAgents(closed...)
+	s.remarkPairedAgents(opened...)
 }
 
 // agentChannel is where an agent of ours takes its orders: its pairing DM.
@@ -722,5 +919,6 @@ func (s *Service) CancelAgentInvite(guildID string) error {
 	}
 	s.agentMu.Unlock()
 	s.sealAgentPairing(guildID, "")
+	s.forgetPairing(guildID)
 	return s.LeaveForGood(guildID)
 }

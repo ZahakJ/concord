@@ -74,6 +74,9 @@ func (b *Bridge) Agents() ([]AgentView, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A pairing whose dialog never got to cancel it (the app was quit) is
+	// dropped here once its time is up.
+	svc.ExpireAgentPairings()
 	owned := svc.Agents()
 	out := make([]AgentView, 0, len(owned))
 	if len(owned) == 0 {

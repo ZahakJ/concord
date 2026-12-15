@@ -243,8 +243,11 @@ not stay in your shell's history or in the process list.</p>
 <p><code>--name</code> sets its display name (default &quot;Agent&quot;) and <code>--model</code> picks the
 model. After the first time, <code>concord agent</code> starts it again; keep it running.
 <code>concord agent --help</code> lists the rest.</p>
-<p>A code is good for one agent. Once you approve, the pairing chat admits
-nobody else, for good: revoking the agent does not reopen it, and every device
+<p>A code is good for one agent, for fifteen minutes, on the device that made
+it: the first account to use it is the only one that device lets in, no other
+device of yours lets anyone in, and after fifteen minutes nobody gets in, even
+if the app was quit with the dialog still open. Once you approve, the pairing
+chat admits nobody else, for good: revoking the agent does not reopen it, and every device
 of your account holds that seal (it is told live, and again whenever your
 devices greet each other, so one that was off or takes the chat later has it
 too). Closing the dialog without approving seals the
@@ -337,9 +340,20 @@ In every guild the owner owns, the owner's app takes its name off the agent's
 mark (it stays marked a bot). The pairing chat is closed for good, on every
 device of the owner's, which also takes the agent off their lists. The app
 deletes the <code>join</code> lines (each held an invite) and tells the agent, which
-leaves its guilds and will not start again in that directory. Then it hides
-the pairing chat but keeps it, so an agent whose machine was off still reads
-the revoke line when it comes back.</p>
+leaves its guilds and will not start again in that directory. It does not
+count on the agent: in every guild where the owner may remove members, the
+app kicks it, and the kick's record keeps it from coming back with an invite
+it still holds. An agent that paired more than once loses every pairing chat
+at once. Then the app hides the pairing chat but keeps it, so an agent whose
+machine was off still reads the revoke line when it comes back.</p>
+<p>An invite holds no secret: it names the guild and where to ask. An agent you
+send into a guild could pass that on, as any member could. If a guild should
+admit only people it invited, set its door to &quot;invited&quot; (see
+docs/PERSONAL-INVITES.md); where the owner cannot remove members, a revoked
+agent that ignores the word stays a plain bot until someone who can does.</p>
+<p>With <strong>Answers anyone</strong> the agent's model reads other members' @mentions. With
+Claude Code that means they go to Anthropic; a local model keeps them on the
+agent's machine. The app says so where you pick these.</p>
 <p>What an agent never has: its owner's keys or account (nothing of the owner's
 leaves the owner's app), any chat it is not a member of, and any channel that
 keeps bots out (see above; that is enforced with keys).</p>
