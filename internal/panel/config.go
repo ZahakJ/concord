@@ -1,0 +1,178 @@
+package panel
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"unicode/utf8"
+)
+
+// Config is the panel's settings: the owner's cell in slot 0 (§3.5). Unknown
+// fields are ignored here and preserved on disk, since the body is bytes.
+type Config struct {
+	Title string  `json:"title,omitempty"`
+	Open  bool    `json:"open,omitempty"`
+	Group string  `json:"group,omitempty"`
+	Allow []Allow `json:"allow,omitempty"`
+}
+
+// Allow lists one more writer and how many slots it has.
+type Allow struct {
+	A    []byte `json:"a"`
+	N    int    `json:"n"`
+	Name string `json:"name,omitempty"`
+	Feed bool   `json:"feed,omitempty"` // phase 3; phase 1 treats a feed entry as any other
+}
+
+// MaxTitle bounds a panel's title, in characters.
+const MaxTitle = 60
+
+var errConfig = errors.New("panel: config failed validation")
+
+// ParseConfig reads a config body. A body that is not a config within its
+// caps is no config at all: the panel shows its skeleton and the owner's
+// items, as before the first config arrived. Keys listed twice count once, at
+// their first entry; their slots still count against the total.
+func ParseConfig(body []byte) (*Config, error) {
+	if len(body) == 0 || len(body) > MaxOtherBody {
+		return nil, errConfig
+	}
+	var c Config
+	if err := json.Unmarshal(body, &c); err != nil {
+		return nil, errConfig
+	}
+	if !utf8.ValidString(c.Title) || utf8.RuneCountInString(c.Title) > MaxTitle {
+		return nil, errConfig
+	}
+	if len(c.Allow) > MaxAllow {
+		return nil, errConfig
+	}
+	total := 0
+	for _, a := range c.Allow {
+		if len(a.A) != ed25519.PublicKeySize || a.N < 1 || a.N > MaxSlotsAllow {
+			return nil, errConfig
+		}
+		total += a.N
+	}
+	if total > MaxAllowTotal {
+		return nil, errConfig
+	}
+	switch c.Group {
+	case "", "status", "release":
+	default:
+		c.Group = "" // advisory: an unknown grouping falls back to the default
+	}
+	return &c, nil
+}
+
+// Listed returns the allow entry for author, if the config lists it.
+func (c *Config) Listed(author []byte) (Allow, bool) {
+	if c == nil {
+		return Allow{}, false
+	}
+	for _, a := range c.Allow {
+		if bytes.Equal(a.A, author) {
+			return a, true
+		}
+	}
+	return Allow{}, false
+}
+
+// SlotRange is the data slots author may write (§8), inclusive, and whether
+// author may write any. The owner has 16–271; a listed author 16 up to
+// 16+n−1; an unlisted member of an open panel 16–31. Nobody else has any.
+func SlotRange(cfg *Config, owner, author []byte, member bool) (lo, hi uint16, ok bool) {
+	switch {
+	case bytes.Equal(owner, author):
+		return FirstDataSlot, FirstDataSlot + MaxSlotsOwner - 1, true
+	}
+	if a, listed := cfg.Listed(author); listed {
+		return FirstDataSlot, FirstDataSlot + uint16(a.N) - 1, true
+	}
+	if cfg != nil && cfg.Open && member {
+		return FirstDataSlot, FirstDataSlot + SlotsOpen - 1, true
+	}
+	return 0, 0, false
+}
+
+// AdmitEnv is what admission knows besides the cell: where the frame came
+// from, the panel's owner (its anchor's sender), the config this device holds
+// now, and two governance questions asked of the device's own state.
+type AdmitEnv struct {
+	Guild, Chan string
+	Owner       []byte
+	Config      *Config
+	// IsMember: the key is a member account of the guild now.
+	IsMember func(author []byte) bool
+	// MayRemove: the key holds Manage Messages now and is not a marked bot.
+	// Only asked for slot 1; rendering asks again (§4).
+	MayRemove func(author []byte) bool
+}
+
+// Admit decides whether a cell may be stored (§3.3), short of the fold: the
+// envelope, the signature, and the slot against the author's standing. It
+// never parses the cell's own body and never refuses a kind.
+func Admit(env AdmitEnv, c Cell) error {
+	if err := CheckEnvelope(c); err != nil {
+		return err
+	}
+	if !Verify(env.Guild, env.Chan, c) {
+		return ErrSig
+	}
+	isOwner := len(env.Owner) == ed25519.PublicKeySize && bytes.Equal(env.Owner, c.Author)
+	switch {
+	case c.Slot == SlotConfig:
+		if !isOwner {
+			return ErrSlot
+		}
+		return nil
+	case c.Slot == SlotRemovals:
+		if isOwner || (env.MayRemove != nil && env.MayRemove(c.Author)) {
+			return nil
+		}
+		return ErrSlot
+	case c.Slot < FirstDataSlot:
+		return ErrSlot
+	}
+	member := env.IsMember != nil && env.IsMember(c.Author)
+	lo, hi, ok := SlotRange(env.Config, env.Owner, c.Author, member)
+	if !ok {
+		return ErrNotAdmitted
+	}
+	if c.Slot < lo || c.Slot > hi {
+		return ErrSlot
+	}
+	return nil
+}
+
+// Removal hides a register at a revision or lower (§4).
+type Removal struct {
+	A []byte `json:"a"`
+	S uint16 `json:"s"`
+	R uint64 `json:"r"`
+}
+
+// Removals is the body of an rm cell.
+type Removals struct {
+	Rm []Removal `json:"rm"`
+}
+
+// ParseRemovals reads an rm body. Over the cap, or malformed, it removes
+// nothing. Entries naming a reserved slot are ignored.
+func ParseRemovals(body []byte) []Removal {
+	if len(body) == 0 {
+		return nil
+	}
+	var r Removals
+	if json.Unmarshal(body, &r) != nil || len(r.Rm) > MaxRmEntries {
+		return nil
+	}
+	out := r.Rm[:0]
+	for _, e := range r.Rm {
+		if len(e.A) == ed25519.PublicKeySize && e.S >= FirstDataSlot && e.R > 0 {
+			out = append(out, e)
+		}
+	}
+	return out
+}
