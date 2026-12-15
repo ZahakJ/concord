@@ -6,7 +6,8 @@ A way for any Concord user to give an AI agent a seat in their chats, in about
 a minute, without writing a bridge.
 
 1. In the app: **Settings → Agents → Add an agent**. The app shows one command.
-2. On the machine that will run the agent: `concord agent pair <code>`
+2. On the machine that will run the agent: `concord agent pair`, then paste
+   the code when it asks (it is read from stdin, never from the command line)
    (Claude Code; or `--runtime local --model <name>`, or
    `-- a command of your own`). It creates the agent's own identity, joins a
    pairing DM with the owner, prints its fingerprint and waits.

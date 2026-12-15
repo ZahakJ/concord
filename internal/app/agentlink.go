@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -196,16 +197,23 @@ func (s *Service) ApproveAgent(guildID, fingerprint string) error {
 		s.agentMu.Unlock()
 		return fmt.Errorf("app: at most %d agents", maxOwnedAgents)
 	}
+	oldGuild := ""
 	if idx < 0 {
 		a.list = append(a.list, OwnedAgent{Fingerprint: fingerprint, Guild: guildID, Channel: channel, Since: now})
 	} else {
-		// Paired again: its orders go to the new DM from now on. The old one
-		// was sealed when it was approved.
+		// Paired again: its orders go to the new DM from now on.
+		oldGuild = a.list[idx].Guild
 		a.list[idx].Guild, a.list[idx].Channel = guildID, channel
 	}
 	s.saveAgentSetting(agentListKey, a.list)
 	s.agentMu.Unlock()
 	s.sealAgentPairing(guildID, fingerprint)
+	// The old pairing DM is closed to everyone, after the new one is sealed:
+	// left sealed to the agent, it would list the agent as ours again after a
+	// revoke (which closes only the DM it pairs in now), and go on admitting it.
+	if oldGuild != "" && oldGuild != guildID {
+		s.sealAgentPairing(oldGuild, "")
+	}
 	s.markAgentInOwnGuilds(fingerprint, true)
 	if _, err := s.SendMessage(channel, AgentControlPrefix+"approve", "", ""); err != nil {
 		return fmt.Errorf("app: the agent is approved, but could not be told: %w", err)
@@ -263,11 +271,36 @@ func (s *Service) learnAgentSeal(guildID, actor, agent string) {
 		return
 	}
 	s.agentMu.Lock()
-	if s.takeSealLocked(s.agentsLocked(), guildID, agent) {
+	a := s.agentsLocked()
+	prev, had := a.sealed[guildID]
+	closed := ""
+	if s.takeSealLocked(a, guildID, agent) {
 		s.saveAgentSetting(agentSealedKey, s.agents.sealed)
+		if had && prev != "" && agent == "" {
+			closed = prev
+		}
 	}
 	s.agentMu.Unlock()
+	s.unmarkRevokedAgents(closed)
 	s.emitGuildUpdate() // a revoke on another device takes the agent off the list
+}
+
+// unmarkRevokedAgents takes this account's name off the marks of agents
+// whose seal was just closed on another device, once nothing here still
+// makes them ours. A mark re-signed here at admission before the seal came
+// (autoMarkBot) would otherwise outlive the revoke. If the close was a
+// re-pair whose new seal has not reached this device yet, the name drops
+// until a mark is re-signed: the safe way to be wrong.
+func (s *Service) unmarkRevokedAgents(agents ...string) {
+	for _, agent := range agents {
+		if agent == "" {
+			continue
+		}
+		if _, ours := s.ourAgent(agent); ours {
+			continue
+		}
+		s.markAgentInOwnGuilds(agent, false)
+	}
 }
 
 // Agents lists this account's agents, oldest first: the ones this device
@@ -444,18 +477,26 @@ func (s *Service) adoptAgentSeals(from peer.ID, seals map[string]string) {
 		return
 	}
 	s.agentMu.Lock()
-	defer s.agentMu.Unlock()
 	a := s.agentsLocked()
 	changed := false
+	var closed []string
 	for g, agent := range seals {
 		if g == "" || len(g) > 128 || len(agent) > 64 {
 			continue
 		}
-		changed = s.takeSealLocked(a, g, agent) || changed
+		prev, had := a.sealed[g]
+		if s.takeSealLocked(a, g, agent) {
+			changed = true
+			if had && prev != "" && agent == "" {
+				closed = append(closed, prev)
+			}
+		}
 	}
 	if changed {
 		s.saveAgentSetting(agentSealedKey, a.sealed)
 	}
+	s.agentMu.Unlock()
+	s.unmarkRevokedAgents(closed...)
 }
 
 // agentChannel is where an agent of ours takes its orders: its pairing DM.
@@ -491,7 +532,12 @@ func (s *Service) tellAgent(fingerprint, line string, private bool) error {
 //
 // The invite is a bearer code and stays in the pairing DM's history. That
 // history reaches only the DM's members, and the seal keeps those to the
-// agent and this account; a revoke deletes the join lines as well.
+// agent and this account; a revoke deletes the join lines as well. A code
+// holds no secret, only the guild and an address to ask at, so a hostile
+// agent can pass it on: a guild whose door is open admits whoever has it,
+// as it does for anyone a member tells. A guild that admits only whom it
+// invited should set its door to "invited" (docs/BOTS.md). The agent itself
+// cannot come back with it once revoked: a revoke kicks it (RevokeAgent).
 func (s *Service) AgentJoin(fingerprint, guildID string) error {
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
@@ -561,12 +607,19 @@ func (s *Service) SetAgentChannel(fingerprint, channelID, mode string) error {
 //   - the join lines in the pairing DM are deleted, and the agent is told,
 //     and a well-behaved one leaves its guilds and will not start again;
 //   - this device hides the pairing DM (kept, so an agent that is off reads
-//     the revoke line from history when it is back).
+//     the revoke line from history when it is back);
+//   - it is kicked from every guild where this account may remove members
+//     (kickRevokedAgent), so one that ignores the word reads nothing more
+//     there, and the kick's record keeps it from rejoining with an invite
+//     it still holds.
 //
-// It cannot remove a member from a guild: an agent that ignores the word
-// stays a plain bot where it is, until someone who may remove members does.
-// Nor can it touch a mark in a guild this account does not own; there the
-// agent never carried this account's name.
+// Every pairing DM sealed to it is closed, not only the one it pairs in
+// now: one left sealed to it would list it as ours again.
+//
+// Where this account may not remove members, an agent that ignores the
+// word stays a plain bot until someone who may does. Nor can a revoke touch
+// a mark in a guild this account does not own; there the agent never
+// carried this account's name.
 func (s *Service) RevokeAgent(fingerprint string) error {
 	gone, ok := s.ourAgent(fingerprint)
 	if !ok {
@@ -581,12 +634,21 @@ func (s *Service) RevokeAgent(fingerprint string) error {
 		}
 	}
 	s.saveAgentSetting(agentListKey, a.list)
+	pairings := []string{gone.Guild}
+	for g, agent := range a.sealed {
+		if agent == fingerprint && g != gone.Guild {
+			pairings = append(pairings, g)
+		}
+	}
 	s.agentMu.Unlock()
 
-	// The seal first: it is what tells the account's other devices the agent
-	// is no longer ours, before they see the plain marks.
-	s.sealAgentPairing(gone.Guild, "")
+	// The seals first: they are what tells the account's other devices the
+	// agent is no longer ours, before they see the plain marks.
+	for _, g := range pairings {
+		s.sealAgentPairing(g, "")
+	}
 	s.markAgentInOwnGuilds(fingerprint, false)
+	s.kickRevokedAgent(fingerprint)
 	s.deleteAgentJoinLines(gone.Channel)
 	_, err := s.SendMessage(gone.Channel, AgentControlPrefix+"revoke", "", "")
 	// Hidden, not dropped: an agent that is off reads the revoke line from
@@ -600,20 +662,46 @@ func (s *Service) RevokeAgent(fingerprint string) error {
 	return nil
 }
 
+// kickRevokedAgent removes a revoked agent from every guild it is in where
+// this account may remove members. A group DM is not a guild: there it is
+// one voice among people who chose it, and a hostile agent there reads only
+// what they say in front of it.
+func (s *Service) kickRevokedAgent(agent string) {
+	for _, g := range s.Guilds() {
+		if g.Kind != "" || !s.canManageMembers(g.ID) || !s.isGuildMember(g.ID, agent) {
+			continue
+		}
+		if err := s.KickMember(g.ID, agent, "agent revoked by its owner"); err != nil {
+			log.Printf("app: revoke: could not remove the agent from %s: %v", g.ID, err)
+		}
+	}
+}
+
 // deleteAgentJoinLines deletes this account's "join" lines from a pairing
 // DM: each holds a bearer invite to a guild.
 func (s *Service) deleteAgentJoinLines(channel string) {
-	msgs, err := s.Messages(channel, 500)
+	for _, id := range s.agentJoinLines(channel) {
+		_ = s.DeleteMessage(channel, id)
+	}
+}
+
+// agentJoinLines is this account's live "join" lines in a pairing DM, the
+// whole history of it: a join line older than any window would keep its
+// invite.
+func (s *Service) agentJoinLines(channel string) []string {
+	msgs, err := s.Messages(channel, 0)
 	if err != nil {
-		return
+		return nil
 	}
 	self := s.id.Fingerprint()
+	var out []string
 	for _, m := range msgs {
 		if !m.Deleted && strings.HasPrefix(m.Content, AgentControlPrefix+"join ") &&
 			accountFingerprintOf(m.Sender) == self {
-			_ = s.DeleteMessage(channel, m.ID)
+			out = append(out, m.ID)
 		}
 	}
+	return out
 }
 
 // CancelAgentInvite drops a pairing that was not approved: the DM it made is

@@ -26,10 +26,10 @@ import (
 // calls. history is what Messages returns: every message the test said.
 type fakeAgentService struct {
 	*fakeService
-	amu      sync.Mutex
-	history  []domain.Message
-	left     []string
-	joined   []string
+	amu     sync.Mutex
+	history []domain.Message
+	left    []string
+	joined  []string
 }
 
 func (f *fakeAgentService) Messages(channel string, limit int) ([]domain.Message, error) {
@@ -1020,4 +1020,27 @@ func privateTestDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// REVIEW-0028 F5: one owner device with a clock far ahead does not block
+// every later line. A refused line does not move the newest-line mark, and
+// an obeyed one moves it no further than the agent's own clock allows.
+func TestAgentFutureClockDoesNotBlockLaterLines(t *testing.T) {
+	future := time.Now().Add(365 * 24 * time.Hour)
+	line := func(id, content string) domain.Message {
+		return domain.Message{ID: id, ChannelID: "pairc", Sender: []byte("OWNER"), Content: content, Sent: future}
+	}
+	h := startAgent(t, agentConfig{Granted: true}, line("far1", "!agent no-such-verb"))
+	h.until("the far-future line to be refused", func() bool { return h.reacted("far1", "❌") })
+	if n := h.config().Newest; n != 0 {
+		t.Fatalf("a refused line moved the mark to %v", time.Unix(0, n))
+	}
+	id := h.say("pairc", "OWNER", "!agent allow g1 c2 owner")
+	h.until("a later allow to be obeyed", func() bool { return h.reacted(id, "✅") })
+
+	h = startAgent(t, agentConfig{Granted: true, Channels: map[string]string{"g1/c1": "anyone"}}, line("far2", "!agent deny g1 c1"))
+	h.until("the far-future deny to be obeyed", func() bool { return h.reacted("far2", "✅") })
+	if n := h.config().Newest; n > time.Now().Add(agentClockSkew).UnixNano() {
+		t.Fatalf("an obeyed line moved the mark past the agent's clock: %v", time.Unix(0, n))
+	}
 }
