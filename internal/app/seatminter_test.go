@@ -5,12 +5,27 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/crypto/mls"
 )
+
+// waitUntilf is waitUntil with a message made when it fails, so it can say
+// what the state was.
+func waitUntilf(t *testing.T, timeout time.Duration, cond func() bool, msg func() string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal(msg())
+}
 
 // countRemovals counts the leaf removals an engine commits.
 type countRemovals struct {
@@ -109,10 +124,15 @@ func TestOneOwnDeviceRemovesAFlaggedLeaf(t *testing.T) {
 	}, "setup: both own devices did not flag the leaf")
 	for _, s := range []*Service{desk, phone} {
 		s.markCaughtUp(g.ID)
-		if !s.mayDefendSeats(g.ID) {
-			t.Fatal("setup: an own device may not act")
-		}
 	}
+	// A device may act only in step with the group. Under load the desk can
+	// flag the leaf while it is still catching up (OutOfSync) and be in step
+	// a moment later: wait for that rather than ask once.
+	why := func(s *Service) string {
+		return fmt.Sprintf("manage=%v outOfSync=%v barred=%v evicted=%q", s.canManageMembers(g.ID), s.OutOfSync(g.ID), s.mintBarred(g.ID), s.EvictedFrom(g.ID))
+	}
+	waitUntilf(t, 30*time.Second, func() bool { return desk.mayDefendSeats(g.ID) && phone.mayDefendSeats(g.ID) },
+		func() string { return "setup: an own device may not act: desk " + why(desk) + "; phone " + why(phone) })
 	if n := removals.Load(); n != 0 {
 		t.Fatalf("setup: %d removals before the devices were let act", n)
 	}
