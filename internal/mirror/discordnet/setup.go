@@ -91,6 +91,9 @@ func probe(ctx context.Context, c prober) (Probe, error) {
 	return p, nil
 }
 
+// ErrUnauthorized: Discord refused the token (discord.ErrUnauthorized).
+var ErrUnauthorized = discord.ErrUnauthorized
+
 // ErrNotInServer: the bot is not in the server asked for.
 var ErrNotInServer = errors.New("discordnet: the bot is not in that server")
 
