@@ -778,15 +778,21 @@ type chronicleRequest struct {
 }
 
 // handleChronicleRequest serves a chunk from the local store; an empty response
-// means "don't have it". Ungated, for the reason set out in
-// internal/net/chronicle.go: the ciphertext is worthless without the manifest's
-// key, and the manifest is members-only.
-func (s *Service) handleChronicleRequest(_ context.Context, _ peer.ID, request []byte) ([]byte, error) {
+// means "don't have it", and a peer the page is not for gets the same answer.
+//
+// A page is served to members of a guild whose archive names it, as an
+// attachment is served to members of the guild its message is in (blobFor).
+// The ciphertext is worthless without the manifest's key, but a member who
+// was removed or banned still holds that key and every page id: without the
+// gate every remaining member went on serving them the archive, and any peer
+// holding an id could pull a megabyte a request from every device that kept
+// the page.
+func (s *Service) handleChronicleRequest(_ context.Context, from peer.ID, request []byte) ([]byte, error) {
 	var req chronicleRequest
 	if err := json.Unmarshal(request, &req); err != nil {
 		return []byte{}, nil
 	}
-	if !blobIDRe.MatchString(strings.TrimSpace(req.ChunkID)) {
+	if !blobIDRe.MatchString(req.ChunkID) || !s.chroniclePageFor(from, req.ChunkID) {
 		return []byte{}, nil
 	}
 	ct, ok, err := s.store.ChronicleChunk(req.ChunkID)
@@ -794,6 +800,75 @@ func (s *Service) handleChronicleRequest(_ context.Context, _ peer.ID, request [
 		return []byte{}, nil
 	}
 	return ct, nil
+}
+
+// chroniclePageFor reports whether the asking peer is a member of a guild
+// whose archive names the page.
+func (s *Service) chroniclePageFor(p peer.ID, chunkID string) bool {
+	fp := s.presence(p).Fingerprint
+	if fp == "" {
+		return false
+	}
+	s.mu.RLock()
+	guilds := make([]string, 0, len(s.guilds))
+	for id := range s.guilds {
+		guilds = append(guilds, id)
+	}
+	s.mu.RUnlock()
+	for _, g := range guilds {
+		if s.guildHasMember(g, fp) && s.guildNamesChunk(g, chunkID) {
+			return true
+		}
+	}
+	return false
+}
+
+// chronicleChunkIndex is the page ids each guild's manifests name, rebuilt
+// when the guild's set of manifests changes.
+type chronicleChunkIndex struct {
+	mu sync.Mutex
+	by map[string]*guildChunkSet
+}
+
+type guildChunkSet struct {
+	manifests string // the manifest ids the set was built from
+	chunks    map[string]bool
+}
+
+// guildNamesChunk reports whether a manifest held for the guild names the
+// page. A manifest the guild has replaced counts while it is held: a member
+// still reading the older archive is still a member.
+func (s *Service) guildNamesChunk(guildID, chunkID string) bool {
+	ids, err := s.store.ChronicleIDs(guildID)
+	if err != nil || len(ids) == 0 {
+		return false
+	}
+	key := strings.Join(ids, ",")
+	ix := &s.chunkIx
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	set := ix.by[guildID]
+	if set == nil || set.manifests != key {
+		rows, err := s.store.ChronicleManifests(guildID)
+		if err != nil {
+			return false
+		}
+		set = &guildChunkSet{manifests: key, chunks: map[string]bool{}}
+		for _, r := range rows {
+			m, err := decodeChronicleManifest(r.Raw)
+			if err != nil || m.GuildID != guildID {
+				continue
+			}
+			for _, c := range m.Chunks {
+				set.chunks[c.ID] = true
+			}
+		}
+		if ix.by == nil {
+			ix.by = map[string]*guildChunkSet{}
+		}
+		ix.by[guildID] = set
+	}
+	return set.chunks[chunkID]
 }
 
 // chronicleChunk resolves one chunk's ciphertext: local store, then connected

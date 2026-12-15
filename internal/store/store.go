@@ -4176,6 +4176,27 @@ func (s *Store) ChronicleManifests(guildID string) ([]ChronicleManifestRow, erro
 	return out, rows.Err()
 }
 
+// ChronicleIDs returns the ids of a guild's manifests, newest first, without
+// their bytes.
+func (s *Store) ChronicleIDs(guildID string) ([]string, error) {
+	rows, err := s.rd().Query(
+		`SELECT chronicle_id FROM chronicle_manifests
+		  WHERE guild_id = ? ORDER BY created DESC, chronicle_id ASC`, guildID)
+	if err != nil {
+		return nil, fmt.Errorf("store: chronicle ids: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // SaveChronicleChunk stores one sealed chunk. pinned marks it exempt from the
 // cache ceiling; an already-pinned chunk stays pinned, so a peer fetching a
 // page of the archive it imported itself cannot demote its own copy.

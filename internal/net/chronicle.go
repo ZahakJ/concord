@@ -30,13 +30,14 @@ import (
 // the life of the process — and unlike an image, nobody is watching a background
 // history fetch closely enough to notice it never returned.
 //
-// Serving is ungated, exactly as attachments are. A chunk is secretbox
+// Serving is gated above this layer, as attachments are: the responder answers
+// members of a guild whose archive names the page and tells everyone else it
+// does not hold it (app, handleChronicleRequest). A chunk is secretbox
 // ciphertext whose key lives only in the chronicle manifest, and the manifest
-// only ever travels MLS-encrypted inside guild gossip and history sync. The
-// bytes are therefore useless to anyone who is not already a member, and the
-// chunk id is an unguessable 256-bit capability. Gating the serve would buy
-// nothing and would cost the property that makes this work at all: every member
-// who has ever read a page of the archive becomes a source for it.
+// only ever travels MLS-encrypted inside guild gossip and history sync, so the
+// bytes are useless to anyone who was never a member; the gate is for those
+// who were, and for the megabyte each answer costs. Every member who has read
+// a page of the archive is still a source for it to every other member.
 const chronicleProtocol protocol.ID = "/concord/chronicle/1.0.0"
 
 // maxChronicleRequest bounds the request frame (a tiny JSON chunk-id lookup).
