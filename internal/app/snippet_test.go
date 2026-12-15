@@ -99,6 +99,7 @@ func TestSnippetFlattensTheSameWayTheClientDoes(t *testing.T) {
 		},
 		{"a send effect is not the message", "[fx](concord://fx/v1/confetti) we shipped", "we shipped"},
 		{"a disappearing timer is not the message", "[eph](concord://eph/v1/1234567890) burn after reading", "burn after reading"},
+		{"a forward is the words it carries", "[fwd](concord://fwd/v1/eyJuIjoiQW1pbmEiLCJ0IjoxfQ)\nsee you at noon", "see you at noon"},
 		{"snake_case survives", "call read_all_rows now", "call read_all_rows now"},
 		{"newlines collapse", "one\n\ntwo\nthree", "one two three"},
 		{
