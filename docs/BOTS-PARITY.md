@@ -124,6 +124,15 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `DiscardHeld` | `call` |
 | `DiscardMailboxRecord` | `call` |
 | `DiscardStagedFile` | `attach` |
+| `DiscordConnectLine` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
+| `DiscordConnectRemote` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
+| `DiscordHostBegin` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
+| `DiscordHostCheck` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
+| `DiscordHostConnect` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
+| `DiscordHostKeep` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
+| `DiscordHostRooms` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
+| `DiscordHostServers` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
+| `DiscordHostStatus` | human only: a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard |
 | `DismissSeatNotices` | human only: linking and unlinking this account's devices; one bot is one device |
 | `DoorOriginalGone` | `call` |
 | `DoorTakeAdmitFromRoles` | `call` |
