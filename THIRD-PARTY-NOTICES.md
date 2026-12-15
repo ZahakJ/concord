@@ -147,6 +147,22 @@ come from. No family in the set declares a Reserved Font Name.
     therefore weaker only for those not-yet-delivered messages, exactly as
     RFC 9420 §9.2 allows for out-of-order delivery. Test:
     `client_outoforder_test.go`.
+  - `secrettree/secret_tree.go`, `group/state.go`, `schedule/state.go` and
+    the five places a group builds its secret tree: the deletion schedule of
+    RFC 9420 §9.2. Upstream keeps `encryption_secret` and every derived
+    `leaf_secret` for the whole epoch, in memory and in the stored state
+    (in the tree, in each leaf's state and again in the epoch secrets), so
+    the stored state of a group opens every message of its current epoch,
+    read or not. Now a node's secret is deleted when its two children are
+    derived, a `leaf_secret` when its two ratchet roots are, and
+    `encryption_secret` is no longer written with the epoch secrets. The
+    stored tree holds the subtrees nobody has sent from yet (`nodes`), an
+    epoch name (`epoch_id`, a hash) and each sender's ratchet at its current
+    generation. A state in the older form is converted when it is loaded and
+    written without its root at the next save; a build from before this
+    change cannot load the newer form. Tests:
+    `internal/crypto/mls/forwardsecrecy_test.go`,
+    `secrettree/deletion_test.go`. Intended to go upstream.
   - Removed `interop/server` and `interop/testrunner` (upstream's cross-library
     interop harness, which Concord does not build).
 

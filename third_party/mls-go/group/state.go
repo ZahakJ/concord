@@ -210,7 +210,6 @@ func UnmarshalGroupState(data []byte) (*Group, error) {
 	if state.EpochSecrets != nil {
 		epochSecrets = &schedule.EpochSecrets{
 			SenderDataSecret:     ciphersuite.NewSecret(state.EpochSecrets.SenderDataSecret),
-			EncryptionSecret:     ciphersuite.NewSecret(state.EpochSecrets.EncryptionSecret),
 			ExporterSecret:       ciphersuite.NewSecret(state.EpochSecrets.ExporterSecret),
 			AuthenticationSecret: ciphersuite.NewSecret(state.EpochSecrets.AuthenticationSecret),
 			ConfirmationKey:      ciphersuite.NewSecret(state.EpochSecrets.ConfirmationKey),
@@ -221,6 +220,12 @@ func UnmarshalGroupState(data []byte) (*Group, error) {
 		}
 	}
 
+	// A state written before the secret tree was stored, or before the
+	// deletion schedule, carries encryption_secret; nothing written now does.
+	if epochSecrets != nil && len(state.EpochSecrets.EncryptionSecret) > 0 && state.SecretTree == nil {
+		epochSecrets.EncryptionSecret = ciphersuite.NewSecret(state.EpochSecrets.EncryptionSecret)
+	}
+
 	var st *secrettree.Tree
 	switch {
 	case state.SecretTree != nil:
@@ -229,7 +234,7 @@ func UnmarshalGroupState(data []byte) (*Group, error) {
 			return nil, fmt.Errorf("restoring secret tree: %w", err)
 		}
 	case epochSecrets != nil && epochSecrets.EncryptionSecret != nil:
-		st, err = secrettree.NewTree(epochSecrets.EncryptionSecret, tree.NumLeaves, cs)
+		st, err = newSecretTree(epochSecrets, tree.NumLeaves, cs)
 		if err != nil {
 			return nil, fmt.Errorf("recreating secret tree: %w", err)
 		}
@@ -367,4 +372,17 @@ func (g *Group) ValidateRestoredState() error {
 	}
 
 	return nil
+}
+
+// newSecretTree builds an epoch's secret tree from the epoch's secrets. The
+// tree takes its own copy of encryption_secret and deletes it as soon as a
+// leaf is derived from it (RFC 9420 §9.2; Concord change, see
+// secrettree.Tree). The copy in the epoch secrets is never written to storage
+// (schedule.EpochSecrets.MarshalData) and is not restored from it, so it lives
+// only as long as the Group value the commit or welcome was processed in.
+func newSecretTree(es *schedule.EpochSecrets, leaves uint32, cs ciphersuite.CipherSuite) (*secrettree.Tree, error) {
+	if es == nil {
+		return nil, fmt.Errorf("epoch secrets are nil")
+	}
+	return secrettree.NewTree(es.EncryptionSecret, leaves, cs)
 }

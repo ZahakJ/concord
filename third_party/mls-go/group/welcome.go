@@ -11,7 +11,6 @@ import (
 	"github.com/thomas-vilte/mls-go/internal/tls"
 	"github.com/thomas-vilte/mls-go/keypackages"
 	"github.com/thomas-vilte/mls-go/schedule"
-	"github.com/thomas-vilte/mls-go/secrettree"
 	"github.com/thomas-vilte/mls-go/treesync"
 )
 
@@ -1057,7 +1056,7 @@ func JoinFromWelcomeWithContext(
 		}
 	}
 
-	group.secretTree, err = secrettree.NewTree(epochSecrets.EncryptionSecret, ratchetTree.NumLeaves, welcome.CipherSuite)
+	group.secretTree, err = newSecretTree(epochSecrets, ratchetTree.NumLeaves, welcome.CipherSuite)
 	if err != nil {
 		return nil, fmt.Errorf("initializing secret tree: %w", err)
 	}

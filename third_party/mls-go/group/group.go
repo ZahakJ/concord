@@ -577,7 +577,7 @@ func NewGroup(
 	}
 
 	// Initialize secret tree
-	group.secretTree, err = secrettree.NewTree(epochSecrets.EncryptionSecret, 1, group.cipherSuite)
+	group.secretTree, err = newSecretTree(epochSecrets, 1, group.cipherSuite)
 	if err != nil {
 		return nil, fmt.Errorf("initializing secret tree: %w", err)
 	}
@@ -2304,7 +2304,7 @@ func (g *Group) MergeCommit(stagedCommit *StagedCommit) error {
 	g.keySchedule = schedule.NewKeySchedule(g.cipherSuite, g.epochSecrets.InitSecret)
 
 	// Update secret tree for new epoch
-	g.secretTree, err = secrettree.NewTree(g.epochSecrets.EncryptionSecret, g.ratchetTree.NumLeaves, g.cipherSuite)
+	g.secretTree, err = newSecretTree(g.epochSecrets, g.ratchetTree.NumLeaves, g.cipherSuite)
 	if err != nil {
 		return fmt.Errorf("updating secret tree: %w", err)
 	}
@@ -2917,7 +2917,7 @@ func NewGroupFromReInit(
 		extensionHandlers:     cfg.extensionHandlers,
 	}
 	group.cachedPsks[string(reInit.GroupID)] = resumptionSecret.AsSlice()
-	group.secretTree, err = secrettree.NewTree(epochSecrets.EncryptionSecret, ratchetTree.NumLeaves, cs)
+	group.secretTree, err = newSecretTree(epochSecrets, ratchetTree.NumLeaves, cs)
 	if err != nil {
 		return nil, fmt.Errorf("initializing secret tree: %w", err)
 	}
