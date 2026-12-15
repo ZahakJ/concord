@@ -1,4 +1,5 @@
-// sounds.js — tiny synthesized UI chimes (no audio files). One shared
+// sounds.js — tiny synthesized UI chimes, and the voice room's soundboard
+// (the only sounds here that are files: see SOUNDBOARD below). One shared
 // AudioContext, created lazily on first use and primed by the session's first
 // gesture; withAudio() below waits for it to actually start rather than
 // scheduling into a stopped clock. Muteable, persisted in localStorage. The
@@ -803,19 +804,119 @@ export function playArrive() {
 }
 
 // ---- the voice-room soundboard ----
-// Six effects built from oscillators and noise, honoring the file's vow: there
-// are no audio files in this app and there must not be. On the wire a
-// soundboard press is a ~30-byte trigger on the room's voice topic; every
-// client synthesizes the sound LOCALLY from the same recipe — nothing to
-// download, nothing to cache, and an airhorn arrives as fast as a heartbeat.
+// Ten effects. On the wire a soundboard press is a ~30-byte trigger on the
+// room's voice topic carrying one of these ids; every client plays the sound
+// from its OWN copy — nothing is downloaded from the presser, nothing is
+// fetched from anywhere, and an airhorn arrives as fast as a heartbeat.
+//
+// Each sound is a short Ogg Opus file bundled with the app (about 140 KB for
+// all ten), rendered offline by scripts/soundboard/make.py from physical and
+// spectral models: membranes and snare wires, a cymbal wash, a diaphragm horn,
+// a plunger-muted trombone, a crowd of individual clappers, formant voices.
+// The oscillator recipes further down are what the board used to be; they
+// stay as the fallback for an engine that cannot decode Opus (WebKitGTK
+// without the GStreamer opus plugin, an old Safari), so a press there is the
+// old sound rather than silence.
+//
+// `icon` names a glyph in Icon.svelte. No emoji: the board is chrome.
 export const SOUNDBOARD = [
-  { id: "airhorn", name: "Airhorn", emoji: "📯" },
-  { id: "drumroll", name: "Drumroll", emoji: "🥁" },
-  { id: "rimshot", name: "Ba dum tss", emoji: "🪘" },
-  { id: "trombone", name: "Sad trombone", emoji: "🎺" },
-  { id: "applause", name: "Applause", emoji: "👏" },
-  { id: "crickets", name: "Crickets", emoji: "🦗" },
+  { id: "airhorn", name: "Airhorn", icon: "sfxAirhorn" },
+  { id: "drumroll", name: "Drumroll", icon: "sfxDrum" },
+  { id: "rimshot", name: "Ba dum tss", icon: "sfxRimshot" },
+  { id: "trombone", name: "Sad trombone", icon: "sfxTrombone" },
+  { id: "applause", name: "Applause", icon: "sfxApplause" },
+  { id: "crickets", name: "Crickets", icon: "sfxCrickets" },
+  { id: "crash", name: "Cymbal crash", icon: "sfxCymbal" },
+  { id: "slowclap", name: "Slow clap", icon: "sfxSlowClap" },
+  { id: "dun", name: "Dun dun dunnn", icon: "sfxDun" },
+  { id: "ooh", name: "Ooh", icon: "sfxOoh" },
 ];
+
+// The bundled file for every id above. Static `new URL(..., import.meta.url)`
+// so the bundler copies each file into the build and rewrites the URL; the
+// app fetches it from its own origin, never the network.
+export const SFX_FILES = {
+  airhorn: new URL("../assets/soundboard/airhorn.ogg", import.meta.url).href,
+  drumroll: new URL("../assets/soundboard/drumroll.ogg", import.meta.url).href,
+  rimshot: new URL("../assets/soundboard/rimshot.ogg", import.meta.url).href,
+  trombone: new URL("../assets/soundboard/trombone.ogg", import.meta.url).href,
+  applause: new URL("../assets/soundboard/applause.ogg", import.meta.url).href,
+  crickets: new URL("../assets/soundboard/crickets.ogg", import.meta.url).href,
+  crash: new URL("../assets/soundboard/crash.ogg", import.meta.url).href,
+  slowclap: new URL("../assets/soundboard/slowclap.ogg", import.meta.url).href,
+  dun: new URL("../assets/soundboard/dun.ogg", import.meta.url).href,
+  ooh: new URL("../assets/soundboard/ooh.ogg", import.meta.url).href,
+};
+
+// Decoded buffers, and what each id came to: an AudioBuffer, or false for a
+// file this engine will not decode. A failure is remembered, so a machine
+// without Opus pays for the attempt once and synthesizes from then on.
+const sfxBuffers = new Map();
+const sfxLoading = new Map();
+// How long a decode may take before the press gives up on it and synthesizes.
+// Some WebKitGTK builds never settle decodeAudioData for a codec they lack.
+const SFX_DECODE_MS = 2500;
+
+// decodeAudioData's promise form is missing from older WebKit; the callback
+// form works everywhere, so take whichever answers first.
+function decodeWith(ac, bytes) {
+  return new Promise((res, rej) => {
+    const p = ac.decodeAudioData(bytes, res, rej);
+    if (p && typeof p.then === "function") p.then(res, rej);
+  });
+}
+
+function loadSfx(ac, id) {
+  if (sfxBuffers.has(id)) return Promise.resolve(sfxBuffers.get(id));
+  if (sfxLoading.has(id)) return sfxLoading.get(id);
+  const url = own(SFX_FILES, id);
+  const p = new Promise((resolve) => {
+    let settled = false;
+    const done = (buf) => {
+      if (settled) return;
+      settled = true;
+      sfxBuffers.set(id, buf || false);
+      sfxLoading.delete(id);
+      resolve(buf || false);
+    };
+    if (!url || typeof fetch !== "function") return done(false);
+    const timer = setTimeout(() => done(false), SFX_DECODE_MS);
+    fetch(url)
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+      .then((bytes) => decodeWith(ac, bytes))
+      .then(
+        (buf) => {
+          // What e2e reads to tell which file played.
+          if (buf) buf.concordSfx = id;
+          clearTimeout(timer);
+          done(buf && buf.length ? buf : false);
+        },
+        () => {
+          clearTimeout(timer);
+          done(false);
+        },
+      );
+  });
+  sfxLoading.set(id, p);
+  return p;
+}
+
+// preloadSoundboard decodes every bundled sound ahead of the first press, so
+// the first airhorn is not late by a fetch and a decode. Called when the
+// board opens; safe to call again.
+export function preloadSoundboard() {
+  if (!enabled || !boardOn) return;
+  const ac = audio();
+  if (!ac) return;
+  for (const s of SOUNDBOARD) loadSfx(ac, s.id);
+}
+
+function startSfx(ac, buf) {
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  src.connect(master(ac));
+  src.start();
+}
 
 // A noise burst through a bandpass — the grain applause, drums and cymbals
 // are all made of. peak is pre-compressor; keep these modest.
@@ -906,14 +1007,58 @@ const SFX = {
       }
     }
   },
+  // The four below exist only as the fallback for the bundled files; they are
+  // sketches of the real thing, not substitutes for it.
+  crash(ac) {
+    const bus = roomBus(ac, { seconds: 1.2, decay: 2.2, wet: 0.2, damp: 6000, level: 0.8 });
+    noiseHit(ac, bus, 0, 0.35, 3200, 0.6, 0.06);
+    noiseHit(ac, bus, 0, 1.9, 7000, 0.5, 0.07);
+  },
+  slowclap(ac) {
+    const bus = roomBus(ac, { seconds: 2.2, decay: 2.6, wet: 0.55, damp: 2600, level: 0.8 });
+    for (const t of [0, 0.95, 1.85, 2.72]) noiseHit(ac, bus, t, 0.07, 1100, 1.3, 0.09);
+  },
+  dun(ac) {
+    const bus = roomBus(ac, { seconds: 1.8, decay: 2.4, wet: 0.3, damp: 2400, level: 0.6 });
+    for (const t of [0, 0.42]) {
+      thump(ac, bus, t, 110, 60, 0.12);
+      for (const f of [130.81, 196.0]) slide(ac, bus, "sawtooth", f, f, t, 0.26, 0.03);
+    }
+    thump(ac, bus, 0.9, 105, 55, 0.14);
+    for (const f of [123.47, 174.61]) slide(ac, bus, "sawtooth", f, f * 0.995, 0.9, 2.0, 0.035);
+  },
+  ooh(ac) {
+    const bus = roomBus(ac, { seconds: 1.2, decay: 2.2, wet: 0.3, damp: 2000, level: 0.6 });
+    for (const [f, at] of [
+      [150, 0],
+      [196, 0.03],
+      [240, 0.06],
+    ]) {
+      slide(ac, bus, "triangle", f, f * 1.4, at, 0.42, 0.03);
+      slide(ac, bus, "triangle", f * 1.4, f * 0.85, at + 0.4, 1.3, 0.03);
+    }
+  },
 };
 
-// playSfx renders one soundboard effect. Rides the global sound mute like
-// every other chime; rate limiting and per-sender gates live with the caller
+// playSfx plays one soundboard effect: the bundled file, or — where this
+// engine cannot decode it — the synthesized recipe of the same name. Rides the
+// global sound mute, the soundboard's own switch and the master volume like
+// every other sound; rate limiting and per-sender gates live with the caller
 // (lib/state.svelte.js), which knows who pressed it.
 export function playSfx(id) {
   if (!enabled || !boardOn) return;
-  withAudio((ac) => own(SFX, id)?.(ac));
+  const synth = own(SFX, id);
+  if (typeof synth !== "function") return;
+  withAudio((ac) => {
+    const buf = sfxBuffers.get(id);
+    if (buf) return startSfx(ac, buf);
+    if (buf === false) return synth(ac);
+    loadSfx(ac, id).then((b) => {
+      if (ctx !== ac || ac.state !== "running") return;
+      if (b) startSfx(ac, b);
+      else synth(ac);
+    });
+  });
 }
 
 // Whether an id names one of the built-in effects above.
@@ -1037,8 +1182,7 @@ export function playSfxTrigger(target) {
 }
 
 // Easter egg: the home button's logo is a Concorde, so hammering it flies one
-// past you. Synthesized like everything else here — there are no audio files in
-// this app and there must not be.
+// past you. Synthesized like every chime here.
 //
 // It obeys the mute, and used to claim not to. The claim was that eight
 // deliberate clicks are a request for sound and staying silent there looks like

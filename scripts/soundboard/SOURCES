@@ -1,0 +1,34 @@
+Concord's soundboard (frontend/src/assets/soundboard/*.ogg)
+
+Every file is original. Each was synthesized from scratch by make.py in this
+directory and nothing else went into it: no recordings, no samples, no sample
+packs, no other application's sounds. None was modelled on a particular
+recording; each is a model of the instrument or event itself.
+
+  airhorn    harmonic pulse source with pressure-driven pitch, soft clipping,
+             peaking-EQ horn resonances, pitch-synchronous breath noise
+  drumroll   snare: inharmonic membrane modes with tension pitch-drop, wire
+             noise, stick transient; double-stroke roll; kick; crash cymbal
+  rimshot    two toms (membrane modes), kick, a choked crash cymbal
+  trombone   additive brass whose brightness follows loudness, filtered per
+             harmonic by a moving resonant lowpass (the plunger), vibrato
+  applause   40 clappers, each a noise burst rung through its own hand-cavity
+             resonance, with its own tempo, distance and stopping time
+  crickets   pulsed 4-5 kHz tones with a downward glide, three animals
+  crash      STFT-shaped noise wash with per-band decay and bloom, plus a few
+             hundred seeded inharmonic partials
+  slowclap   four claps (as in applause) in a long convolution hall
+  dun        brass and bowed-string additive voices in octaves, timpani modes,
+             timpani roll and cymbal swell
+  ooh        26 formant voices (additive harmonics under a vowel envelope that
+             moves from oo to oh), with jitter, breath and pitch contours
+
+Rooms are convolutions with seeded noise decaying at a frequency-dependent
+rate. All randomness is seeded, so the output is deterministic up to the
+Opus encoder.
+
+To regenerate (numpy, scipy, and ffmpeg built with libopus):
+
+    python3 scripts/soundboard/make.py
+
+The sounds are released under the same license as the rest of this repository.

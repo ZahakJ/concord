@@ -61,8 +61,9 @@ Concord ships stories, a soundboard, a meme editor, polls, events, calendars,
 more than twenty themes and a game collection for your profile. It is not a
 minimal application. It is a self-contained one: one binary, no external
 services, no runtime fetches by default, no account database. Features are built
-to hold that line rather than trimmed to avoid testing it. The soundboard
-synthesizes its sounds from oscillators instead of shipping audio files. Emoji
+to hold that line rather than trimmed to avoid testing it. The soundboard's
+sounds are compiled in too: short Opus files rendered from physical models by
+a script in the repository, played from the app's own bundle. Emoji
 and typefaces are compiled in rather than requested from a CDN. Story
 backgrounds are drawn presets, not stock images pulled down on demand.
 

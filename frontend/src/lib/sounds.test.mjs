@@ -30,7 +30,7 @@ globalThis.localStorage = {
 
 let log;
 function reset() {
-  log = { osc: [], noise: 0, gains: [], freqs: [], connectedToDestination: 0 };
+  log = { osc: [], noise: 0, sources: [], gains: [], freqs: [], connectedToDestination: 0, fetched: [] };
 }
 reset();
 
@@ -76,7 +76,23 @@ class FakeContext {
   }
   createBufferSource() {
     log.noise++;
-    return this._node({ buffer: null, start: () => {}, stop: () => {} });
+    const n = this._node({ buffer: null, started: false, stop: () => {} });
+    n.start = () => (n.started = true);
+    n.connect = (t) => ((n.to = t), t);
+    log.sources.push(n);
+    return n;
+  }
+  // The soundboard's bundled files. `decodeMode` is the engine: "ok" decodes,
+  // "fail" refuses (no Opus in this WebKitGTK), "hang" never answers.
+  decodeAudioData(bytes, ok, err) {
+    const p =
+      decodeMode === "ok"
+        ? Promise.resolve({ length: 4800, duration: 0.1, sampleRate: 48000 })
+        : decodeMode === "fail"
+          ? Promise.reject(new DOMException("Unable to decode audio data", "EncodingError"))
+          : new Promise(() => {});
+    p.then(ok, err);
+    return p;
   }
   createBiquadFilter() {
     return this._node({ type: "lowpass", frequency: { value: 0 }, Q: { value: 0 } });
@@ -107,7 +123,17 @@ class FakeContext {
 
 globalThis.window = { AudioContext: FakeContext };
 
-const { playRecipe, playSfxTrigger, soundboardEnabled, setSoundboardEnabled, SOUNDBOARD } = await import("./sounds.js");
+// The app fetches its own bundled files; here, the bytes are whatever the
+// fake decoder is told to make of them.
+let decodeMode = "ok";
+globalThis.fetch = async (url) => {
+  log.fetched.push(String(url));
+  return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
+};
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+const { playRecipe, playSfxTrigger, soundboardEnabled, setSoundboardEnabled, SOUNDBOARD, SFX_FILES, isBuiltinSfx, setSoundVolume } =
+  await import("./sounds.js");
 
 const peakGain = () => Math.max(0, ...log.gains.flat());
 // playRecipe refuses a second sound inside 220ms so a room full of people
@@ -183,8 +209,22 @@ check("…and builds no graph", log.osc.length + log.noise, 0);
 // safety story — which is also exactly what a client one build behind does
 // with a recipe payload it has never seen.
 reset();
+setSoundVolume(0.4);
 playSfxTrigger("airhorn");
-check("a built-in id renders", log.osc.length > 0, true);
+await tick();
+{
+  const played = log.sources.filter((n) => n.started && n.buffer && n.buffer.length === 4800);
+  check("a built-in id plays its bundled file", played.length, 1);
+  check("…fetched from the app's own bundle", log.fetched.length === 1 && log.fetched[0].endsWith("/airhorn.ogg"), true);
+  check("…tagged with its id for e2e", played[0]?.buffer?.concordSfx, "airhorn");
+  check("…and not the synthesized fallback", log.osc.length, 0);
+  // Through the master gain, so the volume slider means what it says.
+  check("the file plays through the master volume", played[0]?.to?.gain?.value, 0.4);
+  setSoundVolume(1);
+}
+reset();
+playSfxTrigger("airhorn");
+check("a decoded file plays at once on the next press, without fetching again", [log.sources.filter((n) => n.started).length, log.fetched.length], [1, 0]);
 check("the built-in table is the one the UI shows", SOUNDBOARD.map((s) => s.id).includes("airhorn"), true);
 
 await settle();
@@ -225,7 +265,8 @@ check("muted, a press plays nothing", playRecipe(STARTER_SHELF[0]), false);
 check("…and builds no graph", log.osc.length + log.noise, 0);
 reset();
 playSfxTrigger("airhorn");
-check("muted, a built-in plays nothing either", log.osc.length, 0);
+check("muted, a built-in plays nothing either", log.osc.length + log.sources.filter((n) => n.started).length, 0);
+check("…and fetches nothing", log.fetched.length, 0);
 reset();
 check("the studio's own preview still plays while muted", playRecipe(STARTER_SHELF[0], { force: true }), true);
 setSoundboardEnabled(true);
@@ -328,6 +369,69 @@ check("…and plays again once the window has passed", playRecipe(STARTER_SHELF[
   check("garbage is full volume", m.parseVolume("loud"), 1);
   check("out of range is full volume", m.parseVolume("7"), 1);
 }
+
+// ---- the bundled soundboard ------------------------------------------------
+//
+// Every built-in maps to a real file: Ogg Opus, mono, inside the size budget;
+// and every built-in also has a synthesized recipe to fall back on, and an
+// SVG glyph rather than an emoji.
+{
+  const fs = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const BUDGET = 200 * 1024;
+  const iconSrc = fs.readFileSync(new URL("../Icon.svelte", import.meta.url), "utf8");
+  let total = 0;
+  check("ten built-ins", SOUNDBOARD.length, 10);
+  check("ids are distinct", new Set(SOUNDBOARD.map((s) => s.id)).size, SOUNDBOARD.length);
+  check("every file belongs to a built-in", Object.keys(SFX_FILES).sort(), SOUNDBOARD.map((s) => s.id).sort());
+  for (const s of SOUNDBOARD) {
+    const url = SFX_FILES[s.id];
+    check(`${s.id}: has a file`, typeof url, "string");
+    if (typeof url !== "string") continue;
+    const path = fileURLToPath(url);
+    check(`${s.id}: the file exists`, fs.existsSync(path), true);
+    if (!fs.existsSync(path)) continue;
+    const b = fs.readFileSync(path);
+    total += b.length;
+    check(`${s.id}: is an Ogg stream`, b.subarray(0, 4).toString("latin1"), "OggS");
+    const head = b.indexOf("OpusHead");
+    check(`${s.id}: carries Opus`, head > 0, true);
+    check(`${s.id}: is mono`, b[head + 9], 1);
+    check(`${s.id}: is short`, b.length < 32 * 1024, true);
+    check(`${s.id}: has a synthesized fallback`, isBuiltinSfx(s.id), true);
+    check(`${s.id}: wears an SVG glyph`, typeof s.icon === "string" && iconSrc.includes(`\n    ${s.icon}: "`), true);
+    check(`${s.id}: wears no emoji`, /\p{Extended_Pictographic}/u.test(JSON.stringify(s)), false);
+  }
+  console.log(`sounds.js: ${SOUNDBOARD.length} bundled soundboard files, ${total} bytes of a ${BUDGET}-byte budget`);
+  check("the soundboard fits its size budget", total <= BUDGET, true);
+}
+
+// ---- an engine that cannot decode Opus --------------------------------------
+//
+// Some WebKitGTK builds ship without the GStreamer opus plugin, and older
+// Safari has no Opus at all. A press there must be the synthesized sound, not
+// silence; the failure is remembered, so the second press does not try again.
+for (const mode of ["fail", "hang"]) {
+  decodeMode = mode;
+  globalThis.window = { AudioContext: FakeContext };
+  const m = await import(`./sounds.js?decode=${mode}`);
+  reset();
+  m.playSfxTrigger("drumroll");
+  await tick(mode === "hang" ? 2700 : 0);
+  check(`decode ${mode}: the press falls back to synthesis`, log.osc.length + log.noise > 0, true);
+  check(`decode ${mode}: no file plays`, log.sources.some((n) => n.started && n.buffer && n.buffer.length === 4800), false);
+  reset();
+  await tick(1100);
+  m.playSfxTrigger("drumroll");
+  check(`decode ${mode}: the next press synthesizes at once`, log.osc.length + log.noise > 0, true);
+  check(`decode ${mode}: …without fetching again`, log.fetched.length, 0);
+  // A new id is its own attempt: one file failing says nothing about another.
+  reset();
+  m.playSfxTrigger("ooh");
+  await tick(mode === "hang" ? 2700 : 0);
+  check(`decode ${mode}: every built-in has a fallback that builds a graph`, log.osc.length + log.noise > 0, true);
+}
+decodeMode = "ok";
 
 if (failures) {
   console.error(`\n${failures} sounds test(s) failed`);

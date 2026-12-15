@@ -112,21 +112,17 @@ check("a non-ASCII name survives", decodeRecipe(encodeRecipe(with_({ name: "طَ
   );
   check("a sound is tens of bytes, not thousands", Math.max(...bytes) < 64, true);
   check("names are distinct", new Set(STARTER_SHELF.map((p) => p.name)).size, STARTER_SHELF.length);
-  // The voice room draws the six built-ins and the shelf on ONE board, so a
-  // starter sound that borrows a built-in's name or its face is two chips that
-  // cannot be told apart — which is exactly what shipped: a second "Drumroll"
-  // wearing the same drum, and a "Womp" wearing the trombone that already
-  // belonged to "Sad trombone".
-  const builtinNames = new Set(SOUNDBOARD.map((s) => s.name));
-  const builtinGlyphs = new Set(SOUNDBOARD.map((s) => s.emoji));
+  // The voice room draws the built-ins and the shelf on ONE board, so a
+  // starter sound that borrows a built-in's name is two chips that cannot be
+  // told apart — which is exactly what shipped: a second "Drumroll", and a
+  // "Womp" wearing the trombone that already belonged to "Sad trombone". The
+  // built-ins now wear SVG glyphs and the shelf its emoji, so the faces can no
+  // longer collide; the names still can.
+  const builtinNames = new Set(SOUNDBOARD.map((s) => s.name.toLowerCase()));
   for (const p of STARTER_SHELF) {
-    check(`starter "${p.name}" does not reuse a built-in's name`, builtinNames.has(p.name), false);
-    check(
-      `starter "${p.name}" does not reuse a built-in's face`,
-      builtinGlyphs.has(recipeGlyph(p)),
-      false,
-    );
+    check(`starter "${p.name}" does not reuse a built-in's name`, builtinNames.has(p.name.toLowerCase()), false);
   }
+  check("built-ins wear no emoji face", SOUNDBOARD.some((s) => "emoji" in s), false);
 }
 
 // ---- the token wrapper ------------------------------------------------------

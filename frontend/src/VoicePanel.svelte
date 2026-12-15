@@ -52,14 +52,14 @@
   import { bindStream } from "./lib/bindstream.js";
   import { setWatchedShare } from "./lib/callwatch.svelte.js";
   import { haptic, longpress } from "./lib/touch.js";
-  import { SOUNDBOARD, playSfx, playRecipe } from "./lib/sounds.js";
+  import { SOUNDBOARD, playSfx, playRecipe, preloadSoundboard } from "./lib/sounds.js";
   import { recipeGlyph } from "./lib/sfxrecipe.js";
   import { shelfSounds } from "./lib/soundshelf.svelte.js";
   import { splitStatus } from "./lib/presence.js";
 
   // Soundboard: play locally on press (instant feedback), gossip a ~30-byte
-  // "sfx" trigger on the room's voice topic — every peer synthesizes the same
-  // recipe locally (lib/sounds.js). Own presses rate-limit to match the
+  // "sfx" trigger on the room's voice topic — every peer plays its own bundled
+  // copy of the same sound (lib/sounds.js). Own presses rate-limit to match the
   // receive-side gate, so what you hear is what the room hears.
   //
   // Two kinds of button, one trigger. A built-in press puts its ID on the wire
@@ -120,7 +120,8 @@
     api.signalCall(chId, "sfx", s.payload).catch(() => {});
   }
 
-  // 1-6 fire the six built-ins while the board is open. A soundboard you have
+  // 1-9 and 0 fire the ten built-ins while the board is open, in keyboard
+  // order (0 is the tenth key, so it is the tenth sound). A soundboard you have
   // to aim at is a soundboard you use once; the whole point of an airhorn is
   // that it arrives on the beat.
   //
@@ -132,13 +133,17 @@
   let boardEl = $state(null);
   $effect(() => {
     if (sfxOpen && boardEl) boardEl.querySelector(".sfx")?.focus();
+    // Decode the bundled sounds while the board is open, before the first
+    // press needs them.
+    if (sfxOpen) preloadSoundboard();
   });
   function sfxKey(e) {
     if (!sfxOpen || e.altKey || e.ctrlKey || e.metaKey) return;
     const t = e.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-    const n = Number(e.key);
-    if (!Number.isInteger(n) || n < 1 || n > SOUNDBOARD.length) return;
+    if (!/^[0-9]$/.test(e.key)) return;
+    const n = e.key === "0" ? 10 : Number(e.key);
+    if (n > SOUNDBOARD.length) return;
     e.preventDefault();
     pressSfx(SOUNDBOARD[n - 1].id);
   }
@@ -1443,7 +1448,7 @@
     <div class="sfx-board" role="group" aria-label="Soundboard" bind:this={boardEl} use:keySurface>
       <div class="sfx-cap">
         Concord
-        <span class="sfx-hint">press 1–{SOUNDBOARD.length}</span>
+        <span class="sfx-hint">press 1–{SOUNDBOARD.length % 10}</span>
       </div>
       <div class="sfx-grid">
         {#each SOUNDBOARD as s, i (s.id)}
@@ -1452,12 +1457,12 @@
             class:cool={sfxCooling === `b:${s.id}`}
             aria-disabled={cooling}
             aria-label={s.name}
-            aria-keyshortcuts={String(i + 1)}
+            aria-keyshortcuts={String((i + 1) % 10)}
             onclick={() => pressSfx(s.id)}
           >
-            <span class="sfx-glyph">{s.emoji}</span>
+            <span class="sfx-glyph" aria-hidden="true"><Icon name={s.icon} size={18} /></span>
             <span class="sfx-name">{s.name}</span>
-            <span class="sfx-key" aria-hidden="true">{i + 1}</span>
+            <span class="sfx-key" aria-hidden="true">{(i + 1) % 10}</span>
           </button>
         {/each}
       </div>
