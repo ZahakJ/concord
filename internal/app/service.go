@@ -48,6 +48,9 @@ type Service struct {
 	releaseProfile func()
 	// pinIx caches which archive pages hold pins (ChroniclePins).
 	pinIx chroniclePinIndex
+	// chunkIx is which archive pages each guild's manifests name
+	// (guildNamesChunk).
+	chunkIx chronicleChunkIndex
 	// forumIx is the opening messages of imported forum posts (forumarchive.go).
 	forumIx archiveForumIndex
 	// medIx is the archive's pictures and files for the Media tab
