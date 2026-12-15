@@ -789,6 +789,23 @@ func (s *Service) guildMemberSet(guildID string) *memberSet {
 // membership can have moved — every commit we mint or apply, and every welcome
 // we accept.
 func (s *Service) forgetMemberSet(guildID string) {
+	s.forgetMemberSetOnly(guildID)
+	// A direct conversation's gossip goes only to its devices (dmgate.go):
+	// read them again, now and once more shortly, since some callers drop
+	// the entry just before the group itself moves.
+	if s.dmGated(guildID) {
+		go func() {
+			s.refreshDMGate(guildID)
+			select {
+			case <-s.ctx.Done():
+			case <-time.After(dmGateStale):
+				s.refreshDMGate(guildID)
+			}
+		}()
+	}
+}
+
+func (s *Service) forgetMemberSetOnly(guildID string) {
 	s.memberSetMu.Lock()
 	delete(s.memberSets, guildID)
 	s.memberSetMu.Unlock()
