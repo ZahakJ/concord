@@ -23,7 +23,7 @@
   let { here = "" } = $props();
 
   const g = $derived(activeGuild());
-  const groups = $derived(guildGroupsFor(g));
+  const groups = $derived(guildGroupsFor(g, S));
   // Identifying an icon-only column should feel instant. Native title= is the
   // wrong tool here for the reasons lib/tooltip.js opens with, and below 920px
   // the words are all that is left to identify a glyph by.

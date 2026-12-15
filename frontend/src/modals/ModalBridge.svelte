@@ -9,6 +9,7 @@
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
   import { chipFor, stateLine, ago } from "../lib/bridgechip.js";
+  import BridgeWizard from "./BridgeWizard.svelte";
 
   let { onClose } = $props();
 
@@ -65,60 +66,74 @@
   const adopt = (n, mirror) =>
     act(() => api.adoptBridgeRoom(guild.id, n.remote, mirror), mirror ? `#${n.name} is mirrored` : "", "Couldn't answer");
 
-  // ---- starting, for the owner of a guild with no bridge yet ----
-  let cursors = $state(null); // [{remote, name, channel, last, noIds}] or null
-  let cursorErr = $state("");
-  let picked = $state({}); // remote -> bool
-  let bridgeFp = $state("");
-  let spaceId = $state("");
-  let spaceName = $state("");
-  let auto = $state("public");
-  const candidates = $derived(
-    (S.members || []).filter((m) => !m.isSelf).sort((a, b) => Number(!!b.bot) - Number(!!a.bot)),
-  );
+  // ---- where it runs, and its token (this computer hosts it)
+  let host = $state(null); // HostView
   $effect(() => {
-    if (!owner || policy || cursors || cursorErr || !guild?.id) return;
-    api
-      .archiveCursors(guild.id)
-      .then((list) => {
-        cursors = list || [];
-        const p = {};
-        for (const c of cursors) p[c.remote] = !c.noIds && !!c.channel;
-        picked = p;
-      })
-      .catch((e) => (cursorErr = humanError(e)));
-    if (!spaceName) spaceName = guild.name || "";
+    if (!owner || !policy || !guild?.id) return;
+    const load = () =>
+      api
+        .discordHostStatus(guild.id)
+        .then((v) => (host = v))
+        .catch(() => {});
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
   });
-  const chosen = $derived((cursors || []).filter((c) => picked[c.remote] && !c.noIds && c.channel));
-  const canStart = $derived(!!bridgeFp && /^[0-9]{1,20}$/.test(spaceId.trim()) && spaceName.trim() && chosen.length > 0);
-
-  function start() {
-    const at = Math.floor(Date.now() / 1000);
-    act(
-      () =>
-        api.setBridgePolicy(guild.id, {
-          bridge: bridgeFp,
-          net: "discord",
-          space: spaceId.trim(),
-          spaceName: spaceName.trim(),
-          state: "on",
-          auto,
-          rooms: chosen.map((c) => ({ channel: c.channel, remote: c.remote, mode: "mirror", local: false, since: at, from: c.last })),
-        }),
-      "Mirror set; it starts when the bridge sees it",
-      "Couldn't start the mirror",
-    );
+  const runsHere = $derived(!!host?.hosted);
+  const hostLine = $derived.by(() => {
+    if (!runsHere) return `Runs on another machine as ${bridgeName}`;
+    if (host.state === "restarting") return "Restarting on this computer…";
+    if (host.state === "starting") return "Starting on this computer…";
+    return `Runs on this computer as ${bridgeName}`;
+  });
+  // Replace the token: paste, checked by the bridge, kept by the bridge.
+  let replacing = $state(false);
+  let newToken = $state("");
+  let replaceErr = $state("");
+  async function replaceToken() {
+    replaceErr = "";
+    busy = true;
+    try {
+      await api.discordHostBegin(guild.id);
+      const r = await api.discordHostCheck(guild.id, newToken.trim());
+      if (!r?.ok) {
+        replaceErr = r?.error === "token-invalid" ? "Discord doesn't accept this token." : "That isn't a bot token Discord accepts.";
+        return;
+      }
+      newToken = "";
+      const k = await api.discordHostKeep(guild.id);
+      if (!k?.ok) {
+        replaceErr = "Couldn't keep the new token.";
+        return;
+      }
+      replacing = false;
+      flash("Token replaced", "success");
+      host = await api.discordHostStatus(guild.id);
+    } catch (e) {
+      replaceErr = humanError(e);
+    } finally {
+      busy = false;
+    }
   }
 </script>
 
-<Modal title={policy ? `Discord · ${policy.spaceName}` : "Discord"} {onClose}>
+<Modal title="Discord" size={owner && !policy ? "m" : "l"} {onClose}>
   {#if policy}
     <div class="head">
-      {#if head}
-        <span class="state {head.kind}" title={head.tip}><span class="dot" aria-hidden="true"></span>{head.label}</span>
-        {#if head.synced}<span class="muted small">{head.synced}</span>{/if}
-      {/if}
-      <span class="muted small grow">via {bridgeName}</span>
+      <span class="tile" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.865-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.028C.533 9.046-.32 13.58.099 18.058a.082.082 0 0 0 .031.056 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.291a.074.074 0 0 1 .078-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.009c.12.1.246.198.373.292a.077.077 0 0 1-.006.128 12.3 12.3 0 0 1-1.873.891.077.077 0 0 0-.041.107c.36.698.772 1.363 1.225 1.993a.076.076 0 0 0 .084.029 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.055c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.029ZM8.02 15.331c-1.183 0-2.157-1.086-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.095 2.157 2.42 0 1.332-.956 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.086-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.095 2.157 2.42 0 1.332-.946 2.418-2.157 2.418Z" /></svg>
+      </span>
+      <div class="who">
+        <div class="titleline">
+          <b class="server">{policy.spaceName}</b>
+          {#if head}
+            <span class="state {head.kind}" title={head.tip}><span class="dot" aria-hidden="true"></span>{head.label}</span>
+          {/if}
+        </div>
+        <span class="muted small">
+          {#if head?.synced}{head.synced} · {/if}{owner ? hostLine : `via ${bridgeName}`}
+        </span>
+      </div>
       {#if owner && policy.state !== "off"}
         {#if policy.state === "paused"}
           <button class="primary" disabled={busy} onclick={() => setState("on")}><Icon name="play" size={14} /> Resume</button>
@@ -127,6 +142,22 @@
         {/if}
       {/if}
     </div>
+
+    {#if owner && runsHere && host.problem === "token-invalid"}
+      <div class="alert">
+        <Icon name="alert" size={15} />
+        <span class="grow">Discord no longer accepts the bot's token. It was probably reset.</span>
+        {#if !replacing}<button class="primary" onclick={() => (replacing = true)}>Replace token</button>{/if}
+      </div>
+    {/if}
+    {#if owner && runsHere && replacing}
+      <div class="replace">
+        <input type="password" autocomplete="off" spellcheck="false" placeholder="New bot token" aria-label="New bot token" bind:value={newToken} disabled={busy} />
+        <button class="primary" disabled={busy || !newToken.trim()} onclick={replaceToken}>Save</button>
+        <button disabled={busy} onclick={() => ((replacing = false), (newToken = ""), (replaceErr = ""))}>Cancel</button>
+      </div>
+      {#if replaceErr}<p class="bad small" role="alert">{replaceErr}</p>{/if}
+    {/if}
 
     {#if owner && fresh.length}
       <h3>New on Discord</h3>
@@ -187,66 +218,17 @@
           <option value="never">Ignore</option>
         </select>
       </label>
+      {#if runsHere && host.problem !== "token-invalid" && !replacing}
+        <div class="field inline">
+          <span>Bot token{#if host.last4} <span class="muted">ending {host.last4.replace("…", "")}</span>{/if}</span>
+          <button class="quiet" onclick={() => (replacing = true)}>Replace…</button>
+        </div>
+      {/if}
     {/if}
   {:else if !owner}
-    <p class="muted small">No Discord mirror here.</p>
+    <p class="muted small">This guild doesn't mirror a Discord server.</p>
   {:else}
-    <label class="field">
-      <span>Bridge account</span>
-      <select bind:value={bridgeFp}>
-        <option value="">Choose a member</option>
-        {#each candidates as m (m.fingerprint)}
-          <option value={m.fingerprint}>{m.name || m.fingerprint.slice(0, 12)}{m.bot ? " (bot)" : ""}</option>
-        {/each}
-      </select>
-    </label>
-    <label class="field">
-      <span>Discord server id</span>
-      <input inputmode="numeric" placeholder="1101234567890123456" bind:value={spaceId} />
-    </label>
-    <label class="field">
-      <span>Server name</span>
-      <input bind:value={spaceName} maxlength="100" />
-    </label>
-    <label class="field">
-      <span>New Discord channels</span>
-      <select bind:value={auto}>
-        <option value="public">Mirror automatically</option>
-        <option value="ask">Ask me</option>
-        <option value="never">Ignore</option>
-      </select>
-    </label>
-
-    <h3>Channels from the archive</h3>
-    {#if cursorErr}
-      <p class="muted small">No archive to continue: {cursorErr}</p>
-    {:else if !cursors}
-      <p class="muted small">Reading the archive…</p>
-    {:else}
-      <ul class="rows">
-        {#each cursors as c (c.remote)}
-          <li>
-            <label class="pick">
-              <input type="checkbox" bind:checked={picked[c.remote]} disabled={c.noIds || !c.channel} />
-              <span class="name"># {c.name}</span>
-            </label>
-            <span class="grow"></span>
-            {#if c.noIds}
-              <span class="tag">No message ids in the archive</span>
-            {:else if !c.channel}
-              <span class="tag">Not placed here</span>
-            {:else}
-              <span class="muted small">into #{channelName(c.channel)}</span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    <div class="actions">
-      <button class="primary" disabled={!canStart || busy} onclick={start}>
-        Mirror {chosen.length} channel{chosen.length === 1 ? "" : "s"}
-      </button>
-    </div>
+    <BridgeWizard {guild} />
   {/if}
 </Modal>
 
@@ -254,8 +236,53 @@
   .head {
     display: flex;
     align-items: center;
+    gap: var(--sp-3);
+    padding-bottom: var(--sp-3);
+  }
+  .tile {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 14px;
+    color: #fff;
+    background: linear-gradient(145deg, #7c86ff, #5865f2);
+  }
+  .who {
+    flex: 1;
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .titleline {
+    display: flex;
+    align-items: center;
     gap: var(--sp-2);
-    flex-wrap: wrap;
+  }
+  .server {
+    font-size: 18px;
+    letter-spacing: -0.01em;
+  }
+  .alert,
+  .replace {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 10px 12px;
+    border-radius: var(--radius-sm, 8px);
+    margin-bottom: var(--sp-2);
+  }
+  .alert {
+    color: var(--warn-text);
+    background: color-mix(in srgb, var(--warn) 14%, transparent);
+  }
+  .replace input {
+    flex: 1;
+    font-family: var(--font-mono, monospace);
+  }
+  .bad {
+    color: var(--danger, #e5484d);
   }
   .grow {
     flex: 1;
