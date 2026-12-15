@@ -407,3 +407,17 @@ func TestParseItemCleans(t *testing.T) {
 		t.Fatalf("%+v", it)
 	}
 }
+
+// Two writes of one register at one revision digest differently, and the
+// digest of a set does not depend on which of them is asked first.
+func TestDigestTellsEqualRevisionsApart(t *testing.T) {
+	k := keyFrom(7)
+	x := signed(k, 16, 3, KindItem, `{"t":"one"}`)
+	y := signed(k, 16, 3, KindItem, `{"t":"two"}`)
+	if DigestOf(tGuild, tChan, []Cell{x}) == DigestOf(tGuild, tChan, []Cell{y}) {
+		t.Fatal("two different writes at one revision digest alike: sync would never tell them apart")
+	}
+	if DigestOf(tGuild, tChan, []Cell{x}) != DigestOf(tGuild, tChan, []Cell{x}) {
+		t.Fatal("the digest is not a function of the cells")
+	}
+}

@@ -211,9 +211,15 @@ func Beats(guildID, channelID string, a, b Cell) bool {
 	if a.Rev != b.Rev {
 		return a.Rev > b.Rev
 	}
-	ha := sha256.Sum256(SigningBytes(guildID, channelID, a))
-	hb := sha256.Sum256(SigningBytes(guildID, channelID, b))
-	return bytes.Compare(ha[:], hb[:]) > 0
+	return bytes.Compare(Tie(guildID, channelID, a), Tie(guildID, channelID, b)) > 0
+}
+
+// Tie is what orders two writes of one register at one revision: the SHA-256
+// of the cell's signing bytes. With the revision it names the write a register
+// holds, which is why a digest carries it (Digest).
+func Tie(guildID, channelID string, c Cell) []byte {
+	h := sha256.Sum256(SigningBytes(guildID, channelID, c))
+	return h[:]
 }
 
 // State is a device's set of registers: one cell each. It is the fold in
@@ -238,10 +244,16 @@ func (st *State) Apply(c Cell) bool {
 	return true
 }
 
-// Digest is SHA-256 over a panel's registers as sorted (author, slot, rev)
-// triples (§6.3), in hex. Each triple is the 32-byte key, the slot in two
-// bytes and the revision in eight, big-endian. The caller passes them sorted
-// by (author, slot); an empty set digests to the hash of nothing.
+// Digest is SHA-256 over a panel's registers as sorted (author, slot, rev,
+// tie) tuples (§6.3), in hex. Each is the 32-byte key, the slot in two bytes,
+// the revision in eight, big-endian, and the 32-byte tie. The caller passes
+// them sorted by (author, slot); an empty set digests to the hash of nothing.
+//
+// The tie is there because the revision alone does not name a write: two
+// cells of one register at one revision are different writes, the fold keeps
+// the one whose tie is greater, and two devices holding one each must see
+// that they differ. Without it they would digest alike and sync would never
+// bring the winner to the device holding the loser.
 func Digest(triples []Triple) string {
 	h := sha256.New()
 	var b [10]byte
@@ -250,13 +262,24 @@ func Digest(triples []Triple) string {
 		binary.BigEndian.PutUint16(b[:2], t.Slot)
 		binary.BigEndian.PutUint64(b[2:], t.Rev)
 		h.Write(b[:])
+		h.Write(t.Tie)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Triple is one register's name and revision, as Digest reads it.
+// Triple is one register's name, revision and tie, as Digest reads it.
 type Triple struct {
 	Author []byte
 	Slot   uint16
 	Rev    uint64
+	Tie    []byte // Tie of the cell held
+}
+
+// DigestOf is the digest of cells, which must be one panel's in key order.
+func DigestOf(guildID, channelID string, cells []Cell) string {
+	tr := make([]Triple, len(cells))
+	for i, c := range cells {
+		tr[i] = Triple{Author: c.Author, Slot: c.Slot, Rev: c.Rev, Tie: Tie(guildID, channelID, c)}
+	}
+	return Digest(tr)
 }

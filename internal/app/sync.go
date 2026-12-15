@@ -190,7 +190,8 @@ type syncPayload struct {
 	BridgePersonas []json.RawMessage `json:"bper,omitempty"`
 	// LinkLooks are members' look records (chronlink_look.go), raw.
 	LinkLooks []json.RawMessage `json:"linkLooks,omitempty"`
-	// Panel cells the requester lacked, and the panels cut short (panelsync.go).
+	// Panel cells the requester lacked, and the panels whose resume point it
+	// should keep, at most panelCutMax (panelsync.go).
 	Cells    []panel.Cell `json:"cells,omitempty"`
 	PanelCut []string     `json:"pcut,omitempty"`
 	// Space names the responder's change numbering, and Through says, per
@@ -360,8 +361,9 @@ func (s *Service) handleSyncRequest(ctx context.Context, from peer.ID, request [
 	}
 	if req.PanelsOK {
 		used, _ := json.Marshal(payload)
-		payload.Cells, payload.PanelCut = s.servePanelCells(guild, src.reqFpr, req.Panels, syncSealedCap-len(used)-4096)
-		if len(payload.PanelCut) > 0 {
+		var more bool
+		payload.Cells, payload.PanelCut, more = s.servePanelCells(guild, src.reqFpr, req.Panels, syncSealedCap-len(used)-4096)
+		if more {
 			truncated = true
 		}
 	}

@@ -258,7 +258,8 @@ func (s *Store) PanelCells(panelID string, afterAuthor []byte, afterSlot uint16,
 }
 
 // PanelTriples returns a panel's registers as (author, slot, rev), in key
-// order, without opening a body: what panel.Digest reads.
+// order, without opening a body. The tie is not filled in: it needs the
+// cell's signing bytes, so a sync digest is built from PanelCells instead.
 func (s *Store) PanelTriples(panelID string) ([]panel.Triple, error) {
 	rows, err := s.rd().Query(`SELECT author, slot, rev FROM panel_cells WHERE panel_id = ? ORDER BY author, slot`, panelID)
 	if err != nil {
@@ -297,6 +298,30 @@ func (s *Store) PanelsWithCells(channelID string, limit int) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// DropPanelRegisters removes the named registers of a panel, cells and kept
+// versions, in one transaction. It is for cells whose author has lost its
+// standing (app.prunePanel): nothing shows them and nothing serves them, so
+// kept they would only accumulate.
+func (s *Store) DropPanelRegisters(panelID string, regs []panel.Triple) error {
+	if len(regs) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	for _, r := range regs {
+		if _, err := tx.Exec(`DELETE FROM panel_cell_versions WHERE panel_id = ? AND author = ? AND slot = ?`, panelID, r.Author, int64(r.Slot)); err != nil {
+			return fmt.Errorf("store: drop panel register versions: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM panel_cells WHERE panel_id = ? AND author = ? AND slot = ?`, panelID, r.Author, int64(r.Slot)); err != nil {
+			return fmt.Errorf("store: drop panel register: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 // dropPanel removes a panel's cells and kept versions: its anchor is being
