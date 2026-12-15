@@ -95,6 +95,7 @@ import {
   showsBadge,
 } from "./notifs.js";
 import { reducedMotion, motionMode, onOsMotionChange } from "./motion.js";
+import { armFx } from "./fxtoken.js";
 import { customEmojiTable } from "./customemoji.js";
 import { own, put } from "./lookup.js";
 import {
@@ -4884,6 +4885,9 @@ function initEvents() {
       if (i >= 0) {
         S.messages = S.messages.map((x) => (x.id === m.id ? m : x)); // update (edit/delete/react)
       } else {
+        // A send effect (/hearts …) plays once, on live arrival, as its row
+        // mounts — armed here, before the row exists (lib/fxtoken.js).
+        if (firstSeen && isLive && !m.deleted) armFx(m.id, m.content);
         // In the store's order, not arrival order — see lib/feedorder.js.
         S.messages = insertBySent(S.messages, m);
         // A sound for something already on screen. Off by default and it has
