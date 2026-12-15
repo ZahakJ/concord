@@ -1729,6 +1729,16 @@ channels. Pasted into the wizard, it fills the channel step; the owner's
 device checks the fingerprint is a member that declared itself a bot, and
 signs as above. The line grants nothing. `concord --bridge` then runs it.
 
+**After review 38.** The remote path's Start step names the member the
+pasted line makes the bridge, by name and the first two groups of its
+fingerprint, before the owner signs. The token fields are text fields
+masked by CSS with autocomplete off, so the browser never offers to save
+the token as a password (`tokenfield.test.mjs`). **Replace token** keeps a
+new token only when its bot is in the server the guild mirrors. The child
+runs this process's own image (`/proc/self/exe` on Linux), so it still
+starts after the updater has parked and deleted `<exe>.bak`; elsewhere the
+installed copy is used once the parked one is gone.
+
 **Status page.** The server's name with the state pill (9.3's table, from
 the status and the policy), where it runs (*this computer*, restarting, or
 another machine), **Pause** and **Resume**, the token's last four with
