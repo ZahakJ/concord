@@ -201,3 +201,72 @@ export function groupInbox(entries, catchUps = []) {
   // Array.prototype.sort is stable: groups that tie keep arrival order.
   return [...groups.values()].sort((a, b) => b.at - a.at);
 }
+
+// ---- cleared entries -------------------------------------------------------
+//
+// Clearing an entry says "I have dealt with this one" without reading its
+// whole channel. It is a list of message ids kept on this device: the core's
+// unread flag is two timestamps and cannot single out one message.
+
+// How many cleared ids are kept. The inbox query returns fifty entries, and an
+// id that is no longer among them has nothing left to hide.
+export const MAX_CLEARED = 200;
+
+// applyCleared: the entries with a cleared one no longer unread, and how many
+// are still unread after that. Entries are copied only when they change.
+export function applyCleared(entries, cleared) {
+  let unread = 0;
+  const out = (entries || []).map((e) => {
+    if (!e.unread) return e;
+    if (cleared?.has(e.messageId)) return { ...e, unread: false };
+    unread++;
+    return e;
+  });
+  return { entries: out, unread };
+}
+
+// pruneCleared drops ids the inbox no longer lists, newest kept, so the list
+// cannot grow without bound. `ids` is oldest first.
+export function pruneCleared(ids, entries, max = MAX_CLEARED) {
+  const listed = new Set((entries || []).map((e) => e.messageId));
+  const kept = (ids || []).filter((id) => listed.has(id));
+  return kept.slice(Math.max(0, kept.length - max));
+}
+
+// splitInbox: what still wants you, and what is history. An entry is fresh
+// while it is unread; everything else is "Earlier". Order is kept in both.
+export function splitInbox(entries) {
+  const fresh = [];
+  const earlier = [];
+  for (const e of entries || []) (e.unread ? fresh : earlier).push(e);
+  return { fresh, earlier };
+}
+
+// stepSelection: the row j or k lands on. `ids` is the list in display order;
+// with nothing selected (or a selection that has left the list) j takes the
+// first row and k the last. It stops at the ends rather than wrapping: holding
+// j should arrive at the bottom, not start again.
+export function stepSelection(ids, current, dir) {
+  if (!ids?.length) return "";
+  const at = ids.indexOf(current);
+  if (at < 0) return dir > 0 ? ids[0] : ids[ids.length - 1];
+  return ids[Math.min(ids.length - 1, Math.max(0, at + dir))];
+}
+
+// afterClear: where the selection goes when the selected row is cleared and
+// leaves its place: the row that was under it, else the one above.
+export function afterClear(ids, current) {
+  const at = (ids || []).indexOf(current);
+  if (at < 0) return "";
+  return ids[at + 1] || ids[at - 1] || "";
+}
+
+// swipeOutcome decides a horizontal swipe on release, with the numbers the
+// app's sheets use (lib/sheet.js): gone past a third of the row (capped at
+// 120px) or flung faster than 0.6 px/ms toward the clearing side, otherwise
+// it springs back. `dx` is the distance travelled toward the clearing side
+// (never negative), `v` the velocity that way in px/ms.
+export function swipeOutcome(dx, v, width) {
+  const threshold = Math.min(120, (width || 0) * 0.33);
+  return dx > 0 && (dx >= threshold || v >= 0.6) ? "clear" : "back";
+}

@@ -7,6 +7,7 @@
 // below is what the sheet renders, it lives against the handler it describes,
 // and shortcutlist.test.mjs fails the build when the handler grows a key the
 // list has not heard of.
+import { returnToInbox } from "./state.svelte.js";
 import { S, activeGuild, selectChannel, closePost, postParentOf, selectGuild, jumpToChannel, markRead, markAllRead, toggleMemberPanel, toggleSidebar, isMuted, setAppearance, flash, flashSlot, toggleMicMute, toggleDeafen, focusFeed } from "./state.svelte.js";
 import { popLayer, topKind } from "./navstack.svelte.js";
 import { pressesBind, releasesBind, typesCharacter } from "./keybind.js";
@@ -48,6 +49,12 @@ export const SHORTCUTS = [
   { group: "Reading", chords: [["S"]], label: "Save for later (message focused)" },
   { group: "Reading", chords: [["Delete"]], label: "Delete (message focused)" },
   { group: "Reading", chords: [["Shift", "F10"]], label: "All actions (message focused)" },
+
+  { group: "Inbox", chords: [["J"], ["K"]], label: "Next / previous item" },
+  { group: "Inbox", chords: [["Enter"]], label: "Open the item in its conversation" },
+  { group: "Inbox", chords: [["E"]], label: "Clear the item" },
+  { group: "Inbox", chords: [["R"]], label: "Reply without leaving the Inbox" },
+  { group: "Inbox", chords: [["Alt", "Left"]], label: "Back to the Inbox, where you left it" },
 
   { group: "Voice", chords: [["Ctrl", "Shift", "M"]], label: "Mute" },
   { group: "Voice", chords: [["Ctrl", "Shift", "D"]], label: "Deafen" },
@@ -237,6 +244,10 @@ function globalWhileTyping(e, mod) {
   // not in a browser textarea on any platform Concord ships on — the caret
   // does not move — so the chord is free.
   if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) return true;
+  // Alt+← — back to the Inbox. Offered to the handler from a field too (the
+  // composer holds focus after a jump); it takes the key only while a return
+  // is live, and leaves it to the field otherwise.
+  if (e.altKey && e.key === "ArrowLeft") return true;
   // F6 / Shift+F6 — the next region. A function key types nothing, and the
   // composer is where focus rests, so the jump has to start from there.
   if (e.key === "F6") return true;
@@ -332,6 +343,12 @@ export function installShortcuts() {
       if (covered) return;
       e.preventDefault();
       stepGuild(e.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    // Alt+← — back to the Inbox from the conversation it opened, where it was
+    // left. Only while that return is live; otherwise the key is not ours.
+    if (e.altKey && !mod && !e.shiftKey && e.key === "ArrowLeft") {
+      if (returnToInbox()) e.preventDefault();
       return;
     }
     if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {

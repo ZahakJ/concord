@@ -75,6 +75,7 @@ function keysUsedIn(file) {
 const SPELLED = {
   arrowup: "up",
   arrowdown: "down",
+  arrowleft: "left",
   escape: "esc",
   "+": "=", // the same physical key; the sheet shows the unshifted legend
   "<": ",", // Ctrl+Shift+, reports "<" on a US layout
@@ -94,6 +95,8 @@ const scope = [
   ["mdformat.js", keysUsedIn("mdformat.js")],
   // The channel and member lists' own keys (one Tab stop, arrows, the menu key).
   ["listnav.js", keysUsedIn("listnav.js")],
+  // The Inbox's own keys: j/k, Enter, e, r.
+  ["../modals/ModalInbox.svelte", keysUsedIn("../modals/ModalInbox.svelte")],
 ];
 
 for (const [file, keys] of scope) {

@@ -14,7 +14,16 @@ import { draftIn, noteDraft } from "./drafts.svelte.js";
 import { mentionsSelf } from "./mention.js";
 import { clampAccent, resolveAccent } from "./guildaccent.js";
 import { matchedWord as matchedAlertWord, normalize as normalizeAlertWords } from "./alertwords.js";
-import { awayLongEnough, guildLastSeen, buildDigest, worthShowing, digestKeys, allVisited } from "./digest.js";
+import {
+  awayLongEnough,
+  guildLastSeen,
+  buildDigest,
+  worthShowing,
+  digestKeys,
+  allVisited,
+  applyCleared,
+  pruneCleared,
+} from "./digest.js";
 import {
   playVoiceJoin,
   playVoiceLeave,
@@ -1072,6 +1081,9 @@ function adoptAccountValues() {
   // Another account's away summary is not this one's.
   for (const k of Object.keys(awayTrack)) delete awayTrack[k];
   S.catchUps = [];
+  // Nor are the entries it cleared, or the place it left its Inbox at.
+  clearedCache = null;
+  inboxPlace = null;
   const place = loadJSON("concord.lastPlace", { guildId: "", channels: {} });
   lastPlace.guildId = place.guildId || "";
   lastPlace.dm = place.dm;
@@ -2466,10 +2478,15 @@ export function refreshInbox({ soon = false } = {}) {
       S.inbox = { ...S.inbox, loading: true };
       try {
         const page = await api.inbox(S.alertWords, 0, 50, false);
+        // Entries cleared one by one on this device are no longer unread,
+        // whatever the two timestamps say.
+        const ids = pruneCleared(clearedIds(), page?.entries);
+        if (page?.entries && ids.length !== clearedIds().length) saveCleared(ids);
+        const seen = applyCleared(page?.entries, new Set(ids));
         S.inbox = {
           ...S.inbox,
-          entries: page?.entries || [],
-          unread: page?.unread || 0,
+          entries: seen.entries,
+          unread: seen.unread,
           readAt: page?.readAt || 0,
           loading: false,
         };
@@ -2497,12 +2514,103 @@ export async function markInboxRead() {
   } catch {
     /* the mark is a convenience; failing to move it loses nothing */
   }
+  // Everything is read now; there is nothing left for the list to single out.
+  saveCleared([]);
   S.inbox = {
     ...S.inbox,
     readAt: at,
     unread: 0,
     entries: S.inbox.entries.map((e) => ({ ...e, unread: false })),
   };
+}
+
+// ---- clearing one entry ----------------------------------------------------
+//
+// "I have dealt with this one", without reading its whole channel. The core's
+// unread flag is two timestamps (the inbox mark and the channel's read mark)
+// and cannot single out a message, so the cleared ids are kept here, in the
+// account's own sealed store on this device. Bounded, and pruned to what the
+// inbox still lists on every refresh (lib/digest.js).
+let clearedCache = null;
+function clearedIds() {
+  if (clearedCache) return clearedCache;
+  const v = loadJSON("concord.inboxCleared", []);
+  clearedCache = Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  return clearedCache;
+}
+function saveCleared(ids) {
+  clearedCache = ids;
+  saveJSON("concord.inboxCleared", ids);
+}
+
+// clearInboxEntry marks one entry dealt with: no longer unread here, and, in
+// a guild with an away summary, visited (it and its channel, as landing on it
+// would). Local only; nothing is sent.
+export function clearInboxEntry(entry) {
+  if (!entry?.messageId) return;
+  if (!clearedIds().includes(entry.messageId)) saveCleared([...clearedIds(), entry.messageId]);
+  const seen = applyCleared(S.inbox.entries, new Set(clearedIds()));
+  S.inbox = { ...S.inbox, entries: seen.entries, unread: seen.unread };
+  if (entry.guildId) {
+    visitCatchUp(entry.guildId, `m:${entry.messageId}`);
+    if (entry.channelId) visitCatchUp(entry.guildId, `c:${entry.channelId}`);
+  }
+}
+
+// replyToInboxEntry answers an entry from the Inbox: a real reply to that
+// message in its own channel, sent like any other. Answering it is dealing
+// with it, so the entry is cleared. Throws what the send throws.
+export async function replyToInboxEntry(entry, text) {
+  const body = String(text || "").trim();
+  if (!entry?.channelId || !entry?.messageId || !body) return false;
+  await api.sendMessage(entry.channelId, body, entry.messageId);
+  clearInboxEntry(entry);
+  return true;
+}
+
+// ---- there and back --------------------------------------------------------
+//
+// Opening an entry goes to the message in its conversation. Back from there
+// returns to the Inbox where it was left: same scroll position, same selected
+// row. The place is remembered for this session only, and only while you are
+// still in the conversation the Inbox sent you to; go anywhere else and Back
+// means what it always did.
+let inboxPlace = null; // { channelId, tab, scroll, sel, at }
+const INBOX_PLACE_MS = 30 * 60_000;
+
+// rememberInboxPlace is called by the Inbox as it sends you somewhere.
+export function rememberInboxPlace(channelId, place) {
+  inboxPlace = channelId ? { channelId, tab: S.modal?.tab === "inbox", at: Date.now(), ...place } : null;
+}
+
+// takeInboxPlace hands the Inbox the place to restore, once.
+export function takeInboxPlace() {
+  const p = S.modal?.restore || null;
+  if (p && S.modal) S.modal = { ...S.modal, restore: null };
+  return p;
+}
+
+function inboxPlaceLive() {
+  if (!inboxPlace) return null;
+  if (Date.now() - inboxPlace.at > INBOX_PLACE_MS || inboxPlace.channelId !== S.activeChannelId) {
+    inboxPlace = null;
+    return null;
+  }
+  return inboxPlace;
+}
+
+// returnToInbox is the Back step: true when it took you back to the Inbox.
+export function returnToInbox() {
+  const p = inboxPlaceLive();
+  if (!p || S.modal) return false;
+  inboxPlace = null;
+  S.modalStack = [];
+  // On a phone the Inbox is a tab's page, and the tab bar belongs to Home:
+  // leave the conversation as well, or the page would stand over it bare.
+  if (S.isMobile) S.drawerOpen = true;
+  S.modal = p.tab && S.isMobile ? { kind: "inbox", tab: "inbox", restore: p } : { kind: "inbox", restore: p };
+  refreshInbox({ soon: true });
+  return true;
 }
 
 // openInbox shows the panel and refreshes it, because the reason someone opens
@@ -2513,8 +2621,11 @@ export async function markInboxRead() {
 // `tab` opens it as the phone's Inbox TAB: a page under the tab bar rather than
 // a sheet over it (Modal.svelte reads the stamp; MobileShell lights the tab).
 export function openInbox({ tab = false } = {}) {
+  // Opened by hand from the conversation it sent you to: the same return.
+  const restore = inboxPlaceLive();
+  inboxPlace = null;
   S.modalStack = [];
-  S.modal = tab ? { kind: "inbox", tab: "inbox" } : { kind: "inbox" };
+  S.modal = tab ? { kind: "inbox", tab: "inbox", restore } : { kind: "inbox", restore };
   refreshInbox({ soon: true });
 }
 

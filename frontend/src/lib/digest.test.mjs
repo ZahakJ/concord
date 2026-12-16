@@ -16,6 +16,12 @@ import {
   shortAway,
   chipChannels,
   groupInbox,
+  applyCleared,
+  pruneCleared,
+  splitInbox,
+  stepSelection,
+  afterClear,
+  swipeOutcome,
 } from "./digest.js";
 
 let failures = 0;
@@ -203,6 +209,39 @@ eq(
   eq(chipChannels(d, new Set()).map((c) => c.id), ["c1", "c2"], "a highlight that is not listed leaves its channel a chip");
   eq(chipChannels(d).map((c) => c.id), ["c2"], "with no list given, every highlight counts");
   eq(chipChannels(null), [], "no digest, no chips");
+}
+
+// Clearing one entry, the split into fresh and earlier, and the keyboard's
+// selection.
+{
+  const es = [
+    { messageId: "a", unread: true },
+    { messageId: "b", unread: true },
+    { messageId: "c", unread: false },
+  ];
+  const r = applyCleared(es, new Set(["b", "zz"]));
+  eq(r.entries.map((e) => e.unread), [true, false, false], "a cleared entry is no longer unread");
+  eq(r.unread, 1, "and is not counted");
+  assert(r.entries[0] === es[0] && r.entries[2] === es[2], "entries that do not change are not copied");
+  assert(es[1].unread === true, "the input is not mutated");
+  eq(applyCleared(null, null), { entries: [], unread: 0 }, "nothing in, nothing out");
+  eq(pruneCleared(["old", "a", "b"], es), ["a", "b"], "an id the inbox no longer lists is dropped");
+  eq(pruneCleared(["a", "b", "c"], es, 2), ["b", "c"], "the newest are kept under the cap");
+  const sp = splitInbox(r.entries);
+  eq([sp.fresh.map((e) => e.messageId), sp.earlier.map((e) => e.messageId)], [["a"], ["b", "c"]], "fresh is unread, the rest is earlier, in order");
+
+  const ids = ["a", "b", "c"];
+  eq([stepSelection(ids, "", 1), stepSelection(ids, "", -1)], ["a", "c"], "nothing selected: j takes the first, k the last");
+  eq([stepSelection(ids, "a", 1), stepSelection(ids, "c", 1), stepSelection(ids, "a", -1)], ["b", "c", "a"], "it moves one and stops at the ends");
+  eq(stepSelection(ids, "gone", 1), "a", "a selection that left the list starts again");
+  eq(stepSelection([], "a", 1), "", "an empty list selects nothing");
+  eq([afterClear(ids, "b"), afterClear(ids, "c"), afterClear(["a"], "a"), afterClear(ids, "zz")], ["c", "b", "", ""], "after a clear: the row below, else above, else none");
+
+  eq(swipeOutcome(130, 0, 390), "clear", "past the 120px cap");
+  eq(swipeOutcome(100, 0, 240), "clear", "past a third of a narrow row");
+  eq(swipeOutcome(100, 0, 390), "back", "short of both");
+  eq(swipeOutcome(30, 0.7, 390), "clear", "a fling");
+  eq(swipeOutcome(0, 2, 390), "back", "no travel is never a clear");
 }
 
 // It must not throw on the shapes a half-loaded app can hand it.
