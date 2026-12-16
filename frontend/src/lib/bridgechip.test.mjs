@@ -34,6 +34,14 @@ assert.equal(chipFor(policy(), null, "c1", now).kind, "offline", "no status yet"
 c = chipFor(policy(), status(0, { state: "catching-up", rooms: { c1: { state: "catching-up", caught: 590, behind: 10 } } }), "c1", now);
 assert.equal(c.label, "Catching up: 600 messages");
 // One message is one message.
+// A stuck room: the bridge is live, the room says since when it has got nowhere.
+{
+  const st = status(0, { state: "live", rooms: { c1: { state: "catching-up", stuck: sec(now) - 3600 }, c2: { state: "live" } } });
+  const s1 = chipFor(policy(), st, "c1", now);
+  assert.equal(s1.kind, "catching");
+  assert.match(s1.tip, /fetched nothing from Discord since/);
+  assert.notEqual(chipFor(policy(), st, "c2", now).kind, "catching");
+}
 c = chipFor(policy(), status(0, { state: "catching-up", rooms: { c1: { state: "catching-up", caught: 0, behind: 1 } } }), "c1", now);
 assert.equal(c.label, "Catching up: 1 message");
 assert.equal(

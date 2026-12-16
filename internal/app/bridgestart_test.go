@@ -240,3 +240,24 @@ func TestStatusNewRoomsChecked(t *testing.T) {
 		t.Fatal("a room twice was accepted")
 	}
 }
+
+// A room's stuck mark is a time, and only on a room catching up.
+func TestStatusStuckRoomChecked(t *testing.T) {
+	st := BridgeStatus{V: bridgeStatusVersion, Guild: mgGuild, Instance: "0123456789abcdef", At: 1797120400, State: "live"}
+	room := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, c := range []struct {
+		rs BridgeRoomStatus
+		ok bool
+	}{
+		{BridgeRoomStatus{State: "catching-up", Stuck: 1797120000}, true},
+		{BridgeRoomStatus{State: "live", Stuck: 1797120000}, false},
+		{BridgeRoomStatus{State: "catching-up", Stuck: -1}, false},
+		{BridgeRoomStatus{State: "catching-up", Stuck: maxBridgeTime + 1}, false},
+	} {
+		s := st
+		s.Rooms = map[string]BridgeRoomStatus{room: c.rs}
+		if validBridgeStatus(s, mgGuild) != c.ok {
+			t.Fatalf("%+v: valid %v, want %v", c.rs, !c.ok, c.ok)
+		}
+	}
+}

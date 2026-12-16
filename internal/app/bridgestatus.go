@@ -55,6 +55,10 @@ type BridgeRoomStatus struct {
 	Behind int    `json:"behind,omitempty"`
 	// Caught is how many messages the catch-up in progress has applied.
 	Caught int `json:"caught,omitempty"`
+	// Stuck, on a room catching up, is since when (unix seconds) its
+	// catch-up has applied nothing for longer than the bridge waits: the
+	// room is named here, and the bridge's own state is not held by it.
+	Stuck int64 `json:"stuck,omitempty"`
 }
 
 // BridgeNewRoom is a remote channel the policy neither names nor declined:
@@ -132,7 +136,7 @@ func validBridgeStatus(st BridgeStatus, guildID string) bool {
 	}
 	for ch, r := range st.Rooms {
 		if !validEntityID(ch) || !bridgeStates[r.State] || r.Last < 0 || r.Last > maxBridgeTime || r.Behind < 0 || r.Behind > 1<<30 ||
-			r.Caught < 0 || r.Caught > 1<<30 {
+			r.Caught < 0 || r.Caught > 1<<30 || r.Stuck < 0 || r.Stuck > maxBridgeTime || (r.Stuck > 0 && r.State != "catching-up") {
 			return false
 		}
 	}
