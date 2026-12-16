@@ -577,7 +577,7 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	}
 	e := mirror.Event{
 		Kind: mirror.KindMessage, Room: mirror.RoomID(m.ChannelID), ID: m.ID,
-		Author: mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != ""},
+		Author: mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != "", Picture: a.picture(m)},
 		Text:   a.text(m.Content, m.Mentions),
 		Sent:   sent,
 	}
@@ -594,6 +594,42 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 		e.Skip = true
 	}
 	return e
+}
+
+// avatarHash is the shape of a Discord image hash: 32 hex digits, "a_" in
+// front for an animated one. Anything else is not put in a URL.
+var avatarHash = regexp.MustCompile(`^(a_)?[0-9a-f]{32}$`)
+
+// pictureSize is the side asked of Discord's CDN. The persona's portrait is
+// redrawn at 64 pixels at most (app.PersonaPortrait), so this is all of it.
+const pictureSize = "64"
+
+// picture is where the author's face is on Discord's CDN, as the server
+// shows it: the server profile's picture over the account's, and Discord's
+// default picture for an author who set none. Always the static PNG: an
+// animated avatar's first frame. The ids and hashes are checked for shape
+// before they go into the URL.
+func (a *Adapter) picture(m *discord.Message) string {
+	const cdn = "https://cdn.discordapp.com/"
+	id := m.Author.ID
+	if !snowflakeRe.MatchString(id) {
+		return ""
+	}
+	if m.Member != nil && avatarHash.MatchString(m.Member.Avatar) && snowflakeRe.MatchString(a.space) {
+		return cdn + "guilds/" + a.space + "/users/" + id + "/avatars/" + m.Member.Avatar + ".png?size=" + pictureSize
+	}
+	if avatarHash.MatchString(m.Author.Avatar) {
+		return cdn + "avatars/" + id + "/" + m.Author.Avatar + ".png?size=" + pictureSize
+	}
+	// Discord's default: by the discriminator for a legacy name, by the id
+	// for a migrated one.
+	n := uint64(0)
+	if d, err := strconv.ParseUint(m.Author.Discriminator, 10, 16); err == nil && d != 0 {
+		n = d % 5
+	} else if v, err := strconv.ParseUint(id, 10, 64); err == nil {
+		n = (v >> 22) % 6
+	}
+	return cdn + "embed/avatars/" + strconv.FormatUint(n, 10) + ".png"
 }
 
 func displayName(m *discord.Message) string {
