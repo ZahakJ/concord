@@ -2798,6 +2798,10 @@ func (s *Service) SetProfile(p Profile) error {
 	s.profileMu.Unlock()
 	s.releaseHeldReceipts() // presence may have left invisible
 	s.announceProfileAll()
+	// Every page of this backend redraws its own rows, archived and
+	// mirrored rows of a linked persona included (MIGRATION-DISCORD 2.10),
+	// whichever session made the edit.
+	s.emitGuildUpdate()
 	// The gossip announce above reaches PEERS; our own devices ignore our own
 	// announce and take the stored profile over the device hello instead (see
 	// selfStoredProfile for why the two copies differ), pushed and retried

@@ -87,76 +87,37 @@ func TestChronLinkLookGolden(t *testing.T) {
 
 const goldenLookString = "a420cd7422c43795c895cf1a458c40fbc7332e2f2ef3a9a151dc83e276aacdb1"
 
-// Each of the five rules alone turns the look off.
-func TestChronLinkLookRules(t *testing.T) {
+// A confirmed link draws the member's live profile with no record of
+// theirs; each of the three rules alone turns it off.
+func TestChronLinkDrawnRules(t *testing.T) {
 	c, claimID := lookCast(t)
-	if lookOn(c.b, 0) {
-		t.Fatal("the look is on before the member chose it")
+	if !lookOn(c.b, 0) || !lookOn(c.o, 0) || !lookOn(c.a, 0) {
+		t.Fatal("a confirmed link is not drawn as its member")
 	}
-	if err := c.a.ChronicleLinkSetLook("g1", 0, true); err != nil {
-		t.Fatal(err)
-	}
-	relayLooks(c.a, c.b, c.o)
-	if !lookOn(c.b, 0) || !lookOn(c.o, 0) {
-		t.Fatal("the member's choice did not draw her look")
+	if rows, _ := c.a.store.LinkLooks("g1"); len(rows) != 0 {
+		t.Fatalf("the member's client signed %d look records", len(rows))
 	}
 
-	// Rule 5: the owner's switch, and back.
-	if err := c.o.ChronicleLinkLookPolicy("g1", true); err != nil {
-		t.Fatal(err)
-	}
-	relayTable(t, c)
-	if lookOn(c.b, 0) {
-		t.Fatal("rule 5: the owner's switch did not keep the archive's names")
-	}
-	if err := c.a.ChronicleLinkSetLook("g1", 0, true); err == nil {
-		t.Fatal("rule 5: the member turned it on while the owner has it off")
-	}
-	if err := c.o.ChronicleLinkLookPolicy("g1", false); err != nil {
-		t.Fatal(err)
-	}
-	relayTable(t, c)
-	if !lookOn(c.b, 0) {
-		t.Fatal("leaving it to members again lost the member's choice")
-	}
-
-	// Rule 4: the account is no longer seated.
+	// Rule 3: the account is no longer seated.
 	seat(c.b, c.owner, c.bob, c.mallory)
 	if lookOn(c.b, 0) {
-		t.Fatal("rule 4: a member who left still wears the persona")
+		t.Fatal("rule 3: a member who left still wears the persona")
 	}
 	seat(c.b, c.owner, c.alice, c.bob, c.mallory)
 	if !lookOn(c.b, 0) {
 		t.Fatal("re-seated")
 	}
 
-	// Rule 3: the member turns it off; the highest record wins.
-	if err := c.a.ChronicleLinkSetLook("g1", 0, false); err != nil {
-		t.Fatal(err)
-	}
-	relayLooks(c.a, c.b)
-	if lookOn(c.b, 0) {
-		t.Fatal("rule 3: turned off, still drawn")
-	}
-	if err := c.a.ChronicleLinkSetLook("g1", 0, true); err != nil {
-		t.Fatal(err)
-	}
-	relayLooks(c.a, c.b)
-	if !lookOn(c.b, 0) {
-		t.Fatal("turned on again")
-	}
-
-	// Rule 2: unconfirmed evidence never draws the look.
+	// Rule 2: unconfirmed evidence is never drawn as the member.
 	v := c.b.guildLinkView("g1")
 	l := v.Links[0]
-	looks := lookIndex{l.KeyFpr + "|" + evInvite + "|" + l.Evidence.ID: true}
 	l.Evidence = linkEvidence{Kind: evInvite, ID: l.Evidence.ID}
-	if c.b.lookDrawn("g1", v, l, looks) {
-		t.Fatal("rule 2: an unconfirmed invite drew the look")
+	if c.b.linkDrawn("g1", v, l) {
+		t.Fatal("rule 2: an unconfirmed invite was drawn as the member")
 	}
 	l.Evidence.Confirmed = time.Now().Unix()
-	if !c.b.lookDrawn("g1", v, l, looks) {
-		t.Fatal("the same entry confirmed should draw it (only rule 2 differs)")
+	if !c.b.linkDrawn("g1", v, l) {
+		t.Fatal("the same entry confirmed should be drawn (only rule 2 differs)")
 	}
 
 	// Rule 1: a conflict on the persona.
@@ -171,19 +132,18 @@ func TestChronLinkLookRules(t *testing.T) {
 		t.Fatal("conflict table", err)
 	}
 	if lookOn(c.b, 0) {
-		t.Fatal("rule 1: a persona in conflict drew a look")
+		t.Fatal("rule 1: a persona in conflict was drawn as a member")
 	}
 	_ = claimID
 }
 
 // The member's own unlink and the owner's unlink both restore the archive's
-// name at once.
+// name at once: the only two ways out.
 func TestChronLinkLookEndsWithTheLink(t *testing.T) {
 	c, claimID := lookCast(t)
-	if err := c.a.ChronicleLinkSetLook("g1", 0, true); err != nil {
-		t.Fatal(err)
+	if !lookOn(c.b, 0) {
+		t.Fatal("linked, not drawn")
 	}
-	relayLooks(c.a, c.b, c.o)
 	if err := c.o.ChronicleLinkRemove("g1", 0); err != nil {
 		t.Fatal(err)
 	}
@@ -193,8 +153,9 @@ func TestChronLinkLookEndsWithTheLink(t *testing.T) {
 	}
 
 	c2, claim2 := lookCast(t)
-	_ = c2.a.ChronicleLinkSetLook("g1", 0, true)
-	relayLooks(c2.a, c2.b)
+	if !c2.b.ingestLinkLook("g1", signLook(t, c2.alice, claim2, true, 1)) {
+		t.Fatal("an older build's record was not kept for relay")
+	}
 	if err := c2.a.ChronicleLinkWithdraw("g1", claim2); err != nil {
 		t.Fatal(err)
 	}
@@ -210,13 +171,18 @@ func TestChronLinkLookEndsWithTheLink(t *testing.T) {
 	_ = claimID
 }
 
-// Highest n wins; on equal n, false wins.
-func TestChronLinkLookOrdering(t *testing.T) {
+// Records from older builds are still kept by their old rules (highest n
+// wins, false wins a tie, n past the signed range refused), so this build
+// relays them faithfully; none of them changes how a row is drawn.
+func TestChronLinkOldLookRecordsRelayedAndIgnored(t *testing.T) {
 	c, claimID := lookCast(t)
 	fpr := c.alice.Fingerprint()
 	held := func() (uint64, bool) {
 		r, _ := c.b.store.LinkLook("g1", fpr, evHand, claimID)
 		return r.N, r.Look
+	}
+	if c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 1<<63)) {
+		t.Fatal("n = 2^63 was taken")
 	}
 	if !c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 5)) {
 		t.Fatal("n=5 true")
@@ -224,75 +190,41 @@ func TestChronLinkLookOrdering(t *testing.T) {
 	if c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, false, 3)) {
 		t.Fatal("a lower n replaced a higher one")
 	}
-	if n, look := held(); n != 5 || !look {
-		t.Fatalf("held %d %v", n, look)
-	}
 	if !c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, false, 5)) {
 		t.Fatal("false did not win the tie")
-	}
-	if c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 5)) {
-		t.Fatal("true won back an equal n")
 	}
 	if n, look := held(); n != 5 || look {
 		t.Fatalf("held %d %v", n, look)
 	}
-	if !c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 6)) || !lookOn(c.b, 0) {
-		t.Fatal("a higher n did not win")
+	// An older build's "off" does not take the member off the rows.
+	if !lookOn(c.b, 0) {
+		t.Fatal("an old look record turned the link off")
 	}
-	// The member's own client counts on from what it holds.
-	relayLooks(c.b, c.a)
-	if err := c.a.ChronicleLinkSetLook("g1", 0, false); err != nil {
-		t.Fatal(err)
+	// Live records likewise: an old "off" leaves mirrored rows linked.
+	live := linkLook{V: 1, Guild: "g1", Key: c.alice.PublicKey(), Kind: evHand, Evidence: claimID, Look: false, N: 9, Live: true}
+	live.Sig = c.alice.Sign(live.signingBytes())
+	lraw, _ := json.Marshal(live)
+	if !c.b.ingestLinkLook("g1", lraw) || !lookOn(c.b, 0) {
+		t.Fatal("an old live record was refused or turned the link off")
 	}
-	if r, _ := c.a.store.LinkLook("g1", fpr, evHand, claimID); r.N != 7 || r.Look {
-		t.Fatalf("the member's client wrote n=%d look=%v", r.N, r.Look)
-	}
-}
-
-// Nobody but the linked member can put a face on the persona, the owner
-// included.
-func TestChronLinkLookOnlyTheMember(t *testing.T) {
-	c, claimID := lookCast(t)
-	// Bob, a member, toggling Alice's look.
-	if err := c.b.ChronicleLinkSetLook("g1", 0, true); err == nil {
-		t.Fatal("a member set another member's look")
-	}
-	// The owner, the same.
-	if err := c.o.ChronicleLinkSetLook("g1", 0, true); err == nil {
-		t.Fatal("the owner set a member's look")
-	}
-	// A record by another key naming Alice's evidence is not stored.
-	if c.b.ingestLinkLook("g1", signLook(t, c.bob, claimID, true, 1)) ||
-		c.b.ingestLinkLook("g1", signLook(t, c.owner, claimID, true, 1)) {
+	// Nobody but the member signs one that is stored: another key, a forged
+	// signature, evidence not held, another guild.
+	if c.b.ingestLinkLook("g1", signLook(t, c.bob, claimID, true, 10)) ||
+		c.b.ingestLinkLook("g1", signLook(t, c.owner, claimID, true, 10)) {
 		t.Fatal("a look record for evidence its key does not hold was stored")
 	}
-	// Alice's key with the owner's signature does not verify.
-	l := linkLook{V: 1, Guild: "g1", Key: c.alice.PublicKey(), Kind: evHand, Evidence: claimID, Look: true, N: 1}
+	l := linkLook{V: 1, Guild: "g1", Key: c.alice.PublicKey(), Kind: evHand, Evidence: claimID, Look: true, N: 10}
 	l.Sig = c.owner.Sign(l.signingBytes())
 	forged, _ := json.Marshal(l)
 	if c.b.ingestLinkLook("g1", forged) {
 		t.Fatal("a forged look record was stored")
 	}
-	// Alice's own record for evidence she does not hold.
 	if c.b.ingestLinkLook("g1", signLook(t, c.alice, strings.Repeat("ee", 16), true, 1)) {
 		t.Fatal("a look record for evidence not in the table was stored")
 	}
-	// Replayed into another guild.
-	other := linkLook{V: 1, Guild: "g2", Key: c.alice.PublicKey(), Kind: evHand, Evidence: claimID, Look: true, N: 1}
-	other.Sig = c.alice.Sign(other.signingBytes())
-	oraw, _ := json.Marshal(other)
-	if c.b.ingestLinkLook("g1", oraw) {
-		t.Fatal("another guild's look record was stored")
-	}
-	if lookOn(c.b, 0) {
-		t.Fatal("drawn")
-	}
-	// The owner cannot force it on: no table value turns it on, and every
-	// value but absent keeps the archive's names.
-	if !c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 1)) || !lookOn(c.b, 0) {
-		t.Fatal("Alice's own record")
-	}
-	for _, val := range []string{"current", "on", "members", lookPolicyArchive} {
+	// The table's former look policy is carried and not read: no value
+	// takes a confirmed link off the rows, and none draws an unlinked one.
+	for _, val := range []string{"archive", "current", "on"} {
 		tb, _ := decodeLinkTable(tableRaw(t, c.b))
 		tb.Seq++
 		tb.Look = val
@@ -300,21 +232,40 @@ func TestChronLinkLookOnlyTheMember(t *testing.T) {
 		if !c.b.ingestLinkTable("g1", raw) {
 			t.Fatal("ingest")
 		}
-		if lookOn(c.b, 0) {
-			t.Fatalf("the table's look %q drew a member's look", val)
+		if !lookOn(c.b, 0) || lookOn(c.b, 1) {
+			t.Fatalf("the table's look %q changed how rows are drawn", val)
 		}
 	}
-	// And with Alice's record off, no policy turns it on.
-	c3, claim3 := lookCast(t)
-	tb, _ := decodeLinkTable(tableRaw(t, c3.o))
-	tb.Seq++
-	tb.Look = "current"
-	raw, _ := encodeLinkTable(tb, c3.owner.Sign)
-	c3.b.ingestLinkTable("g1", raw)
-	if lookOn(c3.b, 0) {
-		t.Fatal("the owner forced the look on")
+}
+
+// No link, no face: a record or a claim alone never draws anyone as a
+// member. The owner's confirm over the member's own claim is the only way
+// in.
+func TestChronLinkNoFaceWithoutClaimAndConfirm(t *testing.T) {
+	c := newLinkCast(t)
+	r := c.claim(t, c.a, 0, "")
+	for _, s := range []*Service{c.a, c.b, c.o} {
+		if lookOn(s, 0) {
+			t.Fatal("a pending claim drew the member")
+		}
 	}
-	_ = claim3
+	// A record naming the pending claim is not even stored.
+	if c.b.ingestLinkLook("g1", signLook(t, c.alice, r.ClaimID, true, 1)) {
+		t.Fatal("a look record for an unconfirmed claim was stored")
+	}
+	// An owner-signed entry with no acceptance by the member is no link.
+	tb := linkTable{V: linkVersion, Guild: "g1", Chronicle: c.chronID(), Seq: 50,
+		Signer: c.owner.Fingerprint(), SignerKey: c.owner.PublicKey(),
+		Links: []linkEntry{{Author: 1, Key: c.bob.PublicKey(), Evidence: []linkEvidence{{
+			Kind: evHand, ID: strings.Repeat("cd", 16), Accept: make([]byte, 64), Confirmed: time.Now().Unix(), ConfirmedBy: "owner", Basis: basisWord}}}}}
+	raw, err := encodeLinkTable(tb, c.owner.Sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.b.ingestLinkTable("g1", raw)
+	if lookOn(c.b, 1) {
+		t.Fatal("the owner drew a member onto a persona without the member's claim")
+	}
 }
 
 // The archive's name is on the row in every state.
@@ -328,13 +279,10 @@ func TestChronLinkLookKeepsTheArchiveName(t *testing.T) {
 			t.Fatalf("%s: the row's author is %q, not the archive's %q", state, v.Author, m.Authors[0].Name)
 		}
 	}
-	check("linked")
-	_ = c.a.ChronicleLinkSetLook("g1", 0, true)
-	relayLooks(c.a, c.b)
 	if !lookOn(c.b, 0) {
 		t.Fatal("look")
 	}
-	check("current look")
+	check("linked, drawn as the member")
 	seat(c.b, c.owner, c.bob)
 	check("member left")
 }
@@ -396,8 +344,11 @@ func TestChronLinkAuditOps(t *testing.T) {
 
 // Look records travel in sync, after the table.
 func TestChronLinkLookTravelsInSync(t *testing.T) {
-	c, _ := lookCast(t)
-	_ = c.a.ChronicleLinkSetLook("g1", 0, true)
+	c, claimID := lookCast(t)
+	// An older build's record, relayed for older builds.
+	if !c.a.ingestLinkLook("g1", signLook(t, c.alice, claimID, false, 2)) {
+		t.Fatal("old record")
+	}
 	d := linkSvc(t, mustID(t), c.owner, c.archive, c.owner, c.alice, c.bob, c.mallory)
 	tb, cl, ul, lk := c.a.linkRecordsForSync("g1")
 	if len(lk) != 1 {
@@ -405,7 +356,7 @@ func TestChronLinkLookTravelsInSync(t *testing.T) {
 	}
 	d.applySyncedLinks("g1", tb, cl, ul, lk)
 	if !lookOn(d, 0) {
-		t.Fatal("a peer that joined later does not draw the look")
+		t.Fatal("a peer that joined later does not draw the member")
 	}
 	// The digest lists it, so a requester holding it is not sent it again.
 	src := syncSource{}
@@ -793,35 +744,5 @@ func TestChronLinkPictureFetchIsCapped(t *testing.T) {
 	keys := base64.RawURLEncoding.EncodeToString(make([]byte, 56))
 	if _, err := c.a.fetchLinkPictureBlob("g1", id, keys); err == nil {
 		t.Fatal("an oversized blob was read as a picture")
-	}
-}
-
-// n past the signed range is refused; the member's counter survives a prune.
-func TestChronLinkLookCounter(t *testing.T) {
-	c, claimID := lookCast(t)
-	if c.b.ingestLinkLook("g1", signLook(t, c.alice, claimID, true, 1<<63)) {
-		t.Fatal("n = 2^63 was taken")
-	}
-	if err := c.a.ChronicleLinkSetLook("g1", 0, true); err != nil {
-		t.Fatal(err)
-	}
-	relayLooks(c.a, c.b)
-	if err := c.o.ChronicleLinkRemove("g1", 0); err != nil {
-		t.Fatal(err)
-	}
-	tb := tableRaw(t, c.o)
-	c.a.ingestLinkTable("g1", tb) // Bob misses this edition and keeps n=1
-	if rows, _ := c.a.store.LinkLooks("g1"); len(rows) != 0 {
-		t.Fatalf("a removed link's look was kept: %d", len(rows))
-	}
-	r := c.claim(t, c.a, 0, "")
-	_ = c.o.ChronicleLinkConfirm("g1", c.alice.Fingerprint(), r.ClaimID, basisWord, "", "")
-	relayTable(t, c)
-	if err := c.a.ChronicleLinkSetLook("g1", 0, false); err != nil {
-		t.Fatal(err)
-	}
-	row, _ := c.a.store.LinkLook("g1", c.alice.Fingerprint(), evHand, r.ClaimID)
-	if row.N <= 1 {
-		t.Fatalf("the counter restarted after a prune: n=%d", row.N)
 	}
 }

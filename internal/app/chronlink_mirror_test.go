@@ -262,7 +262,9 @@ func TestMirrorAuthorsAppendOnlyKeepClaims(t *testing.T) {
 	}
 }
 
-func TestLiveRowLinkedOnlyWithLiveConsent(t *testing.T) {
+// A confirmed link reaches mirrored rows as it reaches archived ones, with
+// no record of the member's: the claim carries that consent.
+func TestLiveRowLinkedByTheLinkAlone(t *testing.T) {
 	c := newMirrorCast(t)
 	c.personaEverywhere(t, c.pidAlice, "alice on discord")
 	c.propose(t, c.bridge.Fingerprint(), c.proposal(1, true))
@@ -274,43 +276,40 @@ func TestLiveRowLinkedOnlyWithLiveConsent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The claim sheet's box, ticked: held until the link exists.
-	if err := c.a.ChronicleLinkLiveIntent(mpGuild, res.ClaimID, true); err != nil {
-		t.Fatal(err)
-	}
 	if !c.o.ingestLinkClaim(mpGuild, mpClaimRaw(t, c.a, res.ClaimID)) {
 		t.Fatal("claim refused")
+	}
+	// Claimed, not confirmed: the live row is the persona's, unlinked.
+	if v := c.row(t, c.o, c.pidAlice, "alice on discord"); v.Link != nil {
+		t.Fatal("a pending claim linked a live row")
 	}
 	if err := c.o.ChronicleLinkConfirm(mpGuild, c.alice.Fingerprint(), res.ClaimID, basisWord, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	// The owner sees the archive link but no live link: Alice's live record
-	// has not reached him.
-	if v := c.row(t, c.o, c.pidAlice, "alice on discord"); v.Link != nil {
-		t.Fatal("a live row was linked without the member's live consent")
+	if v := c.row(t, c.o, c.pidAlice, "alice on discord"); v.Link == nil || v.Link.Member != c.alice.Fingerprint() || !v.Link.Look {
+		t.Fatalf("the owner's view of the live row: %+v", v.Link)
 	}
 	c.carry(t)
-	c.a.flushLiveIntents(mpGuild)
-	v := c.row(t, c.a, c.pidAlice, "alice on discord")
-	if v.Link == nil || v.Link.Member != c.alice.Fingerprint() || !v.Link.LiveChosen {
+	if v := c.row(t, c.a, c.pidAlice, "alice on discord"); v.Link == nil || !v.Link.Look {
 		t.Fatalf("Alice's live row: %+v", v.Link)
 	}
-	// Her record reaches the owner; then she turns it off.
-	for _, r := range lookRaws(t, c.a) {
-		c.o.ingestLinkLook(mpGuild, r)
+	if rows := lookRaws(t, c.a); len(rows) != 0 {
+		t.Fatalf("Alice's client signed %d look or live records", len(rows))
 	}
+	// An older build's live "off" changes nothing.
+	live := linkLook{V: 1, Guild: mpGuild, Key: c.alice.PublicKey(), Kind: evHand, Evidence: res.ClaimID, Look: false, N: 3, Live: true}
+	live.Sig = c.alice.Sign(live.signingBytes())
+	raw, _ := json.Marshal(live)
+	c.o.ingestLinkLook(mpGuild, raw)
 	if v := c.row(t, c.o, c.pidAlice, "alice on discord"); v.Link == nil {
-		t.Fatal("the owner does not see the live link")
+		t.Fatal("an old live record took the link off")
 	}
-	if err := c.a.ChronicleLinkSetLive(mpGuild, 0, false); err != nil {
+	// The owner's unlink ends it.
+	if err := c.o.ChronicleLinkRemove(mpGuild, 0); err != nil {
 		t.Fatal(err)
 	}
-	if v := c.row(t, c.a, c.pidAlice, "alice on discord"); v.Link != nil {
-		t.Fatal("the live link outlived its member's off")
-	}
-	// A live record never turns on the archive look, nor the reverse.
-	if l := c.a.guildLinkView(mpGuild).Links[0]; c.a.lookDrawn(mpGuild, c.a.guildLinkView(mpGuild), l, c.a.guildLooks(mpGuild)) {
-		t.Fatal("the live record turned on the current look")
+	if v := c.row(t, c.o, c.pidAlice, "alice on discord"); v.Link != nil {
+		t.Fatal("the live link outlived the owner's unlink")
 	}
 }
 

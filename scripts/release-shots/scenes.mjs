@@ -631,7 +631,6 @@ export const SCENES = [
       await k.waitFor(async () => ((await maya.rpc("ChronicleLinkQueue", g.id)) || []).some((q) => q.member === lina.fingerprint), { message: "Lina's request" });
       await maya.rpc("ChronicleLinkConfirm", g.id, lina.fingerprint, req.claimId, "word", "", "");
       await k.waitFor(async () => ((await lina.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Grace"), { timeout: 60000, message: "Lina linked" });
-      await lina.rpc("ChronicleLinkSetLook", g.id, grace.index, true);
       await k.waitFor(async () => ((await tomas.rpc("ChronicleLinks", g.id)) || []).some((l) => l.name === "Grace" && l.look), { timeout: 60000, message: "Tomás to draw Lina's look" });
       for (const theme of k.THEMES) {
         const m = await k.open(tomas, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id] });

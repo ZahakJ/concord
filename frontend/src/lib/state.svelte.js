@@ -2328,11 +2328,13 @@ export function unconfirmedLink(fpr) {
 }
 
 // archiveFace is the face an archived row draws for its author (2.10): the
-// archive's own, or, when the persona's member chose their current look and
-// every client rule holds (the core's link.look), the member's current name in
-// this guild (the nickname where one is set) and picture, with the archive's
-// name kept beside it. Read live from S.chronLinks, so a change of name or a
-// member leaving redraws every row at once.
+// archive's own, or, when the persona is linked and every client rule holds
+// (the core's link.look), the member's live name in this guild (the nickname
+// where one is set) and picture, with the archive's name kept beside it.
+// Resolved here, at render time, from the member list and the member's
+// profile: nothing about the face is stored with the link or the row, so a
+// change of name, nickname or picture, or a member leaving, redraws every
+// row at once.
 export function archiveFace(authorIx, name, avatar) {
   const link = authorIx >= 0 ? S.chronLinks?.[authorIx] || null : null;
   if (link?.look) {

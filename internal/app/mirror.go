@@ -398,8 +398,7 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 	out := make(map[string]*MirrorView, len(cands))
 	personas := map[string]*Persona{}
 	type linkContext struct {
-		v     linkView
-		looks lookIndex
+		v linkView
 	}
 	linkCtx := map[string]linkContext{}
 	for _, c := range cands {
@@ -446,14 +445,11 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 			v.Roles = s.mirrorRoles(c.guildID, per.Roles)
 		}
 		// The archive author this persona is, by the owner's table (15.3):
-		// drawn by that author's name and portrait, and linked as the
-		// author's archived rows are only with the member's live consent.
+		// drawn by that author's name and portrait, and, once a member's
+		// link holds, as that member, exactly as the author's archived rows.
 		lc, seen := linkCtx[c.guildID]
 		if !seen {
 			lc.v = s.guildLinkView(c.guildID)
-			if len(lc.v.Personas) > 0 {
-				lc.looks = s.guildLooks(c.guildID)
-			}
 			linkCtx[c.guildID] = lc
 		}
 		if ix, a, ok := lc.v.mirrorAuthorFor(v.Pid); ok {
@@ -463,8 +459,8 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 			}
 			author := ix
 			v.Author = &author
-			if l, ok := lc.v.Links[ix]; ok && s.liveDrawn(c.guildID, lc.v, l, lc.looks) {
-				v.Link = s.linkViewFor(c.guildID, chronicleManifest{Authors: lc.v.Authors}, lc.v, l, lc.looks)
+			if l, ok := lc.v.Links[ix]; ok && s.linkDrawn(c.guildID, lc.v, l) {
+				v.Link = s.linkViewFor(c.guildID, chronicleManifest{Authors: lc.v.Authors}, lc.v, l)
 			}
 		}
 		out[c.m.ID] = v

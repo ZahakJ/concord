@@ -84,10 +84,7 @@
   }
 
   const isOwner = $derived(!!g?.isOwner);
-  // While a bridge mirrors Discord here, the claim can cover what this
-  // account posts from now on; ticked, and the member's to untick.
   const bridgeOn = $derived(!!S.bridge?.policy && S.bridge.policy.state !== "off");
-  let live = $state(true);
 
   // The owner's own persona (2.5): one tap, no code and no post.
   async function askSelf() {
@@ -115,10 +112,7 @@
     try {
       // No Discord name: the mirror, or the owner, checks the account that
       // posts the code (2.14). The core still takes an empty one.
-      const res = await api.chronicleLinkClaim(S.activeGuildId, S.chronicle?.id || "", picked.index, "");
-      // The live box (DISCORD-BRIDGE 8.5, 15.3): held on this device and
-      // signed once the link exists.
-      if (bridgeOn && res?.claimId) await api.chronicleLinkLiveIntent(S.activeGuildId, res.claimId, live).catch(() => {});
+      await api.chronicleLinkClaim(S.activeGuildId, S.chronicle?.id || "", picked.index, "");
       await refreshChronLinks();
       step = "card";
       flash("Request sent. Post the line it shows in Discord.", "success");
@@ -209,12 +203,11 @@
           {ownerName} may also attach the full-size picture the export holds for {picked.name}, which you could then
           choose to use as your own; your profile never changes unless you do.</span>
       </p>
-      {#if bridgeOn}
-        <label class="live-tick" data-testid="claim-live">
-          <input type="checkbox" bind:checked={live} />
-          <span>Also show what this account posts on Discord from now on as linked to me</span>
-        </label>
-      {/if}
+      <p class="shown" data-testid="claim-shown">
+        Once {ownerName} confirms, these messages{bridgeOn ? ", and what this Discord account posts from now on," : ""}
+        show your current name and picture, and follow your profile when it changes. The archive's name stays beside
+        them. Leaving the persona, which you can do at any time, takes them back.
+      </p>
       <p class="hint" data-testid="claim-next">{nextLine({ offer: "code", owner: ownerName, guild: g?.name || "", bridgeOn })}</p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
       <div class="actions">
@@ -230,12 +223,10 @@
 </Modal>
 
 <style>
-  .live-tick {
-    display: flex;
-    gap: var(--sp-2);
-    align-items: flex-start;
+  .shown {
     margin: var(--sp-2) 0;
     font-size: var(--fs-small);
+    line-height: 1.5;
     color: var(--text-muted);
   }
   .lead {

@@ -19,9 +19,10 @@ func TestReview19RemovedLinksKeepTheirLooks(t *testing.T) {
 			t.Fatalf("round %d confirm: %v", i, err)
 		}
 		relayTable(t, c)
-		if err := c.a.ChronicleLinkSetLook("g1", 0, true); err != nil {
+		// An older build of Alice's signs its look record.
+		if !c.a.ingestLinkLook("g1", signLook(t, c.alice, r.ClaimID, true, uint64(i+1))) {
 			rows, _ := c.a.store.LinkLooks("g1")
-			t.Fatalf("round %d: after %d links the owner removed, Alice holds %d look records and cannot choose her look: %v", i, i, len(rows), err)
+			t.Fatalf("round %d: after %d links the owner removed, Alice holds %d look records and cannot keep another", i, i, len(rows))
 		}
 		relayLooks(c.a, c.b, c.o)
 		if err := c.o.ChronicleLinkRemove("g1", 0); err != nil {

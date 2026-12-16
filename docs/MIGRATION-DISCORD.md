@@ -106,7 +106,8 @@ table, its unlink records and its conflict rules are specified once, in
 PERSONAL-INVITES 8.2 and 8.3, and built once, as stage S3 there. This section
 specifies what is built on that table first: the member's claim made inside
 Concord and confirmed by the owner by hand, the owner linking himself, and two
-things a linked member may choose (2.9, 2.10). The personal invite adds
+what a link changes on the rows (2.10) and one thing a linked member may
+choose (2.9). The personal invite adds
 `invite` evidence to the same table later; the signed line posted in Discord
 adds `claim` evidence later still (2.12).
 
@@ -119,7 +120,7 @@ What the review changed, in short:
 | The claim signs guild, Discord server, username, time | The claim signs guild, the persona's name and portrait, a claim id and the key | The manifest holds no Discord ids, so a member's client cannot check a Discord id. It can check the name and portrait the member was shown. Same rule as the invite's acceptance (PERSONAL-INVITES 1.5). |
 | Time windows on a claim (check 4) | None | Nothing a member signs carries a date, and no rule depends on one (PERSONAL-INVITES 8.2). Counts are capped instead. |
 | A link table with one claim per entry, an unlink by nonce | The table of PERSONAL-INVITES 8.2, with a third evidence kind, `hand` | One table for every path. |
-| "A linked author keeps the archive's name" | Still the default. A linked member may switch their own rows to their current look (2.10) | Asked for by the owner; safe on the conditions stated there. |
+| "A linked author keeps the archive's name" | A confirmed link draws the persona's rows, archived and mirrored, with the member's live name and picture; the archive's name stays on the row (2.10) | Decided by the owner, 16 December 2026: the claim and his confirmation are the opt-in, and a member who does not want it leaves the persona. Safe on the conditions stated in 2.10. |
 
 ### 2.1 What a link means
 
@@ -415,7 +416,7 @@ and from the name of any archived row, and shows:
 | Unclaimed | *From the imported archive. Not a member here.* For the owner: **This is me** (2.5). For a seated member: a line saying a personal invite is the usual way in, and a quiet **Joined without an invite?** that opens the claim sheet. The sheet asks for no Discord name (0.69.18): the mirror, or the owner, checks the account that posts the code. |
 | Claimed by the viewer, pending | *You asked to be linked. Waiting for Avicenna.* The code, **Copy**, **Withdraw**. |
 | Linked | The link line below, the member's current name and picture, and **Open profile**. |
-| Linked, and the viewer is that member | The same, with **Show my current look on my old messages** (2.10), **Use this name and picture** (2.9), **Leave this persona** (2.8). |
+| Linked, and the viewer is that member | The same, with **Use this name and picture** (2.9) and **Leave this persona** (2.8). |
 | Any state, and the viewer is the owner | Pending claims on this persona with **Confirm…**; on a link, **Unlink**. |
 
 The link line, added to the table of PERSONAL-INVITES 2.11:
@@ -426,12 +427,15 @@ The link line, added to the table of PERSONAL-INVITES 2.11:
 | `hand`, basis `word` | *Linked to **Malik**. Confirmed by **Avicenna** on his own word on 13 December 2026.* |
 | `hand`, basis `self` | *Linked by **Avicenna** to himself on 13 December 2026.* |
 
-On an archived row, a linked persona keeps the archive's name and portrait
-and gains a small link mark after the name, beside the existing "imported"
-mark. That is the default and it stays the default; 2.10 is the member's
-choice to change it for their own rows. The member's own card in the roster
-gains one line, *"In the archive as **Malikovnikov's Rule**"*, which opens
-the archive card. A linked member sees their archived rows marked as theirs
+On an archived row, a confirmed link draws the member: their live name and
+picture, the archive's name beside it in plain text, and a small link mark
+beside the existing "imported" mark (2.10). There is no switch for it, the
+member's or the owner's: the claim and the owner's confirmation are the
+opt-in (2.1), and the ways out are the member's **Leave this persona** and the
+owner's **Unlink** (2.8). An unconfirmed or conflicting link, or one whose
+member is no longer seated, keeps the archive's name and portrait. The
+member's profile card, wherever it opens, carries the **Imported as**
+section above. A linked member sees their archived rows marked as theirs
 and can filter search by **from: me**.
 
 A link whose account is no longer seated (left, removed, banned) is still a
@@ -545,58 +549,45 @@ picture's limit), validated exactly as a
 profile picture it was handed by any peer, stripped again, and only then
 offered in the preview.
 
-### 2.10 Show my current look on my old messages
+### 2.10 A link draws the member's live profile
 
-Opt-in by the linked member, per persona, off by default.
+Decided by the owner on 16 December 2026, replacing the member's opt-in
+switch of 0.69.18 and the owner's guild-wide switch.
 
-When it is on, that persona's archived rows are drawn with the member's
-**current** name and picture in the guild (the nickname where one is set),
-following later changes, and the
-archive's name stays on the row in plain text: ***Malik*** *· imported as
+A confirmed link draws every row of its persona, archived and mirrored
+(2.14), with the member's **live** profile: the name they have in the guild
+now (the nickname where one is set, else their profile name) and their
+profile picture. Concord has no per-guild picture; when it has one, the row
+takes it the same way. The face is resolved by the reading client each time
+it draws the row, from the member list and the member's profile record. It
+is never written into the link, the table, a record or the row, so a later
+change of name, nickname or picture shows on every old and new row at once.
+The archive's name stays on the row in plain text: ***Malik*** *· imported as
 Malikovnikov's Rule*. The "imported" mark, the link mark, the date header and
 the archive's role colour stay. The row stays what it was: not a live
-message, not editable, not repliable, mentions unresolved. The archive card
-still shows the archive's own name and portrait.
+message, not editable, not repliable, mentions unresolved. The archive's
+bio and status are nothing to draw: a Discord export carries neither.
 
-The member's choice is a signed record of its own, like an unlink:
-
-```json
-{ "v": 1, "guild": "<full guild id>", "key": "<account pubkey>",
-  "kind": "hand", "evidence": "<claim id>", "look": true, "n": 3,
-  "sig": "<Ed25519 by the account key>" }
-```
-
-signed over `"concord-archive-link-look/v1"`, guild id, account pubkey, kind,
-evidence id, `look` as one byte, `n` as eight bytes, length-prefixed. `n` is a
-counter the member's client raises on every change. A client keeps one look
-record per key and evidence id, the one with the highest `n`; on equal `n`,
-`false` wins. Stored only if it verifies under `key` and names evidence that
-key holds in the current table and has not withdrawn. Gossiped as `link_look`
-and carried in sync as a set of its own beside the unlinks (`linkLooks`, with
-the unlinks' inventory: one digest each up to 256, then 64 buckets). At most
-16 records per account and 8,192 per guild. A record lives only while the
-held table carries its evidence under its key: it is dropped when a new
-edition no longer does (the owner removed the link) and when the key's unlink
-names the evidence. If the owner restores the link, the look starts off again.
-`n` is at most 2^63 - 1; the member's client keeps its own counter per guild,
-raised past every record of theirs it sees and never lowered, so a record
-written after a drop still beats one a device that missed the drop may keep.
-No date anywhere.
-
-A row is drawn with the current look only if **all** of these hold, checked
-by the reading client each time:
+A row is drawn as the member only if **all** of these hold, checked by the
+reading client each time:
 
 1. the persona's entry is valid, with living evidence, and no conflict
    (PERSONAL-INVITES 8.3 rule 3);
 2. the entry is **confirmed**. An unconfirmed invite link never changes how a
    row reads;
-3. the highest look record for that key and evidence says `true`;
-4. the account is seated in the guild now;
-5. the table does not carry `"look": "archive"` (below).
+3. the account is seated in the guild now.
 
-If any fails, the row is drawn as 2.6 describes. Withdrawal, the owner's
-unlink, leaving the guild and a ban therefore all restore the archive's name
-at once, with no further act.
+If any fails, the row is drawn with the archive's name and portrait.
+Withdrawal, the owner's unlink, leaving the guild and a ban therefore all
+restore the archive's name at once, with no further act.
+
+Who can bind whom is unchanged. Rule 1 is the two signatures a link already
+rests on: the member's over their claim (or the invite's acceptance), which
+the sheet now says draws their name and picture on those rows, and the
+owner's over the table. A member cannot put their face on a persona by their
+own act; the owner cannot put a member on a persona without that member's
+signed claim; nobody else can do either. No new record is needed, so there is
+no new thing to forge.
 
 Is it safe? It reverses "a linked author keeps the archive's name", so the
 question is what a false or hostile link could now do to how history reads.
@@ -607,25 +598,28 @@ question is what a false or hostile link could now do to how history reads.
 - The archive's name is always on the row. A reader always sees who the
   export said wrote it, without opening anything.
 - It applies only to links the owner confirmed, one key per persona, never to
-  a persona in conflict and never to an unconfirmed link. A member cannot put
-  their face on anyone's history by their own act: the owner has to have
-  confirmed that persona for that key. A member who lied to the owner to get
-  a link could mislead readers with the link alone; the current look adds a
-  face to a lie the owner already signed, and the owner's unlink removes both.
+  a persona in conflict and never to an unconfirmed link. A member who lied
+  to the owner to get a link could mislead readers with the link alone; the
+  live face adds a face to a lie the owner already signed, and the owner's
+  unlink removes both.
 - A member who later takes a misleading name ("Avicenna", "Admin") shows it on
   their old rows too. That is the power every member already has over their
   live messages, which also follow the current name, and it is governed the
   same way: nicknames a moderator can set, and removal.
-- It cannot outlive the member. Rule 4 returns the rows to the archive's name
+- It cannot outlive the member. Rule 3 returns the rows to the archive's name
   when the account leaves.
 
-So: safe **per member**, on those five rules. It is not a guild default and
-the owner cannot turn it on for anyone. He can turn it **off** for the guild:
-the table's optional top-level field `"look": "archive"` makes every client
-ignore look records and draw archive names. Absent means members choose. This
-is the one place the owner outranks the member's choice, and only towards the
-archive as imported. The owner's client writes only `"archive"`; every other
-value reads the same, so no table value turns the look on for anyone.
+**Older builds.** Up to 0.69.18 the look was the member's signed record
+(`concord-archive-link-look/v1`, gossiped as `link_look`, synced as
+`linkLooks`), the live consent of DISCORD-BRIDGE 8.5 was a second one, and
+the table could carry `"look": "archive"`. This build signs none of them and
+offers no switch for them. It still verifies, stores and relays the records
+older builds send, by their old rules (one per key and evidence, highest `n`
+wins, `false` wins a tie, dropped with their evidence), and it carries the
+table's `look` field from edition to edition, so older builds keep behaving
+as they did among themselves. It reads none of them for drawing. An older
+build reading a link no record covers draws the archive's name, as it always
+did for a member who had not chosen: the safe direction.
 
 Every link and unlink the owner publishes is also written to the moderation
 log as an audit-only governance op, `link_add` or `link_remove`, with the
@@ -732,15 +726,18 @@ already imported.**
    links with their lines; the member leaves the persona and all three show it
    unclaimed; the owner cannot re-publish it.
 
-**Slice 2. The current look** (2.10). Look records, their lane and sync set;
-the five drawing rules in one function used by rows, search hits and pins; the
-table's `look` policy and its switch in Migration; the `link_add` and
-`link_remove` audit ops. *Tests:* each rule alone turns the look off; highest
-`n` wins and `false` wins a tie; a look record for evidence the key does not
-hold is not stored; an unconfirmed `invite` entry never draws the look; the
-archive's name is present in the row's text in every state. *End to end:* a
-member turns it on, changes their name, and a second peer's archive rows
-follow; the member leaves the guild and the rows revert.
+**Slice 2. The member's live profile on the rows** (2.10). As first built,
+the member's look record with its lane and sync set, and the table's `look`
+policy with its switch in Migration; since 16 December 2026, the three drawing
+rules in one function (`linkDrawn`) used by rows, mirrored rows, search hits
+and pins, with the records only relayed for older builds. The `link_add` and
+`link_remove` audit ops. *Tests:* each rule alone turns it off; no record and
+no table value changes how a row is drawn; a record for evidence the key
+does not hold is not stored; an unconfirmed `invite` entry never draws the
+member; the archive's name is present in the row's text in every state. *End
+to end:* a member is linked, changes their name and nickname, and a second
+peer's archived and mirrored rows follow; the member leaves the guild and the
+rows revert.
 
 **Slice 3. Use this name and picture** (2.9). The preview and apply; the
 owner's `picture` attachment at confirm time and for existing links; one
@@ -761,12 +758,14 @@ change, all specified in DISCORD-BRIDGE 15 and reviewed with it:
   mirrored persona to its archive author (`personas`), and a Discord author
   with no archive entry becomes one (`mirrorAuthors`, indexes after the
   manifest's). Such an author is claimed, confirmed, declined, unlinked and
-  given a look exactly as 2.2 to 2.10 say, because all of it names an author
+  drawn as the member exactly as 2.2 to 2.10 say, because all of it names an author
   index. A claim on a mirror author signs its name and the portrait hash of
   nothing.
-- **A link reaches live rows** only with the member's `link_live` record
-  (DISCORD-BRIDGE 8.5), which the claim sheet signs with the claim when a
-  bridge is on.
+- **A link reaches live rows** as it reaches archived ones (2.10). The claim
+  sheet says, while a bridge is on, that what the account posts on Discord
+  from now on will show as the member's too; the claim is that consent. The
+  `link_live` record of older builds is relayed and not read
+  (DISCORD-BRIDGE 8.5).
 - **The bot of 2.12 and 4.2 is the bridge.** A code posted in a mirrored
   channel from the claimed author's Discord account, and not by a webhook or
   a bot, is checked by the bridge against the gateway's author id. The owner
@@ -820,11 +819,13 @@ Once a link exists, the member is shown, once:
 > **12,345 of your Discord messages are linked.** Your first was in #salon on
 > 25 March 2021. [Take me there]
 >
-> [Use this name and picture…] [Show my current look on my old messages]
+> Your current name and picture now show on them, with the archive's name
+> beside it. [Use the archive's name and picture…]
 
-Both are the member's own choices, described in 2.9 and 2.10, and both stay
-available on the archive card afterwards. Nothing about the member's profile
-changes without a tap.
+The rows follow the member's profile from then on (2.10). Using the
+archive's name and picture is the member's own choice (2.9), and stays
+available on their card. Nothing about the member's profile changes without
+a tap.
 
 ## 4. The Discord side (design only)
 
@@ -912,7 +913,7 @@ review of slice 1, the parts that decide who is shown as whom:
 - that an unlink kills its claim id for good and needs no owner (2.8);
 - that linking never writes a profile, and adopting is a separate, ordinary
   profile change (2.5, 2.9);
-- the five rules under which a row may show the current look, and that the
+- the three rules under which a row is drawn as the member, and that the
   archive's name is on the row in every state (2.10);
 - that a link never makes archived mentions resolve or archived rows
   interactive (2.1).

@@ -369,7 +369,10 @@ type linkTable struct {
 	Seq           uint64        `json:"seq"`
 	Links         []linkEntry   `json:"links"`
 	Declined      []linkDecline `json:"declined,omitempty"`
-	Look          string        `json:"look,omitempty"`
+	// Look was the owner's guild-wide switch to keep the archive's names
+	// (2.10 until 16 December 2026). It is carried from edition to edition
+	// so an older build reads what it always did, and no longer read here.
+	Look string `json:"look,omitempty"`
 	// Personas and MirrorAuthors are the mirror's correspondence
 	// (DISCORD-BRIDGE 15.2, chronlink_mirror.go).
 	Personas      []linkPersona  `json:"personas,omitempty"`
@@ -503,10 +506,6 @@ func linkTableIDOf(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
-
-// lookArchive reports the table's look policy: any value but absent reads as
-// "archive", the safer way.
-func (t linkTable) lookArchive() bool { return t.Look != "" }
 
 // entryShapeOK is the per-entry shape gate, before any signature.
 func entryShapeOK(e linkEntry, authors int) bool {
@@ -897,9 +896,6 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	}
 	// Look records live only as long as their evidence is in the table.
 	s.pruneLinkLooks(guildID)
-	// A link of the viewer's just confirmed: sign the live choice the claim
-	// sheet held for it (chronlink_live.go).
-	go s.flushLiveIntents(guildID)
 	return true
 }
 
@@ -1328,19 +1324,12 @@ type ChronicleLinkView struct {
 	// Evidence is the claim id the link rests on; only its member uses it,
 	// to leave the persona.
 	Evidence string `json:"evidence"`
-	// Look: the persona's archived rows are drawn with the member's current
-	// name and picture (2.10, all five rules hold). The archive's name stays
-	// on the row.
+	// Look: the persona's rows are drawn as the member's, with their live
+	// name and picture (2.10, all three rules of linkDrawn hold). The
+	// archive's name stays on the row.
 	Look bool `json:"look,omitempty"`
-	// LookChosen is the member's own choice, sent to that member only.
-	LookChosen bool `json:"lookChosen,omitempty"`
-	// LookOff: the owner has set the guild to keep the archive's names.
-	LookOff bool `json:"lookOff,omitempty"`
 	// Picture: the owner attached the full-size picture to this link (2.9).
 	Picture bool `json:"picture,omitempty"`
-	// LiveChosen is the member's own live choice (DISCORD-BRIDGE 8.5), sent
-	// to that member only.
-	LiveChosen bool `json:"liveChosen,omitempty"`
 	// Kind is the evidence the link is shown by: hand or invite. Basis is
 	// "invite" for an invite.
 	Kind string `json:"kind"`
@@ -1353,7 +1342,7 @@ type ChronicleLinkView struct {
 	ConfirmedBy string `json:"confirmedBy,omitempty"`
 }
 
-func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l resolvedLink, looks lookIndex) *ChronicleLinkView {
+func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l resolvedLink) *ChronicleLinkView {
 	name := ""
 	if l.Author < len(m.Authors) {
 		name = m.Authors[l.Author].Name
@@ -1367,12 +1356,8 @@ func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l
 		Unconfirmed: l.Unconfirmed, ConfirmedBy: l.Evidence.ConfirmedBy,
 		Basis: basis, Confirmed: l.Evidence.Confirmed, Post: l.Evidence.Post,
 		Seated: s.linkSeated(guildID, l.KeyFpr), Evidence: l.Evidence.ID,
-		Look: s.lookDrawn(guildID, v, l, looks), LookOff: v.Table.lookArchive(),
+		Look:    s.linkDrawn(guildID, v, l),
 		Picture: linkPictureRe.MatchString(l.Entry.Picture),
-	}
-	if l.KeyFpr == s.id.Fingerprint() {
-		out.LookChosen = looks[l.KeyFpr+"|"+l.Evidence.Kind+"|"+l.Evidence.ID]
-		out.LiveChosen = liveOn(looks, l)
 	}
 	return out
 }
@@ -1390,7 +1375,6 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	v := s.guildLinkView(guildID)
-	looks := s.guildLooks(guildID)
 	idx := make([]int, 0, len(m.Authors))
 	for i, a := range m.Authors {
 		if q == "" || strings.Contains(strings.ToLower(a.Name), q) {
@@ -1407,7 +1391,7 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 		a := m.Authors[i]
 		av := ChronicleAuthorView{Index: i, Name: a.Name, Avatar: a.Avatar, Conflict: v.Conflicts[i]}
 		if l, ok := v.Links[i]; ok {
-			av.Link = s.linkViewFor(guildID, m, v, l, looks)
+			av.Link = s.linkViewFor(guildID, m, v, l)
 		}
 		out = append(out, av)
 	}
@@ -1424,9 +1408,8 @@ func (s *Service) ChronicleLinks(guildID string) ([]ChronicleLinkView, error) {
 		return out, nil
 	}
 	v := s.guildLinkView(guildID)
-	looks := s.guildLooks(guildID)
 	for _, l := range v.Links {
-		out = append(out, *s.linkViewFor(guildID, m, v, l, looks))
+		out = append(out, *s.linkViewFor(guildID, m, v, l))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Author < out[j].Author })
 	return out, nil
@@ -2100,10 +2083,9 @@ func (s *Service) archiveLinks(guildID string, m chronicleManifest) map[int]*Chr
 		return nil
 	}
 	out := make(map[int]*ChronicleLinkView, len(v.Links))
-	looks := s.guildLooks(guildID)
 	for ix, l := range v.Links {
 		if ix < len(m.Authors) {
-			out[ix] = s.linkViewFor(guildID, m, v, l, looks)
+			out[ix] = s.linkViewFor(guildID, m, v, l)
 		}
 	}
 	return out

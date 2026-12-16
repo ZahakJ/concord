@@ -140,23 +140,7 @@
   const queue = $derived(S.chronQueue || []);
   const expired = $derived(S.chronExpired || []);
   const links = $derived(Object.values(S.chronLinks || {}));
-  // The guild-wide switch (2.10): on leaves each member's choice to them;
-  // off keeps the archive's names for everyone. Nothing turns it on for a
-  // member who has not chosen it.
-  const lookOff = $derived(links.some((l) => l.lookOff));
   const noPicture = $derived(links.filter((l) => !l.picture).length);
-  let policyBusy = $state(false);
-  async function setLookPolicy() {
-    policyBusy = true;
-    try {
-      await api.chronicleLinkLookPolicy(S.activeGuildId, !lookOff);
-      await refreshChronLinks();
-    } catch (e) {
-      flash(e);
-    } finally {
-      policyBusy = false;
-    }
-  }
   let attaching = $state(false);
   async function attachPictures() {
     attaching = true;
@@ -444,18 +428,6 @@
             </div>
           {/each}
         </div>
-        <button type="button" class="policy" role="switch" aria-checked={!lookOff} disabled={policyBusy}
-          onclick={setLookPolicy} data-testid="look-policy">
-          <span class="pw">
-            <span class="pt">Members may show their current look on their old messages</span>
-            <span class="ps">
-              {lookOff
-                ? "Off: every archived message shows the archive's name and picture, whatever members chose."
-                : "Each linked member decides for their own messages; the archive's name always stays on the row. You can only turn this off for everyone, never on for anyone."}
-            </span>
-          </span>
-          <Switch on={!lookOff} />
-        </button>
         {#if located && noPicture}
           <div class="pic-row">
             <span class="sm-faint">{plural(noPicture, "link")} without the full-size picture. Members may use it as their profile picture if they choose.</span>
