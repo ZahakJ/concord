@@ -346,6 +346,8 @@ func (e *mlsEngine) commitSealed(ctx context.Context, gid GroupID, kps, offers [
 		e.discardOrphanProposals(ctx, gid)
 		return nil, nil, err
 	}
+	// The key's only use here is to be sealed to the joiners.
+	defer clear(secret)
 	commit, mlsWelcome, err := e.c.CommitPendingProposals(ctx, gid)
 	if err != nil {
 		e.discardOrphanProposals(ctx, gid)

@@ -131,7 +131,8 @@ hands it over, sealed to keys the joiner made for this one join:
 The argument has two steps.
 
 *The first epoch of a group is never on a wire.* Its creator draws it at
-random and is its only member.
+random and is its only member. (This was not true of the vendored library
+until this branch: 3.7.)
 
 *If the recorder lacks epoch n, it lacks epoch n+1.* Epoch n+1 derives from
 `init_secret[n]`, which is part of epoch n, and from the commit secret. The
@@ -239,14 +240,32 @@ else: a committer who lies about this could as easily publish the messages.
 
 No client shows this state yet. It is in the core for the clients to draw.
 
-### 3.7 A defect found in the vendored library
+### 3.7 Two defects found in the vendored library
 
-`schedule.Exporter` used the label `"exporter"` where RFC 9420 §8.5 says
-`"exported"`. Nothing in Concord had called it, and upstream's interop run
-checked every secret of an epoch except the exporter's output. It is fixed,
-and the working group's twenty exporter vectors now run
-(`schedule/concord_exporter_interop_test.go`). The sealed welcome would
-otherwise have rested on a private variant of the standard.
+Both were found by checking the argument of 3.2 against the code, and both
+are fixed on this branch.
+
+**The first epoch was not random.** RFC 9420 §11 creates a group with "Epoch
+secret: a fresh random value". The library derived it from an all-zero init
+secret and an all-zero commit secret, so a new group's first epoch was a
+function of its GroupContext alone: the group id and the hash of the
+creator's leaf. And since a group's only member commits with no path, the
+epoch of the first join (the one a direct conversation lives in for good)
+was derived from that and another zero. Nothing published the creator's
+first leaf to outsiders, so this was not an open door; but the secrecy of
+every conversation's first two epochs rested on a public key happening not
+to be published, and the first step of 3.2 was false as the code stood. The
+init secret is now drawn at random (`group.NewGroup`,
+`TestANewGroupsFirstEpochIsRandom`). Only groups made by a build with this
+fix are ever called protected. This wants reporting upstream, and belongs
+in the outside audit's scope (VS-SIGNAL.md step 5).
+
+**The exporter's label.** `schedule.Exporter` used `"exporter"` where RFC
+9420 §8.5 says `"exported"`. Nothing in Concord had called it, and
+upstream's interop run checked every secret of an epoch except the
+exporter's output. It is fixed, and the working group's twenty exporter
+vectors now run (`schedule/concord_exporter_interop_test.go`). The sealed
+welcome would otherwise have rested on a private variant of the standard.
 
 ## 4. The routes considered for MLS
 
@@ -697,6 +716,7 @@ Each with a recommendation.
 |---|---|
 | The seal's format and key schedule are fixed, and a second implementation agrees | `internal/pqwelcome`: `TestVector`, `TestOpensPythonSeal`, `testdata/vector.py` (Python's cryptography, no Concord code) |
 | The seal needs both secrets, and is bound to its group, key package and label | `TestBothHalvesMatter`, `TestNegativeTwins` |
+| A new group's first epoch is random, not a function of public values | `third_party/mls-go/group`: `TestANewGroupsFirstEpochIsRandom` |
 | The pre-shared key is RFC 9420's exporter, recomputed with HKDF alone | `internal/crypto/mls`: `TestSealKeyVector`; `third_party/mls-go/schedule`: `TestExporterMatchesTheInteropVectors` |
 | A joiner's classical keys and the Welcome do not open the epoch without the sealed key | `TestTheWelcomeDoesNotOpenWithoutTheSealedKey` |
 | Sealed joins work for two and three members, and after a restart | `TestSealedJoinTwoAndThree`, `TestPQStateAndSealingSurviveARestart` |
