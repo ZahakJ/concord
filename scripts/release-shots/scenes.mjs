@@ -1332,6 +1332,92 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.18 --------------------------------------------------------------
+  {
+    version: "0.69.18",
+    name: "archive",
+    phone: true,
+    async run(k) {
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina], channels: ["mixing"] });
+      const old = await k.world.guild({ name: "Summer Shoot 2025", members: [maya, tomas] });
+      const club = await k.world.guild({ name: "Night Owls", members: [maya, lina] });
+      await k.world.dm(maya, tomas);
+      const dmLina = await k.world.dm(maya, lina);
+      await tomas.send(g.channel("general"), "Rough cut is on the drive. Reel two still needs room tone.");
+      await tomas.send(old.allChannels[0].id, "Last call for receipts from the shoot.");
+      await lina.send(dmLina.channelId, "Thanks for the notes on act one.");
+      await maya.rpc("SetGuildArchived", old.id, true);
+      await maya.rpc("SetChatArchived", dmLina.channelId, true);
+      for (const theme of k.THEMES) {
+        // Desktop: the rail, with the Archived spot opened at its foot.
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, prefs: { navModel: "rail" }, quiet: [g.id, old.id, club.id] });
+        await m.openChannel("general", "Northwind");
+        await m.waitForMessage("room tone");
+        const rail = m.page.locator('nav.rail[aria-label="Guilds"]');
+        for (let i = 0; i < 5 && !(await rail.locator(".arch-body").count()); i++) {
+          await rail.getByRole("button", { name: "Archived guilds" }).click();
+          await k.sleep(400);
+        }
+        await rail.locator(".arch-body").waitFor();
+        // The rail and the guild's channels: the Archived spot sits under the guilds.
+        await k.capture(m, "archive", { x: 0, y: 0, width: 328, height: 440 }, { settle: 900 });
+        await m.close();
+        // Phone: the Messages list, Archived as its last row.
+        const p = await k.open(maya, { theme, viewport: "phone", prefs: { navModel: "sidebar" }, quiet: [g.id, old.id, club.id] });
+        await p.openChannel("general", "Northwind");
+        await p.back();
+        await p.page.locator(".tabbar").getByRole("button", { name: /Messages/ }).click();
+        await p.page.locator(".dm-name", { hasText: /^Archived$/ }).first().waitFor({ timeout: 30000 });
+        await k.capture(p, "archive", { x: 0, y: 0, width: 390, height: 844 }, { phone: true, settle: 900 });
+        await p.close();
+      }
+    },
+  },
+  {
+    version: "0.69.18",
+    name: "discord-self",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas] });
+      const dir = path.join(k.world.dir, "night-owls-export-self");
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: ROOT, stdio: "ignore" });
+      for (const [file, look] of [["u1", "priya"], ["u2", "lina"]]) {
+        fs.writeFileSync(path.join(dir, "assets", "avatars", `${file}.png`), Buffer.from(avatarURI(look, 128).split(",")[1], "base64"));
+      }
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+      await k.waitFor(async () => {
+        const st = await maya.rpc("ChronicleImportStatus", job);
+        if (st && !st.running && st.error) throw Object.assign(new Error(st.error), { fatal: true });
+        return st && !st.running && st.finished;
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        await m.page.locator(".arc-sender", { hasText: "Ada" }).first().waitFor({ timeout: 30000 });
+        await m.page.locator(".arc-sender", { hasText: "Ada" }).first().click();
+        const card = m.page.locator(".arc-card", { has: m.page.locator(".pname", { hasText: "Ada" }) }).first();
+        await card.getByTestId("arc-self").waitFor();
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "discord-self", card, { pad: 1, settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.18",
+    name: "appearance-grid",
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 } });
+        const dlg = await m.openSettings("Appearance");
+        await k.capture(m, "appearance-grid", dlg, { settle: 1200 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
