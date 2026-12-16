@@ -392,12 +392,14 @@ by him*.
 
 ### 2.5 The owner links himself
 
-The owner claims his own persona exactly as a member does (2.2). The claim
-appears at the top of his own queue, marked as his. **Confirm** offers one
-basis, `self`, and asks for no post: he made the export, so a post from his
-own Discord account would show members nothing they are not already taking on
-his word. The entry is ordinary `hand` evidence with `basis: "self"`, and it
-is labelled as what it is (2.6).
+The owner's claim is one tap. On his own persona's card he sees **This is
+me**, which signs his claim (2.2, with no Discord name) and confirms it at
+once with the one basis his own claim allows, `self`, asking for no code and
+no post: he made the export, so a post from his own Discord account would
+show members nothing they are not already taking on his word. The entry is
+ordinary `hand` evidence with `basis: "self"`, and it is labelled as what it
+is (2.6). A claim of his made before 0.69.18 sits in his queue marked as his,
+and **This is me** there confirms it the same way.
 
 Linking does not touch his profile. His name, picture, banner and bio stay as
 they are; adopting the old name and picture is a separate act he may or may
@@ -410,7 +412,7 @@ and from the name of any archived row, and shows:
 
 | Persona state | The card shows |
 |---|---|
-| Unclaimed | *From the imported archive. Not a member here.* For a seated member: **This was me**. |
+| Unclaimed | *From the imported archive. Not a member here.* For the owner: **This is me** (2.5). For a seated member: a line saying a personal invite is the usual way in, and a quiet **Joined without an invite?** that opens the claim sheet. The sheet asks for no Discord name (0.69.18): the mirror, or the owner, checks the account that posts the code. |
 | Claimed by the viewer, pending | *You asked to be linked. Waiting for Avicenna.* The code, **Copy**, **Withdraw**. |
 | Linked | The link line below, the member's current name and picture, and **Open profile**. |
 | Linked, and the viewer is that member | The same, with **Show my current look on my old messages** (2.10), **Use this name and picture** (2.9), **Leave this persona** (2.8). |

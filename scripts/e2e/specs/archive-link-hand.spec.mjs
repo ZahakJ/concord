@@ -2,7 +2,8 @@
 // with an imported Discord archive:
 //
 //  1. Alice, the owner, locates the export again and links herself to Ada,
-//     on her own word as the one who made the export (basis "self").
+//     on her own word as the one who made the export (basis "self"): a claim
+//     she made earlier is one tap, This is me, in Link requests.
 //  2. Bashir asks for Grace from the archive card and gets a code; Alice
 //     confirms it from his Discord post (pasted text and message link).
 //  3. Chen was stopped through all of it. He starts, catches up, and sees both
@@ -107,13 +108,18 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await b.page.locator(".arc-sender", { hasText: "Grace" }).first().waitFor({ timeout: 30000 });
   const bcard = await openCard(b, "Grace", assert);
   await shot(b, "unclaimed archive card dark");
+  // The personal invite is the way in; the code flow is the quiet link.
+  assert.ok(/personal invite/.test(await bcard.getByTestId("arc-invite-way").innerText()), "the card names the personal invite first");
+  assert.equal(await bcard.getByRole("button", { name: "Joined without an invite?" }).count(), 1, "the code flow is behind its link");
   await bcard.getByTestId("arc-claim").click();
   const consent = b.page.getByTestId("claim-consent");
   await consent.waitFor();
   assert.ok(/Your profile does not change/.test(await consent.innerText()), "the consent says the profile is untouched");
   const published = await b.page.getByTestId("claim-published").innerText();
   assert.ok(/every member/.test(published) && /user id/.test(published), `the sheet says what is published: ${published}`);
-  await b.page.locator("#claim-discord").fill("@Grace");
+  assert.equal(await b.page.locator("#claim-discord").count(), 0, "no Discord username field");
+  assert.equal(await b.page.getByPlaceholder("e.g. malik").count(), 0, "no username placeholder");
+  assert.ok(/code/.test(await b.page.getByTestId("claim-next").innerText()), "the sheet says what happens next");
   await b.page.waitForTimeout(400); // the dialog's entrance
   await shot(b, "claim sheet dark");
   await b.page.getByTestId("claim-ask").click();
@@ -139,7 +145,7 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await waitFor(async () => (await reqs.count()) === 2, { message: "both rows drawn" });
   const bashirRow = reqs.filter({ hasText: "Bashir" });
   assert.ok((await bashirRow.innerText()).includes("u2"), "the export's account id for Grace is shown");
-  assert.ok((await bashirRow.innerText()).includes("@grace"), "what Bashir typed, lower-cased");
+  assert.ok(!/typed/.test(await bashirRow.innerText()), "no typed username on the request");
   await shot(a, "link requests dark desktop");
   await a.prefs({ theme: "light" });
   await a.page.waitForTimeout(400);
@@ -173,9 +179,7 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await sheet.waitFor({ state: "detached" });
 
   step("and herself, as the one who made the export");
-  await a.page.getByTestId("link-request").first().getByRole("button", { name: "Confirm…" }).click();
-  await a.page.getByText("This is your own persona.").waitFor();
-  await a.page.getByTestId("confirm-link").click();
+  await a.page.getByTestId("link-request").filter({ hasText: "your own" }).getByTestId("confirm-self").click();
   await waitFor(async () => (await a.page.getByTestId("link-row").count()) === 2, { message: "two links listed" });
   await shot(a, "migration with links light desktop");
 

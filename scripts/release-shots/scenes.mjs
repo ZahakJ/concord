@@ -534,7 +534,6 @@ export const SCENES = [
         await card.waitFor();
         await card.getByTestId("arc-claim").click();
         await m.page.getByTestId("claim-consent").waitFor();
-        await m.page.locator("#claim-discord").fill("grace");
         await m.page.evaluate(() => document.activeElement?.blur());
         // Asked for nothing: the sheet as it stands before Ask for a code.
         await k.capture(m, "discord-link", m.dialog(), { settle: 900 });
