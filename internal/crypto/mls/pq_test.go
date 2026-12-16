@@ -250,14 +250,21 @@ func TestTheWelcomeDoesNotOpenWithoutTheSealedKey(t *testing.T) {
 	}
 }
 
-// The key a sealing commit names is MLS-Exporter("concord pq welcome v1",
-// "", 32) of the epoch it leaves. This recomputes RFC 9420 sections 8 and
-// 8.5 with HKDF alone and pins the result, so the label and its encoding
-// cannot move unnoticed.
+// The key a sealing commit names is MLS-Exporter("concord pq welcome v2",
+// context, 32) of the epoch it leaves, where context is the SHA-256 of each
+// key package the commit adds, sorted and concatenated. This recomputes RFC
+// 9420 sections 8 and 8.5 with HKDF alone and pins the result, so the label,
+// the context and their encoding cannot move unnoticed.
 func TestSealKeyVector(t *testing.T) {
 	exporterSecret := sha256.Sum256([]byte("concord pq welcome test: exporter secret"))
+	h1 := sha256.Sum256([]byte("key package one"))
+	h2 := sha256.Sum256([]byte("key package two"))
+	ctxBytes := append(append([]byte(nil), h1[:]...), h2[:]...)
+	if bytes.Compare(h1[:], h2[:]) > 0 {
+		ctxBytes = append(append([]byte(nil), h2[:]...), h1[:]...)
+	}
 	got, err := schedule.Exporter(ciphersuite.NewSecretForCS(cipherSuite, exporterSecret[:]), cipherSuite,
-		schedule.ExporterLabel(pqLabel), nil, group.ExporterPSKSize)
+		schedule.ExporterLabel(pqLabel), ctxBytes, group.ExporterPSKSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,12 +280,12 @@ func TestSealKeyVector(t *testing.T) {
 		return out
 	}
 	derived := expandWithLabel(exporterSecret[:], pqLabel, nil, 32)
-	empty := sha256.Sum256(nil)
-	want := expandWithLabel(derived, "exported", empty[:], 32)
+	ctxHash := sha256.Sum256(ctxBytes)
+	want := expandWithLabel(derived, "exported", ctxHash[:], 32)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("exporter %x, recomputed %x", got, want)
 	}
-	const pinned = "5b54fc55c47d574a707a8d88fa62cf122cc5471cd2d6740655982f2c8af0cc1d"
+	const pinned = "d6d19272be2b9ad081c6ee703ecdfb165c2cc8302b67a46601942dfea43a2176"
 	if hex.EncodeToString(got) != pinned {
 		t.Fatalf("the sealing key for the fixed exporter secret changed: %x", got)
 	}

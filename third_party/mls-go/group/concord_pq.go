@@ -5,7 +5,9 @@ package group
 // see docs/POST-QUANTUM.md and internal/crypto/mls/pq.go in the Concord tree.
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"slices"
 
@@ -65,17 +67,41 @@ func (g *Group) withAdvertised(caps *treesync.LeafNodeCapabilities) *treesync.Le
 const ExporterPSKSize = 32
 
 // SetExporterPSKs registers external pre-shared key ids whose value is not
-// stored anywhere: it is MLS-Exporter(label, "", 32) of the epoch a commit
-// leaves (RFC 9420 section 8.5). ids maps a psk_id to its exporter label.
-// It is not stored: the client sets it on each group it loads.
+// stored anywhere: it is an exporter value of the epoch a commit leaves (RFC
+// 9420 section 8.5), with the key packages the commit adds as its context:
+//
+//	psk = MLS-Exporter(label, AddedKeyPackagesContext(commit), 32)
+//
+// ids maps a psk_id to its exporter label. It is not stored: the client sets
+// it on each group it loads.
 //
 // A commit that names such an id therefore derives its epoch from a value
 // every member of the epoch before can compute and nobody else can. A joiner
-// cannot compute it, and is handed it by the caller.
+// cannot compute it, and is handed it by the caller. Two commits racing from
+// the same epoch with different joiners name different values, so a joiner
+// of the commit that loses learns nothing about the one that wins.
 func (g *Group) SetExporterPSKs(ids map[string]string) { g.exporterPSKs = ids }
 
-// exporterPSK derives the value of a registered id from the current epoch.
-func (g *Group) exporterPSK(id PskID) (psk []byte, registered bool, err error) {
+// AddedKeyPackagesContext is the exporter context of a registered pre-shared
+// key: SHA-256 of each key package an Add proposal in the list carries, as it
+// is serialized in the commit, sorted bytewise and concatenated. It is empty
+// when nothing is added.
+func AddedKeyPackagesContext(proposals []*Proposal) []byte {
+	var hs [][]byte
+	for _, p := range proposals {
+		if p == nil || p.Type != ProposalTypeAdd || p.Add == nil || p.Add.KeyPackage == nil {
+			continue
+		}
+		h := sha256.Sum256(p.Add.KeyPackage.Marshal())
+		hs = append(hs, h[:])
+	}
+	slices.SortFunc(hs, bytes.Compare)
+	return bytes.Join(hs, nil)
+}
+
+// exporterPSK derives the value of a registered id from the current epoch,
+// for a commit of proposals.
+func (g *Group) exporterPSK(id PskID, proposals []*Proposal) (psk []byte, registered bool, err error) {
 	if schedule.PskType(id.PskType) != schedule.PskTypeExternal {
 		return nil, false, nil
 	}
@@ -88,13 +114,14 @@ func (g *Group) exporterPSK(id PskID) (psk []byte, registered bool, err error) {
 	if g.epochSecrets == nil || g.epochSecrets.ExporterSecret == nil {
 		return nil, true, errors.New("exporter_secret not available")
 	}
-	psk, err = schedule.Exporter(g.epochSecrets.ExporterSecret, g.cipherSuite, schedule.ExporterLabel(label), nil, ExporterPSKSize)
+	psk, err = schedule.Exporter(g.epochSecrets.ExporterSecret, g.cipherSuite, schedule.ExporterLabel(label),
+		AddedKeyPackagesContext(proposals), ExporterPSKSize)
 	return psk, true, err
 }
 
 // ProposeExporterPSK stages a PreSharedKey proposal naming a registered id,
-// and returns the current epoch and the value the id has in it, for the
-// caller to hand to whoever the next commit admits.
+// and returns the current epoch and the value the id has in it for the Adds
+// already staged, for the caller to hand to whoever the next commit admits.
 func (g *Group) ProposeExporterPSK(pskID []byte) (epoch uint64, psk []byte, err error) {
 	if g.state != StateOperational {
 		return 0, nil, ErrGroupNotOperational
@@ -108,7 +135,13 @@ func (g *Group) ProposeExporterPSK(pskID []byte) (epoch uint64, psk []byte, err 
 		ID:      append([]byte(nil), pskID...),
 		Nonce:   nonce,
 	}
-	psk, registered, err := g.exporterPSK(id)
+	// The value is bound to the Adds staged now, which the next commit
+	// carries: the caller stages its Adds first and nothing in between.
+	pending := make([]*Proposal, 0, len(g.proposals.Proposals))
+	for _, sp := range g.proposals.Proposals {
+		pending = append(pending, sp.Proposal)
+	}
+	psk, registered, err := g.exporterPSK(id, pending)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -134,4 +167,40 @@ func (g *Group) DropCachedPsk(pskID []byte) {
 		}
 		delete(g.cachedPsks, string(pskID))
 	}
+}
+
+// CommitFacts is what the last commit this group derived an epoch from
+// carried, as resolved (by value and by reference, after filtering): kept on
+// the Group value only, for a caller to judge before it stores the group.
+type CommitFacts struct {
+	// PSKs are the pre-shared keys the new epoch was derived with.
+	PSKs []PskID
+	// AddExtensions is, for each key package added, its leaf's
+	// capabilities.extensions list.
+	AddExtensions [][]uint16
+}
+
+// LastCommit returns the facts of the commit this value last derived an
+// epoch from (created or processed here), or nil if there was none.
+func (g *Group) LastCommit() *CommitFacts { return g.lastCommit }
+
+// recordCommit notes the facts of a commit about to derive an epoch.
+func (g *Group) recordCommit(proposals []*Proposal) {
+	f := &CommitFacts{}
+	for _, p := range proposals {
+		if p == nil {
+			continue
+		}
+		switch {
+		case p.Type == ProposalTypePreSharedKey && p.PreSharedKey != nil:
+			f.PSKs = append(f.PSKs, p.PreSharedKey.PskID)
+		case p.Type == ProposalTypeAdd && p.Add != nil && p.Add.KeyPackage != nil:
+			var exts []uint16
+			if ln := p.Add.KeyPackage.LeafNode; ln != nil && ln.Capabilities != nil {
+				exts = append(exts, ln.Capabilities.Extensions...)
+			}
+			f.AddExtensions = append(f.AddExtensions, exts)
+		}
+	}
+	g.lastCommit = f
 }

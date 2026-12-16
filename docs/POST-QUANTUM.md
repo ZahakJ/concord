@@ -117,12 +117,14 @@ and the Welcome itself is encrypted under a key derived the same way. Whoever
 lacks the pre-shared key has neither, whatever else they broke.
 
 Concord's admitting commit names one external pre-shared key, id
-`concord pq welcome v1`, whose value is never stored or sent between members:
+`concord pq welcome v2`, whose value is never stored or sent between members:
 
-    psk = MLS-Exporter("concord pq welcome v1", "", 32)    of the epoch the commit leaves
+    psk     = MLS-Exporter("concord pq welcome v2", context, 32)    of the epoch the commit leaves
+    context = SHA-256(kp_1) ‖ … ‖ SHA-256(kp_n)    the key packages the commit adds, sorted bytewise
 
-Every member of that epoch can compute it. A joiner cannot, so the committer
-hands it over, sealed to keys the joiner made for this one join:
+Every member of that epoch can compute it from the commit. A joiner cannot,
+so the committer hands it over, sealed to keys the joiner made for this one
+join:
 
     key  = HKDF-SHA256( ML-KEM-768 secret ‖ X25519 secret , salt, "concord pq welcome v1" )
     salt = SHA-256 transcript of: label, group id, SHA-256(key package),
@@ -144,6 +146,14 @@ is the Welcome, which hands the joiner secret to a newcomer under X25519.
 The pre-shared key closes exactly that: its value is an output of epoch n,
 which by hypothesis the recorder lacks, and it reaches the joiner under
 ML-KEM as well.
+
+The context is there because two members can commit from the same epoch at
+once, and only one commit wins. With an empty context (v1, never shipped)
+both would seal the same value, and the joiner of the losing commit, who is
+never a member, would hold the pre-shared key of the winning one; with the
+recorded winning Welcome and X25519 broken, that opens the group. Bound to
+the key packages admitted, the two values are unrelated. Every joiner of one
+commit is sealed the same value, as before: they share the epoch anyway.
 
 So a group that was made by a sealing build, and whose every join was sealed,
 is closed to the recorder, at the cost of one key encapsulation per join and
@@ -186,6 +196,10 @@ own random GREASE values exercise it on every join already):
   ML-KEM-768 encapsulation key (1184)`, both made for this key package and
   dropped when its Welcome is joined. It is a key-package extension, not a
   leaf extension, so it never enters a group's tree.
+
+A sealing commit carries one PreSharedKey proposal: type external, id the
+bytes of `concord pq welcome v2`, a fresh nonce. The id names the derivation
+above; a future change to it takes a new id.
 
 A sealed Welcome travels as a bundle, in the field the Welcome always
 travelled in:
@@ -233,6 +247,20 @@ Each device records, per group, one of two states (`mls.PQState`,
 - **open**, with the reason: no record (it predates this); a member joined
   unsealed; a member's device could not have followed a sealed join; or the
   committer who admitted this device could not vouch for the group's past.
+
+A member judges every commit it follows on the group as the commit leaves
+it, before anything is stored: a private commit after decryption, proposals
+sent by reference as well as by value, and an external join. A new leaf is a
+join, whatever brought it (an Add, or a leaf at an index that was empty or
+held another key). A join is sealed only if the new epoch was derived with
+the sealing key; one that cannot show that counts as classical.
+
+The record and the group it describes are stored in an order that a crash
+or a failed write cannot turn into a false "protected". A change toward open
+is stored, synced, before the group moves (member, committer and joiner
+alike); if it cannot be stored, the commit or join is refused and nothing
+moves. A change toward protected is stored after, so losing it leaves the
+group called open.
 
 The joiner takes the committer's word for the past (one flag inside the
 seal). That is the same trust it places in the committer for everything
@@ -526,7 +554,9 @@ For the sealed welcome, exactly:
 The refusal is decided from the tree alone: if every leaf says its device
 seals, an unsealed join of a joiner that asked has no honest explanation.
 The joiner checks the tree in the Welcome; a member checks the tree it
-already holds. Nobody takes a peer's word for what it supports.
+already holds, against the commit as it applies it (3.6), so a commit sent
+private or with its Add by reference is held to the same rule. Nobody takes
+a peer's word for what it supports.
 
 A key package that lists the capability and carries no usable offer is not
 admitted at all. Admitting it classically would be the downgrade by another
@@ -717,7 +747,10 @@ Each with a recommendation.
 | The seal's format and key schedule are fixed, and a second implementation agrees | `internal/pqwelcome`: `TestVector`, `TestOpensPythonSeal`, `testdata/vector.py` (Python's cryptography, no Concord code) |
 | The seal needs both secrets, and is bound to its group, key package and label | `TestBothHalvesMatter`, `TestNegativeTwins` |
 | A new group's first epoch is random, not a function of public values | `third_party/mls-go/group`: `TestANewGroupsFirstEpochIsRandom` |
-| The pre-shared key is RFC 9420's exporter, recomputed with HKDF alone | `internal/crypto/mls`: `TestSealKeyVector`; `third_party/mls-go/schedule`: `TestExporterMatchesTheInteropVectors` |
+| The pre-shared key is RFC 9420's exporter over the added key packages, recomputed with HKDF alone | `internal/crypto/mls`: `TestSealKeyVector`; `third_party/mls-go/schedule`: `TestExporterMatchesTheInteropVectors` |
+| Racing commits from one epoch seal unrelated keys; one commit's joiners share one | `TestRacingSealedCommitsSealDifferentKeys`, `TestTheSealedKeyBindsEveryJoiner` |
+| A private commit and an Add by reference are judged like a public one | `TestMemberJudgesAPrivateCommit`, `TestMemberJudgesAnAddByReference` |
+| "Open" is stored before the group moves, or nothing moves | `TestMemberStoresOpenBeforeTheEpochOrNotAtAll`, `TestCommitterStoresOpenBeforeTheCommitOrNotAtAll`, `TestJoinerStoresOpenBeforeTheGroupOrNotAtAll`, `TestAFailedWriteChangesNothing` |
 | A joiner's classical keys and the Welcome do not open the epoch without the sealed key | `TestTheWelcomeDoesNotOpenWithoutTheSealedKey` |
 | Sealed joins work for two and three members, and after a restart | `TestSealedJoinTwoAndThree`, `TestPQStateAndSealingSurviveARestart` |
 | The key is not stored by anyone | `TestTheSealedKeyIsNotStored` |

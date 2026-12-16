@@ -102,3 +102,23 @@ func (c *Client) ProposeExporterPSK(ctx context.Context, groupID, pskID []byte) 
 	}
 	return epoch, psk, nil
 }
+
+// CommitCheck sees a group a received commit has just moved, beside the tree
+// it moved from, before anything is stored (group.Group.LastCommit has what
+// the commit carried). An error refuses the commit: the stored group stays
+// at the epoch it was.
+type CommitCheck func(before []group.TreeLeaf, g *group.Group) error
+
+// ProcessCommitWith is ProcessCommit with a CommitCheck. It reads private
+// commits as well as public ones, and judges the proposals as resolved.
+func (c *Client) ProcessCommitWith(ctx context.Context, groupID, commitBytes []byte, check CommitCheck) error {
+	return c.processCommit(ctx, groupID, commitBytes, check)
+}
+
+// forgetCached drops a cached group that may have moved past what is stored,
+// so that the next operation loads it from storage. Caller holds entry.mu.
+func (c *Client) forgetCached(entry *groupEntry) {
+	if c.cacheStrategy == CacheAlways {
+		entry.group = nil
+	}
+}
