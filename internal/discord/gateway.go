@@ -158,12 +158,10 @@ type gateway struct {
 // runner catches up through REST (10, 4.5). A dispatch too large to keep is
 // delivered with Skipped set and no data (Event).
 //
-// sink and gap are called on the goroutine that reads the connection, and
-// must not block: a slow sink delays the heartbeat ACKs behind it, and the
-// connection is then taken for a zombie and dropped. The runner hands each
-// event to a queue of its own. It returns ctx's error, or the
-// error that ended it for good: ErrUnauthorized, or one wrapping
-// ErrGatewayFatal.
+// sink is called on one goroutine, in the order events were read, and gap
+// off the read loop; neither holds the connection (see below). A gap has
+// returned before any event read after it is delivered. It returns ctx's error, or the error that ended it for good:
+// ErrUnauthorized, or one wrapping ErrGatewayFatal.
 func (c *Client) Stream(ctx context.Context, intents Intents, sink func(Event), gap func()) error {
 	if sink == nil {
 		sink = func(Event) {}
@@ -172,34 +170,62 @@ func (c *Client) Stream(ctx context.Context, intents Intents, sink func(Event), 
 		gap = func() {}
 	}
 	// The read loop never waits on the caller: events go through a queue to
-	// a goroutine of their own, and a gap is called on one of its own. A
+	// a goroutine of their own, and a gap is called off the read loop. A
 	// sink that stalls would otherwise hold the read loop, whose heartbeat
 	// then closes the socket as a zombie while the loop, still inside the
 	// sink, never returns to connect again: the process runs and nothing
 	// arrives. A queue that fills is dropped for a gap, which the caller
 	// fills from REST.
+	//
+	// Order is kept all the same: a gap owed has been called, and has
+	// returned, before any event read after it reaches the sink. The
+	// caller applies a live message newer than its cursor at once, so one
+	// that arrived ahead of the gap would carry the cursor past everything
+	// the gap was there to fetch, for good. The gap is therefore owed by a
+	// flag the read loop sets, and paid under one lock either by a
+	// goroutine started for it (at once, when no event follows) or by the
+	// queue's own goroutine before the next event it delivers.
 	q := make(chan Event, eventQueue)
 	defer close(q)
+	var owed atomic.Bool
+	var gapMu sync.Mutex
+	payGap := func() {
+		gapMu.Lock()
+		defer gapMu.Unlock()
+		if owed.Swap(false) {
+			gap()
+		}
+	}
 	go func() {
 		for e := range q {
+			if ctx.Err() != nil {
+				// Told to stop: what still waits is not delivered. The
+				// caller's cursor has not moved for it.
+				continue
+			}
+			// Always through the lock: a gap being paid elsewhere has
+			// cleared the flag before it has returned.
+			payGap()
 			sink(e)
 		}
 	}()
-	var gapping atomic.Bool
-	asyncGap := func() {
-		if gapping.CompareAndSwap(false, true) {
-			go func() {
-				defer gapping.Store(false)
-				gap()
-			}()
+	// oweGap reports whether this call is the one that made the gap owed.
+	oweGap := func() bool {
+		if owed.Swap(true) {
+			return false
 		}
+		go payGap()
+		return true
 	}
+	asyncGap := func() { oweGap() }
 	queued := func(e Event) {
 		select {
 		case q <- e:
 		default:
-			c.log("discord: gateway: the event queue is full; asking for a catch-up")
-			asyncGap()
+			// Logged once per gap owed, not once per event dropped.
+			if oweGap() {
+				c.log("discord: gateway: the event queue is full; asking for a catch-up")
+			}
 		}
 	}
 	g := &gateway{c: c, intents: intents, sink: queued, gap: asyncGap}

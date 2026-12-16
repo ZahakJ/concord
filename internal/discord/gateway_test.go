@@ -3,6 +3,7 @@ package discord
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -295,5 +296,67 @@ func TestGatewayStalledSinkKeepsConnection(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Stream did not return")
+	}
+}
+
+// A gap has returned before any event read after it reaches the sink. The
+// runner applies a live message newer than its cursor at once: one that got
+// there ahead of the gap would carry the cursor past what the gap was to
+// fetch. Here the queue overflows behind a stalled sink, the gap it asks
+// for is slow, and nothing is delivered until that gap is done.
+func TestGatewayGapComesBeforeLaterEvents(t *testing.T) {
+	w := newWorld(t)
+	stall := make(chan struct{})
+	var mu sync.Mutex
+	var gapStarted, gapDone bool
+	var early, got int
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		first := true
+		done <- w.c.Stream(ctx, BridgeIntents, func(e Event) {
+			if e.Type != "MESSAGE_CREATE" {
+				return
+			}
+			if first {
+				first = false
+				<-stall
+				return
+			}
+			mu.Lock()
+			got++
+			if !gapDone {
+				early++
+			}
+			mu.Unlock()
+		}, func() {
+			mu.Lock()
+			gapStarted = true
+			mu.Unlock()
+			time.Sleep(300 * time.Millisecond)
+			mu.Lock()
+			gapDone = true
+			mu.Unlock()
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("Stream did not return")
+		}
+	})
+	waitConnected(t, w)
+	for i := 0; i < eventQueue+64; i++ {
+		dispatch(w, strconv.Itoa(1500000000000000001+i), "m")
+	}
+	waitFor(t, "the gap a full queue asks for", func() bool { mu.Lock(); defer mu.Unlock(); return gapStarted })
+	close(stall)
+	waitFor(t, "the queued events", func() bool { mu.Lock(); defer mu.Unlock(); return got >= eventQueue-1 })
+	mu.Lock()
+	defer mu.Unlock()
+	if early != 0 {
+		t.Fatalf("%d events reached the sink before the gap had returned", early)
 	}
 }
