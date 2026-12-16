@@ -72,7 +72,7 @@ import { formatClock } from "./clockfmt.js";
 import { localeFor, setEasternDigits } from "./numerals.js";
 import { watchReceipts } from "./receipts.svelte.js";
 import { isBlankText } from "./compose.js";
-import { arrange, canPin, movePin, chatIdOf } from "./chatlist.js";
+import { arrange, canPin, movePin, chatIdOf, isArchived, isGuildArchived } from "./chatlist.js";
 import { pinnedChannels, canPinChannel, movePinned } from "./channelpins.js";
 import { isReading, readThrough, attention, addressedToYou, mergeUnreadChunk } from "./readstate.js";
 import {
@@ -1275,11 +1275,19 @@ export function guildIdOf(channelId) {
 // for every channel on every render, and callers that already know the guild
 // shouldn't pay for guildIdOf's scan to rediscover it.
 export function notifLevel(channelId, guildId) {
-  return resolveNotif(S.notifs, channelId, guildId ?? guildIdOf(channelId));
+  const gid = guildId ?? guildIdOf(channelId);
+  return resolveNotif(S.notifs, channelId, gid, levelFallback(gid));
 }
 
 export function guildNotifLevel(guildId) {
-  return own(S.notifs.guilds, guildId) || "all";
+  return own(S.notifs.guilds, guildId) || levelFallback(guildId);
+}
+
+// An archived guild is silent by default: with no level chosen for it, it
+// resolves to "Nothing" (no alerts, no badge). A mention or a reply still
+// lands in the Inbox, which does not read the levels.
+function levelFallback(guildId) {
+  return isGuildArchived(S.chatPrefs, guildId) ? "none" : "all";
 }
 
 // isMuted keeps the old vocabulary for the places that only ever asked the
@@ -1326,7 +1334,7 @@ export function setChannelNotifs(channelId, level) {
 
 export function setGuildNotifs(guildId, level) {
   const ids = (S.guilds.find((g) => g.id === guildId)?.channels || []).map((c) => c.id);
-  saveNotifs(setGuildNotif(S.notifs, guildId, level, ids));
+  saveNotifs(setGuildNotif(S.notifs, guildId, level, ids, levelFallback(guildId)));
 }
 
 // The one-click version, still on the bell icon in the channel list: silence,
@@ -1620,6 +1628,7 @@ export function guildMenuItems(g) {
     canRoles && { label: "Roles & permissions", icon: "spark", onClick: () => openGuildPage("roles", g) },
     g.canManage && { label: "Banned members", icon: "door", onClick: () => openGuildPage("bans", g) },
     { sep: true },
+    archiveGuildItem(g),
     {
       label: leaveGuildLabel(g),
       icon: g.isOwner ? "trash" : "door",
@@ -1627,6 +1636,17 @@ export function guildMenuItems(g) {
       onClick: () => confirmLeaveGuild(g),
     },
   ].filter(Boolean);
+}
+
+// archiveGuildItem: the one menu row that archives or unarchives a guild, for
+// every menu that offers it (the guild's menu everywhere, the settings header).
+export function archiveGuildItem(g) {
+  const archived = isGuildArchived(S.chatPrefs, g?.id);
+  return {
+    label: archived ? "Unarchive guild" : "Archive guild",
+    icon: "archive",
+    onClick: () => setGuildArchived(g, !archived),
+  };
 }
 
 // confirmLeaveGuild: leaving is destructive and irreversible for the owner, so
@@ -2097,9 +2117,30 @@ export async function setChatArchived(dm, archived) {
     await api.setChatArchived(id, archived);
     await syncChatPrefs();
     if (archived) {
-      // Archiving is tidying, not muting; say so once.
-      flash("Archived. It stays out of your list when new messages arrive, and still notifies as before. Mute it to silence it.");
+      // Say once what brings it back.
+      flash("Archived. A new message brings it back unless the chat is muted.", "info", {
+        label: "Undo",
+        run: () => setChatArchived(dm, false),
+      });
     }
+  } catch (e) {
+    flash(e);
+  }
+}
+
+// Archiving a guild: it leaves the rail and its folder for the Archived entry
+// at the end, and goes quiet. Only this account's devices know. Undo is one
+// press on the toast, and Unarchive is in the same menu.
+export async function setGuildArchived(g, archived) {
+  if (!g?.id) return;
+  try {
+    await api.setGuildArchived(g.id, archived);
+    await syncChatPrefs();
+    flash(
+      archived ? `${g.name} archived. Only you see this; it stays until you unarchive it.` : `${g.name} is back in your guilds.`,
+      "info",
+      { label: "Undo", run: () => setGuildArchived(g, !archived) },
+    );
   } catch (e) {
     flash(e);
   }
@@ -2844,6 +2885,10 @@ export const mentionRefs = () => refTables;
 // NUMBER shows — mentions in a guild, every message in a DM (lib/readstate.js)
 // — and `count` is what a quiet unread dot shows.
 export function guildUnread(g) {
+  // An archived chat is quiet everywhere: no badge on the Messages tab, the
+  // title or its row. A new message unmuted brings it back (resurfaceChat in
+  // the core), and its count with it.
+  if (g.kind === "dm" && isArchived(S.chatPrefs, g)) return { count: 0, mentions: 0, attention: 0 };
   let count = 0;
   let mentions = 0;
   let attn = 0;

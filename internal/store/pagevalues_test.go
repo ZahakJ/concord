@@ -154,3 +154,19 @@ func TestPageKeyIsStableAndNotTheDataKey(t *testing.T) {
 		t.Fatalf("page key %x", a)
 	}
 }
+
+// TestPageValueOne: one value by name, the same as the full read gives, and a
+// missing name is "none", not an error.
+func TestPageValueOne(t *testing.T) {
+	s, _ := openTestStore(t)
+	if err := s.WritePageValues(map[string]string{"concord.notifs": `{"channels":{"c1":"none"}}`}, nil); err != nil {
+		t.Fatal(err)
+	}
+	v, ok, err := s.PageValue("concord.notifs")
+	if err != nil || !ok || v != `{"channels":{"c1":"none"}}` {
+		t.Fatalf("PageValue = %q, %v, %v", v, ok, err)
+	}
+	if v, ok, err := s.PageValue("concord.missing"); err != nil || ok || v != "" {
+		t.Fatalf("a missing value = %q, %v, %v", v, ok, err)
+	}
+}

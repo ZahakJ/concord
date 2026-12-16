@@ -15,7 +15,8 @@
   import { onMount } from "svelte";
   import Modal from "./Modal.svelte";
   import Icon from "../Icon.svelte";
-  import { S, activeGuild, openPanel, openGuildHub } from "../lib/state.svelte.js";
+  import { S, activeGuild, openPanel, openGuildHub, archiveGuildItem } from "../lib/state.svelte.js";
+  import { isGuildArchived } from "../lib/chatlist.js";
   import { guildGroupsFor, guildField } from "../lib/guildnav.js";
   import { guildInitials } from "../lib/rail.js";
 
@@ -23,6 +24,7 @@
 
   const g = $derived(activeGuild());
   const groups = $derived(guildGroupsFor(g, S));
+  const archived = $derived(isGuildArchived(S.chatPrefs, g?.id));
 
   // A desktop that lands here (anything that sets the kind directly rather
   // than through openGuildHub) gets the rail it would have got through the
@@ -50,7 +52,11 @@
         {:else}
           <span class="who-mark">{guildInitials(g.name || "")}</span>
         {/if}
-        <strong class="who-name">{g.name}</strong>
+        <span class="who-text">
+          <strong class="who-name">{g.name}</strong>
+          {#if archived}<span class="who-sub">Archived</span>{/if}
+        </span>
+        <button class="link who-act" onclick={archiveGuildItem(g).onClick}>{archived ? "Unarchive" : "Archive"}</button>
       </div>
 
       {#each groups as grp (grp.label)}
@@ -96,6 +102,24 @@
     font-weight: 600;
     background: var(--bg-3);
     color: var(--text);
+  }
+  .who-text {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+  .who-sub {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  /* A word, not a button shape: the header's one action, with a thumb's
+     reach of padding. */
+  .who-act {
+    flex: none;
+    min-height: 44px;
+    padding: 0 0 0 var(--sp-3);
+    font-size: var(--fs-ui);
   }
   .who-name {
     min-width: 0;

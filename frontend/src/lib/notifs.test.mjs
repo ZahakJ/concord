@@ -174,6 +174,15 @@ eq(chimeFor({ ...away, background: false, trayCarries: true }), "message", "a tr
   eq(nativePolicy({ notifs: EMPTY, dms, dnd: true }), { dnd: true, quiet: [] }, "Do Not Disturb travels");
 }
 
+// An archived guild falls back to "none": silent by default, a chosen level
+// still holds, and choosing "All messages" there is stored (it is no longer
+// the default), while "Nothing" is the one left unstored.
+eq(resolve(EMPTY, "c", "g", "none"), "none", "an archived guild with no level is silent");
+eq(resolve({ channels: {}, guilds: { g: "mentions" } }, "c", "g", "none"), "mentions", "a chosen guild level holds when archived");
+eq(resolve({ channels: { c: "all" }, guilds: {} }, "c", "g", "none"), "all", "a chosen channel level holds when archived");
+eq(setGuild(EMPTY, "g", "all", [], "none").guilds, { g: "all" }, "'all' is stored for an archived guild");
+eq(setGuild({ channels: {}, guilds: { g: "all" } }, "g", "none", [], "none").guilds, {}, "'none' is an archived guild's default");
+
 if (failures) {
   console.error(`\n${failures} notifs test(s) failed`);
   process.exit(1);

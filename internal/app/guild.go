@@ -659,7 +659,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	}
 	s.mu.Unlock()
 	_ = s.store.DeleteReadState(chIDs)
-	s.dropChatPrefs(chIDs)
+	s.dropChatPrefs(append(chIDs, guildPrefKey(guildID)))
 	s.forgetGuildChannelSecrets(guildID)
 	s.forgetOwnerPins(guildID)
 	if !ok {

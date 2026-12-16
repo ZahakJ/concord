@@ -16,7 +16,8 @@
   // going somewhere changes only the pane on the right.
   import Icon from "../Icon.svelte";
   import { guildGroupsFor, guildField } from "../lib/guildnav.js";
-  import { S, activeGuild, switchPanel } from "../lib/state.svelte.js";
+  import { S, activeGuild, switchPanel, archiveGuildItem } from "../lib/state.svelte.js";
+  import { isGuildArchived } from "../lib/chatlist.js";
   import { guildInitials } from "../lib/rail.js";
   import { tooltip } from "../lib/tooltip.js";
 
@@ -24,6 +25,10 @@
 
   const g = $derived(activeGuild());
   const groups = $derived(guildGroupsFor(g, S));
+  // Archive sits by the guild's name: it is about the guild in your list, not
+  // a setting of the guild, so it is not a row among the sections.
+  const archived = $derived(isGuildArchived(S.chatPrefs, g?.id));
+  const archiveItem = $derived(g ? archiveGuildItem(g) : null);
   // Identifying an icon-only column should feel instant. Native title= is the
   // wrong tool here for the reasons lib/tooltip.js opens with, and below 920px
   // the words are all that is left to identify a glyph by.
@@ -54,8 +59,18 @@
     {/if}
     <span class="who-text">
       <span class="who-name">{g?.name || "This guild"}</span>
-      <span class="who-sub">Guild settings</span>
+      <span class="who-sub">{archived ? "Guild settings · archived" : "Guild settings"}</span>
     </span>
+    {#if archiveItem && !collapsed}
+      <button
+        class="iconbtn who-act"
+        aria-label={archiveItem.label}
+        use:tooltip={{ text: archived ? "Unarchive: back to your guild list" : "Archive: out of your list, kept and quiet; only you see this", side: "bottom" }}
+        onclick={archiveItem.onClick}
+      >
+        <Icon name="archive" size={15} />
+      </button>
+    {/if}
   </div>
 
   {#each groups as grp (grp.label)}
@@ -108,6 +123,11 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    flex: 1;
+  }
+  .who-act {
+    flex: none;
+    color: var(--text-muted);
   }
   .who-name {
     font-size: var(--fs-ui);

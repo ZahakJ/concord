@@ -60,8 +60,10 @@ export function migrateMutes(state, mutes) {
 }
 
 // resolve answers "how loud is this channel", walking channel → guild → all.
-export function resolve(state, channelId, guildId) {
-  return own(state?.channels, channelId) || own(state?.guilds, guildId) || "all";
+// `fallback` replaces "all" at the end of the chain: an archived guild's is
+// "none", so it is silent by default and a level chosen for it still holds.
+export function resolve(state, channelId, guildId, fallback = "all") {
+  return own(state?.channels, channelId) || own(state?.guilds, guildId) || fallback;
 }
 
 // setChannel pins one channel, or clears it back to following its guild.
@@ -75,12 +77,14 @@ export function setChannel(state, channelId, level) {
 // setGuild sets a guild's default. Clearing a guild to "all" also drops any
 // channel overrides that merely repeat it, so the stored map doesn't
 // accumulate settings that say nothing.
-export function setGuild(state, guildId, level, channelIds = []) {
+// `fallback` is what the guild resolves to with nothing stored ("all", or
+// "none" for an archived guild): that level is the one left unstored.
+export function setGuild(state, guildId, level, channelIds = [], fallback = "all") {
   const guilds = { ...state.guilds };
-  if (isLevel(level) && level !== "all") guilds[guildId] = level;
+  if (isLevel(level) && level !== fallback) guilds[guildId] = level;
   else delete guilds[guildId];
   const channels = { ...state.channels };
-  const eff = isLevel(level) ? level : "all";
+  const eff = isLevel(level) ? level : fallback;
   for (const id of channelIds) if (own(channels, id) === eff) delete channels[id];
   return { channels, guilds };
 }

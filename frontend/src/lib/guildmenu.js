@@ -18,6 +18,7 @@ import {
   DEFAULT_FOLDER_COLOR,
 } from "./rail.js";
 import { acct, onAccountOpen } from "./pagestore.js";
+import { isGuildArchived } from "./chatlist.js";
 
 // ---- pins ----
 
@@ -135,12 +136,15 @@ function arrangeItems(g, folder) {
 export function guildMenu(e, g, folder = null) {
   if (!g) return;
   const pt = atPoint(e);
-  const arrange = arrangeItems(g, folder);
+  // An archived guild is out of the rail and the strip: nothing to pin or
+  // rearrange until it is unarchived.
+  const archived = isGuildArchived(S.chatPrefs, g.id);
+  const arrange = archived ? [] : arrangeItems(g, folder);
   const pinned = isPinned(g.id);
   openContextMenu(
     e,
     [
-      { label: pinned ? "Unpin from shortcuts" : "Pin to shortcuts", icon: pinned ? "pinFilled" : "pin", onClick: () => togglePin(g.id) },
+      !archived && { label: pinned ? "Unpin from shortcuts" : "Pin to shortcuts", icon: pinned ? "pinFilled" : "pin", onClick: () => togglePin(g.id) },
       {
         label: "Guild settings",
         icon: "gear",
