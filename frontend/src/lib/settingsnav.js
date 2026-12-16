@@ -48,29 +48,26 @@ export const SETTINGS_GROUPS = [
         hue: "#e2508f",
         sub: "Theme, colour, type, layout & effects",
       },
-    ],
-  },
-  {
-    label: "Alerts",
-    items: [
       {
-        kind: "notifications",
-        title: "Notifications & sounds",
-        icon: "bell",
-        hue: "#ef5a45",
-        sub: "What pings you, and how loud",
+        kind: "bookings",
+        title: "Bookings",
+        icon: "clock",
+        hue: "#e6951e",
+        sub: "Office hours & your public booking page",
       },
       {
-        kind: "devices",
-        title: "Voice & video",
-        icon: "mic",
-        hue: "#2fa866",
-        sub: "Microphone, speaker & camera",
+        kind: "agents",
+        title: "Agents",
+        icon: "spark",
+        // A colour of its own like every other page: it was the one grey
+        // glyph among nine coloured ones.
+        hue: "#c44fd6",
+        sub: "AI bots with their own account",
       },
     ],
   },
   {
-    label: "Privacy",
+    label: "Privacy & alerts",
     items: [
       {
         kind: "privacy",
@@ -80,17 +77,24 @@ export const SETTINGS_GROUPS = [
         sub: "What leaves this device, and who can reach you",
       },
       {
-        kind: "bookings",
-        title: "Bookings",
-        icon: "clock",
-        hue: "#e6951e",
-        sub: "Office hours & your public booking page",
+        kind: "notifications",
+        title: "Notifications & sounds",
+        icon: "bell",
+        hue: "#ef5a45",
+        sub: "What pings you, and how loud",
       },
     ],
   },
   {
     label: "This device",
     items: [
+      {
+        kind: "devices",
+        title: "Voice & video",
+        icon: "mic",
+        hue: "#2fa866",
+        sub: "Microphone, speaker & camera",
+      },
       {
         kind: "connection",
         title: "Connection",
@@ -104,15 +108,6 @@ export const SETTINGS_GROUPS = [
         icon: "devices",
         hue: "#6e74e8",
         sub: "Every device on this account, unlinking, and adding a new one",
-      },
-      {
-        kind: "agents",
-        title: "Agents",
-        icon: "spark",
-        // A colour of its own like every other page: it was the one grey
-        // glyph among nine coloured ones.
-        hue: "#c44fd6",
-        sub: "AI bots with their own account",
       },
     ],
   },
