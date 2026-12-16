@@ -18,6 +18,16 @@ const seed = async (a, prefs) => {
   });
 };
 const saved = (a) => a.savedPrefs();
+// gridShape counts the cards on each row of a grid, by their top edge.
+const gridShape = (dlg, sel) =>
+  dlg.locator(sel).first().evaluate((grid) => {
+    const rows = new Map();
+    for (const b of grid.querySelectorAll("button[role=radio]")) {
+      const top = Math.round(b.getBoundingClientRect().top);
+      rows.set(top, (rows.get(top) || 0) + 1);
+    }
+    return [...rows.entries()].sort((x, y) => x[0] - y[0]).map((e) => e[1]);
+  });
 
 test("a removed theme pack opens as the kept one closest to it", async ({ world, assert, step, waitFor, shot }) => {
   const [alice] = await world.peers(1);
@@ -79,18 +89,20 @@ test("a removed theme pack opens as the kept one closest to it", async ({ world,
   assert.deepEqual(a.errors, [], a.errors.join("\n"));
 });
 
-test("Appearance: one theme picker, previews still until hovered", async ({ world, assert, step, waitFor, shot }) => {
+test("Appearance: one theme picker in an even grid, previews still until hovered", async ({ world, assert, step, waitFor, shot }) => {
   const [alice] = await world.peers(1);
   await world.guild({ name: "Studio", members: [alice] });
   const a = await alice.open({ viewport: "desktop" });
   const dlg = await a.openSettings("Appearance");
 
-  step("twelve packs, grouped Light, Dark and Live, no filter");
+  step("fifteen themes and ten effects in even grids, no headings, no filter");
   const packs = dlg.getByRole("radiogroup", { name: "Theme pack" }).getByRole("radio");
   assert.equal(await packs.count(), 12);
-  const groups = await dlg.getByRole("radiogroup", { name: "Theme pack" }).locator(".group-label").allTextContents();
-  assert.deepEqual(groups.map((g) => g.trim()), ["Light", "Dark", "Live"]);
+  assert.equal(await dlg.getByRole("radiogroup", { name: "Theme", exact: true }).getByRole("radio").count(), 3);
+  assert.equal(await dlg.locator(".group-label").count(), 0, "no sub-headings in the previews");
   assert.equal(await dlg.locator('input[type="search"]').count(), 0, "no filter box");
+  assert.deepEqual(await gridShape(dlg, ".theme-grid"), [3, 3, 3, 3, 3], "themes: five rows of three");
+  assert.deepEqual(await gridShape(dlg, ".fx-row"), [5, 5], "effects: two rows of five on a desktop");
 
   step("picking Aurora: the card's sweep holds still until the pointer is on it");
   const aurora = dlg.locator(".pack-card", { hasText: "Aurora" }).first();
@@ -111,6 +123,18 @@ test("Appearance: one theme picker, previews still until hovered", async ({ worl
   step("Seasonal is one of the effects");
   await dlg.getByRole("radiogroup", { name: "Visual effect" }).getByRole("radio", { name: /Seasonal/ }).click();
   assert.equal((await saved(a)).themeFx, "seasonal");
+  assert.deepEqual(a.errors, [], a.errors.join("\n"));
+});
+
+test("Appearance on a phone: themes five rows of three, effects five rows of two", async ({ world, assert }) => {
+  const [alice] = await world.peers(1);
+  await world.guild({ name: "Studio", members: [alice] });
+  const a = await alice.open({ viewport: "phone" });
+  const dlg = await a.openSettings("Appearance");
+  await dlg.getByRole("radiogroup", { name: "Visual effect" }).getByRole("radio").first().waitFor();
+  assert.deepEqual(await gridShape(dlg, ".theme-grid"), [3, 3, 3, 3, 3], "themes: five rows of three");
+  assert.deepEqual(await gridShape(dlg, ".fx-row"), [2, 2, 2, 2, 2], "effects: five rows of two");
+  assert.equal(await dlg.locator(".group-label").count(), 0, "no sub-headings");
   assert.deepEqual(a.errors, [], a.errors.join("\n"));
 });
 

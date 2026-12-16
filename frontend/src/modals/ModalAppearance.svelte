@@ -25,9 +25,9 @@
   let { onClose } = $props();
 
   const THEMES = [
-    { id: "light", label: "Light" },
-    { id: "dark", label: "Dark" },
-    { id: "system", label: "Match system" },
+    { id: "light", label: "Light", note: "Concord's own, light" },
+    { id: "dark", label: "Dark", note: "Concord's own, dark" },
+    { id: "system", label: "Match system", note: "Follows the device" },
   ];
   // Which ground is actually on screen: System resolves to one of the two.
   const shownLight = $derived(
@@ -120,9 +120,9 @@
   // Seasonal's card shows this month's season; in a quiet month it says so.
   const season = seasonFx();
 
-  // The packs, sorted by ground so a choice is made in two steps — light or
-  // dark, then which — instead of by scanning twelve tiles. Order inside a
-  // group: the quiet everyday ones first, the characterful ones after.
+  // The packs in one even grid after the three theme cards, no headings:
+  // light ones, then dark, then live, and inside each the quiet everyday
+  // ones first, the characterful ones after.
   const PACK_GROUPS = [
     { label: "Light", ids: ["linen", "paper", "solarized"] },
     { label: "Dark", ids: ["ink", "graphite", "midnight", "abyss", "nord", "dracula", "gruvbox", "rose"] },
@@ -133,11 +133,11 @@
   const ungrouped = PACKS.filter((p) => !grouped.has(p.id));
   if (ungrouped.length) PACK_GROUPS[1].packs.push(...ungrouped);
 
-  // Effects, grouped the same way; "None" and "Seasonal" lead, unheaded.
-  const FX_GROUPS = [
-    { label: "", items: THEME_FX.filter((f) => !f.group) },
-    ...["Weather", "Nature", "Screen"].map((label) => ({ label, items: THEME_FX.filter((f) => f.group === label) })),
-  ].filter((g) => g.items.length);
+  // Effects in one even grid: "None" and "Seasonal" lead, then weather,
+  // nature and screen, without headings.
+  const FX_ORDER = ["", "Weather", "Nature", "Screen"];
+  const FX_ITEMS = [...THEME_FX].sort((a, b) => FX_ORDER.indexOf(a.group || "") - FX_ORDER.indexOf(b.group || ""));
+  const PACK_ITEMS = PACK_GROUPS.flatMap((g) => g.packs);
 </script>
 
 <RailShell title="Appearance" here="appearance" {onClose}>
@@ -180,37 +180,37 @@
 
   <SettingsSection label="Theme">
     <div class="cards">
-      <span class="group-label" aria-hidden="true">Concord</span>
-      <div class="theme-row" role="radiogroup" aria-label="Theme">
-        {#each THEMES as t (t.id)}
-          <button
-            class="theme-card"
-            class:sel={!themePack && theme === t.id}
-            role="radio"
-            aria-checked={!themePack && theme === t.id}
-            onclick={() => pickTheme(t.id)}
-          >
-            <!-- A miniature of each ground, painted from the two themes' own
-                 surface values (the .pv palette below), so the Light card shows
-                 paper even while the app is graphite. -->
-            <span class="pv {t.id}" aria-hidden="true">
-              <span class="pv-side"><i></i><i></i></span>
-              <span class="pv-main"><i class="l1"></i><i class="l2"></i></span>
-              {#if t.id === "system"}
-                <span class="pv-half"><span class="pv-side"><i></i><i></i></span><span class="pv-main"><i class="l1"></i><i class="l2"></i></span></span>
-              {/if}
-            </span>
-            <span class="cap">{t.label}</span>
-          </button>
-        {/each}
-      </div>
-      <div class="pack-groups" role="radiogroup" aria-label="Theme pack">
-        {#each PACK_GROUPS as g (g.label)}
-          <span class="group-label" aria-hidden="true">{g.label}</span>
-          <div class="pack-row" role="presentation">
-            {#each g.packs as p (p.id)}{@render packCard(p)}{/each}
-          </div>
-        {/each}
+      <!-- One even grid: the three theme cards, then every pack. Two
+           radiogroups for the two settings, laid into the same grid. -->
+      <div class="theme-grid">
+        <div class="grid-part" role="radiogroup" aria-label="Theme">
+          {#each THEMES as t (t.id)}
+            <button
+              class="theme-card"
+              class:sel={!themePack && theme === t.id}
+              role="radio"
+              aria-checked={!themePack && theme === t.id}
+              aria-label={t.label}
+              onclick={() => pickTheme(t.id)}
+            >
+              <!-- A miniature of each ground, painted from the two themes' own
+                   surface values (the .pv palette below), so the Light card shows
+                   paper even while the app is graphite. -->
+              <span class="pv {t.id}" aria-hidden="true">
+                <span class="pv-side"><i></i><i></i></span>
+                <span class="pv-main"><i class="l1"></i><i class="l2"></i></span>
+                {#if t.id === "system"}
+                  <span class="pv-half"><span class="pv-side"><i></i><i></i></span><span class="pv-main"><i class="l1"></i><i class="l2"></i></span></span>
+                {/if}
+              </span>
+              <span class="pk-name">{t.label}</span>
+              <span class="pk-note">{t.note}</span>
+            </button>
+          {/each}
+        </div>
+        <div class="grid-part" role="radiogroup" aria-label="Theme pack">
+          {#each PACK_ITEMS as p (p.id)}{@render packCard(p)}{/each}
+        </div>
       </div>
       <p class="note">
         {#if currentPack}
@@ -401,32 +401,27 @@
     />
     <div class="cards fx-block">
       <span class="sub-label">Effect</span>
-      <div class="fx-groups" role="radiogroup" aria-label="Visual effect">
-        {#each FX_GROUPS as g (g.label)}
-          {#if g.label}<span class="group-label" aria-hidden="true">{g.label}</span>{/if}
-          <div class="fx-row" role="presentation">
-            {#each g.items as f (f.id)}
-              <button
-                class="pack-card"
-                class:sel={themeFx === f.id}
-                role="radio"
-                aria-checked={themeFx === f.id}
-                onclick={() => setAppearance("themeFx", f.id)}
-                use:motionInView
-              >
-                <!-- The card runs the real effect, scaled down — same component
-                     the app mounts, so nothing here can drift out of sync with
-                     what picking it actually does. -->
-                <span class="fxpv" aria-hidden="true">
-                  <FxOverlay fx={f.id === "seasonal" ? season : f.id} mini s={0.18} scale={0.3} />
-                  <span class="fxpv-ink"></span>
-                  <span class="fxpv-ink short"></span>
-                </span>
-                <span class="pk-name">{f.label}</span>
-                <span class="pk-note">{f.id === "seasonal" && !season ? "Nothing this month" : f.note}</span>
-              </button>
-            {/each}
-          </div>
+      <div class="fx-row" role="radiogroup" aria-label="Visual effect">
+        {#each FX_ITEMS as f (f.id)}
+          <button
+            class="pack-card"
+            class:sel={themeFx === f.id}
+            role="radio"
+            aria-checked={themeFx === f.id}
+            onclick={() => setAppearance("themeFx", f.id)}
+            use:motionInView
+          >
+            <!-- The card runs the real effect, scaled down — same component
+                 the app mounts, so nothing here can drift out of sync with
+                 what picking it actually does. -->
+            <span class="fxpv" aria-hidden="true">
+              <FxOverlay fx={f.id === "seasonal" ? season : f.id} mini s={0.18} scale={0.3} />
+              <span class="fxpv-ink"></span>
+              <span class="fxpv-ink short"></span>
+            </span>
+            <span class="pk-name">{f.label}</span>
+            <span class="pk-note">{f.id === "seasonal" && !season ? "Nothing this month" : f.note}</span>
+          </button>
         {/each}
       </div>
       <p class="note">
@@ -488,41 +483,31 @@
     animation-play-state: paused !important;
   }
 
-  /* The pack and effect grids: three across for the nine packs, four for the
-     eight effects (two on a phone). Chosen = inset ring. */
-  .pack-groups,
-  .fx-groups {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
-  .group-label {
-    margin-top: var(--sp-2);
-    font-size: var(--fs-small);
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--text-muted);
-  }
-  .group-label:first-child {
-    margin-top: 0;
-  }
-  /* In the Theme card the labels share the card's own gap. */
-  .cards > .group-label {
-    margin-top: 0;
-    margin-bottom: calc(-1 * var(--sp-1));
-  }
-  .pack-groups > .group-label {
-    margin-top: var(--sp-3);
-  }
-  .pack-row {
+  /* The theme and effect grids, even and unheaded. Themes: the three theme
+     cards and the twelve packs, three across (five rows of three). Effects:
+     ten, five across on a desktop (two rows), two on a phone (five rows).
+     Chosen = inset ring. */
+  .theme-grid,
+  .fx-row {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-3);
   }
   .fx-row {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--sp-3);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  /* Each radiogroup lays its cards straight into the one grid. */
+  .grid-part {
+    display: contents;
+  }
+  /* A theme card in the grid wears a pack card's measure: the same preview
+     height, a name and a note. */
+  .theme-grid .theme-card {
+    gap: 2px;
+    color: var(--text);
+  }
+  .theme-grid .pv {
+    height: 52px;
   }
   .pack-card {
     display: flex;
@@ -623,16 +608,12 @@
     width: 45%;
     background: var(--accent);
   }
-  /* Three equal theme cards: a miniature of each ground, one indicator — an
-     inset ring in the accent ink — and the label under it. */
-  .theme-row,
+  /* A theme card: a miniature of each ground, one indicator — an inset ring
+     in the accent ink — and the label under it. */
   .layout-row {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--sp-3);
-  }
-  .layout-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-3);
   }
   .theme-card {
     display: flex;
@@ -1006,11 +987,8 @@
     .pk-note {
       min-height: 0;
     }
-    .theme-row {
-      gap: var(--sp-2);
-    }
-    .pv {
-      height: 64px;
+    .theme-grid {
+      gap: var(--sp-3) var(--sp-2);
     }
     .scale-row {
       width: 100%;
