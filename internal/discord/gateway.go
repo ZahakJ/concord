@@ -310,7 +310,7 @@ func (g *gateway) connect(ctx context.Context) (ok bool, err error) {
 	}
 	d := websocket.Dialer{
 		Proxy:             nil,
-		TLSClientConfig:   c.tls,
+		TLSClientConfig:   c.gatewayTLS(),
 		HandshakeTimeout:  15 * time.Second,
 		EnableCompression: false,
 	}
