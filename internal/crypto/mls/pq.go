@@ -339,14 +339,15 @@ func (e *mlsEngine) keyPackagePQ(ctx context.Context) ([]byte, error) {
 	return kp, nil
 }
 
-// sealWelcome wraps an MLS welcome with a seal for each joiner. clean is
-// whether the group was protected before this commit.
-func (e *mlsEngine) sealWelcome(gid GroupID, welcome []byte, kps [][]byte, offers [][]byte, epoch uint64, secret []byte, clean bool) ([]byte, error) {
+// sealJoiners makes the seal for each joiner of a commit about to be made:
+// a bundle that lacks only the MLS welcome. clean is whether the group was
+// protected before this commit.
+func (e *mlsEngine) sealJoiners(gid GroupID, kps [][]byte, offers [][]byte, epoch uint64, secret []byte, clean bool) (*bundle, error) {
 	var flags byte
 	if clean {
 		flags = pqwelcome.FlagClean
 	}
-	b := &bundle{gid: gid, seals: map[[32]byte][]byte{}, welcome: welcome}
+	b := &bundle{gid: gid, seals: map[[32]byte][]byte{}}
 	for i, kp := range kps {
 		s, err := pqwelcome.Seal(offers[i], pqwelcome.Binding{GroupID: gid, KeyPackage: kp},
 			pqwelcome.Content{Epoch: epoch, Flags: flags, Secret: secret})
@@ -355,7 +356,7 @@ func (e *mlsEngine) sealWelcome(gid GroupID, welcome []byte, kps [][]byte, offer
 		}
 		b.seals[sha256.Sum256(kp)] = s
 	}
-	return b.marshal(nil), nil
+	return b, nil
 }
 
 // ---- joining ----

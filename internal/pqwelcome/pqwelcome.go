@@ -4,11 +4,11 @@
 // An MLS Welcome hands the joiner the new epoch's joiner secret under HPKE to
 // an X25519 key. A recorder who later breaks X25519 has that secret, and with
 // it the epoch and every epoch after. MLS already has the remedy: a commit may
-// name a pre-shared key, and the epoch's keys then depend on both. Concord's
-// admitting commit names the resumption secret of the epoch it leaves (RFC
-// 9420 section 8.4), which every member already holds and no recorder does,
-// and this package gives that secret to the joiner under ML-KEM-768 and
-// X25519 together. docs/POST-QUANTUM.md has the argument and its limits.
+// name a pre-shared key (RFC 9420 section 8.4), and the epoch's keys then
+// depend on both. Concord's admitting commit names an exporter value of the
+// epoch it leaves (section 8.5), which every member can derive and no
+// recorder can, and this package gives that value to the joiner under
+// ML-KEM-768 and X25519 together. docs/POST-QUANTUM.md has the argument and its limits.
 //
 // The joiner makes an Offer with each key package: two fresh public keys,
 // used for one join and then dropped. The committer seals to it:
@@ -136,7 +136,7 @@ func parseOffer(b []byte) (*ecdh.PublicKey, *mlkem.EncapsulationKey768, error) {
 
 // Content is what a seal carries.
 type Content struct {
-	// Epoch is the epoch whose resumption secret Secret is: the one the
+	// Epoch is the epoch whose exporter value Secret is: the one the
 	// admitting commit leaves.
 	Epoch  uint64
 	Flags  byte

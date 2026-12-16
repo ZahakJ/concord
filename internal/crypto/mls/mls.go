@@ -338,7 +338,8 @@ func (e *mlsEngine) openedBy(gid GroupID, offered bool) {
 // commitSealed commits the Adds already staged for kps as a sealing commit:
 // it names the pre-shared key derived from the epoch being left, and wraps
 // the welcome with a seal of that key for each joiner. Caller holds commitMu.
-// On failure nothing is left staged and the group has not moved.
+// On failure nothing is left staged; the group has not moved unless the error
+// is the missing welcome.
 func (e *mlsEngine) commitSealed(ctx context.Context, gid GroupID, kps, offers [][]byte) (commit, welcome []byte, err error) {
 	clean := e.pq.get(gid).Protected
 	epoch, secret, err := e.c.ProposeExporterPSK(ctx, gid, []byte(pqLabel))
@@ -348,6 +349,15 @@ func (e *mlsEngine) commitSealed(ctx context.Context, gid GroupID, kps, offers [
 	}
 	// The key's only use here is to be sealed to the joiners.
 	defer clear(secret)
+	// The seals are made before the commit: they need only the key and the
+	// epoch, and a seal that cannot be made must stop the commit, not follow
+	// it. A commit that has merged here and is then dropped for want of a
+	// welcome would leave this device alone on an epoch nobody else reaches.
+	b, err := e.sealJoiners(gid, kps, offers, epoch, secret, clean)
+	if err != nil {
+		e.discardOrphanProposals(ctx, gid)
+		return nil, nil, err
+	}
 	commit, mlsWelcome, err := e.c.CommitPendingProposals(ctx, gid)
 	if err != nil {
 		e.discardOrphanProposals(ctx, gid)
@@ -356,14 +366,8 @@ func (e *mlsEngine) commitSealed(ctx context.Context, gid GroupID, kps, offers [
 	if len(mlsWelcome) == 0 {
 		return nil, nil, fmt.Errorf("mls: commit of %d adds produced no welcome", len(kps))
 	}
-	welcome, err = e.sealWelcome(gid, mlsWelcome, kps, offers, epoch, secret, clean)
-	if err != nil {
-		// The group has moved and the joiners are seated; a welcome they
-		// cannot use is worse than none, so there is none. They ask again,
-		// and the stale-leaf path re-seats them.
-		return nil, nil, err
-	}
-	return commit, welcome, nil
+	b.welcome = mlsWelcome
+	return commit, b.marshal(nil), nil
 }
 
 // maxBatchAdds caps how many joiners one commit may carry. The ceiling is not
