@@ -732,7 +732,7 @@ func (a *Adapter) Compare(x, y mirror.Cursor) int { return Compare(x, y) }
 // MessageAuthor asks Discord for one message and reports its author: for
 // the correspondence of archive authors to personas (DISCORD-BRIDGE 15.2).
 // ok is false when Discord answers that the message or its channel does not
-// exist, or that the bot may not read it.
+// exist. A 403 (the bot may not read it) is an error: the answer is unknown.
 func (a *Adapter) MessageAuthor(ctx context.Context, room mirror.RoomID, id string) (mirror.Author, bool, error) {
 	m, err := a.c.Message(ctx, string(room), id)
 	if err == nil {
@@ -742,9 +742,13 @@ func (a *Adapter) MessageAuthor(ctx context.Context, room mirror.RoomID, id stri
 		return mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != "" || m.Author.System}, true, nil
 	}
 	var api *discord.APIError
-	if errors.As(err, &api) && (api.Status == 404 || api.Status == 403) {
+	if errors.As(err, &api) && api.Status == 404 {
 		return mirror.Author{}, false, nil
 	}
+	// 403 is "the bot may not read this", not "no such message". Answered as
+	// an error, so the map stays incomplete and is not cached: a permissions
+	// gap at first start must not turn matched authors into lasting mirror
+	// authors (review §46 F3). The hourly run tries again.
 	return mirror.Author{}, false, classify(err)
 }
 

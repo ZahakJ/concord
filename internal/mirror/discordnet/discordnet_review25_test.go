@@ -58,3 +58,20 @@ func TestReview25GoneOnlyOnUnknownMessage(t *testing.T) {
 		}
 	}
 }
+
+// Review 46, F3: a 403 while matching archive authors is an unknown answer
+// (an error), so the persona map stays incomplete and no matched author is
+// appended as a lasting mirror author. A 404 is a real "no such message".
+func TestReview46MessageAuthorForbiddenIsUnknown(t *testing.T) {
+	f := &fakeClient{one: map[string]error{
+		"1300000000000000002": &discord.APIError{Status: 403, Code: 50001},
+		"1300000000000000003": &discord.APIError{Status: 404, Code: 10008},
+	}}
+	a := newAdapter(f, space, t.Logf)
+	if _, ok, err := a.MessageAuthor(context.Background(), mirror.RoomID(room), "1300000000000000002"); ok || err == nil {
+		t.Fatalf("403: ok %v err %v, want an error", ok, err)
+	}
+	if _, ok, err := a.MessageAuthor(context.Background(), mirror.RoomID(room), "1300000000000000003"); ok || err != nil {
+		t.Fatalf("404: ok %v err %v, want not found and no error", ok, err)
+	}
+}
