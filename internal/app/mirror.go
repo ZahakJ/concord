@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"time"
 
@@ -781,6 +782,10 @@ type PersonaInput struct {
 	Bot    bool     `json:"bot"`
 	Roles  []string `json:"roles"`
 	Gone   bool     `json:"gone"`
+	// KeepAvatar: with no Avatar given, the picture of the record this
+	// bridge already published stays. For a picture that could not be
+	// fetched just now, which is not a picture taken away.
+	KeepAvatar bool `json:"keep_avatar,omitempty"`
 }
 
 // PublishPersona signs and publishes a persona record. Only the guild's bridge.
@@ -790,8 +795,15 @@ func (s *Service) PublishPersona(guildID string, in PersonaInput) error {
 		return fmt.Errorf("app: this account is not the guild's bridge")
 	}
 	seq := int64(1)
+	var mine *Persona // the record held for this persona, when this bridge signed it
 	if cur, held, err := s.store.BridgePersona(guildID, in.Net, in.Pid); err == nil && held {
 		seq = cur.Seq + 1
+		if old, by, err := decodePersona(guildID, cur.Raw); err == nil && bytes.Equal(by, s.PublicKey()) {
+			mine = &old
+		}
+	}
+	if in.KeepAvatar && in.Avatar == "" && mine != nil {
+		in.Avatar = mine.Avatar
 	}
 	p := Persona{
 		V: personaVersion, Guild: guildID, Net: in.Net, Pid: in.Pid, Seq: seq,
@@ -799,6 +811,13 @@ func (s *Service) PublishPersona(guildID string, in PersonaInput) error {
 	}
 	if !validPersona(p, guildID) {
 		return errPersonaShape
+	}
+	// Nothing changed: no new record. The bridge offers every author it reads
+	// again after each start, and a record that says what the last one said
+	// would cost every member a write and the guild a broadcast, per author.
+	if mine != nil && mine.Name == p.Name && mine.Avatar == p.Avatar && mine.Bot == p.Bot &&
+		mine.Gone == p.Gone && slices.Equal(mine.Roles, p.Roles) {
+		return nil
 	}
 	body, err := json.Marshal(p)
 	if err != nil {
