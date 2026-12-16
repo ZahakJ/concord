@@ -2307,7 +2307,7 @@ export function archiveChannel() {
 // Pages are fetched as the reader scrolls, on any connection: a page is read
 // because somebody scrolled to it, which is as explicit as asking gets. (The
 // backend still refuses a billed connection unless told, hence the true.)
-export async function loadArchiveOlder() {
+export async function loadArchiveOlder(onApply) {
   const guildID = S.activeGuildId;
   const chan = archiveChannel();
   if (!guildID || !chan || S.archiveLoading || S.archiveReachedStart) return 0;
@@ -2334,7 +2334,10 @@ export async function loadArchiveOlder() {
     // taken from, never enough to skip one.
     const have = new Set(S.archiveRows.map((r) => r.id).filter(Boolean));
     const fresh = older.filter((r) => !r.id || !have.has(r.id));
-    if (fresh.length) S.archiveRows = [...fresh, ...S.archiveRows];
+    if (fresh.length) {
+      onApply?.();
+      S.archiveRows = [...fresh, ...S.archiveRows];
+    }
     prepended = fresh.length;
     // A short page is the end of this channel's archive. So is a full page that
     // was entirely a repeat, which is what a cursor that failed to advance
@@ -4503,7 +4506,9 @@ export async function catchUpChannel() {
 // runs out), bounded so overlapping pages can't spin it forever.
 const OLDER_PAGE_TRIES = 5;
 
-export async function loadOlder() {
+// onApply, if given, runs synchronously right before the older rows go in:
+// the moment the caller must read where the reader is (MessageList pageBack).
+export async function loadOlder(onApply) {
   const id = S.activeChannelId;
   if (!id || S.loadingOlder || S.feedReachedStart || S.historyError) return 0;
   if (!feedOldest) return 0;
@@ -4531,7 +4536,10 @@ export async function loadOlder() {
     feedOldest = older[0].sent;
     const have = new Set(S.messages.map((m) => m.id));
     const fresh = older.filter((m) => !have.has(m.id));
-    if (fresh.length) S.messages = [...fresh, ...S.messages];
+    if (fresh.length) {
+      onApply?.();
+      S.messages = [...fresh, ...S.messages];
+    }
     prepended = fresh.length;
     if (older.length < 200) {
       S.feedReachedStart = true;
