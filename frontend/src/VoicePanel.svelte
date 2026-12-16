@@ -182,6 +182,8 @@
   // join is still in flight.
   const chId = $derived(S.voice?.channelId || S.joiningVoice || "");
   const joining = $derived(!S.voice && !!S.joiningVoice);
+  // The controls' glyphs: larger in the phone's larger targets.
+  const ctlIcon = $derived(S.isMobile ? 22 : 18);
   // The guild (or DM) the CALL is in, which is not always the one on screen:
   // the stage stays up while you browse your DMs, and reading the open
   // conversation instead told a guild room "Waiting for Tobin…" because Tobin's
@@ -1515,14 +1517,18 @@
       </button>
     </div>
   {/if}
-  <div class="controls" class:hidden={joining} class:phone={S.isMobile} inert={joining}>
+  <!-- One centred row: the toggles, then the way out, in the same line and
+       the same size. Nothing around them: no band, no rule above, no group
+       drawn round the first three. While the call is still being set up the
+       row is there, dimmed and inert, so it does not pop in a moment later. -->
+  <div class="controls" class:pending={joining} class:phone={S.isMobile} inert={joining} aria-hidden={joining || undefined}>
     <!-- Three states, not two. A mute you chose and a microphone that never
          opened look identical on a two-state toggle, so the button that meant
          "unmute" would have meant "nothing happens" for the whole of a
          listen-only call. The unavailable state says so, and its click is the
          retry rather than a toggle of something that isn't there. -->
-    <!-- On a phone the three you reach for mid-sentence sit together as one
-         group; elsewhere the group is not a box at all (display: contents). -->
+    <!-- The three you reach for mid-sentence come first. The wrapper is not a
+         box (display: contents); it only keeps them together in the source. -->
     <div class="trio">
     <button
       class="ctl callbtn lg cut"
@@ -1547,13 +1553,13 @@
       disabled={S.micRetrying}
       onclick={withHaptic(S.micError ? retryMic : onToggleMute)}
     >
-      <Icon name={S.micError || S.muted ? "micOff" : "mic"} size={18} />
+      <Icon name={S.micError || S.muted ? "micOff" : "mic"} size={ctlIcon} />
     </button>
     {#if S.isMobile && canRoute}
       <!-- On a phone the second button is where the sound goes (earpiece,
            speaker, headset), the thing a phone call needs mid-sentence;
            deafen lives in the sheet. -->
-      <AudioRoutePicker class="ctl callbtn lg" size={18} />
+      <AudioRoutePicker class="ctl callbtn lg" size={ctlIcon} />
     {:else}
       <button
         class="ctl callbtn lg cut"
@@ -1563,7 +1569,7 @@
         aria-pressed={S.deafened}
         onclick={withHaptic(onToggleDeafen)}
       >
-        <Icon name={S.deafened ? "deafened" : "speaker"} size={18} />
+        <Icon name={S.deafened ? "deafened" : "speaker"} size={ctlIcon} />
       </button>
     {/if}
     <button
@@ -1574,27 +1580,27 @@
       aria-pressed={S.cameraOn}
       onclick={withHaptic(onToggleCamera)}
     >
-      <Icon name={S.cameraOn ? "cameraOff" : "camera"} size={18} />
+      <Icon name={S.cameraOn ? "cameraOff" : "camera"} size={ctlIcon} />
     </button>
     </div>
     {#if S.isMobile}
-      <!-- Eight 48px controls do not fit a 390px phone, and wrapping them left
-           the red hang-up button orphaned in the middle of a second, centred
-           row — the one control that must never move, moving. So the phone gets
-           the four you reach for mid-call, hang-up pinned to its own end of the
-           bar, and everything else in the action sheet this app already uses
-           for every other set of secondary actions. -->
+      <!-- Eight controls do not fit a 390px phone, and wrapping them left
+           the red hang-up button orphaned in the middle of a second row — the
+           one control that must never move, moving. So the phone gets the four
+           you reach for mid-call and hang-up at the end of the same row, and
+           everything else in the action sheet this app already uses for every
+           other set of secondary actions. -->
       {#if S.cameraOn && cameras > 1}
         <button
           class="ctl callbtn lg"
           aria-label="Switch to the {facing === 'environment' ? 'front' : 'back'} camera"
           onclick={withHaptic(flipCamera)}
         >
-          <Icon name="forward" size={18} />
+          <Icon name="forward" size={ctlIcon} />
         </button>
       {/if}
       <button class="ctl callbtn lg" use:tooltip aria-label="More call controls" onclick={moreControls}>
-        <Icon name="dots" size={18} />
+        <Icon name="dots" size={ctlIcon} />
       </button>
     {:else}
       <button
@@ -1605,9 +1611,9 @@
         aria-expanded={sfxOpen}
         onclick={() => (sfxOpen = !sfxOpen)}
       >
-        <Icon name="megaphone" size={18} />
+        <Icon name="megaphone" size={ctlIcon} />
       </button>
-      <AudioRoutePicker class="ctl callbtn lg" size={18} />
+      <AudioRoutePicker class="ctl callbtn lg" size={ctlIcon} />
       {#if S.cameraOn && cameras > 1}
         <button
           class="ctl callbtn lg"
@@ -1615,7 +1621,7 @@
           aria-label="Switch to the {facing === 'environment' ? 'front' : 'back'} camera"
           onclick={flipCamera}
         >
-          <Icon name="forward" size={18} />
+          <Icon name="forward" size={ctlIcon} />
         </button>
       {/if}
       {#if shareable}
@@ -1627,7 +1633,7 @@
           aria-pressed={S.sharing}
           onclick={withHaptic(onToggleShare)}
         >
-          <Icon name={S.sharing ? "screenOff" : "screen"} size={18} />
+          <Icon name={S.sharing ? "screenOff" : "screen"} size={ctlIcon} />
         </button>
       {/if}
       {#if canLock}
@@ -1639,7 +1645,7 @@
           aria-pressed={locked}
           onclick={withHaptic(toggleCallLock)}
         >
-          <Icon name="lock" size={18} />
+          <Icon name="lock" size={ctlIcon} />
         </button>
       {/if}
       {#if meetingG}
@@ -1650,7 +1656,7 @@
           aria-haspopup="menu"
           onclick={meetingMenu}
         >
-          <Icon name="link" size={18} />
+          <Icon name="link" size={ctlIcon} />
         </button>
       {/if}
       <button
@@ -1659,7 +1665,7 @@
         aria-label="Audio and video settings"
         onclick={() => (S.modal = { kind: "devices" })}
       >
-        <Icon name="gear" size={18} />
+        <Icon name="gear" size={ctlIcon} />
       </button>
     {/if}
     <button
@@ -1670,7 +1676,7 @@
     >
       <!-- A one-to-one call ends with the receiver put down; a room is a door
            you walk out of. -->
-      {#if isDM || S.isMobile}<span class="hang-glyph"><Icon name="phone" size={22} /></span>{:else}<Icon name="door" size={18} />{/if}
+      {#if isDM || S.isMobile}<span class="hang-glyph"><Icon name="phone" size={S.isMobile ? 24 : 22} /></span>{:else}<Icon name="door" size={ctlIcon} />{/if}
     </button>
   </div>
 
@@ -2872,46 +2878,55 @@
   .trio {
     display: contents;
   }
-  /* The phone dock: the trio as one segmented group, then the extras, then
-     End, wider and a deeper red than any other control, alone at its end. */
+  /* The phone's row: every control the same round target, End among them
+     at the end of the line, in a deeper red than anything else on the call. */
   .controls.phone {
     align-items: center;
   }
-  .controls.phone .trio {
-    display: flex;
-    gap: var(--sp-1);
-    padding: var(--sp-1);
-    border-radius: var(--radius-pill);
-    background: var(--bg-2);
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
   .controls.phone .hang {
-    width: 68px;
-    border-radius: var(--radius-pill);
     /* A call's end is a true red, deeper than the theme's coral danger. */
     background: color-mix(in srgb, var(--danger) 30%, #d42a1e);
     color: #fff;
-    box-shadow: 0 6px 18px color-mix(in srgb, var(--danger) 35%, transparent);
   }
   .hang-glyph {
     display: grid;
     rotate: 135deg;
   }
+  /* The row floats over the bottom of the stage: no band and no rule above
+     it, only the stage's own ground rising behind the buttons so a tile that
+     scrolls under them does not show between them. */
   .controls {
     position: sticky;
     bottom: 0;
     display: flex;
     justify-content: center;
-    gap: 10px;
-    padding: 8px 0 2px;
-    background: var(--bg-0);
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-5) 0 var(--sp-1);
+    background: linear-gradient(to top, var(--bg-0) 62%, transparent);
     z-index: 1;
   }
-  /* Held open rather than removed, so the panel doesn't jump when the call
-     lands a moment later. */
-  .controls.hidden {
-    visibility: hidden;
+  /* Not a call yet: the row keeps its place, dimmed, and nothing in it wears
+     a state. Hang-up included: there is nothing to hang up, and a live red
+     button that does nothing would say otherwise. */
+  .controls.pending {
+    opacity: 0.38;
     pointer-events: none;
+  }
+  /* A control here is its own shape: no outline round it, on a phone or a
+     desktop. The one outline kept is the dashed one that says "no
+     microphone", because the outline is that state. */
+  .controls :global(.ctl.callbtn) {
+    border-color: transparent;
+  }
+  .controls :global(.ctl.callbtn.nomic) {
+    border-color: var(--border-strong);
+  }
+  .controls.pending :global(.ctl.callbtn) {
+    background: var(--bg-3);
+    color: var(--text-muted);
+    border-color: transparent;
+    box-shadow: none;
   }
   .knocks {
     display: flex;
@@ -3157,7 +3172,7 @@
   /* Leave is a separate kind of action from the toggles — a little breathing
      room sets it apart so it's never fat-fingered mid-call. */
   .ctl.hang {
-    margin-left: 6px;
+    margin-inline-start: var(--sp-2);
   }
   :global(:root[data-motion="reduced"]) .tile.speaking .ring,
   :global(:root[data-motion="reduced"]) .focus-main.speaking,
@@ -3259,29 +3274,32 @@
       padding: 0;
     }
     .controls {
-      gap: var(--sp-2);
-      /* Five 48px targets is 240px of button in 358px of content box at 390 —
-         one row, with room, and no wrap for the hang-up button to be orphaned
-         onto. (The overflow is in the ⋯ sheet; see moreControls.) */
+      /* Five 56px targets and their gaps are 328px in 358px of content box at
+         390: one centred row, with room, and no wrap for the hang-up button
+         to be orphaned onto. A sixth (switch camera) and they give a little
+         each, never under 44px. (The overflow is in the ⋯ sheet; see
+         moreControls.) */
+      gap: var(--sp-3);
       flex-wrap: nowrap;
-      justify-content: space-between;
-      /* Full-bleed and opaque. The gradient was transparent for its top 45%, so
-         tiles and name badges rendered between the buttons, and the band
-         stopped 16px short of the panel edges. */
+      justify-content: center;
+      /* Full-bleed, so the ground behind the buttons reaches the panel's
+         edges; opaque from the buttons' middle down, clear above them. There
+         is no rule over the row: it floats on the stage. */
       margin: 0 -16px;
-      padding: 10px 16px calc(14px + var(--safe-bottom));
-      background: var(--bg-0);
-      border-top: 1px solid var(--border);
+      padding: var(--sp-5) 16px calc(16px + var(--safe-bottom));
+      background: linear-gradient(to top, var(--bg-0) 70%, transparent);
     }
-    .ctl.callbtn.lg {
-      width: 48px;
-      height: 48px;
+    .controls :global(.ctl.callbtn.lg) {
+      flex: 0 1 56px;
+      width: auto;
+      min-width: 44px;
+      height: auto;
+      aspect-ratio: 1;
     }
-    /* Hang-up is pinned to the end of the bar and separated from the toggles by
-       whatever width is going spare, because it is the one control here that
-       cannot be undone and it must be in the same place every single time. */
+    /* Hang-up is the last in the row, every time, a little apart from the
+       toggles: the one control here that cannot be undone. */
     .ctl.hang {
-      margin-left: auto;
+      margin-inline-start: var(--sp-1);
     }
     /* A 16:9 share on a phone is height-limited by its width, and the only
        width left to give it is our own 16px gutters. */
@@ -3390,9 +3408,8 @@
       left: 6px;
       bottom: 6px;
     }
-    .ctl.callbtn.lg {
-      width: 44px;
-      height: 44px;
+    .controls :global(.ctl.callbtn.lg) {
+      flex-basis: 48px;
     }
   }
   .sh-eyes {

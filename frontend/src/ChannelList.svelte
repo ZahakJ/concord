@@ -4314,13 +4314,16 @@
     font-size: var(--fs-small);
     font-variant-numeric: tabular-nums;
   }
+  /* One centred row, as on the call screen: the toggles, then the way out
+     in the same line, a little apart. */
   .vb-actions {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
+    justify-content: center;
+    gap: var(--sp-2);
   }
   .vb-actions .hang {
-    margin-left: auto;
+    margin-inline-start: var(--sp-1);
   }
 
   /* ———————— you ———————— */
