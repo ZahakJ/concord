@@ -181,6 +181,26 @@ come from. No family in the set declares a Reserved Font Name.
     is now random. Nobody else derives epoch 0, so nothing on the wire
     changes. Test: `group/concord_firstepoch_test.go`. To be reported
     upstream.
+  - `schedule/exporter.go`: MLS-Exporter used the label `"exporter"` where
+    RFC 9420 §8.5 has `"exported"`, so its output matched no other
+    implementation. Nothing called it before the change below. Fixed, and
+    `schedule/concord_exporter_interop_test.go` runs the working group's
+    exporter vectors, which upstream's interop run skipped. Intended to go
+    upstream.
+  - The post-quantum welcome (`docs/POST-QUANTUM.md` §3). Added
+    `group/concord_pq.go` and `client_concord_pq.go`, and the few lines that
+    call them: `keypackages.WithCapabilityExtensions` and `WithExtension`
+    (a key package may list a private extension type and carry one);
+    `Group.SetAdvertisedExtensions` and one line in `createUpdatePath` (a
+    commit's own leaf lists it too); `Group.SetExporterPSKs` and a branch in
+    `collectPSKsFromProposals` (an external pre-shared key whose value is
+    derived from the current epoch's exporter and never stored);
+    `Group.ProposeExporterPSK`; `JoinFacts`, set in `JoinFromWelcome`, and
+    `Client.JoinGroupWith` (the caller hands over a pre-shared key for the
+    welcome and sees the joined group before anything is stored);
+    `TreeLeaf.Extensions`. No cryptographic primitive is added to the
+    library: ML-KEM and the seal are Concord's (`internal/pqwelcome`, Go's
+    `crypto/mlkem`). Tests: `internal/crypto/mls/pq_test.go`.
   - Removed `interop/server` and `interop/testrunner` (upstream's cross-library
     interop harness, which Concord does not build).
 

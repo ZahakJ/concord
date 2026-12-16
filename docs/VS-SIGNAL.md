@@ -25,7 +25,7 @@ other device is offline (DESIGN §6.2, §7).
 | Content confidentiality | MLS, AES-128-GCM, sender authenticated by leaf key and by an account signature. The MLS library is a vendored fork of a single-maintainer project and has had no outside audit | Double Ratchet, AES-256-CBC with HMAC-SHA256; libsignal has had repeated outside audits and published formal analyses | **Behind**, on assurance, not on construction |
 | Forward secrecy | Per-message keys from a per-sender hash ratchet, deleted on use. The keys for messages not yet delivered are kept (up to 2048 a sender) until they arrive | Per-message keys from the symmetric ratchet, plus a new Diffie-Hellman key with every change of direction | **Level** for messages already read, since this release |
 | Post-compromise security | None in a conversation whose members do not change: the group's keys move only when someone is added or removed. Keys taken from a device read everything sent afterwards | Heals at the next change of direction: the Diffie-Hellman ratchet replaces the keys an attacker took | **Behind** |
-| Post-quantum | Only the mailbox envelope: ML-KEM-768 and X25519 together, between updated devices. The MLS key exchange and the libp2p transport are X25519 alone, so a recording of a live conversation and of the join that began it opens to a quantum computer | PQXDH for the first key exchange (2023) and a post-quantum ratchet for the rest of the conversation (2025) | **Behind** |
+| Post-quantum | The join that begins a conversation is sealed with ML-KEM-768 and X25519 together between updated devices, so a recording of a conversation they start now stays closed; so is the mailbox envelope, and the QUIC transport. Conversations begun before that, TCP and relayed transport, and calls are not, and nothing yet rekeys with post-quantum entropy ([POST-QUANTUM.md](POST-QUANTUM.md)) | PQXDH for the first key exchange (2023) and a post-quantum ratchet for the rest of the conversation (2025) | **Behind**, by the ratchet and by every existing conversation |
 | Deniability | None. Every message carries the author's account signature, kept with the message, so that history relayed by a third member can be verified years later | Messages are authenticated with keys both sides hold; a transcript does not prove who wrote it | **Behind**, by a choice Concord made for group history |
 | Metadata: your IP to the other person | The two devices connect to each other, directly when they can. Each learns the other's address | Messages go through Signal's servers; a call can be forced through a relay, and is by default for people not in your contacts | **Behind** |
 | Metadata: who talks to whom, when | No operator holds it. The rendezvous sees both addresses and the timing only for a pair it relays or holds mail for. Since this release a third party connected to both ends is no longer sent the conversation's traffic; it can still see that the two hold a topic in common | The servers see the recipient of every message and the sender's address; Sealed Sender hides the sender's account from them | **Ahead** against the operator, **behind** against a peer |
@@ -68,11 +68,13 @@ conversation until its membership changes, which for two people is never.
 **Post-quantum.** The envelope: `internal/mbxseal` (`TestV2Vector`,
 `TestBothHalvesMatter`, `TestV2NegativeTwins`), `internal/hybrid`
 (`TestDeriveDependsOnEverything`), and `TestMailboxPQ` and
-`TestMailboxClassicalPeer` in `internal/app`; DESIGN §6.2. What it does not
-cover: the suite constant in `internal/crypto/mls/mls.go` is the X25519 one,
-and the Welcome that starts a conversation crosses a libp2p stream whose own
-handshake is classical. A message that waited in a mailbox is protected on
-that leg and nowhere else.
+`TestMailboxClassicalPeer` in `internal/app`; DESIGN §6.2. The join:
+[POST-QUANTUM.md](POST-QUANTUM.md) §3 and the tests its last section lists
+(`internal/pqwelcome`, `internal/crypto/mls/pq_test.go`,
+`TestDirectMessageIsPostQuantumSealed`). What is not covered is that
+document's §3.3: a conversation that began before both devices updated stays
+open until it is rekeyed with new post-quantum entropy, which is not built,
+and a copied device state plus a quantum computer follows the conversation.
 
 **Deniability.** `domain.Message.Sig`, DESIGN §11.2. A signed message can be
 shown to a third party and checked against the author's account key.
@@ -135,11 +137,12 @@ conversation between two people, against what it costs.
 2. **Encrypt the MLS state at rest** under the keystore key, like message
    bodies. It turns "a copy of the disk" into "a copy of the disk and the
    passphrase" for gaps 2 and 3 alike. No protocol change.
-3. **A post-quantum key exchange for the conversation itself.** Either the
-   X-Wing MLS suite when the library has it, or, sooner, an ML-KEM secret
-   injected into each epoch as an MLS pre-shared key, with the hybrid
-   combiner the mailbox already uses. With step 1 this becomes a
-   post-quantum ratchet in effect.
+3. **A post-quantum key exchange for the conversation itself.** The first
+   half is built: an ML-KEM secret enters the epoch of every join as an MLS
+   pre-shared key ([POST-QUANTUM.md](POST-QUANTUM.md) §3). The second half
+   rides on step 1: a rekey that carries new ML-KEM entropy to the other
+   side (§5.3 there), which heals conversations that began before this and
+   is a post-quantum ratchet in effect.
 4. **Build DM-METADATA.md.** Fixed-size cells through nodes each side chose:
    that is the IP address, the pair, the timing and the size in one design.
    Before it lands: pad message plaintext to a small set of sizes, which is a
