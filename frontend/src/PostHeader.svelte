@@ -149,7 +149,7 @@
       <span class="who">
         <Avatar
           name={opener.authorName || nameFor(opener.authorFingerprint)}
-          image={author?.avatar}
+          image={author?.avatar || opener.authorAvatar || ""}
           emoji={author?.emoji}
           color={author?.color}
           size={20}

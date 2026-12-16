@@ -3556,6 +3556,17 @@ func (b *Bridge) MirrorAuthorsApply(guildID string) (int, error) {
 	return svc.MirrorAuthorsApply(guildID)
 }
 
+// MirrorRehome lists, and with apply moves, the mirrored rooms the mirror
+// made a second channel for although the import had made one
+// (DISCORD-BRIDGE 15.7). Nothing is deleted.
+func (b *Bridge) MirrorRehome(guildID string, apply bool) ([]appsvc.RehomeRoom, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.MirrorRehome(guildID, apply)
+}
+
 // SetMirrorAutoConfirm is the owner's switch to confirm links the mirror
 // checked without asking (15.5).
 func (b *Bridge) SetMirrorAutoConfirm(guildID string, on bool) error {
@@ -5838,6 +5849,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.MirrorAuthors(argStr(args, 0))
 	case "MirrorAuthorsApply":
 		return b.MirrorAuthorsApply(argStr(args, 0))
+	case "MirrorRehome":
+		return b.MirrorRehome(argStr(args, 0), argBool(args, 1))
 	case "SetMirrorAutoConfirm":
 		return nil, b.SetMirrorAutoConfirm(argStr(args, 0), argBool(args, 1))
 	case "ChronicleLinkLookPolicy":

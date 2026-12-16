@@ -68,7 +68,14 @@ type BridgeNewRoom struct {
 	Private bool   `json:"private,omitempty"`
 	// Tags are a forum's tag names, made into its palette here.
 	Tags []string `json:"tags,omitempty"`
+	// Threads are a few of a forum's thread ids on the remote, so the
+	// owner's device can find the forum an import already made for it: the
+	// one its imported posts sit under (DISCORD-BRIDGE 15.7).
+	Threads []string `json:"threads,omitempty"`
 }
+
+// MaxBridgeNewThreads bounds the thread ids a new forum is reported with.
+const MaxBridgeNewThreads = 5
 
 // MaxBridgeNewName bounds a new room's name, in runes.
 const MaxBridgeNewName = 100
@@ -139,6 +146,14 @@ func validBridgeStatus(st BridgeStatus, guildID string) bool {
 		}
 		if len(n.Tags) > maxForumTags || (n.Kind != "forum" && len(n.Tags) > 0) {
 			return false
+		}
+		if len(n.Threads) > MaxBridgeNewThreads || (n.Kind != "forum" && len(n.Threads) > 0) {
+			return false
+		}
+		for _, t := range n.Threads {
+			if !snowflakeRe.MatchString(t) {
+				return false
+			}
 		}
 		for _, t := range n.Tags {
 			if t == "" || BridgeTagName(t) != t {

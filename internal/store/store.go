@@ -4799,6 +4799,7 @@ type PostStats struct {
 	AuthorName string // sender's self-asserted name at post time (decorative)
 	Opening    string // opening message body, full text — callers truncate
 	Created    int64  // opening message time, UnixNano; 0 if unsynced
+	OpeningID  string // the opening message's id: a mirrored post is drawn by its origin
 	Replies    int    // real messages after the opening one; never negative
 	LastAt     int64  // newest sent/updated time in the post, UnixNano
 	// Media is the first image attachment token belonging to the POST ITSELF —
@@ -4888,21 +4889,21 @@ func (s *Store) postStatsInto(channelIDs []string, out map[string]PostStats) err
 	// subquery per post. (Only guaranteed with a single MIN/MAX aggregate, which
 	// is why the reply count below is its own query rather than another column.)
 	rows, err := s.rd().Query(
-		`SELECT channel_id, sender, name, content_enc, nonce, MIN(sent) FROM messages
+		`SELECT channel_id, id, sender, name, content_enc, nonce, MIN(sent) FROM messages
 		 WHERE channel_id IN `+in+realMsg+` GROUP BY channel_id`, args...)
 	if err != nil {
 		return fmt.Errorf("store: post openings: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var chID, name string
+		var chID, msgID, name string
 		var sender, enc, nonceB []byte
 		var sent int64
-		if err := rows.Scan(&chID, &sender, &name, &enc, &nonceB, &sent); err != nil {
+		if err := rows.Scan(&chID, &msgID, &sender, &name, &enc, &nonceB, &sent); err != nil {
 			return err
 		}
 		st := out[chID]
-		st.AuthorKey, st.AuthorName, st.Created = sender, name, sent
+		st.AuthorKey, st.AuthorName, st.Created, st.OpeningID = sender, name, sent, msgID
 		// A body we cannot open is not a reason to drop the whole board: show the
 		// post with an empty excerpt, which is also what a deleted opening gives.
 		if body, err := s.open(enc, nonceB); err == nil {

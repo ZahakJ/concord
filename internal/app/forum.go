@@ -774,6 +774,13 @@ type ForumPost struct {
 	// time, for when the roster has no entry.
 	AuthorFingerprint string `json:"authorFingerprint"`
 	AuthorName        string `json:"authorName"`
+	// Mirrored: the post came from Discord through the guild's bridge. The
+	// author is then the Discord author: AuthorName and AuthorAvatar from
+	// the persona, or the archive author the owner's table matched it to
+	// (AuthorArchive), and AuthorFingerprint is empty.
+	Mirrored      bool   `json:"mirrored,omitempty"`
+	AuthorAvatar  string `json:"authorAvatar,omitempty"`
+	AuthorArchive *int   `json:"authorArchive,omitempty"`
 	// Excerpt is the opening message as one line of plain text, whitespace
 	// collapsed and cut at 240 characters. Not markdown: it is a card preview.
 	Excerpt string `json:"excerpt"`
@@ -875,7 +882,13 @@ func (s *Service) ForumBoard(guildID, forumID string) (ForumBoard, error) {
 		if fp.LockedBy != "" {
 			fp.LockedName = s.govActorName(guildID, fp.LockedBy)
 		}
-		if len(st.AuthorKey) > 0 {
+		if v := s.mirroredOpening(guildID, st); v != nil {
+			// A post the bridge mirrored from Discord (DISCORD-BRIDGE 15.3):
+			// by its Discord author, as the rows inside it are, never by the
+			// bridge's account.
+			fp.AuthorName, fp.AuthorAvatar, fp.Mirrored = v.Name, v.Avatar, true
+			fp.AuthorArchive = v.Author
+		} else if len(st.AuthorKey) > 0 {
 			fp.AuthorFingerprint = accountFingerprintOf(st.AuthorKey)
 			// A blocked author's thread leaves the board. The card is their
 			// name, their title and an excerpt of the opening message — every
@@ -937,4 +950,32 @@ func postExcerpt(body string) string {
 		}
 	}
 	return string(out)
+}
+
+// mirroredOpening is the mirror view of a post's opening message when the
+// guild's bridge sent it with an origin that checks out, else nil.
+func (s *Service) mirroredOpening(guildID string, st store.PostStats) *MirrorView {
+	if st.OpeningID == "" || len(st.AuthorKey) == 0 {
+		return nil
+	}
+	isBridge := false
+	for net := range bridgeNets {
+		if p := s.bridgePolicy(guildID, net); p != nil {
+			if ok, _ := bridgeKey(p, st.AuthorKey); ok {
+				isBridge = true
+			}
+		}
+	}
+	if !isBridge {
+		return nil
+	}
+	m, ok, err := s.store.MessageByID(st.OpeningID)
+	if err != nil || !ok {
+		return nil
+	}
+	v := s.MirrorOf(m)
+	if v == nil || v.Unattributed || v.Name == "" {
+		return nil
+	}
+	return v
 }

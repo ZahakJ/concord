@@ -840,11 +840,13 @@
                    but the post's own colour and initial, derived from its id so
                    it looks the same on every device. -->
               {@const author = memberByFpr(p.authorFingerprint)}
-              {#if p.authorFingerprint}
+              {#if p.authorFingerprint || p.mirrored}
+                <!-- A mirrored post is drawn by its Discord author's face
+                     (DISCORD-BRIDGE 15.3), never the bridge's. -->
                 <span class="tile-face">
                   <Avatar
                     name={author?.name || p.authorName || nameFor(p.authorFingerprint)}
-                    image={author?.avatar || ""}
+                    image={author?.avatar || p.authorAvatar || ""}
                     emoji={author?.emoji || ""}
                     color={author?.color || ""}
                     size={layout === "list" ? 30 : 44}
@@ -921,7 +923,7 @@
                     name={mem?.name || p.authorName || p.authorFingerprint}
                     emoji={mem?.emoji || ""}
                     color={mem?.color || ""}
-                    image={mem?.avatar || ""}
+                    image={mem?.avatar || p.authorAvatar || ""}
                     size={S.isMobile ? 22 : 18}
                   />
                   <span class="wname">{nameFor(p.authorFingerprint, p.authorName)}</span>

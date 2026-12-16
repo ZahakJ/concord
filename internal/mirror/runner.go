@@ -51,6 +51,10 @@ type Core interface {
 	// (15.5); RepublishLinkChecks sends the checks again while pending.
 	MirrorLinkCodes(guildID string, in app.LinkCodeInput) int
 	RepublishLinkChecks(guildID string)
+	// ArchivedThread is the imported thread under parent that the archive
+	// holds remote thread's history in, and when its last archived message
+	// was written (15.7).
+	ArchivedThread(guildID, parent, remote string) (thread string, last time.Time, ok bool)
 }
 
 // State is the bridge's sealed state (4.1), as Service.BridgeState gives it.
@@ -514,6 +518,18 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if r.channelMoved(rm.id, rm.channel) {
+			// The owner moved this room to another channel here: the one
+			// an import made for it (15.7). The bridge's cursor is for the
+			// old channel; the new one continues from its own start.
+			cur = ""
+			if from[rm.id] != "" {
+				if err := r.st.SetMirrorCursor(r.guild, r.net, string(rm.id), string(from[rm.id])); err != nil {
+					return err
+				}
+				cur = string(from[rm.id])
+			}
+		}
 		rm.cursor = Cursor(cur)
 		if from[rm.id] != "" && r.ad.Compare(from[rm.id], rm.cursor) > 0 {
 			// The archive's last message (4.4), or the moment the room was
@@ -582,6 +598,14 @@ func (r *Runner) thread(parentID, id RoomID) *room {
 		return nil
 	}
 	ch := r.threadChannel(parent.channel, id)
+	// A thread the archive holds continues the imported thread from after
+	// its last archived message, rather than opening a second one and
+	// mirroring its history again (DISCORD-BRIDGE 15.7). The manifest
+	// alone answers, so this does not block the sink.
+	archived, last, isArchived := r.core.ArchivedThread(r.guild, parent.channel, string(id))
+	if isArchived {
+		ch = archived
+	}
 	if ch == "" {
 		return nil
 	}
@@ -589,6 +613,12 @@ func (r *Runner) thread(parentID, id RoomID) *room {
 	if err != nil {
 		r.logf("mirror: thread %s: %v", id, err)
 		return nil
+	}
+	if r.channelMoved(id, ch) {
+		cur = "" // mirrored elsewhere before its room moved: begin again here
+	}
+	if cur == "" && isArchived {
+		cur = string(r.ad.CursorAt(last.Add(time.Millisecond)))
 	}
 	if cur == "" {
 		cur = string(parent.start)
@@ -1203,6 +1233,16 @@ func (r *Runner) describe(ctx context.Context) {
 					nr.Tags = append(nr.Tags, t)
 				}
 			}
+			// A few of its posts, by which the owner's device finds the
+			// forum an import made for it (15.7).
+			if ths, err := r.ad.Threads(ctx, rm.ID, time.Time{}); err == nil {
+				for _, th := range ths {
+					if len(nr.Threads) == app.MaxBridgeNewThreads {
+						break
+					}
+					nr.Threads = append(nr.Threads, string(th.ID))
+				}
+			}
 		}
 		out = append(out, nr)
 		if len(out) == maxNewRooms {
@@ -1641,3 +1681,21 @@ func statusSig(st app.BridgeStatus) string {
 	}
 	return b.String()
 }
+
+// channelMoved reports whether the room (or thread) was mirrored into another
+// channel here before, and records the one it is mirrored into now. A room
+// with no record has not moved.
+func (r *Runner) channelMoved(id RoomID, channel string) bool {
+	key := secretRoomChannel + string(id)
+	was, ok, err := r.st.MirrorSecret(key)
+	if err != nil {
+		return false
+	}
+	if ok && string(was) == channel {
+		return false
+	}
+	_ = r.st.SetMirrorSecret(key, []byte(channel))
+	return ok && len(was) > 0
+}
+
+const secretRoomChannel = "mirror.roomchan."

@@ -44,6 +44,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"ChronicleLinkLiveIntent":     {{"guildID", "string"}, {"claimID", "string"}, {"on", "bool"}},
 	"MirrorAuthors":               {{"guildID", "string"}},
 	"MirrorAuthorsApply":          {{"guildID", "string"}},
+	"MirrorRehome":                {{"guildID", "string"}, {"apply", "bool"}},
 	"SetMirrorAutoConfirm":        {{"guildID", "string"}, {"on", "bool"}},
 	"ChronicleLinkUseLook":        {{"guildID", "string"}, {"author", "int"}, {"where", "string"}, {"picture", "bool"}, {"pictureHash", "string"}},
 	"ChronicleLinkWithdraw":       {{"guildID", "string"}, {"claimID", "string"}},

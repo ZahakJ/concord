@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -258,6 +259,14 @@ func (s *Service) adoptBridgeRooms(guildID, net string, remotes []string, mirror
 			changed = true
 			continue
 		}
+		// The channel the import made for it, if any, in any category and
+		// of any kind: continued, never made twice (15.7).
+		if ch, from, ok := s.importedChannelFor(guildID, st.New[i]); ok &&
+			!slices.ContainsFunc(in.Rooms, func(r BridgeRoom) bool { return r.Channel == ch }) {
+			in.Rooms = append(in.Rooms, BridgeRoom{Channel: ch, Remote: remote, Mode: "mirror", Since: time.Now().Unix(), From: from})
+			changed = true
+			continue
+		}
 		id := s.bridgeChannelID(guildID, net, remote)
 		if err := s.bridgeRoomChannel(guildID, id, st.New[i].Name, st.New[i].Kind, st.New[i].Tags); err != nil {
 			return BridgePolicy{}, err
@@ -483,3 +492,236 @@ func (s *Service) noteAutoAdopted(guildID, day string, n int) {
 
 // autoAdoptKey prefixes the setting that holds a guild's count.
 const autoAdoptKey = "bridge-auto-adopted/"
+
+// ---- continuing what the import made (DISCORD-BRIDGE 15.7) ----
+
+// ArchivedThread is the thread the import made for remote thread under
+// parent, if the archive holds its history there, and when the archive's
+// last message in it was written. Read from the signed manifest alone.
+func (s *Service) ArchivedThread(guildID, parent, remote string) (string, time.Time, bool) {
+	m, _, ok := s.guildChronicle(guildID)
+	if !ok || !snowflakeRe.MatchString(remote) {
+		return "", time.Time{}, false
+	}
+	for _, c := range m.Channels {
+		if c.ID != remote || c.Mapped == "" || !domain.ThreadOf(c.Mapped, parent) {
+			continue
+		}
+		var last int64
+		for _, ref := range m.Chunks {
+			if ref.Channel == remote && ref.LastNano > last {
+				last = ref.LastNano
+			}
+		}
+		if last == 0 {
+			return "", time.Time{}, false
+		}
+		return c.Mapped, time.Unix(0, last), true
+	}
+	return "", time.Time{}, false
+}
+
+// importedChannelFor is the channel an import already made for a remote
+// channel, and where the mirror continues it from: the archive's own
+// channel for it (any type, any category), or for a forum, the forum its
+// imported posts sit under. ok false: the import made none.
+func (s *Service) importedChannelFor(guildID string, n BridgeNewRoom) (channel, from string, ok bool) {
+	m, _, has := s.guildChronicle(guildID)
+	if !has {
+		return "", "", false
+	}
+	exists := func(id string) (domain.Channel, bool) {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if g, ok := s.guilds[guildID]; ok {
+			for _, c := range g.Channels {
+				if c.ID == id {
+					return c, true
+				}
+			}
+		}
+		return domain.Channel{}, false
+	}
+	last := func(remote string) int64 {
+		var l int64
+		for _, ref := range m.Chunks {
+			if ref.Channel == remote && ref.LastNano > l {
+				l = ref.LastNano
+			}
+		}
+		return l
+	}
+	for _, c := range m.Channels {
+		if c.ID != n.Remote || c.Mapped == "" {
+			continue
+		}
+		if ch, ok := exists(c.Mapped); ok && ch.ChannelType() != "thread" {
+			if l := last(c.ID); l > 0 {
+				return c.Mapped, snowflakeAt(l), true
+			}
+			return c.Mapped, n.Remote, true
+		}
+	}
+	if n.Kind != "forum" {
+		return "", "", false
+	}
+	want := map[string]bool{}
+	for _, t := range n.Threads {
+		want[t] = true
+	}
+	for _, c := range m.Channels {
+		if !want[c.ID] || c.Mapped == "" {
+			continue
+		}
+		th, ok := exists(c.Mapped)
+		if !ok || th.ChannelType() != "thread" || th.Parent == "" {
+			continue
+		}
+		if f, ok := exists(th.Parent); ok && f.ChannelType() == "forum" {
+			// Threads begin from their own archive (ArchivedThread); one the
+			// archive never held is mirrored from its start.
+			return f.ID, n.Remote, true
+		}
+	}
+	return "", "", false
+}
+
+// snowflakeAt is a Discord id after every message written by the end of the
+// millisecond nano falls in: the mirror continues with the next one.
+func snowflakeAt(nano int64) string {
+	const discordEpoch = 1420070400000
+	ms := nano/int64(time.Millisecond) - discordEpoch
+	if ms < 0 {
+		ms = 0
+	}
+	return strconv.FormatUint(uint64(ms)<<22|0x3fffff, 10)
+}
+
+// RehomeRoom is one room the mirror made a channel for although the import
+// had made one (15.7): Dup is the mirror's, Imported the import's.
+type RehomeRoom struct {
+	Remote   string `json:"remote"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Dup      string `json:"dup"`
+	Imported string `json:"imported"`
+	From     string `json:"from"`
+	// Posts: threads under the duplicate, whose replies since the archive
+	// the bridge mirrors again into the imported threads.
+	Posts int `json:"posts"`
+	// ByName: the archive holds nothing for this channel (it was empty at
+	// export), so the import's channel was found by its name and kind
+	// alone, the only one of them. The owner's review is what stands
+	// behind it.
+	ByName bool `json:"byName,omitempty"`
+}
+
+// MirrorRehome finds the rooms the mirror made a second channel for, and with
+// apply, signs the policy edition that points each at the channel the import
+// made. Nothing is deleted: the duplicates stay, their rows no longer
+// attributed, until the owner retires them. The bridge, seeing a room move,
+// starts it again from the archive's end in the new channel.
+func (s *Service) MirrorRehome(guildID string, apply bool) ([]RehomeRoom, error) {
+	if !s.IsGuildOwner(guildID, s.id.Fingerprint()) {
+		return nil, fmt.Errorf("app: only the guild's owner moves a mirrored room")
+	}
+	cur := s.bridgePolicy(guildID, "discord")
+	if cur == nil {
+		return nil, fmt.Errorf("app: this guild has no mirror")
+	}
+	s.mu.RLock()
+	byID := map[string]domain.Channel{}
+	threadsOf := map[string][]string{}
+	if g, ok := s.guilds[guildID]; ok {
+		for _, c := range g.Channels {
+			byID[c.ID] = c
+			if c.Parent != "" {
+				threadsOf[c.Parent] = append(threadsOf[c.Parent], c.ID)
+			}
+		}
+	}
+	s.mu.RUnlock()
+	var out []RehomeRoom
+	rooms := slices.Clone(cur.Rooms)
+	for i, r := range rooms {
+		if r.Mode == "ended" || r.Channel != s.bridgeChannelID(guildID, cur.Net, r.Remote) {
+			continue // a room the owner named, or the import's own
+		}
+		dup, ok := byID[r.Channel]
+		if !ok {
+			continue
+		}
+		nr := BridgeNewRoom{Remote: r.Remote, Name: dup.Name, Kind: dup.ChannelType()}
+		if nr.Kind == "forum" {
+			nr.Threads = s.remoteThreadsOf(threadsOf[r.Channel], MaxBridgeNewThreads)
+		}
+		imp, from, ok := s.importedChannelFor(guildID, nr)
+		byName := false
+		if !ok {
+			imp, from, ok, byName = s.onlyNamed(byID, dup, rooms, r.Remote)
+		}
+		if !ok || imp == r.Channel || slices.ContainsFunc(rooms, func(o BridgeRoom) bool { return o.Channel == imp }) {
+			continue
+		}
+		out = append(out, RehomeRoom{Remote: r.Remote, Kind: nr.Kind, Name: dup.Name, Dup: r.Channel, Imported: imp, From: from,
+			Posts: len(threadsOf[r.Channel]), ByName: byName})
+		rooms[i].Channel, rooms[i].From = imp, from
+	}
+	if !apply || len(out) == 0 {
+		return out, nil
+	}
+	in := BridgePolicyInput{
+		Bridge: identity.FingerprintOf(cur.Bridge), Net: cur.Net, Space: cur.Space, SpaceName: cur.SpaceName,
+		State: cur.State, Rooms: rooms, Skip: slices.Clone(cur.Skip), Auto: cur.Auto,
+	}
+	if _, err := s.SetBridgePolicy(guildID, in); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// remoteThreadsOf is the remote ids of up to n mirrored threads: a forum
+// post's opening message has the post's own id on Discord.
+func (s *Service) remoteThreadsOf(threads []string, n int) []string {
+	var out []string
+	for _, th := range threads {
+		if len(out) == n {
+			break
+		}
+		st, err := s.store.PostStatsFor([]string{th})
+		if err != nil || st[th].OpeningID == "" {
+			continue
+		}
+		raws, err := s.store.MessageOrigins([]string{st[th].OpeningID})
+		if err != nil {
+			continue
+		}
+		var o Origin
+		if json.Unmarshal(raws[st[th].OpeningID], &o) == nil && snowflakeRe.MatchString(o.Mid) {
+			out = append(out, o.Mid)
+		}
+	}
+	return out
+}
+
+// onlyNamed is the one other channel with dup's name and kind that no room
+// mirrors: for an imported channel the archive holds nothing of.
+func (s *Service) onlyNamed(byID map[string]domain.Channel, dup domain.Channel, rooms []BridgeRoom, remote string) (string, string, bool, bool) {
+	found := ""
+	for id, c := range byID {
+		if id == dup.ID || c.Parent != "" || c.Name != dup.Name || c.ChannelType() != dup.ChannelType() {
+			continue
+		}
+		if slices.ContainsFunc(rooms, func(r BridgeRoom) bool { return r.Channel == id }) {
+			continue
+		}
+		if found != "" {
+			return "", "", false, false // two candidates: not for a name to decide
+		}
+		found = id
+	}
+	if found == "" {
+		return "", "", false, false
+	}
+	return found, remote, true, true
+}
