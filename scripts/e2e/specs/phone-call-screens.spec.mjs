@@ -44,6 +44,44 @@ async function audit(app, sel, min, what, assert) {
 }
 
 
+// The call's controls are one centred row with the way out in it: no group
+// drawn round the first three, no rule above the row, and hang-up the same
+// size as the toggles, last in their line. (It used to be a pill of three at
+// the left, a lone ⋯, and End alone at the far right under a hard divider.)
+async function oneCentredRow(app, width, what, assert) {
+  const r = await app.page.evaluate(() => {
+    const bar = document.querySelector(".voice-panel .controls");
+    const cs = getComputedStyle(bar);
+    const btns = [...bar.querySelectorAll("button")].filter((b) => b.getBoundingClientRect().width > 0);
+    const boxes = btns.map((b) => {
+      const x = b.getBoundingClientRect();
+      return { label: b.getAttribute("aria-label") || "", l: x.left, r: x.right, cy: x.top + x.height / 2, w: x.width, h: x.height };
+    });
+    const trio = bar.querySelector(".trio");
+    const tcs = trio ? getComputedStyle(trio) : null;
+    return {
+      boxes,
+      ruleAbove: parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== "none",
+      trioBox: !!tcs && tcs.display !== "contents",
+      outlined: btns.filter((b) => !b.classList.contains("nomic") && !/rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0\s*\)|transparent/.test(getComputedStyle(b).borderTopColor)).length,
+    };
+  });
+  const b = r.boxes;
+  assert.ok(b.length >= 5, `${what}: five controls in the row (${b.length})`);
+  const mid = (Math.min(...b.map((x) => x.l)) + Math.max(...b.map((x) => x.r))) / 2;
+  assert.ok(Math.abs(mid - width / 2) <= 2, `${what}: the row is centred (${mid.toFixed(1)} of ${width})`);
+  assert.ok(b.every((x) => Math.abs(x.cy - b[0].cy) <= 1), `${what}: one line`);
+  assert.ok(b.every((x) => x.w >= 52 && x.h >= 52 && Math.abs(x.w - x.h) <= 1), `${what}: round targets of at least 52px (${b.map((x) => x.w.toFixed(0)).join(", ")})`);
+  const hang = b[b.length - 1];
+  assert.match(hang.label, /^(End call|Leave call)$/, `${what}: hang-up is last in the row`);
+  const gap = hang.l - b[b.length - 2].r;
+  assert.ok(gap >= 8 && gap <= 32, `${what}: hang-up sits with the rest (${gap.toFixed(0)}px from its neighbour)`);
+  assert.ok(Math.abs(hang.w - b[0].w) <= 1, `${what}: and is the same size`);
+  assert.equal(r.ruleAbove, false, `${what}: no rule above the row`);
+  assert.equal(r.trioBox, false, `${what}: no group drawn round the first three`);
+  assert.equal(r.outlined, 0, `${what}: no outlines round the controls`);
+}
+
 for (const [width, height, scheme, reduced] of [
   [390, 844, "dark", false],
   [412, 915, "light", true],
@@ -77,6 +115,7 @@ for (const [width, height, scheme, reduced] of [
     step("ringing: the line says so, with the time");
     await waitFor(async () => /Ringing…\s*\d+:\d\d/.test(await hero.locator(".ch-status").innerText()), { timeout: 30000, message: "Ringing… 0:0x" });
     await audit(a, ".voice-panel .controls", 44, "calling screen", assert);
+    await oneCentredRow(a, width, "calling screen", assert);
     assert.equal(await a.page.getByRole("button", { name: "End call" }).count(), 1, "the end button is not named End call");
     await shot(a, `${tag} calling`);
 
@@ -95,6 +134,7 @@ for (const [width, height, scheme, reduced] of [
       await waitFor(async () => (await app.page.locator(".voice-panel .stage .tile").count()) === 2, { timeout: 45000, message: "two tiles" });
       await app.page.locator(".voice-panel .call-hero").waitFor({ state: "detached", timeout: 30000 });
       await audit(app, ".voice-panel .controls", 44, "call screen", assert);
+      await oneCentredRow(app, width, "call screen", assert);
     }
     await shot(a, `${tag} connected`);
 
