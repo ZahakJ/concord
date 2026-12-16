@@ -390,17 +390,5 @@ func (s *Service) leaveInvite(guildID, iid, discordID string) error {
 	if !s.unlinkNamesHeld(guildID, self, evInvite, iid) && s.store.CountLinkUnlinks(guildID, self) >= maxLinkUnlinksPerAccount {
 		return errClaimUnlinkedCap
 	}
-	u := linkUnlink{V: linkVersion, Guild: guildID, DiscordID: discordID, Key: s.id.PublicKey(), Kind: evInvite, Evidence: iid}
-	u.Sig = s.id.Sign(u.signingBytes())
-	raw, err := json.Marshal(u)
-	if err != nil {
-		return err
-	}
-	_ = s.store.NoteLinkKey(guildID, self)
-	if !s.ingestLinkUnlink(guildID, raw) {
-		return fmt.Errorf("app: the withdrawal could not be stored")
-	}
-	s.publishLinkRecord(guildID, "link_unlink", raw)
-	s.emitGuildUpdate()
-	return nil
+	return s.signLinkUnlink(guildID, evInvite, iid, discordID)
 }

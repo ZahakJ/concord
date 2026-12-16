@@ -471,7 +471,12 @@ Unchanged from PERSONAL-INVITES 2.12 and 8.2; restated for `hand` evidence.
   evidence**, because the member never signed one. Every client that holds
   the unlink never honours that claim id again, pending or published,
   whatever any later table says. It does not pass through the owner. The
-  archived messages stay, as an unclaimed persona's.
+  archived messages stay, as an unclaimed persona's. **Leave this persona
+  ends the whole link**: in one call the client signs an unlink for every
+  living piece of evidence the member's entry holds for that author, `hand`
+  and `invite` alike, each the member's own signed record. Withdrawing only
+  the piece the card showed left the persona drawn on the other (fixed in
+  0.69.19).
 - **The owner unlinks**, at any time, for any reason: the next edition has no
   entry. It ends a link; it cannot make one. **It lasts until he restores
   it**: the member's acceptance is still a valid signature, and an edition

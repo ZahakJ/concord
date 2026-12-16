@@ -1569,6 +1569,12 @@ func (s *Service) ownClaimLog(guildID string) []linkClaim {
 // ChronicleLinkWithdraw signs an unlink for one of the viewer's claims:
 // pending, linked, or unlinked by the owner (who could otherwise restore it).
 // Final: that claim is dead everywhere for good.
+//
+// When the claim is living evidence of the viewer's own drawn link, this is
+// Leave this persona (2.8), and it withdraws every living piece of evidence
+// the viewer's entry for that author holds, hand and invite alike, each with
+// the viewer's own signed unlink. Withdrawing only the piece the card showed
+// left the persona drawn on the next one.
 func (s *Service) ChronicleLinkWithdraw(guildID, claimID string) error {
 	if err := s.mintBarred(guildID); err != nil {
 		return err
@@ -1577,6 +1583,9 @@ func (s *Service) ChronicleLinkWithdraw(guildID, claimID string) error {
 		return fmt.Errorf("app: no such claim")
 	}
 	self := s.id.Fingerprint()
+	if living := s.ownLivingSiblings(guildID, claimID); len(living) > 0 {
+		return s.leaveEvidence(guildID, living)
+	}
 	// A personal invite's evidence is left the same way, under its own kind.
 	if discordID, ok := s.ownInviteEvidence(guildID, claimID); ok {
 		return s.leaveInvite(guildID, claimID, discordID)
@@ -1614,13 +1623,84 @@ func (s *Service) ChronicleLinkWithdraw(guildID, claimID string) error {
 	if !s.unlinkNamesHeld(guildID, self, evHand, claimID) && s.store.CountLinkUnlinks(guildID, self) >= maxLinkUnlinksPerAccount {
 		return errClaimUnlinkedCap
 	}
-	u := linkUnlink{V: linkVersion, Guild: guildID, DiscordID: "", Key: s.id.PublicKey(), Kind: evHand, Evidence: claimID}
+	return s.signLinkUnlink(guildID, evHand, claimID, "")
+}
+
+// livingPiece is one piece of the viewer's living evidence, as its unlink
+// names it.
+type livingPiece struct {
+	Kind, ID, DiscordID string
+}
+
+// ownLivingSiblings: when claimID is living evidence of the viewer's own
+// resolved link, every living piece of that link's entry; else nothing.
+func (s *Service) ownLivingSiblings(guildID, claimID string) []livingPiece {
+	self := s.id.Fingerprint()
+	v := s.guildLinkView(guildID)
+	for _, l := range v.Links {
+		if l.KeyFpr != self {
+			continue
+		}
+		hit := false
+		for _, ev := range l.Living {
+			if ev.ID == claimID {
+				hit = true
+			}
+		}
+		if !hit {
+			continue
+		}
+		out := make([]livingPiece, 0, len(l.Living))
+		for _, ev := range l.Living {
+			switch ev.Kind {
+			case evHand:
+				out = append(out, livingPiece{Kind: evHand, ID: ev.ID})
+			case evInvite:
+				out = append(out, livingPiece{Kind: evInvite, ID: ev.ID, DiscordID: l.Entry.DiscordID})
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// leaveEvidence signs the viewer's unlink of each piece, all of them or, if
+// the cap refuses one, none of them.
+func (s *Service) leaveEvidence(guildID string, pieces []livingPiece) error {
+	self := s.id.Fingerprint()
+	todo := pieces[:0:0]
+	extra := 0
+	for _, p := range pieces {
+		if s.store.HasLinkUnlink(guildID, self, p.Kind, p.ID) {
+			continue
+		}
+		if !s.unlinkNamesHeld(guildID, self, p.Kind, p.ID) {
+			extra++
+		}
+		todo = append(todo, p)
+	}
+	if extra > 0 && s.store.CountLinkUnlinks(guildID, self)+extra > maxLinkUnlinksPerAccount {
+		return errClaimUnlinkedCap
+	}
+	for _, p := range todo {
+		if err := s.signLinkUnlink(guildID, p.Kind, p.ID, p.DiscordID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// signLinkUnlink signs, stores and publishes the viewer's unlink of one
+// piece of evidence. The caller has checked that it is the viewer's and the
+// cap.
+func (s *Service) signLinkUnlink(guildID, kind, evidence, discordID string) error {
+	u := linkUnlink{V: linkVersion, Guild: guildID, DiscordID: discordID, Key: s.id.PublicKey(), Kind: kind, Evidence: evidence}
 	u.Sig = s.id.Sign(u.signingBytes())
 	raw, err := json.Marshal(u)
 	if err != nil {
 		return err
 	}
-	_ = s.store.NoteLinkKey(guildID, self)
+	_ = s.store.NoteLinkKey(guildID, s.id.Fingerprint())
 	if !s.ingestLinkUnlink(guildID, raw) {
 		return fmt.Errorf("app: the withdrawal could not be stored")
 	}
