@@ -1452,6 +1452,35 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.20 --------------------------------------------------------------
+  {
+    version: "0.69.20",
+    name: "sealed-join",
+    async run(k) {
+      // Real joins through an invite, every device on this build: each join
+      // is sealed. The seal itself has nothing to show, so the picture is the
+      // guild those joins made.
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina] });
+      await maya.send(g.channel("general"), "Welcome, both of you. Rough cut is on the drive.");
+      await tomas.send(g.channel("general"), "Thanks. I'll start on the room tone for reel two.");
+      await lina.send(g.channel("general"), "Glad to be in. Notes on act one by Friday.");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 800 }, quiet: [g.id] });
+        await m.openChannel("general", "Northwind");
+        await m.waitForMessage("Notes on act one");
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await m.page.waitForTimeout(600);
+        // The two joins and the first words after them.
+        const first = await m.page.getByText("has joined the guild").first().boundingBox();
+        const last = await m.page.locator(".msg", { hasText: "Notes on act one" }).first().boundingBox();
+        const feed = await m.page.locator(".feed").first().boundingBox();
+        const y = first.y - 12;
+        await k.capture(m, "sealed-join", { x: feed.x, y, width: Math.min(feed.width, 760), height: last.y + last.height + 16 - y }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
