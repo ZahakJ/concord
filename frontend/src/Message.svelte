@@ -1079,8 +1079,8 @@
   let personaOpen = $state(false);
   // A mirrored persona the owner's table matched to an archive author
   // (DISCORD-BRIDGE 15.3): drawn as that author's archived rows are, by
-  // name, portrait and card. The link mark and the member's current look
-  // come only with the member's live consent, which the core decided.
+  // name, portrait and card; once a member's link holds (the core decided),
+  // as that member, exactly as the author's archived rows.
   const mirrorAuthor = $derived(mirror && Number.isInteger(m.mirror.author) && m.mirror.author >= 0 ? m.mirror.author : -1);
   const mirrorLink = $derived(mirrorAuthor >= 0 ? m.mirror.link || null : null);
   const mirrorFace = $derived(

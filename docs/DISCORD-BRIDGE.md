@@ -1055,28 +1055,29 @@ two things to it and changes none of its rules.
 
 **A linked member's Discord messages are shown as linked.** A mirrored row
 whose persona corresponds to a linked archive author (3.2) is drawn as the
-archive draws a linked author: the persona's name and portrait, the link
-mark, and the member's profile one click away. If the member chose **Show my
-current look** (2.10), their current name and picture are used, with the
-Discord mark and "as *persona name*" still on the row. A mention of that
-Discord account in a mirrored message becomes a real mention of the member,
-so they are notified in Concord.
+archive draws a linked author (MIGRATION-DISCORD 2.10): the member's live
+name and picture, resolved when the row is drawn, with the Discord mark and
+"imported as *persona name*" still on the row, the link mark, and the
+member's profile one click away. A mention of that Discord account in a
+mirrored message becomes a real mention of the member, so they are notified
+in Concord.
 
-That is more than the member agreed to when they claimed an archive: it now
-covers what that Discord account writes from today on. Whoever controls the
-Discord account speaks under the link. So it needs its own consent:
+That covers what that Discord account writes from today on: whoever controls
+the Discord account speaks under the link. Until 16 December 2026 that took a
+consent record of its own, signed by the member:
 
 ```
 "concord-bridge-link-live/v1"
 guild id | net | evidence id of the link | account pubkey | on (1 or 0) | n
 ```
 
-signed by the member's account key, gossiped and kept as the `look` record
-is, highest `n` wins. Without it, the link covers the archive only and live
-rows from that persona stay unlinked. The claim sheet gains one sentence and
-a ticked box when a bridge is on (*"Also show what this account posts on
-Discord from now on as linked to me"*), and members who linked before the
-bridge see a card asking once. Withdrawing the link withdraws this with it.
+The owner removed it. The claim is that consent: the claim sheet says, while
+a bridge is on, that what the account posts on Discord from now on will show
+as the member's, and the owner's confirmation completes the link. The ways
+out are the member's **Leave this persona** and the owner's **Unlink**, which
+end the link on archived and mirrored rows together. Records of this kind
+from older builds are verified, stored and relayed as the look records are,
+for those builds, and never read for drawing.
 
 **A persona that exists only in the mirror** (someone who joined Discord
 after the import) can be claimed the same way an archive author is, with the
@@ -2377,17 +2378,15 @@ the time, muted, with the tooltip *"Mirrored from Discord · written 16 Dec
 2026, 14:02"*. It replaces the badge on every mirrored row, matched or not.
 Unmatched personas keep their persona card.
 
-**A link on a live row needs the member's live consent** (8.5). An archive
-link is the member's consent to be shown as an author of the past; a live
-row is what that Discord account writes from now on. So the link mark,
-"who confirmed it and how", and the current look of 2.10 reach a mirrored
-row only when the member has signed the `link_live` record of 8.5 for that
-link, `on`. The claim sheet, while a bridge is on, carries the box *"Also
-show what this account posts on Discord from now on as linked to me"*,
-ticked; the client signs the live record with the claim and holds it until
-the link exists, then publishes it. A linked member's own card has the same
-switch. Without it the live row is still drawn as A, by A's archive name
-and portrait, with no link mark.
+**A link on a live row is the same link** (8.5). Once the member's claim is
+confirmed, the link mark, "who confirmed it and how", and the member's live
+name and picture (MIGRATION-DISCORD 2.10) reach mirrored rows of A as they
+reach archived ones, on the same three rules. The claim sheet, while a
+bridge is on, says that what the account posts on Discord from now on will
+show as the member's. Without a confirmed link the live row is drawn as A,
+by A's archive name and portrait, with no link mark. (Until 16 December 2026
+this took a `link_live` record of the member's, with a box on the claim sheet
+and a switch on the card; both are gone.)
 
 ### 15.4 Mirror authors in the claim machinery
 
@@ -2513,8 +2512,9 @@ Three slices on one branch, each with its tests:
    every client; adoption on the owner's device; `MirrorView` carries the
    author, the portrait and the link; the row and the quiet cue.
 2. *Mirror authors and live consent.* Mirror authors in `ChronicleAuthors`,
-   claims and cards; the `link_live` record, the claim sheet's box and the
-   card's switch; the live-link rule on rows.
+   claims and cards; the live-link rule on rows (as first built, with the
+   `link_live` record, the claim sheet's box and the card's switch; since
+   16 December 2026, the link alone).
 3. *Claims checked by the mirror.* The bridge's code watch, `link_check`,
    the queue line, one-tap confirm with `basis: "bot"`, the owner's
    auto-confirm setting.
@@ -2523,7 +2523,7 @@ Tests: a webhook, bot, edited, forwarded or other-account post never makes a
 check; a check from a former or foreign bridge is ignored; a map record that
 names a pid twice is refused; a table entry naming an author past the
 manifest and mirror authors is ignored; appending a mirror author keeps every
-earlier claim valid; a live row of a linked author shows the link only with
-`link_live` on; end to end, an archived and a mirrored row of one author look
+earlier claim valid; a live row of a linked author shows the link with
+a confirmed link and with no record of the member's; end to end, an archived and a mirrored row of one author look
 alike, and a member's code posted through the fake Discord links them with
 one tap.

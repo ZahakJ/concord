@@ -1062,18 +1062,12 @@ export const api = {
     call("ChronicleLinkConfirm", guildID, member, claimID, basis, pastedText, messageLink),
   chronicleLinkDecline: (guildID, member, claimID) => call("ChronicleLinkDecline", guildID, member, claimID),
   chronicleLinkRemove: (guildID, author) => call("ChronicleLinkRemove", guildID, author),
-  // Slice 2: the member's current look on their archived rows, and the
-  // owner's guild-wide switch, which can only keep the archive's names.
-  chronicleLinkSetLook: (guildID, author, on) => call("ChronicleLinkSetLook", guildID, author, on),
   // The mirror's authors (docs/DISCORD-BRIDGE.md 8.5, 15).
-  chronicleLinkSetLive: (guildID, author, on) => call("ChronicleLinkSetLive", guildID, author, on),
-  chronicleLinkLiveIntent: (guildID, claimID, on) => call("ChronicleLinkLiveIntent", guildID, claimID, on),
   mirrorAuthors: (guildID) => call("MirrorAuthors", guildID),
   mirrorAuthorsApply: (guildID) => call("MirrorAuthorsApply", guildID),
   mirrorRehome: (guildID, apply) => call("MirrorRehome", guildID, !!apply),
   setMirrorAutoConfirm: (guildID, on) => call("SetMirrorAutoConfirm", guildID, on),
-  chronicleLinkLookPolicy: (guildID, archiveOnly) => call("ChronicleLinkLookPolicy", guildID, archiveOnly),
-  // Slice 3: Use this name and picture, with one Undo.
+  // Slice 3: Use this name and picture, confirmed before and after; no Undo.
   chronicleLinkAttachPictures: (guildID) => call("ChronicleLinkAttachPictures", guildID),
   chronicleLinkLookPreview: (guildID, author) => call("ChronicleLinkLookPreview", guildID, author),
   // pictureHash is the preview's: the core refuses a picture other than the one shown.

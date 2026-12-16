@@ -102,16 +102,12 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleLinkClaim` | `call` |
 | `ChronicleLinkConfirm` | `call` |
 | `ChronicleLinkDecline` | `call` |
-| `ChronicleLinkLookPolicy` | `call` |
 | `ChronicleLinkLookPreview` | `call` |
 | `ChronicleLinkLookUndoable` | `call` |
 | `ChronicleLinkMine` | `call` |
 | `ChronicleLinkQueue` | `call` |
 | `ChronicleLinkRemove` | `call` |
 | `ChronicleLinks` | `call` |
-| `ChronicleLinkSetLook` | `call` |
-| `ChronicleLinkSetLive` | `call` |
-| `ChronicleLinkLiveIntent` | `call` |
 | `MirrorAuthors` | `call` |
 | `MirrorAuthorsApply` | `call` |
 | `MirrorRehome` | `call` |

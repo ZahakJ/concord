@@ -6,20 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/store"
 )
 
-// Show my current look on my old messages (docs/MIGRATION-DISCORD.md 2.10).
+// A linked persona's rows are drawn with the member's live profile
+// (docs/MIGRATION-DISCORD.md 2.10). Whether they are is decided by the
+// reading client each time, on the three rules of linkDrawn; nothing about it
+// is ever cached past the link view's own version, and the name and picture
+// themselves are read from the member's profile when the row is drawn.
 //
-// The member's choice is a record of its own, signed by the account key and
-// kept per key and evidence: the highest n wins, and on equal n false wins.
-// Whether a row is drawn with the current look is decided by the reading
-// client each time, on the five rules of lookDrawn; nothing about it is ever
-// cached past the link view's own version.
+// Until 16 December 2026 the look (and, for mirrored rows, the live consent
+// of DISCORD-BRIDGE 8.5) was a choice the member signed as a record of its
+// own. The owner removed the choice: a confirmed link always draws the live
+// profile, and the only ways out are the member's Leave and the owner's
+// Unlink. This build signs no such record. It still verifies, stores and
+// relays the ones older builds send (gossiped as link_look, synced as
+// linkLooks), so those builds keep their behaviour among themselves, and it
+// ignores every one of them for drawing.
 
 const (
 	linkLookDomain   = "concord-archive-link-look/v1"
@@ -32,11 +38,6 @@ const (
 	// live record (chronlink_live.go).
 	maxLinkLooksPerAccount = 2 * maxLinkUnlinksPerAccount
 	maxLinkLooksPerGuild   = 2 * maxLinkUnlinksPerGuild
-	// The table's look policy: "archive" makes every client draw archive
-	// names. It is the only value the owner's client writes; any value at
-	// all reads as archive (linkTable.lookArchive), so no value turns the
-	// look on for anyone.
-	lookPolicyArchive = "archive"
 )
 
 // linkLook is one member's choice for one piece of evidence.
@@ -140,9 +141,6 @@ func (s *Service) ingestLinkLook(guildID string, raw []byte) bool {
 	if err != nil || !ok {
 		return false
 	}
-	if fpr == s.id.Fingerprint() {
-		s.noteLookN(guildID, l.N)
-	}
 	s.bumpLinkVersion()
 	return true
 }
@@ -168,38 +166,6 @@ func (s *Service) pruneLinkLooks(guildID string) {
 	}
 }
 
-// The member's own counter for n, per guild, raised past every record of
-// theirs this device has seen and never lowered, so a record written after
-// a prune still beats one a device that missed the prune may keep.
-func lookNKey(guildID string) string { return "chronlink_look_n/" + guildID }
-
-func (s *Service) lookN(guildID string) uint64 {
-	v, _ := s.store.GetSetting(lookNKey(guildID))
-	n, _ := strconv.ParseUint(v, 10, 63)
-	return n
-}
-
-func (s *Service) noteLookN(guildID string, n uint64) {
-	if n > s.lookN(guildID) {
-		_ = s.store.SetSetting(lookNKey(guildID), strconv.FormatUint(n, 10))
-	}
-}
-
-// lookIndex is the guild's look records by "fpr|kind|evidence".
-type lookIndex map[string]bool
-
-func (s *Service) guildLooks(guildID string) lookIndex {
-	rows, err := s.store.LinkLooks(guildID)
-	if err != nil || len(rows) == 0 {
-		return nil
-	}
-	out := make(lookIndex, len(rows))
-	for _, r := range rows {
-		out[r.KeyFpr+"|"+r.Kind+"|"+r.Evidence] = r.Look
-	}
-	return out
-}
-
 // evidenceConfirmed: rule 2. Hand evidence is the owner's confirmation
 // itself; an invite counts only once confirmed.
 func evidenceConfirmed(ev linkEvidence) bool {
@@ -212,17 +178,21 @@ func evidenceConfirmed(ev linkEvidence) bool {
 	return false
 }
 
-// lookDrawn is the one function that says whether a persona's archived rows
-// are drawn with its member's current look. Rows, search hits and pins all
-// read it through the link view. Every rule must hold:
+// linkDrawn is the one function that says whether a persona's rows,
+// archived and mirrored, are drawn as the member's: their live name and
+// picture, the link mark, and their profile card. Rows, search hits and pins
+// all read it through the link view. Every rule must hold:
 //
 //  1. the entry is valid, with living evidence, and not in conflict;
 //  2. the evidence is confirmed;
-//  3. the highest look record for that key and evidence says true;
-//  4. the account is seated in the guild now;
-//  5. the table does not carry a look policy.
-func (s *Service) lookDrawn(guildID string, v linkView, l resolvedLink, looks lookIndex) bool {
-	if !v.HasTable || v.Table.lookArchive() { // 5
+//  3. the account is seated in the guild now.
+//
+// Rule 1 carries the two signatures a link rests on: the owner's over the
+// table and the member's over the claim (or the invite's acceptance) the
+// entry names. Neither the look records of older builds nor the table's
+// former look policy enter it.
+func (s *Service) linkDrawn(guildID string, v linkView, l resolvedLink) bool {
+	if !v.HasTable {
 		return false
 	}
 	if cur, ok := v.Links[l.Author]; !ok || cur.KeyFpr != l.KeyFpr || v.Conflicts[l.Author] { // 1
@@ -231,71 +201,7 @@ func (s *Service) lookDrawn(guildID string, v linkView, l resolvedLink, looks lo
 	if !evidenceConfirmed(l.Evidence) { // 2
 		return false
 	}
-	if !looks[l.KeyFpr+"|"+l.Evidence.Kind+"|"+l.Evidence.ID] { // 3
-		return false
-	}
-	return s.linkSeated(guildID, l.KeyFpr) // 4
-}
-
-// ChronicleLinkSetLook records the viewer's choice for a persona linked to
-// them. Only the linked member can make it: the record is signed by their key
-// and names evidence the table holds under that key, and every client checks
-// both. Turning it on is refused while the owner has turned it off for the
-// guild; turning it off never is.
-func (s *Service) ChronicleLinkSetLook(guildID string, author int, on bool) error {
-	if err := s.mintBarred(guildID); err != nil {
-		return err
-	}
-	v := s.guildLinkView(guildID)
-	l, ok := v.Links[author]
-	if !ok {
-		return fmt.Errorf("app: that archived author has no link")
-	}
-	self := s.id.Fingerprint()
-	if l.KeyFpr != self {
-		return fmt.Errorf("app: only the member linked to this persona can choose how it is shown")
-	}
-	if on && v.Table.lookArchive() {
-		return fmt.Errorf("app: the guild's owner has set archived messages to keep the archive's names")
-	}
-	n := s.lookN(guildID)
-	if cur, ok := s.store.LinkLook(guildID, self, l.Evidence.Kind, l.Evidence.ID); ok && cur.N > n {
-		n = cur.N
-	}
-	if n >= math.MaxInt64 {
-		return fmt.Errorf("app: the choice cannot be counted further")
-	}
-	n++
-	rec := linkLook{V: linkVersion, Guild: guildID, Key: s.id.PublicKey(), Kind: l.Evidence.Kind, Evidence: l.Evidence.ID, Look: on, N: n}
-	rec.Sig = s.id.Sign(rec.signingBytes())
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	if !s.ingestLinkLook(guildID, raw) {
-		return fmt.Errorf("app: the choice could not be stored")
-	}
-	s.publishLinkRecord(guildID, "link_look", raw)
-	s.emitGuildUpdate()
-	return nil
-}
-
-// ChronicleLinkLookPolicy is the owner's guild-wide switch. archiveOnly makes
-// every client draw archive names whatever members chose; false leaves the
-// choice to each member. It can turn the look off for everyone and on for no
-// one.
-func (s *Service) ChronicleLinkLookPolicy(guildID string, archiveOnly bool) error {
-	if err := s.requireOwner(guildID); err != nil {
-		return err
-	}
-	return s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
-		if archiveOnly {
-			t.Look = lookPolicyArchive
-		} else {
-			t.Look = ""
-		}
-		return nil
-	})
+	return s.linkSeated(guildID, l.KeyFpr) // 3
 }
 
 // logLinkOp writes the owner's link or unlink to the moderation log as an

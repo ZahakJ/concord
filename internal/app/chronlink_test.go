@@ -897,7 +897,7 @@ func FuzzDecodeLinkTable(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if tb, err := decodeLinkTable(b); err == nil {
 			_ = entryShapeOK(linkEntry{}, 3)
-			_ = tb.lookArchive()
+			_ = tb.Look
 		}
 	})
 }

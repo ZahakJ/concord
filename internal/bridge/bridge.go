@@ -3516,37 +3516,6 @@ func (b *Bridge) ChronicleLinkWithdraw(guildID, claimID string) error {
 	return svc.ChronicleLinkWithdraw(guildID, claimID)
 }
 
-// ChronicleLinkSetLook records the viewer's choice to show their current
-// look on a persona linked to them (MIGRATION-DISCORD 2.10).
-func (b *Bridge) ChronicleLinkSetLook(guildID string, author int, on bool) error {
-	svc, err := b.service()
-	if err != nil {
-		return err
-	}
-	return svc.ChronicleLinkSetLook(guildID, author, on)
-}
-
-// ChronicleLinkSetLive records the viewer's choice to have what their
-// Discord account posts through the mirror shown as linked to them
-// (DISCORD-BRIDGE 8.5, 15.3).
-func (b *Bridge) ChronicleLinkSetLive(guildID string, author int, on bool) error {
-	svc, err := b.service()
-	if err != nil {
-		return err
-	}
-	return svc.ChronicleLinkSetLive(guildID, author, on)
-}
-
-// ChronicleLinkLiveIntent keeps the claim sheet's live box for one of the
-// viewer's pending claims, signed once the link exists.
-func (b *Bridge) ChronicleLinkLiveIntent(guildID, claimID string, on bool) error {
-	svc, err := b.service()
-	if err != nil {
-		return err
-	}
-	return svc.ChronicleLinkLiveIntent(guildID, claimID, on)
-}
-
 // MirrorAuthors is the owner's view of the mirror's correspondence of
 // personas to archive authors (DISCORD-BRIDGE 15.2).
 func (b *Bridge) MirrorAuthors(guildID string) (appsvc.MirrorAuthorsView, error) {
@@ -3585,16 +3554,6 @@ func (b *Bridge) SetMirrorAutoConfirm(guildID string, on bool) error {
 		return err
 	}
 	return svc.SetMirrorAutoConfirm(guildID, on)
-}
-
-// ChronicleLinkLookPolicy is the owner's guild-wide switch; it can only keep
-// the archive's names.
-func (b *Bridge) ChronicleLinkLookPolicy(guildID string, archiveOnly bool) error {
-	svc, err := b.service()
-	if err != nil {
-		return err
-	}
-	return svc.ChronicleLinkLookPolicy(guildID, archiveOnly)
 }
 
 // ChronicleLinkAttachPictures attaches the full-size picture to the links
@@ -5851,12 +5810,6 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.PersonalInviteDismiss(argStr(args, 0), argStr(args, 1))
 	case "ChronicleLinkWithdraw":
 		return nil, b.ChronicleLinkWithdraw(argStr(args, 0), argStr(args, 1))
-	case "ChronicleLinkSetLook":
-		return nil, b.ChronicleLinkSetLook(argStr(args, 0), argInt(args, 1), argBool(args, 2))
-	case "ChronicleLinkSetLive":
-		return nil, b.ChronicleLinkSetLive(argStr(args, 0), argInt(args, 1), argBool(args, 2))
-	case "ChronicleLinkLiveIntent":
-		return nil, b.ChronicleLinkLiveIntent(argStr(args, 0), argStr(args, 1), argBool(args, 2))
 	case "MirrorAuthors":
 		return b.MirrorAuthors(argStr(args, 0))
 	case "MirrorAuthorsApply":
@@ -5865,8 +5818,6 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.MirrorRehome(argStr(args, 0), argBool(args, 1))
 	case "SetMirrorAutoConfirm":
 		return nil, b.SetMirrorAutoConfirm(argStr(args, 0), argBool(args, 1))
-	case "ChronicleLinkLookPolicy":
-		return nil, b.ChronicleLinkLookPolicy(argStr(args, 0), argBool(args, 1))
 	case "ChronicleLinkAttachPictures":
 		return b.ChronicleLinkAttachPictures(argStr(args, 0))
 	case "ChronicleLinkLookPreview":

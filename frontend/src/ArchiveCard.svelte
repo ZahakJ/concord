@@ -16,7 +16,6 @@
   import { untrack } from "svelte";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
-  import Switch from "./Switch.svelte";
   import UnconfirmedMark from "./UnconfirmedMark.svelte";
   import { S, activeGuild, faceFor, flash, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
@@ -145,40 +144,6 @@
     S.modal = { kind: "migration", guildId: S.activeGuildId, confirm: { member: q.member, claimId: q.claimId } };
   }
 
-  // 2.10: the member's own choice. Off by default; the owner's switch can
-  // keep the archive's names for everyone, and then it cannot be turned on.
-  const lookChosen = $derived(!!cs.link?.lookChosen);
-  const lookOff = $derived(!!cs.link?.lookOff);
-  async function toggleLook() {
-    if (busy || (lookOff && !lookChosen)) return;
-    busy = true;
-    try {
-      await api.chronicleLinkSetLook(S.activeGuildId, authorIx, !lookChosen);
-      await refreshChronLinks();
-    } catch (err) {
-      flash(err);
-    } finally {
-      busy = false;
-    }
-  }
-
-  // DISCORD-BRIDGE 8.5: whether what this Discord account posts through the
-  // mirror is shown as linked to the member. Theirs alone to choose.
-  const liveChosen = $derived(!!cs.link?.liveChosen);
-  const bridgeOn = $derived(!!S.bridge?.policy && S.bridge.policy.state !== "off");
-  async function toggleLive() {
-    if (busy) return;
-    busy = true;
-    try {
-      await api.chronicleLinkSetLive(S.activeGuildId, authorIx, !liveChosen);
-      await refreshChronLinks();
-    } catch (err) {
-      flash(err);
-    } finally {
-      busy = false;
-    }
-  }
-
   // 2.9: the one Undo, while it is good, for this persona.
   const canUndo = $derived(!!S.chronUndo && S.chronUndo.guild === S.activeGuildId && S.chronUndo.author === authorIx);
   function useLook() {
@@ -228,33 +193,6 @@
       <p class="lk-line" data-testid="arc-link-line">
         {#each line as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
       </p>
-      {#if cs.state === "linkedMe"}
-        <!-- The member's own choices (2.10, 2.9). Neither is ever made for them. -->
-        <button type="button" class="lk-toggle" role="switch" aria-checked={lookChosen} data-testid="arc-look"
-          disabled={busy || (lookOff && !lookChosen)} onclick={toggleLook}>
-          <span class="lk-tw">
-            <span class="lk-tt">Show my current look on my old messages</span>
-            <span class="lk-ts">
-              {#if lookOff}
-                {ownerName} keeps the archive's names on archived messages.
-              {:else}
-                Your name and picture on these rows, with “imported as {name}” beside them.
-              {/if}
-            </span>
-          </span>
-          <Switch on={lookChosen && !lookOff} />
-        </button>
-        {#if bridgeOn || liveChosen}
-          <button type="button" class="lk-toggle" role="switch" aria-checked={liveChosen} data-testid="arc-live"
-            disabled={busy} onclick={toggleLive}>
-            <span class="lk-tw">
-              <span class="lk-tt">Show what I post on Discord now as mine</span>
-              <span class="lk-ts">Messages this account writes on Discord, mirrored here, carry the link to you.</span>
-            </span>
-            <Switch on={liveChosen} />
-          </button>
-        {/if}
-      {/if}
       <div class="acts">
         <button type="button" class="quiet sm" onclick={openProfile}><Icon name="user" size={12} /> Open profile</button>
         {#if seePost}
@@ -498,47 +436,6 @@
   }
   .lk-line strong {
     color: var(--text);
-  }
-  .lk-toggle {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    width: 100%;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-    color: var(--text);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .lk-toggle:hover:not(:disabled) {
-    border-color: var(--border-strong);
-  }
-  .lk-toggle:disabled {
-    cursor: default;
-    opacity: 0.75;
-  }
-  .lk-toggle:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .lk-tw {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-  }
-  .lk-tt {
-    font-size: var(--fs-ui);
-    font-weight: 600;
-  }
-  .lk-ts {
-    font-size: var(--fs-small);
-    line-height: 1.4;
-    color: var(--text-muted);
   }
   /* The claimant's waiting state: the code is the thing they came for. */
   .pending {
