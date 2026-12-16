@@ -541,6 +541,7 @@ func NewGroup(
 	// path, so the first join's epoch is derived from this one and a zero
 	// commit secret (docs/POST-QUANTUM.md section 3.2 in the Concord tree).
 	initBytes := make([]byte, cipherSuite.HashLength())
+	defer clear(initBytes) // NewSecretForCS keeps a copy
 	if _, err := rand.Read(initBytes); err != nil {
 		return nil, fmt.Errorf("drawing the first epoch's secret: %w", err)
 	}

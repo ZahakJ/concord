@@ -37,6 +37,7 @@ func Derive(salt []byte, info string, kem []byte, x ...[]byte) []byte {
 		panic(fmt.Sprintf("hybrid: ML-KEM secret is %d bytes", len(kem)))
 	}
 	ikm := make([]byte, 0, SecretSize*(1+len(x)))
+	defer clear(ikm[:cap(ikm)])
 	ikm = append(ikm, kem...)
 	for _, s := range x {
 		if len(s) != SecretSize {

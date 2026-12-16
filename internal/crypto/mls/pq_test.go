@@ -396,9 +396,9 @@ func TestMemberRefusesAnUnsealedCommitFromAGroupThatSeals(t *testing.T) {
 	// Mallory's key package says it seals and carries no offer, so Alice
 	// would refuse to admit it; Mallory's own group seats Alice instead.
 	gid := mustCreate(t, mallory)
-	if _, w, err := mallory.Invite(ctx, gid, mustKPUnsealable(t, alice)); err != nil {
+	if _, w, err := mallory.Invite(ctx, gid, mustKP(t, alice)); err != nil {
 		t.Fatal(err)
-	} else if _, err := alice.JoinAs(ctx, w, gid); err != nil {
+	} else if _, err := joinUnchecked(ctx, alice, w, gid); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := alice.Epoch(ctx, gid)
@@ -418,16 +418,15 @@ func TestMemberRefusesAnUnsealedCommitFromAGroupThatSeals(t *testing.T) {
 	}
 }
 
-// mustKPUnsealable makes a key package for a sealing engine that the liar's
-// classical welcome can seat: the engine's own leaf capability, and no
-// pending offer, as if the offer's private half had been dropped. The join
-// then takes the classical path without the refusal, which is what lets a
-// test put a sealing member in the liar's group at all.
-func mustKPUnsealable(t *testing.T, e Engine) []byte {
-	t.Helper()
-	kp := mustKP(t, e)
-	e.(*mlsEngine).pq.forget(kp)
-	return kp
+// joinUnchecked has a sealing engine take a welcome as a build without the
+// downgrade check would: the join is not judged and nothing is recorded. It
+// is how a test puts a sealing member in the liar's group at all, since the
+// liar's welcome is never sealed and the check refuses it.
+func joinUnchecked(ctx context.Context, e Engine, welcome []byte, gid GroupID) (GroupID, error) {
+	m := e.(*mlsEngine)
+	m.pq.on = false
+	defer func() { m.pq.on = true }()
+	return m.JoinAs(ctx, welcome, gid)
 }
 
 func TestSealedWelcomeTamperedOrStripped(t *testing.T) {
@@ -475,6 +474,72 @@ func TestSealedWelcomeTamperedOrStripped(t *testing.T) {
 		t.Fatal(err)
 	}
 	everyoneTalks(t, gid, alice, bob)
+}
+
+// Past maxOffers the oldest offer is let go. Its key package must not then
+// be joinable without a seal: before, the join read "no offer on record" as
+// "did not offer" and took an unsealed welcome from a group that seals.
+func TestAKeyPackagePastTheOfferCapFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	bob := sealing(t)
+	old := mustKP(t, bob)
+	for i := 0; i < maxOffers; i++ {
+		mustKP(t, bob)
+	}
+	if bob.(*mlsEngine).pq.keysFor(old) != nil {
+		t.Fatal("the oldest offer was kept past the cap")
+	}
+
+	// Neither a sealed welcome nor an unsealed one joins it: the key package
+	// went with its offer.
+	alice, mallory := sealing(t), liar(t)
+	gidA, gidM := mustCreate(t, alice), mustCreate(t, mallory)
+	_, sealedW, err := alice.Invite(ctx, gidA, old)
+	if err != nil || !isBundle(sealedW) {
+		t.Fatal("invite:", err)
+	}
+	if _, err := bob.JoinAs(ctx, sealedW, gidA); err == nil {
+		t.Fatal("joined a sealed welcome to a key package whose offer is gone")
+	}
+	_, plainW, err := mallory.Invite(ctx, gidM, old)
+	if err != nil || isBundle(plainW) {
+		t.Fatal("invite:", err)
+	}
+	if _, err := bob.JoinAs(ctx, plainW, gidM); err == nil {
+		t.Fatal("joined an unsealed welcome to a key package whose offer is gone")
+	}
+	for _, gid := range []GroupID{gidA, gidM} {
+		if _, err := bob.Epoch(ctx, gid); !errors.Is(err, ErrGroupNotFound) {
+			t.Fatal("a refused join stored a group:", err)
+		}
+	}
+
+	// And if only the record goes, the key package still says it offered,
+	// so the unsealed welcome is a downgrade.
+	carol := sealing(t)
+	kp := mustKP(t, carol)
+	carol.(*mlsEngine).pq.forget(kp)
+	gid := mustCreate(t, mallory)
+	_, plainW, err = mallory.Invite(ctx, gid, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := carol.JoinAs(ctx, plainW, gid); !errors.Is(err, ErrPQDowngrade) {
+		t.Fatalf("an unsealed welcome to a key package that offered, with no record: %v", err)
+	}
+
+	// The newest key packages are untouched.
+	gidB := mustCreate(t, alice)
+	_, w, err := alice.Invite(ctx, gidB, mustKP(t, bob))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.JoinAs(ctx, w, gidB); err != nil {
+		t.Fatal(err)
+	}
+	if !pqOf(t, bob, gidB).Protected {
+		t.Fatal("not protected:", pqOf(t, bob, gidB))
+	}
 }
 
 // A key package that says it takes a sealed welcome and carries no usable

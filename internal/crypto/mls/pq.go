@@ -100,7 +100,9 @@ const (
 // ---- the offer ----
 
 // maxOffers bounds the private halves kept for key packages whose welcome
-// never came.
+// never came. Past it the oldest offer goes, and its key package with it
+// (keyPackagePQ): a key package whose offer is gone can no longer be joined,
+// sealed or not, rather than be joined without the seal it asked for.
 const maxOffers = 256
 
 type pqEngine struct {
@@ -127,7 +129,9 @@ func newPQ(on bool, dir string) *pqEngine {
 	return p
 }
 
-func (p *pqEngine) remember(kp []byte, k *pqwelcome.Keys) {
+// remember keeps the private half of a key package's offer. It returns the
+// hashes of the key packages whose offers it let go to stay under maxOffers.
+func (p *pqEngine) remember(kp []byte, k *pqwelcome.Keys) (dropped [][32]byte) {
 	h := sha256.Sum256(kp)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -135,8 +139,10 @@ func (p *pqEngine) remember(kp []byte, k *pqwelcome.Keys) {
 	p.order = append(p.order, h)
 	for len(p.order) > maxOffers {
 		delete(p.offers, p.order[0])
+		dropped = append(dropped, p.order[0])
 		p.order = p.order[1:]
 	}
+	return dropped
 }
 
 func (p *pqEngine) keysFor(kp []byte) *pqwelcome.Keys {
@@ -396,7 +402,14 @@ func (e *mlsEngine) keyPackagePQ(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.pq.remember(kp, k)
+	// An offer and its key package go together: the upstream client keeps
+	// every pending key package, so one whose offer was let go is dropped
+	// there too. joinPQ would refuse it anyway (it reads the offer from the
+	// key package, not from this record); this keeps the two stores the
+	// same size.
+	for _, h := range e.pq.remember(kp, k) {
+		e.c.DropPendingKeyPackage(h)
+	}
 	return kp, nil
 }
 
@@ -435,7 +448,14 @@ func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (G
 		inner = b.welcome
 	}
 	// What the seal said, for the key package the welcome turns out to be for.
+	// The secrets have done their work when the join returns: the upstream
+	// client keeps its own copy until it drops it, and stores none.
 	opened := map[[32]byte]pqwelcome.Content{}
+	defer func() {
+		for _, c := range opened {
+			clear(c.Secret)
+		}
+	}()
 	jo := upstream.JoinOptions{
 		ExternalPSK: func(kp []byte) ([]byte, []byte, bool) {
 			if !sealed {
@@ -450,6 +470,9 @@ func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (G
 			c, err := k.Open(s, pqwelcome.Binding{GroupID: b.gid, KeyPackage: kp})
 			if err != nil {
 				return nil, nil, false
+			}
+			if old, ok := opened[h]; ok {
+				clear(old.Secret)
 			}
 			opened[h] = c
 			return []byte(pqLabel), c.Secret, true
@@ -468,6 +491,13 @@ func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (G
 			return errors.New("mls: join: no facts about the welcome")
 		}
 		c, have := opened[sha256.Sum256(kp)]
+		// Whether the joiner asked for a seal is read from its key package,
+		// not from the record of offers: a record let go (maxOffers) or lost
+		// must not turn a key package that offered into one that did not.
+		offer, err := offerOf(kp)
+		if err != nil {
+			return err
+		}
 		used := false
 		for _, id := range facts.PSKs {
 			// The join succeeded, so the epoch was derived with the value
@@ -482,7 +512,7 @@ func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (G
 			if !after.Protected {
 				after.Why = pqWhyCommitter
 			}
-		case e.pq.keysFor(kp) == nil:
+		case offer == nil:
 			after = PQState{Why: pqWhyClassical}
 		case allSeal(g.TreeLeaves(), nil):
 			// Not sealed, to a joiner that offered, in a group whose every

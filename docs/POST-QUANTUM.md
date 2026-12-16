@@ -562,6 +562,21 @@ A key package that lists the capability and carries no usable offer is not
 admitted at all. Admitting it classically would be the downgrade by another
 door.
 
+The joiner reads "asked" from its own key package, not from its record of
+offers. That record holds the private halves of the newest 256 offers; when
+it lets one go, the key package goes from the MLS client's pending set with
+it, so no welcome to it joins. Were the two read apart, a key package whose
+private half was dropped would look like one that never offered, and an
+unsealed welcome to it would be taken.
+
+The secrets of a join are wiped in memory once used: the seal's shared
+secrets and derived key on both sides, the opened pre-shared key after the
+join, the committer's copy after the commit, and a new group's random init
+secret. Go gives no guarantee against copies the runtime made, and the X25519
+and ML-KEM private keys of an offer are Go library values that cannot be
+wiped from outside; they are dropped with the offer. None of these reach
+disk.
+
 Who could attempt a downgrade? Not the network: the capability is inside the
 key package's signature and the leaf's, and the Welcome's pre-shared key list
 is inside its encryption. Only the committer, by lying in its own leaf, and
@@ -754,7 +769,7 @@ Each with a recommendation.
 | A joiner's classical keys and the Welcome do not open the epoch without the sealed key | `TestTheWelcomeDoesNotOpenWithoutTheSealedKey` |
 | Sealed joins work for two and three members, and after a restart | `TestSealedJoinTwoAndThree`, `TestPQStateAndSealingSurviveARestart` |
 | The key is not stored by anyone | `TestTheSealedKeyIsNotStored` |
-| A downgrade is refused by joiner and by member, and nothing is stored or applied | `TestJoinerRefusesAnUnsealedWelcomeFromAGroupThatSeals`, `TestMemberRefusesAnUnsealedCommitFromAGroupThatSeals`, `TestSealedWelcomeTamperedOrStripped`, `TestKeyPackageThatSaysItSealsAndCannotIsNotAdmitted` |
+| A downgrade is refused by joiner and by member, and nothing is stored or applied | `TestJoinerRefusesAnUnsealedWelcomeFromAGroupThatSeals`, `TestMemberRefusesAnUnsealedCommitFromAGroupThatSeals`, `TestSealedWelcomeTamperedOrStripped`, `TestKeyPackageThatSaysItSealsAndCannotIsNotAdmitted`, `TestAKeyPackagePastTheOfferCapFailsClosed` |
 | Old and new builds share a group in every order | `TestOlderCommitterNewJoiner`, `TestNewCommitterOlderJoiner`, `TestAnOlderMemberHoldsSealingBackUntilItLeaves`, `TestAnUpdatedDeviceSealsAndThenSaysSo`, `TestMixedQueueIsTwoCommits`, `TestOlderBuildReadsANewKeyPackage` |
 | The same through the app: guild, direct message, mixed guild | `internal/app`: `TestGuildJoinIsPostQuantumSealed`, `TestDirectMessageIsPostQuantumSealed`, `TestOlderBuildAndSealingBuildsShareAGuild` |
 | The same against a real older binary | `scripts/interop-pqmls.py` |

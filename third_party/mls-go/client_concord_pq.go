@@ -6,6 +6,7 @@ package mls
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 
 	"github.com/thomas-vilte/mls-go/group"
@@ -121,4 +122,19 @@ func (c *Client) forgetCached(entry *groupEntry) {
 	if c.cacheStrategy == CacheAlways {
 		entry.group = nil
 	}
+}
+
+// DropPendingKeyPackage forgets a key package made by FreshKeyPackageBytes,
+// named by the SHA-256 of its bytes, whose welcome is no longer wanted: a
+// welcome for it will not join. A caller that keeps something of its own
+// beside each pending key package calls it when it lets that go, so the two
+// are dropped together. It does nothing for a key package that is not
+// pending.
+func (c *Client) DropPendingKeyPackage(sum [32]byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.pendingKPs == nil {
+		return
+	}
+	delete(c.pendingKPs, hex.EncodeToString(sum[:]))
 }

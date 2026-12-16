@@ -171,7 +171,12 @@ func Seal(offer []byte, b Binding, c Content) ([]byte, error) {
 	}, nonce)
 }
 
-func gcm(key []byte) (cipher.AEAD, error) {
+// gcmFor derives the seal's key and returns the AEAD keyed with it. The key
+// bytes are wiped once the cipher has expanded them; the caller wipes the
+// shared secrets.
+func gcmFor(salt []byte, label string, ssK, ssX []byte) (cipher.AEAD, error) {
+	key := hybrid.Derive(salt, label, ssK, ssX)
+	defer clear(key)
 	blk, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -194,9 +199,11 @@ func seal(label string, offer []byte, b Binding, c Content, eph *ecdh.PrivateKey
 	if err != nil {
 		return nil, ErrMalformed
 	}
+	defer clear(ssX)
 	ssK, ct := encap(ek)
+	defer clear(ssK)
 	epub := eph.PublicKey().Bytes()
-	aead, err := gcm(hybrid.Derive(b.salt(label, offer, epub, ct), label, ssK, ssX))
+	aead, err := gcmFor(b.salt(label, offer, epub, ct), label, ssK, ssX)
 	if err != nil {
 		return nil, err
 	}
@@ -206,6 +213,7 @@ func seal(label string, offer []byte, b Binding, c Content, eph *ecdh.PrivateKey
 	out = append(out, ct...)
 	out = append(out, nonce...)
 	body := make([]byte, 0, bodySize)
+	defer clear(body[:bodySize])
 	body = binary.BigEndian.AppendUint64(body, c.Epoch)
 	body = append(body, c.Flags)
 	body = append(body, c.Secret...)
@@ -227,15 +235,18 @@ func (k *Keys) Open(sealed []byte, b Binding) (Content, error) {
 	if err != nil {
 		return Content{}, ErrOpen
 	}
+	defer clear(ssX)
 	ssK, err := k.kem.Decapsulate(ct)
 	if err != nil {
 		return Content{}, ErrOpen
 	}
-	aead, err := gcm(hybrid.Derive(b.salt(Label, k.offer, epub, ct), Label, ssK, ssX))
+	defer clear(ssK)
+	aead, err := gcmFor(b.salt(Label, k.offer, epub, ct), Label, ssK, ssX)
 	if err != nil {
 		return Content{}, err
 	}
 	body, err := aead.Open(nil, nonce, sealed[headerSize:], append([]byte(adPrefix), sealed[:headerSize]...))
+	defer clear(body)
 	if err != nil || len(body) != bodySize {
 		return Content{}, ErrOpen
 	}

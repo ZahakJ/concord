@@ -178,8 +178,8 @@ come from. No family in the set declares a Reserved Font Name.
     were a function of the GroupContext alone, where RFC 9420 §11 has
     "Epoch secret: a fresh random value". The first join's epoch inherited
     that, since a group's only member commits with no path. The init secret
-    is now random. Nobody else derives epoch 0, so nothing on the wire
-    changes. Test: `group/concord_firstepoch_test.go`. To be reported
+    is now random, and its bytes are wiped once the key schedule has its
+    copy. Nobody else derives epoch 0, so nothing on the wire changes. Test: `group/concord_firstepoch_test.go`. To be reported
     upstream.
   - `schedule/exporter.go`: MLS-Exporter used the label `"exporter"` where
     RFC 9420 §8.5 has `"exported"`, so its output matched no other
@@ -202,6 +202,8 @@ come from. No family in the set declares a Reserved Font Name.
     welcome and sees the joined group before anything is stored);
     `Client.ProcessCommitWith` (the caller sees a group a received commit
     has moved before it is stored, and a refusal drops the cached group);
+    `Client.DropPendingKeyPackage` (a pending key package is forgotten with
+    the offer the caller kept beside it);
     `TreeLeaf.Extensions`. No cryptographic primitive is added to the
     library: ML-KEM and the seal are Concord's (`internal/pqwelcome`, Go's
     `crypto/mlkem`). Tests: `internal/crypto/mls/pq_test.go`.
