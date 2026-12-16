@@ -12,19 +12,19 @@ require (
 	github.com/multiformats/go-multistream v0.6.1
 	github.com/pion/logging v0.2.4
 	github.com/pion/stun/v3 v3.1.7
-	github.com/pion/turn/v4 v4.1.3
+	github.com/pion/turn/v4 v4.1.4
 	github.com/quic-go/quic-go v0.64.1
 	github.com/thomas-vilte/mls-go v1.5.0
 	github.com/tyler-smith/go-bip39 v1.1.0
-	github.com/wailsapp/wails/v2 v2.17.1
-	golang.org/x/crypto v0.60.0
+	github.com/wailsapp/wails/v2 v2.17.2
+	golang.org/x/crypto v0.61.0
 	golang.org/x/mobile v0.0.0-20260709172247-6129f5bee9d5
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
-	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0
-	modernc.org/sqlite v1.60.0
+	golang.org/x/term v0.49.0
+	golang.org/x/text v0.45.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
@@ -150,7 +150,7 @@ require (
 	gonum.org/v1/gonum v0.17.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	lukechampine.com/blake3 v1.5.1 // indirect
-	modernc.org/libc v1.77.1 // indirect
+	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
