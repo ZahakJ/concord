@@ -259,6 +259,12 @@ func (s *Service) resurfaceChat(m domain.Message) {
 	if !dm || string(m.Sender) == string(s.PublicKey()) {
 		return
 	}
+	// Somebody blocked brings nothing back: their message would otherwise put
+	// the chat in the list again whenever they liked, the control blocking
+	// took away (block.go dmReopenBlocked, the same rule for a closed chat).
+	if s.SenderBlocked(m.Sender) {
+		return
+	}
 	cur, err := s.store.ChatPref(m.ChannelID)
 	if err != nil || !cur.Archived {
 		return
