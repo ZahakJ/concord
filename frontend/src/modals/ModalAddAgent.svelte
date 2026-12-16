@@ -17,6 +17,9 @@
   let invite = $state(null); // { code, guildId }
   let runtime = $state("claude");
   let model = $state("");
+  // A bot that already runs as `concord --bot` becomes the agent and keeps
+  // its account: the same pairing, with --adopt on the command.
+  let adopt = $state(false);
   let pending = $state(null);
   let agent = $state(null);
   let copied = $state(""); // which was copied: "command" or "code"
@@ -25,7 +28,7 @@
   let timer = null;
   let off = null;
 
-  const command = $derived(pairCommand(runtime, model));
+  const command = $derived(pairCommand(runtime, model, adopt));
   const ready = $derived(pairReady(runtime, model));
 
   function stop() {
@@ -111,12 +114,27 @@
 <Modal title="Add an agent" {onClose}>
   {#if step === 1}
     <h3 class="step">1. Start it</h3>
-    <Segmented label="Runtime" value={runtime} options={AGENT_RUNTIMES} onChange={(v) => (runtime = v)} />
+    <div class="pick">
+      <span class="lbl" id="agent-which">Agent</span>
+      <Segmented
+        label="New agent, or a bot you already run"
+        value={adopt ? "adopt" : "new"}
+        options={[
+          { value: "new", label: "A new one" },
+          { value: "adopt", label: "A bot I already run" },
+        ]}
+        onChange={(v) => (adopt = v === "adopt")}
+      />
+    </div>
+    <div class="pick">
+      <span class="lbl">Runs on</span>
+      <Segmented label="Runtime" value={runtime} options={AGENT_RUNTIMES} onChange={(v) => (runtime = v)} />
+    </div>
     {#if runtimePrivacyNote(runtime)}
-      <p class="muted">{runtimePrivacyNote(runtime)}</p>
+      <p class="cap">{runtimePrivacyNote(runtime)}</p>
     {/if}
     <label class="field">
-      <span>Model</span>
+      <span class="lbl">Model</span>
       <input
         type="text"
         bind:value={model}
@@ -127,25 +145,34 @@
     </label>
     {#if invite}
       {#if ready}
+        <span class="lbl">Run this</span>
         <div class="cmd">
           <code>{command}</code>
-          <button class="quiet sm" onclick={() => copy("command")}>{copied === "command" ? "Copied" : "Copy"}</button>
+          <button class="link" onclick={() => copy("command")}>{copied === "command" ? "Copied" : "Copy"}</button>
         </div>
-        <p class="muted">It asks for the pairing code. Paste this:</p>
+        <span class="lbl">Paste this code when it asks</span>
         <div class="cmd">
           <code>{invite.code}</code>
-          <button class="quiet sm" onclick={() => copy("code")}>{copied === "code" ? "Copied" : "Copy"}</button>
+          <button class="link" onclick={() => copy("code")}>{copied === "code" ? "Copied" : "Copy"}</button>
         </div>
         {#if model.trim() && !validModel(model)}
-          <p class="muted">That model name has characters a command cannot carry, so it was left out.</p>
+          <p class="cap">That model name has characters a command cannot carry, so it was left out.</p>
         {/if}
       {:else}
-        <p class="muted">Type the name of the local model to get the command.</p>
+        <p class="cap">Type the name of the local model to get the command.</p>
       {/if}
-      <p class="muted">
-        Run this on the computer the agent will live on. It creates the agent's own account there. Nothing of yours
-        is copied: the code only opens a private chat between you and it.
-      </p>
+      {#if adopt}
+        <p class="cap">
+          Run it with CONCORD_HOME set to the bot's directory and its passphrase in CONCORD_PASSPHRASE. The bot keeps
+          its key, its guilds and the fingerprint people verified. Nothing of yours is copied: the code only opens a
+          private chat between you and it.
+        </p>
+      {:else}
+        <p class="cap">
+          Run this on the computer the agent will live on. It creates the agent's own account there. Nothing of yours
+          is copied: the code only opens a private chat between you and it.
+        </p>
+      {/if}
       {#if trouble}
         <p class="trouble" role="alert">{trouble}</p>
       {:else}
@@ -156,10 +183,10 @@
     {/if}
   {:else if step === 2 && pending}
     <h3 class="step">2. Approve</h3>
-    <div class="card">
+    <div class="found">
       <strong>{pending.name || "Unnamed"}</strong>
       <code class="fpr">{pending.fingerprint}</code>
-      <p class="muted">Compare this with the fingerprint in the terminal. If they match, this is your agent.</p>
+      <p class="cap">Compare this with the fingerprint in the terminal. If they match, this is your agent.</p>
       {#if trouble}
         <p class="trouble" role="alert">{trouble}</p>
       {:else if !pending.declaresBot}
@@ -177,7 +204,7 @@
       <BotBadge owner={S.identity.fingerprint || "you"} ownerName={S.displayName} />; elsewhere as a plain bot.
     </p>
     <AgentChannels {agent} onChange={reload} />
-    <p class="muted">Change this any time in Settings, Agents. Revoke is one tap there.</p>
+    <p class="cap">Change this any time in Settings, Agents. Revoke is there too, and asks nothing.</p>
     <div class="actions">
       <button class="primary" onclick={() => onClose()}>Done</button>
     </div>
@@ -186,23 +213,42 @@
 
 <style>
   .step {
-    margin: 0 0 var(--sp-2);
+    margin: 0 0 var(--sp-3);
     font-size: var(--fs-ui);
+  }
+  .lbl {
+    display: block;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  /* A labelled choice: the label over the words you choose between. */
+  .pick {
+    display: flex;
+    flex-direction: column;
+    margin-bottom: var(--sp-2);
+  }
+  .cap {
+    margin: var(--sp-1) 0 var(--sp-3);
+    font-size: var(--fs-compact);
+    line-height: 1.5;
+    color: var(--text-muted);
   }
   .field {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    margin: var(--sp-3) 0;
+    margin: var(--sp-2) 0 var(--sp-4);
   }
+  /* What to run and what to paste: mono on the field's fill, no box. */
   .cmd {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--bg-sunken, transparent);
+    gap: var(--sp-3);
+    margin: var(--sp-1) 0 var(--sp-3);
+    padding: 6px var(--sp-3);
+    border-radius: var(--radius-md);
+    background: var(--field);
   }
   .cmd code {
     flex: 1;
@@ -212,19 +258,21 @@
     font-size: var(--fs-compact);
     user-select: all;
   }
-  .card {
+  .cmd button {
+    flex: none;
+  }
+  .found {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    padding: var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    margin-bottom: var(--sp-3);
   }
-  .card p {
+  .found p {
     margin: 0;
   }
   .fpr {
     font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: var(--fs-body);
     overflow-wrap: anywhere;
   }
   .trouble {

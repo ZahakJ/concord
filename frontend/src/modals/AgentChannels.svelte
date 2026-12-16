@@ -1,12 +1,17 @@
 <script>
   // "Where it answers": every guild an agent could be in, and per channel
-  // whether it answers. Shared by the setup dialog and the Agents page so the
+  // how it answers. Shared by the setup dialog and the Agents page so the
   // two cannot drift. It owns no state of its own: the parent re-fetches the
   // agent after a change and hands the new view back in.
+  //
+  // A channel is a row: its name, and the mode as words at the trailing end.
+  // Four modes did not fit a phone as a segmented control (the fourth was cut
+  // off at 390px), and a row of them per channel was a wall of controls; the
+  // picker opens the four with the line that says what each does.
   import { api } from "../lib/api.js";
   import { S, flash } from "../lib/state.svelte.js";
   import { AGENT_MODES, agentChannelMode } from "../lib/agentbadge.js";
-  import Segmented from "../Segmented.svelte";
+  import Select from "../Select.svelte";
 
   let { agent, onChange = () => {} } = $props();
 
@@ -40,73 +45,93 @@
 </script>
 
 <div class="where">
-  {#if agent.default === "off"}
-    <p class="muted help">Paired before agents answered by default, after you had chosen channels: your choices stand, and channels you did not name are off.</p>
-  {:else}
-    <p class="muted help">
-      Like any member, it answers whoever @mentions it or replies to it, in every channel it is in. Other members get at
-      most 20 answers in 10 minutes; you are not counted. Turn a channel off, or to you only, here.
-    </p>
-  {/if}
-  <p class="muted help">
-    "Answers anyone" sends other members' @mentions to the model the agent runs; "Answers everything" sends every
-    message there. With Claude Code, that is Anthropic.
-  </p>
   {#each rows as { g, member } (g.id)}
-    <section class="guild">
+    <section class="guild" aria-label={g.name}>
       <h4>{g.name}</h4>
       {#if member}
         {#each (g.channels || []).filter((c) => c.type === "text") as ch (ch.id)}
-          <div class="chan">
-            <span class="cname">{g.kind === "dm" ? "This group" : `# ${ch.name}`}</span>
-            <Segmented
-              size="sm"
-              label="Where {agent.name || 'the agent'} answers in {ch.name}"
-              value={agentChannelMode(agent, ch.id)}
+          {@const mode = agentChannelMode(agent, ch.id)}
+          <div class="chan" class:off={mode === "off"} data-agent-channel={ch.name}>
+            <span class="cname">{#if g.kind === "dm"}This group{:else}<span class="hash" aria-hidden="true">#</span>{ch.name}{/if}</span>
+            <Select
+              plain
+              label="How {agent.name || 'the agent'} answers in {ch.name}"
+              value={mode}
               options={AGENT_MODES}
-              onChange={(v) => setMode(ch, v)}
+              onPick={(v) => v !== mode && setMode(ch, v)}
             />
           </div>
         {/each}
       {:else}
         <div class="chan">
-          <span class="muted">{g.canManage ? "Not a member" : "Not a member. Only someone who may invite here can add it."}</span>
+          <span class="cname muted">{g.canManage ? "Not a member" : "Not a member. Someone who may invite here can add it."}</span>
           {#if g.canManage}
-            <button class="quiet sm" onclick={() => add(g)}>Add to {g.name}</button>
+            <button class="link" onclick={() => add(g)}>Add to {g.name}</button>
           {/if}
         </div>
       {/if}
     </section>
   {:else}
-    <p class="muted">No guilds yet.</p>
+    <p class="muted none">No guilds yet. It answers where you add it.</p>
   {/each}
+  {#if agent.default === "off"}
+    <p class="cap">Paired before agents answered by default, after you had chosen channels: your choices stand, and channels you did not name are off.</p>
+  {/if}
 </div>
 
 <style>
   .where {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
   }
-  .help {
-    margin: 0;
+  .guild + .guild {
+    margin-top: var(--sp-3);
   }
   .guild h4 {
-    margin: var(--sp-2) 0 var(--sp-1);
-    font-size: var(--fs-ui);
+    margin: 0;
+    padding-block: var(--sp-1);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
   }
   .chan {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-    padding: var(--sp-1) 0;
+    gap: var(--sp-3);
+    min-height: 40px;
+  }
+  .chan + .chan {
+    border-top: 1px solid var(--hairline);
   }
   .cname {
+    flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: var(--fs-ui);
+  }
+  .hash {
+    margin-inline-end: 6px;
+    color: var(--text-faint);
+  }
+  /* A channel it is silent in reads as set aside. */
+  .chan.off .cname {
+    color: var(--text-muted);
+  }
+  .none,
+  .cap {
+    margin: 0;
+    font-size: var(--fs-compact);
+    line-height: 1.5;
+  }
+  .cap {
+    margin-top: var(--sp-2);
+    color: var(--text-muted);
+  }
+  :global(:root[data-phone]) .chan {
+    min-height: 48px;
   }
 </style>

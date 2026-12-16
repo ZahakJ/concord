@@ -1352,21 +1352,17 @@
     align-items: center;
     gap: 7px;
     padding: 0 10px;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
-    border-radius: 999px;
+    background: var(--field);
+    border-radius: var(--radius-md);
     color: var(--text-muted);
     min-width: 210px;
-    transition:
-      border-color var(--dur-standard) ease,
-      box-shadow var(--dur-standard) ease;
+    transition: box-shadow var(--dur-standard) ease;
   }
   /* The input strips its own border and background, which is exactly what the
      app-wide focus rule paints — so without a ring on the pill that holds it,
      a keyboard lands here and nothing on screen changes. */
   .find:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    box-shadow: var(--field-ring);
   }
   .find input {
     flex: 1;
@@ -1630,33 +1626,31 @@
   textarea {
     width: 100%;
     resize: vertical;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
+    background: var(--field);
     border-radius: var(--radius-sm);
     color: var(--text);
     padding: var(--sp-2);
     font: inherit;
     font-size: var(--fs-ui);
   }
+  /* Words, the chosen one inked and underlined: Segmented's look. */
   .seg {
     display: flex;
-    background: var(--bg-3);
-    border-radius: var(--radius-sm);
-    padding: 2px;
-    gap: 2px;
+    gap: var(--sp-2);
   }
   .seg button {
     flex: 1;
     font-size: var(--fs-small);
-    padding: 5px 4px;
-    border-radius: calc(var(--radius-sm) - 2px);
+    font-weight: 500;
+    padding: 5px 2px;
+    border-radius: 0;
     background: transparent;
     color: var(--text-muted);
   }
   .seg button.sel {
-    background: var(--bg-1);
     color: var(--text);
     font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
   .seg.tight button {
     font-size: var(--fs-micro);

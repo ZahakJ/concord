@@ -48,12 +48,10 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-4);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-lg);
-    background:
-      radial-gradient(90% 140% at 100% 0%, color-mix(in srgb, #ef5a45 12%, transparent), transparent 65%),
-      color-mix(in srgb, var(--bg-3) 30%, var(--bg-elevated));
+    /* The sample notification is the picture; nothing frames it but the
+       hairline that closes the block. */
+    padding: 0 0 var(--sp-4);
+    border-bottom: 1px solid var(--hairline);
   }
   .stage {
     position: relative;

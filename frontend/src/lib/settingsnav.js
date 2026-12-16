@@ -27,7 +27,7 @@ export const SETTINGS_GROUPS = [
     items: [
       {
         // Who you are on this machine and how the account survives it. On the
-        // overview it is the card with your name on it, not one tile of nine.
+        // overview it is the line with your name on it, not a row in a group.
         kind: "account",
         title: "Account",
         icon: "shield",
@@ -109,14 +109,16 @@ export const SETTINGS_GROUPS = [
         kind: "agents",
         title: "Agents",
         icon: "spark",
-        hue: "#7c8a9e",
+        // A colour of its own like every other page: it was the one grey
+        // glyph among nine coloured ones.
+        hue: "#c44fd6",
         sub: "AI bots with their own account",
       },
     ],
   },
 ];
 
-// The overview: what Settings opens on. A search box and a tile per page, so
+// The overview: what Settings opens on. A search box and a row per page, so
 // the first thing anybody sees is every place a setting can live, each with a
 // sentence saying what is in it. It is the door to the table, not a row in it.
 export const SETTINGS_HOME = { kind: "settings", title: "Settings", icon: "gear" };

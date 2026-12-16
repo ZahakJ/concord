@@ -1378,26 +1378,21 @@
   .where-seg {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 2px;
-    padding: 3px;
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    gap: var(--sp-4);
+    box-shadow: inset 0 -1px 0 var(--hairline);
   }
+  /* A choice of two, each a word and a line about it: the chosen one inked,
+     with the accent rule under it. No track, no filled half. */
   .wseg {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     text-align: left;
     gap: 1px;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: calc(var(--radius-md) - 3px);
+    padding: var(--sp-2) 0;
+    border-radius: 0;
     min-height: var(--tap-min);
     background: transparent;
-    transition:
-      background var(--dur-quick) ease,
-      color var(--dur-quick) ease,
-      box-shadow var(--dur-calm) var(--ease-calm);
   }
   .wseg-t {
     font-size: var(--fs-ui);
@@ -1410,20 +1405,17 @@
     color: var(--text-faint);
     transition: color var(--dur-quick) ease;
   }
-  .wseg:hover {
-    background: var(--bg-3);
-  }
   .wseg:hover .wseg-t {
     color: var(--text);
   }
   .wseg[aria-checked="true"] {
-    background: var(--accent);
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
   .wseg[aria-checked="true"] .wseg-t {
-    color: var(--accent-fg);
+    color: var(--text);
   }
   .wseg[aria-checked="true"] .wseg-h {
-    color: color-mix(in srgb, var(--accent-fg) 72%, transparent);
+    color: var(--text-muted);
   }
   /* The reveal slot: no fixed height — Details below rides the change; slide
      handles the overflow clipping for free. */

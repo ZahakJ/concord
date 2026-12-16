@@ -161,7 +161,7 @@
     color: var(--warn);
   }
   input[aria-invalid] {
-    border-color: var(--warn);
+    box-shadow: inset 0 0 0 1.5px var(--warn);
   }
   .type {
     flex: 1;

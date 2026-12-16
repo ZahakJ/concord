@@ -86,6 +86,6 @@
     color: var(--danger-text);
   }
   .k-err .k-line > :is(input, textarea) {
-    border-color: var(--danger);
+    box-shadow: inset 0 0 0 1.5px var(--danger);
   }
 </style>

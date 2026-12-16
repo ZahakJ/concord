@@ -181,9 +181,11 @@
     {:else if devices === null}
       <LoadError what="your devices" reason={listErr} busy={listBusy} onRetry={async () => ((listBusy = true), await refresh(), (listBusy = false))} />
     {/if}
-    {#if shownDevices(devices).length}
-      <SettingsSection label="Devices">
-        <div role="list" aria-label="Your devices">
+    <!-- One list: the devices, then the row that adds one. It was two
+         sections, the second with no heading and one row in it. -->
+    <SettingsSection label={shownDevices(devices).length ? "Devices" : ""}>
+      {#if shownDevices(devices).length}
+        <div role="list" aria-label="Your devices" class="dev-list">
           {#each shownDevices(devices) as d (d.key)}
             <ListRow
               primary={d.name || "Linked device"}
@@ -204,8 +206,9 @@
             </ListRow>
           {/each}
         </div>
-      </SettingsSection>
-    {/if}
+      {/if}
+      <SettingRow icon="plus" title="Link a new device" onclick={startLinking} />
+    </SettingsSection>
 
     {#if report}
       <div class="pending" role="status">
@@ -219,9 +222,6 @@
       </div>
     {/if}
 
-    <SettingsSection>
-      <SettingRow icon="plus" title="Link a new device" onclick={startLinking} />
-    </SettingsSection>
   {:else}
     {#if linked}
       <!-- The code is spent the moment a device redeems it. Showing it on after
@@ -308,11 +308,16 @@
     position: relative;
     display: grid;
     place-items: center;
-    inline-size: 36px;
-    block-size: 36px;
-    border-radius: var(--radius-md);
-    background: var(--bg-3);
+    /* A bare glyph on the rows' own icon line (SettingRow's below it), not
+       a chip. */
+    inline-size: 16px;
+    block-size: 20px;
     color: var(--text-muted);
+  }
+  /* The list's rows pad themselves; pull them out so their text starts where
+     the row under them starts. */
+  .dev-list {
+    margin-inline: calc(-1 * var(--sp-3));
   }
   .dev-ic.off {
     opacity: 0.6;

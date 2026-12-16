@@ -149,21 +149,14 @@
     padding: 0 var(--sp-1) 0 var(--sp-2);
   }
   /* ---- Emoji | GIF ----
-     Two 72-wide, 48-high targets; the visible track is a 34-high pill inside
-     them, and the selected face is a thumb that slides between the two. */
+     Two 72-wide, 48-high targets, as words; a short rule slides under the
+     chosen one. No track and no thumb (lib/flat.test.mjs). */
   .xseg {
     position: relative;
     display: flex;
     height: 48px;
     align-items: center;
     outline: none;
-  }
-  .xseg::before {
-    content: "";
-    position: absolute;
-    inset: 7px 0;
-    border-radius: 999px;
-    background: var(--bg-3);
   }
   .xtab {
     position: relative;
@@ -188,22 +181,16 @@
   }
   .xseg-thumb {
     position: absolute;
-    top: 10px;
-    left: 3px;
-    width: 66px;
-    height: 28px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--bg-3), white 9%);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--border-strong) 55%, transparent),
-      0 1px 2px rgba(0, 0, 0, 0.25);
+    bottom: 9px;
+    left: 18px;
+    width: 36px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent-hover);
     transition: transform var(--dur-standard) var(--ease-out);
   }
   .xseg-thumb.right {
     transform: translateX(72px);
-  }
-  :global(:root[data-theme="light"][data-ground="light"]) .xseg-thumb {
-    background: #fff;
   }
   .xtab:focus-visible {
     outline: var(--focus-ring);

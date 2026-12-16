@@ -529,8 +529,7 @@
     gap: 6px;
   }
   .row input {
-    background: var(--bg-3);
-    border: 1px solid transparent;
+    background: var(--field);
     border-radius: var(--radius-sm);
     color: var(--text);
     font-size: var(--fs-ui);
@@ -539,7 +538,6 @@
   }
   .row input:focus {
     outline: none;
-    border-color: var(--accent);
   }
   /* Four classes deep for the same reason RichEditor's swatch is: Modal's mobile
      sheet puts `min-height: 44px` on `.dialog :global(input:not(…))`, whose

@@ -163,17 +163,16 @@
     height: 34px;
     padding: 0 var(--sp-2) 0 10px;
     border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    border: 1px solid var(--hairline);
+    background: var(--field);
     color: var(--text-muted);
     cursor: text;
     transition:
-      border-color var(--dur-quick) ease,
+      box-shadow var(--dur-quick) ease,
       background var(--dur-quick) ease;
   }
   .box:focus-within {
-    border-color: var(--accent);
-    background: var(--bg-elevated);
+    box-shadow: var(--field-ring);
+    background: var(--field-hover);
   }
   .box input {
     flex: 1;
@@ -291,9 +290,7 @@
     gap: var(--sp-3);
     /* The kit's search field: its radius, flat (docs/SETTINGS-DESIGN.md). */
     border-radius: var(--radius-md);
-    background: var(--bg-input);
-    border-color: var(--border);
-    box-shadow: none;
+    background: var(--field);
   }
   .set-search.hero .box input,
   .set-search.page .box input {

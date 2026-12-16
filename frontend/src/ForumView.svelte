@@ -1357,15 +1357,14 @@
     padding: 0 10px;
     height: 32px;
     border-radius: var(--radius-md);
-    background: var(--bg-input);
-    border: 1px solid var(--border);
+    background: var(--field);
     color: var(--text-muted);
     transition:
-      border-color var(--dur-standard) ease,
+      box-shadow var(--dur-standard) ease,
       background var(--dur-standard) ease;
   }
   .find:focus-within {
-    border-color: var(--accent-hover);
+    box-shadow: var(--field-ring);
   }
   .find input {
     flex: 1;

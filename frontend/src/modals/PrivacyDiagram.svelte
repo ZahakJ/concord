@@ -34,15 +34,12 @@
 <style>
   .pd {
     margin: 0;
-    padding: var(--sp-4) var(--sp-5) var(--sp-4);
+    /* A drawing on the page, not a card on it. */
+    padding: var(--sp-2) 0 var(--sp-4);
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-lg);
-    background:
-      radial-gradient(80% 120% at 50% 0%, color-mix(in srgb, #2f86eb 12%, transparent), transparent 70%),
-      color-mix(in srgb, var(--bg-3) 30%, var(--bg-elevated));
+    border-bottom: 1px solid var(--hairline);
   }
   .art {
     display: grid;
@@ -64,10 +61,8 @@
     width: 40px;
     height: 40px;
     border-radius: var(--radius-md);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
+    background: var(--field);
     color: var(--text);
-    box-shadow: 0 4px 12px -6px color-mix(in srgb, #000 30%, transparent);
   }
   .lbl {
     font-size: var(--fs-tiny);
@@ -100,14 +95,14 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px 10px;
-    border-radius: 999px;
-    background: linear-gradient(160deg, color-mix(in srgb, #2f86eb 78%, #fff), #2f86eb);
-    color: #fff;
-    font-size: var(--fs-tiny);
+    /* The wire's label: words and a lock on the page's own ground, which
+       cuts the dotted line where they sit. No pill. */
+    padding: 0 var(--sp-2);
+    background: var(--bg-elevated);
+    color: color-mix(in srgb, #2f86eb 70%, var(--text));
+    font-size: var(--fs-small);
     font-weight: 650;
     white-space: nowrap;
-    box-shadow: 0 4px 14px -6px #2f86eb;
   }
   .rdv {
     grid-column: 1 / -1;
@@ -125,9 +120,6 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px 10px;
-    border-radius: 999px;
-    border: 1px dashed var(--border);
     color: var(--text-muted);
     font-size: var(--fs-tiny);
     text-align: center;
@@ -142,7 +134,7 @@
   }
   @media (max-width: 768px) {
     .pd {
-      padding: var(--sp-4) var(--sp-3);
+      padding: var(--sp-1) 0 var(--sp-3);
     }
     figcaption {
       text-align: start;

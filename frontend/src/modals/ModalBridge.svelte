@@ -8,8 +8,9 @@
   import { S, activeGuild, flash, memberByFpr, refreshBridge } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
-  import { chipFor, stateLine, ago } from "../lib/bridgechip.js";
+  import { chipFor, stateLine, ago, rowStateText, mirrorSummary } from "../lib/bridgechip.js";
   import BridgeWizard from "./BridgeWizard.svelte";
+  import Select from "../Select.svelte";
 
   let { onClose } = $props();
 
@@ -54,15 +55,38 @@
   const setAuto = (auto) => act(() => api.setBridgeAuto(guild.id, auto), "", "Couldn't change it");
   // Re-check this channel (4.5): the bridge reads it again from the time
   // chosen and sets right what changed on Discord while nobody listened.
-  let rechecking = $state(""); // channel whose range is being chosen
+  //
+  // One action for the page, not a link on every row: it opens a line that
+  // asks which channel (every channel, by default) and how far back.
+  let rechecking = $state(false); // the re-check line is open
+  let recheckWhich = $state(""); // a channel id, or "" for every channel
   let recheckDays = $state(30);
-  const recheck = (r) =>
-    act(
-      () => api.recheckBridgeRoom(guild.id, r.channel, Number(recheckDays)),
-      `#${channelName(r.channel)} will be re-checked`,
+  const canRecheck = (r) => r.mode !== "ended";
+  const RECHECK_SPANS = [
+    { value: 7, label: "the last week" },
+    { value: 30, label: "the last month" },
+    { value: 90, label: "the last 3 months" },
+    { value: 365, label: "the last year" },
+  ];
+  const AUTO_CHOICES = [
+    { value: "public", label: "Mirror automatically", sub: "Public ones are mirrored as they appear." },
+    { value: "ask", label: "Ask me", sub: "They are listed here until you answer." },
+    { value: "never", label: "Ignore", sub: "Nothing made later is mirrored." },
+  ];
+  const recheck = () => {
+    const which = rooms.filter((r) => canRecheck(r) && (!recheckWhich || r.channel === recheckWhich));
+    const days = Number(recheckDays);
+    return act(
+      async () => {
+        for (const r of which) await api.recheckBridgeRoom(guild.id, r.channel, days);
+      },
+      which.length === 1 ? `#${channelName(which[0].channel)} will be re-checked` : `${which.length} channels will be re-checked`,
       "Couldn't ask for a re-check",
-    ).then(() => (rechecking = ""));
+    ).then(() => (rechecking = false));
+  };
   const recheckAsked = (r) => r.recheckAt && now - r.recheckAt * 1000 < 3600_000;
+  const chips = $derived(rooms.map((r) => chipFor(policy, status, r.channel, now, ownerName)));
+  const summary = $derived(mirrorSummary(chips.map((c) => c?.kind || "ended")));
   const adopt = (n, mirror) =>
     act(() => api.adoptBridgeRoom(guild.id, n.remote, mirror), mirror ? `#${n.name} is mirrored` : "", "Couldn't answer");
 
@@ -167,10 +191,14 @@
       <ul class="rows">
         {#each fresh as n (n.remote)}
           <li>
-            <span class="name"># {n.name}</span>
-            {#if n.kind === "forum"}<span class="tag kind">Forum{n.tags?.length ? ` · ${n.tags.length} tags` : ""}</span>{/if}
-            {#if n.private}<span class="tag">Private on Discord</span>{/if}
-            <span class="grow"></span>
+            <span class="what">
+              <span class="name"><span class="hash" aria-hidden="true">#</span>{n.name}</span>
+              {#if n.kind === "forum" || n.private}
+                <span class="cap">
+                  {#if n.kind === "forum"}Forum{n.tags?.length ? ` · ${n.tags.length} tags` : ""}{/if}{#if n.kind === "forum" && n.private}{" · "}{/if}{#if n.private}Private on Discord: only some roles see it there, so here only you will until you open it up{/if}
+                </span>
+              {/if}
+            </span>
             <button class="primary" disabled={busy} onclick={() => adopt(n, true)}>Mirror</button>
             <button disabled={busy} onclick={() => adopt(n, false)}>Skip</button>
           </li>
@@ -178,53 +206,63 @@
       </ul>
     {/if}
 
-    <h3>Channels</h3>
+    <div class="sec">
+      <h3>Channels</h3>
+      <span class="sum" data-mirror-summary>{summary}</span>
+      {#if owner && policy.state !== "off" && rooms.some(canRecheck) && !rechecking}
+        <button class="link" disabled={busy} onclick={() => ((recheckWhich = ""), (rechecking = true))}>Re-check…</button>
+      {/if}
+    </div>
+    {#if rechecking}
+      <div class="recheck">
+        <span class="say">Read again from Discord and apply the deletes, edits, reactions and pins made there.</span>
+        <div class="choose">
+          <Select
+            label="Which channel"
+            value={recheckWhich}
+            onPick={(v) => (recheckWhich = v)}
+            options={[{ value: "", label: "Every channel" }, ...rooms.filter(canRecheck).map((r) => ({ value: r.channel, label: `# ${channelName(r.channel)}` }))]}
+          />
+          <Select label="How far back" value={recheckDays} onPick={(v) => (recheckDays = v)} options={RECHECK_SPANS} />
+        </div>
+        <div class="go">
+          <button disabled={busy} onclick={() => (rechecking = false)}>Cancel</button>
+          <button class="primary" disabled={busy} onclick={recheck}>Re-check</button>
+        </div>
+      </div>
+    {/if}
     <ul class="rows">
-      {#each rooms as r (r.channel)}
-        {@const c = chipFor(policy, status, r.channel, now, ownerName)}
+      {#each rooms as r, i (r.channel)}
+        {@const c = chips[i]}
         {@const rs = status?.rooms?.[r.channel]}
+        {@const words = rowStateText(c)}
         <li>
-          <span class="name"># {channelName(r.channel)}</span>
+          <span class="name"><span class="hash" aria-hidden="true">#</span>{channelName(r.channel)}</span>
           <span class="grow"></span>
-          {#if recheckAsked(r)}<span class="muted small">Re-check asked</span>
-          {:else if rs?.last}<span class="muted small">{ago(now - rs.last * 1000)} ago</span>{/if}
-          {#if c}<span class="state {c.kind}" title={c.tip}><span class="dot" aria-hidden="true"></span>{c.label}</span>{/if}
-          {#if owner && policy.state !== "off" && r.mode !== "ended" && rechecking !== r.channel}
-            <button class="quiet" disabled={busy} onclick={() => (rechecking = r.channel)}>Re-check…</button>
-          {/if}
+          <span class="st {c?.kind || ''}" title={c?.tip}>
+            {#if words}<span class="words">{words}</span>{/if}
+            {#if recheckAsked(r)}<span class="when">Re-check asked</span>
+            {:else if rs?.last}<span class="when">{ago(now - rs.last * 1000)} ago</span>{/if}
+            {#if c}<span class="dot" aria-hidden="true"></span><span class="sr-only">{c.label}</span>{/if}
+          </span>
         </li>
-        {#if rechecking === r.channel}
-          <li class="recheck">
-            <span class="muted small explain"
-              >Read #{channelName(r.channel)} again from Discord and apply the deletes, edits, reactions and pins made there over</span
-            >
-            <select bind:value={recheckDays} disabled={busy} aria-label="How far back">
-              <option value={7}>the last week</option>
-              <option value={30}>the last month</option>
-              <option value={90}>the last 3 months</option>
-              <option value={365}>the last year</option>
-            </select>
-            <span class="grow"></span>
-            <button class="primary" disabled={busy} onclick={() => recheck(r)}>Re-check</button>
-            <button disabled={busy} onclick={() => (rechecking = "")}>Cancel</button>
-          </li>
-        {/if}
       {/each}
     </ul>
 
     {#if owner && policy.state !== "off"}
-      <label class="field inline">
-        <span>New Discord channels</span>
-        <select value={policy.auto} disabled={busy} onchange={(e) => setAuto(e.currentTarget.value)}>
-          <option value="public">Mirror automatically</option>
-          <option value="ask">Ask me</option>
-          <option value="never">Ignore</option>
-        </select>
-      </label>
+      <div class="setting">
+        <span class="s-text">
+          <span class="s-title">Channels made on Discord later</span>
+        </span>
+        <Select plain label="Channels made on Discord later" value={policy.auto} disabled={busy} onPick={(v) => v !== policy.auto && setAuto(v)} options={AUTO_CHOICES} />
+      </div>
       {#if runsHere && host.problem !== "token-invalid" && !replacing}
-        <div class="field inline">
-          <span>Bot token{#if host.last4}{" "}<span class="muted">ending {host.last4.replace("…", "")}</span>{/if}</span>
-          <button class="quiet" onclick={() => (replacing = true)}>Replace…</button>
+        <div class="setting">
+          <span class="s-text">
+            <span class="s-title">Bot token</span>
+            {#if host.last4}<span class="cap">Ends in {host.last4.replace("…", "")}. Kept by the bridge on this computer.</span>{/if}
+          </span>
+          <button class="link" onclick={() => (replacing = true)}>Replace</button>
         </div>
       {/if}
     {/if}
@@ -313,6 +351,27 @@
     justify-content: flex-end;
     margin-top: var(--sp-3);
   }
+  .sec {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    margin: var(--sp-4) 0 var(--sp-1);
+  }
+  .sec h3 {
+    margin: 0;
+  }
+  /* The page's summary: how many channels, and how many in each state. */
+  .sum {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  button.link {
+    font-size: var(--fs-compact);
+    font-weight: 600;
+  }
   .rows {
     list-style: none;
     margin: 0;
@@ -323,89 +382,159 @@
     align-items: center;
     gap: var(--sp-2);
     min-height: 36px;
-    border-top: 1px solid var(--border);
+    padding-block: var(--sp-1);
   }
-  .pick {
+  .rows li + li {
+    border-top: 1px solid var(--hairline);
+  }
+  .what {
+    flex: 1;
+    min-width: 0;
     display: flex;
-    align-items: center;
-    gap: var(--sp-2);
+    flex-direction: column;
+    gap: 1px;
   }
   .name {
-    font-weight: 600;
+    font-weight: 500;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .tag {
+  .hash {
+    margin-inline-end: 6px;
+    color: var(--text-faint);
+    font-weight: 400;
+  }
+  .cap {
     font-size: var(--fs-small);
-    padding: 1px 7px;
-    border-radius: 999px;
-    color: var(--warn-text);
-    background: color-mix(in srgb, var(--warn) 14%, transparent);
-  }
-  .tag.kind {
+    line-height: 1.45;
     color: var(--text-muted);
-    background: color-mix(in srgb, var(--text-muted) 12%, transparent);
   }
-  button.quiet {
-    background: transparent;
-    border-color: transparent;
-    color: var(--text-muted);
+  /* A row's state: words only when it is not simply live, when it last
+     heard from Discord, then the dot, all at the trailing edge and all
+     quiet. No pill. */
+  .st {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
     font-size: var(--fs-small);
-    padding: 2px var(--sp-2);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
-  button.quiet:hover:not(:disabled) {
+  .st .words {
     color: var(--text);
-    background: color-mix(in srgb, var(--text-muted) 12%, transparent);
   }
-  .rows li.recheck .explain {
-    flex-basis: 100%;
+  .st.waiting .words,
+  .st.problem .words {
+    color: var(--warn-text);
   }
-  .rows li.recheck {
-    flex-wrap: wrap;
-    padding: var(--sp-2);
-    border-top: none;
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--accent) 6%, transparent);
+  .st .dot {
+    color: var(--text-faint);
   }
-  .field {
+  .st.live .dot,
+  .st.bridged .dot {
+    color: var(--presence-on, var(--ok));
+  }
+  .st.catching .dot {
+    color: var(--accent-hover);
+  }
+  .st.waiting .dot,
+  .st.problem .dot {
+    color: var(--warn);
+  }
+  .st.offline .dot,
+  .st.ended .dot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px currentColor;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* The re-check line: what it does, which channel, how far back. */
+  .recheck {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-2) 0 var(--sp-3);
+    border-bottom: 1px solid var(--hairline);
+  }
+  .recheck .say {
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+  }
+  .choose {
     display: grid;
-    gap: var(--sp-1);
-    margin: 10px 0;
-    font-size: var(--fs-ui);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--sp-2);
   }
-  .field.inline {
+  .go {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+  /* A setting under the list: its name (and a caption) at the leading edge,
+     its value or its one action as words at the trailing one. */
+  .setting {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: var(--sp-4);
+    min-height: 48px;
+    border-top: 1px solid var(--hairline);
+  }
+  .rows + .setting {
     margin-top: var(--sp-4);
   }
+  .s-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .s-title {
+    font-size: var(--fs-ui);
+    font-weight: 500;
+  }
+  /* The header's own state, beside the server's name: a dot and words. */
   .state {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 1px 9px 1px 7px;
-    border-radius: 999px;
     font-size: var(--fs-small);
     font-weight: 600;
     color: var(--text-muted);
-    background: color-mix(in srgb, var(--text-muted) 12%, transparent);
   }
   .dot {
+    flex: none;
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: currentColor;
   }
+  .state.live .dot,
+  .state.bridged .dot {
+    color: var(--presence-on, var(--ok));
+  }
   .state.live,
   .state.bridged {
-    color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 14%, transparent);
+    color: var(--text);
   }
   .state.waiting,
   .state.problem {
     color: var(--warn-text);
-    background: color-mix(in srgb, var(--warn) 16%, transparent);
   }
   .state.offline .dot {
     background: transparent;
     box-shadow: inset 0 0 0 1.5px currentColor;
+  }
+  :global(:root[data-phone]) .choose {
+    grid-template-columns: minmax(0, 1fr);
   }
 </style>

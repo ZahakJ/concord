@@ -1637,20 +1637,15 @@
     /* The standard field (app.css input/textarea): the field fill, an edge
        that says "type here", the accent edge and halo on focus. It used to be
        a grey well on a white dialog, unlike every other field in the app. */
-    background: var(--bg-input);
-    border: 1px solid var(--border-strong);
+    background: var(--field);
     border-radius: var(--radius-md);
-    transition:
-      border-color var(--dur-standard) ease,
-      box-shadow var(--dur-standard) ease;
+    transition: box-shadow var(--dur-standard) ease;
   }
   .edit.focused {
-    border-color: var(--accent-hover);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-hover) 22%, transparent);
+    box-shadow: var(--field-ring);
   }
   .edit.dropping {
-    border-color: var(--accent);
-    border-style: dashed;
+    box-shadow: inset 0 0 0 2px var(--accent);
   }
   .draft {
     flex: 1;

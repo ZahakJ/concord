@@ -18,6 +18,8 @@ for (const viewport of ["desktop", "phone"]) {
           .filter((n) => n.nodeType === Node.TEXT_NODE)
           .map((n) => n.textContent)
           .join("")
+          // The word joiner that keeps the dot on the label's line is not a word.
+          .replace(/\u2060/g, "")
           .trim(),
         text: g.textContent,
       })),

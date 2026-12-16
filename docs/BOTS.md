@@ -382,6 +382,9 @@ Point `CONCORD_HOME` at its directory, give its passphrase in
 CONCORD_HOME=~/bots/ledger CONCORD_PASSPHRASE=… concord agent pair --adopt
 ```
 
+In the app, Add an agent has the choice "A bot I already run", which writes
+`--adopt` into the command it shows; Settings, Agents shows the command too.
+
 Approval is the same as for a new agent: the code, then the fingerprint
 compared and approved in the app. What is refused, and why:
 

@@ -6,9 +6,9 @@
   //     options={[{ value: "compact", label: "Compact" }, …]}
   //     onChange={(v) => setDensity(v)} />
   //
-  // The chosen segment is never told apart by colour alone: its thumb is
-  // lighter than the track in both themes (≥1.3:1), it carries a control-edge
-  // ring (--border-strong) and its label goes to full ink at 600.
+  // There is no track and no thumb: the options sit on the page as words, and
+  // the chosen one is told apart by ink, weight and a rule under it (never by
+  // colour alone, never by a box inside a box). lib/flat.test.mjs holds that.
   //
   // It is a radio group: one Tab stop (the chosen segment), arrow keys move
   // AND choose, Home/End jump to the ends — the behaviour of the native
@@ -59,20 +59,19 @@
   .seg {
     display: inline-flex;
     flex: none;
-    gap: 2px;
+    gap: var(--sp-4);
     height: 32px;
-    padding: 2px;
-    border-radius: calc(var(--radius-sm) + 2px);
-    background: var(--bg-3);
   }
   .seg.sm {
     height: 28px;
+    gap: var(--sp-3);
   }
   button {
+    position: relative;
     display: grid;
     place-items: center;
-    padding: 0 var(--sp-3);
-    border-radius: var(--radius-sm);
+    padding: 0 2px;
+    border-radius: 0;
     background: transparent;
     color: var(--text-muted);
     font-size: var(--fs-compact);
@@ -80,7 +79,6 @@
     white-space: nowrap;
   }
   .seg.sm button {
-    padding: 0 10px;
     font-size: var(--fs-small);
   }
   @media (pointer: fine) {
@@ -88,23 +86,33 @@
       color: var(--text);
     }
   }
-  /* Lighter than the track in BOTH themes: a white step over the dark track
-     (and over any pack's), plain white over the paper theme's. */
   button.on {
-    background: color-mix(in srgb, var(--bg-3), white 8%);
     color: var(--text);
     font-weight: 600;
-    box-shadow: inset 0 0 0 1px var(--border-strong);
   }
-  :global(:root[data-theme="light"][data-ground="light"]) button.on {
-    background: #fff;
+  /* The rule under the chosen word: as wide as the word, in the accent. */
+  button.on::after {
+    content: "";
+    position: absolute;
+    inset-inline: 2px;
+    bottom: 2px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent-hover);
+  }
+  button:disabled {
+    opacity: 0.45;
   }
   button:focus-visible {
-    outline-offset: 0;
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
   }
   @media (pointer: coarse), (max-width: 768px) {
     .seg {
       height: 40px;
+    }
+    button.on::after {
+      bottom: 5px;
     }
   }
 </style>

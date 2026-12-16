@@ -7,6 +7,7 @@
   import Banner from "../Banner.svelte";
   import BannerStudio from "../BannerStudio.svelte";
   import GameShelf from "../GameShelf.svelte";
+  import OptionRows from "../lib/kit/OptionRows.svelte";
   import { api } from "../lib/api.js";
   import { haptic } from "../lib/touch.js";
   import { S, flash } from "../lib/state.svelte.js";
@@ -433,19 +434,12 @@
   </label>
   <div class="field">
     <span class="muted">Availability</span>
-    <div class="presence-row">
-      {#each PRESENCES as pr (pr.id)}
-        <button
-          type="button"
-          class="presence"
-          class:sel={presence === pr.id}
-          onclick={() => (presence = pr.id)}
-        >
-          <span class="pdot" style="background:{pr.dot}"></span>
-          {pr.label}
-        </button>
-      {/each}
-    </div>
+    <OptionRows
+      label="Availability"
+      value={presence}
+      options={PRESENCES.map((pr) => ({ value: pr.id, label: pr.label, dot: pr.dot }))}
+      onChange={(v) => (presence = v)}
+    />
   </div>
   <label class="field">
     <span class="muted">Status</span>
@@ -507,7 +501,7 @@
     <p class="tiny muted">No year, ever. Your guilds see it on the day.</p>
   </div>
   <div class="field">
-    <span class="muted">Fallback emoji (used when no picture)</span>
+    <span class="muted">Shown when you have no picture</span>
     <div class="emoji-row">
       <button class="emoji" class:sel={emoji === ""} onclick={() => (emoji = "")} title="Use initials">Aa</button>
       {#each EMOJIS as e (e)}
@@ -560,7 +554,7 @@
   </div>
 
   <div class="field verify-info">
-    <span class="muted">Your identity fingerprint (others verify you with this):</span>
+    <span class="muted">Your fingerprint (others verify you with it)</span>
     <button class="fpr mono" onclick={copyFingerprint} title="Copy fingerprint">
       {fprGroups}
       <span class="fpr-hint">{fprCopied ? "Copied" : S.isMobile ? "Tap to copy" : "Click to copy"}</span>
@@ -653,7 +647,6 @@
   .theme-preview {
     height: 34px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
     margin-bottom: 6px;
   }
   .theme-row {
@@ -792,13 +785,17 @@
     flex-wrap: wrap;
     gap: var(--sp-1);
   }
+  /* No box round each face: the grid is the faces, and the chosen one sits
+     on a disc of the accent. */
   .emoji {
-    background: var(--bg-input);
-    border: 1px solid var(--border);
+    background: transparent;
+    border: 0;
     padding: var(--sp-1) var(--sp-2);
-    font-size: 16px;
-    border-radius: var(--radius-sm);
-    color: var(--text);
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 18px;
+    border-radius: 999px;
+    color: var(--text-muted);
     transition: transform var(--dur-standard) var(--ease-spring);
   }
   /* The sheet's touch floor made these 44 tall but left them ~32 wide, so
@@ -819,8 +816,8 @@
     transform: scale(1.12);
   }
   .emoji.sel {
-    border-color: var(--accent);
     background: var(--accent-soft);
+    color: var(--text);
     animation: sel-pop 0.25s var(--ease-spring);
   }
   @keyframes sel-pop {
@@ -834,50 +831,6 @@
   }
   :global(:root[data-motion="reduced"]) .emoji.sel {
     animation: none;
-  }
-  .presence-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  /* Four chips of unequal width wrap 3+1, orphaning "Invisible" on a line of
-     its own. A 2×2 grid holds all four and reads as one control. */
-  @media (max-width: 768px) {
-    .presence-row {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-    }
-  }
-  .presence {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    font-size: var(--fs-small);
-    background: var(--bg-input);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    color: var(--text-muted);
-    transition:
-      border-color var(--dur-standard) ease,
-      background var(--dur-standard) ease,
-      color var(--dur-standard) ease;
-  }
-  .presence.sel {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--text);
-    animation: sel-pop 0.25s var(--ease-spring);
-  }
-  :global(:root[data-motion="reduced"]) .presence,
-  :global(:root[data-motion="reduced"]) .presence.sel {
-    transition: none;
-    animation: none;
-  }
-  .pdot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
   }
   textarea {
     resize: vertical;
@@ -952,15 +905,15 @@
     line-height: 1.6;
     word-break: normal;
     overflow-wrap: break-word;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
+    background: transparent;
+    border: 0;
     color: var(--text);
-    padding: 8px 10px;
+    padding: 2px 0;
     border-radius: var(--radius-sm);
   }
-  .fpr:hover,
-  .fpr:active {
-    border-color: var(--accent);
+  .fpr:hover .fpr-hint,
+  .fpr:active .fpr-hint {
+    color: var(--accent-hover);
   }
   .fpr-hint {
     display: block;

@@ -24,11 +24,10 @@
     gap: var(--sp-2);
     min-block-size: 48px;
     padding-inline: var(--sp-3) var(--sp-1);
-    background: var(--bg-input);
-    border: 1px solid var(--border);
+    background: var(--field);
     border-radius: var(--radius-md);
     color: var(--text-faint);
-    transition: border-color var(--dur-standard) ease;
+    transition: box-shadow var(--dur-standard) ease;
   }
   :global(:root:not([data-phone])) .k-search {
     min-block-size: 34px;
@@ -37,7 +36,7 @@
 
 
   .k-search:focus-within {
-    border-color: var(--accent-hover);
+    box-shadow: var(--field-ring);
   }
   .k-search input {
     flex: 1;
