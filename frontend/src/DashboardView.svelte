@@ -20,7 +20,12 @@
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
 
-  let { channel } = $props();
+  // `overlay`: the same grid over any text channel, opened from the header's
+  // panels button (PanelsButton). It draws every panel in the channel, by
+  // Sent, since nobody curated this channel as a wall; the timeline is still
+  // under it, so there is no empty state, footer or New panel tile, and
+  // nothing here switches the channel's view.
+  let { channel, overlay = false } = $props();
   const channelId = $derived(channel?.id || "");
 
   let panels = $state([]);
@@ -32,9 +37,9 @@
     const n = ++seq;
     if (!ch) return;
     try {
-      const got = await api.dashboardPanels(ch);
+      const got = overlay ? await api.channelPanels(ch) : await api.dashboardPanels(ch);
       if (n !== seq || ch !== channelId) return;
-      panels = got || [];
+      panels = overlay ? [...(got || [])].sort((a, b) => a.sent - b.sent || (a.id < b.id ? -1 : 1)) : got || [];
     } catch {
       if (n !== seq) return;
       panels = [];
@@ -85,7 +90,7 @@
     const fresh = (S.messages || []).some(
       (m) => m.channelId === channelId && m.sender === me && !m.deleted && !m.kind && !isPanelAnchor(m) && new Date(m.sent).getTime() > t0,
     );
-    if (fresh) untrack(() => setTimeline(channelId, true));
+    if (fresh && !overlay) untrack(() => setTimeline(channelId, true));
   });
 
   let offPanel, offGuild;
@@ -119,13 +124,21 @@
   const toTimeline = () => setTimeline(channelId, true);
 </script>
 
-<section class="dash" class:phone={S.isMobile} aria-label="Dashboard of #{channel?.name || ''}" data-testid="dashboard">
+<section
+  class="dash"
+  class:phone={S.isMobile}
+  class:overlay
+  aria-label="{overlay ? 'Panels in' : 'Dashboard of'} #{channel?.name || ''}"
+  data-testid={overlay ? "panels-overlay" : "dashboard"}
+>
   {#if !loaded}
     <div class="grid" aria-hidden="true">
       {#each [0, 1, 2] as i (i)}
         <div class="tile skel"><i></i><b></b><b></b><b></b></div>
       {/each}
     </div>
+  {:else if panels.length === 0 && overlay}
+    <p class="none">No panels in #{channel?.name} now.</p>
   {:else if panels.length === 0}
     <div class="empty-wrap">
       <EmptyState
@@ -184,14 +197,14 @@
           {/if}
         </div>
       {/each}
-      {#if canAdd}
+      {#if canAdd && !overlay}
         <button class="cell add" onclick={newPanel}>
           <Icon name="plus" size={16} />
           <span>New panel</span>
         </button>
       {/if}
     </div>
-    {#if hidden > 0}
+    {#if hidden > 0 && !overlay}
       <button class="foot" onclick={toTimeline}>
         <Icon name="list" size={13} />
         <span>{hidden === 1 ? "1 message" : `${hidden} messages`} in the timeline</span>
@@ -240,6 +253,14 @@
     .tile {
       grid-column: span 4;
     }
+  }
+  .none {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--fs-ui);
+  }
+  .overlay.phone {
+    padding: 0 0 var(--sp-4);
   }
   .phone .grid {
     gap: var(--sp-2);
