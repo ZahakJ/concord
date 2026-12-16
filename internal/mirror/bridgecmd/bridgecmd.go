@@ -51,6 +51,7 @@ func Run(args []string, env Env) error {
 	if err != nil {
 		return err
 	}
+	log.SetOutput(RedactWriter{logTo(dataDir)})
 	pass, err := env.Pass()
 	if err != nil {
 		return err

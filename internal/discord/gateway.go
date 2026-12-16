@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -170,7 +171,38 @@ func (c *Client) Stream(ctx context.Context, intents Intents, sink func(Event), 
 	if gap == nil {
 		gap = func() {}
 	}
-	g := &gateway{c: c, intents: intents, sink: sink, gap: gap}
+	// The read loop never waits on the caller: events go through a queue to
+	// a goroutine of their own, and a gap is called on one of its own. A
+	// sink that stalls would otherwise hold the read loop, whose heartbeat
+	// then closes the socket as a zombie while the loop, still inside the
+	// sink, never returns to connect again: the process runs and nothing
+	// arrives. A queue that fills is dropped for a gap, which the caller
+	// fills from REST.
+	q := make(chan Event, eventQueue)
+	defer close(q)
+	go func() {
+		for e := range q {
+			sink(e)
+		}
+	}()
+	var gapping atomic.Bool
+	asyncGap := func() {
+		if gapping.CompareAndSwap(false, true) {
+			go func() {
+				defer gapping.Store(false)
+				gap()
+			}()
+		}
+	}
+	queued := func(e Event) {
+		select {
+		case q <- e:
+		default:
+			c.log("discord: gateway: the event queue is full; asking for a catch-up")
+			asyncGap()
+		}
+	}
+	g := &gateway{c: c, intents: intents, sink: queued, gap: asyncGap}
 	attempt := 0
 	resumeFails := 0
 	for {
@@ -344,6 +376,9 @@ func (g *gateway) connect(ctx context.Context) (ok bool, err error) {
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(readFor))
 		f, err := s.read()
+		if err == nil {
+			c.heard.Store(time.Now().UnixNano())
+		}
 		if err != nil {
 			select {
 			case herr := <-hbErr:
@@ -418,6 +453,20 @@ func (g *gateway) connect(ctx context.Context) (ok bool, err error) {
 		}
 	}
 }
+
+// GatewayHeard is when the gateway last read anything from Discord: zero
+// before the first frame. A live connection hears an ACK every heartbeat
+// interval (about 41 seconds), so an old time means no live events arrive,
+// whatever else this process is doing.
+func (c *Client) GatewayHeard() time.Time {
+	if n := c.heard.Load(); n > 0 {
+		return time.Unix(0, n)
+	}
+	return time.Time{}
+}
+
+// eventQueue bounds the events waiting for the caller's sink.
+const eventQueue = 4096
 
 // dropSession forgets the session, so the next connection identifies.
 func (g *gateway) dropSession() {

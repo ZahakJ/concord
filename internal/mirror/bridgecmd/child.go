@@ -30,7 +30,9 @@ import (
 
 // RunChild runs the child until stdin closes. It returns the exit status.
 func RunChild(env Env) int {
-	log.SetOutput(RedactWriter{os.Stderr})
+	// The app drops this process's stderr; the log is also kept in the
+	// bridge's own directory, redacted and size-capped (logfile.go).
+	log.SetOutput(RedactWriter{logTo(os.Getenv("CONCORD_HOME"))})
 	err := runChild(env, os.Stdin, os.Stdout)
 	switch {
 	case err == nil, errors.Is(err, context.Canceled):

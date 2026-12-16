@@ -247,3 +247,53 @@ func TestGatewayRefusesAForeignHost(t *testing.T) {
 		t.Fatal("the client sent frames to a host it should have refused")
 	}
 }
+
+// GatewayHeard says when Discord last said anything on the gateway: zero
+// before it connects, and moving with every heartbeat ACK after, so the
+// bridge can tell a live connection from a process that merely runs.
+func TestGatewayHeardMoves(t *testing.T) {
+	w := newWorld(t)
+	if !w.c.GatewayHeard().IsZero() {
+		t.Fatal("heard before connecting")
+	}
+	w.f.SetHeartbeat(100 * time.Millisecond)
+	w.stream(t)
+	waitConnected(t, w)
+	waitFor(t, "a frame heard", func() bool { return !w.c.GatewayHeard().IsZero() })
+	first := w.c.GatewayHeard()
+	waitFor(t, "an ACK heard later", func() bool { return w.c.GatewayHeard().After(first) })
+}
+
+// A sink that stalls does not hold the gateway: heartbeats are still read
+// and answered, the connection stays, and Stream still returns when told.
+// Before, the read loop sat inside the stalled sink while the heartbeat
+// closed the socket, and nothing arrived again (16 December 2026).
+func TestGatewayStalledSinkKeepsConnection(t *testing.T) {
+	w := newWorld(t)
+	w.f.SetHeartbeat(100 * time.Millisecond)
+	stall := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- w.c.Stream(ctx, BridgeIntents, func(e Event) {
+			if e.Type == "MESSAGE_CREATE" {
+				<-stall
+			}
+		}, nil)
+	}()
+	waitConnected(t, w)
+	dispatch(w, "1500000000000000001", "this one stalls the sink")
+	time.Sleep(50 * time.Millisecond)
+	at := w.c.GatewayHeard()
+	waitFor(t, "ACKs heard with the sink stalled", func() bool { return w.c.GatewayHeard().Sub(at) > 300*time.Millisecond })
+	if ids, _ := w.f.Counts(); ids != 1 {
+		t.Fatalf("%d identifies: the connection was lost", ids)
+	}
+	cancel()
+	close(stall)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stream did not return")
+	}
+}

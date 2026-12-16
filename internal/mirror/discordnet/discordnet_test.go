@@ -35,6 +35,7 @@ type fakeClient struct {
 	thread   map[string]discord.Channel
 	// The bot: its display name, avatar hash and About me.
 	botName, botAvatar, about string
+	heard    time.Time
 }
 
 func (f *fakeClient) Message(_ context.Context, ch, id string) (*discord.Message, error) {
@@ -49,6 +50,8 @@ func (f *fakeClient) Message(_ context.Context, ch, id string) (*discord.Message
 func (f *fakeClient) GuildRoles(context.Context, string) ([]discord.Role, error) {
 	return f.roles, f.rolesErr
 }
+
+func (f *fakeClient) GatewayHeard() time.Time { return f.heard }
 
 func (f *fakeClient) Me(context.Context) (*discord.User, error) {
 	return &discord.User{ID: selfID, Username: "bridge", GlobalName: f.botName, Avatar: f.botAvatar, Bot: true}, nil

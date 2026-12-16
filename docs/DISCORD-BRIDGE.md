@@ -533,6 +533,28 @@ receive it by sync when they connect, as with any member's messages.
 
 ## 5. Catching up
 
+
+**As built after 16 December 2026.** Benzene's bridge ran for an hour with
+its status saying live while no Discord event arrived: the process was up
+and REST answered, but no gateway connection existed, and its log went
+nowhere. Three changes:
+
+- *Live means Discord is talking.* The gateway records when it last read a
+  frame; a connection hears an ACK every heartbeat interval. With nothing
+  heard for three minutes the runner says `waiting` ("Discord isn't
+  answering the mirror"), starts the stream again, and reads every room over
+  REST each minute until the gateway hears again, so nothing waits on it.
+- *The read loop never waits on the runner.* Events go to the runner
+  through a queue on a goroutine of their own, and a full queue becomes a
+  catch-up. A stalled handler can no longer hold the read loop while the
+  heartbeat closes the socket underneath it.
+- *Re-check reads what is new*, not only what changed: the owner presses it
+  because something did not arrive.
+
+The bridge keeps its log in its own directory, `bridge.log` and the one
+before as `bridge.log.1`, 2 MiB each, the owner's alone, every line through
+the token redactor; the app that runs it as a child drops its stderr.
+
 ### 5.1 Three sizes of gap
 
 | Gap | Route |
