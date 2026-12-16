@@ -178,3 +178,38 @@ export function rowName(link, archiveName, currentName) {
   if (link?.look && currentName && currentName !== arc) return { name: currentName, importedAs: arc };
   return { name: arc, importedAs: "" };
 }
+
+// claimOffer is what an unclaimed persona's card offers its viewer. The
+// owner made the export, so his own persona is one tap ("self": claim and
+// confirm on basis self together, 2.5). A member is normally linked by the
+// personal invite they joined with; asking by code is for one who joined
+// without one ("code"). Anyone else is offered nothing.
+export function claimOffer({ isOwner, canClaim }) {
+  if (!canClaim) return "";
+  return isOwner ? "self" : "code";
+}
+
+// nextLine is the one plain sentence under a claim that says what happens
+// after the tap.
+export function nextLine({ offer, owner, guild, bridgeOn }) {
+  if (offer === "self") return "Your old messages show the link at once. Your name and picture stay as they are.";
+  const where = guild ? `${guild} on Discord` : "the old Discord guild";
+  if (bridgeOn) {
+    return `Next you get a short code. Post it in ${where} from the account that wrote these messages: the mirror checks who posted it, and ${owner} confirms.`;
+  }
+  return `Next you get a short code. Post it in ${where}, or send it to ${owner}, from the account that wrote these messages. ${owner} then confirms.`;
+}
+
+// linkSelf is the owner's one tap: his own claim on the persona, made now
+// unless one is already pending, and confirmed at once as his own. No code
+// and no post (2.5). Returns the claim id.
+export async function linkSelf(api, { guild, chronicle, author, me, pending = "" }) {
+  let claimId = pending;
+  if (!claimId) {
+    const res = await api.chronicleLinkClaim(guild, chronicle, author, "");
+    claimId = res?.claimId || "";
+    if (!claimId) throw new Error("The claim was not made.");
+  }
+  await api.chronicleLinkConfirm(guild, me, claimId, "self", "", "");
+  return claimId;
+}

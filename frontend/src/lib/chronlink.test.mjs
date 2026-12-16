@@ -12,6 +12,9 @@ import {
   linksByAuthor,
   confirmReady,
   rowName,
+  claimOffer,
+  nextLine,
+  linkSelf,
 } from "./chronlink.js";
 
 let fails = 0;
@@ -129,6 +132,44 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
   if (confirmReady({ basis: "bot", checked: false }).ok) throw new Error("bot without a check is ready");
   if (!confirmReady({ basis: "bot", checked: true }).ok) throw new Error("bot with a check is not ready");
   console.log("chronlink.js: the mirror's check reads as checked, not verified");
+}
+
+// The owner's own persona is one tap; a member's code flow is the way in for
+// one who joined without a personal invite; nobody else is offered a claim.
+{
+  ok(claimOffer({ isOwner: true, canClaim: true }) === "self", "the owner: This is me");
+  ok(claimOffer({ isOwner: false, canClaim: true }) === "code", "a member: the code flow");
+  ok(claimOffer({ isOwner: true, canClaim: false }) === "" && claimOffer({ isOwner: false, canClaim: false }) === "", "no claim, no offer");
+  const self = nextLine({ offer: "self", owner: "Avicenna", guild: "Benzene" });
+  ok(/at once/.test(self) && !/code/.test(self), `the owner's next line: ${self}`);
+  const code = nextLine({ offer: "code", owner: "Avicenna", guild: "Benzene", bridgeOn: false });
+  ok(/code/.test(code) && /Benzene on Discord/.test(code) && /Avicenna then confirms/.test(code), `a member's next line: ${code}`);
+  const mirror = nextLine({ offer: "code", owner: "Avicenna", guild: "Benzene", bridgeOn: true });
+  ok(/mirror checks who posted it/.test(mirror), `with the mirror: ${mirror}`);
+  for (const l of [self, code, mirror]) ok(!/server|verified/i.test(l), `no server, no verified: ${l}`);
+}
+
+// linkSelf: claim with no name, then confirm on basis self with nothing pasted;
+// a claim already pending is confirmed as it is, not made twice.
+{
+  const calls = [];
+  const fake = {
+    chronicleLinkClaim: async (...a) => (calls.push(["claim", ...a]), { claimId: "c1", code: "X" }),
+    chronicleLinkConfirm: async (...a) => calls.push(["confirm", ...a]),
+  };
+  const id = await linkSelf(fake, { guild: "g", chronicle: "ch", author: 3, me: "F" });
+  ok(id === "c1", "returns the claim");
+  ok(JSON.stringify(calls) === JSON.stringify([["claim", "g", "ch", 3, ""], ["confirm", "g", "F", "c1", "self", "", ""]]), `one claim, one self confirm: ${JSON.stringify(calls)}`);
+  calls.length = 0;
+  await linkSelf(fake, { guild: "g", chronicle: "ch", author: 3, me: "F", pending: "old" });
+  ok(calls.length === 1 && calls[0][0] === "confirm" && calls[0][3] === "old", "a pending claim is confirmed, not repeated");
+  let threw = false;
+  try {
+    await linkSelf({ chronicleLinkClaim: async () => ({}), chronicleLinkConfirm: async () => ok(false, "confirmed without a claim") }, { guild: "g", chronicle: "ch", author: 1, me: "F" });
+  } catch {
+    threw = true;
+  }
+  ok(threw, "no claim id, no confirm");
 }
 
 console.log(fails ? `chronlink.js: ${fails} FAILED` : "chronlink.js: all tests passed");

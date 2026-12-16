@@ -20,7 +20,7 @@
   import UnconfirmedMark from "./UnconfirmedMark.svelte";
   import { S, activeGuild, faceFor, flash, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
-  import { cardState, linkLine, lineText, postURL } from "./lib/chronlink.js";
+  import { cardState, claimOffer, linkLine, linkSelf, lineText, nextLine, postURL } from "./lib/chronlink.js";
 
   let { authorIx = -1, name = "", avatar = "", roles = [], nameColor = "", onClose = null, onClaim = null, framed = true } = $props();
   let el = $state(null);
@@ -57,10 +57,29 @@
   const member = $derived(cs.link ? faceFor(cs.link.member) : null);
   const line = $derived(cs.link ? linkLine(cs.link, member?.name || "a member", ownerName) : []);
   const seePost = $derived(cs.link ? postURL(cs.link.post) : "");
-  // The owner's pending claims on this persona.
-  const asks = $derived(isOwner ? (S.chronQueue || []).filter((q) => q.author === authorIx) : []);
+  // Members' pending claims on this persona, for the owner. His own is
+  // confirmed from the card itself.
+  const asks = $derived(isOwner ? (S.chronQueue || []).filter((q) => q.author === authorIx && !q.mine) : []);
   const hex = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : "");
   let busy = $state(false);
+
+  // 2.5: the owner's own persona is one tap. A member's way in is the
+  // personal invite; the code flow is for one who joined without it.
+  const offer = $derived(claimOffer({ isOwner, canClaim: !!cs.canClaim }));
+    async function claimSelf(pending = "") {
+    if (busy) return;
+    busy = true;
+    try {
+      await linkSelf(api, { guild: S.activeGuildId, chronicle: S.chronicle?.id || "", author: authorIx, me: viewer, pending });
+      await refreshChronLinks();
+      flash(`You are linked to ${name}`, "success");
+    } catch (err) {
+      flash(err);
+      await refreshChronLinks().catch(() => {});
+    } finally {
+      busy = false;
+    }
+  }
 
   function claim() {
     if (onClaim) return onClaim();
@@ -253,6 +272,14 @@
         {/if}
       </div>
     </div>
+  {:else if cs.state === "pending" && isOwner}
+    <!-- His own claim from before the one tap: confirmed as his own, no code. -->
+    <p class="sub">You asked to be linked to {name}.</p>
+    <div class="acts">
+      <button type="button" class="primary sm" disabled={busy} onclick={() => claimSelf(cs.pending.claimId)} data-testid="arc-self">This is me</button>
+      <button type="button" class="ghost danger sm" disabled={busy} onclick={() => withdraw(cs.pending.claimId, false)}>Withdraw</button>
+    </div>
+    <p class="hint" data-testid="arc-next">{nextLine({ offer: "self" })}</p>
   {:else if cs.state === "pending"}
     <div class="pending" data-testid="arc-pending">
       <p class="lead">You asked to be linked. Waiting for <strong>{ownerName}</strong>.</p>
@@ -281,14 +308,20 @@
       <p class="note" data-testid="arc-unlinked"><Icon name="info" size={12} /> Unlinked by {ownerName}</p>
       <p class="hint">{ownerName} can restore this link. Leave the persona to end it for good.</p>
     {/if}
-    {#if cs.canClaim || cs.note === "unlinked"}
+    {#if offer === "self"}
       <div class="acts">
-        {#if cs.canClaim}
-          <button type="button" class="primary sm" onclick={claim} data-testid="arc-claim">This was me</button>
-        {/if}
-        {#if cs.note === "unlinked"}
-          <button type="button" class="ghost danger sm" disabled={busy} onclick={() => withdraw(cs.noteClaim, true)}>Leave this persona</button>
-        {/if}
+        <button type="button" class="primary sm" disabled={busy} onclick={() => claimSelf()} data-testid="arc-self">This is me</button>
+      </div>
+      <p class="hint" data-testid="arc-next">{nextLine({ offer })}</p>
+    {:else if offer === "code"}
+      <p class="hint" data-testid="arc-invite-way">
+        If this was you, a personal invite from {ownerName} is the usual way in: it links these messages to you as you join.
+      </p>
+      <button type="button" class="link joined" onclick={claim} data-testid="arc-claim">Joined without an invite?</button>
+    {/if}
+    {#if cs.note === "unlinked"}
+      <div class="acts">
+        <button type="button" class="ghost danger sm" disabled={busy} onclick={() => withdraw(cs.noteClaim, true)}>Leave this persona</button>
       </div>
     {/if}
   {/if}
@@ -541,6 +574,15 @@
     font-size: var(--fs-small);
     line-height: 1.5;
     color: var(--text-faint);
+  }
+  /* The code flow, quiet: a member's way in is the personal invite. */
+  .joined {
+    align-self: flex-start;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: var(--border);
   }
   .hint strong {
     color: var(--text-muted);

@@ -21,7 +21,7 @@
   import Switch from "../Switch.svelte";
   import { S, activeGuild, faceFor, flash, refreshChronLinks, refreshChronicle, tintFor, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
-  import { codeMatch, confirmReady, lineText, linkLine, linkDate, parseMessageLink, postURL } from "../lib/chronlink.js";
+  import { codeMatch, confirmReady, lineText, linkLine, linkDate, linkSelf, parseMessageLink, postURL } from "../lib/chronlink.js";
   import { plural } from "../lib/plural.js";
 
   let { onClose } = $props();
@@ -110,6 +110,17 @@
       await api.chronicleLinkConfirm(S.activeGuildId, q.member, q.claimId, "bot", "", "");
       await refreshChronLinks();
       flash(`${q.memberName || "The member"} is linked to ${q.name}`, "success");
+    } catch (e) {
+      flash(e);
+    }
+  }
+
+  // His own request: one tap, confirmed as his own (2.5).
+  async function confirmSelf(q) {
+    try {
+      await linkSelf(api, { guild: S.activeGuildId, chronicle: S.chronicle?.id || "", author: q.author, me, pending: q.claimId });
+      await refreshChronLinks();
+      flash(`You are linked to ${q.name}`, "success");
     } catch (e) {
       flash(e);
     }
@@ -380,7 +391,6 @@
                 </div>
               </div>
               <div class="req-facts">
-                {#if q.discordTyped}<span class="fact"><span class="k">typed</span> @{q.discordTyped}</span>{/if}
                 {#if q.mapDiscordId}<span class="fact"><span class="k">export</span> <span class="mono">{q.mapDiscordId}</span>{q.mapDiscordName ? ` · ${q.mapDiscordName}` : ""}</span>{/if}
                 {#if !q.mine}<span class="fact"><span class="k">code</span> <span class="mono">{q.code}</span></span>{/if}
               </div>
@@ -393,7 +403,9 @@
               {/if}
               <div class="req-acts">
                 <button type="button" class="ghost" onclick={() => decline(q)}>Decline</button>
-                {#if q.checked && !q.warnings?.length}
+                {#if q.mine && !q.warnings?.length}
+                  <button type="button" class="primary" data-testid="confirm-self" onclick={() => confirmSelf(q)}>This is me</button>
+                {:else if q.checked && !q.warnings?.length}
                   <button type="button" class="quiet" onclick={() => openConfirm(q)}>Other basis…</button>
                   <button type="button" class="primary" data-testid="confirm-checked" onclick={() => confirmChecked(q)}>Confirm</button>
                 {:else}

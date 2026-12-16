@@ -13,7 +13,7 @@
   import ArchiveCard from "../ArchiveCard.svelte";
   import { S, activeGuild, faceFor, flash, refreshChronLinks, tintFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
-  import { cleanDiscordName, validDiscordName } from "../lib/chronlink.js";
+  import { linkSelf, nextLine } from "../lib/chronlink.js";
 
   let { onClose } = $props();
 
@@ -27,7 +27,6 @@
   // The ChronicleAuthorView on screen. A card that opened this dialog hands
   // over the persona's name and face, which are the archive's own.
   let picked = $state(start.author >= 0 && start.name ? { index: start.author, name: start.name, avatar: start.avatar || "" } : null);
-  let discord = $state("");
   let sending = $state(false);
   let err = $state("");
 
@@ -84,18 +83,39 @@
     step = "card";
   }
 
-  const nameOk = $derived(validDiscordName(discord));
+  const isOwner = $derived(!!g?.isOwner);
   // While a bridge mirrors Discord here, the claim can cover what this
   // account posts from now on; ticked, and the member's to untick.
   const bridgeOn = $derived(!!S.bridge?.policy && S.bridge.policy.state !== "off");
   let live = $state(true);
 
-  async function ask() {
-    if (!picked || sending || !nameOk) return;
+  // The owner's own persona (2.5): one tap, no code and no post.
+  async function askSelf() {
+    if (!picked || sending) return;
     sending = true;
     err = "";
     try {
-      const res = await api.chronicleLinkClaim(S.activeGuildId, S.chronicle?.id || "", picked.index, cleanDiscordName(discord));
+      const pending = mineByAuthor[picked.index]?.claimId || "";
+      await linkSelf(api, { guild: S.activeGuildId, chronicle: S.chronicle?.id || "", author: picked.index, me: S.identity?.fingerprint || "", pending });
+      await refreshChronLinks();
+      step = "card";
+      flash(`You are linked to ${picked.name}`, "success");
+    } catch (e) {
+      err = e?.message || String(e);
+    } finally {
+      sending = false;
+    }
+  }
+
+  async function ask() {
+    if (!picked || sending) return;
+    if (isOwner) return askSelf();
+    sending = true;
+    err = "";
+    try {
+      // No Discord name: the mirror, or the owner, checks the account that
+      // posts the code (2.14). The core still takes an empty one.
+      const res = await api.chronicleLinkClaim(S.activeGuildId, S.chronicle?.id || "", picked.index, "");
       // The live box (DISCORD-BRIDGE 8.5, 15.3): held on this device and
       // signed once the link exists.
       if (bridgeOn && res?.claimId) await api.chronicleLinkLiveIntent(S.activeGuildId, res.claimId, live).catch(() => {});
@@ -109,14 +129,19 @@
     }
   }
 
-  const title = $derived(step === "claim" ? "This was me" : step === "card" ? "Archived author" : "Link my Discord history");
+  const title = $derived(step === "claim" ? (isOwner ? "This is me" : "Joined without an invite") : step === "card" ? "Archived author" : "Link my Discord history");
 </script>
 
 <Modal {title} {onClose}>
   {#if step === "list"}
     <p class="lead">
-      Find the name you wrote under in {g?.name || "this guild"}'s archive. Linking shows the
-      archive's messages as yours, once {ownerName} confirms it. Your profile does not change.
+      {#if isOwner}
+        Find the name you wrote under in {g?.name || "this guild"}'s archive. Linking shows the
+        archive's messages as yours. Your profile does not change.
+      {:else}
+        A personal invite from {ownerName} is the usual way in: it links your old messages as you join.
+        Joined without one? Find the name you wrote under, and {ownerName} confirms it. Your profile does not change.
+      {/if}
     </p>
     <label class="search">
       <Icon name="search" size={14} />
@@ -140,6 +165,28 @@
       <button type="button" class="back link" onclick={() => (step = "list")}><Icon name="back" size={12} /> All authors</button>
     {/if}
     <ArchiveCard authorIx={picked.index} name={picked.name} avatar={picked.avatar} framed={false} onClaim={() => (step = "claim")} />
+  {:else if step === "claim" && picked && isOwner}
+    <div class="sheet">
+      <div class="persona">
+        <Avatar name={picked.name || "?"} image={picked.avatar || ""} color={tintFor(picked.name || "?")} size={56} />
+        <div class="pw">
+          <strong>{picked.name}</strong>
+          <span class="kicker"><Icon name="clock" size={11} /> As the archive has them</span>
+        </div>
+      </div>
+      <p class="consent" data-testid="claim-consent">
+        You made the export, so no code is needed. Members will see that you linked
+        <strong>{picked.name}</strong> to yourself.
+      </p>
+      <p class="hint" data-testid="claim-next">{nextLine({ offer: "self" })}</p>
+      {#if err}<p class="err" role="alert">{err}</p>{/if}
+      <div class="actions">
+        <button type="button" class="ghost" onclick={() => (start.step === "claim" ? onClose() : (step = "card"))}>Cancel</button>
+        <button type="button" class="primary" disabled={sending} onclick={askSelf} data-testid="claim-self">
+          {sending ? "Linking…" : "This is me"}
+        </button>
+      </div>
+    </div>
   {:else if step === "claim" && picked}
     <div class="sheet">
       <div class="persona">
@@ -152,23 +199,15 @@
       <p class="consent" data-testid="claim-consent">
         You are asking <strong>{ownerName}</strong> to link you to the messages
         <strong>{picked.name}</strong> wrote in {g?.name || "this guild"} on Discord.
-        {ownerName} confirms it by hand. Members will see the link and that {ownerName} confirmed it.
+        Members will see the link and that {ownerName} confirmed it.
         Your profile does not change. You can withdraw at any time.
       </p>
       <p class="published" data-testid="claim-published">
         <Icon name="info" size={12} />
-        <span>If you are linked, every member of {g?.name || "this guild"} can see the Discord username you type here
-          and the Discord username and user id the export recorded for {picked.name}.
+        <span>If you are linked, every member of {g?.name || "this guild"} can see the Discord username and user id
+          the export recorded for {picked.name}.
           {ownerName} may also attach the full-size picture the export holds for {picked.name}, which you could then
           choose to use as your own; your profile never changes unless you do.</span>
-      </p>
-      <label class="fld" for="claim-discord">Your Discord username <span class="opt">optional</span></label>
-      <input id="claim-discord" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. malik" bind:value={discord}
-        onkeydown={(e) => e.key === "Enter" && ask()} />
-      <p class="hint">
-        Helps {ownerName} find you in the old server. Your request, with it, reaches every member's device; Concord
-        shows a pending request only to {ownerName} and to you.
-        {#if !nameOk}<span class="bad">That is not a username Discord allows.</span>{/if}
       </p>
       {#if bridgeOn}
         <label class="live-tick" data-testid="claim-live">
@@ -176,10 +215,11 @@
           <span>Also show what this account posts on Discord from now on as linked to me</span>
         </label>
       {/if}
+      <p class="hint" data-testid="claim-next">{nextLine({ offer: "code", owner: ownerName, guild: g?.name || "", bridgeOn })}</p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
       <div class="actions">
         <button type="button" class="ghost" onclick={() => (start.step === "claim" ? onClose() : (step = "card"))}>Cancel</button>
-        <button type="button" class="primary" disabled={sending || !nameOk} onclick={ask} data-testid="claim-ask">
+        <button type="button" class="primary" disabled={sending} onclick={ask} data-testid="claim-ask">
           {sending ? "Asking…" : "Ask to be linked"}
         </button>
       </div>
@@ -346,22 +386,12 @@
     font-size: var(--fs-ui);
     line-height: 1.55;
   }
-  .fld {
-    font-size: var(--fs-small);
-    font-weight: 600;
-    color: var(--text-muted);
-  }
-  .opt {
-    font-weight: 400;
-    color: var(--text-faint);
-  }
   .hint {
     margin: 0;
     font-size: var(--fs-small);
     line-height: 1.5;
     color: var(--text-faint);
   }
-  .bad,
   .err {
     color: var(--danger-text);
   }
