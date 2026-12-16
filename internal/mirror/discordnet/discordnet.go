@@ -615,7 +615,9 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	if (m.Type != typeDefault && m.Type != typeReply) || m.Author.ID == self || m.Author.System {
 		e.Skip = true
 	}
-	e.Person = !e.Skip && !m.Author.Bot && m.WebhookID == ""
+	// A message already edited when it is first read (a catch-up) is not
+	// counted either: rule 1 of 15.5 holds on every path.
+	e.Person = !e.Skip && !m.Author.Bot && m.WebhookID == "" && m.EditedTimestamp == ""
 	return e
 }
 

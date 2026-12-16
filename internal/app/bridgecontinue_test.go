@@ -101,6 +101,9 @@ func TestMirrorRehomeDuplicateForum(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := c.o
+	// The guild shows its newest archive, by the second it was stored; the
+	// cast's own was stored a moment ago, and a tie is broken by id.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	if !s.ingestChronicle(mpGuild, raw) {
 		t.Fatal("archive refused")
 	}

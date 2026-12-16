@@ -81,7 +81,13 @@ func TestPersonMark(t *testing.T) {
 	hook.WebhookID = "1100000000000000777"
 	bot := m
 	bot.Author.Bot = true
-	for _, x := range []discord.Message{hook, bot} {
+	edited := m
+	edited.EditedTimestamp = "2026-12-15T01:05:00Z"
+	system := m
+	system.Author.System = true
+	joined := m
+	joined.Type = 7
+	for _, x := range []discord.Message{hook, bot, edited, system, joined} {
 		if a.event(&x, selfID).Person {
 			t.Fatalf("marked as a person's: %+v", x)
 		}

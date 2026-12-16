@@ -198,7 +198,11 @@ func (s *Service) applyLinkCheckMeta(guildID, actor string, m guildMeta) {
 	if _, held := s.heldCheck(guildID, chk.Claim); held {
 		return
 	}
-	if err := s.store.SetSetting(heldCheckKey(guildID, chk.Claim), string(m.LinkCheck)); err != nil {
+	held, err := json.Marshal(heldLinkCheck{By: actor, Check: m.LinkCheck})
+	if err != nil {
+		return
+	}
+	if err := s.store.SetSetting(heldCheckKey(guildID, chk.Claim), string(held)); err != nil {
 		return
 	}
 	if s.MirrorAutoConfirm(guildID) {
@@ -209,19 +213,29 @@ func (s *Service) applyLinkCheckMeta(guildID, actor string, m guildMeta) {
 	s.emitGuildUpdate()
 }
 
+// heldLinkCheck is a check as the owner's device keeps it: with the account
+// that sent it, which the group authenticated.
+type heldLinkCheck struct {
+	By    string          `json:"by"`
+	Check json.RawMessage `json:"check"`
+}
+
 // heldCheck is the check the owner's device holds for a claim, if it still
-// stands: from the bridge in force, and the author still mapped to the
-// persona it names.
+// stands: sent by the bridge in force now, and the author still mapped to
+// the persona it names. A check a former bridge sent stands for nothing.
 func (s *Service) heldCheck(guildID, claimID string) (LinkCheck, bool) {
 	raw, err := s.store.GetSetting(heldCheckKey(guildID, claimID))
 	if err != nil || raw == "" {
 		return LinkCheck{}, false
 	}
+	var h heldLinkCheck
 	var chk LinkCheck
-	if json.Unmarshal([]byte(raw), &chk) != nil || !validLinkCheck(chk, guildID) || chk.Claim != claimID {
+	if json.Unmarshal([]byte(raw), &h) != nil || h.By == "" || json.Unmarshal(h.Check, &chk) != nil ||
+		!validLinkCheck(chk, guildID) || chk.Claim != claimID {
 		return LinkCheck{}, false
 	}
-	if s.bridgePolicy(guildID, chk.Net) == nil || s.guildLinkView(guildID).pidOfAuthor(chk.Author) != chk.Pid {
+	pol := s.bridgePolicy(guildID, chk.Net)
+	if pol == nil || fingerprintOfKey(pol.Bridge) != h.By || s.guildLinkView(guildID).pidOfAuthor(chk.Author) != chk.Pid {
 		return LinkCheck{}, false
 	}
 	return chk, true
