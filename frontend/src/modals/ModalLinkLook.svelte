@@ -2,9 +2,10 @@
   // Use this name and picture (docs/MIGRATION-DISCORD.md 2.9). A preview of
   // the member's profile card as it will look, with two ticks, and Apply.
   // Apply is an ordinary profile change (or a nickname in this guild only),
-  // never a tie to the archive: unlinking does not undo it. One Undo is kept
-  // until the next profile edit. The core rebuilds what it applies from the
-  // link itself; this sheet only says what to take.
+  // never a tie to the archive: unlinking does not undo it. There is no
+  // Undo; instead Apply first shows the profile before and after and asks.
+  // The core rebuilds what it applies
+  // from the link itself; this sheet only says what to take.
   import Modal from "./Modal.svelte";
   import Avatar from "../Avatar.svelte";
   import Icon from "../Icon.svelte";
@@ -24,6 +25,8 @@
   let where = $state("profile");
   let takePicture = $state(false);
   let sending = $state(false);
+  // "choose", then "confirm": the before and after, and the last word.
+  let stage = $state("choose");
 
   $effect(() => {
     api
@@ -38,6 +41,10 @@
   const shownName = $derived(takeName && pv ? pv.name : me?.name || S.displayName || "You");
   const shownImage = $derived(takePicture && pv?.picture ? pv.picture : me?.avatar || "");
   const ready = $derived(!!pv && (takeName || (takePicture && !!pv.picture)));
+  // Before: the profile as it is now, here (the nickname where one is set).
+  const beforeName = $derived(me?.name || S.displayName || "You");
+  const beforeImage = $derived(me?.avatar || "");
+  const what = $derived(takeName && takePicture && pv?.picture ? "name and picture" : takeName ? "name" : "picture");
 
   async function apply() {
     if (!ready) return;
@@ -47,21 +54,12 @@
       await api.chronicleLinkUseLook(S.activeGuildId, author, takeName ? where : "", takePicture && !!pv.picture, pv.pictureHash);
       await refreshChronLinks();
       onClose();
-      flash(`You now use ${pv.name}'s ${takeName && takePicture ? "name and picture" : takeName ? "name" : "picture"}`, "success", { label: "Undo", run: undo });
+      flash(`You now use ${pv.name}'s ${what}`, "success");
     } catch (e) {
       err = String(e?.message || e);
+      stage = "choose";
     } finally {
       sending = false;
-    }
-  }
-
-  async function undo() {
-    try {
-      await api.chronicleLinkUndoLook();
-      await refreshChronLinks();
-      flash("Put back your name and picture", "success");
-    } catch (e) {
-      flash(e);
     }
   }
 </script>
@@ -69,6 +67,37 @@
 <Modal title="Use this name and picture" {onClose}>
   {#if !pv && !err}
     <p class="empty">Reading the link…</p>
+  {:else if pv && stage === "confirm"}
+    <!-- The last word: the profile before and after, side by side. Nothing
+         is written until "Use them". -->
+    <div class="sheet" data-testid="look-confirm">
+      <p class="ask">Change your {what} to {pv.name}’s?</p>
+      <div class="ba">
+        <figure class="side" data-testid="look-before">
+          <Avatar name={beforeName || "?"} image={beforeImage} color={me?.color || tintFor(beforeName || "?")} size={56} />
+          <strong>{beforeName}</strong>
+          <figcaption>Now</figcaption>
+        </figure>
+        <span class="arrow" aria-hidden="true"><Icon name="chevron" size={16} /></span>
+        <figure class="side" data-testid="look-after">
+          <Avatar name={shownName || "?"} image={shownImage} color={me?.color || tintFor(shownName || "?")} size={56} />
+          <strong>{shownName}</strong>
+          <figcaption>
+            {#if takeName && where === "guild"}In {g?.name || "this guild"}{:else}Everywhere{/if}
+          </figcaption>
+        </figure>
+      </div>
+      <p class="hint">
+        There is no undo; you can change your profile again at any time.
+      </p>
+      {#if err}<p class="err" role="alert">{err}</p>{/if}
+      <div class="actions">
+        <button type="button" class="ghost" onclick={() => (stage = "choose")} disabled={sending}>Back</button>
+        <button type="button" class="primary" disabled={sending} onclick={apply} data-testid="look-confirm-apply">
+          {sending ? "Applying…" : `Use ${what === "name and picture" ? "them" : "it"}`}
+        </button>
+      </div>
+    </div>
   {:else if pv}
     <div class="sheet" data-testid="look-sheet">
       <!-- The profile card as it will look. -->
@@ -115,14 +144,12 @@
       <p class="note">
         <Icon name="info" size={12} />
         <span>An ordinary profile change. It does not follow the archive or the link, and unlinking does not undo it.
-          You can undo it once, until you next edit your profile. Your banner, bio, colours and frame stay as they are.</span>
+          Your banner, bio, colours and frame stay as they are.</span>
       </p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
       <div class="actions">
         <button type="button" class="ghost cancel" onclick={onClose}>Cancel</button>
-        <button type="button" class="primary" disabled={sending || !ready} onclick={apply} data-testid="look-apply">
-          {sending ? "Applying…" : "Apply"}
-        </button>
+        <button type="button" class="primary" disabled={!ready} onclick={() => (stage = "confirm")} data-testid="look-apply">Apply…</button>
       </div>
     </div>
   {:else}
@@ -219,6 +246,39 @@
   }
   .empty {
     color: var(--text-muted);
+  }
+  .ask {
+    margin: 0;
+    font-size: var(--fs-ui);
+  }
+  .ba {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-4, 20px);
+    padding: var(--sp-2) 0;
+  }
+  .side {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    max-width: 40%;
+  }
+  .side strong {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .side figcaption {
+    font-size: var(--fs-small);
+    color: var(--text-faint);
+  }
+  .arrow {
+    color: var(--text-faint);
   }
   .err {
     margin: 0;

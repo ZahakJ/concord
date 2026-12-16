@@ -103,7 +103,6 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleLinkConfirm` | `call` |
 | `ChronicleLinkDecline` | `call` |
 | `ChronicleLinkLookPreview` | `call` |
-| `ChronicleLinkLookUndoable` | `call` |
 | `ChronicleLinkMine` | `call` |
 | `ChronicleLinkQueue` | `call` |
 | `ChronicleLinkRemove` | `call` |
@@ -112,7 +111,6 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `MirrorAuthorsApply` | `call` |
 | `MirrorRehome` | `call` |
 | `SetMirrorAutoConfirm` | `call` |
-| `ChronicleLinkUndoLook` | `call` |
 | `ChronicleLinkUseLook` | `call` |
 | `ChronicleLinkWithdraw` | `call` |
 | `ChronicleLocatedExport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |

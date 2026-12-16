@@ -299,7 +299,6 @@ export const S = $state({
   chronQueue: [],
   chronExpired: [],
   // The one Undo of Use this name and picture: { available, guild, author }.
-  chronUndo: null,
   // How many archive cards are open inline in the feed. While any is, the
   // feed does not re-pin itself to the newest message: a card opened near the
   // bottom grows its row, and the re-pin would push the card's top out of view.
@@ -2296,11 +2295,10 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
     return;
   }
   const isOwner = !!S.guilds.find((g) => g.id === guildID)?.isOwner;
-  const [links, mine, queue, undo] = await Promise.all([
+  const [links, mine, queue] = await Promise.all([
     api.chronicleLinks(guildID).catch(() => []),
     api.chronicleLinkMine(guildID).catch(() => []),
     isOwner ? api.chronicleLinkQueue(guildID).catch(() => []) : Promise.resolve([]),
-    api.chronicleLinkLookUndoable().catch(() => null),
   ]);
   if (S.activeGuildId !== guildID) return;
   const byAuthor = {};
@@ -2311,7 +2309,6 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   // come flagged, shown apart for a few days and counted nowhere.
   S.chronQueue = (queue || []).filter((q) => !q.expired);
   S.chronExpired = (queue || []).filter((q) => q.expired);
-  S.chronUndo = undo?.available ? undo : null;
   // Mirrored rows carry who they are drawn as, decided by the core from the
   // owner's table (DISCORD-BRIDGE 15.3): when it changes, the rows on screen
   // are fetched again in place.

@@ -26,8 +26,8 @@ import (
 //
 // Opt-in by the linked member, once, and never automatic: linking changes
 // nothing in a profile. Apply is an ordinary profile change (or, for the
-// name only in this guild, an ordinary nickname), and one Undo is kept on
-// this device until the next profile edit.
+// name only in this guild, an ordinary nickname), made after the member has
+// seen the profile before and after and confirmed it. There is no Undo.
 //
 // The picture comes, best first, from the full-size original the owner
 // attached to the link, read from the export he located under the same
@@ -44,8 +44,6 @@ const (
 	linkPictureBudget = (maxAvatarBytes - 64) / 4 * 3
 	// linkPictureMaxSide bounds what the member's client will take.
 	linkPictureMaxSide = 1024
-	// The local Undo record.
-	linkLookUndoKey = "chronlink_look_undo"
 )
 
 // linkPictureRe is the only token shape an entry's picture may have: an
@@ -317,24 +315,6 @@ func linkPictureURI(plain []byte) (string, error) {
 	return uri, nil
 }
 
-// linkLookUndo is the one Undo, kept on this device.
-type linkLookUndo struct {
-	Guild  string `json:"guild"`
-	Author int    `json:"author"`
-	// Where the name went: "profile", "guild" or "" (not changed).
-	Where   string `json:"where"`
-	Picture bool   `json:"picture"`
-	// What was there before, and what Apply set.
-	PrevName   string `json:"prevName"`
-	PrevAvatar string `json:"prevAvatar"`
-	PrevNick   string `json:"prevNick"`
-	SetNick    string `json:"setNick"`
-	// Stamp is the profile's edit stamp right after Apply: any later
-	// profile edit moves it, and the Undo is gone.
-	Stamp int64 `json:"stamp"`
-	At    int64 `json:"at"`
-}
-
 // ChronicleLinkUseLook applies the persona's name and/or picture. where is
 // "profile" (the name everywhere), "guild" (the name only in this guild, as
 // a nickname) or "" (keep the name); picture takes the preview's picture as
@@ -359,15 +339,11 @@ func (s *Service) ChronicleLinkUseLook(guildID string, author int, where string,
 	if picture && pv.PictureHash != pictureHash {
 		return fmt.Errorf("app: the picture has changed since you saw it; open the preview again")
 	}
-	self := s.id.Fingerprint()
-	cur := s.selfProfileFields()
-	u := linkLookUndo{Guild: guildID, Author: author, Where: where, Picture: picture,
-		PrevName: cur.Name, PrevAvatar: cur.Avatar, PrevNick: s.NickOf(guildID, self), At: time.Now().Unix()}
+	prevNick := s.NickOf(guildID, s.id.Fingerprint())
 	if where == "guild" {
 		if err := s.SetNickname(guildID, pv.Name); err != nil {
 			return err
 		}
-		u.SetNick = s.NickOf(guildID, self)
 	}
 	var name, avatar *string
 	if where == "profile" {
@@ -379,91 +355,12 @@ func (s *Service) ChronicleLinkUseLook(guildID string, author int, where string,
 	if name != nil || avatar != nil {
 		if err := s.setOwnNameAvatar(name, avatar); err != nil {
 			if where == "guild" {
-				_ = s.SetNickname(guildID, u.PrevNick)
+				_ = s.SetNickname(guildID, prevNick)
 			}
 			return err
 		}
 	}
-	u.Stamp = s.profileStamp()
-	raw, _ := json.Marshal(u)
-	return s.store.SetSetting(linkLookUndoKey, string(raw))
-}
-
-// undoRecord is the Undo still good, or ok=false.
-func (s *Service) undoRecord() (linkLookUndo, bool) {
-	raw, _ := s.store.GetSetting(linkLookUndoKey)
-	if raw == "" {
-		return linkLookUndo{}, false
-	}
-	var u linkLookUndo
-	if json.Unmarshal([]byte(raw), &u) != nil || u.Stamp != s.profileStamp() {
-		return linkLookUndo{}, false
-	}
-	if u.Where == "guild" && s.NickOf(u.Guild, s.id.Fingerprint()) != u.SetNick {
-		return linkLookUndo{}, false
-	}
-	return u, true
-}
-
-// LinkLookUndoView says whether there is an Undo, and for which persona.
-type LinkLookUndoView struct {
-	Available bool   `json:"available"`
-	Guild     string `json:"guild,omitempty"`
-	Author    int    `json:"author"`
-}
-
-// ChronicleLinkLookUndoable reports the Undo, if one is still good.
-func (s *Service) ChronicleLinkLookUndoable() LinkLookUndoView {
-	u, ok := s.undoRecord()
-	if !ok {
-		return LinkLookUndoView{Author: -1}
-	}
-	return LinkLookUndoView{Available: true, Guild: u.Guild, Author: u.Author}
-}
-
-// ChronicleLinkUndoLook puts back the name and picture Apply replaced. The
-// record is cleared only for what was put back: if a part fails (the guild
-// was left, say), the Undo stays for that part.
-func (s *Service) ChronicleLinkUndoLook() error {
-	u, ok := s.undoRecord()
-	if !ok {
-		_ = s.store.SetSetting(linkLookUndoKey, "")
-		return fmt.Errorf("app: there is nothing to undo (the profile was edited since)")
-	}
-	var errs []error
-	var name, avatar *string
-	if u.Where == "profile" {
-		name = &u.PrevName
-	}
-	if u.Picture {
-		avatar = &u.PrevAvatar
-	}
-	if name != nil || avatar != nil {
-		if err := s.setOwnNameAvatar(name, avatar); err != nil {
-			errs = append(errs, err)
-		} else {
-			if u.Where == "profile" {
-				u.Where = ""
-			}
-			u.Picture = false
-		}
-	}
-	if u.Where == "guild" {
-		if err := s.SetNickname(u.Guild, u.PrevNick); err != nil {
-			errs = append(errs, err)
-		} else {
-			u.Where = ""
-		}
-	}
-	if u.Where == "" && !u.Picture {
-		return s.store.SetSetting(linkLookUndoKey, "")
-	}
-	// What is left can still be undone; the profile part just put back moved
-	// the edit stamp, so the record follows it.
-	u.Stamp = s.profileStamp()
-	raw, _ := json.Marshal(u)
-	_ = s.store.SetSetting(linkLookUndoKey, string(raw))
-	return errors.Join(errs...)
+	return nil
 }
 
 // setOwnNameAvatar is SetProfile for the name and the picture alone: the
@@ -498,6 +395,7 @@ func (s *Service) setOwnNameAvatar(name, avatar *string) error {
 	s.bumpProfileStamp()
 	s.profileMu.Unlock()
 	s.announceProfileAll()
+	s.emitGuildUpdate()
 	s.tellOwnDevices()
 	return nil
 }
