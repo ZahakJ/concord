@@ -36,17 +36,31 @@ func openRotating(path string, max int64) *rotatingFile {
 	return r
 }
 
+// open opens the log for appending, and only a regular file of that name:
+// a link planted there would have the bridge append to, and take over the
+// mode of, whatever it points at. A new file is made exclusively; one that
+// exists is opened only if what was opened is the file the name itself is
+// (not what a link leads to).
 func (r *rotatingFile) open() {
-	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	r.f, r.size = nil, 0
+	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		r.f = nil
-		return
+		named, lerr := os.Lstat(r.path)
+		if lerr != nil || !named.Mode().IsRegular() {
+			return
+		}
+		if f, err = os.OpenFile(r.path, os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
+			return
+		}
+		if st, err := f.Stat(); err != nil || !os.SameFile(named, st) {
+			_ = f.Close()
+			return
+		}
 	}
 	_ = f.Chmod(0o600)
 	st, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		r.f = nil
 		return
 	}
 	r.f, r.size = f, st.Size()
@@ -61,12 +75,26 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 		r.open()
 	}
 	if r.f == nil {
+		// Not opened yet (the directory was made after this was), or lost:
+		// tried again, so the log starts when it can.
+		r.open()
+	}
+	if r.f == nil {
 		return len(p), nil
 	}
-	n, err := r.f.Write(p)
+	n, _ := r.f.Write(p)
 	r.size += int64(n)
-	if err != nil {
-		return len(p), nil
+	return len(p), nil
+}
+
+// tee writes to each writer in turn and stops at none: a stderr that is
+// closed or full must not cost the log its line (io.MultiWriter stops at
+// the first error).
+type tee []io.Writer
+
+func (t tee) Write(p []byte) (int, error) {
+	for _, w := range t {
+		_, _ = w.Write(p)
 	}
 	return len(p), nil
 }
@@ -77,5 +105,5 @@ func logTo(dir string) io.Writer {
 	if dir == "" {
 		return os.Stderr
 	}
-	return io.MultiWriter(os.Stderr, openRotating(filepath.Join(dir, logFileName), logFileMax))
+	return tee{openRotating(filepath.Join(dir, logFileName), logFileMax), os.Stderr}
 }

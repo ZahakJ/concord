@@ -92,3 +92,41 @@ func TestRecheckAlsoCatchesUp(t *testing.T) {
 	w.core.mu.Unlock()
 	eventually(t, "the message the re-check found", func() bool { return w.core.find(mid(2)) != nil })
 }
+
+// A stream started again catches the rooms up before its first live event
+// is applied. A live message is applied when it is newer than the cursor,
+// so one applied first would carry the cursor past what was said while
+// nothing listened, and that would never be read.
+func TestRestartedStreamCatchesUpBeforeLive(t *testing.T) {
+	w := newWorld(t)
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
+		t.Fatal(err)
+	}
+	w.net.post(msg(1, "before"))
+	net := &silentNet{fakeNet: w.net}
+	r, err := New(Config{Guild: tGuild, Core: w.core, State: w.st, Adapter: net, TempDir: w.tmp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	clock := time.Now()
+	r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	r.wait, r.tick = 10*time.Millisecond, 10*time.Millisecond
+	start(t, r)
+	eventually(t, "the first message", func() bool { return w.cursor(t) == mid(1) })
+	mu.Lock()
+	clock = clock.Add(gatewayStale + time.Second)
+	mu.Unlock()
+	eventually(t, "the stream started again", func() bool { return net.streams.Load() >= 2 })
+	// The clock stands still from here: no poll reads the room. The new
+	// stream's sink is in place once its Stream has run.
+	time.Sleep(100 * time.Millisecond)
+
+	w.net.post(msg(2, "said while nothing listened"))
+	w.net.post(msg(3, "the first the new stream delivers"))
+	w.net.live(msg(3, "the first the new stream delivers"))
+	eventually(t, "the live message", func() bool { return w.core.find(mid(3)) != nil })
+	if w.core.find(mid(2)) == nil {
+		t.Fatal("the message said while nothing listened was passed over")
+	}
+}

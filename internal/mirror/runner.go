@@ -377,13 +377,29 @@ func (r *Runner) Run(ctx context.Context) error {
 	var streamDone chan struct{}
 	var stopStream context.CancelFunc
 	var streamFrom time.Time
-	startStream := func() {
+	startStream := func(again bool) {
 		sctx, scancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		streamDone, stopStream, streamFrom = done, scancel, r.now()
+		sink := r.sink
+		if again {
+			// A stream started again is a new session that nobody
+			// listened before: what was said meanwhile is not in it, and
+			// the adapter calls no gap for a first session. Every room is
+			// marked for a catch-up and a re-check before the first event
+			// of this stream reaches an inbox. A live message is applied
+			// when it is newer than the cursor, so one that got there
+			// first would carry the cursor past the messages missed, and
+			// they would never be read.
+			var first sync.Once
+			sink = func(e Event) {
+				first.Do(r.gap)
+				r.sink(e)
+			}
+		}
 		go func() {
 			defer close(done)
-			err := r.ad.Stream(sctx, r.sink, r.gap)
+			err := r.ad.Stream(sctx, sink, r.gap)
 			if sctx.Err() == nil {
 				streamErr <- err
 			}
@@ -397,7 +413,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			r.logf("mirror: the stream did not end within %v; left behind", streamGrace)
 		}
 	}
-	startStream()
+	startStream(false)
 	defer func() {
 		cancel()
 		endStream()
@@ -473,7 +489,9 @@ func (r *Runner) Run(ctx context.Context) error {
 					r.gatewayDown = false
 					r.mu.Unlock()
 					r.logf("mirror: the gateway hears Discord again")
-					r.catchAll(false)
+					// With the re-check: edits and deletes made while
+					// nothing listened came by no other road.
+					r.catchAll(true)
 					pub(true)
 				case !hearing && now.Sub(streamFrom) >= gatewayStale:
 					// Nothing on this stream for gatewayStale, or nothing
@@ -483,7 +501,7 @@ func (r *Runner) Run(ctx context.Context) error {
 					r.mu.Unlock()
 					r.logf("mirror: the gateway has heard nothing from Discord since %s; starting it again", heardText(last))
 					endStream()
-					startStream()
+					startStream(true)
 					pub(true)
 				}
 				if !hearing && was && now.Sub(lastPoll) >= pollEvery {

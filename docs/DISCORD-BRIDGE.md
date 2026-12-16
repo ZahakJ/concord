@@ -551,9 +551,20 @@ nowhere. Three changes:
 - *Re-check reads what is new*, not only what changed: the owner presses it
   because something did not arrive.
 
+Order survives the queue. A gap (a new session, or a queue that filled) has
+returned before any event read after it reaches the runner, and a stream the
+runner started again marks every room for a catch-up and a re-check before
+its first event is applied. Without that a live message, applied because it
+is newer than the cursor, would carry the cursor past the messages missed.
+When the gateway is heard again the rooms are re-checked too, for the edits
+and deletes of the silence. Events still queued when a stream is told to
+stop are not delivered.
+
 The bridge keeps its log in its own directory, `bridge.log` and the one
 before as `bridge.log.1`, 2 MiB each, the owner's alone, every line through
-the token redactor; the app that runs it as a child drops its stderr.
+the token redactor; the app that runs it as a child drops its stderr. Only a
+regular file of that name is opened, never a link, and the log does not
+depend on stderr taking the line.
 
 ### 5.1 Three sizes of gap
 
