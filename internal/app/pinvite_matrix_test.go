@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -506,5 +508,61 @@ func TestPinvRuleOwnerUnlinkAndTheView(t *testing.T) {
 	}
 	if c.everyone(t, 0) != "" {
 		t.Fatal("the owner's unlink")
+	}
+}
+
+// Leave this persona ends the link, whatever it rests on (Fable review,
+// 0.69.19). An entry with a confirmed hand piece and a consented invite
+// piece stayed drawn on the second when the card withdrew only the first.
+// One call now signs the member's own unlink for every living piece.
+func TestPinvLeaveWithdrawsEveryLivingPiece(t *testing.T) {
+	c := newPinvCast(t)
+	res := c.claim(t, c.a, 0, "ada")
+	if err := c.o.ChronicleLinkConfirm("g1", c.alice.Fingerprint(), res.ClaimID, basisWord, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	seed, iid := c.mint(t, "100")
+	resp := c.o.handlePersonalBind("g1", c.req(seed, c.alice, pinvModeBind), "alice", true)
+	if resp.Error != "" {
+		t.Fatal(resp.Error)
+	}
+	if r := c.accept(c.alice, resp.Personal); r != "" {
+		t.Fatal(r)
+	}
+	if c.everyone(t, 0) != c.alice.Fingerprint() {
+		t.Fatal("setup: not linked")
+	}
+	if l := c.a.guildLinkView("g1").Links[0]; len(l.Living) != 2 {
+		t.Fatalf("setup: two living pieces on Alice's client: %+v", l.Living)
+	}
+	// Bob cannot leave for her.
+	if err := c.b.ChronicleLinkWithdraw("g1", res.ClaimID); err == nil {
+		t.Fatal("another member withdrew Alice's evidence")
+	}
+	// Alice leaves from the piece the card showed: the hand claim.
+	if err := c.a.ChronicleLinkWithdraw("g1", res.ClaimID); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]string{}
+	for _, raw := range unlinkRaws(t, c.a) {
+		var u linkUnlink
+		if err := json.Unmarshal(raw, &u); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(u.Key, c.alice.PublicKey()) || !identity.Verify(u.Key, u.signingBytes(), u.Sig) {
+			t.Fatalf("an unlink not signed by Alice: %+v", u)
+		}
+		kinds[u.Kind] = u.Evidence
+		c.o.ingestLinkUnlink("g1", raw)
+	}
+	if kinds[evHand] != res.ClaimID || kinds[evInvite] != iid {
+		t.Fatalf("both pieces withdrawn by her own unlink: %v", kinds)
+	}
+	if got := c.everyone(t, 0); got != "" {
+		t.Fatalf("the persona is still drawn after Leave: %q", got)
+	}
+	// Again is a no-op, not an error.
+	if err := c.a.ChronicleLinkWithdraw("g1", res.ClaimID); err != nil {
+		t.Fatalf("a second leave: %v", err)
 	}
 }
