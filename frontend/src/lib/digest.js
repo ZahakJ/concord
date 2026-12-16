@@ -51,6 +51,21 @@ export function humanAway(ms) {
   return months < 24 ? `${months} months` : `${Math.floor(days / 365)} years`;
 }
 
+// shortAway is the same span in the form a header's meta line has room for:
+// "9h", "2d", "3w". One unit, rounded down, like humanAway.
+export function shortAway(ms) {
+  const mins = Math.floor(Math.max(0, ms) / 60000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `${days}d`;
+  const weeks = Math.floor(days / 7);
+  if (weeks < 9) return `${weeks}w`;
+  const months = Math.floor(days / 30);
+  return months < 24 ? `${months}mo` : `${Math.floor(days / 365)}y`;
+}
+
 // guildLastSeen: when this device last read anything in a guild, taken from the
 // read marks the sidebar already keeps. Deriving it rather than storing a second
 // "last visited" timestamp means there is only one thing to keep true, and it is
@@ -138,4 +153,51 @@ export const digestKeys = (d) => [
 export function allVisited(d, seen) {
   const keys = digestKeys(d);
   return keys.length > 0 && keys.every((k) => seen?.has(k));
+}
+
+// chipChannels: the channels a guild's group offers as chips. A channel with
+// something aimed at you is already in the list as that message's row, and the
+// row says which channel it is, so a chip for it would be the same place twice.
+// Only what the group actually lists as a row counts (`listed`, message ids):
+// a highlight the list is not showing leaves its channel a chip, so there is
+// always a way to visit it.
+export function chipChannels(d, listed) {
+  const taken = new Set();
+  for (const e of d?.highlights || []) {
+    if (!listed || listed.has(e.messageId)) taken.add(e.channelId);
+  }
+  return (d?.channels || []).filter((c) => !taken.has(c.id));
+}
+
+// groupInbox turns the inbox's entries and the away summaries into the one
+// list the Inbox draws: a group per guild (or per direct conversation), each
+// entry in exactly one group and exactly once.
+//
+// A group's place in the list is its newest entry, or the moment its away
+// summary was taken if that is later: what you came back to sits above older
+// activity, and something that arrives while you are looking goes above both.
+// Entries keep the order they came in (newest first) inside their group.
+export function groupInbox(entries, catchUps = []) {
+  const groups = new Map();
+  const seen = new Set();
+  const group = (key, guildId) => {
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { key, guildId, entries: [], catchUp: null, at: 0 }));
+    return g;
+  };
+  for (const e of entries || []) {
+    if (!e?.messageId || seen.has(e.messageId)) continue;
+    seen.add(e.messageId);
+    const g = group(e.guildId || `c:${e.channelId}`, e.guildId || "");
+    g.entries.push(e);
+    if (e.at > g.at) g.at = e.at;
+  }
+  for (const c of catchUps || []) {
+    if (!c?.guildId) continue;
+    const g = group(c.guildId, c.guildId);
+    g.catchUp = c;
+    if ((c.at || 0) > g.at) g.at = c.at;
+  }
+  // Array.prototype.sort is stable: groups that tie keep arrival order.
+  return [...groups.values()].sort((a, b) => b.at - a.at);
 }

@@ -13,6 +13,9 @@ import {
   MAX_HIGHLIGHTS,
   digestKeys,
   allVisited,
+  shortAway,
+  chipChannels,
+  groupInbox,
 } from "./digest.js";
 
 let failures = 0;
@@ -168,6 +171,38 @@ const entries = [
   });
   assert(!allVisited(more, seen), "a highlight that arrives later is not visited");
   assert(!allVisited({ highlights: [], channels: [] }, new Set()), "an empty card is never all visited");
+}
+
+// The header's short span: one unit, rounded down.
+eq(
+  [0, 59 * 60000, 9 * 3600_000 + 59 * 60000, 47 * 3600_000, 3 * 86400_000, 20 * 86400_000, 100 * 86400_000, 800 * 86400_000].map(shortAway),
+  ["0m", "59m", "9h", "47h", "3d", "2w", "3mo", "2y"],
+  "shortAway",
+);
+
+// One list: every entry once, in one group; the summary rides on its guild's
+// group instead of being a second block.
+{
+  const e = (messageId, guildId, channelId, at) => ({ messageId, guildId, channelId, at, reason: "mention" });
+  const entries = [e("m4", "g2", "c9", 400), e("m3", "g1", "c1", 300), e("m3", "g1", "c1", 300), e("m2", "g2", "c9", 200), e("m1", "", "dm1", 100)];
+  const d = {
+    highlights: [entries[1]],
+    channels: [{ id: "c1", name: "general", count: 2, mentions: 1 }, { id: "c2", name: "forge", count: 3, mentions: 0 }],
+  };
+  const groups = groupInbox(entries, [{ guildId: "g1", digest: d, at: 350 }, { guildId: "g3", digest: { highlights: [], channels: [] }, at: 50 }]);
+  const ids = groups.flatMap((g) => g.entries.map((x) => x.messageId));
+  eq([...ids].sort(), ["m1", "m2", "m3", "m4"], "every entry is listed exactly once");
+  eq(groups.map((g) => g.key), ["g2", "g1", "c:dm1", "g3"], "newest group first; a summary counts from when it was taken");
+  eq(groups.find((g) => g.key === "g2").entries.map((x) => x.messageId), ["m4", "m2"], "a guild's entries stay together, newest first");
+  assert(groups.find((g) => g.key === "g1").catchUp?.digest === d, "the summary rides on its guild's group");
+  assert(groups.find((g) => g.key === "g3").entries.length === 0, "a guild with only unread channels still gets a group");
+  eq(groupInbox(entries, []).map((g) => g.key), ["g2", "g1", "c:dm1"], "no summaries: plain recency");
+  eq(groupInbox(null, null), [], "nothing in, nothing out");
+
+  eq(chipChannels(d, new Set(["m3"])).map((c) => c.id), ["c2"], "a channel whose mention is a row gets no chip");
+  eq(chipChannels(d, new Set()).map((c) => c.id), ["c1", "c2"], "a highlight that is not listed leaves its channel a chip");
+  eq(chipChannels(d).map((c) => c.id), ["c2"], "with no list given, every highlight counts");
+  eq(chipChannels(null), [], "no digest, no chips");
 }
 
 // It must not throw on the shapes a half-loaded app can hand it.
