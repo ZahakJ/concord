@@ -249,7 +249,7 @@ below the line where the archive ends.
 | A raster sticker | A picture. A Lottie sticker is its name in text |
 | A custom emoji | The guild pack's emoji of that name; a new one is added to the pack |
 | A link preview or bot embed | Its text (title, description, fields) as a quoted card. Pictures on third-party hosts are not fetched |
-| A mention of a user, role or channel | The name as text; a real mention when the user is a linked member (8.5) or the channel is mirrored |
+| A mention of a user, role or channel | The name as text; it notifies nobody here (6.1, 8.5) |
 | `@everyone`, `@here` | Text that pings nobody |
 | A poll | Its question and options as text; results when it closes |
 | A new channel, a rename, a topic, slow mode, a move | Applied to the mapped channel, subject to `auto` and 7.3 |
@@ -1059,8 +1059,9 @@ archive draws a linked author (MIGRATION-DISCORD 2.10): the member's live
 name and picture, resolved when the row is drawn, with the Discord mark and
 "imported as *persona name*" still on the row, the link mark, and the
 member's profile one click away. A mention of that Discord account in a
-mirrored message becomes a real mention of the member, so they are notified
-in Concord.
+mirrored message stays the name as text and notifies nobody (6.1): this
+build does not turn it into a real mention of the member. When it does, it
+will do so only under the same rule that draws the row (`linkDrawn`).
 
 That covers what that Discord account writes from today on: whoever controls
 the Discord account speaks under the link. Until 16 December 2026 that took a
@@ -2189,8 +2190,8 @@ scratch Discord server for what cannot be faked: that a webhook picture
 persists after its address expires (8.4).
 
 **S10. Linking over the mirror [SR].** The live-link consent record; linked
-drawing of mirrored rows; real mentions of linked members; claims on
-mirror-only personas.
+drawing of mirrored rows; claims on mirror-only personas. Real mentions of
+linked members are not built (6.1, 8.5).
 Tests: `TestLiveRowsUnlinkedWithoutConsent`, `TestLiveConsentHighestNWins`,
 `TestUnlinkWithdrawsLiveConsent`, `TestMentionResolvesOnlyWhenLinkedLive`,
 `TestPersonaClaimSignedNameAndPortrait`, `TestBridgeCannotPublishCorrespondence`.
