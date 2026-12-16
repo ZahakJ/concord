@@ -582,6 +582,7 @@ export const api = {
   setChatTimer: (chatID, secs) => call("SetChatTimer", chatID, secs),
   setChatPinned: (chatID, pinned) => call("SetChatPinned", chatID, pinned),
   setChatArchived: (chatID, archived) => call("SetChatArchived", chatID, archived),
+  setGuildArchived: (guildID, archived) => call("SetGuildArchived", guildID, archived),
   setChatPinOrder: (chatIDs) => call("SetChatPinOrder", chatIDs),
   appVersion: () => call("AppVersion"),
   // Saved messages (bookmarks) — device-local, never on any wire.

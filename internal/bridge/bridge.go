@@ -1424,6 +1424,16 @@ func (b *Bridge) SetChatArchived(chatID string, archived bool) error {
 	return svc.SetChatArchived(chatID, archived)
 }
 
+// SetGuildArchived archives or unarchives a guild for this account (its own
+// devices only; never part of the guild's state).
+func (b *Bridge) SetGuildArchived(guildID string, archived bool) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.SetGuildArchived(guildID, archived)
+}
+
 // ToggleReaction adds/removes an emoji reaction on a message.
 //
 // sendID is the client's id for this one action ("" for none): a retry under
@@ -5526,6 +5536,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetChatPinned(argStr(args, 0), argBool(args, 1))
 	case "SetChatArchived":
 		return nil, b.SetChatArchived(argStr(args, 0), argBool(args, 1))
+	case "SetGuildArchived":
+		return nil, b.SetGuildArchived(argStr(args, 0), argBool(args, 1))
 	case "SetChatPinOrder":
 		var ids []string
 		if len(args) > 0 {

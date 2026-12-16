@@ -68,7 +68,7 @@
   import { MOM } from "./lib/momentsunseen.svelte.js";
   import { tooltip } from "./lib/tooltip.js";
   import { tick } from "svelte";
-  import { isArchived } from "./lib/chatlist.js";
+  import { isArchived, splitGuilds } from "./lib/chatlist.js";
   import { RADAR, guildLiveSet } from "./lib/radar.svelte.js";
   import { failedInGuild } from "./lib/outbox.svelte.js";
 
@@ -123,7 +123,19 @@
   const g = $derived(chromeGuild());
   const inDMs = $derived(g?.kind === "dm");
   const allGuilds = $derived(S.guilds.filter((x) => x.kind !== "dm"));
-  const guildById = $derived(new Map(allGuilds.map((s) => [s.id, s])));
+  // Archived guilds leave the rows, the folders and the strip for one quiet
+  // Archived entry at the end. The layout keeps their place (reconcile reads
+  // every guild), so an unarchived guild returns to where it was.
+  const split = $derived(splitGuilds(allGuilds, S.chatPrefs));
+  const archivedGuilds = $derived(split.archived);
+  const guildById = $derived(new Map(split.shown.map((s) => [s.id, s])));
+  const archivedActive = $derived(archivedGuilds.some((x) => x.id === S.activeGuildId));
+  let archOpen = $state(false);
+  // Opening an archived guild (from search, a link, the switcher) shows the
+  // Archived entry open, so the rail says where you are.
+  $effect(() => {
+    if (archivedActive) archOpen = true;
+  });
   // The classic rail's floating DM faces: unread conversations and the open one.
   // Archived chats leave them (they still notify as set).
   const dms = $derived(
@@ -753,6 +765,21 @@
     {:else}
       <span class="shelf-box"></span>
     {/if}
+    {#if archivedGuilds.length}
+      <!-- Archived guilds are off the shelf; this opens the switcher on them. -->
+      <span class="tile-wrap">
+        <button
+          class="tile more arch"
+          class:current={archivedActive}
+          data-cap={`Archived · ${plural(archivedGuilds.length, "guild")}`}
+          aria-label="Archived guilds"
+          aria-haspopup="dialog"
+          onclick={() => openGuildSwitcher(document.querySelector("[data-place-head]"), { archived: true })}
+        >
+          <Icon name="archive" size={phone ? 18 : 14} />
+        </button>
+      </span>
+    {/if}
     <span class="tile-wrap">
       {#if allGuilds.length}
         <!-- Add: the same three doors the classic rail's + has. Instant meeting
@@ -999,6 +1026,52 @@
       {/if}
     {/each}
     {#if dropHint?.k === "bar" && dropHint.index >= view.length}<div class="dropbar"></div>{/if}
+
+    {#if archivedGuilds.length}
+      <!-- Archived: one quiet entry at the end. No count and no badge on it or
+           in it; a mention there reaches the Inbox. -->
+      <div class="divider"></div>
+      <div class="bubble-wrap">
+        <button
+          class="pill arch-tile"
+          class:open={archOpen}
+          class:hasactive={archivedActive && !archOpen}
+          use:tooltip={{ ...railTip, text: archOpen ? "Archived guilds · hide" : `Archived · ${plural(archivedGuilds.length, "guild")}` }}
+          aria-label="Archived guilds"
+          aria-expanded={archOpen}
+          onclick={() => (archOpen = !archOpen)}
+        >
+          <Icon name="archive" size={18} />
+        </button>
+      </div>
+      {#if archOpen}
+        <div class="arch-body" role="group" aria-label="Archived guilds">
+          {#each archivedGuilds as gg (gg.id)}
+            <div class="bubble-wrap">
+              <button
+                class="pill archived"
+                class:active={gg.id === S.activeGuildId}
+                class:hasicon={gg.icon}
+                class:gone={!!gg.evicted}
+                style={gg.icon ? undefined : faceStyle(gg)}
+                use:tooltip={{ ...railTip, text: `${gg.name} · archived` }}
+                aria-label={gg.name}
+                aria-description="archived"
+                onclick={() => selectGuild(gg.id, { browse: S.isMobile })}
+                oncontextmenu={coarse ? (e) => e.preventDefault() : (e) => guildMenu(e, gg)}
+                use:longpress={{ handler: (e) => guildMenu(e, gg) }}
+              >
+                {#if gg.icon}
+                  <img class="icon" src={gg.icon} alt="" />
+                {:else}
+                  <span class="face"><GuildMark g={gg} size={16} /></span>
+                {/if}
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
   </div>
 
   <div class="rail-foot">
@@ -1535,6 +1608,42 @@
   }
   .pill.muted {
     opacity: 0.55;
+  }
+  /* The Archived entry: a glyph on the rail's own ground, no tile behind it
+     (on the strip too). */
+  .tile.arch {
+    background: transparent;
+    color: var(--text-muted);
+  }
+  .pill.arch-tile {
+    background: transparent;
+    color: var(--text-muted);
+  }
+  .pill.arch-tile.open {
+    color: var(--text);
+  }
+  .pill.arch-tile.hasactive::after {
+    box-shadow:
+      inset 0 0 0 1px var(--bg-1),
+      inset 0 0 0 3px var(--text);
+  }
+  .arch-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  /* Archived guilds sit back: dimmed and without colour until pointed at or
+     open. */
+  .pill.archived:not(.active) {
+    opacity: 0.6;
+    filter: grayscale(0.7);
+  }
+  @media (hover: hover) {
+    .pill.archived:hover {
+      opacity: 1;
+      filter: none;
+    }
   }
   .pill.gone {
     opacity: 0.45;

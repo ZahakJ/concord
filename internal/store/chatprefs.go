@@ -136,6 +136,11 @@ func (s *Store) chatPref(chatID string) (ChatPref, error) {
 	return p, err
 }
 
+// ChatPref returns one chat's record (zero when it has none).
+func (s *Store) ChatPref(chatID string) (ChatPref, error) {
+	return s.chatPref(chatID)
+}
+
 // ChatPrefs returns every chat's record (cleared ones included: they carry the
 // stamps that make a late older change lose).
 func (s *Store) ChatPrefs() (map[string]ChatPref, error) {

@@ -1,20 +1,31 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/store"
 )
 
 // Pinned and archived chats. A "chat" is a direct conversation, 1:1 or group,
 // identified by its channel id (the same id read state uses). Pins keep a chat
 // at the top of the list in an order the user picked; archiving moves it out of
-// the main list. Neither is muting: archived chats still notify by the usual
-// notification rules, and a new message never un-archives.
+// the main list. A new message from someone else brings an archived chat back
+// (resurfaceChat), unless the chat is muted on this device: the rule most
+// messengers follow, so an archived friend is never lost.
+//
+// A guild can be archived too. Its record lives under guildPrefKey(id)
+// ("guild:" + id), a key no channel id can take, in the same table with the
+// same privacy and the same sync. An archived guild stays archived until the
+// user unarchives it; nothing that arrives brings it back. Membership, history
+// and keys are untouched: archiving is a view of the account's own, never a
+// fact about the guild, and it never reaches guild state.
 //
 // A guild channel can be pinned too (the sidebar's Pinned section): the same
 // record, the same privacy, its own cap. The two kinds share one order-key
@@ -182,6 +193,133 @@ func (s *Service) SetChatPinOrder(ordered []string) error {
 		}
 	}
 	return s.commitChatPrefs(changes)
+}
+
+// guildPrefPrefix marks a guild's record among the chat records. Channel ids
+// are hex or base32 without a colon, so the namespaces cannot meet.
+const guildPrefPrefix = "guild:"
+
+// guildPrefKey is the record key of a guild's archive state.
+func guildPrefKey(guildID string) string { return guildPrefPrefix + guildID }
+
+// isArchivableGuild: a known guild that is not a direct conversation (those
+// are archived per chat, SetChatArchived).
+func (s *Service) isArchivableGuild(guildID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.guilds[guildID]
+	return ok && g.Kind != "dm"
+}
+
+// SetGuildArchived archives or unarchives a guild for this account: it leaves
+// the rail and its folder for one Archived entry, its badges and alerts go
+// quiet, and it stays there until unarchived. Synced to the account's own
+// devices only, like a chat's archive.
+func (s *Service) SetGuildArchived(guildID string, archived bool) error {
+	if !s.isArchivableGuild(guildID) {
+		return fmt.Errorf("app: no such guild to archive")
+	}
+	key := guildPrefKey(guildID)
+	cur, err := s.store.ChatPref(key)
+	if err != nil {
+		return err
+	}
+	if cur.Archived == archived && cur.ArchAt > 0 {
+		return nil
+	}
+	return s.commitChatPrefs(map[string]store.ChatPref{
+		key: {Archived: archived, ArchAt: stampAfter(cur.ArchAt)},
+	})
+}
+
+// GuildArchived reports whether this account has archived a guild.
+func (s *Service) GuildArchived(guildID string) bool {
+	p, err := s.store.ChatPref(guildPrefKey(guildID))
+	return err == nil && p.Archived
+}
+
+// resurfaceChat brings an archived direct chat back to the list when someone
+// else writes in it, unless the chat is muted here. The unarchive is stamped
+// with the message's own time (never later than now), not with the time this
+// device saw it: every device that holds the message writes the same record,
+// and an archive made after the message, on any device, still wins. So a
+// device catching up on old messages cannot undo a newer archive.
+func (s *Service) resurfaceChat(m domain.Message) {
+	if m.Kind != "" || m.Edited || m.Deleted || m.Expired || len(m.Sender) == 0 {
+		return
+	}
+	s.mu.RLock()
+	gid, ok := s.channelToGuild[m.ChannelID]
+	var dm bool
+	if ok {
+		g, found := s.guilds[gid]
+		dm = found && g.Kind == "dm" && !isNotesGuild(*g, s.PublicKey())
+	}
+	s.mu.RUnlock()
+	if !dm || string(m.Sender) == string(s.PublicKey()) {
+		return
+	}
+	cur, err := s.store.ChatPref(m.ChannelID)
+	if err != nil || !cur.Archived {
+		return
+	}
+	at := min(m.Sent.UnixMilli(), time.Now().UnixMilli())
+	if at <= cur.ArchAt || s.chatMutedHere(m.ChannelID, gid) {
+		return
+	}
+	// Off the delivery path: the commit publishes to our own devices, and a
+	// message handler must not wait on that.
+	go func() {
+		if s.ctx.Err() == nil {
+			_ = s.commitChatPrefs(map[string]store.ChatPref{m.ChannelID: {Archived: false, ArchAt: at}})
+		}
+	}()
+}
+
+// notifsPageKey is the page value holding this device's notification levels
+// (frontend lib/notifs.js): {"channels": {id: level}, "guilds": {id: level}},
+// level one of "all", "mentions", "none". The older "concord.mutes" map
+// (channel id -> true) means "none" for a channel the newer map leaves unset.
+const (
+	notifsPageKey = "concord.notifs"
+	mutesPageKey  = "concord.mutes"
+)
+
+// chatMutedHere reports whether the page on this device has silenced a chat
+// ("Nothing": no alerts, no badge), the one level that keeps an archived chat
+// archived when a message arrives. It is this device's setting: a device that
+// has not muted the chat brings it back, and the unarchive syncs.
+func (s *Service) chatMutedHere(channelID, guildID string) bool {
+	var levels struct {
+		Channels map[string]string `json:"channels"`
+		Guilds   map[string]string `json:"guilds"`
+	}
+	if v, ok, err := s.store.PageValue(notifsPageKey); err == nil && ok {
+		_ = json.Unmarshal([]byte(v), &levels)
+	}
+	if lv, ok := levels.Channels[channelID]; ok && lv != "" {
+		return lv == "none"
+	}
+	var mutes map[string]bool
+	if v, ok, err := s.store.PageValue(mutesPageKey); err == nil && ok {
+		_ = json.Unmarshal([]byte(v), &mutes)
+	}
+	if mutes[channelID] {
+		return true
+	}
+	return levels.Guilds[guildID] == "none"
+}
+
+// havePrefTarget reports whether a chat record's subject exists here: a
+// guild for a guild key, a channel otherwise.
+func (s *Service) havePrefTarget(id string) bool {
+	if gid, ok := strings.CutPrefix(id, guildPrefPrefix); ok {
+		s.mu.RLock()
+		_, have := s.guilds[gid]
+		s.mu.RUnlock()
+		return have
+	}
+	return s.haveChannel(id)
 }
 
 // SetChatArchived archives or unarchives a chat.

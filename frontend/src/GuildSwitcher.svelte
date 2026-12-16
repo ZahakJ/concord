@@ -30,6 +30,8 @@
   import { combineGuilds, moveGuild, moveFolder, toggleFolder, DEFAULT_FOLDER_COLOR } from "./lib/rail.js";
   import { guildMenu, folderMenu, renameFolderTo, stripPins, isPinned, togglePin, pinAt } from "./lib/guildmenu.js";
   import { closeGuildSwitcher, GSW } from "./lib/guildswitch.svelte.js";
+  import { splitGuilds, isGuildArchived } from "./lib/chatlist.js";
+  import { longpress } from "./lib/touch.js";
   import { tileColor } from "./lib/guildaccent.js";
   import { plural } from "./lib/plural.js";
   import { focusOnMount } from "./lib/focus.js";
@@ -54,7 +56,13 @@
   let renaming = $state(""); // folder id whose name is being edited
 
   const guilds = $derived(S.guilds.filter((g) => g.kind !== "dm"));
-  const byId = $derived(new Map(guilds.map((g) => [g.id, g])));
+  // Archived guilds leave the pins, the rows and the folders for one Archived
+  // row at the end, folded unless opened from the strip's Archived tile. A
+  // search still finds them.
+  const split = $derived(splitGuilds(guilds, S.chatPrefs));
+  const byId = $derived(new Map(split.shown.map((g) => [g.id, g])));
+  // Unfolded when asked for, or when the guild you are in is archived.
+  let archOpen = $state(GSW.archived || isGuildArchived(S.chatPrefs, S.activeGuildId));
 
   // Accent- and case-insensitive, the way the palette matches (C-33).
   const fold = (s) =>
@@ -116,6 +124,10 @@
       if (e.open)
         members.forEach((id, mi) => out.push({ kind: "guild", key: "fg" + id, g: byId.get(id), folder: e, mi, depth: 1 }));
     });
+    if (split.archived.length) {
+      out.push({ kind: "archive", key: "arch", count: split.archived.length });
+      if (archOpen) for (const g of split.archived) out.push({ kind: "guild", key: "ag" + g.id, g, depth: 1, archived: true });
+    }
     return out;
   });
   const options = $derived(rows.filter((r) => r.kind !== "section"));
@@ -128,7 +140,9 @@
     const n = options.length;
     if (!seeded && n) {
       seeded = true;
-      const at = options.findIndex((r) => r.kind === "guild" && r.g.id === S.activeGuildId && r.pinIndex == null);
+      const at = GSW.archived
+        ? options.findIndex((r) => r.kind === "archive")
+        : options.findIndex((r) => r.kind === "guild" && r.g.id === S.activeGuildId && r.pinIndex == null);
       active = at === -1 ? 0 : at;
     }
     if (active >= n) active = Math.max(0, n - 1);
@@ -153,6 +167,10 @@
       commitRail(toggleFolder(S.rail, r.folder.id));
       return;
     }
+    if (r.kind === "archive") {
+      archOpen = !archOpen;
+      return;
+    }
     closeGuildSwitcher();
     selectGuild(r.g.id, { browse: S.isMobile });
   }
@@ -170,6 +188,7 @@
     };
   }
   function rowMenu(e, r) {
+    if (r.kind === "archive") return;
     if (r.kind === "folder") folderMenu(e, r.folder, { onRename: (f) => (renaming = f.id) });
     else guildMenu(e, r.g, r.folder || null);
   }
@@ -217,6 +236,9 @@
         const at = options.findIndex((o) => o.key === r.key);
         if (at !== -1) active = at;
       });
+    } else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && r?.kind === "archive" && !query) {
+      e.preventDefault();
+      archOpen = e.key === "ArrowRight";
     } else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && r?.kind === "folder" && !query) {
       e.preventDefault();
       if (r.folder.open !== (e.key === "ArrowRight")) commitRail(toggleFolder(S.rail, r.folder.id));
@@ -274,7 +296,7 @@
     return y < 0.33 ? "before" : y > 0.67 ? "after" : "center";
   }
   function over(e, r) {
-    if (!drag || r.pinIndex != null) return;
+    if (!drag || r.pinIndex != null || r.archived || r.kind === "archive") return;
     e.preventDefault();
     let z = zone(e);
     // Only a guild can make or join a folder; a folder moves between rows.
@@ -390,7 +412,8 @@
           ondrop={(e) => drop(e, r)}
           onpointermove={() => (active = i)}
           onclick={() => open(r)}
-          oncontextmenu={(e) => rowMenu(e, r)}
+          oncontextmenu={coarse ? (e) => e.preventDefault() : (e) => rowMenu(e, r)}
+          use:longpress={{ handler: (e) => rowMenu(e, r) }}
         >
           <span class="chev" class:open={r.folder.open}><Icon name="chevron" size={12} /></span>
           <span class="fglyph" style={r.folder.color && r.folder.color !== DEFAULT_FOLDER_COLOR ? `--fc:${r.folder.color}` : undefined}><Icon name="folder" size={16} /></span>
@@ -423,6 +446,24 @@
             {:else if fm.dot}<Badge dot label="Unread" />{/if}
           </span>
         </div>
+      {:else if r.kind === "archive"}
+        {@const i = options.indexOf(r)}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          class="gsw-row folder arch"
+          class:act={i === active}
+          id={optId(r)}
+          role="option"
+          aria-selected={i === active}
+          tabindex="-1"
+          onpointermove={() => (active = i)}
+          onclick={() => open(r)}
+        >
+          <span class="chev" class:open={archOpen}><Icon name="chevron" size={12} /></span>
+          <span class="fglyph"><Icon name="archive" size={16} /></span>
+          <span class="name">Archived<span class="vh">, {archOpen ? "open" : "closed"}</span></span>
+          <span class="sub">{r.count}</span>
+        </div>
       {:else}
         {@const g = r.g}
         {@const m = marks(g)}
@@ -434,6 +475,7 @@
           class:act={i === active}
           class:current={g.id === S.activeGuildId}
           class:deep={r.depth === 1}
+          class:archived={r.archived}
           class:hint-before={hint?.key === r.key && hint.z === "before"}
           class:hint-after={hint?.key === r.key && hint.z === "after"}
           class:hint-in={hint?.key === r.key && hint.z === "center"}
@@ -442,7 +484,7 @@
           aria-selected={i === active}
           aria-current={g.id === S.activeGuildId ? "true" : undefined}
           tabindex="-1"
-          draggable={!coarse && !query && r.pinIndex == null}
+          draggable={!coarse && !query && r.pinIndex == null && !r.archived}
           ondragstart={(e) => {
             drag = { kind: "guild", id: g.id };
             e.dataTransfer.effectAllowed = "move";
@@ -453,7 +495,8 @@
           ondrop={(e) => drop(e, r)}
           onpointermove={() => (active = i)}
           onclick={() => open(r)}
-          oncontextmenu={(e) => rowMenu(e, r)}
+          oncontextmenu={coarse ? (e) => e.preventDefault() : (e) => rowMenu(e, r)}
+          use:longpress={{ handler: (e) => rowMenu(e, r) }}
         >
           <span class="gicon" class:muted={m.muted} style={g.icon ? undefined : `--guild-accent:${tileColor(g)}`}>
             {#if g.icon}<img src={g.icon} alt="" />{:else}<GuildMark {g} />{/if}
@@ -462,10 +505,12 @@
           {#if ownsPlace(g)}
             <OwnerMark size={12} label="You own this guild" />
           {/if}
+          {#if query && isGuildArchived(S.chatPrefs, g.id)}<span class="sub">Archived</span>{/if}
           <span class="trail">
             {#if m.count}<Badge count={m.count} muted={m.muted} label={plural(m.count, "mention")} />
             {:else if m.dot}<Badge dot label="Unread" />{/if}
-            {#if m.muted}<span class="mut" role="img" aria-label="Muted"><Icon name="bellOff" size={14} /></span>{/if}
+            {#if m.muted && !r.archived}<span class="mut" role="img" aria-label="Muted"><Icon name="bellOff" size={14} /></span>{/if}
+            {#if !r.archived}
             <button
               class="pin"
               class:on={pinned}
@@ -479,6 +524,7 @@
             >
               <Icon name={pinned ? "pinFilled" : "pin"} size={14} />
             </button>
+            {/if}
           </span>
         </div>
       {/if}
@@ -635,6 +681,13 @@
     font-size: var(--fs-ui);
     cursor: pointer;
     outline: none;
+  }
+  .gsw-row.archived .gicon {
+    opacity: 0.6;
+    filter: grayscale(0.7);
+  }
+  .gsw-row.archived .name {
+    color: var(--text-muted);
   }
   .gsw-row.deep {
     padding-left: 20px;

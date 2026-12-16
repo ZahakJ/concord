@@ -1,6 +1,6 @@
 // chatlist.test.mjs — pinned and archived chat ordering.
 import assert from "node:assert/strict";
-import { arrange, canPin, movePin, archivedUnread, MAX_PINS, chatIdOf } from "./chatlist.js";
+import { arrange, canPin, movePin, archivedUnread, MAX_PINS, chatIdOf, guildPrefKey, isGuildArchived, splitGuilds } from "./chatlist.js";
 
 const dm = (id, extra = {}) => ({ id: "g" + id, channels: [{ id }], ...extra });
 const ids = (l) => l.map((d) => d.dmNotes ? "notes" : chatIdOf(d)).join(",");
@@ -51,3 +51,22 @@ assert.equal(r.archived.length, 0);
 // Archived unread total.
 assert.equal(archivedUnread([dm("a"), dm("b")], (d) => (chatIdOf(d) === "a" ? 3 : 0)), 3);
 console.log("chatlist.test.mjs ok");
+
+// Guilds: archived under "guild:<id>", a key apart from every chat's, and split
+// out of the rail keeping order. A chat record with the guild's bare id does
+// not archive the guild, nor does a guild record archive a chat.
+assert.equal(guildPrefKey("G1"), "guild:G1");
+{
+  const gs = [{ id: "G1" }, { id: "G2" }, { id: "G3" }];
+  const p = { "guild:G2": { a: true, aa: 5 }, G3: { a: true }, "guild:G1": { a: false, aa: 9 } };
+  assert.equal(isGuildArchived(p, "G2"), true);
+  assert.equal(isGuildArchived(p, "G1"), false);
+  assert.equal(isGuildArchived(p, "G3"), false);
+  assert.equal(isGuildArchived(p, ""), false);
+  assert.equal(isGuildArchived({ "guild:__proto__": { a: true } }, "__proto__"), true);
+  assert.equal(isGuildArchived({}, "toString"), false);
+  const s = splitGuilds(gs, p);
+  assert.deepEqual(s.shown.map((g) => g.id), ["G1", "G3"]);
+  assert.deepEqual(s.archived.map((g) => g.id), ["G2"]);
+  assert.equal(ids(arrange([dm("G2")], p).archived), "");
+}

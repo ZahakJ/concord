@@ -2362,6 +2362,9 @@ func (s *Service) emitMessage(m domain.Message) {
 	if s.store.IsHidden(m.ID) {
 		return
 	}
+	// Before the UIs hear of it: an archived chat someone wrote in is back in
+	// the list by the time the message is shown (chatprefs.go).
+	s.resurfaceChat(m)
 	s.mu.RLock()
 	cbs := append([]func(domain.Message){}, s.onMessage...)
 	s.mu.RUnlock()

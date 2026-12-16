@@ -195,6 +195,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"SetForumTags":                {{"guildID", "string"}, {"forumID", "string"}, {"tags", "[]object"}},
 	"SetGames":                    {{"games", "json"}},
 	"SetGuestLinkHistory":         {{"guildID", "string"}, {"on", "bool"}},
+	"SetGuildArchived":            {{"guildID", "string"}, {"archived", "bool"}},
 	"SetGuildDoor":                {{"guildID", "string"}, {"door", "string"}},
 	"SetGuildProfile":             {{"guildID", "string"}, {"name", "string"}, {"icon", "string"}, {"banner", "string"}, {"description", "string"}},
 	"SetHeir":                     {{"guildID", "string"}, {"fingerprint", "string"}},

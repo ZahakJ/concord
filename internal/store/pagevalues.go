@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -97,6 +98,25 @@ func (s *Store) PageValues() (map[string]string, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+// PageValue returns one value the page has kept, and whether there is one.
+// The core reads a page value only where it must act on a setting the page
+// owns while no page is open (app/chatprefs.go chatMutedHere).
+func (s *Store) PageValue(k string) (string, bool, error) {
+	var enc []byte
+	err := s.rd().QueryRow(`SELECT v FROM page_values WHERE k = ?`, k).Scan(&enc)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	v, err := s.openPageValue(k, enc)
+	if err != nil {
+		return "", false, err
+	}
+	return v, true, nil
 }
 
 // WritePageValues applies one batch from the page: set, then delete, in one

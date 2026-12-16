@@ -236,7 +236,7 @@ func init() {
 		"SetChannelLinks", "SetChannelMeta", "SetChannelView", "DashboardPanels", "SetChatArchived", "SetChatPinned",
 		"SetChatPinOrder", "SetChatTimer", "SetChroniclePinned", "SetDMIcon",
 		"SetForumBanner", "SetForumTags", "SetGames",
-		"SetGuestLinkHistory", "SetGuildDoor", "SetGuildProfile", "SetHeir",
+		"SetGuestLinkHistory", "SetGuildArchived", "SetGuildDoor", "SetGuildProfile", "SetHeir",
 		"SetMemberNickname", "SetNickname", "SetPostLocked",
 		"SetPostPinned", "SetPostSolved", "SetPostTags", "SetProfile",
 		"SetReadReceiptsEnabled", "SetRetention", "SetRichPresence", "SetSlowMode",

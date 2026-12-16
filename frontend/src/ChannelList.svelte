@@ -1368,10 +1368,10 @@
           onClick: () => moveChatPin(dm, 1),
         },
       {
-        // Tidying, not muting: archived chats still notify by their own
-        // notification setting.
+        // Tidying, not muting: a new message brings the chat back unless it
+        // is muted (internal/app/chatprefs.go resurfaceChat).
         label: isArchived(S.chatPrefs, dm) ? "Unarchive" : "Archive",
-        icon: "folder",
+        icon: "archive",
         onClick: () => setChatArchived(dm, !isArchived(S.chatPrefs, dm)),
       },
       { sep: true },
@@ -1749,7 +1749,7 @@
           <span class="dm-notes-icon"><Icon name="back" size={15} /></span>
           <span class="dm-col">
             <span class="dm-name">Archived</span>
-            <span class="dm-sub">They still notify you unless muted</span>
+            <span class="dm-sub">A new message brings it back</span>
           </span>
         </button>
       {/if}
@@ -1830,14 +1830,15 @@
         </button>
       {/each}
       {#if !showArchived && arranged.archived.length}
-        <button class="dm-item requests" onclick={() => (showArchived = true)}>
-          <span class="dm-notes-icon"><Icon name="folder" size={15} /></span>
+        <!-- Quiet: a count of what is kept there, never a badge. -->
+        <button
+          class="dm-item requests"
+          aria-label={archivedCount > 0 ? `Archived, ${archivedCount} unread` : "Archived"}
+          onclick={() => (showArchived = true)}
+        >
+          <span class="dm-notes-icon"><Icon name="archive" size={15} /></span>
           <span class="dm-name">Archived</span>
-          {#if archivedCount > 0}
-            <Badge count={archivedCount} label="{archivedCount} unread in archived chats" />
-          {:else}
-            <span class="dm-when">{arranged.archived.length}</span>
-          {/if}
+          <span class="dm-when">{arranged.archived.length}</span>
         </button>
       {/if}
       {#if !dms.some((d) => isPersonDM(d))}

@@ -366,6 +366,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetGameSearchEnabled` | human only: a setting of this device the operator chooses |
 | `SetGifSearchEnabled` | human only: a setting of this device the operator chooses |
 | `SetGuestLinkHistory` | `call` |
+| `SetGuildArchived` | `call` |
 | `SetGuildDoor` | `call` |
 | `SetGuildProfile` | `call` |
 | `SetHeir` | `call` |

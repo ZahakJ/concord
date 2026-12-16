@@ -27,6 +27,8 @@
     eyeOff: "M6.2 6.3A2 2 0 0 0 8 10a2 2 0 0 0 1.8-1.2 M4.3 4.5A9.6 9.6 0 0 0 1.5 8s2.5 4.5 6.5 4.5c1.2 0 2.3-.4 3.2-.9 M6.6 3.7A6.6 6.6 0 0 1 8 3.5c4 0 6.5 4.5 6.5 4.5a12 12 0 0 1-2 2.6 M2 2l12 12",
     folder: "M2.5 4.5h3.4l1.3 1.6h6.3v6.9h-11z M2.5 7.6h11",
     folderOpen: "M2.5 12.5V4.5h3.4l1.3 1.6h5.3v1.6 M2.5 12.5l1.6-4.8h10.4l-1.6 4.8z",
+    // A box with its lid on: where archived guilds and chats are kept.
+    archive: "M2.5 3.5h11v3h-11z M3.5 6.5v6h9v-6 M6.5 9h3",
     home: "M2.5 7.4 8 2.8l5.5 4.6 M4 6.3v6.7h8V6.3 M6.7 13V9.7h2.6V13",
     drive: "M2.5 9.4h11V13h-11z M3.4 9.4 5 3.6h6l1.6 5.8 M10.8 11.2h.01",
     file: "M4 2.5h5l3 3v8H4z M9 2.5v3h3",

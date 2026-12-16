@@ -19,6 +19,20 @@ const rec = (prefs, dm) => own(prefs, chatIdOf(dm)) || null;
 export const isPinned = (prefs, dm) => !!rec(prefs, dm)?.p;
 export const isArchived = (prefs, dm) => !!rec(prefs, dm)?.a;
 
+// A guild's archive record sits in the same map under "guild:" + its id, a key
+// no channel id can take (internal/app/chatprefs.go guildPrefKey). Like a
+// chat's, it is the account's own and never leaves its devices.
+export const guildPrefKey = (guildId) => "guild:" + guildId;
+export const isGuildArchived = (prefs, guildId) => !!guildId && !!own(prefs, guildPrefKey(guildId))?.a;
+
+/** Split guilds into { shown, archived }, each keeping the incoming order. */
+export function splitGuilds(guilds, prefs) {
+  const shown = [];
+  const archived = [];
+  for (const g of guilds) (isGuildArchived(prefs, g.id) ? archived : shown).push(g);
+  return { shown, archived };
+}
+
 /**
  * Split an already activity-sorted list of DMs into { main, archived, pinned }.
  * main = Notes first, then pinned (by order key, ties by id), then the rest in
@@ -64,7 +78,7 @@ export function movePin(pinned, chatId, dir) {
   return ids;
 }
 
-/** Unread total shown on the Archived entry; unreadOf(dm) -> number. */
+/** Unread total among archived chats; unreadOf(dm) -> number. */
 export function archivedUnread(archived, unreadOf) {
   return archived.reduce((n, dm) => n + (unreadOf(dm) || 0), 0);
 }
