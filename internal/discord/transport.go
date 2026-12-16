@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,6 +32,11 @@ var gatewayHostRe = regexp.MustCompile(`^[a-z0-9-]{1,63}\.discord\.gg$`)
 // Client is one bot's connection to Discord: REST and, through Gateway, the
 // live stream. Safe for concurrent use.
 type Client struct {
+	// heard is when the gateway last read a frame (unix nanoseconds): an
+	// ACK, a dispatch, anything. GatewayHeard reports it, so the bridge can
+	// say live only while Discord is actually talking to it.
+	heard atomic.Int64
+
 	tok  *Token // behind a pointer, so fmt prints an address (token.go)
 	http *http.Client
 	tls  *tls.Config

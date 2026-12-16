@@ -61,7 +61,11 @@ type client interface {
 	ActiveThreads(ctx context.Context, guildID string) ([]discord.Channel, error)
 	ArchivedThreads(ctx context.Context, channelID, before string) ([]discord.Channel, bool, error)
 	Stream(ctx context.Context, intents discord.Intents, sink func(discord.Event), gap func()) error
+	GatewayHeard() time.Time
 }
+
+// LastHeard is when the gateway last heard from Discord (mirror.Heard).
+func (a *Adapter) LastHeard() time.Time { return a.c.GatewayHeard() }
 
 // FileHosts are the hosts Discord serves attachments from (6.2). Files are
 // fetched from these and no others, by a client that holds no token.

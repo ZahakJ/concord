@@ -90,6 +90,13 @@ const (
 	// How often the server's channel list is read for channels made on
 	// Discord since (9.3, "Waiting for you"), and how many are reported.
 	describeEvery = 15 * time.Minute
+	// gatewayStale: a live gateway hears an ACK about every 41 seconds;
+	// four missed is a gateway that is not there.
+	gatewayStale = 3 * time.Minute
+	// pollEvery: how often rooms are read over REST while it is not.
+	pollEvery = time.Minute
+	// streamGrace: how long a replaced stream has to end.
+	streamGrace   = 5 * time.Second
 	maxNewRooms   = 50
 	keptInstances = 8
 	// maxTries is how often one event is tried before it is passed over,
@@ -158,7 +165,9 @@ type Runner struct {
 	state    string // the policy's: on | paused | off
 	need     map[Problem]bool
 	newRooms []app.BridgeNewRoom // remote rooms the policy neither names nor declined
-	personas map[string]string   // pid -> name and picture URL published this run
+	// gatewayDown: the live connection has heard nothing for gatewayStale.
+	gatewayDown bool
+	personas    map[string]string // pid -> name and picture URL published this run
 	// pictureFailed: pictures that could not be had, and when that was.
 	pictureFailed map[string]time.Time
 	// pictureHeld: pictures fetched whose record is not yet published.
@@ -359,17 +368,42 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.mu.Unlock()
 
 	// Run returns only once the stream has, so a stopped runner's stream
-	// delivers nothing after Run and a restarted one never has two.
+	// delivers nothing after Run. A stream gone silent (the gateway heard
+	// nothing for gatewayStale) is replaced: its context ends, and a new
+	// one starts while the rooms catch up over REST. One that does not
+	// end within streamGrace of being told is left behind and logged,
+	// rather than holding the mirror with it.
 	streamErr := make(chan error, 1)
-	streamDone := make(chan struct{})
-	go func() {
-		defer close(streamDone)
-		streamErr <- r.ad.Stream(ctx, r.sink, r.gap)
-	}()
+	var streamDone chan struct{}
+	var stopStream context.CancelFunc
+	var streamFrom time.Time
+	startStream := func() {
+		sctx, scancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		streamDone, stopStream, streamFrom = done, scancel, r.now()
+		go func() {
+			defer close(done)
+			err := r.ad.Stream(sctx, r.sink, r.gap)
+			if sctx.Err() == nil {
+				streamErr <- err
+			}
+		}()
+	}
+	endStream := func() {
+		stopStream()
+		select {
+		case <-streamDone:
+		case <-time.After(streamGrace):
+			r.logf("mirror: the stream did not end within %v; left behind", streamGrace)
+		}
+	}
+	startStream()
 	defer func() {
 		cancel()
-		<-streamDone
+		endStream()
 	}()
+	heard, canHear := r.ad.(Heard)
+	var lastPoll time.Time
 
 	r.describe(ctx)
 	go r.syncProfile(ctx)
@@ -422,6 +456,41 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			_ = r.st.PruneMirrorSent(r.now().Add(-sentKeep).Unix())
 			_ = r.st.PruneMirrorState(r.now().Add(-sentKeep).Unix())
+			// Live means Discord is talking: the gateway heard something
+			// within gatewayStale. Silent, the stream is started again and
+			// the rooms are read over REST every pollEvery meanwhile, so
+			// nothing waits on a gateway that is not there.
+			if canHear {
+				now := r.now()
+				last := heard.LastHeard()
+				hearing := last.After(streamFrom) && now.Sub(last) < gatewayStale
+				r.mu.Lock()
+				was := r.gatewayDown
+				r.mu.Unlock()
+				switch {
+				case hearing && was:
+					r.mu.Lock()
+					r.gatewayDown = false
+					r.mu.Unlock()
+					r.logf("mirror: the gateway hears Discord again")
+					r.catchAll(false)
+					pub(true)
+				case !hearing && now.Sub(streamFrom) >= gatewayStale:
+					// Nothing on this stream for gatewayStale, or nothing
+					// since it started: started again, and not live.
+					r.mu.Lock()
+					r.gatewayDown = true
+					r.mu.Unlock()
+					r.logf("mirror: the gateway has heard nothing from Discord since %s; starting it again", heardText(last))
+					endStream()
+					startStream()
+					pub(true)
+				}
+				if !hearing && was && now.Sub(lastPoll) >= pollEvery {
+					r.catchAll(false)
+					lastPoll = now
+				}
+			}
 			if r.now().Sub(lastDescribe) >= describeEvery {
 				r.describe(ctx)
 				go r.syncProfile(ctx)
@@ -508,6 +577,9 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 			rm.mu.Lock()
 			if rc[1] > rm.recheckAt {
 				rm.recheckFrom, rm.recheckAt = rc[0], rc[1]
+				// The owner pressed Re-check because something did not
+				// arrive: what is new is read too, not only what changed.
+				rm.needCatch = true
 				asked = append(asked, rm)
 			}
 			rm.mu.Unlock()
@@ -1624,6 +1696,13 @@ func (r *Runner) status() app.BridgeStatus {
 	if len(st.Need) > 0 {
 		st.State = "problem"
 	}
+	r.mu.Lock()
+	down := r.gatewayDown
+	r.mu.Unlock()
+	if down && st.State == "live" {
+		// The process runs, but Discord is not talking to it: not live.
+		st.State = "waiting"
+	}
 	sub := map[string][]app.BridgeRoomStatus{}
 	defer func() {
 		for ch, list := range sub {
@@ -1704,3 +1783,10 @@ func (r *Runner) channelMoved(id RoomID, channel string) bool {
 }
 
 const secretRoomChannel = "mirror.roomchan."
+
+func heardText(t time.Time) string {
+	if t.IsZero() {
+		return "it started"
+	}
+	return t.UTC().Format(time.RFC3339)
+}

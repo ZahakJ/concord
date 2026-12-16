@@ -145,6 +145,13 @@ type Space struct {
 	Rooms []Room
 }
 
+// Heard is an adapter that can say when its live connection last heard from
+// the network. The runner calls the mirror live only while it has, and
+// starts the stream again when it has gone silent.
+type Heard interface {
+	LastHeard() time.Time
+}
+
 // An Adapter is one remote network. Implementations own the wire protocol,
 // the credentials and the remote's rate limits. They hold no Concord key and
 // never see a Concord message. Files (Fetch) join the interface with S4;
