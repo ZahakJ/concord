@@ -165,7 +165,7 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
   await dlg.getByRole("button", { name: /^Discord/ }).first().click();
   await dlg.getByText("Runs on this computer").waitFor({ timeout: 30000 });
-  await waitFor(async () => /Live/.test(await dlg.locator(".titleline").innerText()), { timeout: 30000, message: "the page to read Live" });
+  await waitFor(async () => /Mirrored from Discord/.test(await dlg.locator(".titleline").innerText()), { timeout: 30000, message: "the page to read live (Mirrored from Discord)" });
   await save(a, "status", "Status page: live state, where it runs, Pause, channels, new Discord channels, token.");
 
   step("a member sees the page read-only once there is a mirror");
