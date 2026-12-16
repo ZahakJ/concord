@@ -66,7 +66,7 @@ Click the gear beside the guild's name at the top of the sidebar, right-click th
 | Identity | **Overview**: name, icon, banner and description (editable with **Manage guild**); **Channels** (with **Manage channels**) |
 | People | **Members**, **Roles**, **Banned members**, **Invite people**, **Moderation log** |
 | Expression | **Guild emoji**, **Events & calendar** |
-| Data | **Insights**, **Archive**, **Import a chat archive** (owner only), **Message history**, **Export history** |
+| Data | **Insights**, **Discord history**, **Import a chat archive** (owner only), **Message history**, **Export history** |
 | Danger zone | **Ownership & heir**, **Leave guild** (**Leave and delete my copy** for the owner) |
 
 Moderation (members, bans, mutes, the moderation log, message history limits) is covered in [Moderation and safety](moderation.md).
@@ -236,5 +236,5 @@ What to expect:
 - **Nothing is fetched.** An attachment the export points at on a remote site, rather than including as a file, becomes a line naming the file and its size.
 - **Pictures in PNG, JPEG, GIF or WebP are cleaned** of location and camera details, as when you send one (see [Sharing files and media](files-and-media.md#attaching-files)), and other files, HEIC photos and videos among them, are imported as they are. A picture too damaged to clean is left out, and a line naming the file stands in its place.
 - **The history is an archive, not live messages.** It appears above the start of each channel's live history, signed by the owner. It does not raise anyone's unread count, and archived messages cannot be reacted to.
-- **Members fetch pages as they scroll** to them, from other members, and keep what they read. **Guild settings → Archive** shows how much is on this device and offers **Keep the full archive on this device**. On a phone on a metered connection, pages are not fetched until you ask.
+- **Members fetch pages as they scroll** to them, from other members, and keep what they read. **Guild settings → Discord history** shows how much is on this device and offers **Keep the full archive on this device**. On a phone on a metered connection, pages are not fetched until you ask.
 - Importing again replaces the archive the guild carries.

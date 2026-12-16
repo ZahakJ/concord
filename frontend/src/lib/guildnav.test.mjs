@@ -89,7 +89,7 @@ check(
   guildRailFor({ kind: "stats" }, [{ kind: "settings" }]) === "",
 );
 check(
-  "a drilled Import lights Archive, the page it came from",
+  "a drilled Import lights Discord history, the page it came from",
   guildRailFor({ kind: "chronicleImport", from: "chronicle" }, [{ kind: "chronicle", hub: "g1" }]) ===
     "chronicle",
 );
