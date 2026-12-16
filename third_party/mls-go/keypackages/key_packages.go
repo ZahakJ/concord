@@ -169,6 +169,32 @@ type GenerateOption func(*generateConfig)
 
 type generateConfig struct {
 	lifetime *Lifetime
+	// Concord-added (see WithCapabilityExtensions, WithExtension).
+	capExtensions []uint16
+	extensions    []Extension
+}
+
+// WithCapabilityExtensions lists extension types in the leaf's
+// capabilities.extensions beside the defaults. Concord-added: a private-use
+// type listed here is how a leaf says its device speaks a Concord protocol,
+// and a client that does not know the type ignores it (RFC 9420 section 13.5
+// has every client ignore unknown capability values).
+func WithCapabilityExtensions(types ...uint16) GenerateOption {
+	return func(cfg *generateConfig) {
+		cfg.capExtensions = append(cfg.capExtensions, types...)
+	}
+}
+
+// WithExtension adds an extension to the KeyPackage itself (not to its leaf,
+// so it never enters a group's tree). Concord-added. The type must also be
+// passed to WithCapabilityExtensions.
+func WithExtension(typ uint16, data []byte) GenerateOption {
+	return func(cfg *generateConfig) {
+		cfg.extensions = append(cfg.extensions, Extension{
+			Type: mlsext.ExtensionType(typ),
+			Data: append([]byte(nil), data...),
+		})
+	}
 }
 
 // WithLifetime overrides the default KeyPackage lifetime.
@@ -224,6 +250,11 @@ func Generate(
 	// and credential type in use (RFC §7.2: capabilities must reflect full client capabilities).
 	caps := DefaultCapabilities()
 	caps.CipherSuites = []CipherSuite{cipherSuite}
+	for _, e := range cfg.capExtensions {
+		if !slices.Contains(caps.Extensions, e) {
+			caps.Extensions = append(caps.Extensions, e)
+		}
+	}
 	if credWithKey.Credential != nil && uint16(credWithKey.Credential.CredentialType) != 0x0001 {
 		// Append the actual credential type if it differs from BasicCredential, which is already listed.
 		caps.Credentials = append(caps.Credentials, uint16(credWithKey.Credential.CredentialType))
@@ -243,7 +274,7 @@ func Generate(
 		CipherSuite:     cipherSuite,
 		InitKey:         initPubKey.Bytes(),
 		LeafNode:        leafNode,
-		Extensions:      []Extension{},
+		Extensions:      append([]Extension{}, cfg.extensions...),
 	}
 	var sigPrivKey *ciphersuite.SignaturePrivateKey
 	if credWithKey.Ed25519PrivateKey != nil {

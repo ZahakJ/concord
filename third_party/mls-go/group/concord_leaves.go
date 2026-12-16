@@ -13,6 +13,8 @@ type TreeLeaf struct {
 	Index        LeafNodeIndex
 	Credential   []byte // basic-credential identity bytes
 	SignatureKey []byte
+	// Extensions is the leaf's capabilities.extensions list.
+	Extensions []uint16
 }
 
 // TreeLeaves lists every occupied leaf of the current tree in index order.
@@ -30,10 +32,15 @@ func (g *Group) TreeLeaves() []TreeLeaf {
 		if c := leaf.LeafData.Credential; c != nil {
 			id = append([]byte(nil), c.Identity...)
 		}
+		var exts []uint16
+		if c := leaf.LeafData.Capabilities; c != nil {
+			exts = append([]uint16(nil), c.Extensions...)
+		}
 		out = append(out, TreeLeaf{
 			Index:        LeafNodeIndex(i),
 			Credential:   id,
 			SignatureKey: append([]byte(nil), leaf.LeafData.SigKeyBytes()...),
+			Extensions:   exts,
 		})
 	}
 	return out

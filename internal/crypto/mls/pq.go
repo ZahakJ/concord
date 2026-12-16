@@ -1,0 +1,575 @@
+package mls
+
+// The post-quantum welcome. docs/POST-QUANTUM.md is the design; this file is
+// the engine's half of it and internal/pqwelcome the seal.
+//
+// What it does. A key package made here carries an offer (two fresh public
+// keys, ML-KEM-768 and X25519) and its leaf lists extPQWelcome among the
+// extension types it understands. A commit made here that admits such key
+// packages names an external pre-shared key (RFC 9420 section 8.4) whose
+// value is an exporter value of the epoch the commit leaves, so the new epoch
+// depends on a secret every member can derive and no recorder of the join
+// holds; each joiner is given that value under its offer. The welcome
+// travels as a bundle: the seals, then the MLS welcome.
+//
+// Who can take it. A member has to derive the value to follow the commit,
+// and a build from before this file cannot. So a commit is sealed only when
+// every other leaf of the tree says its device seals; otherwise the join is
+// classical, as it always was, and the group is marked open (PQ).
+//
+// What it refuses. When every leaf says so, a join that could have been
+// sealed must be: a commit that admits a key package that offered, and a
+// welcome to a joiner that offered, are refused unsealed. ErrPQDowngrade.
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+
+	upstream "github.com/thomas-vilte/mls-go"
+	"github.com/thomas-vilte/mls-go/framing"
+	"github.com/thomas-vilte/mls-go/group"
+	"github.com/thomas-vilte/mls-go/keypackages"
+	"github.com/thomas-vilte/mls-go/schedule"
+
+	"github.com/ZahakJ/concord/internal/pqwelcome"
+)
+
+// extPQWelcome is the MLS extension type of the offer in a key package, and
+// the capability a leaf lists to say its device seals welcomes. It is in the
+// range RFC 9420 section 17.3 reserves for private use.
+const extPQWelcome uint16 = 0xF051
+
+// pqLabel is both the id of the pre-shared key a sealing commit names and
+// the exporter label its value is derived under:
+//
+//	psk = MLS-Exporter("concord pq welcome v1", "", 32)   of the epoch left
+const pqLabel = "concord pq welcome v1"
+
+// ErrPQDowngrade is the refusal of a welcome or a commit that should have
+// been sealed and was not. Nothing was stored or applied.
+var ErrPQDowngrade = errors.New("mls: a welcome that should be post-quantum sealed is not")
+
+// Options chooses what an engine does beyond the defaults.
+type Options struct {
+	// Classical makes the engine behave as builds before the post-quantum
+	// welcome did: no offer, no capability, no seal, no refusal. It exists
+	// so tests can put an older build in a group; the product never sets it.
+	Classical bool
+}
+
+// NewWith is New or NewPersistent (dir != "") with Options.
+func NewWith(credential []byte, signingKey ed25519.PrivateKey, dir string, o Options) (Engine, error) {
+	return newEngineWith(credential, signingKey, dir, o)
+}
+
+// PQState is what this device knows about a group's standing against a
+// recorder with a quantum computer.
+type PQState struct {
+	// Protected: the group was made by a build that seals, and every member
+	// since joined through a sealed welcome, as far as this device's own
+	// record and its committer's word go back. A recording of the group's
+	// traffic then opens only to someone who breaks both X25519 and
+	// ML-KEM-768, or who takes a member's device.
+	Protected bool `json:"protected"`
+	// Why is why not, when it is not.
+	Why string `json:"why,omitempty"`
+}
+
+// The reasons a group is open.
+const (
+	pqWhyNoRecord  = "no record: the group was made or joined before this device kept one"
+	pqWhyClassical = "a member joined through a welcome that was not sealed"
+	pqWhyCommitter = "the member who admitted this device could not vouch for the group's past"
+	pqWhyMember    = "a member's device runs a build that cannot follow a sealed join"
+)
+
+// ---- the offer ----
+
+// maxOffers bounds the private halves kept for key packages whose welcome
+// never came.
+const maxOffers = 256
+
+type pqEngine struct {
+	on bool
+
+	mu     sync.Mutex
+	offers map[[32]byte]*pqwelcome.Keys
+	order  [][32]byte // oldest first
+	state  map[string]PQState
+	path   string // "" for an engine that stores nothing
+}
+
+func newPQ(on bool, dir string) *pqEngine {
+	p := &pqEngine{on: on, offers: map[[32]byte]*pqwelcome.Keys{}, state: map[string]PQState{}}
+	if dir != "" {
+		p.path = filepath.Join(dir, "pq-state.json")
+		if raw, err := os.ReadFile(p.path); err == nil {
+			_ = json.Unmarshal(raw, &p.state)
+			if p.state == nil {
+				p.state = map[string]PQState{}
+			}
+		}
+	}
+	return p
+}
+
+func (p *pqEngine) remember(kp []byte, k *pqwelcome.Keys) {
+	h := sha256.Sum256(kp)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.offers[h] = k
+	p.order = append(p.order, h)
+	for len(p.order) > maxOffers {
+		delete(p.offers, p.order[0])
+		p.order = p.order[1:]
+	}
+}
+
+func (p *pqEngine) keysFor(kp []byte) *pqwelcome.Keys {
+	h := sha256.Sum256(kp)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.offers[h]
+}
+
+func (p *pqEngine) forget(kp []byte) {
+	h := sha256.Sum256(kp)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.offers, h)
+	p.order = slices.DeleteFunc(p.order, func(x [32]byte) bool { return x == h })
+}
+
+func (p *pqEngine) get(gid GroupID) PQState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s, ok := p.state[hex.EncodeToString(gid)]; ok {
+		return s
+	}
+	return PQState{Why: pqWhyNoRecord}
+}
+
+// set records a group's state and stores it. A failed write is not an error
+// of the operation that caused it: the group has already moved, and the
+// record errs toward "open" the next time it is loaded only if it was never
+// written at all.
+func (p *pqEngine) set(gid GroupID, s PQState) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := hex.EncodeToString(gid)
+	if p.state[key] == s {
+		return
+	}
+	p.state[key] = s
+	if p.path == "" {
+		return
+	}
+	raw, err := json.Marshal(p.state)
+	if err != nil {
+		return
+	}
+	tmp := p.path + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		_ = os.Rename(tmp, p.path)
+	}
+}
+
+// open marks a group open, keeping the first reason.
+func (p *pqEngine) open(gid GroupID, why string) {
+	if s := p.get(gid); s.Protected || s.Why == pqWhyNoRecord {
+		p.set(gid, PQState{Why: why})
+	}
+}
+
+// offerOf returns the offer a key package carries, or nil if it carries
+// none. A key package whose leaf lists the capability must carry a
+// well-formed offer under a valid signature; one that does not is an error,
+// so that it is refused and never admitted without a seal.
+func offerOf(kp []byte) ([]byte, error) {
+	parsed, err := keypackages.UnmarshalKeyPackage(kp)
+	if err != nil {
+		return nil, fmt.Errorf("mls: parse key package: %w", err)
+	}
+	return offerOfParsed(parsed)
+}
+
+func offerOfParsed(parsed *keypackages.KeyPackage) ([]byte, error) {
+	if parsed.LeafNode == nil || parsed.LeafNode.Capabilities == nil ||
+		!slices.Contains(parsed.LeafNode.Capabilities.Extensions, extPQWelcome) {
+		return nil, nil
+	}
+	var offer []byte
+	for _, x := range parsed.Extensions {
+		if uint16(x.Type) == extPQWelcome {
+			if offer != nil {
+				return nil, errors.New("mls: key package carries two offers")
+			}
+			offer = x.Data
+		}
+	}
+	if offer == nil {
+		return nil, errors.New("mls: key package says it takes a sealed welcome and carries no offer")
+	}
+	if err := pqwelcome.CheckOffer(offer); err != nil {
+		return nil, fmt.Errorf("mls: key package offer: %w", err)
+	}
+	if err := parsed.Verify(cipherSuite); err != nil {
+		return nil, fmt.Errorf("mls: key package signature: %w", err)
+	}
+	return offer, nil
+}
+
+// OffersPQ reports whether a key package asks for a sealed welcome.
+func OffersPQ(kp []byte) bool {
+	o, err := offerOf(kp)
+	return err == nil && o != nil
+}
+
+// ---- the bundle ----
+
+// A sealed welcome travels as
+//
+//	"CPQW" | 0x01 | len(group id)(2) | group id | n(2) |
+//	n × ( SHA-256(key package)(32) | seal(1190) ) | MLS welcome
+//
+// An MLS message begins 0x00 0x01, so a bundle is never mistaken for one.
+var bundleMagic = []byte{'C', 'P', 'Q', 'W', 0x01}
+
+const bundleEntry = 32 + pqwelcome.SealSize
+
+type bundle struct {
+	gid     []byte
+	seals   map[[32]byte][]byte
+	welcome []byte
+}
+
+func (b *bundle) marshal(only *[32]byte) []byte {
+	out := append([]byte(nil), bundleMagic...)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(b.gid)))
+	out = append(out, b.gid...)
+	keys := make([][32]byte, 0, len(b.seals))
+	for h := range b.seals {
+		if only == nil || h == *only {
+			keys = append(keys, h)
+		}
+	}
+	slices.SortFunc(keys, func(x, y [32]byte) int { return bytes.Compare(x[:], y[:]) })
+	out = binary.BigEndian.AppendUint16(out, uint16(len(keys)))
+	for _, h := range keys {
+		out = append(out, h[:]...)
+		out = append(out, b.seals[h]...)
+	}
+	return append(out, b.welcome...)
+}
+
+// parseBundle reads a bundle. ok is false for anything that does not begin
+// with the magic; a bundle that begins with it and is cut short is an error.
+func parseBundle(raw []byte) (b *bundle, ok bool, err error) {
+	if !bytes.HasPrefix(raw, bundleMagic) {
+		return nil, false, nil
+	}
+	bad := errors.New("mls: malformed sealed welcome")
+	r := raw[len(bundleMagic):]
+	if len(r) < 2 {
+		return nil, true, bad
+	}
+	n := int(binary.BigEndian.Uint16(r))
+	r = r[2:]
+	if len(r) < n+2 || n == 0 {
+		return nil, true, bad
+	}
+	b = &bundle{gid: append([]byte(nil), r[:n]...), seals: map[[32]byte][]byte{}}
+	r = r[n:]
+	count := int(binary.BigEndian.Uint16(r))
+	r = r[2:]
+	if count == 0 || count > maxBatchAdds || len(r) < count*bundleEntry {
+		return nil, true, bad
+	}
+	for i := 0; i < count; i++ {
+		var h [32]byte
+		copy(h[:], r[:32])
+		b.seals[h] = append([]byte(nil), r[32:bundleEntry]...)
+		r = r[bundleEntry:]
+	}
+	if len(r) == 0 {
+		return nil, true, bad
+	}
+	b.welcome = append([]byte(nil), r...)
+	return b, true, nil
+}
+
+// WelcomeFor cuts a welcome AddMembers returned down to what one joiner
+// needs: its own seal and the MLS welcome. A welcome that is not sealed, or
+// holds no seal for that key package, is returned as it is.
+func WelcomeFor(welcome, keyPackage []byte) []byte {
+	b, ok, err := parseBundle(welcome)
+	if !ok || err != nil {
+		return welcome
+	}
+	h := sha256.Sum256(keyPackage)
+	if _, ok := b.seals[h]; !ok || len(b.seals) == 1 {
+		return welcome
+	}
+	return b.marshal(&h)
+}
+
+// ---- making ----
+
+func (e *mlsEngine) keyPackagePQ(ctx context.Context) ([]byte, error) {
+	k, err := pqwelcome.NewKeys()
+	if err != nil {
+		return nil, fmt.Errorf("mls: post-quantum offer: %w", err)
+	}
+	kp, err := e.c.FreshKeyPackageBytes(ctx, keypackages.WithExtension(extPQWelcome, k.Offer()))
+	if err != nil {
+		return nil, err
+	}
+	e.pq.remember(kp, k)
+	return kp, nil
+}
+
+// sealWelcome wraps an MLS welcome with a seal for each joiner. clean is
+// whether the group was protected before this commit.
+func (e *mlsEngine) sealWelcome(gid GroupID, welcome []byte, kps [][]byte, offers [][]byte, epoch uint64, secret []byte, clean bool) ([]byte, error) {
+	var flags byte
+	if clean {
+		flags = pqwelcome.FlagClean
+	}
+	b := &bundle{gid: gid, seals: map[[32]byte][]byte{}, welcome: welcome}
+	for i, kp := range kps {
+		s, err := pqwelcome.Seal(offers[i], pqwelcome.Binding{GroupID: gid, KeyPackage: kp},
+			pqwelcome.Content{Epoch: epoch, Flags: flags, Secret: secret})
+		if err != nil {
+			return nil, fmt.Errorf("mls: seal welcome: %w", err)
+		}
+		b.seals[sha256.Sum256(kp)] = s
+	}
+	return b.marshal(nil), nil
+}
+
+// ---- joining ----
+
+func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (GroupID, error) {
+	inner := welcome
+	b, sealed, err := parseBundle(welcome)
+	if err != nil {
+		return nil, err
+	}
+	if sealed {
+		if want != nil && !bytes.Equal(b.gid, want) {
+			return nil, ErrWrongGroup
+		}
+		inner = b.welcome
+	}
+	// What the seal said, for the key package the welcome turns out to be for.
+	opened := map[[32]byte]pqwelcome.Content{}
+	jo := upstream.JoinOptions{
+		ExternalPSK: func(kp []byte) ([]byte, []byte, bool) {
+			if !sealed {
+				return nil, nil, false
+			}
+			h := sha256.Sum256(kp)
+			s, ok := b.seals[h]
+			k := e.pq.keysFor(kp)
+			if !ok || k == nil {
+				return nil, nil, false
+			}
+			c, err := k.Open(s, pqwelcome.Binding{GroupID: b.gid, KeyPackage: kp})
+			if err != nil {
+				return nil, nil, false
+			}
+			opened[h] = c
+			return []byte(pqLabel), c.Secret, true
+		},
+	}
+	var joinedKP []byte
+	var after PQState
+	jo.Check = func(kp []byte, g *group.Group) error {
+		joinedKP = kp
+		facts := g.JoinFacts()
+		if facts == nil {
+			return errors.New("mls: join: no facts about the welcome")
+		}
+		c, have := opened[sha256.Sum256(kp)]
+		used := false
+		for _, id := range facts.PSKs {
+			// The join succeeded, so the epoch was derived with the value
+			// the seal gave: a wrong one fails the confirmation tag.
+			if have && isSealPSK(id) && c.Epoch+1 == g.Epoch().AsUint64() {
+				used = true
+			}
+		}
+		if used {
+			after = PQState{Protected: c.Flags&pqwelcome.FlagClean != 0}
+			if !after.Protected {
+				after.Why = pqWhyCommitter
+			}
+			return nil
+		}
+		// Not sealed. A group with a member that cannot follow a sealed
+		// join welcomes as it always did; one whose every leaf says it
+		// seals had no reason to, and is refused if we offered.
+		after = PQState{Why: pqWhyClassical}
+		if e.pq.keysFor(kp) == nil {
+			return nil
+		}
+		if allSeal(g.TreeLeaves(), nil) {
+			return ErrPQDowngrade
+		}
+		after.Why = pqWhyMember
+		return nil
+	}
+	gid, err := e.c.JoinGroupWith(ctx, inner, want, jo)
+	if err != nil {
+		return nil, err
+	}
+	e.pq.forget(joinedKP)
+	e.pq.set(gid, after)
+	return GroupID(gid), nil
+}
+
+// isSealPSK reports whether a pre-shared key id is the one a sealing commit
+// names.
+func isSealPSK(id group.PskID) bool {
+	return schedule.PskType(id.PskType) == schedule.PskTypeExternal && string(id.ID) == pqLabel
+}
+
+// allSeal reports whether every leaf, but the one at except if given, says
+// its device seals. An empty tree does not.
+func allSeal(leaves []group.TreeLeaf, except *uint32) bool {
+	n := 0
+	for _, l := range leaves {
+		if except != nil && uint32(l.Index) == *except {
+			continue
+		}
+		if !slices.Contains(l.Extensions, extPQWelcome) {
+			return false
+		}
+		n++
+	}
+	return n > 0 || except != nil
+}
+
+// canSeal reports whether a commit made here now may be sealed: every other
+// member's device can follow it.
+func (e *mlsEngine) canSeal(ctx context.Context, gid GroupID) bool {
+	leaves, err := e.c.TreeLeaves(ctx, gid)
+	if err != nil {
+		return false
+	}
+	own, err := e.c.OwnLeafIndex(ctx, gid)
+	if err != nil {
+		return false
+	}
+	return allSeal(leaves, &own)
+}
+
+// AdmissionBatches sorts key packages into the commits they can share: one
+// welcome serves every joiner of a commit, and a joiner from an older build
+// cannot read a sealed one. It returns indexes into kps; when the group
+// cannot seal, or the key packages are all of one kind, that is one batch.
+func (e *mlsEngine) AdmissionBatches(ctx context.Context, gid GroupID, kps [][]byte) [][]int {
+	all := make([]int, len(kps))
+	for i := range kps {
+		all[i] = i
+	}
+	if !e.pq.on || len(kps) < 2 || !e.canSeal(ctx, gid) {
+		return [][]int{all}
+	}
+	var sealed, plain []int
+	for i, kp := range kps {
+		if OffersPQ(kp) {
+			sealed = append(sealed, i)
+		} else {
+			plain = append(plain, i)
+		}
+	}
+	if len(sealed) == 0 || len(plain) == 0 {
+		return [][]int{all}
+	}
+	return [][]int{sealed, plain}
+}
+
+// ---- commits from others ----
+
+// commitPQ is what a commit says that this file cares about.
+type commitPQ struct {
+	adds    int  // key packages added
+	offered bool // one of them asked for a sealed welcome
+	sealed  bool // the commit names the sealing pre-shared key
+	all     bool // every leaf of the tree the commit leaves says it seals
+}
+
+// readCommitPQ parses a member's commit framed at the epoch we stand on. For
+// anything else it returns nil: the commit will not apply, or is not one this
+// file can judge.
+func (e *mlsEngine) readCommitPQ(ctx context.Context, gid GroupID, commit []byte) *commitPQ {
+	msg, err := framing.UnmarshalMLSMessage(commit)
+	if err != nil {
+		return nil
+	}
+	pub, ok := msg.AsPublic()
+	if !ok || pub.Content.Sender.Type != framing.SenderTypeMember {
+		return nil
+	}
+	body, ok := pub.Content.Body.(framing.CommitBody)
+	if !ok {
+		return nil
+	}
+	epoch, err := e.c.Epoch(ctx, gid)
+	if err != nil || pub.Content.Epoch != epoch {
+		return nil
+	}
+	c, err := group.UnmarshalCommit(body.Data)
+	if err != nil {
+		return nil
+	}
+	out := &commitPQ{}
+	for _, p := range c.Proposals {
+		if p.Proposal == nil {
+			continue
+		}
+		switch p.Proposal.Type {
+		case group.ProposalTypeAdd:
+			if a := p.Proposal.Add; a != nil && a.KeyPackage != nil {
+				out.adds++
+				// The capability alone counts here: a key package that lists
+				// it and carries a broken offer was not sealed to either.
+				if ln := a.KeyPackage.LeafNode; ln != nil && ln.Capabilities != nil &&
+					slices.Contains(ln.Capabilities.Extensions, extPQWelcome) {
+					out.offered = true
+				}
+			}
+		case group.ProposalTypePreSharedKey:
+			if k := p.Proposal.PreSharedKey; k != nil && isSealPSK(k.PskID) {
+				out.sealed = true
+			}
+		}
+	}
+	if leaves, err := e.c.TreeLeaves(ctx, gid); err == nil {
+		out.all = allSeal(leaves, nil)
+	}
+	return out
+}
+
+// PQ reports a group's standing (PQState).
+func (e *mlsEngine) PQ(ctx context.Context, gid GroupID) (PQState, error) {
+	if _, err := e.c.Epoch(ctx, gid); err != nil {
+		return PQState{}, fmt.Errorf("mls: epoch: %w", err)
+	}
+	if !e.pq.on {
+		return PQState{Why: pqWhyNoRecord}, nil
+	}
+	return e.pq.get(gid), nil
+}

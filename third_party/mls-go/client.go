@@ -64,6 +64,9 @@ type clientConfig struct {
 	// a caller-supplied basic credential + deterministic Ed25519 signing key,
 	// used so signing survives process restarts.
 	ed25519Cred *credentials.CredentialWithKey
+	// Concord-added (client_concord_pq.go).
+	advertised   []uint16
+	exporterPSKs map[string]string
 	logger      *slog.Logger
 	credentialHandlers  *CredentialHandlerRegistry
 	proposalPolicies    *ProposalPolicyRegistry
@@ -447,6 +450,10 @@ type Client struct {
 
 	pendingKPs   map[string]*pendingEntry
 	groupEntries map[string]*groupEntry
+
+	// Concord-added (client_concord_pq.go); immutable after NewClient.
+	advertised   []uint16
+	exporterPSKs map[string]string
 }
 
 // log logs a message at the configured level if a logger is set.
@@ -545,6 +552,8 @@ func NewClient(identity []byte, cs ciphersuite.CipherSuite, opts ...ClientOption
 		logger:             logger,
 		pendingKPs:         make(map[string]*pendingEntry),
 		groupEntries:       make(map[string]*groupEntry),
+		advertised:         append([]uint16(nil), cfg.advertised...),
+		exporterPSKs:       cfg.exporterPSKs,
 	}, nil
 }
 
@@ -573,6 +582,7 @@ func (c *Client) FreshKeyPackageBytes(ctx context.Context, opts ...keypackages.G
 		return nil, err
 	}
 
+	opts = append([]keypackages.GenerateOption{keypackages.WithCapabilityExtensions(c.advertised...)}, opts...) // Concord-added
 	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("generating key package: %w", err)
@@ -602,7 +612,7 @@ func (c *Client) CreateGroup(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generating group ID: %w", err)
 	}
-	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs)
+	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs, keypackages.WithCapabilityExtensions(c.advertised...)) // Concord-added option
 	if err != nil {
 		return nil, fmt.Errorf("generating creator key package: %w", err)
 	}
@@ -611,6 +621,7 @@ func (c *Client) CreateGroup(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("creating group: %w", err)
 	}
 	g.SetPaddingSize(c.paddingSize)
+	c.configureGroup(g) // Concord-added
 	entry := &groupEntry{}
 	if err := c.persistGroup(ctx, g, entry); err != nil {
 		return nil, err
@@ -644,7 +655,7 @@ func (c *Client) CreateGroupWithID(ctx context.Context, groupIDBytes []byte) ([]
 	} else if !isGroupStateNotFound(err) {
 		return nil, fmt.Errorf("loading group state: %w", err)
 	}
-	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs)
+	kp, kpPriv, err := keypackages.Generate(c.credWithKey, c.cs, keypackages.WithCapabilityExtensions(c.advertised...)) // Concord-added option
 	if err != nil {
 		return nil, fmt.Errorf("generating creator key package: %w", err)
 	}
@@ -653,6 +664,7 @@ func (c *Client) CreateGroupWithID(ctx context.Context, groupIDBytes []byte) ([]
 		return nil, fmt.Errorf("creating group: %w", err)
 	}
 	g.SetPaddingSize(c.paddingSize)
+	c.configureGroup(g) // Concord-added
 	entry := &groupEntry{}
 	if err := c.persistGroup(ctx, g, entry); err != nil {
 		return nil, err
@@ -791,7 +803,7 @@ func (c *Client) InviteMember(ctx context.Context, groupID, memberKeyPackageByte
 // most recently generated pending KeyPackage — if no match is found,
 // [ErrNoPendingKeyPackage] is returned.
 func (c *Client) JoinGroup(ctx context.Context, welcomeBytes []byte) ([]byte, error) {
-	return c.joinGroup(ctx, welcomeBytes, nil)
+	return c.joinGroup(ctx, welcomeBytes, nil, nil)
 }
 
 // ErrWrongGroup is returned by JoinGroupAs when the Welcome is for a group
@@ -806,10 +818,13 @@ func (c *Client) JoinGroupAs(ctx context.Context, welcomeBytes, want []byte) ([]
 	if len(want) == 0 {
 		return nil, ErrEmptyGroupID
 	}
-	return c.joinGroup(ctx, welcomeBytes, want)
+	return c.joinGroup(ctx, welcomeBytes, want, nil)
 }
 
-func (c *Client) joinGroup(ctx context.Context, welcomeBytes, want []byte) ([]byte, error) {
+// joinGroup's jo is Concord-added (client_concord_pq.go): a resumption
+// secret to join with, and a last word on the joined group before it is
+// stored.
+func (c *Client) joinGroup(ctx context.Context, welcomeBytes, want []byte, jo *JoinOptions) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.checkOpen(); err != nil {
@@ -833,8 +848,14 @@ func (c *Client) joinGroup(ctx context.Context, welcomeBytes, want []byte) ([]by
 	var matchKey string
 	var joinMatchErr error
 	for key, pe := range c.pendingKPs {
-		g, joinErr := group.JoinFromWelcomeWithContext(ctx, welcome, pe.kp, pe.kpPriv, nil)
+		g, joinErr := group.JoinFromWelcomeWithContext(ctx, welcome, pe.kp, pe.kpPriv, jo.psksFor(pe.kpBytes))
 		if joinErr != nil {
+			if errors.Is(joinErr, group.ErrWelcomeMissingPSK) || errors.Is(joinErr, group.ErrWelcomePSKNotFound) {
+				// The welcome is for this key package and names a
+				// pre-shared key we were not given: say so, instead of
+				// "no pending key package".
+				joinMatchErr = joinErr
+			}
 			continue
 		}
 		if err := c.validateGroupMembers(ctx, g); err != nil {
@@ -854,6 +875,17 @@ func (c *Client) joinGroup(ctx context.Context, welcomeBytes, want []byte) ([]by
 	}
 	if want != nil && !bytes.Equal(joinedGroup.ID().AsSlice(), want) {
 		return nil, ErrWrongGroup
+	}
+	if jo != nil && jo.Check != nil {
+		// Nothing is stored yet, and the key package stays pending.
+		if err := jo.Check(c.pendingKPs[matchKey].kpBytes, joinedGroup); err != nil {
+			return nil, err
+		}
+	}
+	c.configureGroup(joinedGroup)
+	// A pre-shared key handed over for the welcome has done its work.
+	for id := range c.exporterPSKs {
+		joinedGroup.DropCachedPsk([]byte(id))
 	}
 	entry := &groupEntry{}
 	if err := c.persistGroup(ctx, joinedGroup, entry); err != nil {
@@ -1884,6 +1916,7 @@ func (c *Client) loadGroupEntry(ctx context.Context, groupIDBytes []byte, entry 
 		return nil, fmt.Errorf("unmarshaling group state: %w", err)
 	}
 	g.SetPaddingSize(c.paddingSize)
+	c.configureGroup(g) // Concord-added
 	if c.cacheStrategy == CacheAlways {
 		entry.group = g
 	}
