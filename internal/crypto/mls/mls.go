@@ -401,8 +401,9 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 	}
 	// One welcome serves every joiner of a commit, and a joiner from an older
 	// build cannot read one that names a pre-shared key. So a commit is all
-	// of one kind: sealed, if any key package offers; the others are left
-	// for a commit of their own (the app sorts them first, see OffersPQ).
+	// of one kind: sealed, if the group can seal and any key package offers,
+	// with the others left for a commit of their own (the app sorts a queue
+	// first, see AdmissionBatches); classical otherwise.
 	offers := make([][]byte, len(kps))
 	refused := make([]bool, len(kps))
 	sealing, heldBack := false, false
