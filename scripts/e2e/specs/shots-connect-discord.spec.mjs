@@ -77,7 +77,7 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
   const dlg = a.dialog();
   await dlg.waitFor();
-  const row = dlg.getByRole("button", { name: /^Discord/ }).first();
+  const row = dlg.getByRole("button", { name: /^Discord(?! history)/ }).first();
   await row.waitFor();
   await save(a, "data-group-after", "After: guild settings, Data group, with the new Discord row (owner).");
 
@@ -110,7 +110,7 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await a.reload();
   await a.openChannel("general", "Benzene");
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
-  await dlg.getByRole("button", { name: /^Discord/ }).first().click();
+  await dlg.getByRole("button", { name: /^Discord(?! history)/ }).first().click();
   await dlg.getByRole("radio", { name: /A machine that stays on/ }).click();
   await dlg.getByRole("button", { name: "Get started" }).click();
   await dlg.getByText("Set it up on that machine").waitFor();
@@ -132,7 +132,7 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await p.openGuild("Benzene");
   await p.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
   await p.dialog().waitFor();
-  await p.dialog().getByRole("button", { name: /^Discord/ }).first().click();
+  await p.dialog().getByRole("button", { name: /^Discord(?! history)/ }).first().click();
   await p.page.getByText("This needs a computer").waitFor();
   await save(p, "wizard-phone", "On a phone: the mirror needs a computer; watch and pause from here afterwards.");
 
@@ -163,7 +163,7 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await a.reload();
   await a.openChannel("organic", "Benzene", { readOnly: true });
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
-  await dlg.getByRole("button", { name: /^Discord/ }).first().click();
+  await dlg.getByRole("button", { name: /^Discord(?! history)/ }).first().click();
   await dlg.getByText("Runs on this computer").waitFor({ timeout: 30000 });
   await waitFor(async () => /Mirrored from Discord/.test(await dlg.locator(".titleline").innerText()), { timeout: 30000, message: "the page to read live (Mirrored from Discord)" });
   await save(a, "status", "Status page: live state, where it runs, Pause, channels, new Discord channels, token.");
