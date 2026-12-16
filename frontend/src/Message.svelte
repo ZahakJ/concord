@@ -1095,7 +1095,10 @@
     return linkLineText(linkLineParts(mirrorLink, faceFor(mirrorLink.member).name, owner));
   });
   const mirrorLinkMine = $derived(!!mirrorLink && mirrorLink.member === S.identity?.fingerprint);
-  function togglePersona() {
+  function togglePersona(e) {
+    // A persona drawn as its member opens the member's own profile card
+    // (MIGRATION-DISCORD 2.6); the archive card is for an unlinked one.
+    if (mirrorLink?.look && e?.currentTarget) return openProfilePopover(mirrorLink.member, e.currentTarget);
     personaOpen = !personaOpen;
   }
   const unsignedMark = $derived(showUnsignedMark(m, S.identity.fingerprint));

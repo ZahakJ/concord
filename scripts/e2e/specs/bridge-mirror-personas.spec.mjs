@@ -6,7 +6,12 @@
 //  2. The bridge proposes which persona each archive author is; the owner
 //     applies it. The same mirrored row is now drawn as the archive's Grace,
 //     by her name and portrait, with her archive card.
-//  3. A Discord forum the import already made (under its category) is added
+//  3. Alice links herself to Grace. Grace's archived and mirrored rows now
+//     draw Alice's live profile, resolved when the row is drawn: a later
+//     change of her profile name, and then of her nickname in the guild,
+//     shows on both at once. The name and the picture open her own profile
+//     card, with its quiet "Imported as Grace" section.
+//  4. A Discord forum the import already made (under its category) is added
 //     to the mirror: the owner's device continues the imported forum, found
 //     by the Discord id of one of its posts, and makes no second one. A reply
 //     mirrored into an imported post is drawn by its Discord author, never
@@ -101,6 +106,46 @@ test("a mirrored author is drawn as the archive's, and the import's forum is con
     await a.page.mouse.move(5, 5);
     await a.page.waitForTimeout(900);
     await a.page.screenshot({ path: path.join(SHOTS, "rows-after-desktop-dark.png") });
+  }
+
+  step("Alice links herself to Grace: the archived and the mirrored rows draw her live profile");
+  const claim = await alice.rpc("ChronicleLinkClaim", g.id, chron.id, grace.index, "");
+  await alice.rpc("ChronicleLinkConfirm", g.id, alice.fingerprint, claim.claimId, "self", "", "");
+  await waitFor(async () => (await row())?.mirror?.link?.look, { timeout: 30000, message: "the mirrored row to be linked, with no record of Alice's" });
+  const arcRow = a.page.locator(".msg.arc", { has: a.page.getByTestId("arc-imported-as") }).first();
+  const liveName = async () => (await live.locator(".sender").innerText()).trim();
+  const arcName = async () => ((await arcRow.count()) ? (await arcRow.locator(".arc-sender").innerText()).trim() : "");
+  const me0 = (await alice.rpc("Identity"))?.displayName || "Alice";
+  await waitFor(async () => (await liveName()) === me0, { timeout: 30000, message: `the mirrored row to read ${me0}` });
+  assert.ok(/· as Grace/.test(await live.innerText()), "the archive's name stays on the mirrored row");
+  if (await a.page.locator(".arc-card").count()) await a.page.locator(".arc-card-x").first().click();
+  await waitFor(async () => (await a.page.locator(".arc-card").count()) === 0, { message: "the earlier archive card closed" });
+  await live.locator(".sender").click();
+  const section = a.page.getByTestId("persona-section");
+  await section.waitFor({ timeout: 10000 });
+  assert.ok(/Imported as Grace/.test(await section.innerText()), "the profile card carries Imported as Grace");
+  assert.equal(await a.page.locator(".arc-card").count(), 0, "no archive card for a linked persona");
+  assert.equal(await section.getByTestId("persona-unlink").count(), 1, "the owner's Unlink is there");
+  assert.equal(await section.getByTestId("persona-leave").count(), 1, "her own Leave is there");
+  await a.page.keyboard.press("Escape");
+
+  step("Alice renames herself, then takes a nickname: both rows follow at once");
+  await alice.rpc("SetProfile", "Alice Prime", "", "", "#e8743b", "", "", "online", "");
+  await waitFor(async () => (await liveName()) === "Alice Prime", { timeout: 30000, message: "the mirrored row to follow the profile name" });
+  await alice.rpc("SetNickname", g.id, "Al the Chemist");
+  await waitFor(async () => (await liveName()) === "Al the Chemist", { timeout: 30000, message: "the mirrored row to follow the nickname" });
+  const fresh = (await row()).mirror;
+  assert.equal(fresh.name, "Grace", "the core's row still carries the archive's name, never a snapshot of Alice's");
+  // The archived rows of Grace, above the live ones.
+  await a.page.reload();
+  await a.openChannel("general", "Benzene", { readOnly: true });
+  await waitFor(async () => (await arcName()) === "Al the Chemist", { timeout: 30000, message: "the archived rows to show the nickname" });
+  await alice.rpc("SetNickname", g.id, "");
+  await waitFor(async () => (await arcName()) === "Alice Prime", { timeout: 30000, message: "the archived rows to follow the profile name" });
+  if (SHOTS) {
+    await a.page.mouse.move(5, 5);
+    await a.page.waitForTimeout(900);
+    await a.page.screenshot({ path: path.join(SHOTS, "rows-linked-live-profile-desktop-dark.png") });
   }
 
   step("a Discord forum the import made is added to the mirror: the import's forum continues");

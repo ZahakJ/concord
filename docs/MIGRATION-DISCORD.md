@@ -408,8 +408,21 @@ not take (2.9).
 
 ### 2.6 How a link is shown
 
-**The archive card is where link status lives.** It opens from the picture
-and from the name of any archived row, and shows:
+**A linked persona opens its member's profile card.** On any row of a
+persona drawn as its member (2.10), archived or mirrored, the picture and the
+name open the member's ordinary profile card. Under the card's own content
+sits a quiet section, **Imported as *Malikovnikov's Rule***: the link line,
+**See the post** where one was recorded, and the controls, in small type and
+plain text buttons, with no box or pill around them. The member sees **Use
+this name and picture** (2.9) and **Leave this persona** (2.8); the owner sees
+**Unlink**; everyone else sees the line alone. Bio and status in the card are
+the member's own: the archive has none to show, because a Discord export
+carries neither.
+
+**The archive card is for every other persona.** It opens from the picture
+and from the name of a row no member is drawn as (unclaimed, pending,
+unconfirmed, or linked to an account that is no longer seated), and from
+**Link my Discord history**, and shows:
 
 | Persona state | The card shows |
 |---|---|
@@ -496,8 +509,9 @@ in PERSONAL-INVITES 12.6). Only a brand-new account made for a persona starts
 with the persona's name and portrait, because it has none of its own
 (PERSONAL-INVITES 4.4).
 
-**Use this name and picture** on the member's own linked card opens a preview:
-the profile card as it will look, with two ticks.
+**Use this name and picture**, in the **Imported as** section of the member's
+own profile card (or on the archive card), opens a preview: the profile card
+as it will look, with two ticks.
 
 - **Name.** With a choice of where: *my profile, everywhere* (`SetProfile`),
   or *only in Benzene* (`SetNickname`).
