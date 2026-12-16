@@ -196,3 +196,35 @@ test("panels: no New panel where the core would refuse it", async ({ world, asse
     "a bot was offered New panel in the phone's add panel",
   );
 });
+
+// An unpinned panel drawn in the timeline on a phone drew the desktop row grid
+// (title, owner, release, eta columns), so at phone width the title column
+// collapsed to nothing and every row showed only its owner. The rows must read
+// as titles at 360 and 412 px.
+test("panels: an unpinned panel in the timeline shows its titles on a phone", async ({ world, assert, step }) => {
+  const [maya] = await world.peers(1, { names: ["Maya"] });
+  const g = await world.guild({ name: "Workshop", members: [maya], channels: ["requests"] });
+  const ch = g.channels.requests;
+  const pid = await maya.rpc("PanelCreate", ch, "Projects");
+  const titles = ["Since you were away moves into the Inbox", "Call relay on for everyone", "Phone reply stutter"];
+  for (const [i, t] of titles.entries()) {
+    await maya.rpc("PanelAddItem", ch, pid, JSON.stringify({ t, st: i ? "building" : "review", o: "Von Neumann", rel: "0.69.17" }));
+  }
+  for (const width of [360, 412]) {
+    step(`at ${width} px`);
+    const a = await maya.open({ viewport: "phone" });
+    await a.page.setViewportSize({ width, height: 800 });
+    await a.openChannel("requests", "Workshop");
+    await a.settled();
+    const c = card(a.page, "Projects");
+    await c.waitFor();
+    if ((await c.locator(".h-main").getAttribute("aria-expanded")) === "false") await c.locator(".h-main").click();
+    for (const t of titles) {
+      const cell = c.locator(".row .t", { hasText: t }).first();
+      await cell.waitFor();
+      const w = (await cell.boundingBox())?.width || 0;
+      assert.ok(w > 120, `"${t}" drew ${w}px wide at ${width}px`);
+    }
+    await a.page.close();
+  }
+});

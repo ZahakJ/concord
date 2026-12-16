@@ -502,7 +502,7 @@
     </div>
     {#if open && !(S.isMobile && !inline)}
       <div class="body">
-        {#if settings}{@render settingsForm()}{:else}{@render rows(false)}{/if}
+        {#if settings}{@render settingsForm()}{:else}{@render rows(S.isMobile)}{/if}
       </div>
     {/if}
   </div>
