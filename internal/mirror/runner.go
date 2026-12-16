@@ -1108,6 +1108,10 @@ func (r *Runner) flushStates(ctx context.Context, rm *room) {
 			}
 			continue
 		}
+		if ctx.Err() != nil {
+			// Stopped: what is due stays due for the step that follows.
+			return
+		}
 		delete(rm.stateDue, mid)
 		rm.stateLast[mid] = now
 		if err := r.applyState(ctx, rm, mid, nil); err != nil {
@@ -1208,13 +1212,19 @@ func (r *Runner) applyState(ctx context.Context, rm *room, mid string, st *MsgSt
 }
 
 // try applies one event, counting its failures; past maxTries the event
-// is passed over: recorded as done, logged, and named in the status.
+// is passed over: recorded as done, logged, and named in the status. A
+// failure while the step is being stopped (by the watch, or at the end)
+// is not the event's: it is not counted, so no number of stops passes a
+// message over unsent.
 func (r *Runner) try(rm *room, e Event, apply func(*room, Event) error) error {
 	err := apply(rm, e)
 	key := fmt.Sprintf("%d/%s", e.Kind, e.ID)
 	if err == nil {
 		delete(rm.tries, key)
 		return nil
+	}
+	if rm.callCtx().Err() != nil {
+		return err
 	}
 	if rm.tries == nil {
 		rm.tries = map[string]int{}

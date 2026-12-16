@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -253,4 +254,39 @@ func TestLongCatchUpLogsProgress(t *testing.T) {
 	eventually(t, "the progress lines", func() bool {
 		return has("catch-up running") && has("pages") && has("catch-up done after")
 	})
+}
+
+// A step the watch stops fails the event it was applying, and that is not
+// the event's failure: no number of stops passes a message over unsent.
+// One the core keeps refusing is still passed over after maxTries.
+func TestStoppedStepIsNotATry(t *testing.T) {
+	w := newWorld(t)
+	r := w.runner(t)
+	rm := &room{id: tRemote, channel: tChannel}
+	e := msg(1, "a message with a slow file")
+	ctx, cancel := context.WithCancel(context.Background())
+	rm.stepCtx = ctx
+	cancel()
+	stopped := func(rm *room, _ Event) error { return rm.callCtx().Err() }
+	for i := 0; i < 3*maxTries; i++ {
+		if err := r.try(rm, e, stopped); !errors.Is(err, context.Canceled) {
+			t.Fatalf("stop %d: %v", i, err)
+		}
+	}
+	if _, held, _ := w.st.MirrorSent(tGuild, "discord", e.ID); held || rm.cursor != "" || len(rm.tries) != 0 {
+		t.Fatalf("a stopped message was passed over: held %v, cursor %q, tries %v", held, rm.cursor, rm.tries)
+	}
+	rm.stepCtx = context.Background()
+	refused := func(*room, Event) error { return errors.New("refused") }
+	for i := 1; i < maxTries; i++ {
+		if err := r.try(rm, e, refused); err == nil {
+			t.Fatalf("try %d passed the message over early", i)
+		}
+	}
+	if err := r.try(rm, e, refused); err != nil {
+		t.Fatal(err)
+	}
+	if _, held, _ := w.st.MirrorSent(tGuild, "discord", e.ID); !held || string(rm.cursor) != e.ID {
+		t.Fatalf("a refused message was not passed over: held %v, cursor %q", held, rm.cursor)
+	}
 }
