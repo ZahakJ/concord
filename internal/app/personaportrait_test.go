@@ -86,3 +86,30 @@ func TestPublishPersonaKeepsPictureAndSkipsUnchanged(t *testing.T) {
 		t.Fatalf("a record without the picture should have been made, and paced: %v", err)
 	}
 }
+
+// The bridge's profile from its bot: the picture redrawn within the profile
+// caps, the About me plain and cut, nothing else of the profile touched.
+func TestSetMirrorProfile(t *testing.T) {
+	id := mustID(t)
+	s := chronicleTestService(t, id, id)
+	img := goimage.NewNRGBA(goimage.Rect(0, 0, 512, 512))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 3)
+	}
+	var b bytes.Buffer
+	_ = png.Encode(&b, img)
+	about := "I mirror Benzene.‮ evil\nline two " + strings.Repeat("x", 400)
+	if err := s.SetMirrorProfile(MirrorProfileInput{Name: "Binary", Avatar: b.Bytes(), About: about}); err != nil {
+		t.Fatal(err)
+	}
+	p := s.selfStoredProfile()
+	if p.Name != "Binary" || !strings.HasPrefix(p.Avatar, "data:image/jpeg;base64,") || !validImageDataURI(p.Avatar, maxAvatarBytes) {
+		t.Fatalf("profile name %q avatar %.30q", p.Name, p.Avatar)
+	}
+	if strings.ContainsRune(p.Bio, '‮') || len(p.Bio) > maxBioBytes || !strings.HasPrefix(p.Bio, "I mirror Benzene.") {
+		t.Fatalf("bio %q", p.Bio)
+	}
+	if err := s.SetMirrorProfile(MirrorProfileInput{Name: "Binary", Avatar: []byte("not a picture")}); err == nil {
+		t.Fatal("a file that is no picture became a profile picture")
+	}
+}

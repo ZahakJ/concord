@@ -33,6 +33,8 @@ type fakeClient struct {
 	active   []discord.Channel
 	reacts   []discord.Reaction // on what Message answers
 	thread   map[string]discord.Channel
+	// The bot: its display name, avatar hash and About me.
+	botName, botAvatar, about string
 }
 
 func (f *fakeClient) Message(_ context.Context, ch, id string) (*discord.Message, error) {
@@ -49,7 +51,11 @@ func (f *fakeClient) GuildRoles(context.Context, string) ([]discord.Role, error)
 }
 
 func (f *fakeClient) Me(context.Context) (*discord.User, error) {
-	return &discord.User{ID: selfID, Username: "bridge", Bot: true}, nil
+	return &discord.User{ID: selfID, Username: "bridge", GlobalName: f.botName, Avatar: f.botAvatar, Bot: true}, nil
+}
+
+func (f *fakeClient) MyApplication(context.Context) (*discord.Application, error) {
+	return &discord.Application{ID: "1100000000000000009", Name: "Concord Bridge", Description: f.about}, nil
 }
 func (f *fakeClient) Guild(context.Context, string) (*discord.Guild, error) {
 	return &discord.Guild{ID: space, Name: "Benzene"}, nil

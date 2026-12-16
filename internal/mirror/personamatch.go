@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -112,4 +113,38 @@ func (r *Runner) linkCodes(rm *room, e Event, pid string) {
 	if n := r.core.MirrorLinkCodes(r.guild, app.LinkCodeInput{Net: r.net, Pid: pid, Post: post, Text: e.Text}); n > 0 {
 		r.logf("mirror: room %s: a link code checked", rm.id)
 	}
+}
+
+const secretProfile = "mirror.profile"
+
+// syncProfile makes the bridge account's profile the bot's when the bot's
+// name, picture or about text changed since it last did (15.8). The picture
+// comes through the token-free file client and is redrawn by the core.
+func (r *Runner) syncProfile(ctx context.Context) {
+	p, err := r.ad.Profile(ctx)
+	if err != nil {
+		r.logf("mirror: profile: %v", err)
+		return
+	}
+	key := p.Name + "\x00" + p.Picture + "\x00" + p.About
+	if was, ok, err := r.st.MirrorSecret(secretProfile); err == nil && ok && string(was) == key {
+		return
+	}
+	in := app.MirrorProfileInput{Name: p.Name, About: p.About}
+	if p.Picture != "" {
+		fctx, cancel := context.WithTimeout(ctx, pictureWait)
+		var buf bytes.Buffer
+		_, err := r.ad.Fetch(fctx, MediaRef{URL: p.Picture}, &buf, pictureCap)
+		cancel()
+		if err != nil {
+			r.logf("mirror: profile picture: %v", err)
+			return // tried again at the next describe
+		}
+		in.Avatar = buf.Bytes()
+	}
+	if err := r.core.SetMirrorProfile(in); err != nil {
+		r.logf("mirror: profile: %v", err)
+		return
+	}
+	_ = r.st.SetMirrorSecret(secretProfile, []byte(key))
 }

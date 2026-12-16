@@ -57,6 +57,13 @@ type fakeNet struct {
 	authors   map[string]Author
 	authorErr error
 	asks      int
+	profile   Profile // the bot, as Profile answers
+}
+
+func (f *fakeNet) Profile(context.Context) (Profile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.profile, nil
 }
 
 func (f *fakeNet) MessageAuthor(_ context.Context, _ RoomID, id string) (Author, bool, error) {
@@ -300,6 +307,7 @@ type fakeCore struct {
 	codes    []app.LinkCodeInput
 	// archivedThreads: remote thread -> the imported thread holding it.
 	archivedThreads map[string]archivedThread
+	profiles        []app.MirrorProfileInput
 }
 
 func (c *fakeCore) ArchiveAuthorSamples(_ string, per int) (string, int, map[int][]app.ArchiveSample, error) {
@@ -326,6 +334,13 @@ func (c *fakeCore) MirrorLinkCodes(_ string, in app.LinkCodeInput) int {
 }
 
 func (c *fakeCore) RepublishLinkChecks(string) {}
+
+func (c *fakeCore) SetMirrorProfile(in app.MirrorProfileInput) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.profiles = append(c.profiles, in)
+	return nil
+}
 
 func (c *fakeCore) ArchivedThread(_, parent, remote string) (string, time.Time, bool) {
 	c.mu.Lock()
