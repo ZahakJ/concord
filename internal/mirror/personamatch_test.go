@@ -128,3 +128,61 @@ func TestCodeWatchOnlyForPersons(t *testing.T) {
 		t.Fatalf("code input %+v", codes[0])
 	}
 }
+
+// A remote thread the archive holds is continued in the thread the import
+// made, from after its last archived message: never a second thread, never
+// its history again (DISCORD-BRIDGE 15.7).
+func TestArchivedThreadContinued(t *testing.T) {
+	w := newWorld(t)
+	const imported = "1111111111111111aaaaaaaaaaaaaaaa"
+	w.core.archivedThreads = map[string]archivedThread{
+		string(tThread): {parent: tChannel, thread: imported, last: msg(502, "").Sent},
+	}
+	_, _ = mirrored(t, w, 1)
+	w.net.mu.Lock()
+	w.net.threads = []Thread{{ID: tThread, Parent: tRemote, Name: "An old post"}}
+	w.net.mu.Unlock()
+	for _, n := range []int{501, 502, 503} {
+		e := msg(n, "in the post "+mid(n))
+		e.Room, e.Parent = tThread, tRemote
+		w.net.post(e)
+	}
+	e := msg(503, "in the post "+mid(503))
+	e.Room, e.Parent = tThread, tRemote
+	w.net.live(e)
+	eventually(t, "the new reply", func() bool { return w.core.find(mid(503)) != nil })
+	if s := w.core.find(mid(503)); s.channel != imported {
+		t.Fatalf("the reply went to %s, not the imported thread", s.channel)
+	}
+	if w.core.find(mid(501)) != nil || w.core.find(mid(502)) != nil {
+		t.Fatal("archived messages were mirrored again")
+	}
+}
+
+// A room the owner moved to the channel the import made begins again there
+// from its start, not from the cursor it had in the old channel (15.7).
+func TestMovedRoomStartsAgain(t *testing.T) {
+	w := newWorld(t)
+	for i := 1; i <= 4; i++ {
+		w.net.post(msg(i, "said "+mid(i)))
+	}
+	if err := w.st.SetMirrorCursor(tGuild, "discord", string(tRemote), mid(0)); err != nil {
+		t.Fatal(err)
+	}
+	stop := start(t, w.runner(t))
+	eventually(t, "all four", func() bool { return w.cursor(t) == mid(4) })
+	_ = stop()
+	const moved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	w.core.mu.Lock()
+	w.core.policy.Rooms[0].Channel, w.core.policy.Rooms[0].From = moved, mid(2)
+	w.core.mu.Unlock()
+	w.net.ready = make(chan struct{})
+	start(t, w.runner(t))
+	eventually(t, "3 and 4 in the new channel", func() bool {
+		a, b := w.core.findIn(moved, mid(3)), w.core.findIn(moved, mid(4))
+		return a != nil && b != nil
+	})
+	if w.core.findIn(moved, mid(1)) != nil || w.core.findIn(moved, mid(2)) != nil {
+		t.Fatal("what the archive holds was mirrored into the new channel")
+	}
+}

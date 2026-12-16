@@ -22,7 +22,7 @@ const status = (ageMs, over = {}) => ({ at: sec(now - ageMs), state: "live", las
 assert.equal(chipFor(policy(), status(0), "other", now), null, "an unmirrored channel has no chip");
 let c = chipFor(policy(), status(60_000), "c1", now);
 assert.equal(c.kind, "live");
-assert.equal(c.label, "Live from Discord");
+assert.equal(c.label, "Mirrored from Discord");
 assert.match(c.tip, /Last one 12 s ago/);
 // Just inside and just past twelve minutes.
 assert.equal(chipFor(policy(), status(OFFLINE_AFTER_MS - 1000), "c1", now).kind, "live");
@@ -71,7 +71,7 @@ let l = stateLine(policy(), status(120_000, { state: "catching-up", rooms }), no
 assert.equal(l.label, "Catching up: 3,214 messages in 41 channels");
 assert.equal(l.synced, "synced 2 min ago");
 l = stateLine(policy(), status(12_000), now);
-assert.equal(l.label, "Live from Discord");
+assert.equal(l.label, "Mirrored from Discord");
 assert.equal(l.synced, "synced 12 s ago");
 assert.equal(stateLine(policy({ state: "paused" }), status(0), now).synced, undefined);
 assert.equal(stateLine(policy({ state: "paused" }), status(0), now).kind, "paused");

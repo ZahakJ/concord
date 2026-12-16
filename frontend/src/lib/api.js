@@ -1069,6 +1069,7 @@ export const api = {
   chronicleLinkLiveIntent: (guildID, claimID, on) => call("ChronicleLinkLiveIntent", guildID, claimID, on),
   mirrorAuthors: (guildID) => call("MirrorAuthors", guildID),
   mirrorAuthorsApply: (guildID) => call("MirrorAuthorsApply", guildID),
+  mirrorRehome: (guildID, apply) => call("MirrorRehome", guildID, !!apply),
   setMirrorAutoConfirm: (guildID, on) => call("SetMirrorAutoConfirm", guildID, on),
   chronicleLinkLookPolicy: (guildID, archiveOnly) => call("ChronicleLinkLookPolicy", guildID, archiveOnly),
   // Slice 3: Use this name and picture, with one Undo.

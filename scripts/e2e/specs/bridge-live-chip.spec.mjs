@@ -73,11 +73,11 @@ test("the live chip follows the bridge's status and the owner's pause", async ({
     "E2EPublishBridgeStatus",
     status("live", {}, { new: [{ remote: "1101234567890777771", name: "exam-prep", kind: "text" }] }),
   );
-  await waitFor(async () => /Live from Discord/.test(await chip.innerText()), {
+  await waitFor(async () => /Mirrored from Discord/.test(await chip.innerText()), {
     timeout: 60000,
-    message: "the chip to read Live from Discord",
+    message: "the chip to read Mirrored from Discord",
   });
-  await waitFor(async () => /Live from Discord\s*synced/.test(await row.innerText()), {
+  await waitFor(async () => /Mirrored from Discord\s*synced/.test(await row.innerText()), {
     timeout: 20000,
     message: "the guild's line to read live, with when it synced",
   });
@@ -108,7 +108,7 @@ test("the live chip follows the bridge's status and the owner's pause", async ({
   });
   assert.equal((await bashir.rpc("BridgePolicy", g.id, "discord")).state, "paused");
   await a.page.getByRole("button", { name: "Resume", exact: true }).click();
-  await waitFor(async () => /Live from Discord/.test(await chip.innerText()), {
+  await waitFor(async () => /Mirrored from Discord/.test(await chip.innerText()), {
     timeout: 60000,
     message: "Bashir's chip to read live after the resume",
   });

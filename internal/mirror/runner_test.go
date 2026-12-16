@@ -298,6 +298,8 @@ type fakeCore struct {
 	samples  map[int][]app.ArchiveSample
 	maps     []app.PersonaMap
 	codes    []app.LinkCodeInput
+	// archivedThreads: remote thread -> the imported thread holding it.
+	archivedThreads map[string]archivedThread
 }
 
 func (c *fakeCore) ArchiveAuthorSamples(_ string, per int) (string, int, map[int][]app.ArchiveSample, error) {
@@ -324,6 +326,21 @@ func (c *fakeCore) MirrorLinkCodes(_ string, in app.LinkCodeInput) int {
 }
 
 func (c *fakeCore) RepublishLinkChecks(string) {}
+
+func (c *fakeCore) ArchivedThread(_, parent, remote string) (string, time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, ok := c.archivedThreads[remote]
+	if !ok || a.parent != parent {
+		return "", time.Time{}, false
+	}
+	return a.thread, a.last, true
+}
+
+type archivedThread struct {
+	parent, thread string
+	last           time.Time
+}
 
 type tallySent struct {
 	channel, target string
@@ -954,4 +971,17 @@ func TestRunWaitsForItsStream(t *testing.T) {
 	if !ended.Load() {
 		t.Fatal("Run returned while its stream was still running")
 	}
+}
+
+// findIn is the message with remote id m sent into channel.
+func (c *fakeCore) findIn(channel, m string) *sent {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.byID {
+		if s.in.Mid == m && s.channel == channel {
+			cp := *s
+			return &cp
+		}
+	}
+	return nil
 }

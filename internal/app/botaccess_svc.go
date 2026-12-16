@@ -428,8 +428,21 @@ func (s *Service) ChannelBotsReading(guildID, channelID string) []string {
 	if len(fprs) == 0 {
 		return nil
 	}
+	// In a room the guild's bridge mirrors, the bridge reading it is the
+	// mirror itself, which the channel's own chip already says, quietly
+	// ("Mirrored from Discord"); naming its account as a bot that reads
+	// the room said it again, louder (DISCORD-BRIDGE 15.3).
+	bridges := map[string]bool{}
+	for net := range bridgeNets {
+		if p := s.bridgePolicy(guildID, net); p != nil && inBridgeRooms(p, channelID) {
+			bridges[fingerprintOfKey(p.Bridge)] = true
+		}
+	}
 	var names []string
 	for _, f := range fprs {
+		if bridges[f] {
+			continue
+		}
 		if s.guildHasMember(guildID, f) { // a mark made ahead of admission is nobody here yet
 			names = append(names, s.govActorName(guildID, f))
 		}

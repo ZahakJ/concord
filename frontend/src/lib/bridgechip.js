@@ -150,7 +150,7 @@ function line(policy, room, status, channelId, nowMs, ownerName) {
   const last = rs?.last || status.last || 0;
   return {
     kind: "live",
-    label: "Live from Discord",
+    label: "Mirrored from Discord",
     tip: last
       ? `New messages from Discord appear here as they are written. Last one ${ago(nowMs - last * 1000)} ago.`
       : "New messages from Discord appear here as they are written.",
