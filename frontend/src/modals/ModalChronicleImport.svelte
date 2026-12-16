@@ -1233,28 +1233,28 @@
   }
   /* The app's segmented control, same skin as the channel-settings slow-mode
      row and the mute picker. */
+  /* Words, the chosen one inked and underlined: Segmented's look. */
   .seg {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--sp-1);
+    gap: var(--sp-1) var(--sp-4);
   }
   .seg button {
-    padding: 6px 11px;
+    padding: 6px 2px;
     font-size: var(--fs-small);
-    background: var(--bg-3);
-    border: 1px solid var(--border);
+    font-weight: 500;
+    background: transparent;
+    border: 0;
     color: var(--text-muted);
-    border-radius: var(--radius-sm);
+    border-radius: 0;
   }
   .seg button:hover {
     color: var(--text);
-    background: var(--bg-2);
   }
   .seg button.sel {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
+    color: var(--text);
     font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
   /* The two date fields are the platform's — a full date picker is its own
      component and the native one is correct in the reader's own locale — but
@@ -1263,13 +1263,9 @@
     padding: 7px 9px;
     font-size: var(--fs-ui);
     font-family: inherit;
-    background: var(--bg-3);
+    background: var(--field);
     color: var(--text);
-    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-  }
-  .dates input[type="date"]:focus-visible {
-    border-color: var(--accent);
   }
   .capfld {
     display: flex;

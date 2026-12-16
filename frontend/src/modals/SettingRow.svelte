@@ -29,6 +29,9 @@
     // `tile` draws the icon on a small square (the phone's settings list, where
     // the icon is how a page is recognised); plain rows keep the bare glyph.
     tile = false,
+    // `inline` keeps a small control (a plain Select, a word) on the label's
+    // line on a phone, where a wide one drops below it.
+    inline = false,
     onclick = undefined,
     children = undefined,
   } = $props();
@@ -85,6 +88,7 @@
     this={interactive ? "button" : "div"}
     class="row"
     class:danger
+    class:keep={inline}
     class:inert={!interactive}
     disabled={interactive ? disabled : undefined}
     onclick={interactive ? activate : undefined}
@@ -219,17 +223,17 @@
     .row {
       min-height: 56px;
     }
-    .row:has(.slot) {
+    .row:has(.slot):not(.keep) {
       flex-wrap: wrap;
       row-gap: var(--sp-2);
     }
     /* The label keeps its place beside the icon; only the control drops. Left
        at its content width the text wrapped onto its own line too, leaving the
        icon alone on the first. */
-    .row:has(.slot) .text {
+    .row:has(.slot):not(.keep) .text {
       flex: 1 1 0;
     }
-    .row:has(.slot) .slot {
+    .row:has(.slot):not(.keep) .slot {
       flex: 1 0 100%;
       max-width: none;
       justify-content: flex-start;

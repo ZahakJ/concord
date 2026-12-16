@@ -611,7 +611,6 @@
     width: min(280px, 80%);
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--radius-md);
-    border: 1px solid rgba(255, 255, 255, 0.5);
     background: rgba(0, 0, 0, 0.55);
     font-weight: 700;
     font-size: var(--fs-body);
@@ -692,28 +691,27 @@
     font-variant-numeric: tabular-nums;
     margin-inline-start: var(--sp-2);
   }
+  /* The tools as words and glyphs, the chosen one inked and underlined:
+     Segmented's look, no track and no thumb. */
   .pe-seg {
     display: inline-flex;
-    padding: 3px;
-    border-radius: 999px;
-    background: var(--bg-2);
+    gap: var(--sp-3);
   }
   .pe-seg button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     height: 32px;
-    padding: 0 var(--sp-3);
-    border-radius: 999px;
+    padding: 0 2px;
+    border-radius: 0;
     background: transparent;
     color: var(--text-muted);
     font-size: var(--fs-small);
     font-weight: 600;
   }
   .pe-seg button.on {
-    background: var(--bg-elevated);
     color: var(--text);
-    box-shadow: var(--shadow-rest);
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
   .pe-swatches,
   .pe-widths {

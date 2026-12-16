@@ -153,15 +153,9 @@
   }
   .find input {
     width: 100%;
-    background: var(--bg-1);
-    border: 1px solid var(--border);
     border-radius: var(--radius-md);
     font-size: var(--fs-ui);
     padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-6);
-  }
-  .find input:focus {
-    outline: none;
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   }
   /* Two columns of cards on a desktop. Labels used to be full sentences, so a
      second column overflowed; they are one-liners now, and a cheat sheet is

@@ -656,25 +656,27 @@
 {/if}
 
 <style>
+  /* Words on the page, the chosen one inked and underlined (Segmented's
+     look; lib/flat.test.mjs keeps tracks and thumbs out). */
   .seg {
     display: flex;
     flex-wrap: wrap;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
+    gap: var(--sp-1) var(--sp-4);
   }
   .seg-btn {
-    flex: 1;
-    padding: var(--sp-2) var(--sp-2);
+    padding: var(--sp-2) 2px;
     border: none;
-    background: var(--bg-2);
+    border-radius: 0;
+    background: transparent;
     color: var(--text-muted);
     font-size: var(--fs-compact);
+    font-weight: 500;
     white-space: nowrap;
   }
   .seg-btn.on {
-    background: var(--accent-soft);
     color: var(--text);
+    font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
   .bio-pass {
     display: flex;

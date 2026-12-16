@@ -89,6 +89,30 @@ not tiles.
     synthetic data. A list surface also shows its states (principle 15).
     RTL is a gate on every slice, not a pass at the end.
 
+## Flat controls
+
+Three shapes are not drawn anywhere in the app, and
+`frontend/src/lib/flat.test.mjs` (part of `npm test`) fails the build when
+one is written again:
+
+- **A box in a track.** A choice among a few is words; the chosen one is
+  inked, set at 600 and underlined (`Segmented`). No track, no thumb, no
+  filled or bordered segment. A choice whose options carry a dot, an icon or
+  a sentence is `OptionRows`. A choice at the end of a list row is
+  `Select plain`: the current value as words, a menu behind it.
+- **A bordered field.** A field is the `--field` fill and the corner, with
+  no border; hover deepens the fill and focus adds `--field-ring` inside the
+  edge. `Select`, `SearchField` and the settings search box wear the same.
+- **A card inside the dialog.** A settings section is a small heading and
+  its rows, separated by hairlines; sections are separated by air. The
+  danger zone is told by its red heading, not a red-edged card. Helper text
+  is a caption line under its control; it is never a pill, and an (i) is
+  never left on a line of its own.
+
+Where this appendix and older sections say "card" for a section, read
+"section": the element keeps the class `card` because pages and specs
+address it by that name.
+
 ## The kit
 
 The kit lives in `frontend/src/lib/kit/`. `index.js` re-exports the new
@@ -110,7 +134,8 @@ parts together with the existing parts the kit adopts.
 | `StickyBar` | the bar that pins under the title strip, 12px below it | — | — |
 | `dragsort` | drag a row by its handle, or move it with the arrow keys | — | — |
 | `InfoDot` | the long explanation, behind an (i) | sheet | popover |
-| `SettingsSection`, `SettingRow`, `Switch`, `Segmented`, `Select`, `EmptyState` | settings cards and rows, controls, nothing-here-yet | — | — |
+| `SettingsSection`, `SettingRow`, `Switch`, `Segmented`, `Select`, `EmptyState` | settings sections (a heading and flat rows) and rows, controls, nothing-here-yet | — | — |
+| `OptionRows` | one of a few, each on a row with a check at the trailing end (where bordered option tiles used to be); options may carry a dot or a sentence | 48px rows | 40px rows |
 | `RailShell`, `Modal`, `BottomSheet` | containers: `RailShell` is a railed dialog on desktop and a pushed page on a phone (`sheet` keeps a short flow a sheet); `BottomSheet` is only for short choices | — | — |
 
 **Form footer.** A form's `.actions` is sticky at the foot of its pane. On

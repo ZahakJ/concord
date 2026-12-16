@@ -8,6 +8,9 @@ import {
   agentChannelMode,
   AGENT_RUNTIMES,
   AGENT_MODES,
+  agentOnline,
+  agentsLine,
+  agentAnswerCount,
 } from "./agentbadge.js";
 
 let failures = 0;
@@ -59,6 +62,34 @@ const old = { default: "off", channels: { c1: "anyone" } };
 check("an older chosen pairing is off elsewhere", agentChannelMode(old, "c2") === "off");
 check("its choice stands", agentChannelMode(old, "c1") === "anyone");
 check("a view with no default is on", agentChannelMode({ channels: {} }, "c1") === "anyone");
+
+// The overview's Agents row: who is paired and who is up, in one line.
+check("no agents, no line", agentsLine([]) === "" && agentsLine(null) === "");
+check("one up", agentsLine([{ name: "Scout", online: true }]) === "Scout · online");
+check("one down", agentsLine([{ name: "Scout" }]) === "Scout · offline");
+check("two, one up", agentsLine([{ name: "Scout", online: true }, { name: "Ledger" }]) === "Scout, Ledger · 1 online");
+check("two, both up", agentsLine([{ name: "Scout", online: true }, { name: "Ledger", online: true }]) === "Scout, Ledger · all online");
+check("four, none up", agentsLine([{ name: "A" }, { name: "B" }, { name: "C" }, { name: "" }]) === "A, B +2 · none online");
+check("an unnamed agent is said so", agentsLine([{ name: "", online: true }]) === "Unnamed · online");
+check("adopt is appended last", pairCommand("local", "tiny", true) === "concord agent pair --runtime local --model tiny --adopt");
+check("adopt on the default runtime", pairCommand("claude", "", true) === "concord agent pair --adopt");
+check("adopt only when asked", pairCommand("claude", "", "yes") === "concord agent pair");
+check("every mode says what it is", AGENT_MODES.every((m) => m.sub && m.sub.length < 60));
+{
+  const gs = [
+    { id: "dm", channels: [{ id: "d", type: "text" }] },
+    { id: "g1", channels: [{ id: "a", type: "text" }, { id: "b", type: "text" }, { id: "v", type: "voice" }] },
+    { id: "g2", channels: [{ id: "c", type: "text" }] },
+  ];
+  const ag = { dm: "dm", guilds: ["g1"], channels: { b: "off" }, default: "anyone" };
+  check("counts text channels it answers in, where it is a member", agentAnswerCount(ag, gs) === 1);
+  check("none where it is nowhere", agentAnswerCount({ dm: "dm", guilds: [] }, gs) === 0);
+}
+// Presence rides the pairing chat.
+const chats = [{ id: "dm1", dmPeerOnline: true }, { id: "dm2", dmPeerOnline: false }];
+check("up through its pairing chat", agentOnline({ dm: "dm1" }, chats) === true);
+check("down through its pairing chat", agentOnline({ dm: "dm2" }, chats) === false);
+check("no pairing chat known is down", agentOnline({ dm: "gone" }, chats) === false && agentOnline(null, null) === false);
 
 console.log(failures === 0 ? "agentbadge.test.mjs: OK" : `agentbadge.test.mjs: ${failures} failure(s)`);
 process.exit(failures ? 1 : 0);

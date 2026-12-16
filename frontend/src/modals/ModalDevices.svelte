@@ -758,12 +758,10 @@
         <span class="toggle-text">
           <span class="toggle-title">
             Keep calls going in the background
-            <InfoDot
-              text="While a call runs, a notification stays up with Mute and Hang up, and the call keeps your microphone. Turned off, leaving Concord ends the call."
-              label="Why? Keep calls going in the background"
-            />
           </span>
-          <span class="hint">Keep talking in other apps or with the screen off</span>
+          <!-- A caption, not an ⓘ: on a phone the title fills its line and
+               the dot fell alone onto the next. -->
+          <span class="hint">Keep talking in other apps or with the screen off. A notification stays up with Mute and Hang up; turned off, leaving Concord ends the call.</span>
         </span>
         <Switch on={callsBg} />
       </button>
@@ -937,22 +935,16 @@
 </RailShell>
 
 <style>
-  /* A group, not a card: the device's label over its controls, groups told
-     apart by air and a hairline (no boxed cards in a settings pane). */
-  /* Each device is a card, the same card the other settings pages put their
-     sections on (SettingsSection): one subject per card, so the page scans as
-     microphone, speaker, camera rather than as one long column. */
+  /* A group, not a card: the device's name over its controls, flat on the
+     page like every settings section (SettingsSection), groups told apart by
+     the name and the air above it. */
   .dev {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: var(--sp-4);
-    background: color-mix(in srgb, var(--bg-3) 50%, var(--bg-elevated));
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-lg);
   }
-  .dev + .dev {
-    margin-top: var(--sp-1);
+  .dev + :global(.dev) {
+    margin-top: var(--sp-3);
   }
   .dev-head {
     display: flex;
@@ -963,33 +955,35 @@
     display: none;
   }
   .dev-title {
-    font-size: var(--fs-ui);
+    font-size: var(--fs-small);
     font-weight: 600;
-    color: var(--text);
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
     margin-right: auto;
   }
-  /* The sm quiet button. */
+  /* The section's one action, as words at the trailing end of its heading. */
   .test {
     min-height: 28px;
-    background: var(--bg-3);
+    background: transparent;
     border: none;
     border-radius: var(--radius-sm);
-    color: var(--text);
-    font-size: var(--fs-small);
-    padding: 0 10px;
-    transition:
-      color var(--dur-quick) ease,
-      border-color var(--dur-quick) ease;
+    color: var(--accent-hover);
+    font-size: var(--fs-compact);
+    font-weight: 500;
+    padding: 0;
+    transition: color var(--dur-quick) ease;
   }
-  .test:hover:not(:disabled) {
-    background: var(--border);
+  @media (pointer: fine) {
+    .test:hover:not(:disabled) {
+      text-decoration: underline;
+    }
   }
   .test:disabled {
     opacity: 0.45;
   }
   .test.on {
-    color: var(--accent-hover);
-    background: var(--accent-soft);
+    color: var(--text);
+    font-weight: 600;
   }
   /* The picker's face: what is chosen, why (when it's the system's choice), and
      a chevron. Same well, border and radius as every other field in the sheet,
@@ -999,12 +993,11 @@
     align-items: center;
     gap: var(--sp-2);
     width: 100%;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
+    background: var(--field);
     border-radius: var(--radius-md);
     color: var(--text);
     font-size: var(--fs-ui);
-    padding: 8px 10px;
+    padding: var(--sp-2) var(--sp-3);
     min-height: var(--tap-min);
     box-sizing: border-box;
   }
@@ -1012,7 +1005,11 @@
     opacity: 0.6;
   }
   :global(.trigger.own:hover) .dev-pick {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+    background: var(--field-hover);
+  }
+  :global(.trigger.own[aria-expanded="true"]) .dev-pick {
+    background: var(--field-hover);
+    box-shadow: var(--field-ring);
   }
   .dev-pick-txt {
     display: flex;
@@ -1159,7 +1156,6 @@
     flex-direction: column;
     gap: 6px;
     padding-top: var(--sp-2);
-    border-top: 1px solid var(--border);
   }
   .ptt {
     display: flex;

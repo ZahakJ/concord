@@ -1,22 +1,22 @@
 <script>
   // A section of a settings page: a heading, an optional one-line description,
-  // and its rows on one card.
+  // and its rows, flat on the page.
   //
-  // This is the app-settings successor to SettingGroup, and a drop-in for it
-  // (same `label`, `info`, `note`). The difference is the card: a page of
-  // fifteen rows separated only by hairlines read as one long list, and the
-  // group headings were the only thing saying where one subject ended. A card
-  // per subject makes the page scan as five things instead of fifteen.
+  // A drop-in for SettingGroup (same `label`, `info`, `note`). It once drew a
+  // card per section; a page of cards inside the dialog's own card was boxes
+  // in a box. Now a section is told from the next by its heading and the air
+  // above it, and its rows by a hairline: a grouped list. lib/flat.test.mjs
+  // keeps the card from coming back.
   //
   //   label  the heading, sentence case
   //   desc   one plain sentence under the heading, printed (use sparingly)
   //   info   the long version, behind an ⓘ beside the heading
   //   note   a line under the card, for what must be read after the rows
   //   tone   "danger" for the destructive actions at the foot of a page:
-  //          red heading, red-edged card, always last, always confirmed
+  //          red heading, always last, always confirmed
   //
-  // SettingRow, forms and notes all sit on the card as they are; the card owns
-  // the side padding and the rows bleed their hover to its edges.
+  // SettingRow, forms and notes all sit in it as they are. The inner element
+  // keeps the class `card` because pages and specs address it by that name.
   import InfoDot from "./InfoDot.svelte";
   let { label = "", desc = "", note = "", info = "", tone = "", children } = $props();
 </script>
@@ -38,7 +38,6 @@
   .grp {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
     text-align: start;
     margin-top: var(--sp-5);
   }
@@ -51,7 +50,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 0 var(--sp-1);
+    padding-bottom: var(--sp-1);
   }
   .sec-label {
     display: flex;
@@ -69,73 +68,34 @@
     color: var(--text-muted);
   }
 
-  /* The card: a step up from the pane, one hairline, the large corner. */
+  /* The rows: no fill, no edge, no corner. */
   .card {
     display: flex;
     flex-direction: column;
-    padding: 0 var(--sp-4);
-    background: color-mix(in srgb, var(--bg-3) 50%, var(--bg-elevated));
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-lg);
   }
-  /* Rows reach the card's edges so their hover fill and their hairlines do;
-     the text stays on the card's inner line. */
   .card > :global(.row) {
-    width: auto;
-    margin-inline: calc(-1 * var(--sp-4));
-    padding-inline: var(--sp-4);
     min-height: 56px;
   }
-  .card > :global(.row:first-child) {
-    border-top-left-radius: calc(var(--radius-lg) - 1px);
-    border-top-right-radius: calc(var(--radius-lg) - 1px);
-  }
-  .card > :global(.row:last-child) {
-    border-bottom-left-radius: calc(var(--radius-lg) - 1px);
-    border-bottom-right-radius: calc(var(--radius-lg) - 1px);
-  }
-  @media (pointer: fine) {
-    .card > :global(button.row:hover:not(:disabled)) {
-      box-shadow: none;
-    }
-  }
   /* Anything that is not a row (an inline form, a word grid, a caution)
-     keeps clear of the card's top and bottom edge. */
+     keeps clear of the heading and of what follows. */
   .card > :global(:not(.row):first-child) {
-    margin-top: var(--sp-3);
+    margin-top: var(--sp-2);
     border-top: 0;
   }
   .card > :global(:not(.row):last-child) {
-    margin-bottom: var(--sp-3);
+    margin-bottom: var(--sp-1);
   }
 
   .note {
-    margin: 0;
-    padding: 0 var(--sp-1);
+    margin: var(--sp-1) 0 0;
     font-size: var(--fs-compact);
     line-height: 1.5;
     color: var(--text-muted);
   }
 
-  /* Danger: separated by air above, named in red, edged in red. Nothing in it
-     acts without a confirmation of its own. */
-  .grp.danger {
-    margin-top: var(--sp-6);
-  }
+  /* Danger: separated by air above and named in red. Nothing in it acts
+     without a confirmation of its own. */
   .grp.danger .sec-label {
     color: var(--danger-text);
-  }
-  .grp.danger .card {
-    background: color-mix(in srgb, var(--danger) 4%, var(--bg-elevated));
-    border-color: color-mix(in srgb, var(--danger) 30%, var(--hairline));
-  }
-  .grp.danger .card > :global(.row + .row) {
-    border-top-color: color-mix(in srgb, var(--danger) 16%, var(--hairline));
-  }
-
-  @media (max-width: 768px) {
-    .card > :global(.row) {
-      min-height: 56px;
-    }
   }
 </style>

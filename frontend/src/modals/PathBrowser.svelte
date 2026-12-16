@@ -522,14 +522,12 @@
     flex-shrink: 0;
     padding: 0 8px;
     height: 28px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-pill);
-    background: var(--bg-input);
+    border-radius: var(--radius-md);
+    background: var(--field);
     color: var(--text-faint);
   }
   .filter:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    box-shadow: var(--field-ring);
   }
   .filter input {
     flex: 1;

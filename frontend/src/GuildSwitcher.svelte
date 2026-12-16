@@ -582,12 +582,11 @@
     height: 34px;
     padding: 0 var(--sp-2) 0 10px;
     border-radius: var(--radius-md);
-    background: var(--bg-input);
-    box-shadow: inset 0 0 0 1px var(--border-strong);
+    background: var(--field);
     color: var(--text-muted);
   }
   .gsw-find:focus-within {
-    box-shadow: inset 0 0 0 1px var(--accent-hover);
+    box-shadow: var(--field-ring);
   }
   .gsw-find input {
     flex: 1;

@@ -199,34 +199,32 @@
         </button>
       </div>
     {/each}
-    <div class="winrow">
-      <button class="ghostbtn" onclick={addWindow}><Icon name="plus" size={14} /> Add hours</button>
-    </div>
-    <div class="winrow opts">
-      <span class="flab">Slot length</span>
-      <span class="fsel">
-        <Select
-          label="Slot length"
-          value={slotMinutes}
-          onPick={(v) => (slotMinutes = v)}
-          options={[15, 20, 30, 45, 60, 90].map((m) => ({ value: m, label: `${m} min` }))}
-        />
-      </span>
-      <span class="flab">Bookable</span>
-      <span class="fsel">
-        <Select
-          label="Bookable"
-          value={horizonDays}
-          onPick={(v) => (horizonDays = v)}
-          options={[
-            { value: 7, label: "1 week ahead" },
-            { value: 14, label: "2 weeks ahead" },
-            { value: 21, label: "3 weeks ahead" },
-            { value: 30, label: "30 days ahead" },
-          ]}
-        />
-      </span>
-    </div>
+    <SettingRow icon="plus" title="Add hours" onclick={addWindow} />
+    <!-- A row each: the label at the leading edge, the value as words at the
+         trailing one. They were two labels and two boxes on one wrapping line. -->
+    <SettingRow title="Slot length" inline>
+      <Select
+        plain
+        label="Slot length"
+        value={slotMinutes}
+        onPick={(v) => (slotMinutes = v)}
+        options={[15, 20, 30, 45, 60, 90].map((m) => ({ value: m, label: `${m} min` }))}
+      />
+    </SettingRow>
+    <SettingRow title="Bookable" inline>
+      <Select
+        plain
+        label="Bookable"
+        value={horizonDays}
+        onPick={(v) => (horizonDays = v)}
+        options={[
+          { value: 7, label: "1 week ahead" },
+          { value: 14, label: "2 weeks ahead" },
+          { value: 21, label: "3 weeks ahead" },
+          { value: 30, label: "30 days ahead" },
+        ]}
+      />
+    </SettingRow>
     {#if dirty}
       <div class="winrow">
         <button class="savebtn" onclick={saveAvailability}>Save availability</button>
@@ -239,12 +237,7 @@
     info="Each booking is also an event in your Notes calendar and a meeting room in your sidebar. Cancelling frees the slot and expires the visitor's link — they'll see the meeting is no longer valid."
   >
     {#if bookings.length === 0}
-      <EmptyState
-        compact
-        icon="calendar"
-        headline="Nothing booked yet"
-        sub="When someone books one of your open hours it shows up here, and in your calendar."
-      />
+      <p class="empty">Nothing booked yet. A booking shows up here and in your calendar.</p>
     {:else}
       {#each bookings as b (b.eventId)}
         <div class="bkrow">
@@ -297,17 +290,10 @@
     font-size: var(--fs-small);
     color: var(--text-muted);
   }
+  /* The app's one field (app.css input): its fill, its padding, its ring. */
   .fin {
-    background: var(--bg-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    /* Padding and height are the app's one field (app.css input). */
     color: var(--text);
     font-size: var(--fs-compact);
-  }
-  .fin:focus {
-    outline: none;
-    border-color: color-mix(in srgb, var(--accent) 60%, transparent);
   }
   .addr {
     flex: 1;
@@ -317,8 +303,7 @@
     white-space: nowrap;
     font-size: var(--fs-small);
     color: var(--text-muted);
-    background: var(--bg-3);
-    border: 1px solid var(--border);
+    background: var(--field);
     border-radius: var(--radius-md);
     padding: 8px 10px;
   }
@@ -329,7 +314,7 @@
     width: 34px;
     height: 34px;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border);
+    border: 0;
     background: transparent;
     color: var(--text-muted);
   }
@@ -369,21 +354,6 @@
   .winrow .addr-act {
     margin-left: auto;
   }
-  .ghostbtn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: transparent;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-md);
-    padding: 8px 14px;
-    color: var(--text-muted);
-    font-size: var(--fs-compact);
-  }
-  .ghostbtn:hover {
-    color: var(--text);
-    background: var(--bg-3);
-  }
   .savebtn {
     width: 100%;
     background: var(--accent);
@@ -397,15 +367,9 @@
   .savebtn:hover {
     background: var(--accent-hover);
   }
-  .opts {
-    flex-wrap: wrap;
-  }
-  .opts .flab {
-    margin-left: 2px;
-  }
   .empty {
     margin: 0;
-    padding: 14px 0;
+    padding: var(--sp-2) 0;
     font-size: var(--fs-compact);
     color: var(--text-muted);
   }

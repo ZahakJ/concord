@@ -6,6 +6,7 @@
   // up with two commands and one pasted line. Nothing here assumes a
   // particular bot or server.
   import Icon from "../Icon.svelte";
+  import Select from "../Select.svelte";
   import { S, flash, refreshBridge, memberByFpr } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
@@ -434,9 +435,18 @@
           {@const a = archived(r)}
           <label class="chan">
             <input type="checkbox" bind:checked={picked[r.id]} />
-            <span class="cname"><Icon name={r.kind === "forum" ? "forum" : r.kind === "announcement" ? "megaphone" : "hash"} size={14} />{r.name}</span>
-            {#if a}<span class="tag ok">Continues the archive</span>{/if}
-            {#if r.private}<span class="tag warn"><Icon name="lock" size={11} />Private on Discord</span>{/if}
+            <span class="ctext">
+              <span class="cname"><Icon name={r.kind === "forum" ? "forum" : r.kind === "announcement" ? "megaphone" : "hash"} size={14} />{r.name}{#if r.private}<span class="lock" aria-hidden="true"><Icon name="lock" size={12} /></span>{/if}</span>
+              <!-- What the two marks mean, said on the row in plain words:
+                   they were pills ("Continues the archive", "Private on
+                   Discord") that named a state and explained nothing. -->
+              {#if a || r.private}
+                <span class="ccap">
+                  {#if a}Its imported history is already here; the mirror picks up after it.{/if}
+                  {#if r.private}Private on Discord: only some roles see it there, so here only you will until you open it up.{/if}
+                </span>
+              {/if}
+            </span>
           </label>
         {/each}
       </div>
@@ -444,14 +454,20 @@
         {#if anyNew}
           <label class="row"><span>Copy earlier messages too</span><input type="checkbox" class="switch" bind:checked={earlier} /></label>
         {/if}
-        <label class="row">
+        <div class="row">
           <span>Channels made on Discord later</span>
-          <select bind:value={auto}>
-            <option value="ask">Ask me</option>
-            <option value="public">Mirror public ones</option>
-            <option value="never">Ignore</option>
-          </select>
-        </label>
+          <Select
+            plain
+            label="Channels made on Discord later"
+            value={auto}
+            onPick={(v) => (auto = v)}
+            options={[
+              { value: "ask", label: "Ask me", sub: "They wait on the Discord page until you answer." },
+              { value: "public", label: "Mirror public ones", sub: "Public channels are mirrored as they appear." },
+              { value: "never", label: "Ignore", sub: "Nothing made later is mirrored." },
+            ]}
+          />
+        </div>
       </div>
     {/if}
     <div class="actions">
@@ -815,8 +831,31 @@
     align-items: center;
     gap: 10px;
     min-height: 38px;
-    padding: 0 4px;
+    padding: 6px 4px;
     cursor: pointer;
+  }
+  /* A row with a caption keeps its box on the name's line. */
+  .chan:has(.ccap) {
+    align-items: flex-start;
+  }
+  .chan:has(.ccap) input {
+    margin-top: 3px;
+  }
+  .ctext {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .ccap {
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  .lock {
+    display: inline-grid;
+    color: var(--text-faint);
   }
   .chan + .chan {
     border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
@@ -831,23 +870,6 @@
   }
   .cname :global(svg) {
     color: var(--text-muted);
-  }
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    font-size: var(--fs-small);
-    padding: 1px 8px;
-    border-radius: 999px;
-    white-space: nowrap;
-  }
-  .tag.ok {
-    color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 12%, transparent);
-  }
-  .tag.warn {
-    color: var(--warn-text);
-    background: color-mix(in srgb, var(--warn) 14%, transparent);
   }
   .opts {
     display: grid;

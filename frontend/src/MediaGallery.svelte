@@ -1224,15 +1224,14 @@
     }
   }
 
-  /* ---- the switch: a thumb that slides to the chosen kind ---- */
+  /* ---- the switch: words, and a rule that slides under the chosen kind.
+     No track and no thumb (lib/flat.test.mjs). ---- */
   .gal-tabs {
     position: relative;
     display: grid;
     grid-template-columns: repeat(var(--n), minmax(0, 1fr));
     margin: 0 var(--sp-4) var(--sp-2);
-    padding: 3px;
-    border-radius: calc(var(--radius-md) + 3px);
-    background: var(--bg-3);
+    box-shadow: inset 0 -1px 0 var(--hairline);
   }
   .wide .gal-tabs {
     margin: 0 var(--sp-5) var(--sp-3);
@@ -1240,23 +1239,20 @@
   }
   .gal-thumb {
     position: absolute;
-    top: 3px;
-    bottom: 3px;
-    left: 3px;
-    width: calc((100% - 6px) / var(--n));
-    border-radius: var(--radius-md);
-    background: var(--bg-1);
-    box-shadow:
-      0 1px 2px color-mix(in srgb, black 18%, transparent),
-      inset 0 0 0 1px var(--hairline);
+    bottom: 0;
+    left: 0;
+    width: calc(100% / var(--n));
+    height: 2px;
+    border-radius: 2px;
+    background: var(--text);
     transform: translateX(calc(var(--i) * 100%));
     transition: transform var(--dur-move) var(--ease-spring);
   }
   .gal-tab {
     position: relative;
-    height: 30px;
+    height: 34px;
     padding: 0 var(--sp-1);
-    border-radius: var(--radius-md);
+    border-radius: 0;
     font-size: var(--fs-compact);
     font-weight: 500;
     color: var(--text-muted);

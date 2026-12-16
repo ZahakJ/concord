@@ -19,6 +19,8 @@ export { default as ReorderBar } from "./ReorderBar.svelte";
 export { default as NoResults } from "./NoResults.svelte";
 export { default as ToolButton } from "./ToolButton.svelte";
 export { default as TextRow } from "./TextRow.svelte";
+// A one-of-a-few choice as rows with a check, where tiles used to be.
+export { default as OptionRows } from "./OptionRows.svelte";
 export { default as InfoDot } from "../../modals/InfoDot.svelte";
 export { default as SettingsSection } from "../../modals/SettingsSection.svelte";
 export { default as SettingRow } from "../../modals/SettingRow.svelte";

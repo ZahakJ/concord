@@ -1,7 +1,7 @@
-// The phone's bottom bar: the current section sits in one pill that holds its
-// icon and its label, on even padding, centred in its tab. It was a bubble
-// behind the icon alone with the label hanging under it, touching. In both
-// themes, and under reduced motion the pill is simply there (no scale).
+// The phone's bottom bar: every section is its icon over its label, centred
+// in its tab on even padding. The current one is told by ink and weight
+// (accent, 650) and by nothing drawn round it: no fill, no edge, no box. It
+// was a filled, edged pill. In both themes, and under reduced motion.
 import { test } from "../harness.mjs";
 
 function measure(page) {
@@ -16,6 +16,7 @@ function measure(page) {
       const lbl = tab.querySelector(".tab-lbl");
       const l = lbl.getBoundingClientRect();
       const before = getComputedStyle(pill, "::before");
+      const own = getComputedStyle(pill);
       return {
         name: lbl.textContent.trim(),
         on: tab.getAttribute("aria-current") === "page",
@@ -24,15 +25,22 @@ function measure(page) {
         pill: { left: p.left, right: p.right, top: p.top, bottom: p.bottom },
         content: { left: Math.min(ic.left, l.left), right: Math.max(ic.right, l.right), top: ic.top, bottom: l.bottom },
         clipped: lbl.scrollWidth > lbl.clientWidth + 0.5,
-        fill: before.backgroundColor,
-        opacity: Number(before.opacity),
-        transform: before.transform,
+        // Anything painted round the content: the layout box's own fill and
+        // edge, and a pseudo-element behind it.
+        boxed:
+          (before.content !== "none" && before.backgroundColor !== "rgba(0, 0, 0, 0)") ||
+          own.backgroundColor !== "rgba(0, 0, 0, 0)" ||
+          (own.boxShadow !== "none" && own.boxShadow !== "") ||
+          parseFloat(own.borderTopWidth) > 0,
+        color: getComputedStyle(lbl).color,
+        weight: Number(getComputedStyle(lbl).fontWeight),
+        transform: own.transform,
       };
     });
   });
 }
 
-test("phone: the bottom bar's current section is one even pill", async ({ world, assert, step, waitFor, shot }) => {
+test("phone: the bottom bar's current section is inked, not boxed", async ({ world, assert, step, waitFor, shot }) => {
   const [alice] = await world.peers(1);
   await world.guild({ name: "Pocket", members: [alice] });
 
@@ -55,10 +63,10 @@ test("phone: the bottom bar's current section is one even pill", async ({ world,
 
     for (const name of ["Guilds", "Messages"]) {
       await nav.getByRole("button", { name: new RegExp(`^${name}`) }).tap();
-      // Settled: the pill's light fully in (no transition left to run).
-      await waitFor(async () => (await measure(page)).find((t) => t.name === name && t.on && t.opacity === 1), {
+      await waitFor(async () => (await measure(page)).find((t) => t.name === name && t.on && t.weight >= 600 && t.transform === "none"), {
         message: `${name} lit`,
       });
+      await page.waitForTimeout(250); // the colour's short transition
       const tabs = await measure(page);
       for (const t of tabs) {
         const pad = {
@@ -80,15 +88,18 @@ test("phone: the bottom bar's current section is one even pill", async ({ world,
         assert.ok(pad.l >= 8 && pad.r >= 8 && pad.t >= 4 && pad.b >= 4, `${tag}: ${t.name} padding ${JSON.stringify(pad)}`);
         assert.ok(Math.abs(pad.l - pad.r) <= 1, `${tag}: ${t.name} uneven sides ${JSON.stringify(pad)}`);
         assert.ok(Math.abs(pad.t - pad.b) <= 2, `${tag}: ${t.name} uneven top/bottom ${JSON.stringify(pad)}`);
+        assert.ok(!t.boxed, `${tag}: ${t.name} has a box drawn round it`);
         if (t.on) {
           assert.equal(t.name, name);
-          assert.notEqual(t.fill, "rgba(0, 0, 0, 0)", `${tag}: the current pill has no fill`);
-          assert.equal(t.opacity, 1);
-          assert.equal(t.transform, "none", `${tag}: the lit pill is left transformed`);
+          assert.ok(t.weight >= 600, `${tag}: the current tab is not set heavier (${t.weight})`);
+          assert.equal(t.transform, "none", `${tag}: the current tab is left transformed`);
         } else {
-          assert.equal(t.opacity, 0, `${tag}: ${t.name} is lit but not current`);
+          assert.ok(t.weight < 600, `${tag}: ${t.name} is heavy but not current`);
         }
       }
+      // Told by ink as well as weight: the current tab's colour is its own.
+      const cur = tabs.find((t) => t.on);
+      assert.ok(tabs.filter((t) => !t.on).every((t) => t.color !== cur.color), `${tag}: the current tab is the same colour as the rest`);
       if (reducedMotion) {
         // Identity at every moment, not only at rest.
         const off = tabs.find((t) => !t.on);

@@ -209,9 +209,8 @@
     align-items: center;
     gap: var(--sp-2);
     padding: 0 var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-pill);
-    background: var(--bg-2);
+    border-radius: var(--radius-md);
+    background: var(--field);
     color: var(--text-faint);
   }
   .search input {
@@ -225,7 +224,7 @@
     outline: none;
   }
   .search:focus-within {
-    border-color: var(--accent);
+    box-shadow: var(--field-ring);
   }
   .list {
     display: flex;

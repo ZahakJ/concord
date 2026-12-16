@@ -2,7 +2,7 @@
 // TestChipStatesFromStatusAge and TestMirrorOnlyComposerReadOnly
 // (docs/DISCORD-BRIDGE.md 13, S5).
 import assert from "node:assert/strict";
-import { chipFor, mirrorOnlyNote, stateLine, OFFLINE_AFTER_MS } from "./bridgechip.js";
+import { chipFor, mirrorOnlyNote, stateLine, OFFLINE_AFTER_MS, rowStateText, mirrorSummary } from "./bridgechip.js";
 
 const now = Date.UTC(2026, 11, 14, 12, 0, 0);
 const sec = (ms) => Math.floor(ms / 1000);
@@ -33,6 +33,24 @@ assert.equal(chipFor(policy(), null, "c1", now).kind, "offline", "no status yet"
 // Catching up counts what is left in the room.
 c = chipFor(policy(), status(0, { state: "catching-up", rooms: { c1: { state: "catching-up", caught: 590, behind: 10 } } }), "c1", now);
 assert.equal(c.label, "Catching up: 600 messages");
+// One message is one message.
+c = chipFor(policy(), status(0, { state: "catching-up", rooms: { c1: { state: "catching-up", caught: 0, behind: 1 } } }), "c1", now);
+assert.equal(c.label, "Catching up: 1 message");
+assert.equal(
+  stateLine(policy(), status(0, { state: "catching-up", rooms: { c1: { state: "catching-up", behind: 1 } } }), now).label,
+  "Catching up: 1 message in 1 channel",
+);
+// The status page: a live row says nothing after its dot, any other keeps its words.
+assert.equal(rowStateText(chipFor(policy(), status(0), "c1", now)), "");
+assert.equal(rowStateText(chipFor(policy(), status(0), "c2", now)), "Two-way");
+assert.equal(rowStateText(c), "Catching up: 1 message");
+assert.equal(rowStateText(null), "");
+// And its first line counts the channels by state.
+assert.equal(mirrorSummary([]), "No channels");
+assert.equal(mirrorSummary(["live"]), "1 channel · 1 live");
+assert.equal(mirrorSummary([...Array(36).fill("live"), "bridged", "catching", "catching"]), "39 channels · 37 live · 2 catching up");
+assert.equal(mirrorSummary(["offline", "offline", "ended"]), "3 channels · 2 offline · 1 ended");
+assert.equal(mirrorSummary(["problem", "paused"]), "2 channels · 1 paused · 1 needs attention");
 // Another room catching up leaves this one live.
 assert.equal(chipFor(policy(), status(0, { state: "catching-up", rooms: { c1: { state: "live" } } }), "c1", now).kind, "live");
 assert.equal(chipFor(policy(), status(0, { rooms: { c1: { state: "waiting" } } }), "c1", now).kind, "waiting");

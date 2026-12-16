@@ -29,6 +29,9 @@
     disabled = false,
     align = "left",
     wide = true,
+    // `plain`: the chosen value as words and a chevron, no fill, for a picker
+    // at the trailing end of a list row (the row is the field).
+    plain = false,
   } = $props();
 
   const same = (a, b) => String(a ?? "") === String(b ?? "");
@@ -40,14 +43,14 @@
        loses its behaviour, which is what "disabled" has to mean here: the
        birthday day list is unusable until a month is picked, and an empty
        dropdown that opens is worse than one that plainly will not. -->
-  <span class="pick off" class:wide aria-disabled="true">
+  <span class="pick off" class:wide class:plain aria-disabled="true">
     <span class="pick-name faint">{placeholder || label}</span>
     <span class="pick-chev"><Icon name="chevron" size={12} /></span>
   </span>
 {:else}
-  <Menu {label} {wide} {align} name={`${label}: ${current?.label ?? (placeholder || "none")}`}>
+  <Menu {label} wide={wide && !plain} align={plain ? "right" : align} name={`${label}: ${current?.label ?? (placeholder || "none")}`}>
     {#snippet trigger()}
-      <span class="pick" class:wide>
+      <span class="pick" class:wide={wide && !plain} class:plain>
         <span class="pick-name" class:faint={!current}>{current?.label ?? placeholder ?? label}</span>
         <span class="pick-chev"><Icon name="chevron" size={12} /></span>
       </span>
@@ -65,22 +68,21 @@
 {/if}
 
 <style>
-  /* The filled well app.css draws for a text input, so a picker and the field
-     beside it read as the same species of control. */
+  /* The fill app.css draws for a text input (no border), so a picker and the
+     field beside it read as the same species of control. */
   .pick {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     min-height: 38px;
     padding: 8px 10px 8px 12px;
-    background: var(--bg-input);
+    background: var(--field);
     color: var(--text);
-    border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
     font-size: var(--fs-ui);
     text-align: left;
     transition:
-      border-color var(--dur-standard) ease,
+      box-shadow var(--dur-standard) ease,
       background var(--dur-standard) ease;
   }
   .pick.wide {
@@ -89,15 +91,34 @@
   .pick.off {
     opacity: 0.5;
   }
+  .pick.plain {
+    min-height: 0;
+    padding: 6px 0 6px var(--sp-2);
+    gap: 6px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-muted);
+    font-size: var(--fs-compact);
+  }
+  .pick.plain .pick-name {
+    flex: none;
+    max-width: 100%;
+  }
+  :global(.trigger.own:hover) .pick.plain,
+  :global(.trigger.own[aria-expanded="true"]) .pick.plain {
+    background: transparent;
+    box-shadow: none;
+    color: var(--text);
+  }
   @media (pointer: fine) {
     :global(.trigger.own:hover) .pick {
-      border-color: var(--text-faint);
+      background: var(--field-hover);
     }
   }
-  /* Open reads as focused: the field's accent edge and halo. */
+  /* Open reads as focused: the field's accent ring. */
   :global(.trigger.own[aria-expanded="true"]) .pick {
-    border-color: var(--accent-hover);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-hover) 22%, transparent);
+    background: var(--field-hover);
+    box-shadow: var(--field-ring);
   }
   .pick-name {
     flex: 1;

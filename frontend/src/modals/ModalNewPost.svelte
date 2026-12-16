@@ -409,19 +409,15 @@
     padding: 4px 14px 4px 16px;
     /* The standard field (app.css input/textarea), drawn on the wrapper
        because the budget shares the box. */
-    background: var(--bg-input);
-    border: 1px solid var(--border-strong);
+    background: var(--field);
     border-radius: var(--radius-md);
-    transition:
-      border-color var(--dur-standard) ease,
-      box-shadow var(--dur-standard) ease;
+    transition: box-shadow var(--dur-standard) ease;
   }
   .titlefield:focus-within {
-    border-color: var(--accent-hover);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-hover) 22%, transparent);
+    box-shadow: var(--field-ring);
   }
   .titlefield.full {
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--warn) 55%, transparent);
   }
   /* Descendant selectors throughout: Modal's mobile sheet sets a 44px
      min-height and a 16px font on `.dialog :global(input…)`, at a specificity a

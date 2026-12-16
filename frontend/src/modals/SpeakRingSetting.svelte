@@ -57,7 +57,6 @@
 <section class="dev ring-set" aria-labelledby="ring-title">
   <div class="dev-head">
     <span class="dev-title" id="ring-title">{title}</span>
-    <span class="local">Only you see it</span>
   </div>
   <div class="ring-body">
     <div class="stage" aria-hidden="true" data-testid="speak-preview">
@@ -102,22 +101,19 @@
           onChange={(v) => set("speakStyle", v)}
           options={SPEAK_STYLES.map((s) => ({ value: s.id, label: s.label }))}
         />
-        <span class="hint">{SPEAK_STYLES.find((s) => s.id === style)?.sub}{style === "pulse" && reduced ? " Motion is reduced, so it holds still." : ""}</span>
+        <span class="hint">{SPEAK_STYLES.find((s) => s.id === style)?.sub}{style === "pulse" && reduced ? " Motion is reduced, so it holds still." : ""} Only you see it.</span>
       </div>
     </div>
   </div>
 </section>
 
 <style>
+  /* Flat on the page, like the device sections above it. */
   .dev {
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-4);
-    background: color-mix(in srgb, var(--bg-3) 50%, var(--bg-elevated));
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-lg);
-    margin-top: var(--sp-1);
+    margin-top: var(--sp-3);
   }
   .dev-head {
     display: flex;
@@ -125,17 +121,10 @@
     gap: var(--sp-2);
   }
   .dev-title {
-    font-size: var(--fs-ui);
+    font-size: var(--fs-small);
     font-weight: 600;
-    color: var(--text);
-  }
-  .local {
-    margin-inline-start: auto;
-    font-size: var(--fs-xs);
+    letter-spacing: 0.02em;
     color: var(--text-muted);
-    padding: 2px var(--sp-2);
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--text) 6%, transparent);
   }
   .ring-body {
     display: grid;
@@ -154,7 +143,6 @@
     height: 168px;
     border-radius: var(--radius-lg);
     background: var(--bg-1);
-    border: 1px solid var(--hairline);
     overflow: hidden;
   }
   .aura {

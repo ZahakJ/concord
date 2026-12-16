@@ -129,7 +129,10 @@ test("Discord's reactions and pins on a mirrored row; a forum offered; Re-check 
   await a.page.waitForTimeout(500);
   if (SHOTS) await a.page.screenshot({ path: path.join(SHOTS, "desktop-dark-page.png") });
   if (!BEFORE) {
-    await dialog.getByRole("combobox", { name: "How far back" }).selectOption("90");
+    // The app's own picker, not a native select: every channel by default,
+    // and how far back as a menu.
+    await dialog.getByRole("button", { name: /^How far back/ }).click();
+    await a.page.getByRole("menuitem", { name: "the last 3 months" }).or(a.page.locator(".menu-item", { hasText: "the last 3 months" })).first().click();
     await dialog.getByRole("button", { name: "Re-check", exact: true }).click();
     await waitFor(
       async () => {

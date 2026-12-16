@@ -105,7 +105,7 @@
     padding-right: 40px;
   }
   .wrap input[aria-invalid] {
-    border-color: var(--danger);
+    box-shadow: inset 0 0 0 1.5px var(--danger);
   }
   /* A refused passphrase gives the field a short shake (transform only) as
      well as the red edge and the sentence under it. Reduced motion lands on
@@ -128,8 +128,7 @@
     }
   }
   .wrap input[aria-invalid]:focus {
-    border-color: var(--danger);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent);
+    box-shadow: inset 0 0 0 2px var(--danger);
   }
   .peek {
     position: absolute;

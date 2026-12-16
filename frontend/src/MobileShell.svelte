@@ -1304,12 +1304,12 @@
     padding: 0 var(--sp-1) var(--inset-b);
   }
   /* Each tab is the full quarter of the bar (the touch target); what is drawn
-     is the pill inside it: icon over label, centred on even padding. The
-     current section's pill fills with the accent's light and its ink turns
-     accent, so the whole of "where you are" — symbol and word — sits inside
-     one shape instead of a bubble behind the icon with the word hanging
-     under it. The radius is the theme's card radius, so a squared theme pack
-     gets a squared pill. */
+     is the icon over its label, centred. The current section is told by ink
+     and weight: its symbol and its word turn accent and the word goes to 650.
+     Nothing is drawn round it. It used to sit in a filled, edged box, which
+     is the box-round-the-selection the rest of the app no longer draws
+     (Segmented, lib/flat.test.mjs). `.tab-pill` is only the layout box now;
+     the name stays because the spec addresses it. */
   .tab {
     flex: 1;
     min-width: 0;
@@ -1348,20 +1348,6 @@
       color var(--dur-quick) ease,
       transform var(--dur-quick) ease;
   }
-  .tab-pill::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: inherit;
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
-    opacity: 0;
-    transform: scale(0.82);
-    transition:
-      opacity var(--dur-standard) var(--ease-out),
-      transform var(--dur-move) var(--ease-spring);
-  }
   .tab:active .tab-pill {
     color: var(--text);
     transform: scale(var(--press-scale));
@@ -1370,17 +1356,12 @@
     color: var(--accent-hover);
     font-weight: 650;
   }
-  .tab.on .tab-pill::before {
-    opacity: 1;
-    transform: none;
-  }
   .tab:focus-visible .tab-pill {
     box-shadow: 0 0 0 2px var(--accent);
   }
-  :global(:root[data-motion="reduced"]) .tab-pill,
-  :global(:root[data-motion="reduced"]) .tab-pill::before {
+  :global(:root[data-motion="reduced"]) .tab-pill {
     transform: none;
-    transition: opacity var(--dur-quick) linear;
+    transition: none;
   }
   .tab-ic {
     position: relative;

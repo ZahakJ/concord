@@ -1,11 +1,12 @@
-// Settings opens on the overview: a search box, the account card and a tile
-// per page. On a desktop the tiles are walked with the arrow keys and opened
-// with Enter, the page opens beside the rail in a box with the same width and
-// top edge (the overview is only as tall as its tiles), and the rail's
+// Settings opens on the overview: a search box, the account line and a row
+// per page under its group's heading, the groups side by side. On a desktop
+// the rows are walked with the arrow keys (down a column, across to the next)
+// and opened with Enter, the page opens beside the rail in a box with the same
+// width and top edge (the overview is only as tall as its list), and the rail's
 // "All settings" goes back. Searching from the overview lands on the row.
 import { test } from "../harness.mjs";
 
-test("desktop: the overview's tiles are walked with arrows and open beside the rail", async ({ world, assert, step, waitFor, sleep }) => {
+test("desktop: the overview's rows are walked with arrows and open beside the rail", async ({ world, assert, step, waitFor, sleep }) => {
   const [alice] = await world.peers(1);
   const app = await alice.open({ viewport: { width: 1280, height: 800 } });
   const { page } = app;
@@ -21,7 +22,23 @@ test("desktop: the overview's tiles are walked with arrows and open beside the r
   await sleep(600); // the entrance settles
   const box0 = await dlg.boundingBox();
 
-  step("/ focuses the search box, ↓ walks into the tiles");
+  step("no page is left alone: every column of pages sits under a heading, and none is a single stray row");
+  const layout = await dlg.locator("[data-settings-home] section").evaluateAll((els) =>
+    els.map((el) => ({
+      label: el.querySelector("h3")?.textContent?.trim() || "",
+      x: Math.round(el.getBoundingClientRect().left),
+      doors: [...el.querySelectorAll("[data-settings-door]")].map((d) => Math.round(d.getBoundingClientRect().left)),
+    })),
+  );
+  assert.ok(layout.length >= 3, "the pages are grouped");
+  for (const g of layout) {
+    assert.ok(g.label, "every group has a heading");
+    assert.ok(g.doors.length >= 2, `${g.label} holds one page only: a lonely row under a heading`);
+    assert.equal(new Set(g.doors).size, 1, `${g.label}'s pages share one leading edge`);
+  }
+  assert.equal(await dlg.locator("[data-settings-home] [data-settings-door]").count(), titles.length, "every door is the account line or a row in a group");
+
+  step("/ focuses the search box, ↓ walks into the rows");
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press("/");
   const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-settings-door") || document.activeElement?.getAttribute("aria-label"));
@@ -29,18 +46,18 @@ test("desktop: the overview's tiles are walked with arrows and open beside the r
   await page.keyboard.press("ArrowDown");
   assert.equal(await focused(), "Account");
   await page.keyboard.press("ArrowDown");
-  assert.equal(await focused(), titles[1], "down from the account card is the first tile");
-  await page.keyboard.press("ArrowRight");
-  assert.equal(await focused(), titles[2]);
+  assert.equal(await focused(), titles[1], "down from the account line is the first row");
   await page.keyboard.press("ArrowDown");
-  const below = await focused();
-  assert.ok(titles.indexOf(below) > 2, `down moves a row (${below})`);
-  await page.keyboard.press("ArrowUp");
-  assert.equal(await focused(), titles[2], "and up comes back");
+  assert.equal(await focused(), titles[2], "down again is the next page in the same column");
+  await page.keyboard.press("ArrowRight");
+  const across = await focused();
+  assert.ok(titles.indexOf(across) > 2, `right moves to the next column (${across})`);
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await focused(), titles[2], "and left comes back");
 
-  step("Enter opens the page beside the rail: same width and top edge, no taller overview than its tiles");
-  const lastTile = await doors.last().boundingBox();
-  assert.ok(box0.y + box0.height - (lastTile.y + lastTile.height) < 64, "no empty band under the tiles");
+  step("Enter opens the page beside the rail: same width and top edge, no taller overview than its list");
+  const lowest = Math.max(...(await doors.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().bottom))));
+  assert.ok(box0.y + box0.height - lowest < 64, "no empty band under the list");
   await page.keyboard.press("Enter");
   const rail = page.locator('nav[aria-label="Settings sections"]');
   await rail.waitFor();

@@ -485,24 +485,25 @@
     color: var(--text);
   }
 
+  /* Words, the chosen one inked and underlined: Segmented's look. */
   .seg {
     display: flex;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
+    gap: var(--sp-4);
   }
   .seg-btn {
-    flex: 1;
-    padding: var(--sp-2) 0;
+    padding: var(--sp-2) 2px;
     border: none;
-    background: var(--bg-2);
+    border-radius: 0;
+    background: transparent;
     color: var(--text-muted);
     font-size: var(--fs-compact);
+    font-weight: 500;
     cursor: pointer;
   }
   .seg-btn.on {
-    background: var(--accent-soft);
     color: var(--text);
+    font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
 
   .dials {

@@ -287,7 +287,7 @@
         {#if S.identity.status}{S.identity.status}{:else}This account lives on this device and nowhere else.{/if}
       </span>
     </div>
-    <button class="quiet who-edit" onclick={() => openPanel("profile", "account")}>Edit profile</button>
+    <button class="link who-edit" onclick={() => openPanel("profile", "account")}>Edit profile</button>
   </div>
 
   <div class="desk-cols">
@@ -542,12 +542,9 @@
     display: flex;
     align-items: center;
     gap: var(--sp-4);
-    padding: var(--sp-4);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-lg);
-    background:
-      radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%),
-      color-mix(in srgb, var(--bg-3) 50%, var(--bg-elevated));
+    /* A line, not a card: the face, the name, and a hairline under them. */
+    padding: 0 0 var(--sp-4);
+    border-bottom: 1px solid var(--hairline);
     flex: none;
   }
   .who-text {
@@ -729,14 +726,17 @@
     cursor: default;
     box-shadow: none;
   }
+  /* Checking is not the page's action, so it is words, not a filled button. */
   .upd-btn.ghosted {
-    background: var(--bg-3);
-    color: var(--text);
-    font-weight: 500;
+    background: transparent;
+    color: var(--accent-hover);
+    font-weight: 600;
+    padding: 0;
     box-shadow: none;
   }
   .upd-btn.ghosted:hover {
-    background: var(--border);
+    background: transparent;
+    text-decoration: underline;
   }
   .upd-btn.link {
     display: inline-flex;
@@ -777,7 +777,7 @@
      collide. */
   @media (max-width: 768px) {
     .who {
-      padding: var(--sp-3);
+      padding: 0 0 var(--sp-3);
       gap: var(--sp-3);
     }
     .who-sub {
@@ -793,6 +793,12 @@
     .upd-btn {
       flex: 1 0 100%;
       min-height: 44px;
+    }
+    /* Under the sentence it belongs to, on the text's own line. */
+    .upd-btn.ghosted {
+      flex: 1 0 100%;
+      justify-content: flex-start;
+      padding-inline-start: calc(16px + var(--sp-5) - var(--sp-2));
     }
   }
   /* A narrow desktop pane: three columns of mnemonic still fit, four do not. */

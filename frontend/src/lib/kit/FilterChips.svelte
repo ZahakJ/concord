@@ -21,7 +21,7 @@
 <style>
   .k-chips {
     display: flex;
-    gap: var(--sp-2);
+    gap: var(--sp-4);
     overflow-x: auto;
     scrollbar-width: none;
     margin-inline: calc(-1 * var(--sp-1));
@@ -30,23 +30,23 @@
   .k-chips::-webkit-scrollbar {
     display: none;
   }
+  /* A filter is a word (and its count); the chosen one is inked and
+     underlined. They were outlined pills. */
   .k-chip {
     flex: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
     min-block-size: 32px;
-    padding-inline: var(--sp-3);
-    border-radius: 999px;
-    border: 1px solid var(--border-strong);
+    padding-inline: 2px;
+    border-radius: 0;
+    border: 0;
     background: transparent;
     color: var(--text-muted);
     font-size: var(--fs-compact);
     font-weight: 500;
     white-space: nowrap;
-    transition:
-      background var(--dur-quick) ease,
-      color var(--dur-quick) ease;
+    transition: color var(--dur-quick) ease;
   }
   :global(:root:not([data-phone])) .k-chip {
     min-block-size: 28px;
@@ -54,12 +54,10 @@
   :global(:root:not([data-phone])) .k-chip:hover {
     color: var(--text);
   }
-
-
   .k-chip[aria-checked="true"] {
-    border-color: transparent;
-    background: var(--accent-soft);
-    color: var(--accent-hover);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--accent-hover);
   }
   .k-dot {
     inline-size: 8px;

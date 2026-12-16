@@ -86,9 +86,33 @@ test("an agent is paired from Settings, approved by its fingerprint, and revoked
   }
   assert.ok(refused, "a second account joined an approved agent's pairing chat with its code");
 
-  step("Revoke is one tap: the agent is off the list and its process stops");
+  step("the overview's Agents row names it; its own row says whether it is up and where it answers");
   const row = page.locator("li.agent").filter({ hasText: "Scout" });
   await row.waitFor({ timeout: 30000 });
+  await waitFor(async () => (await row.locator("[data-agent-presence]").textContent())?.trim() === "Online", {
+    timeout: 60000,
+    message: "the running agent to read Online",
+  });
+  // A list of one opens with its channels showing; the page explains the four modes.
+  assert.equal(await row.locator("button.head").getAttribute("aria-expanded"), "true");
+  assert.deepEqual(await page.locator("dl.modes dt").evaluateAll((els) => els.map((e) => e.firstChild.textContent.trim())), [
+    "Off",
+    "Answers me",
+    "Answers anyone",
+    "Answers everything",
+  ]);
+  assert.match(await page.locator("dl.modes").innerText(), /Answers anyone\s*Default/);
+  assert.match(await page.locator(".adopt code").innerText(), /^concord agent pair --adopt$/);
+  await shot(a, "the agents page");
+  await a.settingsHome();
+  await waitFor(async () => /Scout · online/.test((await page.locator("[data-agents-line]").textContent()) || ""), {
+    timeout: 30000,
+    message: "the overview's Agents row to name the agent and say it is online",
+  });
+  await a.settingsSection("Agents");
+  await row.waitFor({ timeout: 30000 });
+
+  step("Revoke is one tap: the agent is off the list and its process stops");
   await row.getByRole("button", { name: "Revoke", exact: true }).click();
   await page.getByText("No agents yet.").waitFor({ timeout: 60000 });
   await waitFor(() => child.exitCode !== null, { timeout: 90000, message: "the revoked agent to stop" });

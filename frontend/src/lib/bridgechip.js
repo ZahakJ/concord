@@ -123,13 +123,13 @@ function line(policy, room, status, channelId, nowMs, ownerName) {
     const tip = "Fetching what was said on Discord while the mirror was off.";
     if (channelId) {
       const n = (rs?.caught || 0) + (rs?.behind || 0);
-      return { kind: "catching", label: n > 0 ? `Catching up: ${count(n)} messages` : "Catching up", tip };
+      return { kind: "catching", label: n > 0 ? `Catching up: ${count(n)} ${n === 1 ? "message" : "messages"}` : "Catching up", tip };
     }
     const { messages, rooms } = catchingUp(status);
     const where = `${count(rooms)} channel${rooms === 1 ? "" : "s"}`;
     return {
       kind: "catching",
-      label: messages > 0 ? `Catching up: ${count(messages)} messages in ${where}` : rooms ? `Catching up in ${where}` : "Catching up",
+      label: messages > 0 ? `Catching up: ${count(messages)} ${messages === 1 ? "message" : "messages"} in ${where}` : rooms ? `Catching up in ${where}` : "Catching up",
       tip,
     };
   }
@@ -164,4 +164,43 @@ export function mirrorOnlyNote(policy, channelId) {
   const room = roomOf(policy, channelId);
   if (!room || room.mode !== "mirror" || room.local || policy.state === "off") return "";
   return "This channel is mirrored from Discord. The conversation is there for now.";
+}
+
+// What a channel's row says on the status page, after its state dot. A live
+// channel says nothing (the dot and "3 min ago" beside it are the statement);
+// forty rows each reading "Live from Discord" told nobody anything. Any other
+// state keeps its words.
+export function rowStateText(chip) {
+  if (!chip) return "";
+  if (chip.kind === "live") return "";
+  if (chip.kind === "bridged") return "Two-way";
+  return chip.label;
+}
+
+// The status page's first line: "39 channels · 37 live · 2 catching up".
+// `kinds` is each mirrored channel's chip kind. Live and two-way both count
+// as live; a state with no channels in it is left out.
+export function mirrorSummary(kinds) {
+  const list = kinds || [];
+  const n = list.length;
+  if (!n) return "No channels";
+  const tally = { live: 0, catching: 0, waiting: 0, offline: 0, paused: 0, problem: 0, ended: 0 };
+  for (const k of list) {
+    if (k === "live" || k === "bridged") tally.live++;
+    else if (k in tally) tally[k]++;
+  }
+  const parts = [`${count(n)} channel${n === 1 ? "" : "s"}`];
+  const say = [
+    ["live", "live"],
+    ["catching", "catching up"],
+    ["waiting", "waiting for Discord"],
+    ["paused", "paused"],
+    ["offline", "offline"],
+    ["problem", (c) => (c === 1 ? "needs attention" : "need attention")],
+    ["ended", "ended"],
+  ];
+  for (const [k, word] of say) {
+    if (tally[k]) parts.push(`${count(tally[k])} ${typeof word === "function" ? word(tally[k]) : word}`);
+  }
+  return parts.join(" · ");
 }
