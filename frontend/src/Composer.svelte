@@ -16,6 +16,7 @@
   import { uneditableReason } from "./lib/tokenbody.js";
   import { setPostLocked } from "./lib/postactions.svelte.js";
   import { mirrorOnlyNote } from "./lib/bridgechip.js";
+  import { mayCreatePanel } from "./lib/panels.js";
   import { sendText as outSendText, sendAttachment as outSendAttachment, sendAlbum as outSendAlbum } from "./lib/outbox.svelte.js";
   import { ALBUM_MAX } from "./lib/album.js";
   import { nativePicture } from "./lib/postdraft.js";
@@ -250,6 +251,17 @@
   });
   const muted = $derived(myMutedUntil > mutedNow);
   const mirrorNote = $derived(S.bridge ? mirrorOnlyNote(S.bridge.policy, ch?.id) : "");
+  // "New panel" (docs/CHANNEL-PANELS.md §4): the posting rule, and never for a
+  // bot-marked account. The core refuses both; this only keeps the offer honest.
+  const canPanel = $derived(
+    mayCreatePanel({
+      guild: activeGuild(),
+      channel: ch,
+      bot: !!memberByFpr(S.identity?.fingerprint)?.bot,
+      now: mutedNow,
+      mirrorNote,
+    }),
+  );
   const lockedNote = $derived.by(() => {
     if (evicted === "banned") return "You were banned from this guild.";
     if (evicted) return "You're no longer a member of this guild.";
@@ -2253,6 +2265,7 @@
       canRecord && !mobile && { id: "voice", label: "Voice message", icon: "mic", disabled: !ch, run: startRecording },
       { id: "poll", row: true, label: "Poll", icon: "poll", disabled: !ch, run: () => (S.modal = { kind: "poll" }) },
       canStartThread && { id: "thread", row: true, label: "Thread", icon: "forum", title: "A side conversation with its own unread count", run: () => (S.modal = { kind: "newPost", forum: ch }) },
+      canPanel && { id: "panel", label: "New panel", icon: "list", title: "A live status list for this channel", run: () => (S.modal = { kind: "newPanel", channelId: ch.id }) },
       { id: "doodle", label: "Doodle", icon: "edit", title: "Draw — sent as strokes, not a picture", disabled: !ch, run: () => (S.modal = { kind: "doodle" }) },
       { id: "sound", label: "Sound", icon: "speaker", title: "A recipe, not a file — a few dozen bytes each", disabled: !ch, run: () => (S.modal = { kind: "soundboard" }) },
       { id: "game", label: "Game", icon: "die", title: "Play in the channel — the board is folded from the messages", disabled: !ch, run: () => (S.modal = { kind: "game" }) },

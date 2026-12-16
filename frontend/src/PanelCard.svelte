@@ -13,7 +13,7 @@
   import { api, on } from "./lib/api.js";
   import { S, memberByFpr, nameFor, jumpToMessage, toastError } from "./lib/state.svelte.js";
   import { acct } from "./lib/pagestore.js";
-  import { groupItems, statusCounts, formatEta, panelLink, cleanText, STATUSES, STATUS_LABEL, ago } from "./lib/panels.js";
+  import { groupItems, statusCounts, formatEta, panelLink, cleanText, STATUSES, STATUS_LABEL, ago, takeFirstItem, onFirstItem } from "./lib/panels.js";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import BottomSheet from "./BottomSheet.svelte";
@@ -80,6 +80,9 @@
           fresh = f;
         }, 600);
       }
+      // Just made from "New panel": open the add form for the first item, on
+      // a phone inside the sheet.
+      firstItem();
       if (folded.__init !== panelId) {
         const f = { __init: panelId, shipped: true };
         for (const g of groupItems(next.items, "release")) if (g.done) f[g.key] = true;
@@ -91,13 +94,24 @@
     }
   }
 
-  let off;
+  function firstItem() {
+    if (!info?.canWrite || form || !takeFirstItem(panelId, inline)) return;
+    if (S.isMobile && !inline) sheet = true;
+    startAdd();
+    form.focus = true;
+  }
+
+  let off, offFirst;
   onMount(() => {
     off = on("panel", (e) => {
       if (e && e.panelId === panelId) load();
     });
+    offFirst = onFirstItem((id) => id === panelId && firstItem());
   });
-  onDestroy(() => off?.());
+  onDestroy(() => {
+    off?.();
+    offFirst?.();
+  });
   $effect(() => {
     panelId;
     channelId;
@@ -172,6 +186,11 @@
     menuOpen = false;
     open = true;
     form = { mode: "add", slot: 0, item: blank() };
+  }
+  // Focus the title field when the form was opened for a new panel's first
+  // item; a frame later, so the sheet or the expanding body is laid out.
+  function grab(node, on) {
+    if (on) requestAnimationFrame(() => node.focus({ preventScroll: true }));
   }
   function startEdit(r) {
     detail = null;
@@ -290,7 +309,7 @@
 
 {#snippet itemForm()}
   <form class="form" onsubmit={submit}>
-    <input class="f-title" placeholder="What is being built" maxlength="120" bind:value={form.item.t} />
+    <input class="f-title" placeholder="What is being built" maxlength="120" bind:value={form.item.t} use:grab={form.focus} />
     <select bind:value={form.item.st} aria-label="Status">
       {#each STATUSES as s (s)}<option value={s}>{STATUS_LABEL[s]}</option>{/each}
     </select>

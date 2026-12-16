@@ -1,7 +1,7 @@
 // panels.test.mjs — the status panel card's pure half: grouping, release
 // order, ETA wording, string cleaning, links and the anchor test.
 import assert from "node:assert/strict";
-import { groupItems, statusCounts, compareRelease, formatEta, cleanText, panelLink, isPanelAnchor, PANEL_MARKER, ago } from "./panels.js";
+import { groupItems, statusCounts, compareRelease, formatEta, cleanText, panelLink, isPanelAnchor, PANEL_MARKER, ago, mayCreatePanel, mayPinPanel, requestFirstItem, takeFirstItem, onFirstItem } from "./panels.js";
 
 const it = (t, st, extra = {}) => ({ author: extra.author || "A", slot: extra.slot || 16, item: { t, st, ...extra.item } });
 
@@ -74,5 +74,41 @@ assert.ok(!isPanelAnchor({ content: "Panel\n" + PANEL_MARKER, deleted: true }));
 assert.equal(ago(1000, 1000 + 59_000), "now");
 assert.equal(ago(0, 3 * 3600_000), "3h");
 assert.equal(ago(5000, 0), "now");
+
+// Who is offered "New panel": the posting rule, never a bot.
+const G = { id: "g", myPerms: 0 };
+const C = { id: "c", type: "text" };
+assert.equal(mayCreatePanel({ guild: G, channel: C }), true);
+assert.equal(mayCreatePanel({ guild: G, channel: C, bot: true }), false);
+assert.equal(mayCreatePanel({ guild: null, channel: C }), false);
+assert.equal(mayCreatePanel({ guild: { ...G, evicted: "banned" }, channel: C }), false);
+assert.equal(mayCreatePanel({ guild: G, channel: { ...C, readOnly: true } }), false);
+assert.equal(mayCreatePanel({ guild: G, channel: { ...C, type: "forum" } }), false);
+assert.equal(mayCreatePanel({ guild: G, channel: { ...C, type: "voice" } }), false);
+assert.equal(mayCreatePanel({ guild: G, channel: { ...C, parent: "f", locked: true } }), false);
+assert.equal(mayCreatePanel({ guild: G, channel: { ...C, parent: "f" } }), true);
+assert.equal(mayCreatePanel({ guild: { ...G, myMutedUntil: 2000 }, channel: C, now: 1000 }), false);
+assert.equal(mayCreatePanel({ guild: { ...G, myMutedUntil: 900 }, channel: C, now: 1000 }), true);
+assert.equal(mayCreatePanel({ guild: G, channel: { ...C, type: "announcement" } }), false);
+assert.equal(mayCreatePanel({ guild: { ...G, myPerms: 2 }, channel: { ...C, type: "announcement" } }), true);
+assert.equal(mayCreatePanel({ guild: { ...G, isOwner: true }, channel: { ...C, type: "announcement" } }), true);
+assert.equal(mayCreatePanel({ guild: G, channel: C, mirrorNote: "Mirrored" }), false);
+assert.equal(mayPinPanel({ myPerms: 0 }), false);
+assert.equal(mayPinPanel({ myPerms: 2 }), true);
+assert.equal(mayPinPanel({ kind: "dm" }), true);
+assert.equal(mayPinPanel(null), false);
+
+// The first-item hand-off goes to the card in the right place, once.
+requestFirstItem("p1", true);
+assert.equal(takeFirstItem("p2", false), false);
+assert.equal(takeFirstItem("p1", true), false, "a pinned panel's inline row does not take it");
+assert.equal(takeFirstItem("p1", false), true);
+assert.equal(takeFirstItem("p1", false), false, "taken once");
+let heard = "";
+const offFirst = onFirstItem((id) => (heard = id));
+requestFirstItem("p3", false);
+offFirst();
+assert.equal(heard, "p3", "a card already loaded hears the hand-off");
+assert.equal(takeFirstItem("p3", true), true);
 
 console.log("panels: ok");

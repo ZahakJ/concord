@@ -189,6 +189,7 @@
     when: () => import("./modals/ModalWhen.svelte"),
     scheduled: () => import("./modals/ModalScheduled.svelte"),
     poll: () => import("./modals/ModalPoll.svelte"),
+    newPanel: () => import("./modals/ModalNewPanel.svelte"),
     doodle: () => import("./modals/ModalDoodle.svelte"),
     soundboard: () => import("./modals/ModalSoundboard.svelte"),
     game: () => import("./modals/ModalGame.svelte"),
@@ -3080,6 +3081,8 @@
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "poll"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "newPanel"}
+      <ModalView channelId={S.modal.channelId} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "compose"}
       <ModalView
         initial={S.modal.initial || ""}

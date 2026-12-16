@@ -1,6 +1,7 @@
 // panels.js — the pure half of the status panel card (docs/CHANNEL-PANELS.md
 // §5, §14): grouping, release order, ETA wording, string cleaning and the
-// anchor test. No state, no DOM.
+// anchor test; who is offered "New panel". No DOM; the one piece of state is
+// the first-item hand-off at the end.
 
 export const PANEL_MARKER = "[panel](concord://panel/v1)";
 
@@ -129,4 +130,59 @@ export function ago(ms, now = Date.now()) {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
+}
+
+// The Manage Messages bit (lib/perms.js PERM.MANAGE_MESSAGES), repeated here
+// so this module stays free of imports.
+const MANAGE_MESSAGES = 1 << 1;
+const MANAGE_CHANNELS = 1 << 2;
+
+/** Whether "New panel" is offered in a channel. A panel's anchor is an
+ *  ordinary message, so the rule is the posting rule the core keeps in
+ *  SendMessage (and the composer explains): a member of the guild, not muted,
+ *  in a channel it may post in, not a closed post, not an announcement
+ *  channel without moderation rights, not a mirror-only channel. A
+ *  bot-marked account is never offered it; the core refuses it anyway
+ *  (docs/CHANNEL-PANELS.md §4, §7). This is presentation, not the gate. */
+export function mayCreatePanel({ guild, channel, bot = false, now = Date.now() / 1000, mirrorNote = "" } = {}) {
+  if (!guild || !channel || bot) return false;
+  if (guild.evicted) return false;
+  const type = channel.type || "text";
+  if (type === "forum" || type === "voice") return false;
+  if (channel.readOnly || channel.hidden) return false;
+  if (channel.parent && channel.locked) return false;
+  if ((Number(guild.myMutedUntil) || 0) > now) return false;
+  if (type === "announcement") {
+    const p = guild.myPerms || 0;
+    if (!guild.isOwner && !(p & MANAGE_MESSAGES) && !(p & MANAGE_CHANNELS)) return false;
+  }
+  if (mirrorNote) return false;
+  return true;
+}
+
+/** Whether a new panel is pinned as the channel's sticky card right after
+ *  it is made: the pin gate every receiver applies (mayPin), anyone in a DM
+ *  or group, Manage Messages in a guild. Otherwise it sits inline. */
+export const mayPinPanel = (guild) =>
+  !!guild && (!!guild.kind || !!guild.isOwner || !!((guild.myPerms || 0) & MANAGE_MESSAGES));
+
+// The hand-off from "New panel" to the card that shows it: the next card to
+// load this panel, in the place it will be shown, opens its add form. One
+// slot, taken once; nothing else reads it.
+// A card that loaded before the hand-off was made hears of it through
+// onFirstItem.
+let addFirst = null;
+const firstListeners = new Set();
+export function requestFirstItem(panelId, pinned) {
+  addFirst = panelId ? { panelId, pinned: !!pinned } : null;
+  for (const fn of [...firstListeners]) fn(panelId);
+}
+export function onFirstItem(fn) {
+  firstListeners.add(fn);
+  return () => firstListeners.delete(fn);
+}
+export function takeFirstItem(panelId, inline) {
+  if (!addFirst || addFirst.panelId !== panelId || addFirst.pinned === !!inline) return false;
+  addFirst = null;
+  return true;
 }
