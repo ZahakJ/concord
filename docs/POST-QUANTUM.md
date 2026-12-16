@@ -190,16 +190,21 @@ A key package from a sealing build carries two additions, both ignored by a
 build that does not know them (RFC 9420 §13.5 requires it, and upstream's
 own random GREASE values exercise it on every join already):
 
-- its leaf lists extension type `0xF051` (private-use range) in
+- its leaf lists extension type `0xF052` (private-use range) in
   `capabilities.extensions`: "this device follows sealed joins";
-- the key package carries extension `0xF051`: `0x01 ‖ X25519 key (32) ‖
+- the key package carries extension `0xF052`: `0x01 ‖ X25519 key (32) ‖
   ML-KEM-768 encapsulation key (1184)`, both made for this key package and
   dropped when its Welcome is joined. It is a key-package extension, not a
   leaf extension, so it never enters a group's tree.
 
 A sealing commit carries one PreSharedKey proposal: type external, id the
 bytes of `concord pq welcome v2`, a fresh nonce. The id names the derivation
-above; a future change to it takes a new id.
+above; a future change to it takes a new id, and a new capability with it.
+The capability says which derivation the device follows, not only that it
+seals: `0xF051` was the capability of v1, and a device that lists only it
+cannot follow a v2 commit. Such a device is read as one that does not seal
+at all: its key package is not sealed to and its leaf holds sealing back,
+exactly as for a build from before this.
 
 A sealed Welcome travels as a bundle, in the field the Welcome always
 travelled in:
@@ -253,7 +258,10 @@ it, before anything is stored: a private commit after decryption, proposals
 sent by reference as well as by value, and an external join. A new leaf is a
 join, whatever brought it (an Add, or a leaf at an index that was empty or
 held another key). A join is sealed only if the new epoch was derived with
-the sealing key; one that cannot show that counts as classical.
+the sealing key, the new leaf came in by an Add and lists the capability;
+one that cannot show all three counts as classical. A commit that names the
+sealing key and also seats a leaf no seal could have reached leaves the
+group open.
 
 The record and the group it describes are stored in an order that a crash
 or a failed write cannot turn into a false "protected". A change toward open
@@ -261,6 +269,21 @@ is stored, synced, before the group moves (member, committer and joiner
 alike); if it cannot be stored, the commit or join is refused and nothing
 moves. A change toward protected is stored after, so losing it leaves the
 group called open.
+
+An operation that fails after the open record is stored is not taken as
+proof that the group did not move: storing a group is three writes, and the
+group state may be on disk when a later one fails. The record goes back
+only when the stored group is seen, after the failure, to be where it was;
+a member's failed apply never puts it back. A spurious "open" costs a word;
+a spurious "protected" is the one error this record exists to avoid. A
+cancelled context does not cut a store in half either: the library stores a
+group under a context that cannot be cancelled.
+
+A commit is made, applied or joined one at a time on a device. A batch
+stages its Adds over several calls, and a commit merged in between would
+clear some of them while the seals still went to all; the sealing commit
+also checks, before it seals, that the epoch is the one it began at and
+that exactly its joiners are staged, and otherwise commits nothing.
 
 The joiner takes the committer's word for the past (one flag inside the
 seal). That is the same trust it places in the committer for everything

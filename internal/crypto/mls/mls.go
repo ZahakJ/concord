@@ -18,6 +18,8 @@ package mls
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -201,6 +203,12 @@ type mlsEngine struct {
 	// calls would carry the half-staged adds out on its own commit and return
 	// no welcome for them: members added to the tree that nobody can reach,
 	// forever. This mutex is what makes the staged window indivisible.
+	//
+	// It is also held while a commit from another member is applied and while
+	// a welcome is joined: either moves the group and clears its staged
+	// proposals, and a sealing commit seals to the joiners it staged, so a
+	// group that moved under a half-staged batch would seal the new epoch's
+	// key to a joiner its commit no longer carries.
 	commitMu sync.Mutex
 	// pq is the post-quantum welcome's state (pq.go).
 	pq *pqEngine
@@ -221,6 +229,10 @@ func New(credential []byte, signingKey ed25519.PrivateKey) (Engine, error) {
 func NewPersistent(credential []byte, signingKey ed25519.PrivateKey, dir string) (Engine, error) {
 	return newEngineWith(credential, signingKey, dir, Options{})
 }
+
+// storageFor is the storage an engine under a directory uses; tests swap it
+// to make a write fail.
+var storageFor = func(fs *filestore.Store) (group.GroupStorage, group.KeyStore) { return fs, fs }
 
 func newEngineWith(credential []byte, signingKey ed25519.PrivateKey, dir string, o Options) (Engine, error) {
 	if len(credential) == 0 {
@@ -248,7 +260,8 @@ func newEngineWith(credential []byte, signingKey ed25519.PrivateKey, dir string,
 		if err != nil {
 			return nil, fmt.Errorf("mls: open storage %q: %w", dir, err)
 		}
-		opts = append(opts, upstream.WithStorage(fs, fs))
+		gs, ks := storageFor(fs)
+		opts = append(opts, upstream.WithStorage(gs, ks))
 	}
 	c, err := upstream.NewClient(credential, cipherSuite, opts...)
 	if err != nil {
@@ -294,20 +307,26 @@ func (e *mlsEngine) created(gid []byte) {
 func (e *mlsEngine) Invite(ctx context.Context, gid GroupID, kp []byte) (commit, welcome []byte, err error) {
 	e.commitMu.Lock()
 	defer e.commitMu.Unlock()
-	e.discardOrphanProposals(ctx, gid)
+	if err := e.discardOrphanProposals(ctx, gid); err != nil {
+		return nil, nil, fmt.Errorf("mls: invite member: %w", err)
+	}
 	pqOffered := false
+	var epoch0 uint64
 	if e.pq.on {
 		offer, oErr := offerOf(kp)
 		if oErr != nil {
 			return nil, nil, fmt.Errorf("mls: invite member: %w", oErr)
 		}
 		pqOffered = offer != nil
+		if epoch0, err = e.c.Epoch(ctx, gid); err != nil {
+			return nil, nil, fmt.Errorf("mls: invite member: %w", err)
+		}
 		if offer != nil && e.canSeal(ctx, gid) {
 			if _, err := e.c.ProposeAddMember(ctx, gid, kp); err != nil {
-				e.discardOrphanProposals(ctx, gid)
+				_ = e.discardOrphanProposals(ctx, gid)
 				return nil, nil, fmt.Errorf("mls: invite member: %w", err)
 			}
-			commit, welcome, err = e.commitSealed(ctx, gid, [][]byte{kp}, [][]byte{offer})
+			commit, welcome, err = e.commitSealed(ctx, gid, epoch0, [][]byte{kp}, [][]byte{offer})
 			if err != nil {
 				return nil, nil, fmt.Errorf("mls: invite member: %w", err)
 			}
@@ -320,17 +339,33 @@ func (e *mlsEngine) Invite(ctx context.Context, gid GroupID, kp []byte) (commit,
 	}
 	commit, welcome, err = e.c.InviteMember(ctx, gid, kp)
 	if err != nil {
-		undo()
+		e.undoIfUnmoved(ctx, gid, epoch0, undo)
 		return nil, nil, fmt.Errorf("mls: invite member: %w", err)
 	}
 	return commit, welcome, nil
+}
+
+// undoIfUnmoved runs undo (openedBy's) for a commit that failed, but only if
+// the stored group is still at epoch0. A failed commit is not proof that
+// nothing was stored: the group state may have been written and a later
+// write of the same persist failed. A record put back over a group that did
+// move would call it protected after an unsealed join; one left open over a
+// group that did not move costs nothing but the word.
+func (e *mlsEngine) undoIfUnmoved(ctx context.Context, gid GroupID, epoch0 uint64, undo func()) {
+	if !e.pq.on {
+		return
+	}
+	now, err := e.c.Epoch(context.WithoutCancel(ctx), gid)
+	if err == nil && now == epoch0 {
+		undo()
+	}
 }
 
 // openedBy records, before the commit is made, that a join made here will
 // not be sealed, and why: a joiner that offered was held back by a member
 // that could not have followed; otherwise the joiner did not offer. If the
 // record cannot be stored the commit must not be made. undo puts the record
-// back for a commit that then fails.
+// back; call it only through undoIfUnmoved.
 func (e *mlsEngine) openedBy(gid GroupID, offered bool) (undo func(), err error) {
 	if !e.pq.on {
 		return func() {}, nil
@@ -351,27 +386,43 @@ func (e *mlsEngine) openedBy(gid GroupID, offered bool) (undo func(), err error)
 // the welcome with a seal of that key for each joiner. Caller holds commitMu.
 // On failure nothing is left staged; the group has not moved unless the error
 // is the missing welcome.
-func (e *mlsEngine) commitSealed(ctx context.Context, gid GroupID, kps, offers [][]byte) (commit, welcome []byte, err error) {
+//
+// epoch0 is the epoch the group stood at before the first Add was staged.
+// The seals go to kps, so before anything is sealed the group must still be
+// at epoch0 with exactly kps staged: a group that moved in between has lost
+// some staged Adds (a merged commit clears the store), and the key of the
+// commit about to be made would be sealed to a joiner it does not carry.
+// Then nothing is committed and errStagingMoved returned; the caller may try
+// again.
+func (e *mlsEngine) commitSealed(ctx context.Context, gid GroupID, epoch0 uint64, kps, offers [][]byte) (commit, welcome []byte, err error) {
 	clean := e.pq.get(gid).Protected
+	if err := e.stagedAre(ctx, gid, epoch0, kps); err != nil {
+		_ = e.discardOrphanProposals(ctx, gid)
+		return nil, nil, err
+	}
 	epoch, secret, err := e.c.ProposeExporterPSK(ctx, gid, []byte(pqLabel))
 	if err != nil {
-		e.discardOrphanProposals(ctx, gid)
+		_ = e.discardOrphanProposals(ctx, gid)
 		return nil, nil, err
 	}
 	// The key's only use here is to be sealed to the joiners.
 	defer clear(secret)
+	if epoch != epoch0 {
+		_ = e.discardOrphanProposals(ctx, gid)
+		return nil, nil, errStagingMoved
+	}
 	// The seals are made before the commit: they need only the key and the
 	// epoch, and a seal that cannot be made must stop the commit, not follow
 	// it. A commit that has merged here and is then dropped for want of a
 	// welcome would leave this device alone on an epoch nobody else reaches.
 	b, err := e.sealJoiners(gid, kps, offers, epoch, secret, clean)
 	if err != nil {
-		e.discardOrphanProposals(ctx, gid)
+		_ = e.discardOrphanProposals(ctx, gid)
 		return nil, nil, err
 	}
 	commit, mlsWelcome, err := e.c.CommitPendingProposals(ctx, gid)
 	if err != nil {
-		e.discardOrphanProposals(ctx, gid)
+		_ = e.discardOrphanProposals(ctx, gid)
 		return nil, nil, err
 	}
 	if len(mlsWelcome) == 0 {
@@ -379,6 +430,48 @@ func (e *mlsEngine) commitSealed(ctx context.Context, gid GroupID, kps, offers [
 	}
 	b.welcome = mlsWelcome
 	return commit, b.marshal(nil), nil
+}
+
+// errStagingMoved is a sealing commit refused because the group moved, or
+// its staged Adds changed, after the first Add was staged. Nothing was
+// committed.
+var errStagingMoved = errors.New("mls: the group moved while its adds were staged; nothing was committed")
+
+// stagedAre checks that the group stands at epoch0 and that the Adds staged
+// on it are exactly kps: as many, and the same key packages.
+func (e *mlsEngine) stagedAre(ctx context.Context, gid GroupID, epoch0 uint64, kps [][]byte) error {
+	epoch, pending, err := e.c.PendingAdds(ctx, gid)
+	if err != nil {
+		return err
+	}
+	if epoch != epoch0 || len(pending) != len(kps) {
+		return errStagingMoved
+	}
+	want := make(map[[32]byte]int, len(kps))
+	for _, kp := range kps {
+		h, err := keyPackageSum(kp)
+		if err != nil {
+			return err
+		}
+		want[h]++
+	}
+	for _, kp := range pending {
+		h := sha256.Sum256(kp)
+		if want[h] == 0 {
+			return errStagingMoved
+		}
+		want[h]--
+	}
+	return nil
+}
+
+// keyPackageSum is the SHA-256 of a key package as a commit carries it.
+func keyPackageSum(kp []byte) ([32]byte, error) {
+	parsed, err := keypackages.UnmarshalKeyPackage(kp)
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("mls: parse key package: %w", err)
+	}
+	return sha256.Sum256(parsed.Marshal()), nil
 }
 
 // maxBatchAdds caps how many joiners one commit may carry. The ceiling is not
@@ -396,7 +489,15 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 	}
 	e.commitMu.Lock()
 	defer e.commitMu.Unlock()
-	e.discardOrphanProposals(ctx, gid)
+	if err := e.discardOrphanProposals(ctx, gid); err != nil {
+		return nil, nil, nil, fmt.Errorf("mls: add members: %w", err)
+	}
+	var epoch0 uint64
+	if e.pq.on {
+		if epoch0, err = e.c.Epoch(ctx, gid); err != nil {
+			return nil, nil, nil, fmt.Errorf("mls: add members: %w", err)
+		}
+	}
 
 	// Pre-flight, rather than staging everything and letting the commit fail.
 	// The upstream proposal filter rejects an Add whose signature key already
@@ -459,7 +560,7 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 		staged = append(staged, i)
 	}
 	if len(staged) == 0 {
-		e.discardOrphanProposals(ctx, gid)
+		_ = e.discardOrphanProposals(ctx, gid)
 		return nil, nil, nil, fmt.Errorf("mls: add members: no admissible key packages")
 	}
 
@@ -468,7 +569,7 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 		for _, i := range staged {
 			sKPs, sOffers = append(sKPs, kps[i]), append(sOffers, offers[i])
 		}
-		commit, welcome, err = e.commitSealed(ctx, gid, sKPs, sOffers)
+		commit, welcome, err = e.commitSealed(ctx, gid, epoch0, sKPs, sOffers)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("mls: commit pending adds: %w", err)
 		}
@@ -476,16 +577,18 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 	}
 	undo, err := e.openedBy(gid, heldBack)
 	if err != nil {
-		e.discardOrphanProposals(ctx, gid)
+		_ = e.discardOrphanProposals(ctx, gid)
 		return nil, nil, nil, fmt.Errorf("mls: add members: %w", err)
 	}
 	commit, welcome, err = e.c.CommitPendingProposals(ctx, gid)
 	if err != nil {
-		undo()
-		// Nothing was merged (the upstream commit validates before it mutates),
-		// so dropping the proposals returns the group to where it started and
-		// leaves the caller free to fall back to one-at-a-time invites.
-		e.discardOrphanProposals(ctx, gid)
+		e.undoIfUnmoved(ctx, gid, epoch0, undo)
+		// Usually nothing was merged (the upstream commit validates before it
+		// mutates), so dropping the proposals returns the group to where it
+		// started and leaves the caller free to fall back to one-at-a-time
+		// invites. A persist cut short may have stored the moved group; then
+		// there is nothing staged to drop.
+		_ = e.discardOrphanProposals(ctx, gid)
 		return nil, nil, nil, fmt.Errorf("mls: commit pending adds: %w", err)
 	}
 	if len(welcome) == 0 {
@@ -537,9 +640,13 @@ func KeyPackageCredential(kp []byte) ([]byte, error) {
 // anything found here survived a crash mid-batch, persisted with the group
 // state. It cannot be committed safely: an orphaned Add would ride out on the
 // next commit (a kick, a self-update) and seat a member with no welcome behind
-// it. Best-effort: a failure here just means the commit below fails too.
-func (e *mlsEngine) discardOrphanProposals(ctx context.Context, gid GroupID) {
-	_ = e.c.CancelPendingProposals(ctx, gid)
+// it. A commit path that cannot discard them must not commit: the error is
+// returned, and the paths that only tidy up after a failure ignore it.
+func (e *mlsEngine) discardOrphanProposals(ctx context.Context, gid GroupID) error {
+	if err := e.c.CancelPendingProposals(ctx, gid); err != nil {
+		return fmt.Errorf("discard staged proposals: %w", err)
+	}
+	return nil
 }
 
 func (e *mlsEngine) Join(ctx context.Context, welcome []byte) (GroupID, error) {
@@ -574,6 +681,8 @@ func (e *mlsEngine) JoinAs(ctx context.Context, welcome []byte, want GroupID) (G
 }
 
 func (e *mlsEngine) ApplyCommit(ctx context.Context, gid GroupID, commit []byte) error {
+	e.commitMu.Lock()
+	defer e.commitMu.Unlock()
 	if !e.pq.on {
 		if err := e.c.ProcessCommit(ctx, gid, commit); err != nil {
 			return fmt.Errorf("mls: process commit: %w", err)
@@ -584,23 +693,20 @@ func (e *mlsEngine) ApplyCommit(ctx context.Context, gid GroupID, commit []byte)
 	// judgeCommit). A refusal stores nothing; an unsealed join is recorded
 	// before the group is stored, and if it cannot be, the commit is not
 	// applied.
-	var undo func()
+	//
+	// A failure after the record is stored leaves it open, and is not undone:
+	// the error does not say the group was not stored (a persist can fail
+	// after the group state is written), and a group called open that did not
+	// move has lost nothing but the word.
 	err := e.c.ProcessCommitWith(ctx, gid, commit, func(before []group.TreeLeaf, g *group.Group) error {
 		why, err := judgeCommit(before, g)
 		if err != nil || why == "" {
 			return err
 		}
-		prev, err := e.pq.open(gid, why)
-		if err != nil {
-			return err
-		}
-		undo = func() { e.pq.undo(gid, prev) }
-		return nil
+		_, err = e.pq.open(gid, why)
+		return err
 	})
 	if err != nil {
-		if undo != nil {
-			undo()
-		}
 		return fmt.Errorf("mls: process commit: %w", err)
 	}
 	return nil
@@ -724,7 +830,11 @@ func (e *mlsEngine) RemovedBy(ctx context.Context, gid GroupID, commit []byte) (
 func (e *mlsEngine) Remove(ctx context.Context, gid GroupID, memberCredential []byte) ([]byte, error) {
 	e.commitMu.Lock()
 	defer e.commitMu.Unlock()
-	e.discardOrphanProposals(ctx, gid)
+	// An Add left staged would ride out on this commit, unsealed and with no
+	// welcome behind it: no commit without the discard.
+	if err := e.discardOrphanProposals(ctx, gid); err != nil {
+		return nil, fmt.Errorf("mls: remove member: %w", err)
+	}
 	commit, err := e.c.RemoveMember(ctx, gid, memberCredential)
 	if err != nil {
 		return nil, fmt.Errorf("mls: remove member: %w", err)

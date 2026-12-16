@@ -1947,7 +1947,13 @@ func (c *Client) loadGroupEntry(ctx context.Context, groupIDBytes []byte, entry 
 // For per-group operations this is called with entry.mu held.
 // For global-lock operations (CreateGroup, JoinGroup, ExternalJoin) it is called
 // with c.mu held exclusively, which also provides the necessary exclusion.
+//
+// Concord-added: the caller's context is not allowed to cut a persist short.
+// The three writes below are one change; a cancellation between them would
+// leave the group state stored and report an error, and a caller that reads
+// "error" as "not stored" would then act on a belief that is false.
 func (c *Client) persistGroup(ctx context.Context, g *group.Group, entry *groupEntry) error {
+	ctx = context.WithoutCancel(ctx)
 	state, err := g.MarshalState()
 	if err != nil {
 		return fmt.Errorf("marshaling group state: %w", err)

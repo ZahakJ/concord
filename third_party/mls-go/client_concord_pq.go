@@ -138,3 +138,23 @@ func (c *Client) DropPendingKeyPackage(sum [32]byte) {
 	}
 	delete(c.pendingKPs, hex.EncodeToString(sum[:]))
 }
+
+// PendingAdds returns the group's current epoch and the key package of every
+// Add proposal staged on it, as the next CommitPendingProposals would carry
+// them. A caller that stages Adds over several calls checks with it that
+// nothing moved the group, or cleared a staged Add, in between.
+func (c *Client) PendingAdds(ctx context.Context, groupID []byte) (epoch uint64, keyPackages [][]byte, err error) {
+	g, unlock, err := c.lockedGroup(ctx, groupID)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer unlock()
+	for _, sp := range g.StoredProposals() {
+		p := sp.Proposal
+		if p == nil || p.Type != group.ProposalTypeAdd || p.Add == nil || p.Add.KeyPackage == nil {
+			continue
+		}
+		keyPackages = append(keyPackages, p.Add.KeyPackage.Marshal())
+	}
+	return g.Epoch().AsUint64(), keyPackages, nil
+}

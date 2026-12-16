@@ -178,6 +178,10 @@ type CommitFacts struct {
 	// AddExtensions is, for each key package added, its leaf's
 	// capabilities.extensions list.
 	AddExtensions [][]uint16
+	// AddSignatureKeys is, for each key package added, its leaf's signature
+	// key, in the same order: how a caller tells a leaf an Add brought from
+	// one that arrived some other way.
+	AddSignatureKeys [][]byte
 }
 
 // LastCommit returns the facts of the commit this value last derived an
@@ -200,6 +204,15 @@ func (g *Group) recordCommit(proposals []*Proposal) {
 				exts = append(exts, ln.Capabilities.Extensions...)
 			}
 			f.AddExtensions = append(f.AddExtensions, exts)
+			var sig []byte
+			if ln := p.Add.KeyPackage.LeafNode; ln != nil {
+				if len(ln.SignatureKeyBytes) > 0 {
+					sig = append(sig, ln.SignatureKeyBytes...)
+				} else if ln.SignatureKey != nil {
+					sig = treesync.MarshalSignatureKey(ln.SignatureKey)
+				}
+			}
+			f.AddSignatureKeys = append(f.AddSignatureKeys, sig)
 		}
 	}
 	g.lastCommit = f

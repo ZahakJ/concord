@@ -112,7 +112,9 @@ func (e *mlsEngine) OwnLeaf(ctx context.Context, gid GroupID) (uint32, error) {
 func (e *mlsEngine) RemoveLeaf(ctx context.Context, gid GroupID, index uint32, expectedKey []byte) ([]byte, error) {
 	e.commitMu.Lock()
 	defer e.commitMu.Unlock()
-	e.discardOrphanProposals(ctx, gid)
+	if err := e.discardOrphanProposals(ctx, gid); err != nil {
+		return nil, fmt.Errorf("mls: remove leaf: %w", err)
+	}
 	commit, err := e.c.RemoveLeaf(ctx, gid, index, expectedKey)
 	if err != nil {
 		if errors.Is(err, upstream.ErrLeafChanged) {

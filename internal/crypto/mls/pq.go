@@ -47,7 +47,12 @@ import (
 // extPQWelcome is the MLS extension type of the offer in a key package, and
 // the capability a leaf lists to say its device seals welcomes. It is in the
 // range RFC 9420 section 17.3 reserves for private use.
-const extPQWelcome uint16 = 0xF051
+//
+// The capability names the derivation of pqLabel, so it changes when that
+// does. 0xF051 was the capability of v1 ("concord pq welcome v1", with an
+// empty exporter context): a device that lists only it cannot follow a v2
+// sealing commit, and is read as a device that does not seal at all.
+const extPQWelcome uint16 = 0xF052
 
 // pqLabel is both the id of the pre-shared key a sealing commit names and
 // the exporter label its value is derived under, with the key packages the
@@ -194,11 +199,17 @@ func writeFileDurable(path string, raw []byte) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	if d, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
+	// The rename is on disk only once the directory is: a crash before that
+	// may bring back the old file, so a failure here is a failed write.
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
 	}
-	return nil
+	if err := d.Sync(); err != nil {
+		_ = d.Close()
+		return err
+	}
+	return d.Close()
 }
 
 // set records a group's state and stores it. If it cannot be stored the
@@ -254,7 +265,9 @@ func (p *pqEngine) open(gid GroupID, why string) (PQState, error) {
 }
 
 // undo puts back a state open replaced, when the operation it was stored
-// for did not happen. A failure leaves the group called open: no harm.
+// for did not happen: the stored group shows it did not, not merely the
+// operation's error (mls.go, undoIfUnmoved). A failure leaves the group
+// called open: no harm.
 func (p *pqEngine) undo(gid GroupID, prev PQState) {
 	_ = p.set(gid, prev)
 }
@@ -436,6 +449,10 @@ func (e *mlsEngine) sealJoiners(gid GroupID, kps [][]byte, offers [][]byte, epoc
 // ---- joining ----
 
 func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (GroupID, error) {
+	// A join replaces any group stored under its id, and clears what was
+	// staged on it: not under a half-staged batch (commitMu).
+	e.commitMu.Lock()
+	defer e.commitMu.Unlock()
 	inner := welcome
 	b, sealed, err := parseBundle(welcome)
 	if err != nil {
@@ -480,11 +497,12 @@ func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (G
 	}
 	var joinedKP []byte
 	var after, prevState PQState
-	var joinedGID []byte
+	var joinedGID, joinedAuth []byte
 	wroteOpen := false
 	jo.Check = func(kp []byte, g *group.Group) error {
 		joinedKP = kp
 		joinedGID = g.ID().AsSlice()
+		joinedAuth = append([]byte(nil), g.EpochAuthenticator()...)
 		prevState = e.pq.get(joinedGID)
 		facts := g.JoinFacts()
 		if facts == nil {
@@ -534,8 +552,14 @@ func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (G
 	}
 	gid, err := e.c.JoinGroupWith(ctx, inner, want, jo)
 	if err != nil {
+		// The record goes back only if the group joined is shown not to be
+		// stored: the error alone does not say so (mls.go, undoIfUnmoved).
 		if wroteOpen {
-			e.pq.undo(joinedGID, prevState)
+			auth, aErr := e.c.EpochAuthenticator(context.WithoutCancel(ctx), joinedGID)
+			if errors.Is(aErr, upstream.ErrGroupNotFound) ||
+				(aErr == nil && len(joinedAuth) > 0 && !bytes.Equal(auth, joinedAuth)) {
+				e.pq.undo(joinedGID, prevState)
+			}
 		}
 		return nil, err
 	}
@@ -622,21 +646,35 @@ func (e *mlsEngine) AdmissionBatches(ctx context.Context, gid GroupID, kps [][]b
 // at an index that was empty, or held another key, before. A join is sealed
 // only if the epoch was derived with the sealing key; anything that cannot
 // show that is a classical join.
+//
+// The sealing key covers only the joiners it was sealed to, which are the
+// key packages the commit adds, and only those that asked for a seal could
+// open one. So a sealed commit protects its joins only when every new leaf
+// came in by an Add and lists the capability; any other new leaf (an Add
+// without the capability, or a leaf that arrived some other way) was not
+// sealed to, and the group is open.
 func judgeCommit(before []group.TreeLeaf, g *group.Group) (string, error) {
 	facts := g.LastCommit()
 	joined, offered, sealed := false, false, false
+	unsealedJoin := false // a joiner no seal could have reached
+	added := map[string]bool{}
 	if facts != nil {
 		for _, id := range facts.PSKs {
 			if isSealPSK(id) {
 				sealed = true
 			}
 		}
-		for _, exts := range facts.AddExtensions {
+		for i, exts := range facts.AddExtensions {
 			joined = true
 			// The capability alone counts: a key package that lists it and
 			// carries a broken offer was not sealed to either.
 			if slices.Contains(exts, extPQWelcome) {
 				offered = true
+			} else {
+				unsealedJoin = true
+			}
+			if i < len(facts.AddSignatureKeys) {
+				added[string(facts.AddSignatureKeys[i])] = true
 			}
 		}
 	}
@@ -651,11 +689,20 @@ func judgeCommit(before []group.TreeLeaf, g *group.Group) (string, error) {
 		joined = true
 		if slices.Contains(l.Extensions, extPQWelcome) {
 			offered = true
+		} else {
+			unsealedJoin = true
+		}
+		if !added[string(l.SignatureKey)] {
+			unsealedJoin = true
 		}
 	}
 	switch {
-	case !joined || sealed:
+	case !joined:
 		return "", nil
+	case sealed && !unsealedJoin:
+		return "", nil
+	case sealed:
+		return pqWhyClassical, nil
 	case offered && allSeal(before, nil):
 		// Every member could have followed a sealed join, the joiner
 		// asked for one, and the commit is not sealed.
