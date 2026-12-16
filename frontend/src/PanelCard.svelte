@@ -1,7 +1,17 @@
 <script>
   // PanelCard — a channel's status panel (docs/CHANNEL-PANELS.md §14). The
-  // sticky card under the channel header, the same card inline in the feed
+  // sticky panel under the channel header, the same panel inline in the feed
   // for an unpinned anchor, and on a phone a 44 px row that opens a sheet.
+  //
+  // It is drawn as a list, not as a box: a title, a line of words saying how
+  // far along it is, and under them one rule whose segments are the statuses
+  // in proportion. Groups and rows are type on the surface they sit on; an
+  // item's status is a small drawn mark (PanelStatus). Nothing is a pill or a
+  // card, and colour means status and nothing else.
+  //
+  // The layout follows the panel's own width (container queries), not the
+  // window's: the same panel is a wide table pinned over a channel, a
+  // two-line list in a narrow dashboard tile, and the phone's sheet.
   //
   // Everything shown is drawn as text from the core's cleaned view; no field
   // reaches a style, a class name or an attribute except the link, which is
@@ -14,6 +24,10 @@
   import { S, memberByFpr, nameFor, jumpToMessage, toastError } from "./lib/state.svelte.js";
   import { acct } from "./lib/pagestore.js";
   import { groupItems, statusCounts, formatEta, panelLink, cleanText, STATUSES, STATUS_LABEL, ago, takeFirstItem, onFirstItem } from "./lib/panels.js";
+  import { linkedPictures, shippedLine, countsTitle, LINK_LOOKBACK_PAGES, LINK_PAGE } from "./lib/panels.js";
+  import { parseAttachTokens } from "./lib/attachments.js";
+  import PanelStatus from "./PanelStatus.svelte";
+  import Attachment from "./Attachment.svelte";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import BottomSheet from "./BottomSheet.svelte";
@@ -164,8 +178,9 @@
       return;
     }
     const box = e.currentTarget.getBoundingClientRect();
-    const x = Math.min(window.innerWidth - 336, Math.max(16, box.left + box.width - 360));
-    const y = Math.min(window.innerHeight - 340, box.bottom + 6);
+    const x = Math.min(window.innerWidth - 356, Math.max(16, box.left + box.width - 380));
+    // Room for the fields and, when the row links to a message, its pictures.
+    const y = Math.max(16, Math.min(window.innerHeight - 480, box.bottom + 6));
     detail = { key: rowKey(r), x, y };
   }
   const detailRow = $derived(detail ? items.find((r) => rowKey(r) === detail.key) : null);
@@ -180,6 +195,46 @@
         .catch(() => {});
     }
   });
+
+  // The pictures behind the open row's link, when it points at a message
+  // (lib/panels.js linkedPictures): the first one or two images that message
+  // carries, read from this device's copy of it. Looked up when the detail
+  // opens and again only if the row's link changes.
+  let linked = $state(null); // null | { state, images, note, channelId, msg }
+  const linkKey = $derived(detailRow ? `${rowKey(detailRow)}|${detailRow.item.l || ""}` : "");
+  $effect(() => {
+    linkKey;
+    const link = untrack(() => (detailRow ? panelLink(detailRow.item.l) : null));
+    linked = null;
+    if (!link || link.kind !== "msg") return;
+    let live = true;
+    findLinked(link.channelId, link.messageId).then((v) => live && (linked = v));
+    return () => {
+      live = false;
+    };
+  });
+  async function findLinked(chan, id) {
+    const known = (S.guilds || []).some((g) => (g.channels || []).some((c) => c.id === chan));
+    if (!known) return linkedPictures({ known: false });
+    let msg = (S.messages || []).find((m) => m.id === id && m.channelId === chan) || null;
+    try {
+      if (!msg) {
+        let page = (await api.messages(chan)) || [];
+        msg = page.find((m) => m.id === id) || null;
+        for (let i = 0; !msg && i < LINK_LOOKBACK_PAGES && page.length; i++) {
+          const oldest = page.reduce((a, m) => (!a || m.sent < a ? m.sent : a), "");
+          if (!oldest) break;
+          page = (await api.messagesBefore(chan, oldest, LINK_PAGE)) || [];
+          msg = page.find((m) => m.id === id) || null;
+        }
+      }
+    } catch {
+      // A channel that will not answer is a message this device does not have.
+      msg = null;
+    }
+    const images = msg && !msg.deleted ? parseAttachTokens(msg.content || "") : [];
+    return { ...linkedPictures({ known: true, found: !!msg, msg, images }), channelId: chan, msg };
+  }
 
   const blank = () => ({ t: "", st: "asked", o: "", rel: "", eta: "", l: "", ord: 0 });
   function startAdd() {
@@ -273,8 +328,9 @@
 
 <svelte:window onkeydown={onKey} />
 
-{#snippet strip(wide)}
-  <span class="strip" class:wide aria-hidden="true">
+<!-- The rule under the header: the statuses, in proportion. -->
+{#snippet strip()}
+  <span class="strip" aria-hidden="true">
     {#each stripSegs as g (g.s)}
       {#if g.n > 0}<i class="seg s-{g.s}" style:flex-grow={g.n}></i>{/if}
     {/each}
@@ -283,15 +339,13 @@
 {/snippet}
 
 {#snippet countsLine()}
-  <span class="counts" title="Asked · Building · Review · Shipped">
-    {counts.asked} · {counts.building} · {counts.review} · {counts.shipped}{#if counts.other} · {counts.other}{/if}
-  </span>
+  <span class="counts" title={countsTitle(counts)}>{info ? shippedLine(counts) : ""}</span>
 {/snippet}
 
 {#snippet toggle()}
-  <span class="seg-ctl" role="group" aria-label="Group by">
-    <button class:on={by === "status"} onclick={() => setGroup("status")}>Status</button>
-    <button class:on={by === "release"} onclick={() => setGroup("release")}>Release</button>
+  <span class="by" role="group" aria-label="Group by">
+    <button class:on={by === "status"} aria-pressed={by === "status"} onclick={() => setGroup("status")}>Status</button>
+    <button class:on={by === "release"} aria-pressed={by === "release"} onclick={() => setGroup("release")}>Release</button>
   </span>
 {/snippet}
 
@@ -303,23 +357,27 @@
       <span class="ell">{ow.name}</span>
     </span>
   {:else}
-    <span class="owner"></span>
+    <span class="owner none"></span>
   {/if}
 {/snippet}
 
 {#snippet itemForm()}
   <form class="form" onsubmit={submit}>
     <input class="f-title" placeholder="What is being built" maxlength="120" bind:value={form.item.t} use:grab={form.focus} />
-    <select bind:value={form.item.st} aria-label="Status">
-      {#each STATUSES as s (s)}<option value={s}>{STATUS_LABEL[s]}</option>{/each}
-    </select>
-    <input placeholder="Owner" maxlength="40" bind:value={form.item.o} aria-label="Owner" />
-    <input class="mono" placeholder="Release" maxlength="24" bind:value={form.item.rel} aria-label="Target release" />
-    <input class="mono" type="date" bind:value={form.item.eta} aria-label="ETA" />
-    <input class="f-link" placeholder="https:// or a message link" maxlength="300" bind:value={form.item.l} aria-label="Link" />
+    <div class="f-status" role="radiogroup" aria-label="Status">
+      {#each STATUSES as s (s)}
+        <button type="button" role="radio" aria-checked={form.item.st === s} class:on={form.item.st === s} onclick={() => (form.item.st = s)}>
+          <PanelStatus st={s} size={13} />{STATUS_LABEL[s]}
+        </button>
+      {/each}
+    </div>
+    <label class="f-field"><span>Owner</span><input maxlength="40" bind:value={form.item.o} /></label>
+    <label class="f-field"><span>Release</span><input class="mono" maxlength="24" bind:value={form.item.rel} aria-label="Target release" /></label>
+    <label class="f-field"><span>ETA</span><input type="date" bind:value={form.item.eta} /></label>
+    <label class="f-field f-link"><span>Link</span><input placeholder="https:// or a message link" maxlength="300" bind:value={form.item.l} /></label>
     <span class="f-actions">
-      <button type="button" class="ghost" onclick={() => (form = null)}>Cancel</button>
-      <button type="submit" class="primary" disabled={busy || !form.item.t.trim()}>{form.mode === "add" ? "Add" : "Save"}</button>
+      <button type="button" class="pact" onclick={() => (form = null)}>Cancel</button>
+      <button type="submit" class="pact go" disabled={busy || !form.item.t.trim()}>{form.mode === "add" ? "Add" : "Save"}</button>
     </span>
   </form>
 {/snippet}
@@ -329,17 +387,17 @@
     {#each [0, 1, 2] as i (i)}<div class="row skel" style:opacity="0.4"><i></i><b></b></div>{/each}
   {:else if items.length === 0 && !form}
     <div class="empty">
-      Nothing tracked yet
-      {#if info.canWrite}<button class="link-btn" onclick={startAdd}><Icon name="plus" size={13} /> Add item</button>{/if}
+      <span>Nothing tracked yet.</span>
+      {#if info.canWrite}<button class="pact go link-btn" onclick={startAdd}><Icon name="plus" size={12} /> Add item</button>{/if}
     </div>
   {:else}
     {#each groups as g (g.key)}
       <section class="group">
         <button class="g-head" onclick={() => toggleFold(g.key)} aria-expanded={!folded[g.key]}>
-          {#if g.status}<i class="dot s-{g.status}"></i>{/if}
-          <span class="g-label">{g.label}</span>
+          {#if g.status}<PanelStatus st={g.status} size={12} />{/if}
+          <span class="g-label" class:mono={!g.status && g.key !== "~"}>{g.label}</span>
           <span class="g-n">{g.rows.length}</span>
-          <span class="g-chev" class:shut={folded[g.key]}><Icon name="chevron" size={12} /></span>
+          <span class="g-chev" class:shut={folded[g.key]}><Icon name="chevron" size={11} /></span>
         </button>
         {#if !folded[g.key]}
           {#each g.rows as r (rowKey(r))}
@@ -347,35 +405,24 @@
             {@const link = panelLink(r.item.l)}
             <div class="row" class:phone class:fresh={fresh[rowKey(r)]} class:done={r.item.st === "shipped"} animate:flip={{ duration: moveMs }} in:receive={{ key: rowKey(r) }} out:send={{ key: rowKey(r) }}>
               <button class="row-hit" onclick={(e) => openDetail(r, e)} aria-label={r.item.t}>
-                <i class="dot s-{STATUSES.includes(r.item.st) ? r.item.st : 'other'}"></i>
-                {#if phone}
-                  <span class="two">
-                    <span class="t ell">{r.item.t}</span>
-                    <span class="sub ell">
-                      {#if r.item.o}{ownerOf(r.item.o)?.name}{/if}{#if r.item.rel}<span class="mid">·</span><span class="chip">{by === "release" ? STATUS_LABEL[r.item.st] || r.item.st : r.item.rel}</span>{/if}{#if eta.text}<span class="mid">·</span><span class="mono" class:late={eta.late}>{eta.text}</span>{/if}
-                    </span>
-                  </span>
-                {:else}
-                  <span class="t ell">{r.item.t}</span>
+                <PanelStatus st={r.item.st} />
+                <span class="t ell">{r.item.t}</span>
+                <span class="meta">
                   {@render ownerCell(r.item.o)}
                   {#if by === "release"}
-                    <span class="chip st s-{STATUSES.includes(r.item.st) ? r.item.st : 'other'}">{STATUS_LABEL[r.item.st] || r.item.st || "—"}</span>
-                  {:else if r.item.rel}
-                    <span class="chip">{r.item.rel}</span>
+                    <span class="rel st s-{STATUSES.includes(r.item.st) ? r.item.st : 'other'}">{STATUS_LABEL[r.item.st] || r.item.st || ""}</span>
                   {:else}
-                    <span></span>
+                    <span class="rel mono" class:none={!r.item.rel}>{r.item.rel}</span>
                   {/if}
-                  <span class="eta mono" class:late={eta.late}>{eta.text}</span>
-                {/if}
+                  <span class="eta" class:late={eta.late} class:none={!eta.text}>{eta.text}</span>
+                </span>
               </button>
-              {#if !phone}
-                {#if link?.kind === "url"}
-                  <a class="go" href={link.href} target="_blank" rel="noopener noreferrer" title="Open link"><Icon name="link" size={14} /></a>
-                {:else if link}
-                  <a class="go" href="#{r.item.l}" onclick={(e) => follow(r.item.l, e)} title="Go to message"><Icon name="reply" size={14} /></a>
-                {:else}
-                  <span></span>
-                {/if}
+              {#if link?.kind === "url"}
+                <a class="go" href={link.href} target="_blank" rel="noopener noreferrer" title="Open link"><Icon name="link" size={13} /></a>
+              {:else if link}
+                <a class="go" href="#{r.item.l}" onclick={(e) => follow(r.item.l, e)} title="Go to message"><Icon name="reply" size={13} /></a>
+              {:else}
+                <span class="go none"></span>
               {/if}
             </div>
           {/each}
@@ -383,11 +430,11 @@
       </section>
     {/each}
     {#if archived && !showArchived}
-      <button class="link-btn archived" onclick={() => (showArchived = true)}>Show {archived} archived</button>
+      <button class="pact link-btn archived" onclick={() => (showArchived = true)}>Show {archived} archived</button>
     {/if}
   {/if}
   {#if form}{@render itemForm()}{:else if info?.canWrite && items.length > 0}
-    <button class="add-row" onclick={startAdd}><Icon name="plus" size={13} /> Add item</button>
+    <button class="pact add-row" onclick={startAdd}><Icon name="plus" size={12} /> Add item</button>
   {/if}
 {/snippet}
 
@@ -395,15 +442,29 @@
   {@const eta = formatEta(r.item.eta, r.item.st, now)}
   {@const link = panelLink(r.item.l)}
   <div class="d-title">{r.item.t}</div>
+  <!-- The pictures of the message the row links to, in the flow and without a
+       frame; a tap opens the app's image viewer. A message this device does
+       not have, or one that was deleted, is a quiet sentence. -->
+  {#if linked?.state === "pictures"}
+    <div class="d-pics" class:one={linked.images.length === 1} aria-label="Pictures from the linked message">
+      {#each linked.images as tok (tok.blobId)}
+        <div class="d-pic">
+          <Attachment channelId={linked.channelId} {tok} messageId={linked.msg.id} sender={linked.msg.sender} sent={linked.msg.sent} tile />
+        </div>
+      {/each}
+    </div>
+  {:else if linked?.note}
+    <p class="d-note">{linked.note}</p>
+  {/if}
   <dl class="d-grid">
     <dt>Status</dt>
-    <dd><i class="dot s-{STATUSES.includes(r.item.st) ? r.item.st : 'other'}"></i>{STATUS_LABEL[r.item.st] || r.item.st || "—"}</dd>
+    <dd><PanelStatus st={r.item.st} size={13} />{STATUS_LABEL[r.item.st] || r.item.st || "None"}</dd>
     <dt>Owner</dt>
     <dd>{@render ownerCell(r.item.o)}</dd>
     <dt>Release</dt>
     <dd class="mono">{r.item.rel || "Unscheduled"}</dd>
     <dt>ETA</dt>
-    <dd class="mono" class:late={eta.late}>{r.item.eta || "—"}</dd>
+    <dd class:late={eta.late}>{r.item.eta || "None"}</dd>
     {#if link}
       <dt>Link</dt>
       <dd class="ell">
@@ -411,23 +472,23 @@
       </dd>
     {/if}
     <dt>Written by</dt>
-    <dd class="ell">{nameFor(r.authorFpr)} <span class="muted mono">· {ago(r.at)}</span></dd>
+    <dd class="ell">{nameFor(r.authorFpr)} <span class="muted">· {ago(r.at)}</span></dd>
   </dl>
   {#if versions.length}
     <div class="d-vers">
       <div class="d-cap">Earlier</div>
       {#each versions.slice().reverse() as v, i (i)}
-        <div class="d-ver"><span class="ell">{v.item.t}</span><span class="mono muted">{STATUS_LABEL[v.item.st] || v.item.st} · {ago(v.at)}</span></div>
+        <div class="d-ver"><span class="ell">{v.item.t}</span><span class="muted">{STATUS_LABEL[v.item.st] || v.item.st} · {ago(v.at)}</span></div>
       {/each}
     </div>
   {/if}
   {#if r.mine || (info?.canRemove && !r.mine)}
     <div class="d-actions">
       {#if r.mine}
-        <button class="ghost" onclick={() => clearOwn(r)}><Icon name="trash" size={13} /> Delete</button>
-        <button class="primary" onclick={() => startEdit(r)}><Icon name="edit" size={13} /> Edit</button>
+        <button class="pact" onclick={() => clearOwn(r)}>Delete</button>
+        <button class="pact go" onclick={() => startEdit(r)}>Edit</button>
       {:else}
-        <button class="ghost danger" onclick={() => remove(r)}><Icon name="close" size={13} /> Remove</button>
+        <button class="pact danger" onclick={() => remove(r)}>Remove</button>
       {/if}
     </div>
   {/if}
@@ -461,8 +522,8 @@
       {/if}
     </div>
     <span class="f-actions">
-      <button type="button" class="ghost" onclick={() => (settings = null)}>Cancel</button>
-      <button type="submit" class="primary" disabled={busy}>Save</button>
+      <button type="button" class="pact" onclick={() => (settings = null)}>Cancel</button>
+      <button type="submit" class="pact go" disabled={busy}>Save</button>
     </span>
   </form>
 {/snippet}
@@ -471,10 +532,8 @@
   <div class="card" class:inline class:phone={S.isMobile && !inline} class:open={open && !(S.isMobile && !inline)} role="region" aria-label="Panel {info?.title || ''}">
     <div class="head">
       <button class="h-main" onclick={toggleOpen} aria-expanded={open}>
-        <span class="glyph"><Icon name="list" size={16} /></span>
         <span class="title ell">{info?.title || "Panel"}</span>
-        {@render strip(S.isMobile && !inline)}
-        {#if S.isMobile && !inline}<span class="counts">{counts.total}</span>{:else}{@render countsLine()}{/if}
+        {@render countsLine()}
       </button>
       {#if !(S.isMobile && !inline)}
         {#if others.length > 1}
@@ -488,6 +547,7 @@
           {#if menuOpen}
             <div class="menu" role="menu" transition:fade={{ duration: reduced ? 0 : 100 }}>
               {#if info?.canWrite}<button role="menuitem" onclick={startAdd}><Icon name="plus" size={13} /> Add item</button>{/if}
+              <button role="menuitem" class="m-by" onclick={() => { setGroup(by === "status" ? "release" : "status"); menuOpen = false; }}><Icon name="list" size={13} /> Group by {by === "status" ? "release" : "status"}</button>
               <button role="menuitem" onclick={() => { showArchived = !showArchived; menuOpen = false; }}><Icon name="eye" size={13} /> {showArchived ? "Hide archived" : "Show archived"}</button>
               {#if info?.mine}<button role="menuitem" onclick={startSettings}><Icon name="gear" size={13} /> Settings</button>{/if}
             </div>
@@ -500,6 +560,7 @@
         <span class="chev"><Icon name="chevron" size={14} /></span>
       {/if}
     </div>
+    {@render strip()}
     {#if open && !(S.isMobile && !inline)}
       <div class="body">
         {#if settings}{@render settingsForm()}{:else}{@render rows(S.isMobile)}{/if}
@@ -514,7 +575,7 @@
       <div class="sheet-top">{@render toggle()}{#if info?.canWrite && !form}<button class="icon-btn" aria-label="Add item" onclick={startAdd}><Icon name="plus" size={16} /></button>{/if}</div>
       {#if detailRow}
         <div class="sheet-detail">
-          <button class="link-btn" onclick={() => (detail = null)}><Icon name="back" size={13} /> All items</button>
+          <button class="pact link-btn" onclick={() => (detail = null)}><Icon name="back" size={12} /> All items</button>
           {@render detailBody(detailRow)}
         </div>
       {:else}
@@ -533,177 +594,185 @@
 {/if}
 
 <style>
+  /* A list on the surface it sits on. The pinned panel is a band under the
+     channel header, closed by one hairline; inline and in a tile it is the
+     same list with nothing around it. Its own width decides the layout. */
   .card {
     position: relative;
-    margin: var(--sp-2) var(--sp-3) var(--sp-1);
-    background: var(--bg-2);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-rest);
+    container: panel / inline-size;
+    padding: 0 var(--sp-4);
+    border-bottom: 1px solid var(--hairline);
     flex: none;
     min-width: 0;
   }
   .card.inline {
-    margin: 6px 0 2px;
+    width: 100%;
     max-width: 560px;
-    box-shadow: none;
+    margin: 6px 0 2px;
+    padding: 0;
+    border-bottom: 0;
   }
   .card.phone {
-    margin: 0;
-    border-radius: var(--radius-md);
-    border-left: 0;
-    border-right: 0;
-    box-shadow: none;
+    padding: 0 var(--sp-3);
   }
   .head {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    height: 40px;
-    padding: 0 var(--sp-2) 0 var(--sp-3);
-  }
-  .phone .head {
+    gap: var(--sp-3);
     height: 44px;
-    padding: 0 var(--sp-3);
   }
   .h-main {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    align-items: baseline;
+    gap: var(--sp-3);
     flex: 1;
     min-width: 0;
-    height: 100%;
     background: none;
     border: 0;
+    border-radius: 0;
     padding: 0;
     color: inherit;
     cursor: pointer;
     text-align: start;
   }
-  .glyph {
-    color: var(--text-muted);
-    display: inline-flex;
-    flex: none;
-  }
   .title {
     font-family: var(--display-font);
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 600;
+    letter-spacing: -0.01em;
     color: var(--text);
     flex: 0 1 auto;
     min-width: 0;
   }
-  .strip {
-    display: flex;
-    gap: 1px;
-    width: 120px;
-    height: 4px;
-    flex: none;
-    border-radius: var(--radius-pill);
-    overflow: hidden;
-    background: var(--bg-2);
-  }
-  .strip.wide {
-    flex: 1 1 auto;
-    min-width: 72px;
-    width: auto;
-  }
-  .seg {
-    display: block;
-    flex-basis: 0;
-    min-width: 2px;
-  }
-  .s-asked {
-    background: var(--border-strong);
-  }
-  .s-building {
-    background: var(--warn);
-  }
-  .s-review {
-    background: var(--aurora-2);
-  }
-  .s-shipped {
-    background: var(--accent);
-  }
-  .s-other {
-    background: var(--text-muted);
-  }
-  .s-empty {
-    background: var(--bg-3);
-  }
   .counts {
-    font-family: var(--mono-font);
     font-size: var(--fs-small);
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     flex: none;
   }
-  .seg-ctl {
-    display: inline-flex;
-    height: 24px;
-    padding: 2px;
+  /* The rule under the header is the progress: one 2px line across the
+     panel, its segments the statuses in proportion. */
+  .strip {
+    display: flex;
     gap: 2px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-3);
+    height: 2px;
+  }
+  .seg {
+    display: block;
+    flex-basis: 0;
+    min-width: 3px;
+    border-radius: 1px;
+  }
+  .seg.s-asked {
+    background: var(--border-strong);
+  }
+  .seg.s-building {
+    background: var(--warn);
+  }
+  .seg.s-review {
+    background: var(--aurora-2);
+  }
+  .seg.s-shipped {
+    background: var(--accent);
+  }
+  .seg.s-other {
+    background: var(--text-muted);
+  }
+  .seg.s-empty {
+    background: var(--hairline);
+  }
+  /* Group by: two words; the one in force is in full ink. */
+  .by {
+    display: inline-flex;
+    gap: var(--sp-3);
     flex: none;
   }
-  .seg-ctl button {
+  .by button,
+  .pact {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
     border: 0;
+    border-radius: 0;
     background: none;
+    box-shadow: none;
     color: var(--text-muted);
-    font-size: var(--fs-tiny);
-    padding: 0 var(--sp-2);
-    border-radius: calc(var(--radius-sm) - 2px);
+    font-size: var(--fs-small);
+    font-weight: 500;
     cursor: pointer;
   }
-  .seg-ctl button.on {
-    background: var(--bg-2);
+  .by button.on {
     color: var(--text);
-    box-shadow: 0 0 0 1px var(--hairline);
+    font-weight: 600;
+  }
+  .by button:hover,
+  .pact:hover:not(:disabled) {
+    background: none;
+    color: var(--text);
+  }
+  /* A text action. `go` is the one that commits; `danger` the one that
+     removes somebody else's row. */
+  .pact {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .pact.go {
+    color: var(--accent-hover);
+    font-weight: 600;
+  }
+  .pact.go:hover:not(:disabled) {
+    color: var(--accent-hover);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .pact.danger {
+    color: var(--danger-text);
+  }
+  .pact:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   .switch {
     max-width: 140px;
     height: 24px;
+    padding: 0;
     font-size: var(--fs-small);
-    background: var(--bg-3);
-    color: var(--text);
+    background: none;
+    color: var(--text-muted);
     border: 0;
-    border-radius: var(--radius-sm);
   }
   .icon-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
+    min-width: 0;
+    min-height: 0;
     border: 0;
+    border-radius: 0;
     background: none;
     color: var(--text-muted);
-    border-radius: var(--radius-sm);
     cursor: pointer;
     flex: none;
     padding: 0;
   }
   .icon-btn :global(svg),
-  .glyph :global(svg),
   .g-chev :global(svg),
   .go :global(svg),
-  .link-btn :global(svg),
-  .add-row :global(svg),
+  .pact :global(svg),
   .menu button :global(svg) {
     flex: none;
   }
   .icon-btn:hover {
-    background: var(--bg-3);
+    background: none;
     color: var(--text);
   }
   .chev :global(svg),
   .g-chev :global(svg) {
     transition: transform var(--dur-move) var(--ease-out);
-  }
-  .chev :global(svg),
-  .g-chev :global(svg) {
     transform: rotate(90deg);
   }
   .chev.shut :global(svg),
@@ -719,18 +788,21 @@
   }
   .menu-wrap {
     position: relative;
+    display: inline-flex;
   }
+  /* The menu floats over the feed, so it is the one thing here that is a
+     surface. */
   .menu {
     position: absolute;
     right: 0;
-    top: 30px;
+    top: 28px;
     z-index: 30;
-    min-width: 168px;
+    min-width: 176px;
     padding: var(--sp-1);
-    background: var(--bg-2);
+    background: var(--bg-elevated);
     border: 1px solid var(--hairline);
     border-radius: var(--radius-md);
-    box-shadow: var(--shadow-rest);
+    box-shadow: var(--shadow-pop);
   }
   .menu button {
     display: flex;
@@ -749,11 +821,23 @@
   .menu button:hover {
     background: var(--bg-3);
   }
+  /* "Group by" lives in the header while there is room for it, and in the
+     menu when there is not. */
+  .m-by {
+    display: none;
+  }
+  @container panel (max-width: 520px) {
+    .head > .by {
+      display: none;
+    }
+    .menu .m-by {
+      display: flex;
+    }
+  }
   .body {
     max-height: 46vh;
     overflow-y: auto;
-    padding: 0 6px 6px;
-    border-top: 1px solid var(--hairline);
+    padding: var(--sp-2) 0 var(--sp-3);
     mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
     animation: open var(--dur-move) var(--ease-out);
   }
@@ -768,8 +852,9 @@
     }
   }
   .group + .group {
-    margin-top: 2px;
+    margin-top: var(--sp-2);
   }
+  /* A group's heading: its mark, its name, how many. Type, and the fold. */
   .g-head {
     position: sticky;
     top: 0;
@@ -779,41 +864,41 @@
     gap: var(--sp-2);
     width: 100%;
     height: 28px;
-    padding: 0 var(--sp-2);
-    background: var(--bg-2);
+    min-height: 0;
+    padding: 0;
     border: 0;
+    border-radius: 0;
+    background: var(--panel-ground, var(--bg));
     color: var(--text-muted);
     cursor: pointer;
   }
   .g-label {
     font-size: var(--fs-small);
     font-weight: 600;
+    color: var(--text);
   }
   .g-n {
-    font-family: var(--mono-font);
-    font-size: var(--fs-micro);
+    font-size: var(--fs-small);
     font-variant-numeric: tabular-nums;
   }
   .g-chev {
-    margin-inline-start: auto;
     display: inline-flex;
+    opacity: 0;
+    transition: opacity var(--dur-quick) ease;
   }
-  .dot {
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    flex: none;
+  .g-head:hover .g-chev,
+  .g-head:focus-visible .g-chev,
+  .g-chev.shut {
+    opacity: 1;
   }
+  /* A row is one line: mark, title, then who, which release and when, each
+     in its own column so the eye can run down any of them. */
   .row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 24px;
     align-items: center;
-    border-radius: var(--radius-sm);
+    gap: 0;
     position: relative;
-  }
-  .row:hover {
-    background: var(--bg-3);
   }
   .row.fresh {
     animation: wash 600ms ease-out;
@@ -825,31 +910,24 @@
   }
   .row-hit {
     display: grid;
-    grid-template-columns: 20px minmax(0, 1fr) 88px 72px 64px;
-    gap: var(--sp-2);
+    grid-template-columns: 20px minmax(0, 1fr) 132px 72px 64px;
+    column-gap: var(--sp-3);
     align-items: center;
-    height: 32px;
-    padding: 0 0 0 var(--sp-2);
+    min-height: 32px;
+    padding: 0;
     border: 0;
+    border-radius: 0;
     background: none;
     color: inherit;
     text-align: start;
     cursor: pointer;
     min-width: 0;
   }
-  .row .row-hit > .dot {
-    width: 8px;
-    height: 8px;
-    justify-self: center;
+  .row-hit:hover {
+    background: none;
   }
-  .row .s-building {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 30%, transparent);
-    animation: breathe 2.4s ease-in-out infinite;
-  }
-  @keyframes breathe {
-    50% {
-      box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 12%, transparent);
-    }
+  .meta {
+    display: contents;
   }
   .t {
     font-size: var(--fs-ui);
@@ -857,6 +935,11 @@
   }
   .done .t {
     color: var(--text-muted);
+  }
+  .row-hit:hover .t {
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 3px;
   }
   .owner {
     display: inline-flex;
@@ -866,43 +949,25 @@
     font-size: var(--fs-small);
     color: var(--text-muted);
   }
-  .chip {
-    justify-self: start;
-    max-width: 100%;
+  .rel {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    height: 18px;
-    line-height: 18px;
-    padding: 0 6px;
-    font-family: var(--mono-font);
-    font-size: var(--fs-micro);
+    font-size: var(--fs-small);
     color: var(--text-muted);
-    background: var(--bg-3);
-    border-radius: var(--radius-sm);
   }
-  .chip.st {
-    font-family: inherit;
-    background: none;
-    padding: 0;
+  .rel.mono {
+    font-size: var(--fs-tiny);
   }
-  .chip.st.s-building {
+  .rel.st.s-building {
     color: var(--warn-text);
   }
-  .chip.st.s-review {
+  .rel.st.s-review {
     color: var(--aurora-2);
   }
-  .chip.st.s-shipped {
-    color: var(--accent);
-  }
-  .chip.st.s-asked,
-  .chip.st.s-other {
-    color: var(--text-muted);
-  }
-  .chip.st[class*="s-"] {
-    background: none;
-    box-shadow: none;
-    animation: none;
+  .rel.st.s-shipped {
+    color: var(--accent-hover);
   }
   .eta {
     white-space: nowrap;
@@ -916,14 +981,38 @@
   }
   .go {
     display: inline-flex;
-    justify-content: center;
+    justify-content: flex-end;
     color: var(--text-muted);
-    opacity: 0.6;
   }
   .row:hover .go,
   .go:focus-visible {
-    opacity: 1;
     color: var(--text);
+  }
+  /* Narrow (a dashboard tile, the phone's sheet, a split window): the title
+     keeps the line and the rest goes under it. */
+  @container panel (max-width: 520px) {
+    .row-hit {
+      grid-template-columns: 20px minmax(0, 1fr);
+      row-gap: 1px;
+      padding: 6px 0;
+    }
+    .row-hit > :global(.pstat) {
+      align-self: start;
+      margin-top: 2px;
+    }
+    .meta {
+      grid-column: 2;
+      display: flex;
+      align-items: center;
+      gap: var(--sp-3);
+      min-width: 0;
+    }
+    .meta .none {
+      display: none;
+    }
+    .eta {
+      text-align: start;
+    }
   }
   .mono {
     font-family: var(--mono-font);
@@ -942,115 +1031,133 @@
     display: flex;
     gap: 10px;
     align-items: center;
-    padding: 0 10px;
   }
   .skel i {
-    width: 8px;
-    height: 8px;
+    width: 12px;
+    height: 12px;
     border-radius: 50%;
     background: var(--bg-3);
   }
   .skel b {
-    height: 10px;
+    height: 8px;
     width: 46%;
-    border-radius: var(--radius-sm);
+    border-radius: 4px;
     background: var(--bg-3);
   }
   .empty {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    align-items: baseline;
     gap: var(--sp-3);
-    padding: 10px 10px var(--sp-1);
+    padding: var(--sp-1) 0;
     color: var(--text-muted);
     font-size: var(--fs-ui);
   }
-  .link-btn,
   .add-row {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    border: 0;
-    background: none;
-    color: var(--text-muted);
-    font-size: var(--fs-compact);
-    cursor: pointer;
-    padding: var(--sp-1) 6px;
-    border-radius: var(--radius-sm);
-  }
-  .add-row {
-    width: 100%;
-    height: 30px;
-    padding: 0 10px;
-  }
-  .link-btn:hover,
-  .add-row:hover {
-    color: var(--text);
-    background: var(--bg-3);
+    margin-top: var(--sp-2);
+    height: 28px;
   }
   .archived {
-    margin: 2px var(--sp-1);
+    margin-top: var(--sp-2);
   }
+  /* Add and edit: the row being written, as fields on rules. No boxes; the
+     rule under a field takes the accent while it has the caret. */
   .form {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 104px 104px 80px 128px;
-    gap: 6px;
-    padding: var(--sp-2) 6px var(--sp-1);
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
+    column-gap: var(--sp-4);
+    row-gap: var(--sp-3);
+    padding: var(--sp-3) 0 var(--sp-1);
   }
   .form input,
-  .form select,
   .settings input,
   .settings select {
+    width: 100%;
     height: 28px;
     min-width: 0;
-    padding: 0 var(--sp-2);
-    font-size: var(--fs-compact);
+    padding: 0;
+    font-size: var(--fs-ui);
     color: var(--text);
-    background: var(--bg-3);
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
+    background: none;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
   }
   .form input:focus,
-  .form select:focus,
-  .settings input:focus {
-    outline: none;
-    border-color: var(--accent);
+  .settings input:focus,
+  .settings select:focus {
+    border-bottom-color: var(--accent);
+    box-shadow: none;
   }
-  .f-link {
-    grid-column: 1 / 4;
+  .f-title {
+    grid-column: 1 / -1;
+    height: 32px !important;
+    font-size: 15px !important;
+    font-weight: 500;
   }
-  .f-actions {
-    grid-column: 4 / -1;
+  .f-status {
+    grid-column: 1 / -1;
     display: flex;
-    justify-content: flex-end;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
   }
-  .ghost,
-  .primary {
+  .f-status button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 28px;
-    padding: 0 var(--sp-3);
-    font-size: var(--fs-compact);
-    border-radius: var(--radius-sm);
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--text-muted);
+    font-size: var(--fs-ui);
     cursor: pointer;
-    border: 1px solid var(--hairline);
+  }
+  .f-status button:hover {
     background: none;
     color: var(--text);
   }
-  .primary {
-    background: var(--accent);
-    border-color: transparent;
-    color: var(--on-accent, #fff);
+  .f-status button.on {
+    color: var(--text);
+    font-weight: 600;
   }
-  .primary:disabled {
-    opacity: 0.5;
-    cursor: default;
+  .f-status button:not(.on) :global(.pstat) {
+    opacity: 0.55;
   }
-  .danger {
-    color: var(--danger);
+  .f-field {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
   }
+  .f-field > span,
+  .settings label > span,
+  .s-cap,
+  .d-cap {
+    font-size: var(--fs-micro);
+    color: var(--text-muted);
+  }
+  .f-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-4);
+  }
+  .f-actions .pact {
+    font-size: var(--fs-ui);
+  }
+  @container panel (max-width: 520px) {
+    .form {
+      grid-template-columns: 1fr 1fr;
+    }
+    .f-link {
+      grid-column: 1 / -1;
+    }
+  }
+  /* The detail floats beside its row on a desktop, so it is a surface; what
+     is in it is the same flat type. */
   .scrim {
     position: fixed;
     inset: 0;
@@ -1059,42 +1166,64 @@
   .pop {
     position: fixed;
     z-index: 61;
-    width: 320px;
-    padding: 14px;
-    background: var(--bg-2);
+    width: 340px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    padding: var(--sp-4);
+    background: var(--bg-elevated);
     border: 1px solid var(--hairline);
     border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-rest), 0 12px 32px rgb(0 0 0 / 0.18);
-  }
-  .pop .form {
-    grid-template-columns: 1fr 1fr;
-    padding: 10px 0 0;
-  }
-  .pop .form .f-title,
-  .pop .form .f-link {
-    grid-column: 1 / -1;
-  }
-  .pop .form .f-actions {
-    grid-column: 1 / -1;
+    box-shadow: var(--shadow-pop);
   }
   .d-title {
     font-family: var(--display-font);
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 600;
-    line-height: 1.35;
-    margin-bottom: 10px;
+    letter-spacing: -0.01em;
+    line-height: 1.3;
+    margin-bottom: var(--sp-3);
     overflow-wrap: anywhere;
+  }
+  /* The linked message's pictures: in the flow, no frame, side by side when
+     there are two. */
+  .d-pics {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-3);
+  }
+  .d-pics.one {
+    grid-template-columns: 1fr;
+  }
+  .d-pic {
+    position: relative;
+    aspect-ratio: 4 / 3;
+    min-width: 0;
+    overflow: hidden;
+    border-radius: var(--radius-sm);
+  }
+  .d-pics.one .d-pic {
+    aspect-ratio: 16 / 10;
+  }
+  .d-pic :global(.frame) {
+    width: 100%;
+    height: 100%;
+  }
+  .d-note {
+    margin: 0 0 var(--sp-3);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
   }
   .d-grid {
     display: grid;
     grid-template-columns: 84px minmax(0, 1fr);
-    row-gap: 6px;
+    row-gap: 7px;
     margin: 0;
-    font-size: var(--fs-compact);
+    font-size: var(--fs-ui);
   }
   .d-grid dt {
     color: var(--text-muted);
-    font-size: var(--fs-micro);
+    font-size: var(--fs-small);
     align-self: center;
   }
   .d-grid dd {
@@ -1104,20 +1233,20 @@
     gap: 6px;
     min-width: 0;
   }
+  .d-grid dd .owner {
+    font-size: var(--fs-ui);
+    color: var(--text);
+  }
   .d-grid a {
-    color: var(--accent);
+    color: var(--accent-hover);
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .d-vers {
-    margin-top: var(--sp-3);
-    padding-top: 10px;
-    border-top: 1px solid var(--hairline);
+    margin-top: var(--sp-4);
   }
   .d-cap,
   .s-cap {
-    font-size: var(--fs-micro);
-    color: var(--text-muted);
     margin-bottom: 6px;
   }
   .d-ver {
@@ -1130,18 +1259,21 @@
   .d-actions {
     display: flex;
     justify-content: flex-end;
-    gap: 6px;
-    margin-top: 14px;
+    gap: var(--sp-4);
+    margin-top: var(--sp-4);
+  }
+  .d-actions .pact {
+    font-size: var(--fs-ui);
   }
   .settings {
     display: grid;
-    gap: 10px;
-    padding: var(--sp-3) var(--sp-2) 6px;
+    gap: var(--sp-3);
+    padding: var(--sp-3) 0 6px;
     max-width: 420px;
   }
   .settings label {
     display: grid;
-    gap: var(--sp-1);
+    gap: 2px;
     font-size: var(--fs-small);
     color: var(--text-muted);
   }
@@ -1151,17 +1283,29 @@
     gap: var(--sp-2);
     color: var(--text);
   }
+  .settings label.check input {
+    width: auto;
+    height: auto;
+    border: 0;
+  }
+  .settings label.check > span {
+    font-size: var(--fs-ui);
+    color: var(--text);
+  }
   .s-w {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 72px 26px;
-    gap: 6px;
+    grid-template-columns: minmax(0, 1fr) 72px 24px;
+    gap: var(--sp-2);
     align-items: center;
     font-size: var(--fs-ui);
     padding: 2px 0;
   }
-  /* Phone: the sheet's list. */
+  /* Phone: the sheet's list. The sheet is a container of its own, so the rows
+     take their two-line form from its width like anywhere else. */
   .sheet {
-    padding: 0 var(--sp-1) var(--sp-3);
+    container: panel / inline-size;
+    --panel-ground: var(--bg-2);
+    padding: 0 var(--sp-2) var(--sp-3);
   }
   .sheet-top {
     position: sticky;
@@ -1170,69 +1314,44 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: var(--sp-1) var(--sp-1) var(--sp-2);
+    padding: var(--sp-1) 0 var(--sp-2);
     background: var(--bg-2);
   }
-  .sheet .seg-ctl {
-    height: 32px;
-  }
-  .sheet .seg-ctl button {
+  .sheet .by button {
     font-size: var(--fs-ui);
-    padding: 0 14px;
   }
   .sheet .g-head {
     height: 32px;
   }
-  .row.phone {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .row.phone .row-hit {
-    grid-template-columns: 20px minmax(0, 1fr);
-    height: 52px;
-    min-height: 44px;
-  }
-  .two {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
-  }
-  .row.phone .t {
+  .sheet .t {
     font-size: 15px;
   }
-  .sub {
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-    display: flex;
-    align-items: center;
-    gap: 6px;
+  .sheet .row-hit {
+    min-height: 48px;
   }
-  .mid {
-    opacity: 0.6;
-  }
-  .sheet .chip {
-    height: 16px;
-    line-height: 16px;
-  }
-  .sheet .form {
-    grid-template-columns: 1fr 1fr;
-  }
-  .sheet .form .f-title,
-  .sheet .form .f-link,
-  .sheet .form .f-actions {
-    grid-column: 1 / -1;
-  }
-  .sheet .form input,
-  .sheet .form select {
+  .sheet .form input {
     height: 40px;
+    font-size: 16px;
+  }
+  .sheet .f-status {
+    justify-content: space-between;
+    gap: 0 var(--sp-2);
+  }
+  .sheet .f-status button {
+    min-height: 40px;
+    font-size: 14px;
+  }
+  .sheet .f-actions .pact,
+  .sheet .d-actions .pact {
+    min-height: 40px;
     font-size: 15px;
   }
   .sheet-detail {
-    padding: var(--sp-1) var(--sp-2);
+    padding: var(--sp-1) 0;
   }
-  .sheet-detail .d-actions button {
-    height: 40px;
+  .sheet-detail > .pact {
+    margin-bottom: var(--sp-3);
   }
-  :global(:root[data-motion="reduced"]) .row .s-building,
   :global(:root[data-motion="reduced"]) .row.fresh,
   :global(:root[data-motion="reduced"]) .body {
     animation: none;

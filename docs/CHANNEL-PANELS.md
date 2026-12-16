@@ -878,96 +878,129 @@ The aim is a surface that looks engineered: dense, quiet, exact. Colour is
 used for state and nowhere else. All values below are the tokens in
 `frontend/src/app.css`.
 
-### 14.1 The sticky card, desktop
+### 14.1 The panel, desktop
 
-The card sits under the channel header and above the message list, inset 12
-px from both sides, and does not scroll with the messages.
+The panel is drawn as a list, not as a box. Pinned, it is a band under the
+channel header and above the message list, on the feed's own ground, inset
+16 px, closed by one `--hairline` rule; it does not scroll with the
+messages. There is no card surface, border, shadow or radius, and nothing in
+it is a pill or a chip. Colour means status and nothing else.
 
-- **Surface.** `--bg-2`, a 1 px `--hairline` border, `--radius-lg`,
-  `--shadow-rest`. No gradient and no accent border.
-- **Header row, 40 px.** From the left: a 16 px panel glyph in
-  `--text-muted`; the title in `--display-font`, 14 px, weight 600; a
-  **progress strip**; counts; then, right-aligned, a group toggle
-  (`Status | Release`, a two-segment control 24 px high), an overflow menu
-  and a chevron that collapses the card.
-- **Progress strip.** 120 px wide, 4 px high, `--radius-pill`, divided in
-  four segments proportional to the item counts: asked in
+- **Header row, 44 px.** The title in `--display-font`, 15 px, weight 600;
+  beside it, in 12 px `--text-muted`, how far along it is in words: `2 of 8
+  shipped` (the per-status counts are its tooltip; an empty panel says
+  nothing here). Right-aligned: the grouping as two words, `Status` and
+  `Release`, the one in force in full ink at weight 600; an overflow menu;
+  and a chevron that collapses the panel.
+- **The rule.** Under the header, across the panel's width, one 2 px line
+  divided in segments proportional to the item counts: asked in
   `--border-strong`, building in `--warn`, review in `--aurora-2`, shipped
-  in `--accent`. Segments meet with a 1 px gap in `--bg-2`. Beside it, in
-  `--mono-font` 12 px `--text-muted`, tabular figures: `7 · 4 · 2 · 31`.
-- **Collapsed** the card is this row alone, 40 px. That is its resting state
-  after the first visit; whether it is open is remembered per channel on the
-  device.
-- **Expanded** the body opens below with a height transition of
-  `--dur-move` on `--ease-out`, to at most 46 % of the viewport, scrolling
-  inside with a `--bg-2` fade of 16 px at the bottom edge.
+  in `--accent`, with 2 px gaps. It is the progress and the header's
+  underline at once. Empty, it is a `--hairline` line.
+- **Collapsed** the panel is the header and the rule. That is its resting
+  state after the first visit; whether it is open is remembered per channel
+  on the device.
+- **Expanded** the body opens below, to at most 46 % of the viewport,
+  scrolling inside with a 16 px fade at the bottom edge.
 
-**Groups.** Each group has a 28 px sticky header inside the scroller: a 6 px
-status dot, the label in 11 px uppercase with 0.06 em tracking in
-`--text-muted`, and the count in `--mono-font`. Clicking it folds the group.
-*Shipped* is folded by default, as are releases that are entirely shipped.
+**Status marks.** An item's status is a 14 px drawn mark (`PanelStatus`): an
+open ring for asked, a ring half filled for building, three-quarters filled
+for review, a filled disc with a tick for shipped, each in its status colour.
+A list can be read by shape as well as by hue.
+
+**Groups.** Each group has a 28 px sticky heading inside the scroller: its
+status mark at 12 px, the label in 12 px weight 600, and the count in
+`--text-muted`. Clicking it folds the group; the fold's chevron shows on
+hover and while folded. *Shipped* is folded by default, as are releases that
+are entirely shipped. Grouped by release, the label is the release in
+`--mono-font`.
 
 **Rows, 32 px,** one line each, on a grid of
-`20px minmax(0,1fr) 88px 72px 64px 24px` with 8 px gaps:
+`20px minmax(0,1fr) 132px 72px 64px` with 12 px gaps, and a 24 px column for
+the link:
 
-1. the status dot, 8 px, in the status colour; for *building* it has a 2 px
-   ring of the same colour at 30 % that breathes once every 2.4 seconds;
+1. the status mark;
 2. the title, 13 px `--text`, one line, ellipsis; *shipped* titles are
    `--text-muted`;
 3. the owner: a 16 px avatar and the name in 12 px `--text-muted`, ellipsis;
-4. the target release as a chip: `--mono-font` 11 px, 18 px high,
-   `--radius-sm`, `--bg-3` ground, `--text-muted`;
-5. the ETA, 12 px `--mono-font`, right-aligned: `Dec 20`, or `3d` when
+4. the target release, in `--mono-font` 11.5 px `--text-muted`, as text;
+5. the ETA, 12 px, tabular figures, right-aligned: `Dec 20`, or `3d` when
    within a week; `--warn-text` when past and not shipped;
-6. the link, a 14 px arrow glyph, shown at 60 % and at full on hover.
+6. the link, a 13 px glyph.
 
-When grouped by release the chip column shows the status label instead, in
-the status colour, so no column repeats its group header.
+When grouped by release the release column shows the status label instead,
+in the status colour, so no column repeats its group heading.
 
-Hover lays a `--bg-3` ground on the row with `--radius-sm`. A row is a
-button: it opens the item's detail (desktop: a 320 px popover anchored to
-the row; phone: a bottom sheet) with the full title, every field, the
-author, the time of the last change and the versions kept. A person's own
-rows show an edit control there; the owner and moderators see **Remove**.
+A row has no ground, at rest or under the pointer; hovering underlines its
+title. A row is a button: it opens the item's detail (desktop: a 340 px
+popover anchored to the row; phone: inside the sheet) with the full title,
+every field, the author, the time of the last change and the versions kept.
+A person's own rows offer **Edit** and **Delete** there, as text; the owner
+and moderators see **Remove**. The popover and the overflow menu float over
+the feed, so they are the two things here that are surfaces.
+
+**The picture behind a row.** When a row's link points at a message
+(`concord://msg/<channel>/<message>`), the detail shows that message's first
+two image attachments above the fields, in the flow and without a frame; a
+tap opens the app's image viewer. Nothing is stored on the item: the pictures
+are read from this device's copy of the linked message (the page already
+loaded, else the channel's newest page and up to four pages before it). A
+message this device does not hold, one that was deleted, or one in a channel
+the account is not in is a single line of `--text-muted` text, never an
+error.
+
+**Width, not device.** The layout follows the panel's own width (a container
+query at 520 px), not the window's. Narrower than that, a row is two lines,
+the title and then owner, release and ETA under it; the grouping words move
+into the overflow menu; and the form's fields stack two to a line. So the
+same panel is a table when pinned over a channel, a two-line list as a tile
+of a dashboard grid, and the phone sheet's list.
 
 A hundred items are a hundred light rows. The list is not virtualised; it
 is rendered with keyed updates so that one changed cell touches one row.
 
-**Real-time.** When a cell arrives the row updates in place. The changed
-field cross-fades over `--dur-standard`; the row takes an `--accent-soft`
-wash that fades over 600 ms; if the status changed, the row moves to its new
-group with a FLIP transition of `--dur-move`, and the progress strip's
-segments resize over the same duration. Counts tick without animation.
-`prefers-reduced-motion` removes the wash, the movement and the breathing
-ring, leaving the cross-fade.
+**Real-time.** When a cell arrives the row updates in place. The row takes
+an `--accent-soft` wash that fades over 600 ms; if the status changed, the
+row moves to its new group with a FLIP transition of `--dur-move`. The
+rule's segments and the counts change without animation.
+`prefers-reduced-motion` removes the wash and the movement.
 
 **Empty and loading.** With no config yet, three skeleton rows at 40 %
-opacity. With no items, one line in `--text-muted`: "Nothing tracked yet",
-and for someone who may write, an "Add item" row that expands into an inline
-form whose fields are the row's columns.
+opacity. With no items, one line in `--text-muted`, "Nothing tracked yet.",
+and for someone who may write, an "Add item" text action beside it.
 
-**Several pinned panels.** The title becomes a menu listing them; the card
+**Add and edit.** The form is the row being written, on the panel's own
+ground: the title on a rule at 15 px; the status picked from the four marks
+with their names; then Owner, Release, ETA and Link, each a small label over
+a field that is a rule and nothing else, the rule taking `--accent` while it
+holds the caret. Cancel and Add are text.
+
+**Several pinned panels.** The title becomes a menu listing them; the panel
 shows one at a time.
 
-**Inline.** An unpinned anchor draws the same card in the timeline at the
+**Inline.** An unpinned anchor draws the same panel in the timeline at the
 message's position, at most 560 px wide, expanded, without the collapse
 chevron.
 
-### 14.2 The sticky card, phone
+**New panel.** The dialog asks for the title on a rule, in the display face,
+and under it draws what is about to be made: the title as typed, the rule,
+and one row in each of three states.
 
-Full width, no side inset, `--radius-md`. Collapsed it is a 44 px row:
-title, progress strip (flexible width, at least 72 px), the total count, and
-the chevron. Tapping anywhere on it opens a **bottom sheet** (`BottomSheet`)
-at 70 % height that holds the list; the card does not expand in place, so
-the message list never jumps.
+### 14.2 The panel, phone
 
-In the sheet a row is 52 px on two lines: the first holds the dot and the
-title at 15 px; the second, in 12 px `--text-muted`, holds owner, release
-chip and ETA separated by middle dots. The group toggle is a segmented
-control pinned to the top of the sheet. Tap targets are at least 44 px.
+Full width on the feed's ground. Collapsed it is a 44 px row: the title, the
+words (`2 of 8 shipped`), the chevron, and the rule under them. Tapping
+anywhere on it opens a **bottom sheet** (`BottomSheet`) at 70 % height that
+holds the list; the panel does not expand in place, so the message list
+never jumps.
 
-Right-to-left layouts mirror the grid; the progress strip keeps its order of
-states and reverses direction.
+In the sheet a row is at least 48 px on two lines: the first holds the
+status mark and the title at 15 px; the second, in 12 px `--text-muted`,
+holds owner, release and ETA. The grouping words and an add control are
+pinned to the top of the sheet. Tap targets are at least 40 px.
+
+Right-to-left layouts mirror the grid; the rule keeps its order of states
+and reverses direction.
 
 ### 14.3 The dashboard grid (phase 3)
 

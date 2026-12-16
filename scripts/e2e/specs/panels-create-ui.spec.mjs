@@ -7,6 +7,7 @@
 // a second member sees it. And the entry is not offered where the core would
 // refuse: an announcement channel to a member without moderation rights, and
 // anywhere to an account marked as a bot.
+import zlib from "node:zlib";
 import { test, sleep } from "../harness.mjs";
 
 const card = (page, title) => page.getByRole("region", { name: `Panel ${title}` });
@@ -226,5 +227,130 @@ test("panels: an unpinned panel in the timeline shows its titles on a phone", as
       assert.ok(w > 120, `"${t}" drew ${w}px wide at ${width}px`);
     }
     await a.page.close();
+  }
+});
+
+// A solid-colour PNG, so each picture is distinct and tiny.
+const CRC = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+function png(w, h, rgb) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(rgb, y * (w * 3 + 1) + 1 + x * 3);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+const dataUrl = (buf) => `data:image/png;base64,${buf.toString("base64")}`;
+
+// A tracker row can link to a message, and the picture of the fix is usually
+// in that message. The row's detail shows the linked message's first two
+// pictures in place, a tap opens the app's viewer, and a link to a message
+// this device does not have, or one that was deleted, is a quiet sentence.
+test("panels: a row linked to a message shows that message's pictures in its detail", async ({ world, assert, step, waitFor }) => {
+  const [maya, brook] = await world.peers(2, { names: ["Maya", "Brook"] });
+  const g = await world.guild({ name: "Workshop", members: [maya, brook], channels: ["requests", "shots"] });
+  const ch = g.channels.requests;
+  const shots = g.channels.shots;
+
+  step("Maya posts a before and an after in #shots, as one message with two pictures");
+  const tokens = [];
+  for (const [i, rgb] of [[200, 60, 60], [60, 160, 80]].entries()) {
+    await maya.rpc("SendAttachment", shots, dataUrl(png(320, 240, rgb)), 320, 240, "", false, "", "", `shot ${i}`, "");
+    const m = await maya.waitForMessage(shots, (x) => x.content.includes(`shot ${i}`));
+    tokens.push(m.content.replace(`shot ${i}`, "").trim());
+  }
+  const pair = await maya.send(shots, `Inbox, before and after\n${tokens.join("\n")}`);
+  const gone = await maya.send(shots, `An old one\n${tokens[0]}`);
+  await brook.waitForMessage(shots, (x) => x.id === gone.id);
+
+  step("and a panel in #requests whose rows link to them");
+  const pid = await maya.rpc("PanelCreate", ch, "Projects");
+  await maya.rpc("PinMessage", ch, pid, "");
+  const link = (id) => `concord://msg/${shots}/${id}`;
+  await maya.rpc("PanelAddItem", ch, pid, JSON.stringify({ t: "Inbox redesign", st: "shipped", l: link(pair.id) }));
+  await maya.rpc("PanelAddItem", ch, pid, JSON.stringify({ t: "Never synced", st: "asked", l: `concord://msg/${shots}/${"ab".repeat(16)}` }));
+  await maya.rpc("PanelAddItem", ch, pid, JSON.stringify({ t: "Retired shot", st: "review", l: link(gone.id) }));
+  await maya.rpc("PanelAddItem", ch, pid, JSON.stringify({ t: "No link at all", st: "building" }));
+  await waitFor(async () => (await brook.rpc("Panel", ch, pid)).items.length === 4, { message: "the four items never reached Brook" });
+  await maya.rpc("DeleteMessage", shots, gone.id);
+  await waitFor(async () => !!(await brook.messages(shots)).find((x) => x.id === gone.id)?.deleted, { message: "the deletion never reached Brook" });
+
+  for (const viewport of ["desktop", "phone"]) {
+    step(`${viewport}: Brook opens the row's detail`);
+    const b = await brook.open({ viewport });
+    await b.openChannel("requests", "Workshop");
+    await b.settled();
+    const c = card(b.page, "Projects");
+    await c.waitFor();
+    const phone = viewport === "phone";
+    if (phone) await c.locator(".h-main").tap();
+    else if ((await c.locator(".h-main").getAttribute("aria-expanded")) === "false") await c.locator(".h-main").click();
+    const scope = phone ? b.page.getByRole("dialog", { name: "Projects" }) : b.page;
+    const rows = phone ? scope : c;
+    // Shipped is folded by default.
+    const shipped = rows.locator(".g-head", { hasText: "Shipped" });
+    if ((await shipped.getAttribute("aria-expanded")) === "false") await shipped.click();
+    const detail = phone ? scope.locator(".sheet-detail") : b.page.getByRole("dialog", { name: "Inbox redesign" });
+    const close = async () => (phone ? scope.getByRole("button", { name: "All items" }).click() : b.page.keyboard.press("Escape"));
+
+    await rows.getByRole("button", { name: "Inbox redesign", exact: true }).click();
+    const pics = detail.locator(".d-pics .d-pic");
+    await pics.first().waitFor({ timeout: 20000 });
+    assert.equal(await pics.count(), 2, "both pictures of the linked message");
+    await waitFor(async () => (await detail.locator(".d-pics img").evaluateAll((els) => els.filter((el) => el.complete && el.naturalWidth > 0).length)) === 2, {
+      timeout: 30000,
+      message: "the two pictures to load",
+    });
+    const framed = await pics.evaluateAll((els) => els.filter((el) => parseFloat(getComputedStyle(el).borderTopWidth) > 0 || getComputedStyle(el).boxShadow !== "none").length);
+    assert.equal(framed, 0, "the pictures have no frame");
+    assert.equal(await detail.locator(".d-note").count(), 0, "and no note");
+
+    step(`${viewport}: a tap opens the image viewer`);
+    await detail.locator(".d-pics img").first().click();
+    const viewer = b.page.locator('[role="dialog"]').filter({ has: b.page.getByRole("button", { name: "Copy image" }) });
+    await viewer.waitFor({ timeout: 10000 });
+    await b.page.keyboard.press("Escape");
+    await viewer.waitFor({ state: "detached", timeout: 10000 });
+    if (!(await detail.isVisible().catch(() => false))) await rows.getByRole("button", { name: "Inbox redesign", exact: true }).click();
+    await close();
+
+    step(`${viewport}: a message this device does not have, a deleted one, and no link`);
+    await rows.getByRole("button", { name: "Never synced", exact: true }).click();
+    const d2 = phone ? detail : b.page.getByRole("dialog", { name: "Never synced" });
+    await d2.locator(".d-note").waitFor({ timeout: 20000 });
+    assert.match(await d2.locator(".d-note").innerText(), /not on this device yet/, "a quiet sentence for a message not held");
+    assert.equal(await d2.locator(".d-pics").count(), 0, "no pictures");
+    await close();
+    await rows.getByRole("button", { name: "Retired shot", exact: true }).click();
+    const d3 = phone ? detail : b.page.getByRole("dialog", { name: "Retired shot" });
+    await d3.locator(".d-note").waitFor({ timeout: 20000 });
+    assert.match(await d3.locator(".d-note").innerText(), /was deleted/, "a quiet sentence for a deleted message");
+    assert.equal(await d3.locator(".d-pics").count(), 0, "no pictures of a deleted message");
+    await close();
+    await rows.getByRole("button", { name: "No link at all", exact: true }).click();
+    const d4 = phone ? detail : b.page.getByRole("dialog", { name: "No link at all" });
+    await d4.getByText("Written by").waitFor();
+    assert.equal(await d4.locator(".d-note, .d-pics").count(), 0, "a row with no link shows neither");
+    assert.deepEqual(b.errors, [], "no page errors");
+    await b.close();
   }
 });
