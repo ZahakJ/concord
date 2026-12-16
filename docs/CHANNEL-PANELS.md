@@ -865,6 +865,14 @@ grid, switch it to the timeline, so nothing sent or sought is hidden. On a
 phone the grid is one column; each panel's row opens its sheet and lists the
 items in motion beneath it.
 
+A channel's view arrives only by the live frame or the signed log. History
+sync clears the field on a channel it serves, so a member who may not manage
+the channel cannot hand a newcomer a dashboard. The grid's author rule runs
+over up to 1,024 of the channel's panels before the 64-panel cap, so members
+cannot push the managers' panels out by posting many of their own. Panel sync
+still serves the newest 64 panels per channel, so a device offline through
+such a flood can miss the managers' cells until it next syncs them.
+
 ---
 
 ## 13. Left out
