@@ -21,7 +21,7 @@
   import Switch from "../Switch.svelte";
   import { S, activeGuild, faceFor, flash, refreshChronLinks, refreshChronicle, tintFor, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
-  import { codeMatch, confirmReady, lineText, linkLine, parseMessageLink } from "../lib/chronlink.js";
+  import { codeMatch, confirmReady, lineText, linkLine, linkDate, parseMessageLink, postURL } from "../lib/chronlink.js";
   import { plural } from "../lib/plural.js";
 
   let { onClose } = $props();
@@ -54,7 +54,49 @@
       if (located && !dir) dir = located.dir;
     }).catch(() => {});
     api.canChooseFolder().then((v) => (canBrowse = !!v)).catch(() => (canBrowse = false));
+    loadMirrorAuthors();
   });
+
+  // The mirror's correspondence of Discord authors to archive authors
+  // (DISCORD-BRIDGE 15.2) and the owner's auto-confirm switch (15.5).
+  let mirrorAuthors = $state(null);
+  let applying = $state(false);
+  function loadMirrorAuthors() {
+    api.mirrorAuthors(S.activeGuildId).then((v) => (mirrorAuthors = v || null)).catch(() => (mirrorAuthors = null));
+  }
+  async function applyMirrorAuthors() {
+    if (applying) return;
+    applying = true;
+    try {
+      const n = await api.mirrorAuthorsApply(S.activeGuildId);
+      flash(n ? `Applied ${plural(n, "change")}` : "Nothing to apply", n ? "success" : "info");
+      loadMirrorAuthors();
+    } catch (e) {
+      flash(e);
+    } finally {
+      applying = false;
+    }
+  }
+  async function setAutoConfirm() {
+    if (!mirrorAuthors) return;
+    try {
+      await api.setMirrorAutoConfirm(S.activeGuildId, !mirrorAuthors.autoConfirm);
+      loadMirrorAuthors();
+      await refreshChronLinks();
+    } catch (e) {
+      flash(e);
+    }
+  }
+  // One tap on a request the mirror checked.
+  async function confirmChecked(q) {
+    try {
+      await api.chronicleLinkConfirm(S.activeGuildId, q.member, q.claimId, "bot", "", "");
+      await refreshChronLinks();
+      flash(`${q.memberName || "The member"} is linked to ${q.name}`, "success");
+    } catch (e) {
+      flash(e);
+    }
+  }
 
   // Persona faces for the Linked list (the link view carries names only).
   $effect(() => {
@@ -103,7 +145,7 @@
   const req = $derived(confirming ? queue.find((q) => q.claimId === confirming.claimId && q.member === confirming.member) || null : null);
   const ready = $derived(
     req
-      ? confirmReady({ basis: req.mine ? "self" : basis, mine: req.mine, code: req.code, pasted, link: msgLink, mapServer: located?.discordServer || req.mapDiscordServer || "" })
+      ? confirmReady({ basis: req.mine ? "self" : basis, mine: req.mine, code: req.code, pasted, link: msgLink, mapServer: located?.discordServer || req.mapDiscordServer || "", checked: !!req.checked })
       : { ok: false },
   );
   const pasteState = $derived(req && !req.mine && basis === "post" && pasted.trim() ? codeMatch(pasted, req.code) : "");
@@ -111,7 +153,7 @@
 
   function openConfirm(q) {
     confirming = { member: q.member, claimId: q.claimId };
-    basis = q.mine ? "self" : "post";
+    basis = q.mine ? "self" : q.checked ? "bot" : "post";
     pasted = "";
     msgLink = "";
     sameAccount = false;
@@ -235,8 +277,19 @@
         <p class="body faint">Your name, picture and profile stay exactly as they are.</p>
       {:else}
         <Segmented label="On what do you base the link?" value={basis} onChange={(v) => (basis = v)}
-          options={[{ value: "post", label: "I saw their Discord post" }, { value: "word", label: "I know it another way" }]} />
-        {#if basis === "post"}
+          options={[
+            ...(req.checked ? [{ value: "bot", label: "Checked by the mirror" }] : []),
+            { value: "post", label: "I saw their Discord post" },
+            { value: "word", label: "I know it another way" },
+          ]} />
+        {#if basis === "bot"}
+          <p class="body">
+            The mirror saw this request's code posted on {linkDate(req.checked.at)} from the Discord account that wrote {req.name}'s
+            messages, by Discord's own record of who posted it. Webhooks and bots never count.
+            {#if postURL(req.checked.post)}<a href={postURL(req.checked.post)} target="_blank" rel="noopener noreferrer">See the post</a>{/if}
+          </p>
+          <p class="body faint">Members will see that the mirror checked it and that you confirmed it.</p>
+        {:else if basis === "post"}
           <ol class="checks">
             <li>
               <span class="ck-head">The post carries this request's code.</span>
@@ -273,7 +326,7 @@
       {#if req.warnings?.length}
         <div class="warns">{#each req.warnings as w (w)}<p><Icon name="alert" size={12} /> {w}</p>{/each}</div>
       {/if}
-      {#if !ready.ok && ready.why && (req.mine || basis === "word" || (pasteState === "ok" && linkState?.ok))}<p class="why">{ready.why}</p>{/if}
+      {#if !ready.ok && ready.why && (req.mine || basis === "word" || basis === "bot" || (pasteState === "ok" && linkState?.ok))}<p class="why">{ready.why}</p>{/if}
       {#if sheetErr}<p class="bad" role="alert">{sheetErr}</p>{/if}
       <div class="actions">
         <button type="button" class="ghost" onclick={() => (confirming = null)}>Cancel</button>
@@ -315,9 +368,20 @@
                 {#if !q.mine}<span class="fact"><span class="k">code</span> <span class="mono">{q.code}</span></span>{/if}
               </div>
               {#if q.warnings?.length}<div class="warns">{#each q.warnings as w (w)}<p><Icon name="alert" size={12} /> {w}</p>{/each}</div>{/if}
+              {#if q.checked}
+                <p class="checked" data-testid="link-checked"><Icon name="check" size={12} />
+                  <span>Checked by the mirror: the code was posted from this author's Discord account, {linkDate(q.checked.at)}.
+                    {#if postURL(q.checked.post)}<a href={postURL(q.checked.post)} target="_blank" rel="noopener noreferrer">See the post</a>{/if}</span>
+                </p>
+              {/if}
               <div class="req-acts">
                 <button type="button" class="ghost" onclick={() => decline(q)}>Decline</button>
-                <button type="button" class="primary" onclick={() => openConfirm(q)}>Confirm…</button>
+                {#if q.checked && !q.warnings?.length}
+                  <button type="button" class="quiet" onclick={() => openConfirm(q)}>Other basis…</button>
+                  <button type="button" class="primary" data-testid="confirm-checked" onclick={() => confirmChecked(q)}>Confirm</button>
+                {:else}
+                  <button type="button" class="primary" onclick={() => openConfirm(q)}>Confirm…</button>
+                {/if}
               </div>
             </div>
           {/each}
@@ -346,7 +410,7 @@
               <Icon name="link" size={12} />
               <Avatar name={f.name} image={f.image} color={f.color} size={26} />
               <span class="nm">{l.member === me ? "You" : f.name}</span>
-              <span class="basis">{l.basis === "self" ? "your own" : l.basis === "post" ? "from a post" : "on your word"}</span>
+              <span class="basis">{l.basis === "self" ? "your own" : l.basis === "post" ? "from a post" : l.basis === "bot" ? "checked by the mirror" : "on your word"}</span>
               <button type="button" class="ghost danger sm" onclick={() => unlink(l)}>Unlink</button>
             </div>
           {/each}
@@ -374,6 +438,39 @@
       </section>
     {/if}
 
+    {#if mirrorAuthors}
+      <section data-testid="mirror-authors">
+        <div class="sec-head"><h4>Mirrored authors</h4></div>
+        <p class="body faint">
+          {#if !mirrorAuthors.proposal}
+            The mirror has not yet matched Discord's authors to the archive's.
+          {:else}
+            {plural(mirrorAuthors.matched, "archive author")} matched to their Discord account{mirrorAuthors.mirrorAuthors ? `, and ${plural(mirrorAuthors.mirrorAuthors, "author")} who joined Discord after the import` : ""}.
+            Their mirrored messages look like their archived ones, and they can be claimed the same way.
+          {/if}
+          <InfoDot label="How the mirror matches authors" text="Every archived message is a Discord message. The mirror asks Discord who wrote one of each author's archived messages, and matches that account to the author. Webhooks and bots are never matched. The Discord ids stay with the mirror; members see only the match, which you sign." />
+        </p>
+        {#if mirrorAuthors.pending && !mirrorAuthors.hosted}
+          <div class="pic-row">
+            <span class="sm-faint">The mirror runs on another computer and proposes {plural(mirrorAuthors.pending, "change")}.</span>
+            <button type="button" class="quiet sm" disabled={applying} onclick={applyMirrorAuthors} data-testid="apply-mirror-authors">
+              {applying ? "Applying…" : "Apply"}
+            </button>
+          </div>
+        {/if}
+        <button type="button" class="policy" role="switch" aria-checked={mirrorAuthors.autoConfirm} onclick={setAutoConfirm} data-testid="auto-confirm">
+          <span class="pw">
+            <span class="pt">Confirm links the mirror checked</span>
+            <span class="ps">
+              When a member posts their code in a mirrored channel from the Discord account that wrote the author's messages, link
+              them without asking. Off: you confirm each with one tap.
+            </span>
+          </span>
+          <Switch on={mirrorAuthors.autoConfirm} />
+        </button>
+      </section>
+    {/if}
+
     <section>
       <div class="sec-head"><h4>Locate the export</h4></div>
       {#if located}
@@ -397,6 +494,17 @@
 </RailShell>
 
 <style>
+  .checked {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: flex-start;
+    margin: var(--sp-2) 0 0;
+    font-size: var(--fs-small);
+    color: var(--ok, var(--text-2));
+  }
+  .checked a {
+    margin-left: var(--sp-1);
+  }
   .empty-wrap {
     flex: 1;
     display: grid;

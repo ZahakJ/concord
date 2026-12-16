@@ -701,6 +701,18 @@ func (b *Bridge) startHosted(svc *appsvc.Service, guildID string, create bool) (
 	if k == nil {
 		return nil, errHostDown
 	}
+	// Once the child says who it is, the owner's device knows its bridge
+	// runs here, and takes its correspondence without asking
+	// (DISCORD-BRIDGE 15.2).
+	go func() {
+		select {
+		case <-k.readyChan():
+			if f := k.view().Fpr; f != "" {
+				svc.SetHostedBridge(guildID, f)
+			}
+		case <-time.After(10 * time.Minute):
+		}
+	}()
 	return k, nil
 }
 

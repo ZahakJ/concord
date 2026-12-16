@@ -789,6 +789,7 @@ func (s *Service) applyPersonaMeta(guildID string, m guildMeta) {
 	}
 	if ok {
 		s.emitGuildUpdate()
+		s.scheduleMirrorAdopt(guildID) // a new persona may be a new mirror author
 	}
 }
 
@@ -805,6 +806,7 @@ func (s *Service) applySyncedPersonas(guildID string, raws []json.RawMessage) {
 	refusedBridge.noteBecause(refused, "backfilled persona records", guildID, "that were not the bridge's")
 	if changed {
 		s.emitGuildUpdate()
+		s.scheduleMirrorAdopt(guildID)
 	}
 }
 

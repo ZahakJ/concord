@@ -80,6 +80,17 @@ export function linkLine(link, member, owner) {
       return [{ text: "Linked to " }, { name: member }, { text: ". Confirmed by " }, { name: owner }, { text: ` from a Discord post${on}.` }];
     case "word":
       return [{ text: "Linked to " }, { name: member }, { text: ". Confirmed by " }, { name: owner }, { text: ` on their own word${on}.` }];
+    case "bot":
+      // DISCORD-BRIDGE 15.5: the bridge saw the code posted from the
+      // author's Discord account. Who checked, and who confirmed; never
+      // "verified".
+      return [
+        { text: "Linked to " },
+        { name: member },
+        { text: ". Checked by the mirror from a Discord post and confirmed by " },
+        { name: owner },
+        { text: `${on}.` },
+      ];
   }
   return [{ text: "Linked to " }, { name: member }, { text: "." }];
 }
@@ -144,9 +155,10 @@ export function linksByAuthor(list) {
 
 // confirmReady says whether the owner's Confirm sheet may be submitted, and
 // if not, the one line that says why.
-export function confirmReady({ basis, mine, code, pasted, link, mapServer }) {
+export function confirmReady({ basis, mine, code, pasted, link, mapServer, checked = false }) {
   if (mine) return basis === "self" ? { ok: true } : { ok: false, why: "Your own claim is confirmed as your own." };
   if (basis === "word") return { ok: true };
+  if (basis === "bot") return checked ? { ok: true } : { ok: false, why: "The mirror has not seen this request's code from the author's Discord account." };
   if (basis !== "post") return { ok: false, why: "Choose what you base the link on." };
   const m = codeMatch(pasted, code);
   if (m === "none") return { ok: false, why: "Paste the text of the Discord message. It has no CONCORD-LINK code yet." };

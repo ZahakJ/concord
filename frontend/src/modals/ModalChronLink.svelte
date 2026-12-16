@@ -85,13 +85,20 @@
   }
 
   const nameOk = $derived(validDiscordName(discord));
+  // While a bridge mirrors Discord here, the claim can cover what this
+  // account posts from now on; ticked, and the member's to untick.
+  const bridgeOn = $derived(!!S.bridge?.policy && S.bridge.policy.state !== "off");
+  let live = $state(true);
 
   async function ask() {
     if (!picked || sending || !nameOk) return;
     sending = true;
     err = "";
     try {
-      await api.chronicleLinkClaim(S.activeGuildId, S.chronicle?.id || "", picked.index, cleanDiscordName(discord));
+      const res = await api.chronicleLinkClaim(S.activeGuildId, S.chronicle?.id || "", picked.index, cleanDiscordName(discord));
+      // The live box (DISCORD-BRIDGE 8.5, 15.3): held on this device and
+      // signed once the link exists.
+      if (bridgeOn && res?.claimId) await api.chronicleLinkLiveIntent(S.activeGuildId, res.claimId, live).catch(() => {});
       await refreshChronLinks();
       step = "card";
       flash("Request sent. Post the line it shows in Discord.", "success");
@@ -163,6 +170,12 @@
         shows a pending request only to {ownerName} and to you.
         {#if !nameOk}<span class="bad">That is not a username Discord allows.</span>{/if}
       </p>
+      {#if bridgeOn}
+        <label class="live-tick" data-testid="claim-live">
+          <input type="checkbox" bind:checked={live} />
+          <span>Also show what this account posts on Discord from now on as linked to me</span>
+        </label>
+      {/if}
       {#if err}<p class="err" role="alert">{err}</p>{/if}
       <div class="actions">
         <button type="button" class="ghost" onclick={() => (start.step === "claim" ? onClose() : (step = "card"))}>Cancel</button>
@@ -177,6 +190,14 @@
 </Modal>
 
 <style>
+  .live-tick {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: flex-start;
+    margin: var(--sp-2) 0;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
   .lead {
     margin: 0 0 var(--sp-3);
     font-size: var(--fs-ui);
