@@ -35,7 +35,7 @@ type fakeClient struct {
 	thread   map[string]discord.Channel
 	// The bot: its display name, avatar hash and About me.
 	botName, botAvatar, about string
-	heard    time.Time
+	heard                     time.Time
 }
 
 func (f *fakeClient) Message(_ context.Context, ch, id string) (*discord.Message, error) {
