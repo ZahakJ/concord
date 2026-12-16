@@ -2,11 +2,13 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	goimage "image"
 	"image/color"
 	"image/png"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A Discord picture, PNG at any size Discord serves, becomes a JPEG data URI
@@ -35,5 +37,52 @@ func TestPersonaPortrait(t *testing.T) {
 		if uri, ok := PersonaPortrait(bad); ok || uri != "" {
 			t.Fatalf("%q became %q", bad, uri)
 		}
+	}
+}
+
+// The bridge offers every author again after each start. A record that says
+// what the held one says is not published again, and a picture that could not
+// be fetched this time (KeepAvatar) does not take away the one the guild holds.
+func TestPublishPersonaKeepsPictureAndSkipsUnchanged(t *testing.T) {
+	w := newMirrorWorld(t)
+	w.install(t, 1)
+	w.s.id = w.bridge
+	const face = "data:image/jpeg;base64,/9j/4AAQ"
+	p := persona(1, "Malik")
+	p.Avatar = face
+	if ok, err := w.s.ingestPersona(mgGuild, signPersona(t, w.bridge, p), time.Now().Add(-time.Hour)); !ok {
+		t.Fatal(err)
+	}
+	held := func() Persona {
+		t.Helper()
+		got := w.s.personaFor(mgGuild, "discord", p.Pid, w.bridge.PublicKey())
+		if got == nil {
+			t.Fatal("no persona held")
+		}
+		return *got
+	}
+	// The same again, picture fetched or not: no new record.
+	for _, in := range []PersonaInput{
+		{Net: "discord", Pid: p.Pid, Name: "Malik", Avatar: face},
+		{Net: "discord", Pid: p.Pid, Name: "Malik", KeepAvatar: true},
+	} {
+		if err := w.s.PublishPersona(mgGuild, in); err != nil {
+			t.Fatal(err)
+		}
+		if got := held(); got.Seq != 1 {
+			t.Fatalf("an unchanged persona was published again: seq %d", got.Seq)
+		}
+	}
+	// A rename while the picture cannot be had keeps the picture.
+	delete(w.s.guilds, mgGuild) // no group to broadcast to in this world
+	if err := w.s.PublishPersona(mgGuild, PersonaInput{Net: "discord", Pid: p.Pid, Name: "Malik II", KeepAvatar: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got.Seq != 2 || got.Name != "Malik II" || got.Avatar != face {
+		t.Fatalf("after a rename without a fetch: %+v", got)
+	}
+	// No picture and no KeepAvatar is a picture taken away.
+	if err := w.s.PublishPersona(mgGuild, PersonaInput{Net: "discord", Pid: p.Pid, Name: "Malik II"}); !errors.Is(err, errPersonaPace) {
+		t.Fatalf("a record without the picture should have been made, and paced: %v", err)
 	}
 }

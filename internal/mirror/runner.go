@@ -146,6 +146,8 @@ type Runner struct {
 	pictureFailed map[string]time.Time
 	// pictureHeld: pictures fetched whose record is not yet published.
 	pictureHeld map[string]string
+	// pictureDown: when a fetch last ran out its wait (pictureBackoff).
+	pictureDown time.Time
 
 	ctx context.Context // Run's, for the workers of threads found as they come
 
@@ -1426,7 +1428,8 @@ func (r *Runner) persona(ctx context.Context, a Author) string {
 		// the guild holds stays, a picture it had included.
 		return pid
 	}
-	if err := r.core.PublishPersona(r.guild, app.PersonaInput{Net: r.net, Pid: pid, Name: name, Avatar: avatar, Bot: a.Bot}); err != nil {
+	// !ok: the picture a record of an earlier run carries stays (KeepAvatar).
+	if err := r.core.PublishPersona(r.guild, app.PersonaInput{Net: r.net, Pid: pid, Name: name, Avatar: avatar, KeepAvatar: !ok, Bot: a.Bot}); err != nil {
 		r.logf("mirror: persona: %v", err)
 	} else {
 		r.mu.Lock()
@@ -1446,6 +1449,10 @@ const (
 	// pictureRetry is how long a picture that could not be had is left
 	// before it is fetched again.
 	pictureRetry = 10 * time.Minute
+	// pictureBackoff: after a fetch ran out its whole wait, no picture is
+	// fetched for this long, so file hosts that do not answer cost the
+	// messages of a room one wait a minute and not one for each author.
+	pictureBackoff = time.Minute
 )
 
 // picture is the author's picture at url as a persona carries it. ok is
@@ -1457,11 +1464,15 @@ func (r *Runner) picture(ctx context.Context, url string) (string, bool) {
 	r.mu.Lock()
 	at, failed := r.pictureFailed[url]
 	held, isHeld := r.pictureHeld[url]
+	down := r.pictureDown
 	r.mu.Unlock()
 	if isHeld {
 		return held, true // fetched, its record not yet taken (too soon after the last)
 	}
 	if failed && r.now().Sub(at) < pictureRetry {
+		return "", false
+	}
+	if !down.IsZero() && r.now().Sub(down) < pictureBackoff {
 		return "", false
 	}
 	if ctx == nil {
@@ -1482,6 +1493,9 @@ func (r *Runner) picture(ctx context.Context, url string) (string, bool) {
 		if ctx.Err() == nil { // stopping is no failure of the picture's
 			r.mu.Lock()
 			r.pictureFailed[url] = r.now()
+			if errors.Is(fctx.Err(), context.DeadlineExceeded) {
+				r.pictureDown = r.now()
+			}
 			r.mu.Unlock()
 		}
 		r.logf("mirror: persona picture: %v", err)

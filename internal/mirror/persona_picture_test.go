@@ -136,3 +136,27 @@ func TestRecheckRefreshesPersonaPicture(t *testing.T) {
 		t.Fatalf("the re-check sent the message again: %v", got)
 	}
 }
+
+// File hosts that do not answer cost one wait, not one for each author: after
+// a fetch runs out its time no picture is fetched for pictureBackoff. And a
+// picture not had is published as "keep what is held", never as "none".
+func TestPersonaPictureBackoff(t *testing.T) {
+	w := newWorld(t)
+	r := w.runner(t)
+	now := time.UnixMilli(1797120400000)
+	r.now = func() time.Time { return now }
+	r.mu.Lock()
+	r.pictureDown = now
+	r.mu.Unlock()
+	w.net.files[tPicture] = pngFace(t, 64)
+	a := Author{ID: "1200000000000000007", Name: "Malik", Picture: tPicture}
+	r.persona(nil, a)
+	if ps := w.core.published(); w.net.fetches != 0 || len(ps) != 1 || ps[0].Avatar != "" || !ps[0].KeepAvatar {
+		t.Fatalf("inside the backoff: %d fetches, records %+v", w.net.fetches, ps)
+	}
+	now = now.Add(pictureBackoff + time.Second)
+	r.persona(nil, a)
+	if ps := w.core.published(); w.net.fetches != 1 || len(ps) != 2 || ps[1].Avatar == "" || ps[1].KeepAvatar {
+		t.Fatalf("after the backoff: %d fetches, records %+v", w.net.fetches, ps)
+	}
+}

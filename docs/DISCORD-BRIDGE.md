@@ -356,7 +356,11 @@ frame); ids and hashes are checked for shape before they enter the URL. The
 runner fetches it with the token-free file client (6.2), at most 1 MiB and 20
 seconds, redraws it as a JPEG within the cap (`app.PersonaPortrait`) and
 publishes it with the name. A picture that cannot be had leaves what the
-guild holds and is tried again after ten minutes. A changed picture is a new
+guild holds, a record of an earlier run included (the runner publishes "keep
+the picture held", not "none"), and is tried again after ten minutes; after a
+fetch that ran out its whole time, none is fetched for a minute. A persona
+that says what the held record says is not published again, so the re-check
+costs the guild nothing for authors who did not change. A changed picture is a new
 URL, so a new record. The re-check after each start (4.5) publishes the
 persona of every author it reads, so a record published without its picture
 heals on all of that author's rows, past ones too, since a row is drawn with
