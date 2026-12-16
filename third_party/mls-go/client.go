@@ -513,7 +513,7 @@ func NewClient(identity []byte, cs ciphersuite.CipherSuite, opts ...ClientOption
 		if len(identity) == 0 {
 			return nil, ErrEmptyIdentity
 		}
-		credWithKey = cfg.ed25519Cred
+		credWithKey = cfg.ed25519Cred // gitleaks:allow (a variable assignment, not a key: generic-api-key false positive)
 		sigKey = cfg.sigKey
 	} else {
 		if len(identity) == 0 {
