@@ -1930,6 +1930,15 @@
       selfPeerId: S.identity.peerId,
       channelId,
       iceServers,
+      // The same servers asked for again while the call is up: the
+      // rendezvous relay's credentials must begin within five minutes, and a
+      // call outlives that (lib/voice.js, ICE_REFRESH_MS).
+      refreshIce: peerRelayOnly
+        ? null
+        : async () => {
+            const cfg = await api.callIceServers();
+            return cfg?.status === "ok" ? callIce(cfg.iceServers, { noThirdParty }) : null;
+          },
       forceRelay,
       // A member's own desktop relay for each connection, when one serves:
       // what connects a phone behind carrier NAT (internal/mediarelay). Not a

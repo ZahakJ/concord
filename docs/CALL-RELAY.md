@@ -1,14 +1,15 @@
 # The call relay
 
-A design, with slices 1 and 2 built. It gives every call a relay that carries
+A design, with slices 1 and 2 built and listed. It gives every call a relay that carries
 media when the two networks defeat a direct path, starting with the case that
 has none today: two phones.
 
 It builds on docs/CALL-API.md (the call layer and its fallback order) and
 docs/DESIGN.md §9.2 and §9.3 (why the rendezvous's relay is off on the
 reference deployment, and the member relay). Slices 1 and 2 are on the branch
-`call-relay`, built on the spike (`call-relay-spike`); nothing of it is
-deployed. "The build" below says what was settled while building them.
+`call-relay`, built on the spike (`call-relay-spike`), and on `main` since
+2026-12-15, when the reference rendezvous began to list the relay ("Listing"
+below). "The build" says what was settled while building them.
 
 ## Ground rules
 
@@ -565,6 +566,63 @@ What it leaves, stated:
   Whether the port is delivered from outside is the staged probe's question
   and the hourly watch's, as before.
 
+### Listing
+
+Two people on networks with address-and-port-dependent mapping (Khwarizmi's
+call log of 2026-12-15: both ends had server-reflexive addresses from the
+rendezvous's STUN responder, and none of 166 candidate pairs connected)
+cannot be connected by anything but a relay. So the relay was listed
+(`CONCORD_TURN_ADVERTISE=1`) before slice 4, with today's app asking `/turn`
+with no room. What slice 4 adds was sorted into what listing needs and what
+can follow, by asking who gets a credential once it is listed and what bounds
+them.
+
+Anyone who can reach the gateway gets one, as before: `/turn` is open because
+a guest has no account, and it always handed out credentials to the relay
+that was then off. Listing changes no rule of the relay's; it changes only
+that the app uses it. What bounds a stranger is what bounded one staged:
+the per-address budgets for credentials, connections, allocations and new
+allocations, the ceilings per allocation and for the node, and the daily
+budget, which bounds the bill. None of slice 4 adds a bound on a stranger;
+the room token is drawn by the offerer, so anyone can draw one.
+
+- **Room tokens from the call layer: can follow.** Without them every
+  allocation of today's app is unscoped, and the unscoped see each other: a
+  holder can learn, by asking for permissions, which relayed addresses among
+  them are live, and so about how many relayed calls are up. Not who, and not
+  into a call: an allocation accepts a packet only from an address its own
+  client has given a permission, which an end gives only to its peer's
+  candidates, and the pool no longer walks round (the review). What crosses
+  is DTLS-SRTP either way.
+- **A cap per end within a room: can follow.** It matters only once rooms
+  are shared by two ends; an unscoped credential is one end's.
+- **Fresh credentials: needed, and done.** A credential must begin an
+  allocation within five minutes. The app asked once, at call start, and
+  gave every connection of the call those servers. Someone who joins a
+  channel where another has sat for five minutes, or a connection restarted
+  later in a call, gathered with a credential the relay refuses, and on the
+  networks the relay is for that is a call that never connects. Now the app
+  asks again every three minutes while a call is up, gives every connection
+  the new servers for its next gathering, and an ICE restart that finds them
+  older than four minutes asks first (frontend/src/lib/voice.js,
+  ICE_REFRESH_MS; frontend/src/lib/icefresh.test.mjs).
+
+  What one unscoped credential allocates stays two. Raising it to four, so
+  that a call's connections could share one between refreshes, was tried and
+  undone: a web engine allocates once per local network, and the browser
+  suite's two ends on one address saw the first take all four of the
+  address's allocations and leave the second none.
+- **A silent relayed call said in the app: can follow.** It is diagnosis. The
+  outside half, the hourly probe, is in place, and the call log already
+  records each call's path.
+
+The limits that listing leaves are those of "The review": the relay can be
+filled and the budget spent by a few addresses, which costs availability and
+not money. And until room tokens come, a call's connections share one
+credential of two allocations between refreshes, so in a group call an
+end's second relayed connection may find it spent; a one-to-one call, the case that
+prompted listing, is not affected.
+
 ### The spike
 
 Branch `call-relay-spike`, one commit on top of `main`. It is slice 1 without
@@ -689,7 +747,7 @@ relay without asking. The proposals as they were put:
    Proposed: one, with the split in front of both.
 2. **The room token and today's page.** Until slice 4 the page asks `/turn`
    with no room. Slice 2 keeps an unscoped credential working, under a
-   smaller rate and its own room of two, until the call layer sends tokens;
+   smaller rate and its own count of two, until the call layer sends tokens;
    then it goes.
 3. **Group calls.** A mesh of n people is n(n-1)/2 peer connections, and
    each relayed one is two allocations. Sixty-four allocations is one room of

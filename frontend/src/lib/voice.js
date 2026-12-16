@@ -70,6 +70,16 @@ const RETRY_FLOOR_MS = 20000;
 const MEDIA_SILENCE_MS = 5000;
 // How often the watchdog looks at every peer.
 const WATCHDOG_MS = 1000;
+// The rendezvous relay's credentials must begin an allocation within five
+// minutes of being minted (cmd/rendezvous/turn.go, turnBeginWithin). A call
+// outlives that: someone joins a channel where another has sat for an hour,
+// or a connection is restarted late in a call, and either gathers with the
+// servers the call started with. So while a call is up its servers are asked
+// for again every ICE_REFRESH_MS, and a restart that finds them older than
+// ICE_STALE_MS asks first, waiting at most ICE_REFRESH_WAIT_MS.
+const ICE_REFRESH_MS = 3 * 60 * 1000;
+const ICE_STALE_MS = 4 * 60 * 1000;
+const ICE_REFRESH_WAIT_MS = 2000;
 
 // ---- the member relay -----------------------------------------------------
 //
@@ -112,6 +122,7 @@ export class VoiceMesh {
     onPeerStatus,
     onLimited,
     iceServers,
+    refreshIce = null,
     forceRelay = false,
     relayFor = null,
     callLog = null,
@@ -124,6 +135,12 @@ export class VoiceMesh {
     // Exactly the servers the caller chose (lib/callice.js decides whether a
     // public STUN server is among them). Nothing is added here.
     this.iceServers = iceServers || [];
+    // refreshIce() → a fresh list of the same servers, or null: what keeps
+    // the relay's credentials young for a long call (ICE_REFRESH_MS). The
+    // caller applies the same choice of servers it made at the start.
+    this.refreshIce = refreshIce;
+    this._iceAt = Date.now();
+    this._iceAsking = null;
     // forceRelay = never emit our real address: only relayed candidates, so a
     // call peer (e.g. a stranger on a meeting link) can't learn our IP. Requires
     // a TURN relay to be reachable, or the call can't connect.
@@ -839,6 +856,7 @@ export class VoiceMesh {
   _tick() {
     const now = Date.now();
     this._statTurn++;
+    if (this.refreshIce && now - this._iceAt > ICE_REFRESH_MS) this._freshIce();
     for (const [peerId, peer] of this.peers) {
       const { pc } = peer;
       const cs = pc.connectionState;
@@ -960,6 +978,9 @@ export class VoiceMesh {
       // waited for: if it comes and nothing has connected, it restarts again
       // with it (_attachRelay).
       if (iceRestart && !peer.relay && this.relayFor) peer.relayReady = this._attachRelay(peerId, peer);
+      if (iceRestart && this.refreshIce && Date.now() - this._iceAt > ICE_STALE_MS) {
+        await Promise.race([this._freshIce(), new Promise((r) => setTimeout(r, ICE_REFRESH_WAIT_MS))]);
+      }
       if (iceRestart) {
         this.callLog("ice.restart", { peer: peerId, n: peer.attempts, state: pc.iceConnectionState, relayKnown: !!peer.relay });
         try {
@@ -1008,6 +1029,43 @@ export class VoiceMesh {
     if (!peer.everStable || pc.signalingState !== "stable" || peer.makingOffer) return;
     peer.relayRestart = false;
     this._renegotiate(peerId, peer, true);
+  }
+
+  // _freshIce asks for the call's servers again and gives them to every
+  // connection, each with its own member relay. A connection keeps the
+  // allocations it holds; the new servers are what its next gathering uses
+  // (a restart, or a peer that joins later). One request at a time; a failed
+  // one is tried again after a minute, keeping the servers there are.
+  _freshIce() {
+    if (this._iceAsking) return this._iceAsking;
+    this._iceAsking = (async () => {
+      let fresh = null;
+      try {
+        fresh = await this.refreshIce();
+      } catch {
+        fresh = null;
+      }
+      if (!Array.isArray(fresh) || !fresh.length) {
+        this._iceAt = Date.now() - ICE_REFRESH_MS + 60000;
+        return;
+      }
+      this.iceServers = fresh;
+      this._iceAt = Date.now();
+      for (const peer of this.peers.values()) {
+        if (peer.pc.signalingState === "closed") continue;
+        try {
+          peer.pc.setConfiguration({
+            iceServers: peer.relay ? [...fresh, peer.relay.iceServer] : fresh,
+            iceTransportPolicy: this.iceTransportPolicy,
+          });
+        } catch (err) {
+          console.warn("voice ice refresh", err);
+        }
+      }
+    })().finally(() => {
+      this._iceAsking = null;
+    });
+    return this._iceAsking;
   }
 
   // _setRelay adds relay r to peer's ICE servers, and says whether it did.

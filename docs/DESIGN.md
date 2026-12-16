@@ -1725,8 +1725,10 @@ staged: it is listed only when the operator sets `CONCORD_TURN_ADVERTISE=1`,
 after `scripts/release-rendezvous.sh relay --staged` has carried bytes through
 the real edge from outside. A release with a built-in rendezvous runs the same
 probe against every relay that rendezvous lists, with no way to waive it. The
-reference deployment does not run the relay yet; CALL-RELAY.md lists, in order,
-what is proved on the host before it does.
+reference deployment lists its relay since 2026-12-15, after a staged load
+probe; CALL-RELAY.md, "Listing", says what was required first and what was
+left to follow. An app asks for its call servers again every three minutes
+while a call is up, since a credential must begin within five.
 
 A credential names a room, a random token the two ends of one peer connection
 share, and the relay connects only allocations of one room, four at most. It must
