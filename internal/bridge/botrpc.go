@@ -51,6 +51,7 @@ const (
 	whyDiscord  = "a Discord bot token, and the bridge process this computer runs; the owner pastes the token in the wizard"
 	whyAgent    = "pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do"
 	whyConsent  = "signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet"
+	whyPictures = "this device's past profile pictures, which stay with the person at it and are never sent anywhere"
 	whyBots     = "decides which channels bots read, or lets a bot in; that is a person's decision, and a bot on the owner's own account must not be talked into it by a message"
 )
 
@@ -177,6 +178,9 @@ var humanOnly = map[string]string{
 	"RelaySignal":               whyCall,
 	"SendCallNotice":            whyCall,
 	"NoteCall":                  whyCall,
+	"PastPictures":              whyPictures,
+	"UsePastPicture":            whyPictures,
+	"ForgetPastPicture":         whyPictures,
 }
 
 // botAllowed are the methods a bot may call.

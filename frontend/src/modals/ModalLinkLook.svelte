@@ -4,7 +4,8 @@
   // Apply is an ordinary profile change (or a nickname in this guild only),
   // never a tie to the archive: unlinking does not undo it. There is no
   // Undo; instead Apply first shows the profile before and after and asks.
-  // The core rebuilds what it applies
+  // The picture it replaces stays in the member's past pictures (Settings,
+  // Your profile), on this device only. The core rebuilds what it applies
   // from the link itself; this sheet only says what to take.
   import Modal from "./Modal.svelte";
   import Avatar from "../Avatar.svelte";
@@ -88,6 +89,7 @@
         </figure>
       </div>
       <p class="hint">
+        {#if takePicture && pv.picture}Your current picture stays in Settings, Your profile, under past pictures, on this device only.{/if}
         There is no undo; you can change your profile again at any time.
       </p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}

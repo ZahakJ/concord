@@ -564,7 +564,8 @@ func TestChronLinkUseLookIsAnOrdinaryProfileChange(t *testing.T) {
 	if c.a.SelfProfile().Name != persona {
 		t.Fatal("the unlink followed into the profile")
 	}
-	// No Undo.
+	// No Undo: the picture it replaced is in Alice's past pictures, on her
+	// device alone.
 	_ = before
 }
 
@@ -682,6 +683,33 @@ func TestChronLinkUseLookNeedsThePreviewedPicture(t *testing.T) {
 	}
 	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, pvHash(t, c.a)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The picture Use this name and picture replaces goes into the member's past
+// pictures, and going back to it is one call.
+func TestChronLinkUseLookKeepsThePastPicture(t *testing.T) {
+	c, _ := pictureCast(t)
+	old := tinyPNG()
+	if err := c.a.setOwnNameAvatar(ptr("Alice"), &old); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, pvHash(t, c.a)); err != nil {
+		t.Fatal(err)
+	}
+	past := c.a.PastPictures()
+	if len(past) != 1 || past[0].Image != old {
+		t.Fatalf("past pictures: %d", len(past))
+	}
+	applied := c.a.selfProfileFields().Avatar
+	if err := c.a.UsePastPicture(past[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if c.a.selfProfileFields().Avatar != old {
+		t.Fatal("going back did not restore the picture")
+	}
+	if p := c.a.PastPictures(); len(p) != 1 || p[0].Image != applied {
+		t.Fatal("the persona's picture did not take the old one's place in the history")
 	}
 }
 
