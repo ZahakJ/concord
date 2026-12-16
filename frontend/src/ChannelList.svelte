@@ -63,6 +63,7 @@
     nameFor,
     memberByFpr,
     guildUnread,
+    archivedChatUnread,
     moveChannelToCategory,
     reorderChannel,
     openCallStage,
@@ -646,9 +647,10 @@
     if (showArchived && !arranged.archived.length) showArchived = false;
   });
   const shownDms = $derived(showArchived ? arranged.archived : arranged.main);
-  const archivedCount = $derived(
-    archivedUnread(arranged.archived, (d) => guildUnread(d).count),
-  );
+  // Unread inside Archived: a message that arrived late (stamped before the
+  // archive) leaves its chat there, so it is counted on its row and on the
+  // Archived row, in plain figures. The Messages tab and the title stay quiet.
+  const archivedCount = $derived(archivedUnread(arranged.archived, archivedChatUnread));
 
   // The second line of a DM row: "You:" when the last thing said was yours, and
   // nothing otherwise. In a 1:1 the only other speaker is the person whose name
@@ -1756,12 +1758,13 @@
       {#each shownDms as dm (dm.id)}
         {@const active = dm.id === S.activeGuildId}
         {@const unread = isNotesLike(dm) ? { count: 0, attention: 0 } : guildUnread(dm)}
+        {@const kept = showArchived && !isNotesLike(dm) ? archivedChatUnread(dm) : 0}
         {@const draft = draftIn(dm.channels?.[0]?.id)}
         <button
           class="dm-item"
           data-menu-row
           class:active
-          class:unread={unread.count > 0}
+          class:unread={unread.count > 0 || kept > 0}
           onclick={() => openWithKeyboard(() => (dm.dmNotes ? selectNotes() : selectGuild(dm.id)), !!draft)}
           oncontextmenu={isNotesLike(dm) ? undefined : coarse ? (e) => e.preventDefault() : (e) => dmMenu(e, dm)}
           use:longpress={{ handler: (e) => !isNotesLike(dm) && dmMenu(e, dm) }}
@@ -1822,7 +1825,9 @@
               {/if}
             </span>
           </span>
-          {#if unread.attention > 0}
+          {#if kept > 0}
+            <span class="dm-kept" data-testid="archived-unread" aria-label="{kept} unread">{kept}</span>
+          {:else if unread.attention > 0}
             <Badge count={unread.attention} label={`${unread.attention} unread`} />
           {:else if unread.count > 0}
             <Badge dot label="Unread" />
@@ -1838,7 +1843,11 @@
         >
           <span class="dm-notes-icon"><Icon name="archive" size={15} /></span>
           <span class="dm-name">Archived</span>
-          <span class="dm-when">{arranged.archived.length}</span>
+          {#if archivedCount > 0}
+            <span class="dm-kept" data-testid="archived-row-unread">{archivedCount} unread</span>
+          {:else}
+            <span class="dm-when">{arranged.archived.length}</span>
+          {/if}
         </button>
       {/if}
       {#if !dms.some((d) => isPersonDM(d))}
@@ -3260,6 +3269,15 @@
     flex: none;
     font-size: var(--fs-tiny);
     color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Unread inside Archived: plain figures in the text colour, no badge. */
+  .dm-kept {
+    margin-left: auto;
+    flex: none;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text);
     font-variant-numeric: tabular-nums;
   }
   .dm-sub {

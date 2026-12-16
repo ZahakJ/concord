@@ -138,3 +138,48 @@ test("a linked device sees the archive and can undo it", async ({ world, assert,
   assert.deepEqual(await prefs(bashir), {}, "Bashir holds no record");
   assert.deepEqual(p.errors, [], "no console errors");
 });
+
+// Review §49 F2: a message stamped before the archive does not bring the chat
+// back, so it used to arrive with no mark anywhere. It is counted, in plain
+// figures and no badge, on the chat's own row inside Archived and on the
+// Archived row; the Messages button and the window title stay quiet.
+test("a late message in an archived chat counts inside Archived and nowhere else", async ({ world, assert, step, waitFor }) => {
+  const [alice, bashir] = await world.peers(2);
+  await world.guild({ name: "Common", members: [alice, bashir] });
+  const dm = await world.dm(alice, bashir);
+  const phone = await world.linkDevice(alice, { name: "AlicePhone" });
+  await waitFor(async () => (await phone.guilds()).some((x) => x.id === dm.id), { timeout: 60000, message: "the phone holds the DM" });
+
+  step("the desk is off; Bashir writes; the phone archives the chat after it");
+  await alice.stop();
+  await bashir.send(dm.channelId, "written before the archive");
+  await phone.waitForMessage(dm.channelId, "written before the archive");
+  await phone.rpc("SetChatArchived", dm.channelId, true);
+
+  step("the desk comes back: the archive and the message both arrive, and the chat stays archived");
+  await alice.start();
+  await alice.unlock();
+  await alice.waitForMessage(dm.channelId, "written before the archive", { timeout: 90000 });
+  await waitFor(() => chatArchived(alice, dm.channelId), { timeout: 60000, message: "the archive reached the desk" });
+
+  const a = await alice.open();
+  await a.page.locator('nav[aria-label="Guilds"]').getByRole("button", { name: /^Messages/ }).click();
+  const archivedRow = dmRow(a, "Archived");
+  await archivedRow.waitFor();
+  assert.equal(await dmRow(a, "Bashir").count(), 0, "the chat stays under Archived");
+
+  step("the Archived row and the chat's own row carry the count, plainly");
+  await waitFor(async () => (await archivedRow.getByTestId("archived-row-unread").count()) === 1, { message: "a count on the Archived row" });
+  assert.equal((await archivedRow.getByTestId("archived-row-unread").innerText()).trim(), "1 unread");
+  assert.equal(await archivedRow.getAttribute("aria-label"), "Archived, 1 unread");
+  await archivedRow.click();
+  const row = dmRow(a, "Bashir");
+  await row.waitFor();
+  assert.equal((await row.getByTestId("archived-unread").innerText()).trim(), "1", "the chat's own count");
+  assert.equal(await row.locator(":scope > .badge, :scope > .dot").count(), 0, "no badge pill on the row");
+
+  step("the Messages button and the title stay quiet");
+  assert.equal(await a.page.locator('nav[aria-label="Guilds"]').getByRole("button", { name: /^Messages/ }).getAttribute("aria-label"), "Messages");
+  assert.ok(!/^\(\d+\)/.test(await a.page.title()), `the title carries no count: ${await a.page.title()}`);
+  assert.deepEqual(a.errors, [], "no console errors");
+});

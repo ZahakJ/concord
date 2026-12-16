@@ -5285,6 +5285,10 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 	if len(m.Origin) > 0 && mirrorBackfill(s.MirrorOf(m), time.Now()) {
 		m.Backfill = true
 	}
+	// A row arriving here for the first time, and only then, may bring an
+	// archived chat back, before the UIs hear of it (chatprefs.go). A
+	// re-emit (a reaction, a pin, an origin) is not a new message.
+	s.resurfaceChat(m)
 	s.emitMessage(m)
 	s.noteDelivered(m)
 	s.releaseForTarget(m.ID)
