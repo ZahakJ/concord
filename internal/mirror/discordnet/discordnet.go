@@ -50,6 +50,7 @@ const archivedPages = 5
 // client is the part of *discord.Client the adapter uses.
 type client interface {
 	Me(ctx context.Context) (*discord.User, error)
+	MyApplication(ctx context.Context) (*discord.Application, error)
 	Guild(ctx context.Context, guildID string) (*discord.Guild, error)
 	GuildChannels(ctx context.Context, guildID string) ([]discord.Channel, error)
 	Channel(ctx context.Context, channelID string) (*discord.Channel, error)
@@ -164,6 +165,27 @@ func (a *Adapter) me(ctx context.Context) (string, error) {
 	a.self = u.ID
 	a.mu.Unlock()
 	return u.ID, nil
+}
+
+// Profile is the bot as Discord shows it: its name, its picture's static
+// PNG on Discord's CDN, and its application's description, which Discord
+// shows as the bot's About me (DISCORD-BRIDGE 15.8).
+func (a *Adapter) Profile(ctx context.Context) (mirror.Profile, error) {
+	u, err := a.c.Me(ctx)
+	if err != nil {
+		return mirror.Profile{}, classify(err)
+	}
+	p := mirror.Profile{Name: u.GlobalName}
+	if p.Name == "" {
+		p.Name = u.Username
+	}
+	if snowflakeRe.MatchString(u.ID) && avatarHash.MatchString(u.Avatar) {
+		p.Picture = "https://cdn.discordapp.com/avatars/" + u.ID + "/" + u.Avatar + ".png?size=256"
+	}
+	if app, err := a.c.MyApplication(ctx); err == nil {
+		p.About = app.Description
+	}
+	return p, nil
 }
 
 // Describe lists the server's channels.

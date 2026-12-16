@@ -238,10 +238,15 @@ type Application struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Flags int64  `json:"flags"`
+	// Description is the application's, which is the bot's About me.
+	Description string `json:"description"`
 }
 
+// maxAppDescription bounds the application's description as read.
+const maxAppDescription = 4096
+
 func (a *Application) validate() error {
-	if !snowflake(a.ID) || !text(a.Name, maxName) || a.Flags < 0 {
+	if !snowflake(a.ID) || !text(a.Name, maxName) || a.Flags < 0 || !text(a.Description, maxAppDescription) {
 		return shapeErr("application")
 	}
 	return nil

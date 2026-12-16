@@ -54,3 +54,36 @@ func defaultIx(id string) string {
 	}
 	return string(rune('0' + (v>>22)%6))
 }
+
+// The bot's profile: its name, its picture on the CDN, its About me.
+func TestBotProfile(t *testing.T) {
+	const h = "0123456789abcdef0123456789abcdef"
+	a := newAdapter(&fakeClient{botName: "Binary", botAvatar: h, about: "I mirror Benzene."}, space, nil)
+	p, err := a.Profile(t.Context())
+	if err != nil || p.Name != "Binary" || p.About != "I mirror Benzene." ||
+		p.Picture != "https://cdn.discordapp.com/avatars/"+selfID+"/"+h+".png?size=256" {
+		t.Fatalf("profile %+v %v", p, err)
+	}
+	p, _ = newAdapter(&fakeClient{botAvatar: "../x"}, space, nil).Profile(t.Context())
+	if p.Picture != "" || p.Name != "bridge" {
+		t.Fatalf("a bad hash made a URL: %+v", p)
+	}
+}
+
+// Only a message a person wrote is marked so: no webhook, no bot.
+func TestPersonMark(t *testing.T) {
+	a := newAdapter(&fakeClient{}, space, nil)
+	m := discord.Message{ID: "1100000000000000300", ChannelID: room, Author: discord.User{ID: userID, Username: "malik"}, Timestamp: "2026-12-15T01:02:10.59Z"}
+	if !a.event(&m, selfID).Person {
+		t.Fatal("a person's message is not marked")
+	}
+	hook := m
+	hook.WebhookID = "1100000000000000777"
+	bot := m
+	bot.Author.Bot = true
+	for _, x := range []discord.Message{hook, bot} {
+		if a.event(&x, selfID).Person {
+			t.Fatalf("marked as a person's: %+v", x)
+		}
+	}
+}

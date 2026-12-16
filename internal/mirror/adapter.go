@@ -176,6 +176,9 @@ type Adapter interface {
 	// after every one written before it: where a room mirrored from a
 	// moment starts, and where a re-check of the last days begins (4.5).
 	CursorAt(t time.Time) Cursor
+	// Profile is the account the adapter acts as, as the network shows it:
+	// what the bridge's own profile here is made from (15.8).
+	Profile(ctx context.Context) (Profile, error)
 	// MessageAuthor asks for one message and reports who wrote it. ok is
 	// false when the network answers that it does not exist or may not be
 	// read; an error is anything else (DISCORD-BRIDGE 15.2).
@@ -193,4 +196,12 @@ type Adapter interface {
 	// Threads lists the threads under a room that are open, or were closed
 	// at or after since.
 	Threads(ctx context.Context, room RoomID, since time.Time) ([]Thread, error)
+}
+
+// Profile is the bridge's account on the network: its name, where its
+// picture is on the network's file hosts ("" for none), and its about text.
+type Profile struct {
+	Name    string
+	Picture string
+	About   string
 }

@@ -55,6 +55,9 @@ type Core interface {
 	// holds remote thread's history in, and when its last archived message
 	// was written (15.7).
 	ArchivedThread(guildID, parent, remote string) (thread string, last time.Time, ok bool)
+	// SetMirrorProfile makes the bridge account's profile the network
+	// account's (15.8).
+	SetMirrorProfile(in app.MirrorProfileInput) error
 }
 
 // State is the bridge's sealed state (4.1), as Service.BridgeState gives it.
@@ -369,6 +372,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	}()
 
 	r.describe(ctx)
+	go r.syncProfile(ctx)
 	lastDescribe := r.now()
 	// The archive's authors as personas, and the checks sent while away
 	// (DISCORD-BRIDGE 15.2, 15.5): now, then every republishEvery.
@@ -420,6 +424,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			_ = r.st.PruneMirrorState(r.now().Add(-sentKeep).Unix())
 			if r.now().Sub(lastDescribe) >= describeEvery {
 				r.describe(ctx)
+				go r.syncProfile(ctx)
 				lastDescribe = r.now()
 			}
 			if r.now().Sub(lastRepublish) >= republishEvery {

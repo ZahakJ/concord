@@ -186,3 +186,22 @@ func TestMovedRoomStartsAgain(t *testing.T) {
 		t.Fatal("what the archive holds was mirrored into the new channel")
 	}
 }
+
+// The bridge's profile follows the bot's, once per change (15.8).
+func TestProfileFollowsTheBot(t *testing.T) {
+	w := newWorld(t)
+	const pic = "https://cdn.discordapp.com/avatars/1100000000000000099/0123456789abcdef0123456789abcdef.png?size=256"
+	w.net.profile = Profile{Name: "Binary", Picture: pic, About: "I mirror Benzene."}
+	w.net.files[pic] = pngFace(t, 256)
+	r := w.runner(t)
+	r.syncProfile(context.Background())
+	r.syncProfile(context.Background())
+	if len(w.core.profiles) != 1 || w.core.profiles[0].Name != "Binary" || len(w.core.profiles[0].Avatar) == 0 || w.core.profiles[0].About != "I mirror Benzene." {
+		t.Fatalf("profiles %d", len(w.core.profiles))
+	}
+	w.net.profile.About = "Now with forums."
+	r.syncProfile(context.Background())
+	if len(w.core.profiles) != 2 {
+		t.Fatal("a changed About me was not applied")
+	}
+}
