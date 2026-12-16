@@ -13,11 +13,7 @@
   // It is a radio group: one Tab stop (the chosen segment), arrow keys move
   // AND choose, Home/End jump to the ends — the behaviour of the native
   // control it stands in for. `onChange` receives the option's own value.
-  //
-  // `fill` stretches the control across its container and shares the slack
-  // between the segments, for a row that has to fit a phone's width whatever
-  // it holds. An option's `aria` is its full name when `label` is a short form.
-  let { options = [], value, onChange, label = "", size = "md", disabled = false, fill = false } = $props();
+  let { options = [], value, onChange, label = "", size = "md", disabled = false } = $props();
   let el = $state(null);
 
   const same = (a, b) => String(a ?? "") === String(b ?? "");
@@ -42,7 +38,7 @@
   }
 </script>
 
-<div class="seg {size}" class:fill role="radiogroup" aria-label={label || undefined} aria-disabled={disabled || undefined} bind:this={el}>
+<div class="seg {size}" role="radiogroup" aria-label={label || undefined} aria-disabled={disabled || undefined} bind:this={el}>
   {#each options as o (String(o.value))}
     {@const on = same(o.value, value)}
     <button
@@ -53,7 +49,6 @@
       class:on
       disabled={disabled || o.disabled}
       title={o.title}
-      aria-label={o.aria || undefined}
       onclick={() => !on && onChange?.(o.value)}
       onkeydown={onKey}>{o.label}</button
     >
@@ -72,18 +67,6 @@
   }
   .seg.sm {
     height: 28px;
-  }
-  /* Full width: each segment takes its label plus an equal share of what is
-     left, so short and long labels both breathe and nothing is cut. */
-  .seg.fill {
-    display: flex;
-    width: 100%;
-    min-width: 0;
-  }
-  .seg.fill button {
-    flex: 1 1 auto;
-    min-width: 0;
-    padding: 0 var(--sp-1);
   }
   button {
     display: grid;

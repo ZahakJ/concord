@@ -61,6 +61,7 @@
     isDMChannel,
     voiceMembersFor,
     jumpToChannel,
+    returnToInbox,
     openCallStage,
     memberByFpr,
     closeCallStage,
@@ -1476,6 +1477,8 @@
   function handleBack(App, canGoBack) {
     // Something is covering the screen: take the top one away.
     if (popLayer()) return;
+    // Sent here by the Inbox: back is the Inbox, where it was left.
+    if (returnToInbox()) return;
     // A forum post is a channel nested under its board; going "back" from one
     // means the board, exactly as ChatHeader's breadcrumb does on desktop.
     // Same fold the card, the breadcrumb and Escape perform, so back out of a
@@ -1508,6 +1511,7 @@
   });
   function webBackStep() {
     if (popLayer()) return true;
+    if (returnToInbox()) return true;
     const step = backStep({
       inPost: !!activeChannelObj?.parent,
       phoneChat: S.isMobile && !!S.activeChannelId && !S.drawerOpen,

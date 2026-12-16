@@ -45,6 +45,7 @@
     leaveGuildLabel,
     openGuildHub,
     openInbox,
+    returnToInbox,
     guildUnread,
     dmList,
     syncReading,
@@ -854,7 +855,7 @@
           <button
             class="icon-btn"
             aria-label={isDM ? "Back to messages" : "Back to channels"}
-            onclick={() => (S.drawerOpen = true)}
+            onclick={() => returnToInbox() || (S.drawerOpen = true)}
           >
             <Icon name="back" size={20} />
           </button>
