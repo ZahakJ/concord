@@ -1417,6 +1417,41 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.19 --------------------------------------------------------------
+  {
+    version: "0.69.19",
+    name: "linked-persona",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas] });
+      const dir = path.join(k.world.dir, "night-owls-export-linked");
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: ROOT, stdio: "ignore" });
+      for (const [file, look] of [["u1", "priya"], ["u2", "lina"]]) {
+        fs.writeFileSync(path.join(dir, "assets", "avatars", `${file}.png`), Buffer.from(avatarURI(look, 128).split(",")[1], "base64"));
+      }
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
+      await k.waitFor(async () => {
+        const st = await maya.rpc("ChronicleImportStatus", job);
+        if (st && !st.running && st.error) throw Object.assign(new Error(st.error), { fatal: true });
+        return st && !st.running && st.finished;
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      // The owner's own persona, linked in one tap (here by the same calls).
+      const info = await maya.rpc("ChronicleInfo", g.id);
+      const ada = (await maya.rpc("ChronicleAuthors", g.id, "", 50)).find((x) => x.name === "Ada");
+      const res = await maya.rpc("ChronicleLinkClaim", g.id, info.id, ada.index, "");
+      await maya.rpc("ChronicleLinkConfirm", g.id, maya.fingerprint, res.claimId, "self", "", "");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        const row = m.page.locator(".msg.arc", { has: m.page.getByTestId("arc-imported-as") }).first();
+        await row.waitFor({ timeout: 30000 });
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "linked-persona", row, { pad: 8, settle: 900 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
