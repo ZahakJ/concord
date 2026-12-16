@@ -439,6 +439,93 @@ func TestLinkCheckAutoConfirm(t *testing.T) {
 	}
 }
 
+// A bridge the owner replaced decides nothing afterwards: the map and the
+// check it sent while in force stand for nothing once the policy names
+// another bridge, and its high sequence does not shut the new bridge out.
+func TestFormerBridgeMapAndCheckDoNotStand(t *testing.T) {
+	c := newMirrorCast(t)
+	c.personaEverywhere(t, c.pidAlice, "alice on discord")
+	c.propose(t, c.bridge.Fingerprint(), c.proposal(1, true))
+	if _, err := c.o.MirrorAuthorsApply(mpGuild); err != nil {
+		t.Fatal(err)
+	}
+	c.carry(t)
+	res, err := c.a.ChronicleLinkClaim(mpGuild, c.chronID(), 0, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Service{c.o, c.b} {
+		if !s.ingestLinkClaim(mpGuild, mpClaimRaw(t, c.a, res.ClaimID)) {
+			t.Fatal("claim refused")
+		}
+	}
+	post := mgSpace + "/" + mpChannel + "/1300000000000099997"
+	if n := c.b.MirrorLinkCodes(mpGuild, LinkCodeInput{Net: "discord", Pid: c.pidAlice, Post: post, Text: "CONCORD-LINK " + res.Code}); n != 1 {
+		t.Fatal("no check")
+	}
+	check := c.b.sentChecks(mpGuild)[res.ClaimID]
+	c.o.applyLinkCheckMeta(mpGuild, c.bridge.Fingerprint(), guildMeta{LinkCheck: check})
+	if c.o.checkFor(mpGuild, res.ClaimID) == nil {
+		t.Fatal("the check of the bridge in force was not kept")
+	}
+	// The old bridge's last word: another map, at the highest sequence.
+	last := c.proposal(maxBridgeSeq, true)
+	last.Map = []PersonaMapEntry{{Author: 0, Pid: c.pidAlice}, {Author: 1, Pid: c.pidNew}}
+	c.propose(t, c.bridge.Fingerprint(), last)
+	if p, ok := c.o.heldPersonaMap(mpGuild); !ok || p.Seq != maxBridgeSeq {
+		t.Fatal("the map of the bridge in force was not kept")
+	}
+
+	// The owner names another bridge, and it runs here.
+	next := mustID(t)
+	pol := BridgePolicy{
+		V: 1, Guild: mpGuild, Seq: 2, Bridge: next.PublicKey(), Net: "discord",
+		Space: mgSpace, SpaceName: "Benzene", State: "on",
+		Rooms: []BridgeRoom{{Channel: mpRoom, Remote: mpChannel, Mode: "mirror", Since: 1797120400}},
+		Auto:  "ask", Signer: c.owner.Fingerprint(), SignerKey: c.owner.PublicKey(),
+	}
+	if ok, err := c.o.ingestBridgePolicy(mpGuild, signPolicy(t, c.owner, pol)); !ok || err != nil {
+		t.Fatalf("policy refused: %v", err)
+	}
+	c.o.SetHostedBridge(mpGuild, next.Fingerprint())
+
+	if _, ok := c.o.heldPersonaMap(mpGuild); ok {
+		t.Fatal("the former bridge's map still stands")
+	}
+	if n, err := c.o.adoptMirrorAuthors(mpGuild); err != nil || n != 0 {
+		t.Fatalf("the former bridge's map was adopted: %d changes, %v", n, err)
+	}
+	if v := c.o.guildLinkView(mpGuild); v.Personas[c.pidAlice] != 0 || v.Personas[c.pidBob] != 1 {
+		t.Fatalf("the table changed: %v", v.Personas)
+	}
+	if c.o.checkFor(mpGuild, res.ClaimID) != nil {
+		t.Fatal("the former bridge's check still stands")
+	}
+	if err := c.o.ChronicleLinkConfirm(mpGuild, c.alice.Fingerprint(), res.ClaimID, basisBot, "", ""); err == nil {
+		t.Fatal("confirmed on a former bridge's check")
+	}
+	if err := c.o.SetMirrorAutoConfirm(mpGuild, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, linked := c.o.guildLinkView(mpGuild).Links[0]; linked {
+		t.Fatal("auto-confirm linked on a former bridge's check")
+	}
+	// The former bridge, still a member, sends again: nothing is kept.
+	c.propose(t, c.bridge.Fingerprint(), last)
+	c.o.applyLinkCheckMeta(mpGuild, c.bridge.Fingerprint(), guildMeta{LinkCheck: check})
+	if _, ok := c.o.heldPersonaMap(mpGuild); ok {
+		t.Fatal("a former bridge's map was kept")
+	}
+	if c.o.checkFor(mpGuild, res.ClaimID) != nil {
+		t.Fatal("a former bridge's check was kept")
+	}
+	// The new bridge's first map, at a low sequence, is taken.
+	c.propose(t, next.Fingerprint(), c.proposal(1, true))
+	if p, ok := c.o.heldPersonaMap(mpGuild); !ok || p.Seq != 1 {
+		t.Fatal("the new bridge's map was shut out by the former bridge's sequence")
+	}
+}
+
 // The link helpers of chronlink_test.go are for guild "g1", which is no
 // entity id a bridge policy can name; these are the same for mpGuild.
 

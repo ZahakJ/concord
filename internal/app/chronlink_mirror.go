@@ -208,24 +208,45 @@ func (s *Service) applyPersonaMapMeta(guildID, actor string, m guildMeta) {
 	if !ok || chronID != p.Chronicle || !validPersonaMap(p, guildID, len(man.Authors)) {
 		return
 	}
+	// The sequence orders one bridge's proposals. A map held from a bridge
+	// no longer in force is not held at all (heldPersonaMap), so a former
+	// bridge's high number cannot shut out its successor.
 	if cur, ok := s.heldPersonaMap(guildID); ok && cur.Chronicle == p.Chronicle && cur.Seq >= p.Seq {
 		return
 	}
-	if err := s.store.SetSetting(personaMapSetting(guildID), string(m.PersonaMap)); err != nil {
+	held, err := json.Marshal(heldMap{By: actor, Map: m.PersonaMap})
+	if err != nil {
+		return
+	}
+	if err := s.store.SetSetting(personaMapSetting(guildID), string(held)); err != nil {
 		return
 	}
 	s.scheduleMirrorAdopt(guildID)
 	s.emitGuildUpdate()
 }
 
-// heldPersonaMap is the bridge's latest proposal this device keeps.
+// heldMap is a proposal as the owner's device keeps it: with the account
+// that sent it, which the group authenticated.
+type heldMap struct {
+	By  string          `json:"by"`
+	Map json.RawMessage `json:"map"`
+}
+
+// heldPersonaMap is the latest proposal this device keeps from the bridge in
+// force. One a former bridge sent stands for nothing: it is neither adopted
+// nor compared against, whatever the policy names now.
 func (s *Service) heldPersonaMap(guildID string) (PersonaMap, bool) {
 	raw, err := s.store.GetSetting(personaMapSetting(guildID))
 	if err != nil || raw == "" {
 		return PersonaMap{}, false
 	}
+	var h heldMap
 	var p PersonaMap
-	if json.Unmarshal([]byte(raw), &p) != nil {
+	if json.Unmarshal([]byte(raw), &h) != nil || h.By == "" || json.Unmarshal(h.Map, &p) != nil {
+		return PersonaMap{}, false
+	}
+	pol := s.bridgePolicy(guildID, p.Net)
+	if pol == nil || fingerprintOfKey(pol.Bridge) != h.By {
 		return PersonaMap{}, false
 	}
 	return p, true
