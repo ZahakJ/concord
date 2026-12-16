@@ -110,6 +110,12 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleLinkRemove` | `call` |
 | `ChronicleLinks` | `call` |
 | `ChronicleLinkSetLook` | `call` |
+| `ChronicleLinkSetLive` | `call` |
+| `ChronicleLinkLiveIntent` | `call` |
+| `MirrorAuthors` | `call` |
+| `MirrorAuthorsApply` | `call` |
+| `MirrorRehome` | `call` |
+| `SetMirrorAutoConfirm` | `call` |
 | `ChronicleLinkUndoLook` | `call` |
 | `ChronicleLinkUseLook` | `call` |
 | `ChronicleLinkWithdraw` | `call` |
