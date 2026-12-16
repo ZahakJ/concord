@@ -519,16 +519,22 @@ as it will look, with two ticks.
   preview says so: *"This changes your picture in every guild and
   conversation."*
 
-**Apply** takes the picture only if it is the one the preview showed: the
-page sends back the preview's hash, and Apply refuses when the picture it
+**Apply…** does not apply. It opens a confirmation: the profile now and the
+profile after, side by side (name and picture, and where the name goes),
+and **Use them** or **Back**. Nothing is written before that second tap.
+There is no Undo; it was dropped on 16 December 2026 in favour of asking
+first. The picture it replaces is kept in the member's **past pictures**
+(Settings, Your profile), on that device only and never published, so going
+back is a tap there; the name is the member's to type again.
+
+The apply takes the picture only if it is the one the preview showed: the
+page sends back the preview's hash, and the core refuses when the picture it
 reads then differs (a new edition may name another). It makes an ordinary
-profile change, signed and announced like any other, and it is not a link to the archive: later edits to the archive or to
-the link do not follow into the profile, and unlinking does not undo it. The
-previous name and picture are kept locally for one **Undo** until the next
-profile edit (any change of the profile's edit stamp, or, for the nickname,
-any change of the nickname, ends it). Undo restores before it clears: a part
-it cannot put back (the guild was left) keeps its Undo. Banner, bio, colours and frame are never touched; a Discord
-export carries no bio, so there is none to offer.
+profile change, signed and announced like any other, and it is not a link to
+the archive: later edits to the archive or to the link do not follow into
+the profile, and unlinking does not undo it. Banner, bio, status, colours and
+frame are never touched; a Discord export carries no bio and no status, so
+there is none to offer.
 
 Which picture. The archive carries a portrait redrawn to at most 64 pixels
 and 2 KiB, which is soft at card size. Three sources, best first:
@@ -754,8 +760,9 @@ peer's archived and mirrored rows follow; the member leaves the guild and the
 rows revert.
 
 **Slice 3. Use this name and picture** (2.9). The preview and apply; the
-owner's `picture` attachment at confirm time and for existing links; one
-Undo. *Tests:* apply is an ordinary profile record and nothing else is
+owner's `picture` attachment at confirm time and for existing links; since
+16 December 2026, a before-and-after confirmation in place of the one Undo,
+with the replaced picture kept in the device's past pictures. *Tests:* apply is an ordinary profile record and nothing else is
 written; nickname-only leaves the profile untouched; a hostile `picture`
 (oversized, wrong type, with metadata) is refused or cleaned before preview;
 no picture is ever attached for an unlinked persona.

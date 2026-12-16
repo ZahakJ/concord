@@ -1073,8 +1073,6 @@ export const api = {
   // pictureHash is the preview's: the core refuses a picture other than the one shown.
   chronicleLinkUseLook: (guildID, author, where, picture, pictureHash) =>
     call("ChronicleLinkUseLook", guildID, author, where, picture, pictureHash || ""),
-  chronicleLinkLookUndoable: () => call("ChronicleLinkLookUndoable"),
-  chronicleLinkUndoLook: () => call("ChronicleLinkUndoLook"),
   chronicleLocateExport: (guildID, dir) => call("ChronicleLocateExport", guildID, dir),
   chronicleLocatedExport: (guildID) => call("ChronicleLocatedExport", guildID),
 };

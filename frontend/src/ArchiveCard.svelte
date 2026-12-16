@@ -144,22 +144,9 @@
     S.modal = { kind: "migration", guildId: S.activeGuildId, confirm: { member: q.member, claimId: q.claimId } };
   }
 
-  // 2.9: the one Undo, while it is good, for this persona.
-  const canUndo = $derived(!!S.chronUndo && S.chronUndo.guild === S.activeGuildId && S.chronUndo.author === authorIx);
+  // 2.9: Use this name and picture, confirmed in its own sheet.
   function useLook() {
     S.modal = { kind: "chronLook", guildId: S.activeGuildId, author: authorIx };
-  }
-  async function undoLook() {
-    busy = true;
-    try {
-      await api.chronicleLinkUndoLook();
-      await refreshChronLinks();
-      flash("Put back your name and picture", "success");
-    } catch (err) {
-      flash(err);
-    } finally {
-      busy = false;
-    }
   }
 
   function openProfile(e) {
@@ -200,9 +187,6 @@
         {/if}
         {#if cs.state === "linkedMe"}
           <button type="button" class="quiet sm" disabled={busy} onclick={useLook} data-testid="arc-use-look"><Icon name="user" size={12} /> Use this name and picture</button>
-          {#if canUndo}
-            <button type="button" class="quiet sm" disabled={busy} onclick={undoLook} data-testid="arc-undo-look">Undo</button>
-          {/if}
           <button type="button" class="ghost danger sm" disabled={busy} onclick={() => withdraw(cs.link.evidence, true)}>Leave this persona</button>
         {/if}
         {#if isOwner}

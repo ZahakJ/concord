@@ -3585,24 +3585,6 @@ func (b *Bridge) ChronicleLinkUseLook(guildID string, author int, where string, 
 	return svc.ChronicleLinkUseLook(guildID, author, where, picture, pictureHash)
 }
 
-// ChronicleLinkLookUndoable reports the one Undo, if still good.
-func (b *Bridge) ChronicleLinkLookUndoable() (appsvc.LinkLookUndoView, error) {
-	svc, err := b.service()
-	if err != nil {
-		return appsvc.LinkLookUndoView{Author: -1}, err
-	}
-	return svc.ChronicleLinkLookUndoable(), nil
-}
-
-// ChronicleLinkUndoLook puts back the name and picture Apply replaced.
-func (b *Bridge) ChronicleLinkUndoLook() error {
-	svc, err := b.service()
-	if err != nil {
-		return err
-	}
-	return svc.ChronicleLinkUndoLook()
-}
-
 // ChronicleLinkQueue is the owner's pending claims.
 func (b *Bridge) ChronicleLinkQueue(guildID string) ([]appsvc.LinkRequestView, error) {
 	svc, err := b.service()
@@ -5824,10 +5806,6 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleLinkLookPreview(argStr(args, 0), argInt(args, 1))
 	case "ChronicleLinkUseLook":
 		return nil, b.ChronicleLinkUseLook(argStr(args, 0), argInt(args, 1), argStr(args, 2), argBool(args, 3), argStr(args, 4))
-	case "ChronicleLinkLookUndoable":
-		return b.ChronicleLinkLookUndoable()
-	case "ChronicleLinkUndoLook":
-		return nil, b.ChronicleLinkUndoLook()
 	case "ChronicleLinkQueue":
 		return b.ChronicleLinkQueue(argStr(args, 0))
 	case "ChronicleLinkConfirm":

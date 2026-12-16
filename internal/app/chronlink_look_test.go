@@ -564,20 +564,8 @@ func TestChronLinkUseLookIsAnOrdinaryProfileChange(t *testing.T) {
 	if c.a.SelfProfile().Name != persona {
 		t.Fatal("the unlink followed into the profile")
 	}
-	// One Undo.
-	if u := c.a.ChronicleLinkLookUndoable(); !u.Available || u.Guild != "g1" || u.Author != 0 {
-		t.Fatalf("undo: %+v", u)
-	}
-	if err := c.a.ChronicleLinkUndoLook(); err != nil {
-		t.Fatal(err)
-	}
-	back := c.a.SelfProfile()
-	if back.Name != "Alice" || back.Avatar != before.Avatar {
-		t.Fatalf("undo restored %q", back.Name)
-	}
-	if err := c.a.ChronicleLinkUndoLook(); err == nil {
-		t.Fatal("a second Undo")
-	}
+	// No Undo.
+	_ = before
 }
 
 func TestChronLinkUseLookNicknameOnly(t *testing.T) {
@@ -594,14 +582,6 @@ func TestChronLinkUseLookNicknameOnly(t *testing.T) {
 	}
 	if c.a.NickOf("g1", c.alice.Fingerprint()) != m.Authors[0].Name {
 		t.Fatal("the nickname was not set")
-	}
-	// A later profile edit ends the Undo.
-	_ = c.a.setOwnNameAvatar(ptr("Alice B"), nil)
-	if c.a.ChronicleLinkLookUndoable().Available {
-		t.Fatal("the Undo outlived the next profile edit")
-	}
-	if err := c.a.ChronicleLinkUndoLook(); err == nil {
-		t.Fatal("undo after an edit")
 	}
 	// Refusals: not linked, nothing chosen, no picture.
 	if err := c.b.ChronicleLinkUseLook("g1", 0, "profile", false, ""); err == nil {
@@ -702,35 +682,6 @@ func TestChronLinkUseLookNeedsThePreviewedPicture(t *testing.T) {
 	}
 	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, pvHash(t, c.a)); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Undo restores before it clears, and keeps what it could not restore.
-func TestChronLinkUndoKeepsWhatFailed(t *testing.T) {
-	c, _ := pictureCast(t)
-	_ = c.a.setOwnNameAvatar(ptr("Alice"), nil)
-	before := c.a.selfProfileFields().Avatar
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "guild", true, pvHash(t, c.a)); err != nil {
-		t.Fatal(err)
-	}
-	// The guild goes away under the nickname: its part cannot be put back.
-	g := c.a.guilds["g1"]
-	delete(c.a.guilds, "g1")
-	if err := c.a.ChronicleLinkUndoLook(); err == nil {
-		t.Fatal("a partial Undo reported success")
-	}
-	if c.a.selfProfileFields().Avatar != before {
-		t.Fatal("the picture was not put back")
-	}
-	if u := c.a.ChronicleLinkLookUndoable(); !u.Available {
-		t.Fatal("the Undo for the nickname was lost")
-	}
-	c.a.guilds["g1"] = g
-	if err := c.a.ChronicleLinkUndoLook(); err != nil {
-		t.Fatal(err)
-	}
-	if c.a.NickOf("g1", c.alice.Fingerprint()) != "" || c.a.ChronicleLinkLookUndoable().Available {
-		t.Fatal("the rest was not undone")
 	}
 }
 
