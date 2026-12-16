@@ -3,7 +3,10 @@
 // no post and no Confirm step: This is me on the card signs his claim and
 // confirms it on basis self together. The link shows on his card at once,
 // reaches a member as "Linked by Alice to themselves", and leaves nothing
-// waiting in Link requests. A member, on the same card, is pointed at the
+// waiting in Link requests. From then on Ada's rows draw Alice's live name
+// and picture with "imported as Ada" beside them, with no switch to turn
+// on, and the name opens Alice's own profile card with its "Imported as Ada"
+// section. A member, on the same card, is pointed at the
 // personal invite and offered the code flow only behind a quiet link.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -57,11 +60,33 @@ test("the owner claims his own archived persona in one tap, and the link shows",
   assert.equal(links[0].member, alice.fingerprint, "to Alice");
   assert.equal(((await alice.rpc("ChronicleLinkQueue", g.id)) || []).length, 0, "nothing waits in Link requests");
 
+  step("Ada's rows now draw Alice, and open Alice's profile card");
+  await a.page.locator(".arc-card-x").click().catch(() => {});
+  const adaRow = a.page.locator(".msg.arc", { has: a.page.getByTestId("arc-imported-as") }).first();
+  await adaRow.waitFor({ timeout: 15000 });
+  assert.equal((await adaRow.getByTestId("arc-imported-as").innerText()).trim(), "· imported as Ada", "the archive's name stays on the row");
+  assert.equal((await adaRow.locator(".arc-sender").innerText()).trim(), "Alice", "the row draws Alice's live name");
+  assert.ok(links[0].look, "drawn as the member with no record of hers");
+  await adaRow.locator(".arc-sender").click();
+  const section = a.page.getByTestId("persona-section");
+  await section.waitFor({ timeout: 10000 });
+  assert.ok(/Imported as Ada/.test(await section.innerText()), "her profile card carries Imported as Ada");
+  assert.equal(await a.page.locator(".arc-card").count(), 0, "no archive card for her linked persona");
+  for (const id of ["persona-use-look", "persona-leave", "persona-unlink"]) {
+    assert.equal(await section.getByTestId(id).count(), 1, `${id} is on her card`);
+  }
+  await a.page.waitForTimeout(500); // the card's entrance
+  await shot(a, "owner profile card imported as dark desktop");
+  await a.page.keyboard.press("Escape");
+
   step("Bashir reads the same link, and his own way in is the personal invite");
   await waitFor(async () => (await bashir.rpc("ChronicleLinks", g.id))?.[0]?.basis === "self", { timeout: 60000, message: "Bashir to receive the link" });
   const b = await bashir.open({ viewport: "phone", prefs: { theme: "light" } });
   await b.openChannel("general", "Benzene");
   await b.page.locator(".arc-linkmark").first().waitFor({ timeout: 30000 });
+  await waitFor(async () => (await b.page.locator(".msg.arc .arc-sender", { hasText: "Alice" }).count()) > 0, {
+    timeout: 30000, message: "Bashir to see Ada's rows drawn as Alice",
+  });
   await b.page.locator(".arc-sender", { hasText: "Grace" }).first().click();
   const gcard = b.page.locator(".arc-card", { has: b.page.locator(".pname", { hasText: "Grace" }) }).first();
   await gcard.waitFor();

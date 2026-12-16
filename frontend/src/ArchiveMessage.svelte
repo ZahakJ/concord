@@ -38,7 +38,7 @@
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
   import { splitPlaceholders, archiveToken } from "./lib/chronicle.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild, archiveFace, appLocale } from "./lib/state.svelte.js";
+  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild, archiveFace, appLocale, openProfilePopover } from "./lib/state.svelte.js";
   import { linkLine, lineText } from "./lib/chronlink.js";
   import { reactionImage } from "./lib/customemoji.js";
   import { longpress } from "./lib/touch.js";
@@ -137,6 +137,13 @@
   // The face the row draws: the archive's, or the member's current look when
   // they chose it (2.10). importedAs keeps the archive's name on the row.
   const face = $derived(archiveFace(m.authorIx ?? -1, m.author, m.avatar));
+  // A persona drawn as its member (2.10) opens the member's own profile card,
+  // where "Imported as …" holds the link and its controls (2.6). The archive
+  // card is for a persona no member is drawn as.
+  function openFace(e) {
+    if (link?.look) openProfilePopover(link.member, e.currentTarget);
+    else card = !card;
+  }
   const linkTitle = $derived.by(() => {
     if (!link) return "";
     const g = activeGuild();
@@ -176,7 +183,7 @@
       <!-- The face opens the same card as the name: it is where a click on
            a person goes everywhere else in the app. -->
       <button type="button" class="arc-face" aria-label="{m.author || 'unknown'} in the imported archive"
-        aria-expanded={card} onclick={() => (card = !card)}>
+        aria-expanded={card} onclick={openFace}>
         <Avatar
           name={face.name || "?"}
           image={face.image}
@@ -193,7 +200,7 @@
     {#if first}
       <div class="msg-head">
         <button type="button" class="sender arc-sender" style:color={nameColor || null}
-          aria-expanded={card} onclick={() => (card = !card)}>{face.name}</button>
+          aria-expanded={card} onclick={openFace}>{face.name}</button>
         {#if face.importedAs}
           <!-- The archive's name, always on the row, in plain text (2.10). -->
           <span class="imported-as" data-testid="arc-imported-as">· imported as {face.importedAs}</span>
@@ -203,7 +210,7 @@
           <!-- The link mark: the persona is linked to a member. Its title is
                the link line, basis and all; the card says the rest. -->
           <button type="button" class="arc-linkmark" class:mine={linkMine} title={linkTitle}
-            aria-label={linkMine ? "Linked to you. " + linkTitle : linkTitle} onclick={() => (card = !card)}>
+            aria-label={linkMine ? "Linked to you. " + linkTitle : linkTitle} onclick={openFace}>
             <Icon name="link" size={11} />{#if linkMine}<span>you</span>{/if}
           </button>
           {#if link.unconfirmed}<UnconfirmedMark compact persona={m.author || ""} />{/if}
