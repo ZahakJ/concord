@@ -2523,6 +2523,11 @@ export function openInbox({ tab = false } = {}) {
 export async function jumpToInboxEntry(entry) {
   if (!entry?.channelId) return;
   S.modal = null;
+  // On a phone the conversation may be the active one and still not on screen
+  // (Home is showing over it). jumpToMessage only opens a channel it has to
+  // switch to, so an entry in the channel you last had open used to land on
+  // the channel list.
+  if (S.isMobile) S.drawerOpen = false;
   await jumpToMessage(entry.channelId, entry.messageId);
 }
 
@@ -2630,6 +2635,8 @@ function publishCatchUps() {
     out.push({
       guildId: g.id,
       guildName: g.name,
+      // When the summary was taken: the Inbox orders a guild's group by it.
+      at: t.atMs,
       digest: t.digest,
       seen: digestKeys(t.digest).filter((k) => t.seen.has(k)),
     });
@@ -2664,9 +2671,12 @@ export async function openCatchUpChannel(guildId, channelId) {
   await jumpToChannel(channelId);
 }
 
-// openCatchUpEntry: a highlight, landed on like any other Inbox row.
+// openCatchUpEntry: a highlight, landed on like any other Inbox row. Landing
+// on it is also a visit to its channel: the Inbox draws no chip for a channel
+// whose message is already a row, so this is how that channel gets visited.
 export async function openCatchUpEntry(guildId, entry) {
   visitCatchUp(guildId, `m:${entry.messageId}`);
+  if (entry.channelId) visitCatchUp(guildId, `c:${entry.channelId}`);
   await jumpToInboxEntry(entry);
 }
 
