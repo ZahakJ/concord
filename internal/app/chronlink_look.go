@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/store"
@@ -27,8 +28,10 @@ const (
 	// carries that evidence under that key (pruneLinkLooks): what an account
 	// holds is bounded by its living links, which the reserve of 2.2 check 8
 	// keeps under 16.
-	maxLinkLooksPerAccount = maxLinkUnlinksPerAccount
-	maxLinkLooksPerGuild   = maxLinkUnlinksPerGuild
+	// Twice the unlinks': each piece of evidence may hold a look and a
+	// live record (chronlink_live.go).
+	maxLinkLooksPerAccount = 2 * maxLinkUnlinksPerAccount
+	maxLinkLooksPerGuild   = 2 * maxLinkUnlinksPerGuild
 	// The table's look policy: "archive" makes every client draw archive
 	// names. It is the only value the owner's client writes; any value at
 	// all reads as archive (linkTable.lookArchive), so no value turns the
@@ -45,7 +48,13 @@ type linkLook struct {
 	Evidence string `json:"evidence"`
 	Look     bool   `json:"look"`
 	N        uint64 `json:"n"`
-	Sig      []byte `json:"sig"`
+	// Live: this is the member's live consent of DISCORD-BRIDGE 8.5, not a
+	// look: Look then says whether the link covers what that Discord
+	// account posts through the mirror from now on. Signed under its own
+	// domain, so a build that predates it reads it as a look whose
+	// signature fails, and drops it.
+	Live bool   `json:"live,omitempty"`
+	Sig  []byte `json:"sig"`
 }
 
 // lookSigningBytes is the signed string: domain, guild id, account pubkey,
@@ -62,7 +71,19 @@ func lookSigningBytes(guildID string, key []byte, kind string, evidence []byte, 
 }
 
 func (l linkLook) signingBytes() []byte {
+	if l.Live {
+		return liveSigningBytes(l.Guild, l.Key, l.Kind, evidenceBytes(l.Kind, l.Evidence), l.Look, l.N)
+	}
 	return lookSigningBytes(l.Guild, l.Key, l.Kind, evidenceBytes(l.Kind, l.Evidence), l.Look, l.N)
+}
+
+// storeKind is the kind a record is kept under: a live record beside the
+// look of the same evidence, never in its place.
+func (l linkLook) storeKind() string {
+	if l.Live {
+		return liveKindPrefix + l.Kind
+	}
+	return l.Kind
 }
 
 func decodeLinkLook(raw []byte) (linkLook, error) {
@@ -114,7 +135,7 @@ func (s *Service) ingestLinkLook(guildID string, raw []byte) bool {
 	if !s.evidenceHeld(guildID, fpr, l.Kind, l.Evidence) {
 		return false
 	}
-	ok, err := s.store.SaveLinkLook(store.LinkLookRow{GuildID: guildID, KeyFpr: fpr, Kind: l.Kind, Evidence: l.Evidence,
+	ok, err := s.store.SaveLinkLook(store.LinkLookRow{GuildID: guildID, KeyFpr: fpr, Kind: l.storeKind(), Evidence: l.Evidence,
 		N: l.N, Look: l.Look, Raw: raw}, maxLinkLooksPerAccount, maxLinkLooksPerGuild)
 	if err != nil || !ok {
 		return false
@@ -137,7 +158,7 @@ func (s *Service) pruneLinkLooks(guildID string) {
 	}
 	dropped := false
 	for _, r := range rows {
-		if !s.evidenceHeld(guildID, r.KeyFpr, r.Kind, r.Evidence) {
+		if !s.evidenceHeld(guildID, r.KeyFpr, strings.TrimPrefix(r.Kind, liveKindPrefix), r.Evidence) {
 			_ = s.store.DropLinkLook(guildID, r.KeyFpr, r.Kind, r.Evidence)
 			dropped = true
 		}

@@ -312,6 +312,14 @@ type MirrorView struct {
 	// Tally is the count of each reaction on the remote (3.4), drawn beside
 	// the reactions of members here.
 	Tally map[string]int `json:"tally,omitempty"`
+	// Author is the archive author the owner's table says this persona is
+	// (DISCORD-BRIDGE 15.2): the row is drawn as that author's, with Name
+	// and Avatar the author's, and Remote the persona's own name on Discord
+	// now. Link is the author's link, present only when its member chose
+	// to have live rows shown as linked (8.5).
+	Author *int               `json:"author,omitempty"`
+	Remote string             `json:"remote,omitempty"`
+	Link   *ChronicleLinkView `json:"link,omitempty"`
 }
 
 // MirrorRole is a persona's display role, resolved against the guild's roles.
@@ -389,6 +397,11 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 	now := time.Now()
 	out := make(map[string]*MirrorView, len(cands))
 	personas := map[string]*Persona{}
+	type linkContext struct {
+		v     linkView
+		looks lookIndex
+	}
+	linkCtx := map[string]linkContext{}
 	for _, c := range cands {
 		raw := []byte(c.m.Origin)
 		if need[c.m.ID] {
@@ -431,6 +444,28 @@ func (s *Service) MirrorViews(msgs []domain.Message) map[string]*MirrorView {
 		if per != nil {
 			v.Name, v.Avatar, v.Bot, v.Gone = per.Name, per.Avatar, per.Bot, per.Gone
 			v.Roles = s.mirrorRoles(c.guildID, per.Roles)
+		}
+		// The archive author this persona is, by the owner's table (15.3):
+		// drawn by that author's name and portrait, and linked as the
+		// author's archived rows are only with the member's live consent.
+		lc, seen := linkCtx[c.guildID]
+		if !seen {
+			lc.v = s.guildLinkView(c.guildID)
+			if len(lc.v.Personas) > 0 {
+				lc.looks = s.guildLooks(c.guildID)
+			}
+			linkCtx[c.guildID] = lc
+		}
+		if ix, a, ok := lc.v.mirrorAuthorFor(v.Pid); ok {
+			v.Remote, v.Name = v.Name, a.Name
+			if a.Avatar != "" {
+				v.Avatar = a.Avatar
+			}
+			author := ix
+			v.Author = &author
+			if l, ok := lc.v.Links[ix]; ok && s.liveDrawn(c.guildID, lc.v, l, lc.looks) {
+				v.Link = s.linkViewFor(c.guildID, chronicleManifest{Authors: lc.v.Authors}, lc.v, l, lc.looks)
+			}
 		}
 		out[c.m.ID] = v
 	}

@@ -75,6 +75,11 @@ type Event struct {
 	HasState bool
 	Counts   map[string]int
 	Pinned   bool
+	// Person: the network says a person wrote this, as a new message: on
+	// Discord no webhook, no bot, no system author, a default message or a
+	// reply. Only such a message can carry a link code the bridge checks
+	// (DISCORD-BRIDGE 15.5).
+	Person bool
 }
 
 // MsgState is a remote message's state that is not its text: the count of
@@ -171,6 +176,10 @@ type Adapter interface {
 	// after every one written before it: where a room mirrored from a
 	// moment starts, and where a re-check of the last days begins (4.5).
 	CursorAt(t time.Time) Cursor
+	// MessageAuthor asks for one message and reports who wrote it. ok is
+	// false when the network answers that it does not exist or may not be
+	// read; an error is anything else (DISCORD-BRIDGE 15.2).
+	MessageAuthor(ctx context.Context, room RoomID, id string) (a Author, ok bool, err error)
 	// Gone asks for one message and reports true only when the network
 	// answers that it does not exist. Any other answer, an error included,
 	// is not proof of a delete (review 25, G1).

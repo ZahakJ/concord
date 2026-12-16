@@ -370,8 +370,12 @@ type linkTable struct {
 	Links         []linkEntry   `json:"links"`
 	Declined      []linkDecline `json:"declined,omitempty"`
 	Look          string        `json:"look,omitempty"`
-	Signer        string        `json:"signer"`
-	SignerKey     []byte        `json:"signerKey"`
+	// Personas and MirrorAuthors are the mirror's correspondence
+	// (DISCORD-BRIDGE 15.2, chronlink_mirror.go).
+	Personas      []linkPersona  `json:"personas,omitempty"`
+	MirrorAuthors []mirrorAuthor `json:"mirrorAuthors,omitempty"`
+	Signer        string         `json:"signer"`
+	SignerKey     []byte         `json:"signerKey"`
 }
 
 // linkDecline is one claim the owner turned down: the claimant's account
@@ -473,7 +477,8 @@ func decodeLinkTable(raw []byte) (linkTable, error) {
 	if t.DiscordServer != "" && !discordIDRe.MatchString(t.DiscordServer) {
 		return linkTable{}, errors.New("app: link table failed validation")
 	}
-	if len(t.Links) > maxChronicleAuthors || len(t.Declined) > maxLinkDeclined {
+	if len(t.Links) > maxChronicleAuthors+maxMirrorAuthors || len(t.Declined) > maxLinkDeclined ||
+		len(t.Personas) > maxChronicleAuthors || len(t.MirrorAuthors) > maxMirrorAuthors {
 		return linkTable{}, errors.New("app: link table over its caps")
 	}
 	for _, d := range t.Declined {
@@ -544,6 +549,11 @@ func handShapeOK(ev linkEvidence, selfLink bool) bool {
 		}
 	case basisWord:
 		if selfLink || ev.Post != "" {
+			return false
+		}
+	case basisBot:
+		// Checked by the mirror (DISCORD-BRIDGE 15.5): always with the post.
+		if selfLink || !linkPostRe.MatchString(ev.Post) {
 			return false
 		}
 	default:
@@ -632,6 +642,10 @@ type linkView struct {
 	Conflicts map[int]bool
 	Named     map[string]bool
 	Declined  map[string]bool
+	// Authors is the archive's authors and the table's mirror authors after
+	// them; Personas maps a mirrored persona to one of them (15.2).
+	Authors  []chronicleAuthor
+	Personas map[string]int
 }
 
 // linkViewCache keeps the last view per guild: checking every entry's
@@ -700,6 +714,9 @@ func (s *Service) guildLinkView(guildID string) linkView {
 				}
 			}
 			if t.Chronicle == chronID {
+				extras, byPid := t.mirrorIndex(len(m.Authors))
+				m = withMirrorAuthors(m, extras)
+				v.Authors, v.Personas = m.Authors, byPid
 				resolveLinks(&v, guildID, t, m, s.unlinkedSet(guildID))
 			}
 		}
@@ -880,6 +897,9 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	}
 	// Look records live only as long as their evidence is in the table.
 	s.pruneLinkLooks(guildID)
+	// A link of the viewer's just confirmed: sign the live choice the claim
+	// sheet held for it (chronlink_live.go).
+	go s.flushLiveIntents(guildID)
 	return true
 }
 
@@ -919,6 +939,9 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 		return errClaimNotSeated
 	}
 	m, ok := s.chronicleByID(guildID, c.Chronicle)
+	if lm, id, has := s.linkChronicle(guildID); ok && has && id == c.Chronicle {
+		m = lm // the current archive: its mirror authors are claimable too (15.4)
+	}
 	if !ok || c.Author >= len(m.Authors) {
 		return errClaimAuthor
 	}
@@ -1315,6 +1338,9 @@ type ChronicleLinkView struct {
 	LookOff bool `json:"lookOff,omitempty"`
 	// Picture: the owner attached the full-size picture to this link (2.9).
 	Picture bool `json:"picture,omitempty"`
+	// LiveChosen is the member's own live choice (DISCORD-BRIDGE 8.5), sent
+	// to that member only.
+	LiveChosen bool `json:"liveChosen,omitempty"`
 	// Kind is the evidence the link is shown by: hand or invite. Basis is
 	// "invite" for an invite.
 	Kind string `json:"kind"`
@@ -1346,6 +1372,7 @@ func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l
 	}
 	if l.KeyFpr == s.id.Fingerprint() {
 		out.LookChosen = looks[l.KeyFpr+"|"+l.Evidence.Kind+"|"+l.Evidence.ID]
+		out.LiveChosen = liveOn(looks, l)
 	}
 	return out
 }
@@ -1354,7 +1381,7 @@ func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l
 // alphabetically, with each one's link.
 func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]ChronicleAuthorView, error) {
 	out := []ChronicleAuthorView{}
-	m, _, ok := s.guildChronicle(guildID)
+	m, _, ok := s.linkChronicle(guildID)
 	if !ok {
 		return out, nil
 	}
@@ -1392,7 +1419,7 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 // and the owner are shown those.
 func (s *Service) ChronicleLinks(guildID string) ([]ChronicleLinkView, error) {
 	out := []ChronicleLinkView{}
-	m, _, ok := s.guildChronicle(guildID)
+	m, _, ok := s.linkChronicle(guildID)
 	if !ok {
 		return out, nil
 	}
@@ -1416,7 +1443,7 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 	if err := s.mintBarred(guildID); err != nil {
 		return LinkClaimResult{}, err
 	}
-	m, curID, ok := s.guildChronicle(guildID)
+	m, curID, ok := s.linkChronicle(guildID)
 	if !ok || curID != chronicleID {
 		return LinkClaimResult{}, fmt.Errorf("app: that archive is not the one this guild shows")
 	}
@@ -1445,6 +1472,9 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 		return LinkClaimResult{}, err
 	}
 	a := m.Authors[author]
+	if a.Name == "" {
+		return LinkClaimResult{}, fmt.Errorf("app: no such archived author")
+	}
 	ph := portraitHash(a.Avatar)
 	c := linkClaim{
 		V: linkVersion, Guild: guildID, ID: hex.EncodeToString(id), Key: s.id.PublicKey(),
@@ -1482,7 +1512,7 @@ type MyLinkClaim struct {
 // their code, and what became of the rest.
 func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 	out := []MyLinkClaim{}
-	m, curID, ok := s.guildChronicle(guildID)
+	m, curID, ok := s.linkChronicle(guildID)
 	if !ok {
 		return out, nil
 	}
@@ -1645,6 +1675,9 @@ type LinkRequestView struct {
 	// Expired: the claim went unanswered for 90 days. Shown for a few days,
 	// and nothing can be done with it; the member may ask again.
 	Expired bool `json:"expired,omitempty"`
+	// Checked: the mirror saw this claim's code posted from the claimed
+	// author's Discord account (DISCORD-BRIDGE 15.5).
+	Checked *LinkCheckView `json:"checked,omitempty"`
 }
 
 func (s *Service) requireOwner(guildID string) error {
@@ -1663,7 +1696,7 @@ func (s *Service) ChronicleLinkQueue(guildID string) ([]LinkRequestView, error) 
 		return nil, err
 	}
 	out := []LinkRequestView{}
-	m, _, ok := s.guildChronicle(guildID)
+	m, _, ok := s.linkChronicle(guildID)
 	if !ok {
 		return out, nil
 	}
@@ -1699,6 +1732,7 @@ func (s *Service) ChronicleLinkQueue(guildID string) ([]LinkRequestView, error) 
 		}
 		if i < len(pend) {
 			r.Warnings = s.confirmConflicts(guildID, p.Claim, pend, amap)
+			r.Checked = s.checkFor(guildID, p.Claim.ID)
 		} else {
 			r.Expired = true
 		}
@@ -1807,6 +1841,12 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 	case basis == basisSelf:
 		return fmt.Errorf("app: only your own claim can be confirmed as yours")
 	case basis == basisWord:
+	case basis == basisBot:
+		p, err := s.botEvidencePost(guildID, c.Claim)
+		if err != nil {
+			return err
+		}
+		post = p
 	case basis == basisPost:
 		codes := extractLinkCodes(pastedText)
 		if len(codes) == 0 {
@@ -1997,6 +2037,12 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 				if next.DiscordServer == "" {
 					next.DiscordServer = cur.DiscordServer
 				}
+				// The correspondence is carried as it is; mirror authors only
+				// ever grow (15.2), so every index keeps its person.
+				next.Personas = append([]linkPersona(nil), cur.Personas...)
+				next.MirrorAuthors = append([]mirrorAuthor(nil), cur.MirrorAuthors...)
+				extras, _ := cur.mirrorIndex(len(m.Authors))
+				m = withMirrorAuthors(m, extras)
 				unlinked := s.unlinkedSet(guildID)
 				for _, e := range cur.Links {
 					if !entryShapeOK(e, len(m.Authors)) {

@@ -750,6 +750,30 @@ no picture is ever attached for an unlinked persona.
 Then PERSONAL-INVITES S4 onward, unchanged, producing `invite` evidence into
 the table slice 1 built.
 
+### 2.14 Through the live mirror (DISCORD-BRIDGE 15)
+
+Added 16 December 2026. With the mirror on, three things in this section
+change, all specified in DISCORD-BRIDGE 15 and reviewed with it:
+
+- **Mirrored rows are archive rows.** The owner's link table maps each
+  mirrored persona to its archive author (`personas`), and a Discord author
+  with no archive entry becomes one (`mirrorAuthors`, indexes after the
+  manifest's). Such an author is claimed, confirmed, declined, unlinked and
+  given a look exactly as 2.2 to 2.10 say, because all of it names an author
+  index. A claim on a mirror author signs its name and the portrait hash of
+  nothing.
+- **A link reaches live rows** only with the member's `link_live` record
+  (DISCORD-BRIDGE 8.5), which the claim sheet signs with the claim when a
+  bridge is on.
+- **The bot of 2.12 and 4.2 is the bridge.** A code posted in a mirrored
+  channel from the claimed author's Discord account, and not by a webhook or
+  a bot, is checked by the bridge against the gateway's author id. The owner
+  sees *"Checked by the mirror"* in **Link requests** and confirms with one
+  tap, or has it confirm itself. The evidence is `hand` with `basis: "bot"`;
+  the line reads *"Checked by the mirror from a Discord post and confirmed by
+  **Avicenna**"*. Pasting the post (`post`) and the owner's word (`word`)
+  stay.
+
 ## 3. Onboarding
 
 Benzene's final export and import are done, and no claim window was run

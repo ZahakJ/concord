@@ -2219,3 +2219,208 @@ Each question had a recommendation. The owner accepted all eleven on
     as ended. *Decided (owner, 2026-12-13): no automatic end and no nagging;
     add a "Finish the move" flow, with a last notice for Discord, only when
     Benzene gets there.*
+
+## 15. Mirrored authors are archive authors (S12) **[security review]**
+
+Written 16 December 2026, after the owner turned the mirror on for Benzene:
+*"the new mirrored msgs look and behave weirdly compared to the old
+import."* A Discord account that wrote in the archive and writes on Discord
+today was two people on screen: an archive author with a card, a claim
+button and links, and a persona with a Discord badge, no picture and no way
+to be claimed. This section makes them one, builds the correspondence of 3.2
+and the live link of 8.5, adds the personas that exist only in the mirror to
+the same claim machinery, and lets the bridge make check 2 of
+MIGRATION-DISCORD 2.4 (`basis: "bot"`, 2.12 there). It changes who is shown
+as whom and adds an evidence basis, so it is reviewed before it merges.
+
+### 15.1 Prior art
+
+- **Matrix bridges** (mautrix-discord, matrix-appservice-discord) give every
+  remote user a "ghost" account keyed by the remote id, our persona. A
+  Matrix user who also has the Discord account links the two by logging in
+  to Discord through the bridge ("double puppeting"), so their remote posts
+  appear as their own account. We do not ask for a Discord login; the
+  member's consent is a signature, the account proof is a post.
+- **Keybase proofs** and **Mastodon `rel=me`**: control of an outside account
+  is shown by posting a statement from it that a checker then reads. Our
+  code posted on Discord is that statement; the bridge is the checker, as
+  Keybase's servers were, and its word is labelled as such.
+- **Slack Connect** draws people from another organisation as ordinary rows
+  with a small organisation label, not as a different kind of message. The
+  quiet provenance cue of 15.3 follows that.
+- **Discord's own webhooks** can post under any name and picture, which is
+  why no proof may rest on a name or a picture, and why a webhook or bot
+  post never counts (15.5).
+
+### 15.2 The correspondence
+
+**What the bridge finds.** Every archived message id is a Discord message id
+(the export's). For each author of the archive the bridge takes up to three
+archived messages, newest first, and asks Discord for each in turn (`GET
+/channels/{channel}/messages/{id}`) until one still exists. Its author's id
+gives the persona id of 3.2. Archived rows marked bot are skipped, so a
+webhook that wrote under a member's name never stands for that member. An
+author none of whose samples still exist on Discord stays unmatched. The
+Discord ids never leave the bridge; what it publishes is persona ids, which
+already reach every member.
+
+It publishes the result as one record, signed with its account key over
+`"concord-bridge-persona-map/v1"` and the body:
+
+```json
+{ "v": 1, "guild": "…", "net": "discord", "chronicle": "<archive id>",
+  "seq": 4, "complete": true,
+  "map": [ { "author": 1, "pid": "41add270…" }, { "author": 7, "pid": "…" } ] }
+```
+
+`complete` says every author was tried. Kept only from the bridge in force,
+for the guild's current archive, highest `seq`. At most 8,192 entries, each
+author and each pid at most once (a record that names either twice is
+refused whole). It is a proposal: nothing is drawn from it.
+
+**What the owner signs.** The owner's device folds the proposal into the link
+table of MIGRATION-DISCORD 2.4 and signs it, as 3.2 always said it would. Two
+optional top-level fields:
+
+```json
+"personas":      [ { "pid": "41add270…", "author": 1 } ],
+"mirrorAuthors": [ { "pid": "94011a0a…", "name": "أبو الفلسفة" } ]
+```
+
+`personas` maps a persona to an archive author. `mirrorAuthors` makes a
+persona that has no archive author into one: the i-th entry is author
+`len(manifest.authors) + i`, with the name the persona had when the owner's
+device added it and no portrait of its own (15.3). Once the bridge's map is
+`complete`, every persona the guild holds that the map does not name is
+added there. The owner's client only ever appends to `mirrorAuthors`, so an
+author index, and every claim and link that names it, keeps meaning the same
+person. At most 1,024 mirror authors.
+
+Every client checks: each pid in at most one place across both lists, each
+archive author in `personas` at most once and within the manifest, names as
+an archive author's are validated. Entries that break a rule are ignored
+alone, both of a pair that collide.
+
+**Who decides.** The owner's device adopts the bridge's proposal by itself
+when the bridge in force runs as a child of this app (9.7): the same machine
+and the same person. A bridge running elsewhere is a separate machine whose
+compromise must not decide who is shown as whom, so its proposal waits for
+the owner under **Migration → Mirrored authors**, with **Apply**. The table
+records the owner's word either way. A bridge that lies can make the owner's
+device attach a Discord account to the wrong archive author; with a hosted
+bridge that is the owner's own machine lying to him, and with a remote one
+the owner applied it.
+
+### 15.3 How a mirrored row is drawn
+
+A mirrored row whose persona the table maps to author A is drawn as an
+archived row of A: A's name, A's portrait, A's role colour, and A's archive
+card from the picture and the name, with **This was me**, the link line, the
+link mark and everything else of MIGRATION-DISCORD 2.6. A mirror author's
+portrait is the persona's current picture (3.2), since the archive has none.
+Rows of one author group across the seam between archive and mirror.
+
+The provenance cue is quiet and always there: a small Discord glyph after
+the time, muted, with the tooltip *"Mirrored from Discord · written 16 Dec
+2026, 14:02"*. It replaces the badge on every mirrored row, matched or not.
+Unmatched personas keep their persona card.
+
+**A link on a live row needs the member's live consent** (8.5). An archive
+link is the member's consent to be shown as an author of the past; a live
+row is what that Discord account writes from now on. So the link mark,
+"who confirmed it and how", and the current look of 2.10 reach a mirrored
+row only when the member has signed the `link_live` record of 8.5 for that
+link, `on`. The claim sheet, while a bridge is on, carries the box *"Also
+show what this account posts on Discord from now on as linked to me"*,
+ticked; the client signs the live record with the claim and holds it until
+the link exists, then publishes it. A linked member's own card has the same
+switch. Without it the live row is still drawn as A, by A's archive name
+and portrait, with no link mark.
+
+### 15.4 Mirror authors in the claim machinery
+
+A mirror author is an author: it is listed by **Link my Discord history**,
+its card has **This was me**, and a claim on it signs its name and the
+portrait hash of nothing, exactly as a claim on an archive author signs the
+manifest's (MIGRATION-DISCORD 2.2). Everything after that, the owner's queue,
+confirm, decline, unlink, look, carries over unchanged, because it names an
+author index. A re-import starts a new archive and a new table; mirror
+authors are not carried across it in this build.
+
+### 15.5 Claims checked by the mirror
+
+A member who has claimed an author posts the line `CONCORD-LINK K7Q2M-…` in
+any channel the bridge mirrors, from their Discord account. The bridge reads
+every mirrored message for a code. One counts only when all hold:
+
+1. it is a new message (`MESSAGE_CREATE` or a catch-up read), type default
+   or reply, never an edit;
+2. it has no `webhook_id`, no application or interaction, and its author is
+   neither a bot nor a system user. Discord sets the author of a webhook post
+   to the webhook, whatever name and picture it shows, and these checks are
+   on Discord's fields, not on a name;
+3. the code is exactly the code of a claim the bridge holds as pending
+   (MIGRATION-DISCORD 2.2), and that claim names an author the table maps to
+   a persona;
+4. that persona is the persona of the message's author: the persona id the
+   bridge computes from the gateway's author id equals the one the table maps
+   the claimed author to.
+
+The bridge then signs a check over `"concord-bridge-link-check/v1"` and:
+
+```json
+{ "v": 1, "guild": "…", "net": "discord", "claim": "<claim id>",
+  "key": "<claimant's account key>", "author": 12, "pid": "…",
+  "post": "<server>/<channel>/<message>", "at": 1797392269 }
+```
+
+and gossips it as `link_check`. Only the owner's device acts on it, and only
+from the bridge in force. In **Link requests** the row says *"Checked by the
+mirror: the code was posted from this author's Discord account, 16 Dec
+2026."* with **Confirm** as one tap. An owner setting, off by default,
+**Confirm links the mirror checked**, confirms on arrival. The evidence is
+ordinary hand evidence with `basis: "bot"` and the post; members see
+*"Linked to **Malik**. Checked by the mirror from a Discord post and
+confirmed by **Avicenna** on 16 December 2026."* Never "verified". Pasting
+the post (`basis: "post"`) stays as it is.
+
+**What it proves.** That whoever controlled that Discord account when the
+post was made asked for this link with this Concord key: the claim carries
+the key's signature, and Discord's gateway, not the post's text, says which
+account posted. It is check 2 of 2.4 done by software. It does not prove
+more than the owner's own look would: a stolen Discord account can be
+linked by the thief, and a compromised bridge can sign a check for anything,
+which is why it is labelled with who checked, why the owner still confirms
+unless he chose otherwise, and why auto-confirm is his choice alone.
+
+**What cannot fake it.** A webhook or bot post (rule 2). Someone posting
+another member's code from their own account (rule 4: the poster's persona is
+not the claimed author's). A message quoting or forwarding a code (rule 1:
+a forward carries no content of its own, a quote is checked as its poster's).
+A display name or picture copied from the member (never read). A post in a
+channel the bridge does not mirror (never read). An edit that adds a code to
+an old message (rule 1).
+
+### 15.6 Build, S12
+
+Three slices on one branch, each with its tests:
+
+1. *The correspondence and the row.* `persona_map` record and its lane; the
+   bridge's sampler; the table's `personas` and `mirrorAuthors`, checked by
+   every client; adoption on the owner's device; `MirrorView` carries the
+   author, the portrait and the link; the row and the quiet cue.
+2. *Mirror authors and live consent.* Mirror authors in `ChronicleAuthors`,
+   claims and cards; the `link_live` record, the claim sheet's box and the
+   card's switch; the live-link rule on rows.
+3. *Claims checked by the mirror.* The bridge's code watch, `link_check`,
+   the queue line, one-tap confirm with `basis: "bot"`, the owner's
+   auto-confirm setting.
+
+Tests: a webhook, bot, edited, forwarded or other-account post never makes a
+check; a check from a former or foreign bridge is ignored; a map record that
+names a pid twice is refused; a table entry naming an author past the
+manifest and mirror authors is ignored; appending a mirror author keeps every
+earlier claim valid; a live row of a linked author shows the link only with
+`link_live` on; end to end, an archived and a mirrored row of one author look
+alike, and a member's code posted through the fake Discord links them with
+one tap.

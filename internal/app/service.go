@@ -60,6 +60,9 @@ type Service struct {
 	// linkPublishMu orders the owner's link-table editions on this device.
 	linkCache     linkViewCache
 	linkPublishMu sync.Mutex
+	// hosted: the bridge this app runs as its child, per guild, and the
+	// owner's pending adoption of its correspondence (chronlink_mirror.go).
+	hosted hostedBridges
 	// pinv is the personal-invite host's in-process state: a lock per
 	// invite and the failure budgets (pinvite.go).
 	pinv pinviteState

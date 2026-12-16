@@ -183,7 +183,7 @@ func pictureHash(uri string) string {
 
 // selfLink is the viewer's own link on author, or an error.
 func (s *Service) selfLink(guildID string, author int) (chronicleManifest, resolvedLink, error) {
-	m, _, ok := s.guildChronicle(guildID)
+	m, _, ok := s.linkChronicle(guildID)
 	if !ok {
 		return m, resolvedLink{}, fmt.Errorf("app: this guild has no archive")
 	}

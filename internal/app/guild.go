@@ -3020,6 +3020,11 @@ type guildMeta struct {
 	// reason Chronicle is. An older build ignores both types.
 	BridgePolicy json.RawMessage `json:"bridgePolicy,omitempty"`
 	Persona      json.RawMessage `json:"persona,omitempty"`
+	// PersonaMap is the bridge's proposal of which persona each archive
+	// author is (DISCORD-BRIDGE 15.2); LinkCheck its check of a claim's code
+	// (15.5). Taken only from the bridge in force, by the owner's device.
+	PersonaMap json.RawMessage `json:"personaMap,omitempty"`
+	LinkCheck  json.RawMessage `json:"linkCheck,omitempty"`
 	// BridgeStatus carries the bridge's signed status (bridgestatus.go).
 	BridgeStatus json.RawMessage `json:"bridgeStatus,omitempty"`
 	// guild_profile: icon/banner/description (Name reused from above).
@@ -4731,6 +4736,12 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// Bridge-signed; any member may relay it. Taken only from the key the
 		// policy in force names (ingestPersona).
 		s.applyPersonaMeta(guildID, m)
+	case "persona_map":
+		// The bridge's proposal; the group authenticates actor, and only the
+		// owner's device keeps it from the bridge in force.
+		s.applyPersonaMapMeta(guildID, actor, m)
+	case "link_check":
+		s.applyLinkCheckMeta(guildID, actor, m)
 	case "chronicle":
 		// A history archive's manifest. The authenticated actor is deliberately
 		// not passed on: unlike a story, which speaks for its author, an archive

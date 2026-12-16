@@ -593,6 +593,7 @@ func (a *Adapter) event(m *discord.Message, self string) mirror.Event {
 	if (m.Type != typeDefault && m.Type != typeReply) || m.Author.ID == self || m.Author.System {
 		e.Skip = true
 	}
+	e.Person = !e.Skip && !m.Author.Bot && m.WebhookID == ""
 	return e
 }
 
@@ -704,6 +705,25 @@ func (a *Adapter) Compare(x, y mirror.Cursor) int { return Compare(x, y) }
 // Gone is true only on Discord's "unknown message" (404, code 10008). A
 // bot that may not read the channel's history gets 403, which is not a
 // delete.
+// MessageAuthor asks Discord for one message and reports its author: for
+// the correspondence of archive authors to personas (DISCORD-BRIDGE 15.2).
+// ok is false when Discord answers that the message or its channel does not
+// exist, or that the bot may not read it.
+func (a *Adapter) MessageAuthor(ctx context.Context, room mirror.RoomID, id string) (mirror.Author, bool, error) {
+	m, err := a.c.Message(ctx, string(room), id)
+	if err == nil {
+		if m.ID != id || m.ChannelID != string(room) {
+			return mirror.Author{}, false, fmt.Errorf("discordnet: asked for %s, answered %s", id, m.ID)
+		}
+		return mirror.Author{ID: m.Author.ID, Name: displayName(m), Bot: m.Author.Bot || m.WebhookID != "" || m.Author.System}, true, nil
+	}
+	var api *discord.APIError
+	if errors.As(err, &api) && (api.Status == 404 || api.Status == 403) {
+		return mirror.Author{}, false, nil
+	}
+	return mirror.Author{}, false, classify(err)
+}
+
 func (a *Adapter) Gone(ctx context.Context, room mirror.RoomID, id string) (bool, error) {
 	m, err := a.c.Message(ctx, string(room), id)
 	if err == nil {
