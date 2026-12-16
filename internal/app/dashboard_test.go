@@ -249,3 +249,90 @@ func TestChannelViewSettlesFromLog(t *testing.T) {
 		t.Fatalf("loggedChannels: %+v", got)
 	}
 }
+
+// Three things a dashboard must hold against a member without Manage
+// Channels and against its own settings sheet: a member's panels, however
+// many and however new, do not push a manager's panel out of the grid; a
+// view served in a sync answer is not taken; and rewriting a panel's
+// settings keeps its place in the grid.
+func TestDashboardHoldsAgainstMembers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svcs, gid, ch := guildOf(t, ctx, 2)
+	owner, a := svcs[0], svcs[1]
+
+	projects, err := owner.PanelCreate(ch, "Projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := func(s *Service) string {
+		ps, err := s.DashboardPanels(ch)
+		if err != nil {
+			return "err: " + err.Error()
+		}
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	waitUntil(t, 30*time.Second, func() bool { return ids(a) == projects }, "the owner's panel never reached the member")
+
+	// As many newer panels as the channel list keeps, all the member's.
+	for i := 0; i < panel.MaxPanelsSync; i++ {
+		if _, err := a.PanelCreate(ch, "Wish"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err := a.ChannelPanels(ch)
+	if err != nil || len(listed) != panel.MaxPanelsSync {
+		t.Fatalf("ChannelPanels: %d, %v", len(listed), err)
+	}
+	for _, p := range listed {
+		if p.ID == projects {
+			t.Fatal("the capped list still holds the owner's panel: the test proves nothing")
+		}
+	}
+	if got := ids(a); got != projects {
+		t.Fatalf("a member's panels pushed the owner's out of the grid: %q", got)
+	}
+
+	// A sync answer from the member names a channel the owner has not seen,
+	// as a dashboard. The record is taken, as any served channel is; its
+	// view is not, since no signed op set it.
+	served := a.guildClone(gid)
+	wall := domain.Channel{ID: domain.NewID(), GuildID: gid, Name: "wall", View: domain.ViewDashboard}
+	served.Channels = append(served.Channels, wall)
+	raw, err := json.Marshal(syncPayload{Guild: served})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, err := a.mls.Encrypt(ctx, served.GroupID, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !owner.applySyncPayload(gid, served.GroupID, ct, a.Fingerprint()) {
+		t.Fatal("the owner could not read the member's sync answer")
+	}
+	if got := owner.channelByID(gid, wall.ID); got.ID == "" || got.View != "" {
+		t.Fatalf("a served channel's view: %+v", got)
+	}
+
+	// The owner's config carries a grid position; the settings sheet, which
+	// does not edit it, must not erase it.
+	owner.panelOut.write.Lock()
+	_, err = owner.writeOwnCell(ch, projects, panel.SlotConfig, panel.KindConfig, []byte(`{"title":"Projects","ord":5}`))
+	owner.panelOut.write.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.PanelConfigure(ch, projects, PanelSettings{Title: "Roadmap"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := owner.panelConfig(projects, owner.PublicKey()); cfg == nil || cfg.Title != "Roadmap" || cfg.Ord != 5 {
+		t.Fatalf("after PanelConfigure: %+v", cfg)
+	}
+}

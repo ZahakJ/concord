@@ -6,6 +6,7 @@ import (
 
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/panel"
 )
 
 // dashboard.go is the dashboard channel (docs/CHANNEL-PANELS.md §12.3): a
@@ -140,30 +141,62 @@ func dashboardSelect(cands []dashCandidate, manages func(fpr string) bool) []Pan
 	return out
 }
 
+// dashboardScan bounds how many of a channel's panels DashboardPanels reads
+// before it keeps the managers' ones. It is well over panel.MaxPanelsSync on
+// purpose: the grid's own cap is applied after the author rule, not before.
+const dashboardScan = 1024
+
 // DashboardPanels returns the panels a dashboard channel's grid shows, in
-// order (dashboardSelect). A marked bot is held to its roles here as
-// everywhere else in panels: given Manage Channels, its panel is on the wall. Every other message, other members' panels
-// included, is in the timeline the toggle shows.
+// order (dashboardSelect), at most panel.MaxPanelsSync. A marked bot is held
+// to its roles here as everywhere else in panels: given Manage Channels, its
+// panel is on the wall. Every other message, other members' panels included,
+// is in the timeline the toggle shows.
+//
+// The author rule is applied to every panel the channel holds, before any
+// cap. ChannelPanels keeps the newest panel.MaxPanelsSync whoever made them,
+// and anyone who may post can make a panel: read through it, a member's
+// newer panels would push the managers' ones out of the grid.
 func (s *Service) DashboardPanels(channelID string) ([]PanelInfo, error) {
 	guildID, err := s.panelGuildOf(channelID)
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.ChannelPanels(channelID)
+	ids, err := s.store.PanelsWithCells(channelID, dashboardScan)
 	if err != nil {
 		return nil, err
 	}
-	cands := make([]dashCandidate, 0, len(all))
-	for _, p := range all {
-		var ord int64
-		if owner, ok := s.panelAnchor(guildID, channelID, p.ID); ok {
-			if cfg := s.panelConfig(p.ID, owner); cfg != nil {
-				ord = cfg.Ord
-			}
-			cands = append(cands, dashCandidate{info: p, owner: identity.FingerprintOf(owner), ord: ord})
+	manages := map[string]bool{}
+	holds := func(fpr string) bool {
+		v, ok := manages[fpr]
+		if !ok {
+			v = s.memberHasPerm(guildID, fpr, PermManageChannels)
+			manages[fpr] = v
 		}
+		return v
 	}
-	return dashboardSelect(cands, func(fpr string) bool {
-		return s.memberHasPerm(guildID, fpr, PermManageChannels)
-	}), nil
+	cands := make([]dashCandidate, 0, len(ids))
+	for _, id := range ids {
+		owner, ok := s.panelAnchor(guildID, channelID, id)
+		if !ok {
+			continue
+		}
+		fpr := identity.FingerprintOf(owner)
+		if !holds(fpr) {
+			continue
+		}
+		p, err := s.Panel(channelID, id)
+		if err != nil {
+			continue
+		}
+		var ord int64
+		if cfg := s.panelConfig(id, owner); cfg != nil {
+			ord = cfg.Ord
+		}
+		cands = append(cands, dashCandidate{info: p, owner: fpr, ord: ord})
+	}
+	out := dashboardSelect(cands, holds)
+	if len(out) > panel.MaxPanelsSync {
+		out = out[:panel.MaxPanelsSync]
+	}
+	return out, nil
 }

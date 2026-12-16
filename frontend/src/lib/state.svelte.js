@@ -1232,13 +1232,16 @@ export function markAllRead() {
 // readingNow applies the read rule (lib/readstate.js) to the open channel with
 // the live inputs. The message list counts as on screen unless something
 // covers it: on a phone, Home parked over the conversation page; anywhere, the
-// call stage without its chat pane.
+// call stage without its chat pane; a dashboard channel's grid, which draws
+// its panels in place of the list (the list is not mounted, and a feed that
+// is not there would otherwise count as scrolled to its end).
 export function readingNow() {
   const covered = S.isMobile ? S.drawerOpen : false;
   const staged = S.callStage && !S.callStageChat;
+  const grid = gridShown(activeGuild()?.channels?.find((c) => c.id === S.activeChannelId));
   return isReading({
     open: !!S.activeChannelId,
-    onScreen: !covered && !staged,
+    onScreen: !covered && !staged && !grid,
     hidden: typeof document !== "undefined" && document.hidden,
     focused: typeof document !== "undefined" && document.hasFocus(),
     mobile: !!S.isMobile,
@@ -2945,6 +2948,9 @@ export function registerFeed(el) {
   // read (lib/readstate.js). Trailing and coarse: the rule only needs to be
   // asked once the reader stops.
   el?.addEventListener("scroll", onFeedScrollRead, { passive: true });
+  // A list that has just come up (a dashboard switched to its timeline) may
+  // be shorter than its window and never scroll: ask the rule once.
+  if (el) onFeedScrollRead();
 }
 function onFeedScrollRead() {
   clearTimeout(readScrollTimer);

@@ -89,6 +89,18 @@ test("dashboard: set in Channel settings, panels in the grid, a member's panel o
   await page.getByRole("radio", { name: "Dashboard" }).click();
   await page.getByTestId("dashboard").waitFor();
 
+  step("a message that lands under the grid is unread until the timeline shows it");
+  await brook.send(ch, "Anyone seen the build?");
+  let late;
+  await waitFor(async () => (late = (await maya.messages(ch)).find((m) => m.content.includes("seen the build"))), { message: "Brook's message never arrived" });
+  await sleep(1200);
+  assert.ok(((await maya.rpc("ReadState"))[ch] || 0) < Date.parse(late.sent), "a message the grid does not draw was marked read");
+  await page.getByRole("radio", { name: "Timeline" }).click();
+  await page.locator(".feedwrap").getByText("Anyone seen the build?").waitFor();
+  await waitFor(async () => ((await maya.rpc("ReadState"))[ch] || 0) >= Date.parse(late.sent), { message: "showing the timeline never marked the channel read" });
+  await page.getByRole("radio", { name: "Dashboard" }).click();
+  await page.getByTestId("dashboard").waitFor();
+
   step("a second member sees the grid");
   const b = await atlas.open({ viewport: { width: 1440, height: 900 } });
   await b.openChannel("status", "Workshop");
