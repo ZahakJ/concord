@@ -54,7 +54,10 @@
     setChannelNotifs,
     markRead,
     voiceMembersFor,
+    memberByFpr,
   } from "./lib/state.svelte.js";
+  import { mayCreatePanel } from "./lib/panels.js";
+  import { mirrorOnlyNote } from "./lib/bridgechip.js";
   import { dmCallButton } from "./lib/callbg.js";
   import { LEVELS } from "./lib/notifs.js";
   import { isNotesLike, isPersonDM } from "./lib/notes.js";
@@ -456,6 +459,14 @@
           onClick: () => (S.modal = { kind: "channelTopic", channel: chan }),
         },
         { label: "Mark as read", icon: "check", onClick: () => markRead(S.activeChannelId) },
+        // A panel's anchor is a message: offered where this account may post,
+        // never to a bot-marked one (docs/CHANNEL-PANELS.md §4, §7).
+        mayCreatePanel({
+          guild: g,
+          channel: chan,
+          bot: !!memberByFpr(S.identity?.fingerprint)?.bot,
+          mirrorNote: S.bridge && chan ? mirrorOnlyNote(S.bridge.policy, chan.id) : "",
+        }) && { label: "New panel", icon: "list", onClick: () => (S.modal = { kind: "newPanel", channelId: chan.id }) },
         S.voice && !S.callStage && { label: "Open the call", icon: "screen", onClick: () => openCallStage() },
         !isNotesLike(g) &&
           (inCall

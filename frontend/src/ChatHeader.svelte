@@ -51,7 +51,8 @@
   import { tooltip } from "./lib/tooltip.js";
   import { fitText } from "./lib/fittext.js";
   import { insp, dmMedia } from "./lib/inspector.svelte.js";
-  import { chipFor } from "./lib/bridgechip.js";
+  import { chipFor, mirrorOnlyNote } from "./lib/bridgechip.js";
+  import { mayCreatePanel } from "./lib/panels.js";
 
   let { onJoinVoice, onLeaveVoice } = $props();
 
@@ -111,6 +112,15 @@
   // Who may read a restricted channel, in the core's words ("everyone except
   // bots"), as the header's access chip says it.
   const accessText = $derived(ch?.access ? ch.access[0].toUpperCase() + ch.access.slice(1) : "Restricted");
+  // "New panel" (docs/CHANNEL-PANELS.md §4): the posting rule, never for a
+  // bot-marked account. Read when the menu opens, so a mute that lapsed counts.
+  const canPanel = () =>
+    mayCreatePanel({
+      guild: g,
+      channel: ch,
+      bot: !!memberByFpr(S.identity?.fingerprint)?.bot,
+      mirrorNote: S.bridge && ch ? mirrorOnlyNote(S.bridge.policy, ch.id) : "",
+    });
   const canManageChannels = $derived(!!g && (g.isOwner || has(g.myPerms || 0, PERM.MANAGE_CHANNELS)));
   async function copyChannelLink() {
     try {
@@ -596,6 +606,11 @@
         {#if ch && g.kind !== "dm" && !showPins}
           <button class="menu-item" onclick={openPins}>
             <Icon name="pin" size={14} /> Pinned messages
+          </button>
+        {/if}
+        {#if canPanel()}
+          <button class="menu-item" onclick={() => (S.modal = { kind: "newPanel", channelId: ch.id })}>
+            <Icon name="list" size={14} /> New panel
           </button>
         {/if}
         {#if ch}
