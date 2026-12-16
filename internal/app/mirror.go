@@ -756,10 +756,16 @@ func (s *Service) ingestPersona(guildID string, raw []byte, now time.Time) (bool
 			}
 		}
 	}
-	return s.store.SaveBridgePersona(store.BridgePersonaRow{
+	ok, err := s.store.SaveBridgePersona(store.BridgePersonaRow{
 		GuildID: guildID, Net: p.Net, PID: p.Pid, Seq: p.Seq, Signer: by,
 		Raw: raw, DG: digestRaw(raw), At: now.Unix(),
 	})
+	if ok {
+		// A persona's bot flag is part of what a link view honours
+		// (linkbots.go).
+		s.bumpLinkVersion()
+	}
+	return ok, err
 }
 
 // personaFor loads the persona record for pid, as signed by bridge.

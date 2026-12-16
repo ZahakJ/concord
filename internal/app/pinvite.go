@@ -791,6 +791,11 @@ func (s *Service) handlePersonalAccept(guildID string, req inviteRequest, fromPe
 	if refusal != "" {
 		return inviteResponse{Error: refusal}
 	}
+	// The bot rule (linkbots.go): a bot's consent is not taken, and no
+	// person's account is linked to a bot persona.
+	if err := s.linkRefusal(guildID, s.guildLinkView(guildID), block.Author, identity.FingerprintOf(account)); err != nil {
+		return inviteResponse{Error: strings.TrimPrefix(err.Error(), "app: ")}
+	}
 	ph, _ := hex.DecodeString(block.Portrait)
 	var portrait [32]byte
 	copy(portrait[:], ph)

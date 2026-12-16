@@ -285,6 +285,11 @@ func (s *Service) PersonalInviteAccept(guildID, iid string) error {
 		return errors.New("app: you joined without your history; that invite links nothing now")
 	}
 	b := j.Block
+	// A bot does not consent to being a person from the history (the bot
+	// rule, linkbots.go); the host refuses it too.
+	if err := s.linkBotKeyRefusal(guildID, s.id.Fingerprint()); err != nil {
+		return err
+	}
 	ph, err := hex.DecodeString(b.Portrait)
 	if err != nil || len(ph) != 32 {
 		return errors.New("app: bad invite record")

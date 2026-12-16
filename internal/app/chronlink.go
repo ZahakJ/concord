@@ -691,7 +691,7 @@ func (s *Service) guildLinkView(guildID string) linkView {
 	owner := s.effectiveOwner(guildID)
 	c := &s.linkCache
 	c.mu.Lock()
-	key := fmt.Sprintf("%d|%s|%s|%s|%v", c.version, row.TableID, chronID, owner, ok)
+	key := fmt.Sprintf("%d|%s|%s|%s|%v|%s", c.version, row.TableID, chronID, owner, ok, s.linkBotToken(guildID))
 	if v, hit := c.views[guildID]; hit && v.key == key {
 		c.mu.Unlock()
 		return v.view
@@ -716,7 +716,11 @@ func (s *Service) guildLinkView(guildID string) linkView {
 				extras, byPid := t.mirrorIndex(len(m.Authors))
 				m = withMirrorAuthors(m, extras)
 				v.Authors, v.Personas = m.Authors, byPid
-				resolveLinks(&v, guildID, t, m, s.unlinkedSet(guildID))
+				pids := pidsByAuthor(byPid)
+				refuse := func(author int, fpr string) bool {
+					return s.linkBotKeyRefusal(guildID, fpr) != nil || s.botPersonaAuthor(guildID, pids, author)
+				}
+				resolveLinks(&v, guildID, t, m, s.unlinkedSet(guildID), refuse)
 			}
 		}
 	}
@@ -732,8 +736,10 @@ func (s *Service) guildLinkView(guildID string) linkView {
 // resolveLinks applies the per-entry checks of PERSONAL-INVITES 8.2 and
 // MIGRATION-DISCORD 2.4 and the conflict rule of 8.3: an entry that fails is
 // dropped alone; two entries for one author, one Discord id or one piece of
-// evidence leave every persona they touch unlinked.
-func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest, unlinked map[string]bool) {
+// evidence leave every persona they touch unlinked. refuse is the bot rule
+// (linkbots.go): an entry it refuses is dropped alone, before the conflict
+// count, as an entry with no living evidence is.
+func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest, unlinked map[string]bool, refuse func(author int, fpr string) bool) {
 	type cand struct {
 		e     linkEntry
 		alive []linkEvidence
@@ -745,6 +751,9 @@ func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest,
 			continue
 		}
 		fpr := identity.FingerprintOf(e.Key)
+		if refuse != nil && refuse(e.Author, fpr) {
+			continue
+		}
 		a := m.Authors[e.Author]
 		var alive []linkEvidence
 		for _, ev := range e.Evidence {
@@ -940,6 +949,9 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 	}
 	if !ok || c.Author >= len(m.Authors) {
 		return errClaimAuthor
+	}
+	if err := s.linkRefusal(guildID, s.guildLinkView(guildID), c.Author, fpr); err != nil {
+		return err
 	}
 	a := m.Authors[c.Author]
 	ph := portraitHash(a.Avatar)
@@ -1442,6 +1454,9 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 		return LinkClaimResult{}, errClaimNotSeated
 	}
 	v := s.guildLinkView(guildID)
+	if err := s.linkRefusal(guildID, v, author, self); err != nil {
+		return LinkClaimResult{}, err
+	}
 	if l, ok := v.Links[author]; ok && l.KeyFpr == self {
 		return LinkClaimResult{}, fmt.Errorf("app: you are already linked to that author")
 	}
@@ -1892,6 +1907,9 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 	c := findPending(pend, member, claimID)
 	if c == nil {
 		return fmt.Errorf("app: that claim is not pending (withdrawn, declined, or already confirmed)")
+	}
+	if err := s.linkRefusal(guildID, s.guildLinkView(guildID), c.Claim.Author, identity.FingerprintOf(c.Claim.Key)); err != nil {
+		return err
 	}
 	selfClaim := bytes.Equal(c.Claim.Key, s.id.PublicKey())
 	amap, _ := s.loadAuthorMap(guildID)
