@@ -2264,8 +2264,10 @@ author none of whose samples still exist on Discord stays unmatched. The
 Discord ids never leave the bridge; what it publishes is persona ids, which
 already reach every member.
 
-It publishes the result as one record, signed with its account key over
-`"concord-bridge-persona-map/v1"` and the body:
+It sends the result as one record on the guild's meta topic, whose sender
+the group authenticates; only the owner's device keeps it, and only from
+the bridge in force, so it needs no signature of its own and is never
+relayed:
 
 ```json
 { "v": 1, "guild": "…", "net": "discord", "chronicle": "<archive id>",
@@ -2366,7 +2368,7 @@ every mirrored message for a code. One counts only when all hold:
    bridge computes from the gateway's author id equals the one the table maps
    the claimed author to.
 
-The bridge then signs a check over `"concord-bridge-link-check/v1"` and:
+The bridge then sends a check, on the meta topic as the map is:
 
 ```json
 { "v": 1, "guild": "…", "net": "discord", "claim": "<claim id>",
@@ -2374,8 +2376,9 @@ The bridge then signs a check over `"concord-bridge-link-check/v1"` and:
   "post": "<server>/<channel>/<message>", "at": 1797392269 }
 ```
 
-and gossips it as `link_check`. Only the owner's device acts on it, and only
-from the bridge in force. In **Link requests** the row says *"Checked by the
+as `link_check`, again each hour while the claim is pending. Only the
+owner's device acts on it, only from the bridge in force, and only when
+its own table maps the claimed author to the persona the check names. In **Link requests** the row says *"Checked by the
 mirror: the code was posted from this author's Discord account, 16 Dec
 2026."* with **Confirm** as one tap. An owner setting, off by default,
 **Confirm links the mirror checked**, confirms on arrival. The evidence is
@@ -2400,6 +2403,56 @@ a forward carries no content of its own, a quote is checked as its poster's).
 A display name or picture copied from the member (never read). A post in a
 channel the bridge does not mirror (never read). An edit that adds a code to
 an old message (rule 1).
+
+### 15.7 Continuing what the import made
+
+Found on 16 December 2026 in Benzene: three forums and one text channel
+appeared twice, once where the import put them, under their categories, and
+once at the top level, made by the mirror, which then mirrored every post's
+whole history again, all of it drawn as posts by the bridge's account. The
+owner's device made a new channel for each Discord channel the policy did
+not name, because the archive holds no channel for a forum (its posts are
+threads) or for a channel that was empty at export.
+
+Now the owner's device, adding a Discord channel to the mirror, first looks
+for the channel the import made: the archive's channel for that Discord id,
+in any category and of any kind, continued from after its last archived
+message; and for a forum, the forum under which the import put the threads
+of its posts, found by the Discord ids of a few of its posts, which the
+bridge reports with a new forum (`threads` in the status's new rooms, at
+most five). Only when there is none is a channel made. The bridge continues
+a thread the archive holds in the imported thread, from after its last
+archived message (read from the signed index alone, so the gateway's sink
+never waits), and never opens a second.
+
+A post's card and header show its Discord author, from its opening
+message's origin, matched to the archive author like every row; never the
+bridge's account. In a mirrored room the bridge is not listed among the
+bots that read it, and the live chip says, quietly, *Mirrored from
+Discord*.
+
+**For channels already made twice**, **Migration → Mirrored rooms made
+twice** (`MirrorRehome`) lists each with the channel the import made,
+found as above or, for a channel the archive holds nothing of, by its name
+and kind when exactly one other channel has them (marked as found by name).
+Applying signs one policy edition that points each room at the import's
+channel. The bridge, seeing a room or thread now mirrored into another
+channel than before, starts it again there from the archive's end, so what
+was said since the export arrives in the right place. Nothing is deleted:
+the duplicate keeps its rows, drawn as the bridge's own (their room is no
+longer in the policy), until the owner retires it.
+
+### 15.8 The bridge's own profile
+
+The bridge account took its bot's name and nothing else. At setup and at
+every describe (when the bot changed on Discord), the bridge makes its own
+Concord profile the bot's: the name, the picture (fetched by the token-free
+file client from Discord's CDN, redrawn from its pixels at 256 pixels
+within the profile's caps), and the About me (the application's
+description), as plain text with control and direction-override characters
+dropped, cut to the bio's cap. It goes through the ordinary profile path,
+so every receiver applies the profile caps. Its presence is the default,
+online while it runs.
 
 ### 15.6 Build, S12
 
