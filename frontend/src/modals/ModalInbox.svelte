@@ -14,6 +14,7 @@
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
   import EmptyState from "../EmptyState.svelte";
+  import InboxCatchUp from "./InboxCatchUp.svelte";
   import {
     S,
     refreshInbox,
@@ -161,6 +162,10 @@
 
   const fmtTime = (ms) => shortWhen(ms, clockOpts());
 
+  // "Since you were away" heads the unfiltered list: it is the overview, and a
+  // filter is a request for one kind of thing.
+  const away = $derived(filter === "all" && S.catchUps.length > 0);
+
   // A governance row lands where it happened: the guild, and its own log, which
   // is where the signature and the verdict are.
   function openModEntry(e) {
@@ -218,6 +223,8 @@
         </section>
       </div>
     {/if}
+  {:else if away && !S.inbox.entries.length}
+    <div class="groups scroll-fade"><InboxCatchUp /></div>
   {:else if S.inbox.loading && !S.inbox.entries.length}
     <p class="note">Looking through what you missed…</p>
   {:else if !S.inbox.entries.length}
@@ -231,6 +238,7 @@
     <EmptyState compact icon={EMPTY[filter]?.icon || "bell"} headline={EMPTY[filter]?.headline || "Nothing here"} sub={EMPTY[filter]?.sub || ""} />
   {:else}
     <div class="groups scroll-fade">
+      {#if away}<InboxCatchUp />{/if}
       {#each groups as g (g.key)}
         <section>
           <h3 class="place">{g.title}</h3>

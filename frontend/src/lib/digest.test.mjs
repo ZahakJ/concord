@@ -1,4 +1,4 @@
-// The catch-up card's boundary logic (`npm test`).
+// The away summary's boundary logic (`npm test`).
 //
 // The gate is the part that has to be right: a card that appears when you switch
 // guilds mid-conversation is an interruption, and one that never appears after a
@@ -11,6 +11,8 @@ import {
   worthShowing,
   CATCH_UP_HOURS,
   MAX_HIGHLIGHTS,
+  digestKeys,
+  allVisited,
 } from "./digest.js";
 
 let failures = 0;
@@ -81,10 +83,10 @@ const unread = {
   c3: { count: 0, mentions: 0 },
 };
 const entries = [
-  { guildId: "g1", channelId: "c2", at: since + H, reason: "mention", snippet: "a" },
-  { guildId: "g1", channelId: "c1", at: since + 2 * H, reason: "keyword", snippet: "b" },
-  { guildId: "g2", channelId: "x", at: since + H, reason: "mention", snippet: "elsewhere" },
-  { guildId: "g1", channelId: "c1", at: since - H, reason: "mention", snippet: "before you left" },
+  { messageId: "m1", guildId: "g1", channelId: "c2", at: since + H, reason: "mention", snippet: "a" },
+  { messageId: "m2", guildId: "g1", channelId: "c1", at: since + 2 * H, reason: "keyword", snippet: "b" },
+  { messageId: "m3", guildId: "g2", channelId: "x", at: since + H, reason: "mention", snippet: "elsewhere" },
+  { messageId: "m4", guildId: "g1", channelId: "c1", at: since - H, reason: "mention", snippet: "before you left" },
 ];
 
 {
@@ -141,6 +143,31 @@ const entries = [
   const d = buildDigest({ guild, unread, entries: many, sinceMs: since, nowMs: now });
   eq(d.highlights.length, MAX_HIGHLIGHTS, "bounded");
   eq(d.moreHighlights, 12 - MAX_HIGHLIGHTS, "and honest about the rest");
+}
+
+// Visiting: the card goes by itself only when every item it lists has been
+// visited, and the ticks are keyed so a rebuilt digest keeps them.
+{
+  const d = buildDigest({ guild, unread, entries, sinceMs: since, nowMs: now });
+  const keys = digestKeys(d);
+  eq(keys.length, d.highlights.length + d.channels.length, "one key per listed item");
+  const seen = new Set();
+  assert(!allVisited(d, seen), "nothing visited yet");
+  seen.add(`c:${d.channels[0].id}`);
+  assert(!allVisited(d, seen), "one chip is not the whole card");
+  for (const k of keys) seen.add(k);
+  assert(allVisited(d, seen), "every item visited");
+  const again = buildDigest({ guild, unread, entries, sinceMs: since, nowMs: now });
+  assert(allVisited(again, seen), "a rebuilt digest keeps the visits by key");
+  const more = buildDigest({
+    guild,
+    unread,
+    entries: [...entries, { guildId: "g1", channelId: "c1", messageId: "late", at: since + 5, reason: "mention" }],
+    sinceMs: since,
+    nowMs: now,
+  });
+  assert(!allVisited(more, seen), "a highlight that arrives later is not visited");
+  assert(!allVisited({ highlights: [], channels: [] }, new Set()), "an empty card is never all visited");
 }
 
 // It must not throw on the shapes a half-loaded app can hand it.

@@ -1,4 +1,5 @@
-// digest.js — the catch-up card, computed from what this device already knows.
+// digest.js — the Inbox's "Since you were away" summary, computed from what
+// this device already knows.
 //
 // Coming back to a busy guild after a night away means opening every channel to
 // find out whether any of it was for you. The card answers that in one place: how
@@ -121,3 +122,20 @@ export function buildDigest({ guild, unread, entries, sinceMs, nowMs, muted }) {
 // An empty summary is worse than no summary: it costs a scroll position and
 // tells you something you could already see.
 export const worthShowing = (d) => !!d && (d.total > 0 || d.highlights.length > 0);
+
+// A guild summary's items, as keys: "m:" and a message id for each highlight
+// it lists, "c:" and a channel id for each channel chip. Visiting is tracked by key so that a
+// digest rebuilt when the inbox lands keeps the ticks of the one before it.
+export const digestKeys = (d) => [
+  ...(d?.highlights || []).map((e) => `m:${e.messageId}`),
+  ...(d?.channels || []).map((c) => `c:${c.id}`),
+];
+
+// allVisited: every item a guild's summary lists has been visited, which is
+// when it goes away by itself. Only what it LISTS counts — a highlight that has
+// dropped out of the inbox no longer holds it open — and a summary with nothing
+// listed is never "all visited", because it was never shown.
+export function allVisited(d, seen) {
+  const keys = digestKeys(d);
+  return keys.length > 0 && keys.every((k) => seen?.has(k));
+}
