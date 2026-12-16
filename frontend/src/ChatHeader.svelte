@@ -10,6 +10,7 @@
   import { isNotesLike } from "./lib/notes.js";
   import Menu from "./Menu.svelte";
   import ViewToggle from "./ViewToggle.svelte";
+  import PanelsButton from "./PanelsButton.svelte";
   import {
     S,
     activeGuild,
@@ -363,6 +364,7 @@
   </div>
   <div class="row">
     {#if ch && !ch.parent}<ViewToggle channel={ch} />{/if}
+    {#if ch && !ch.parent}<PanelsButton channel={ch} />{/if}
     <form
       class="search-wrap"
       class:open={!!S.searchQuery || S.searchResults !== null}

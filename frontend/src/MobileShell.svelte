@@ -73,6 +73,7 @@
   import MessageList from "./MessageList.svelte";
   import DashboardView from "./DashboardView.svelte";
   import ViewToggle from "./ViewToggle.svelte";
+  import PanelsButton from "./PanelsButton.svelte";
   import { gridShown } from "./lib/dashview.svelte.js";
   import PostHeader from "./PostHeader.svelte";
   import Composer from "./Composer.svelte";
@@ -890,6 +891,7 @@
           </button>
         {/if}
         {#if hasChannel && activeChannelObj && !S.callStage}<ViewToggle channel={activeChannelObj} compact />{/if}
+        {#if hasChannel && activeChannelObj && !S.callStage}<PanelsButton channel={activeChannelObj} compact />{/if}
         {#if canRight && isDM}
           <!-- A DM's page from the right is its media; a guild channel's is
                the whole inspector. -->
