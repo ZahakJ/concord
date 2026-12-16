@@ -1339,6 +1339,20 @@ The owner reversed the phase 1 bot rule (§7). What changed, by place:
   `applyDelete` no longer call `panelTargetGuarded`, which is removed.
   Everything else a receiver checks is unchanged: the live lane's send gate
   for the anchor and for every cell, the signature, the slot ranges, bans.
+- **What the send gate does not cover.** It is an arrival-time check on the
+  live lane, for a bot as for a person (§4). History sync does not ask it of
+  a signed row, and panel sync does not ask it of a cell. So a modified
+  client whose account may read a channel but not post in it can still have
+  its anchor and config taken by a device that catches up from it. That was
+  already true of a person's modified client; it is now true of a marked
+  bot's, whose anchor was no panel on any lane before. The tests exercise
+  the live lane only. Closing it would mean asking the send right when the
+  panel is drawn, for everyone.
+- **What the sender's hold does not cover.** `botPanelSkewRefusal` judges
+  the row this device holds, in the guild of the row's own channel, by the
+  rule 0.69.16 receivers apply. A target the bot does not hold is not
+  judged, and neither is a bot that has not yet folded its own mark; both
+  are sent, and older devices that hold the anchor refuse them.
 - **Tests:** `TestBotPanelsUnderRoles` covers the sender and the receivers
   with and without the role, forged anchors, configs and removals, slot
   bounds, pins and deletes, and a role taken away.

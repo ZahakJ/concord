@@ -206,6 +206,17 @@ func TestBotPanelsUnderRoles(t *testing.T) {
 	if err := bot.DeleteMessage(ch, p2); !errors.Is(err, errBotPanelSkew) {
 		t.Fatalf("a bot's delete of the owner's panel: %v", err)
 	}
+	// The row's own channel decides, whatever channel the call names.
+	if err := bot.PinMessage("no-such-channel", p2); !errors.Is(err, errBotPanelSkew) {
+		t.Fatalf("a bot's pin of the owner's panel, naming another channel: %v", err)
+	}
+	if err := bot.DeleteMessage("no-such-channel", p2); !errors.Is(err, errBotPanelSkew) {
+		t.Fatalf("a bot's delete of the owner's panel, naming another channel: %v", err)
+	}
+	// A refused call sends nothing and changes nothing here.
+	if r, _, _ := owner.store.MessageByID(p2); r.Pinned || r.Deleted {
+		t.Fatalf("the owner's panel changed under a refused call (pinned=%v deleted=%v)", r.Pinned, r.Deleted)
+	}
 	// Receivers on this build judge such a pin by the bot's roles, as a
 	// person's: a modified bot's pin applies; once the role is gone, its
 	// unpin does not.

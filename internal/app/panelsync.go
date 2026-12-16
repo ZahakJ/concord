@@ -502,8 +502,8 @@ func (s *Service) applySyncedCells(guildID string, p peer.ID, cells []panel.Cell
 		if r := s.channelSealed(guildID, m.ChannelID); r != (sealedIn != "") || (r && m.ChannelID != sealedIn) {
 			return
 		}
-		// A row that is no panel here (deleted, unproven, a marked bot's, its
-		// marker edited away) takes no cell either, and is named to the
+		// A row that is no panel here (deleted, unproven, its marker edited
+		// away) takes no cell either, and is named to the
 		// responder like a row not held, until it is a panel again.
 		if _, ok := s.panelAnchor(guildID, m.ChannelID, c.Panel); !ok {
 			s.panelMissing.add(p, c.Panel)
