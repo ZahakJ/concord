@@ -1033,6 +1033,12 @@ func (c *Client) CommitPendingProposals(ctx context.Context, groupID []byte, opt
 
 // ProcessCommit applies a commit from another existing group member.
 func (c *Client) ProcessCommit(ctx context.Context, groupID, commitBytes []byte) error {
+	return c.processCommit(ctx, groupID, commitBytes, nil)
+}
+
+// processCommit's check is Concord-added (client_concord_pq.go): a last word
+// on the moved group before it is stored.
+func (c *Client) processCommit(ctx context.Context, groupID, commitBytes []byte, check CommitCheck) error {
 	if len(commitBytes) == 0 {
 		return ErrEmptyCommit
 	}
@@ -1108,11 +1114,25 @@ func (c *Client) ProcessCommit(ctx context.Context, groupID, commitBytes []byte)
 	} else {
 		return ErrUnexpectedMessageType
 	}
+	var before []group.TreeLeaf // Concord-added
+	if check != nil {
+		before = g.TreeLeaves()
+	}
 	if err := g.ProcessReceivedCommit(ac, senderLeafIdx, g.MyLeafEncryptionKey()); err != nil {
+		c.forgetCached(entry) // Concord-added: g may be half-moved
 		c.log(slog.LevelWarn, "processing commit failed: group processing error", "group", groupHex(groupID), "error", err)
 		return fmt.Errorf("processing received commit: %w", err)
 	}
+	if check != nil {
+		// Concord-added: nothing is stored yet, and the cached group (if
+		// any) is dropped, so a refusal leaves the epoch where it was.
+		if err := check(before, g); err != nil {
+			c.forgetCached(entry)
+			return err
+		}
+	}
 	if err := c.persistGroup(ctx, g, entry); err != nil {
+		c.forgetCached(entry) // Concord-added: memory must not run ahead of storage
 		c.log(slog.LevelWarn, "processing commit failed: persist error", "group", groupHex(groupID), "error", err)
 		return err
 	}

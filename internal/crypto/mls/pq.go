@@ -37,7 +37,6 @@ import (
 	"sync"
 
 	upstream "github.com/thomas-vilte/mls-go"
-	"github.com/thomas-vilte/mls-go/framing"
 	"github.com/thomas-vilte/mls-go/group"
 	"github.com/thomas-vilte/mls-go/keypackages"
 	"github.com/thomas-vilte/mls-go/schedule"
@@ -51,10 +50,14 @@ import (
 const extPQWelcome uint16 = 0xF051
 
 // pqLabel is both the id of the pre-shared key a sealing commit names and
-// the exporter label its value is derived under:
+// the exporter label its value is derived under, with the key packages the
+// commit adds as the context (group.AddedKeyPackagesContext):
 //
-//	psk = MLS-Exporter("concord pq welcome v1", "", 32)   of the epoch left
-const pqLabel = "concord pq welcome v1"
+//	psk = MLS-Exporter("concord pq welcome v2", SHA-256(kp)... sorted, 32)   of the epoch left
+//
+// v1 had an empty context, so two commits racing from one epoch named the
+// same value; it never shipped.
+const pqLabel = "concord pq welcome v2"
 
 // ErrPQDowngrade is the refusal of a welcome or a commit that should have
 // been sealed and was not. Nothing was stored or applied.
@@ -160,36 +163,94 @@ func (p *pqEngine) get(gid GroupID) PQState {
 	return PQState{Why: pqWhyNoRecord}
 }
 
-// set records a group's state and stores it. A failed write is not an error
-// of the operation that caused it: the group has already moved, and the
-// record errs toward "open" the next time it is loaded only if it was never
-// written at all.
-func (p *pqEngine) set(gid GroupID, s PQState) {
+// pqWriteFile writes the state file; tests swap it to make a write fail.
+var pqWriteFile = writeFileDurable
+
+// writeFileDurable replaces path with raw so that a crash leaves either the
+// old file or the new one, and the new one is on disk when it returns.
+func writeFileDurable(path string, raw []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// set records a group's state and stores it. If it cannot be stored the
+// record is left as it was and the error returned.
+//
+// The order of a record and the group it describes is what keeps a crash
+// or a failed write from leaving a group called protected that is not: a
+// change toward open is stored before the group moves, and the operation
+// refused if it cannot be; a change toward protected is stored after, so
+// that losing it leaves the group called open.
+func (p *pqEngine) set(gid GroupID, s PQState) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	key := hex.EncodeToString(gid)
-	if p.state[key] == s {
-		return
+	old, had := p.state[key]
+	if had && old == s {
+		return nil
 	}
-	p.state[key] = s
+	if s == (PQState{Why: pqWhyNoRecord}) {
+		delete(p.state, key)
+	} else {
+		p.state[key] = s
+	}
 	if p.path == "" {
-		return
+		return nil
 	}
-	raw, err := json.Marshal(p.state)
+	err := func() error {
+		raw, err := json.Marshal(p.state)
+		if err != nil {
+			return err
+		}
+		return pqWriteFile(p.path, raw)
+	}()
 	if err != nil {
-		return
+		if had {
+			p.state[key] = old
+		} else {
+			delete(p.state, key)
+		}
+		return fmt.Errorf("mls: store post-quantum state: %w", err)
 	}
-	tmp := p.path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, p.path)
-	}
+	return nil
 }
 
-// open marks a group open, keeping the first reason.
-func (p *pqEngine) open(gid GroupID, why string) {
-	if s := p.get(gid); s.Protected || s.Why == pqWhyNoRecord {
-		p.set(gid, PQState{Why: why})
+// open marks a group open, keeping the first reason, and stores it. It
+// returns the state before, for undo if the operation it precedes fails.
+func (p *pqEngine) open(gid GroupID, why string) (PQState, error) {
+	prev := p.get(gid)
+	if prev.Protected || prev.Why == pqWhyNoRecord {
+		return prev, p.set(gid, PQState{Why: why})
 	}
+	return prev, nil
+}
+
+// undo puts back a state open replaced, when the operation it was stored
+// for did not happen. A failure leaves the group called open: no harm.
+func (p *pqEngine) undo(gid GroupID, prev PQState) {
+	_ = p.set(gid, prev)
 }
 
 // offerOf returns the offer a key package carries, or nil if it carries
@@ -395,9 +456,13 @@ func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (G
 		},
 	}
 	var joinedKP []byte
-	var after PQState
+	var after, prevState PQState
+	var joinedGID []byte
+	wroteOpen := false
 	jo.Check = func(kp []byte, g *group.Group) error {
 		joinedKP = kp
+		joinedGID = g.ID().AsSlice()
+		prevState = e.pq.get(joinedGID)
 		facts := g.JoinFacts()
 		if facts == nil {
 			return errors.New("mls: join: no facts about the welcome")
@@ -411,32 +476,44 @@ func (e *mlsEngine) joinPQ(ctx context.Context, welcome []byte, want GroupID) (G
 				used = true
 			}
 		}
-		if used {
+		switch {
+		case used:
 			after = PQState{Protected: c.Flags&pqwelcome.FlagClean != 0}
 			if !after.Protected {
 				after.Why = pqWhyCommitter
 			}
-			return nil
-		}
-		// Not sealed. A group with a member that cannot follow a sealed
-		// join welcomes as it always did; one whose every leaf says it
-		// seals had no reason to, and is refused if we offered.
-		after = PQState{Why: pqWhyClassical}
-		if e.pq.keysFor(kp) == nil {
-			return nil
-		}
-		if allSeal(g.TreeLeaves(), nil) {
+		case e.pq.keysFor(kp) == nil:
+			after = PQState{Why: pqWhyClassical}
+		case allSeal(g.TreeLeaves(), nil):
+			// Not sealed, to a joiner that offered, in a group whose every
+			// leaf says it seals: no honest reason. Refused.
 			return ErrPQDowngrade
+		default:
+			// A member cannot follow a sealed join; welcomed as always.
+			after = PQState{Why: pqWhyMember}
 		}
-		after.Why = pqWhyMember
+		if after.Protected {
+			return nil // stored after the group, below
+		}
+		// Open is stored before the group is, or the join refused.
+		if err := e.pq.set(joinedGID, after); err != nil {
+			return err
+		}
+		wroteOpen = true
 		return nil
 	}
 	gid, err := e.c.JoinGroupWith(ctx, inner, want, jo)
 	if err != nil {
+		if wroteOpen {
+			e.pq.undo(joinedGID, prevState)
+		}
 		return nil, err
 	}
 	e.pq.forget(joinedKP)
-	e.pq.set(gid, after)
+	if after.Protected {
+		// Lost to a crash or a failed write, the group reads open.
+		_ = e.pq.set(gid, after)
+	}
 	return GroupID(gid), nil
 }
 
@@ -504,64 +581,60 @@ func (e *mlsEngine) AdmissionBatches(ctx context.Context, gid GroupID, kps [][]b
 
 // ---- commits from others ----
 
-// commitPQ is what a commit says that this file cares about.
-type commitPQ struct {
-	adds    int  // key packages added
-	offered bool // one of them asked for a sealed welcome
-	sealed  bool // the commit names the sealing pre-shared key
-	all     bool // every leaf of the tree the commit leaves says it seals
-}
-
-// readCommitPQ parses a member's commit framed at the epoch we stand on. For
-// anything else it returns nil: the commit will not apply, or is not one this
-// file can judge.
-func (e *mlsEngine) readCommitPQ(ctx context.Context, gid GroupID, commit []byte) *commitPQ {
-	msg, err := framing.UnmarshalMLSMessage(commit)
-	if err != nil {
-		return nil
+// judgeCommit is what a member makes of a commit it has just followed, from
+// the tree it moved from and the group as it stands after, before anything
+// is stored. It returns ErrPQDowngrade for a commit to refuse, or the reason
+// to mark the group open ("" for none).
+//
+// The commit has been decrypted and its proposals resolved, so a private
+// commit, a proposal by reference and an external join are judged like any
+// other. A new leaf counts as a join whatever brought it: an Add, or a leaf
+// at an index that was empty, or held another key, before. A join is sealed
+// only if the epoch was derived with the sealing key; anything that cannot
+// show that is a classical join.
+func judgeCommit(before []group.TreeLeaf, g *group.Group) (string, error) {
+	facts := g.LastCommit()
+	joined, offered, sealed := false, false, false
+	if facts != nil {
+		for _, id := range facts.PSKs {
+			if isSealPSK(id) {
+				sealed = true
+			}
+		}
+		for _, exts := range facts.AddExtensions {
+			joined = true
+			// The capability alone counts: a key package that lists it and
+			// carries a broken offer was not sealed to either.
+			if slices.Contains(exts, extPQWelcome) {
+				offered = true
+			}
+		}
 	}
-	pub, ok := msg.AsPublic()
-	if !ok || pub.Content.Sender.Type != framing.SenderTypeMember {
-		return nil
+	was := map[group.LeafNodeIndex][]byte{}
+	for _, l := range before {
+		was[l.Index] = l.SignatureKey
 	}
-	body, ok := pub.Content.Body.(framing.CommitBody)
-	if !ok {
-		return nil
-	}
-	epoch, err := e.c.Epoch(ctx, gid)
-	if err != nil || pub.Content.Epoch != epoch {
-		return nil
-	}
-	c, err := group.UnmarshalCommit(body.Data)
-	if err != nil {
-		return nil
-	}
-	out := &commitPQ{}
-	for _, p := range c.Proposals {
-		if p.Proposal == nil {
+	for _, l := range g.TreeLeaves() {
+		if k, ok := was[l.Index]; ok && bytes.Equal(k, l.SignatureKey) {
 			continue
 		}
-		switch p.Proposal.Type {
-		case group.ProposalTypeAdd:
-			if a := p.Proposal.Add; a != nil && a.KeyPackage != nil {
-				out.adds++
-				// The capability alone counts here: a key package that lists
-				// it and carries a broken offer was not sealed to either.
-				if ln := a.KeyPackage.LeafNode; ln != nil && ln.Capabilities != nil &&
-					slices.Contains(ln.Capabilities.Extensions, extPQWelcome) {
-					out.offered = true
-				}
-			}
-		case group.ProposalTypePreSharedKey:
-			if k := p.Proposal.PreSharedKey; k != nil && isSealPSK(k.PskID) {
-				out.sealed = true
-			}
+		joined = true
+		if slices.Contains(l.Extensions, extPQWelcome) {
+			offered = true
 		}
 	}
-	if leaves, err := e.c.TreeLeaves(ctx, gid); err == nil {
-		out.all = allSeal(leaves, nil)
+	switch {
+	case !joined || sealed:
+		return "", nil
+	case offered && allSeal(before, nil):
+		// Every member could have followed a sealed join, the joiner
+		// asked for one, and the commit is not sealed.
+		return "", ErrPQDowngrade
+	case offered:
+		return pqWhyMember, nil
+	default:
+		return pqWhyClassical, nil
 	}
-	return out
 }
 
 // PQ reports a group's standing (PQState).

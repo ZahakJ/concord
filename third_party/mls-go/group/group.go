@@ -104,6 +104,7 @@ type Group struct {
 	advertised   []uint16
 	joinFacts    *JoinFacts
 	exporterPSKs map[string]string
+	lastCommit   *CommitFacts
 
 	// paddingSize controls the block size used to pad encrypted application
 	// messages (RFC 9420 §14). Zero disables padding.
@@ -2371,6 +2372,7 @@ func (g *Group) MergeCommit(stagedCommit *StagedCommit) error {
 // collectPSKsFromProposals resolves PSK values for all PreSharedKey proposals in the list.
 // Used by both CommitWithContext (sender) and MergeCommit (receiver) to populate the key schedule.
 func (g *Group) collectPSKsFromProposals(proposals []*Proposal) ([]schedule.Psk, error) {
+	g.recordCommit(proposals) // Concord-added (concord_pq.go)
 	var psks []schedule.Psk
 	for _, proposal := range proposals {
 		if proposal.Type != ProposalTypePreSharedKey || proposal.PreSharedKey == nil {
@@ -2407,7 +2409,7 @@ func (g *Group) collectPSKsFromProposals(proposals []*Proposal) ([]schedule.Psk,
 		} else { // External or Branch PSK
 			// Concord-added: an id registered with SetExporterPSKs is
 			// derived from the epoch this commit leaves, never looked up.
-			if derived, isExporter, xErr := g.exporterPSK(pid); isExporter {
+			if derived, isExporter, xErr := g.exporterPSK(pid, proposals); isExporter {
 				if xErr != nil {
 					return nil, fmt.Errorf("deriving exporter PSK: %w", xErr)
 				}

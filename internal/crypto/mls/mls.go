@@ -284,9 +284,10 @@ func (e *mlsEngine) CreateGroupWithID(ctx context.Context, gid GroupID) (GroupID
 
 // created records a group this engine made: its first epoch was never on a
 // wire, so a sealing engine starts it protected.
+// A record that cannot be stored leaves the group called open.
 func (e *mlsEngine) created(gid []byte) {
 	if e.pq.on {
-		e.pq.set(gid, PQState{Protected: true})
+		_ = e.pq.set(gid, PQState{Protected: true})
 	}
 }
 
@@ -313,26 +314,36 @@ func (e *mlsEngine) Invite(ctx context.Context, gid GroupID, kp []byte) (commit,
 			return commit, welcome, nil
 		}
 	}
-	commit, welcome, err = e.c.InviteMember(ctx, gid, kp)
+	undo, err := e.openedBy(gid, pqOffered)
 	if err != nil {
 		return nil, nil, fmt.Errorf("mls: invite member: %w", err)
 	}
-	e.openedBy(gid, pqOffered)
+	commit, welcome, err = e.c.InviteMember(ctx, gid, kp)
+	if err != nil {
+		undo()
+		return nil, nil, fmt.Errorf("mls: invite member: %w", err)
+	}
 	return commit, welcome, nil
 }
 
-// openedBy records that a join made here was not sealed, and why: a joiner
-// that offered was held back by a member that could not have followed;
-// otherwise the joiner did not offer.
-func (e *mlsEngine) openedBy(gid GroupID, offered bool) {
+// openedBy records, before the commit is made, that a join made here will
+// not be sealed, and why: a joiner that offered was held back by a member
+// that could not have followed; otherwise the joiner did not offer. If the
+// record cannot be stored the commit must not be made. undo puts the record
+// back for a commit that then fails.
+func (e *mlsEngine) openedBy(gid GroupID, offered bool) (undo func(), err error) {
 	if !e.pq.on {
-		return
+		return func() {}, nil
 	}
+	why := pqWhyClassical
 	if offered {
-		e.pq.open(gid, pqWhyMember)
-		return
+		why = pqWhyMember
 	}
-	e.pq.open(gid, pqWhyClassical)
+	prev, err := e.pq.open(gid, why)
+	if err != nil {
+		return nil, err
+	}
+	return func() { e.pq.undo(gid, prev) }, nil
 }
 
 // commitSealed commits the Adds already staged for kps as a sealing commit:
@@ -463,8 +474,14 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 		}
 		return commit, welcome, staged, nil
 	}
+	undo, err := e.openedBy(gid, heldBack)
+	if err != nil {
+		e.discardOrphanProposals(ctx, gid)
+		return nil, nil, nil, fmt.Errorf("mls: add members: %w", err)
+	}
 	commit, welcome, err = e.c.CommitPendingProposals(ctx, gid)
 	if err != nil {
+		undo()
 		// Nothing was merged (the upstream commit validates before it mutates),
 		// so dropping the proposals returns the group to where it started and
 		// leaves the caller free to fall back to one-at-a-time invites.
@@ -477,7 +494,6 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 		// check is here because the failure would be silent and permanent.
 		return nil, nil, nil, fmt.Errorf("mls: commit of %d adds produced no welcome", len(staged))
 	}
-	e.openedBy(gid, heldBack)
 	return commit, welcome, staged, nil
 }
 
@@ -558,20 +574,34 @@ func (e *mlsEngine) JoinAs(ctx context.Context, welcome []byte, want GroupID) (G
 }
 
 func (e *mlsEngine) ApplyCommit(ctx context.Context, gid GroupID, commit []byte) error {
-	var pq *commitPQ
-	if e.pq.on {
-		pq = e.readCommitPQ(ctx, gid, commit)
-		if pq != nil && pq.offered && !pq.sealed && pq.all {
-			// Every member could have followed a sealed join, the joiner
-			// asked for one, and the commit is not sealed. Not applied.
-			return fmt.Errorf("mls: process commit: %w", ErrPQDowngrade)
+	if !e.pq.on {
+		if err := e.c.ProcessCommit(ctx, gid, commit); err != nil {
+			return fmt.Errorf("mls: process commit: %w", err)
 		}
+		return nil
 	}
-	if err := e.c.ProcessCommit(ctx, gid, commit); err != nil {
+	// The commit is judged on the moved group before it is stored (pq.go,
+	// judgeCommit). A refusal stores nothing; an unsealed join is recorded
+	// before the group is stored, and if it cannot be, the commit is not
+	// applied.
+	var undo func()
+	err := e.c.ProcessCommitWith(ctx, gid, commit, func(before []group.TreeLeaf, g *group.Group) error {
+		why, err := judgeCommit(before, g)
+		if err != nil || why == "" {
+			return err
+		}
+		prev, err := e.pq.open(gid, why)
+		if err != nil {
+			return err
+		}
+		undo = func() { e.pq.undo(gid, prev) }
+		return nil
+	})
+	if err != nil {
+		if undo != nil {
+			undo()
+		}
 		return fmt.Errorf("mls: process commit: %w", err)
-	}
-	if pq != nil && pq.adds > 0 && !pq.sealed {
-		e.openedBy(gid, pq.offered)
 	}
 	return nil
 }
