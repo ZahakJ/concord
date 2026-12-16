@@ -2773,6 +2773,11 @@ func (s *Service) SetProfile(p Profile) error {
 	p.Name = name
 	sanitizeProfileExtras(&p)
 	s.profileMu.Lock()
+	// The picture this replaces goes into this device's past pictures
+	// (pichistory.go), which never leave it.
+	if prev, _ := s.store.GetSetting("avatar_image"); prev != p.Avatar {
+		s.notePastPicture(prev, p.Avatar)
+	}
 	for k, v := range map[string]string{
 		"display_name": strings.TrimSpace(p.Name),
 		"status_text":  strings.TrimSpace(p.Status),

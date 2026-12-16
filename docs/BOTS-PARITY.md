@@ -47,6 +47,8 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `CancelAgentInvite` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `Agents` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `AgentJoin` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `ForgetPastPicture` | human only: this device's past profile pictures, which stay with the person at it and are never sent anywhere |
+| `PastPictures` | human only: this device's past profile pictures, which stay with the person at it and are never sent anywhere |
 | `SetAgentChannel` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `RevokeAgent` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `AppLock` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
@@ -409,6 +411,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `UpdateEvent` | `call` |
 | `UpdateState` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `UpsertRole` | `call` |
+| `UsePastPicture` | human only: this device's past profile pictures, which stay with the person at it and are never sent anywhere |
 | `UserMemeImage` | `call` |
 | `UserMemes` | `call` |
 | `VerifyFingerprint` | `verify` |

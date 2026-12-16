@@ -3585,6 +3585,34 @@ func (b *Bridge) ChronicleLinkUseLook(guildID string, author int, where string, 
 	return svc.ChronicleLinkUseLook(guildID, author, where, picture, pictureHash)
 }
 
+// PastPictures lists this device's past profile pictures, newest first.
+// They never leave this device (app/pichistory.go).
+func (b *Bridge) PastPictures() ([]appsvc.PastPicture, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.PastPictures(), nil
+}
+
+// UsePastPicture makes a past picture the profile picture again.
+func (b *Bridge) UsePastPicture(id string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.UsePastPicture(id)
+}
+
+// ForgetPastPicture removes one past picture from this device.
+func (b *Bridge) ForgetPastPicture(id string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ForgetPastPicture(id)
+}
+
 // ChronicleLinkQueue is the owner's pending claims.
 func (b *Bridge) ChronicleLinkQueue(guildID string) ([]appsvc.LinkRequestView, error) {
 	svc, err := b.service()
@@ -5806,6 +5834,12 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleLinkLookPreview(argStr(args, 0), argInt(args, 1))
 	case "ChronicleLinkUseLook":
 		return nil, b.ChronicleLinkUseLook(argStr(args, 0), argInt(args, 1), argStr(args, 2), argBool(args, 3), argStr(args, 4))
+	case "PastPictures":
+		return b.PastPictures()
+	case "UsePastPicture":
+		return nil, b.UsePastPicture(argStr(args, 0))
+	case "ForgetPastPicture":
+		return nil, b.ForgetPastPicture(argStr(args, 0))
 	case "ChronicleLinkQueue":
 		return b.ChronicleLinkQueue(argStr(args, 0))
 	case "ChronicleLinkConfirm":

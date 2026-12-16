@@ -11,7 +11,14 @@
 //  4. Bashir leaves the persona. All three see Grace unclaimed, and Alice
 //     cannot confirm the spent request again: withdrawal is final.
 //
-// No profile is written by any of it: every name stays what it was.
+// From a confirmed link on, the persona's rows draw the member's live
+// profile (2.10), with no switch, and its name opens the member's profile
+// card, whose quiet "Imported as" section holds the link and its controls
+// (2.6). Use this name and picture asks first, showing the profile before
+// and after; there is no Undo, and the picture it replaced waits in the
+// member's past pictures (2.9).
+//
+// No profile is written by the linking itself: every name stays what it was.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -33,17 +40,18 @@ async function openCard(app, name, assert) {
   return card.first();
 }
 
-// openLookCard opens Grace's card when her rows may be drawn with a member's
-// current look: from the row that says "imported as Grace", or from her name.
-async function openLookCard(app) {
-  const card = app.page.locator(".arc-card", { has: app.page.locator(".pname", { hasText: "Grace" }) });
-  if (await card.count()) return card.first();
+// openPersona opens the profile card of the member a persona is drawn as,
+// from the persona's row, and returns its "Imported as" section.
+async function openPersona(app, persona) {
+  const sec = app.page.getByTestId("persona-section").filter({ hasText: `Imported as ${persona}` });
+  if (await sec.count()) return sec.first();
   await app.page.locator(".msg.arc .arc-sender").first().waitFor({ timeout: 30000 });
-  const row = app.page.locator(".msg.arc", { has: app.page.getByTestId("arc-imported-as") }).first();
-  if (await row.count()) await row.locator(".arc-sender").click();
-  else await app.page.locator(".arc-sender", { hasText: "Grace" }).first().click();
-  await card.first().waitFor();
-  return card.first();
+  const tag = app.page.getByTestId("arc-imported-as").filter({ hasText: `imported as ${persona}` });
+  const tagged = app.page.locator(".msg.arc", { has: tag }).first();
+  if (await tagged.count()) await tagged.locator(".arc-sender").click();
+  else await app.page.locator(".arc-sender", { hasText: persona }).first().click();
+  await sec.first().waitFor({ timeout: 15000 });
+  return sec.first();
 }
 
 async function cardInView(app, card, assert) {
@@ -65,6 +73,10 @@ async function cardInView(app, card, assert) {
   const again = await card.evaluate((el) => el.getBoundingClientRect().top);
   assert.ok(Math.abs(again - last.top) < 1, `the card stays put (${last.top} then ${again})`);
 }
+
+// An 8x8 PNG, Chen's picture before he takes Grace's.
+const AVATAR =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -202,36 +214,46 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await c.openChannel("general", "Benzene");
   const mark = c.page.locator(".arc-linkmark").first();
   await mark.waitFor({ timeout: 30000 });
-  await openCard(c, "Grace", assert);
-  const lineEl = c.page.getByTestId("arc-link-line").first();
+  // Grace's rows draw Bashir now; her name opens his profile card.
+  const gsec = await openPersona(c, "Grace");
+  assert.equal(await c.page.locator(".arc-card").count(), 0, "no archive card for a linked persona");
+  const lineEl = gsec.getByTestId("persona-link-line");
   await lineEl.waitFor();
   await lineEl.scrollIntoViewIfNeeded();
   const said = await lineEl.innerText();
   assert.ok(/^Linked to Bashir\. Confirmed by Alice from a Discord post on \d{1,2} \w+ \d{4}\.$/.test(said.trim()), `the link line: ${said}`);
   assert.ok(!/verified/i.test(said), "never 'verified'");
-  await shot(c, "linked archive card light desktop");
+  assert.equal(await gsec.getByTestId("persona-leave").count(), 0, "no controls on another member's card");
+  await c.page.waitForTimeout(500);
+  await shot(c, "linked profile card light desktop");
   await c.prefs({ theme: "dark" });
   await c.page.waitForTimeout(400);
-  await shot(c, "linked archive card dark desktop");
-  await c.page.locator(".arc-card-x").click();
-  await openCard(c, "Ada");
-  const adaLine = (await c.page.getByTestId("arc-link-line").first().innerText()).trim();
+  await shot(c, "linked profile card dark desktop");
+  await c.page.keyboard.press("Escape");
+  const asec = await openPersona(c, "Ada");
+  const adaLine = (await asec.getByTestId("persona-link-line").innerText()).trim();
+  await c.page.keyboard.press("Escape");
   assert.ok(/^Linked by Alice to themselves on /.test(adaLine), `Ada's line: ${adaLine}`);
 
   step("phone: the card and the Link requests view");
   const cp = await chen.open({ viewport: "phone", prefs: { theme: "dark" } });
   await cp.openChannel("general", "Benzene");
-  await openCard(cp, "Grace", assert);
-  await cp.page.getByTestId("arc-link-line").first().waitFor();
-  await shot(cp, "linked archive card dark phone");
+  await openPersona(cp, "Grace");
+  await cp.page.waitForTimeout(500);
+  await shot(cp, "linked profile card dark phone");
   await cp.prefs({ theme: "light" });
   await cp.page.waitForTimeout(400);
-  await shot(cp, "linked archive card light phone");
+  await shot(cp, "linked profile card light phone");
   await cp.close();
 
-  step("Bashir leaves Grace; everyone sees her unclaimed");
-  await openCard(b, "Grace", assert);
-  await b.page.getByRole("button", { name: "Leave this persona" }).click();
+  step("Bashir leaves Grace from his own profile card; everyone sees her unclaimed");
+  await b.page.reload();
+  await b.openChannel("general", "Benzene");
+  const bsec = await openPersona(b, "Grace");
+  assert.equal(await bsec.getByTestId("persona-unlink").count(), 0, "a member has no Unlink");
+  await b.page.waitForTimeout(500);
+  await shot(b, "own profile card imported as dark desktop");
+  await bsec.getByTestId("persona-leave").click();
   await b.dialog().getByRole("button", { name: "Leave persona" }).click();
   for (const p of [alice, bashir, chen]) {
     await waitFor(async () => {
@@ -239,7 +261,9 @@ test("members link themselves to archived authors by hand, and everyone sees on 
       return l.length === 1 && l[0].name === "Ada";
     }, { timeout: 60000, message: `${p.name} to see Grace unclaimed` });
   }
-  await b.page.getByTestId("arc-claim").waitFor({ timeout: 15000 });
+  await waitFor(async () => (await b.page.getByTestId("arc-imported-as").filter({ hasText: "imported as Grace" }).count()) === 0, { timeout: 30000, message: "Bashir's view of Grace's rows to revert" });
+  const freed = await openCard(b, "Grace", assert);
+  await freed.getByTestId("arc-claim").waitFor({ timeout: 15000 });
   await shot(b, "unclaimed again dark desktop");
 
   step("the spent request cannot be confirmed again");
@@ -284,139 +308,132 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   });
   await bc.getByTestId("arc-unlinked").waitFor({ state: "detached", timeout: 15000 });
 
-  // ---- slice 2: the current look (2.10) ----
-  step("Chen is linked to Grace; the owner's client attached her full-size picture");
+  // ---- slice 2: the member's live profile on the rows (2.10) ----
+  step("Chen is linked to Grace: his rows draw his live profile at once, with nothing to turn on");
   const creq = await chen.rpc("ChronicleLinkClaim", g.id, chron.id, grace.index, "");
   await waitFor(async () => ((await alice.rpc("ChronicleLinkQueue", g.id)) || []).some((q) => q.member === chen.fingerprint), { message: "Chen's request" });
   await alice.rpc("ChronicleLinkConfirm", g.id, chen.fingerprint, creq.claimId, "word", "", "");
   const chenGrace = async (p) => ((await p.rpc("ChronicleLinks", g.id)) || []).find((l) => l.name === "Grace" && l.member === chen.fingerprint);
   const gl = await waitFor(() => chenGrace(chen), { timeout: 60000, message: "Chen linked to Grace" });
   assert.ok(gl.picture, "the located export's portrait is attached to the link");
-  assert.ok(!gl.look && !gl.lookChosen, "the current look is off by default");
+  assert.ok(gl.look, "drawn as Chen at once: no switch and no record of his");
+  assert.equal(gl.lookChosen, undefined, "no per-member choice is reported");
   const modlog = (await alice.rpc("GovernanceLog", g.id, 0, 50))?.entries || [];
   assert.ok(modlog.some((e) => e.type === "link_add" && e.name === "Grace" && e.target === chen.fingerprint), "the link is in the moderation log");
   assert.ok(modlog.some((e) => e.type === "link_remove" && e.name === "Grace" && e.target === bashir.fingerprint), "the owner's unlink is in the moderation log");
 
-  step("Chen turns on his current look; Bashir's rows follow his name");
-  await c.page.reload();
-  await c.openChannel("general", "Benzene");
-  const cc = await openCard(c, "Grace", assert);
-  const sw = cc.getByTestId("arc-look");
-  await sw.waitFor({ timeout: 15000 });
-  assert.equal(await sw.getAttribute("aria-checked"), "false", "off until he turns it on");
-  await sw.click();
-  await waitFor(async () => (await sw.getAttribute("aria-checked")) === "true", { message: "the switch on" });
-  await shot(c, "current look switch on dark desktop");
-  await c.prefs({ theme: "light" });
-  await c.page.waitForTimeout(400);
-  await shot(c, "current look switch on light desktop");
-  await waitFor(async () => (await chenGrace(bashir))?.look, { timeout: 60000, message: "Bashir to draw Chen's look" });
-  // The other members' rows: Chen's name, and the archive's name kept.
+  step("Bashir's rows follow Chen's name, then his nickname");
+  await waitFor(async () => (await chenGrace(bashir))?.look, { timeout: 60000, message: "Bashir to draw Chen" });
   await b.page.reload();
   await b.openChannel("general", "Benzene");
-  const asOn = b.page.getByTestId("arc-imported-as").first();
+  const asOn = b.page.getByTestId("arc-imported-as").filter({ hasText: "imported as Grace" }).first();
   await asOn.waitFor({ timeout: 30000 });
   assert.equal((await asOn.innerText()).trim(), "· imported as Grace", "the archive's name stays on the row");
-  const graceRow = b.page.locator(".msg.arc", { has: b.page.getByTestId("arc-imported-as") }).first();
+  const graceRow = b.page.locator(".msg.arc", { has: b.page.getByTestId("arc-imported-as").filter({ hasText: "imported as Grace" }) }).first();
   assert.equal((await graceRow.locator(".arc-sender").innerText()).trim(), "Chen", "the row carries Chen's current name");
   await chen.rpc("SetNickname", g.id, "Chen the Chemist");
   await waitFor(async () => (await graceRow.locator(".arc-sender").innerText()).trim() === "Chen the Chemist", {
     timeout: 60000, message: "Bashir's rows to follow Chen's new name",
   });
   await graceRow.scrollIntoViewIfNeeded();
-  await shot(b, "current look on archived rows dark desktop");
+  await shot(b, "live profile on archived rows dark desktop");
   await b.prefs({ theme: "light" });
   await b.page.waitForTimeout(400);
-  await shot(b, "current look on archived rows light desktop");
-  // The archive card still shows the archive's own name and portrait.
+  await shot(b, "live profile on archived rows light desktop");
+  // The name opens Chen's profile card; Bashir sees the link, no controls.
   await graceRow.locator(".arc-sender").click();
-  const bcard2 = b.page.locator(".arc-card").first();
-  await bcard2.waitFor();
-  assert.equal((await bcard2.locator(".pname").innerText()).trim(), "Grace", "the card keeps the archive's name");
-  await b.page.locator(".arc-card-x").click();
+  const csec = b.page.getByTestId("persona-section").filter({ hasText: "Imported as Grace" }).first();
+  await csec.waitFor({ timeout: 15000 });
+  assert.equal(await b.page.locator(".arc-card").count(), 0, "no archive card for a linked persona");
+  for (const id of ["persona-use-look", "persona-leave", "persona-unlink"]) {
+    assert.equal(await csec.getByTestId(id).count(), 0, `no ${id} for another member`);
+  }
+  await b.page.waitForTimeout(500);
+  await shot(b, "member profile card imported as light desktop");
+  await b.page.keyboard.press("Escape");
 
-  step("the owner's switch keeps the archive's names for everyone, and back");
+  step("no switch is left, the member's or the owner's");
+  await c.page.reload();
+  await c.openChannel("general", "Benzene");
+  const mysec = await openPersona(c, "Grace");
+  assert.equal(await mysec.getByTestId("persona-use-look").count(), 1, "Chen may use the archive's name and picture");
+  assert.equal(await mysec.getByTestId("persona-leave").count(), 1, "Chen may leave the persona");
+  assert.equal(await c.page.locator("[data-testid=arc-look], [data-testid=arc-live]").count(), 0, "no look or live switch anywhere");
+  await c.page.keyboard.press("Escape");
   await a.closeModals();
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
   await a.dialog().getByText("Migration", { exact: true }).first().click();
-  const pol = a.page.getByTestId("look-policy");
-  await pol.waitFor({ timeout: 15000 });
-  assert.equal(await pol.getAttribute("aria-checked"), "true", "members choose by default");
-  await shot(a, "migration look switch light desktop");
-  await pol.click();
-  await waitFor(async () => (await pol.getAttribute("aria-checked")) === "false", { message: "the switch off" });
-  await waitFor(async () => (await b.page.getByTestId("arc-imported-as").count()) === 0, { timeout: 60000, message: "Bashir's rows back to the archive's name" });
-  await b.page.locator(".arc-sender", { hasText: "Grace" }).first().waitFor();
-  let forced = false;
-  try {
-    await chen.rpc("ChronicleLinkSetLook", g.id, grace.index, true);
-  } catch {
-    forced = true;
-  }
-  assert.ok(forced, "with the switch off, a member cannot turn the look on");
-  await pol.click();
-  await waitFor(async () => (await b.page.getByTestId("arc-imported-as").count()) > 0, { timeout: 60000, message: "the member's choice back" });
-  let ownerForced = false;
-  try {
-    await alice.rpc("ChronicleLinkSetLook", g.id, grace.index, true);
-  } catch {
-    ownerForced = true;
-  }
-  assert.ok(ownerForced, "the owner cannot set a member's look");
+  await a.page.getByTestId("link-row").first().waitFor({ timeout: 15000 });
+  assert.equal(await a.page.getByTestId("look-policy").count(), 0, "no guild-wide look switch");
+  await shot(a, "migration without look switch light desktop");
   await a.closeModals();
 
   // ---- slice 3: Use this name and picture (2.9) ----
-  step("Chen previews Grace's name and full-size picture, applies them in Benzene only, and undoes it");
+  step("Chen previews Grace's name and full-size picture and confirms the change, seeing his profile before and after");
+  await chen.rpc("SetProfile", "Chen", "", "", "#3366cc", AVATAR, "", "online", "");
   await c.prefs({ theme: "dark" });
-  const cc2 = await openLookCard(c);
-  await cc2.getByTestId("arc-use-look").click();
+  const sec3 = await openPersona(c, "Grace");
+  await sec3.getByTestId("persona-use-look").click();
   const lsheet = c.page.getByTestId("look-sheet");
   await lsheet.waitFor({ timeout: 30000 });
   assert.ok(/full-size picture Alice attached/.test(await lsheet.innerText()), "the owner's picture is offered");
   assert.ok(/every guild and conversation/.test(await lsheet.innerText()), "the sheet says the picture is account-wide");
+  assert.ok(!/\bUndo\b|undo it once/.test(await lsheet.innerText()), "no Undo is promised");
   await lsheet.getByTestId("look-where-guild").check();
   await c.page.waitForTimeout(400);
   await shot(c, "use this name and picture dark desktop");
-  await c.prefs({ theme: "light" });
-  await c.page.waitForTimeout(400);
-  await shot(c, "use this name and picture light desktop");
   const avatarOf = async (p, fpr) => ((await p.rpc("Members", g.id)) || []).find((m) => m.fingerprint === fpr)?.avatar || "";
   const avatarBefore = await avatarOf(alice, chen.fingerprint);
   await lsheet.getByTestId("look-apply").click();
-  await lsheet.waitFor({ state: "detached" });
+  const conf = c.page.getByTestId("look-confirm");
+  await conf.waitFor({ timeout: 15000 });
+  assert.ok(/Chen the Chemist/.test(await conf.getByTestId("look-before").innerText()), "before: his name here now");
+  assert.ok(/Grace/.test(await conf.getByTestId("look-after").innerText()), "after: the archive's name");
+  assert.equal((await names(alice))[chen.fingerprint], "Chen the Chemist", "nothing is written before the second tap");
+  await c.page.waitForTimeout(400);
+  await shot(c, "use look confirm before and after dark desktop");
+  await c.prefs({ theme: "light" });
+  await c.page.waitForTimeout(400);
+  await shot(c, "use look confirm before and after light desktop");
+  await conf.getByTestId("look-confirm-apply").click();
+  await conf.waitFor({ state: "detached" });
   await waitFor(async () => (await names(alice))[chen.fingerprint] === "Grace", { timeout: 60000, message: "Chen's nickname to be Grace for Alice" });
   await waitFor(async () => {
     const av = await avatarOf(alice, chen.fingerprint);
     return av && av !== avatarBefore;
   }, { timeout: 60000, message: "Chen's new picture to reach Alice" });
-  const undoBtn = c.page.getByTestId("arc-undo-look");
-  await openLookCard(c);
-  await undoBtn.waitFor({ timeout: 15000 });
-  await shot(c, "linked card with undo light desktop");
-  await undoBtn.click();
-  await waitFor(async () => (await names(alice))[chen.fingerprint] === "Chen the Chemist", { timeout: 60000, message: "Undo to put Chen's name back" });
-  await waitFor(async () => (await avatarOf(alice, chen.fingerprint)) === avatarBefore, { timeout: 60000, message: "Undo to put Chen's picture back" });
-  await undoBtn.waitFor({ state: "detached", timeout: 15000 });
+  assert.equal(await c.page.getByTestId("arc-undo-look").count(), 0, "no Undo");
 
-  step("phone: the member's card with the switch, and the preview");
+  step("the picture it replaced is in Chen's past pictures, on his device only; he goes back to it");
+  const prof = await c.openSettings("Your profile");
+  const past = prof.getByTestId("past-picture");
+  await past.first().waitFor({ timeout: 15000 });
+  await shot(c, "past pictures light desktop");
+  await past.first().click();
+  await prof.getByRole("button", { name: "Save", exact: true }).click();
+  await waitFor(async () => (await avatarOf(alice, chen.fingerprint)) === avatarBefore, { timeout: 60000, message: "the old picture to be Chen's again" });
+  await c.closeModals();
+
+  step("phone: the member's profile card with Imported as, and the preview");
   const cp2 = await chen.open({ viewport: "phone", prefs: { theme: "dark" } });
   await cp2.openChannel("general", "Benzene");
-  await openLookCard(cp2);
-  await cp2.page.getByTestId("arc-look").waitFor();
-  await shot(cp2, "linked card with current look dark phone");
-  await cp2.page.getByTestId("arc-use-look").click();
+  const psec = await openPersona(cp2, "Grace");
+  await cp2.page.waitForTimeout(500);
+  await shot(cp2, "own profile card imported as dark phone");
+  await psec.getByTestId("persona-use-look").click();
   await cp2.page.getByTestId("look-sheet").waitFor({ timeout: 30000 });
   await cp2.page.waitForTimeout(400);
   await shot(cp2, "use this name and picture dark phone");
-  await cp2.prefs({ theme: "light" });
+  await cp2.page.getByTestId("look-apply").click();
+  await cp2.page.getByTestId("look-confirm").waitFor({ timeout: 15000 });
   await cp2.page.waitForTimeout(400);
-  await shot(cp2, "use this name and picture light phone");
+  await shot(cp2, "use look confirm dark phone");
   await cp2.close();
 
   step("Chen leaves the guild; Bashir's rows go back to the archive's name");
   await chen.rpc("LeaveGuild", g.id);
   await waitFor(async () => !(await chenGrace(bashir))?.look, { timeout: 60000, message: "the look to end with the membership" });
-  await waitFor(async () => (await b.page.getByTestId("arc-imported-as").count()) === 0, { timeout: 60000, message: "Bashir's rows to revert" });
+  await waitFor(async () => (await b.page.getByTestId("arc-imported-as").filter({ hasText: "imported as Grace" }).count()) === 0, { timeout: 60000, message: "Bashir's rows to revert" });
   await b.page.locator(".arc-sender", { hasText: "Grace" }).first().waitFor();
 });
 

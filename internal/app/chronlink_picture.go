@@ -27,7 +27,9 @@ import (
 // Opt-in by the linked member, once, and never automatic: linking changes
 // nothing in a profile. Apply is an ordinary profile change (or, for the
 // name only in this guild, an ordinary nickname), made after the member has
-// seen the profile before and after and confirmed it. There is no Undo.
+// seen the profile before and after and confirmed it. There is no Undo: the
+// picture it replaces is in the member's past pictures (pichistory.go), and
+// the name is theirs to type again.
 //
 // The picture comes, best first, from the full-size original the owner
 // attached to the link, read from the export he located under the same
@@ -386,6 +388,10 @@ func (s *Service) setOwnNameAvatar(name, avatar *string) error {
 		set["display_name"] = strings.TrimSpace(n)
 	}
 	s.profileMu.Lock()
+	if a, ok := set["avatar_image"]; ok {
+		prev, _ := s.store.GetSetting("avatar_image")
+		s.notePastPicture(prev, a)
+	}
 	for k, v := range set {
 		if err := s.store.SetSetting(k, v); err != nil {
 			s.profileMu.Unlock()

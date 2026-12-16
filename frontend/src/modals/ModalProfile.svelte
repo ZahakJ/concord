@@ -22,6 +22,19 @@
   let emoji = $state(identity.emoji || "");
   let color = $state(identity.color || "#14a394");
   let avatar = $state(identity.avatar || "");
+  // Past pictures (app/pichistory.go): this device's own, never sent
+  // anywhere. Picking one puts it in the editor; Save makes it the picture
+  // again, and the one it replaces takes its place in the list.
+  let past = $state([]);
+  api.pastPictures().then((l) => (past = l || [])).catch(() => {});
+  async function forgetPast(p) {
+    try {
+      await api.forgetPastPicture(p.id);
+      past = past.filter((x) => x.id !== p.id);
+    } catch (err) {
+      flash(err);
+    }
+  }
   let presence = $state(identity.presence || "online");
   let bio = $state(identity.bio || "");
   // Birthday is "MM-DD" — month and day only. There is no year control here
@@ -407,6 +420,24 @@
              below, and two Cancels a few rows apart meant different things. -->
         <button type="button" class="ghost" onclick={() => (rawImg = null)}>Discard picture</button>
         <button type="button" onclick={applyCrop}>Use picture</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if past.length}
+    <div class="past" data-testid="past-pictures">
+      <span class="muted past-lab">Past pictures <span class="tiny">· on this device only</span></span>
+      <div class="past-row">
+        {#each past as p (p.id)}
+          <span class="past-item">
+            <button type="button" class="past-pick" class:on={avatar === p.image} title="Use this picture again"
+              aria-label="Use this past picture again" onclick={() => (avatar = p.image)} data-testid="past-picture">
+              <Avatar name={name || "You"} image={p.image} {color} size={40} />
+            </button>
+            <button type="button" class="past-x" title="Forget this picture" aria-label="Forget this past picture"
+              onclick={() => forgetPast(p)}><Icon name="close" size={10} /></button>
+          </span>
+        {/each}
       </div>
     </div>
   {/if}
@@ -837,6 +868,59 @@
     font-family: inherit;
     font-size: var(--fs-ui);
     padding: 8px 10px;
+  }
+  /* Past pictures: a quiet row of faces, no frame around it. */
+  .past {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: var(--sp-2) 0;
+  }
+  .past-lab {
+    font-size: var(--fs-small);
+  }
+  .past-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .past-item {
+    position: relative;
+  }
+  .past-pick {
+    padding: 0;
+    border: 0;
+    background: none;
+    border-radius: 50%;
+    cursor: pointer;
+    outline-offset: 2px;
+  }
+  .past-pick.on {
+    outline: 2px solid var(--accent);
+  }
+  .past-pick:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .past-x {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    display: inline-flex;
+    opacity: 0.55;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--bg-1);
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .past-item:hover .past-x,
+  .past-x:focus-visible {
+    opacity: 1;
   }
   .cropper {
     display: flex;
