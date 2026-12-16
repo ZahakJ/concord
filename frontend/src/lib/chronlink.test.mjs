@@ -122,5 +122,14 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
   ok(confirmReady({ ...post, mapServer: "8", link: "https://discord.com/channels/@me/2/3" }).dm, "a DM passes the server check, recording nothing");
 }
 
+// DISCORD-BRIDGE 15.5: checked by the mirror, confirmed by the owner, never "verified".
+{
+  const bot = lineText(linkLine({ basis: "bot", confirmed: 1797392269, seated: true }, "Malik", "Avicenna"));
+  if (!/Checked by the mirror from a Discord post and confirmed by Avicenna/.test(bot) || /verified/i.test(bot)) throw new Error(`bot line: ${bot}`);
+  if (confirmReady({ basis: "bot", checked: false }).ok) throw new Error("bot without a check is ready");
+  if (!confirmReady({ basis: "bot", checked: true }).ok) throw new Error("bot with a check is not ready");
+  console.log("chronlink.js: the mirror's check reads as checked, not verified");
+}
+
 console.log(fails ? `chronlink.js: ${fails} FAILED` : "chronlink.js: all tests passed");
 process.exit(fails ? 1 : 0);

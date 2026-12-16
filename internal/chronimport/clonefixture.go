@@ -19,7 +19,7 @@ import (
 // sticker). Shared by the Go tests and scripts/make-export-fixture.go, so the
 // end-to-end test drives the wizard against the same thing.
 func BuildCloneTestExport(dir string) error {
-	for _, d := range []string{"assets/attachments/c_general", "assets/guild", "assets/emojis", "assets/stickers", "assets/roles", "assets/avatars"} {
+	for _, d := range []string{"assets/attachments/1100000000000000101", "assets/guild", "assets/emojis", "assets/stickers", "assets/roles", "assets/avatars"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			return err
 		}
@@ -35,7 +35,7 @@ func BuildCloneTestExport(dir string) error {
 		"assets/roles/r_admin.png":                   testPNG(32, 32, color.NRGBA{255, 0, 0, 255}),
 		"assets/avatars/u1.png":                      testPNG(128, 128, color.NRGBA{100, 100, 255, 255}),
 		"assets/avatars/u2.png":                      testPNG(128, 128, color.NRGBA{255, 100, 100, 255}),
-		"assets/attachments/c_general/a1_beaker.png": testPNG(320, 200, color.NRGBA{240, 120, 20, 255}),
+		"assets/attachments/1100000000000000101/a1_beaker.png": testPNG(320, 200, color.NRGBA{240, 120, 20, 255}),
 	}
 	for rel, b := range pics {
 		if err := os.WriteFile(filepath.Join(dir, rel), b, 0o644); err != nil {
@@ -56,16 +56,16 @@ func BuildCloneTestExport(dir string) error {
 			{"id": "k3", "name": "Empty", "position": 2},
 		},
 		"channels": []m{
-			{"id": "c_general", "name": "general", "type": 0, "parentId": "k2", "position": 1, "topic": "talk here"},
-			{"id": "c_memes", "name": "memes", "type": 0, "parentId": "k2", "position": 0, "nsfw": true},
-			{"id": "c_lounge", "name": "Lounge", "type": 2, "parentId": "k2", "position": 0},
-			{"id": "c_help", "name": "help", "type": 15, "parentId": "k2", "position": 3,
+			{"id": "1100000000000000101", "name": "general", "type": 0, "parentId": "k2", "position": 1, "topic": "talk here"},
+			{"id": "1100000000000000102", "name": "memes", "type": 0, "parentId": "k2", "position": 0, "nsfw": true},
+			{"id": "1100000000000000103", "name": "Lounge", "type": 2, "parentId": "k2", "position": 0},
+			{"id": "1100000000000000104", "name": "help", "type": 15, "parentId": "k2", "position": 3,
 				"availableTags": []m{{"id": "t_bug", "name": "Bug", "emojiName": "🐛"}, {"id": "t_idea", "name": "Idea"}}},
-			{"id": "p_crash", "name": "Crash on start", "type": 11, "parentId": "c_help", "position": 0, "appliedTags": []string{"t_bug"}},
-			{"id": "th_side", "name": "side chat", "type": 11, "parentId": "c_general", "position": 0},
-			{"id": "c_rules", "name": "rules", "type": 0, "parentId": "k1", "position": 0, "topic": "read me", "rateLimitPerUser": 10},
-			{"id": "c_news", "name": "news", "type": 5, "parentId": "k1", "position": 1},
-			{"id": "c_welcome", "name": "welcome", "type": 0, "position": 0},
+			{"id": "1100000000000000105", "name": "Crash on start", "type": 11, "parentId": "1100000000000000104", "position": 0, "appliedTags": []string{"t_bug"}},
+			{"id": "1100000000000000106", "name": "side chat", "type": 11, "parentId": "1100000000000000101", "position": 0},
+			{"id": "1100000000000000107", "name": "rules", "type": 0, "parentId": "k1", "position": 0, "topic": "read me", "rateLimitPerUser": 10},
+			{"id": "1100000000000000108", "name": "news", "type": 5, "parentId": "k1", "position": 1},
+			{"id": "1100000000000000109", "name": "welcome", "type": 0, "position": 0},
 		},
 		"roles": []m{
 			{"id": "g1", "name": "@everyone", "color": nil, "position": 0},
@@ -109,23 +109,23 @@ func BuildCloneTestExport(dir string) error {
 	sticker["stickers"] = []m{{"id": "s1", "name": "Wave", "format": "png", "sourceUrl": "assets/stickers/s1.png"}}
 	lottie := msg("1003", "2022-03-01T10:06:00.000+00:00", "", grace)
 	lottie["stickers"] = []m{{"id": "s2", "name": "Dance", "format": "lottie", "sourceUrl": "assets/stickers/s2.json"}}
-	lottie["attachments"] = []m{{"id": "a1", "url": "assets/attachments/c_general/a1_beaker.png", "fileName": "beaker.png", "fileSizeBytes": 1}}
+	lottie["attachments"] = []m{{"id": "a1", "url": "assets/attachments/1100000000000000101/a1_beaker.png", "fileName": "beaker.png", "fileSizeBytes": 1}}
 
 	files := []struct {
 		name string
 		ch   m
 		msgs []m
 	}{
-		{"Benzene - Chat - general [c_general].json", channel("c_general", "GuildTextChat", "k2", "Chat", "general", "talk here"),
+		{"Benzene - Chat - general [1100000000000000101].json", channel("1100000000000000101", "GuildTextChat", "k2", "Chat", "general", "talk here"),
 			[]m{pinned, sticker, lottie}},
-		{"Benzene - Info - rules [c_rules].json", channel("c_rules", "GuildTextChat", "k1", "Info", "rules", "read me"),
+		{"Benzene - Info - rules [1100000000000000107].json", channel("1100000000000000107", "GuildTextChat", "k1", "Info", "rules", "read me"),
 			[]m{msg("2001", "2022-01-01T09:00:00.000+00:00", "Be kind.", ada)}},
-		{"Benzene - welcome [c_welcome].json", channel("c_welcome", "GuildTextChat", "", "", "welcome", ""),
+		{"Benzene - welcome [1100000000000000109].json", channel("1100000000000000109", "GuildTextChat", "", "", "welcome", ""),
 			[]m{msg("3001", "2022-01-02T09:00:00.000+00:00", "hi all", grace)}},
-		{"Benzene - Chat - help [c_help].json", channel("c_help", "GuildForum", "k2", "Chat", "help", ""), []m{}},
-		{"Benzene - help - Crash on start [p_crash].json", channel("p_crash", "GuildPublicThread", "c_help", "help", "Crash on start", ""),
+		{"Benzene - Chat - help [1100000000000000104].json", channel("1100000000000000104", "GuildForum", "k2", "Chat", "help", ""), []m{}},
+		{"Benzene - help - Crash on start [1100000000000000105].json", channel("1100000000000000105", "GuildPublicThread", "1100000000000000104", "help", "Crash on start", ""),
 			[]m{msg("4001", "2022-04-01T12:00:00.000+00:00", "It crashes when I open it", grace)}},
-		{"Benzene - general - side chat [th_side].json", channel("th_side", "GuildPublicThread", "c_general", "general", "side chat", ""),
+		{"Benzene - general - side chat [1100000000000000106].json", channel("1100000000000000106", "GuildPublicThread", "1100000000000000101", "general", "side chat", ""),
 			[]m{msg("5001", "2022-03-02T08:00:00.000+00:00", "a thread reply", ada)}},
 	}
 	for _, f := range files {

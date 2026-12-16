@@ -2271,6 +2271,10 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   S.chronQueue = (queue || []).filter((q) => !q.expired);
   S.chronExpired = (queue || []).filter((q) => q.expired);
   S.chronUndo = undo?.available ? undo : null;
+  // Mirrored rows carry who they are drawn as, decided by the core from the
+  // owner's table (DISCORD-BRIDGE 15.3): when it changes, the rows on screen
+  // are fetched again in place.
+  if (S.messages.some((m) => m.mirror)) catchUpChannel();
 }
 
 // unconfirmedLink is the open guild's persona link of a member that rests

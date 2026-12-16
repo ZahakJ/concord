@@ -63,6 +63,23 @@
   let applying = $state(false);
   function loadMirrorAuthors() {
     api.mirrorAuthors(S.activeGuildId).then((v) => (mirrorAuthors = v || null)).catch(() => (mirrorAuthors = null));
+    api.mirrorRehome(S.activeGuildId, false).then((v) => (rehome = v || [])).catch(() => (rehome = []));
+  }
+  // Rooms the mirror made a second channel for (DISCORD-BRIDGE 15.7).
+  let rehome = $state([]);
+  let rehoming = $state(false);
+  async function applyRehome() {
+    if (rehoming) return;
+    rehoming = true;
+    try {
+      const done = await api.mirrorRehome(S.activeGuildId, true);
+      flash(`Moved ${plural(done?.length || 0, "channel")} back to the import's`, "success");
+      loadMirrorAuthors();
+    } catch (e) {
+      flash(e);
+    } finally {
+      rehoming = false;
+    }
   }
   async function applyMirrorAuthors() {
     if (applying) return;
@@ -458,6 +475,23 @@
             </button>
           </div>
         {/if}
+        {#if rehome.length}
+          <div class="rehome" data-testid="rehome">
+            <p class="body">
+              The mirror made a second channel for {plural(rehome.length, "channel")} the import had already made. Moving the mirror
+              back continues each in the import's channel, from where the archive ends. Nothing is deleted: the copies stay until you
+              remove them.
+            </p>
+            <ul>
+              {#each rehome as r (r.remote)}
+                <li><strong>#{r.name}</strong> · {r.kind}{r.posts ? ` · ${plural(r.posts, "post")} in the copy` : ""}{#if r.byName}<span class="sm-faint"> · found by its name</span>{/if}</li>
+              {/each}
+            </ul>
+            <button type="button" class="quiet sm" disabled={rehoming} onclick={applyRehome} data-testid="apply-rehome">
+              {rehoming ? "Moving…" : "Move the mirror back"}
+            </button>
+          </div>
+        {/if}
         <button type="button" class="policy" role="switch" aria-checked={mirrorAuthors.autoConfirm} onclick={setAutoConfirm} data-testid="auto-confirm">
           <span class="pw">
             <span class="pt">Confirm links the mirror checked</span>
@@ -494,6 +528,11 @@
 </RailShell>
 
 <style>
+  .rehome ul {
+    margin: var(--sp-1) 0 var(--sp-2);
+    padding-left: var(--sp-4);
+    font-size: var(--fs-small);
+  }
   .checked {
     display: flex;
     gap: var(--sp-2);
