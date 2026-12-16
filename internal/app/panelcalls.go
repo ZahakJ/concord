@@ -641,7 +641,8 @@ func (s *Service) PanelItemVersions(channelID, panelID, author string, slot int)
 }
 
 // IsPanelAnchor reports whether a message is a panel anchor this device
-// draws. The bot bridge asks it before a bot's pin or delete. It is judged in
+// draws. Until 0.69.16 the bot bridge asked it before a bot's pin or delete;
+// botPanelSkewRefusal judges those now, by the same rule. It is judged in
 // the channel the row is in, whatever channel the caller names: a delete sent
 // on another channel is dropped by every receiver but applied here, so the
 // caller's channel must not be what decides.
