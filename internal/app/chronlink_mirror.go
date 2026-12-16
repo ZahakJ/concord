@@ -1,0 +1,495 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/ZahakJ/concord/internal/chronimport"
+)
+
+// Mirrored authors are archive authors (docs/DISCORD-BRIDGE.md 15).
+//
+// The owner's link table maps each mirrored persona to the archive author who
+// is the same Discord account (personas), and makes a persona with no archive
+// author into one (mirrorAuthors, indexes after the manifest's). The bridge
+// proposes the correspondence; only the owner signs it. Every client then
+// draws a mirrored row of a mapped persona as an archived row of its author,
+// and every claim, link and look rule that names an author index covers it.
+
+const (
+	// maxMirrorAuthors bounds the table's mirror authors: each is a pid and
+	// a name, about a hundred bytes, inside the table's cap.
+	maxMirrorAuthors = 1024
+	// personaMapVersion is the bridge's proposal record's.
+	personaMapVersion = 1
+	// mirrorAdoptDelay gathers a burst of new personas into one edition.
+	mirrorAdoptDelay = 5 * time.Second
+)
+
+// linkPersona maps a persona to an archive author.
+type linkPersona struct {
+	Pid    string `json:"pid"`
+	Author int    `json:"author"`
+}
+
+// mirrorAuthor is a persona made into an author: the name it had when the
+// owner's device added it. It has no portrait of its own; rows draw the
+// persona's current picture.
+type mirrorAuthor struct {
+	Pid  string `json:"pid"`
+	Name string `json:"name"`
+}
+
+// mirrorIndex reads the table's correspondence against an archive of n
+// authors: the mirror authors as author slots (in order, an invalid one kept
+// as an empty slot so no later index moves), and every persona id that maps
+// to exactly one author. A persona named twice in personas, or an archive
+// author named twice, maps nowhere; a persona in personas wins over the same
+// persona among the mirror authors, whose slot then draws no live row.
+func (t linkTable) mirrorIndex(n int) ([]chronicleAuthor, map[string]int) {
+	extras := make([]chronicleAuthor, len(t.MirrorAuthors))
+	byPid := map[string]int{}
+	pidCount := map[string]int{}
+	authorCount := map[int]int{}
+	for _, p := range t.Personas {
+		if pidRe.MatchString(p.Pid) && p.Author >= 0 && p.Author < n {
+			pidCount[p.Pid]++
+			authorCount[p.Author]++
+		}
+	}
+	for _, p := range t.Personas {
+		if pidRe.MatchString(p.Pid) && p.Author >= 0 && p.Author < n && pidCount[p.Pid] == 1 && authorCount[p.Author] == 1 {
+			byPid[p.Pid] = p.Author
+		}
+	}
+	extraCount := map[string]int{}
+	for _, a := range t.MirrorAuthors {
+		extraCount[a.Pid]++
+	}
+	for i, a := range t.MirrorAuthors {
+		if !pidRe.MatchString(a.Pid) || !validMirrorName(a.Name) {
+			continue // an empty slot: nobody can be linked to it
+		}
+		extras[i] = chronicleAuthor{Name: a.Name}
+		if _, taken := pidCount[a.Pid]; !taken && extraCount[a.Pid] == 1 {
+			byPid[a.Pid] = n + i
+		}
+	}
+	return extras, byPid
+}
+
+// withMirrorAuthors is m with the table's mirror authors after its own. The
+// manifest's slice is never written to.
+func withMirrorAuthors(m chronicleManifest, extras []chronicleAuthor) chronicleManifest {
+	if len(extras) == 0 {
+		return m
+	}
+	m.Authors = append(slices.Clip(m.Authors), extras...)
+	return m
+}
+
+// linkChronicle is the guild's current archive as the link machinery reads
+// it: its authors followed by the table's mirror authors.
+func (s *Service) linkChronicle(guildID string) (chronicleManifest, string, bool) {
+	m, id, ok := s.guildChronicle(guildID)
+	if !ok {
+		return m, id, ok
+	}
+	v := s.guildLinkView(guildID)
+	if v.HasTable && v.Table.Chronicle == id && len(v.Authors) > len(m.Authors) {
+		m.Authors = v.Authors
+	}
+	return m, id, true
+}
+
+// mirrorAuthorFor is the author a mirrored persona is drawn as, if the table
+// maps it: its index, name and archive portrait (empty for a mirror author).
+func (v linkView) mirrorAuthorFor(pid string) (int, chronicleAuthor, bool) {
+	ix, ok := v.Personas[pid]
+	if !ok || ix < 0 || ix >= len(v.Authors) {
+		return 0, chronicleAuthor{}, false
+	}
+	return ix, v.Authors[ix], true
+}
+
+// ---- the bridge's proposal ----
+
+// PersonaMapEntry is one archive author the bridge found on Discord.
+type PersonaMapEntry struct {
+	Author int    `json:"author"`
+	Pid    string `json:"pid"`
+}
+
+// PersonaMap is the bridge's proposal (15.2): which persona each archive
+// author is. Complete says every author was tried.
+type PersonaMap struct {
+	V         int               `json:"v"`
+	Guild     string            `json:"guild"`
+	Net       string            `json:"net"`
+	Chronicle string            `json:"chronicle"`
+	Seq       int64             `json:"seq"`
+	Complete  bool              `json:"complete"`
+	Map       []PersonaMapEntry `json:"map"`
+}
+
+var errPersonaMapShape = errors.New("app: persona map failed validation")
+
+// validPersonaMap: every pid and every author at most once, authors within
+// an archive of n.
+func validPersonaMap(p PersonaMap, guildID string, n int) bool {
+	if p.V != personaMapVersion || p.Guild != guildID || !bridgeNets[p.Net] || !hex64Re.MatchString(p.Chronicle) ||
+		p.Seq < 1 || p.Seq > maxBridgeSeq || len(p.Map) > maxChronicleAuthors {
+		return false
+	}
+	pids, authors := map[string]bool{}, map[int]bool{}
+	for _, e := range p.Map {
+		if !pidRe.MatchString(e.Pid) || e.Author < 0 || e.Author >= n || pids[e.Pid] || authors[e.Author] {
+			return false
+		}
+		pids[e.Pid], authors[e.Author] = true, true
+	}
+	return true
+}
+
+func personaMapSetting(guildID string) string { return "mirror.personamap." + guildID }
+
+// PublishPersonaMap sends the bridge's proposal to the guild. Only the
+// guild's bridge; only the owner's device acts on it.
+func (s *Service) PublishPersonaMap(guildID string, p PersonaMap) error {
+	pol := s.bridgePolicy(guildID, p.Net)
+	if pol == nil || !bytes.Equal(pol.Bridge, s.PublicKey()) {
+		return fmt.Errorf("app: this account is not the guild's bridge")
+	}
+	m, chronID, ok := s.guildChronicle(guildID)
+	if !ok || chronID != p.Chronicle {
+		return fmt.Errorf("app: the map is not for this guild's archive")
+	}
+	p.V, p.Guild = personaMapVersion, guildID
+	if !validPersonaMap(p, guildID, len(m.Authors)) {
+		return errPersonaMapShape
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	s.mu.RLock()
+	g, tracked := s.guilds[guildID]
+	s.mu.RUnlock()
+	if !tracked {
+		return fmt.Errorf("app: not in this guild")
+	}
+	s.publishMeta(g.GroupID, guildMeta{Type: "persona_map", PersonaMap: raw})
+	return nil
+}
+
+// applyPersonaMapMeta keeps the bridge's proposal on the owner's device. The
+// group authenticates the sender; it is taken only from the bridge in force,
+// never relayed, and only by the guild's effective owner.
+func (s *Service) applyPersonaMapMeta(guildID, actor string, m guildMeta) {
+	if len(m.PersonaMap) == 0 || len(m.PersonaMap) > maxLinkTableBytes || s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		return
+	}
+	var p PersonaMap
+	if json.Unmarshal(m.PersonaMap, &p) != nil {
+		return
+	}
+	pol := s.bridgePolicy(guildID, p.Net)
+	if pol == nil || fingerprintOfKey(pol.Bridge) != actor {
+		return
+	}
+	man, chronID, ok := s.guildChronicle(guildID)
+	if !ok || chronID != p.Chronicle || !validPersonaMap(p, guildID, len(man.Authors)) {
+		return
+	}
+	if cur, ok := s.heldPersonaMap(guildID); ok && cur.Chronicle == p.Chronicle && cur.Seq >= p.Seq {
+		return
+	}
+	if err := s.store.SetSetting(personaMapSetting(guildID), string(m.PersonaMap)); err != nil {
+		return
+	}
+	s.scheduleMirrorAdopt(guildID)
+	s.emitGuildUpdate()
+}
+
+// heldPersonaMap is the bridge's latest proposal this device keeps.
+func (s *Service) heldPersonaMap(guildID string) (PersonaMap, bool) {
+	raw, err := s.store.GetSetting(personaMapSetting(guildID))
+	if err != nil || raw == "" {
+		return PersonaMap{}, false
+	}
+	var p PersonaMap
+	if json.Unmarshal([]byte(raw), &p) != nil {
+		return PersonaMap{}, false
+	}
+	return p, true
+}
+
+// ---- adoption on the owner's device ----
+
+// hostedBridges: the bridge account this app runs as its child, by guild
+// (9.7). Set by the bridge host once the child says who it is.
+type hostedBridges struct {
+	mu  sync.Mutex
+	fpr map[string]string
+	// adopt: a pending adoption per guild (scheduleMirrorAdopt).
+	adopt map[string]*time.Timer
+}
+
+// SetHostedBridge records that this app runs fpr as guildID's bridge.
+func (s *Service) SetHostedBridge(guildID, fpr string) {
+	h := &s.hosted
+	h.mu.Lock()
+	if h.fpr == nil {
+		h.fpr = map[string]string{}
+	}
+	h.fpr[guildID] = fpr
+	h.mu.Unlock()
+	s.scheduleMirrorAdopt(guildID)
+}
+
+// bridgeHostedHere: the bridge in force for the guild is this app's child.
+func (s *Service) bridgeHostedHere(guildID string) bool {
+	pol := s.bridgePolicy(guildID, "discord")
+	if pol == nil {
+		return false
+	}
+	h := &s.hosted
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f := h.fpr[guildID]
+	return f != "" && f == fingerprintOfKey(pol.Bridge)
+}
+
+// scheduleMirrorAdopt folds the bridge's proposal and new personas into the
+// table soon, on the owner's device with the bridge hosted here. A remote
+// bridge's proposal waits for the owner (MirrorAuthorsApply).
+func (s *Service) scheduleMirrorAdopt(guildID string) {
+	if s.effectiveOwner(guildID) != s.id.Fingerprint() || !s.bridgeHostedHere(guildID) {
+		return
+	}
+	h := &s.hosted
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.adopt == nil {
+		h.adopt = map[string]*time.Timer{}
+	}
+	if t := h.adopt[guildID]; t != nil {
+		t.Reset(mirrorAdoptDelay)
+		return
+	}
+	h.adopt[guildID] = time.AfterFunc(mirrorAdoptDelay, func() {
+		h.mu.Lock()
+		delete(h.adopt, guildID)
+		h.mu.Unlock()
+		if _, err := s.adoptMirrorAuthors(guildID); err != nil {
+			log.Printf("mirror authors: %v", err)
+		}
+	})
+}
+
+// MirrorAuthorsView is what Migration → Mirrored authors shows the owner.
+type MirrorAuthorsView struct {
+	// Hosted: the bridge runs here, and its proposals are applied without
+	// asking.
+	Hosted bool `json:"hosted"`
+	// Proposal: the bridge has sent a map; Complete, every author tried.
+	Proposal bool `json:"proposal"`
+	Complete bool `json:"complete"`
+	// Matched: archive authors the table maps a persona to now. Pending:
+	// what Apply would change.
+	Matched       int `json:"matched"`
+	MirrorAuthors int `json:"mirrorAuthors"`
+	Pending       int `json:"pending"`
+	// AutoConfirm: links the mirror checked are confirmed on arrival.
+	AutoConfirm bool `json:"autoConfirm"`
+}
+
+// MirrorAuthors is the owner's view of the correspondence.
+func (s *Service) MirrorAuthors(guildID string) (MirrorAuthorsView, error) {
+	if err := s.requireOwner(guildID); err != nil {
+		return MirrorAuthorsView{}, err
+	}
+	out := MirrorAuthorsView{Hosted: s.bridgeHostedHere(guildID), AutoConfirm: s.MirrorAutoConfirm(guildID)}
+	p, ok := s.heldPersonaMap(guildID)
+	out.Proposal, out.Complete = ok, ok && p.Complete
+	v := s.guildLinkView(guildID)
+	if v.HasTable {
+		out.Matched, out.MirrorAuthors = len(v.Table.Personas), len(v.Table.MirrorAuthors)
+	}
+	_, n := s.mirrorAdoption(guildID, v)
+	out.Pending = n
+	return out, nil
+}
+
+// MirrorAuthorsApply is the owner's Apply for a bridge that runs elsewhere.
+func (s *Service) MirrorAuthorsApply(guildID string) (int, error) {
+	if err := s.requireOwner(guildID); err != nil {
+		return 0, err
+	}
+	return s.adoptMirrorAuthors(guildID)
+}
+
+// mirrorAdoption works out the table's next personas and mirror authors from
+// the held proposal and the personas the guild holds, and how many changes
+// that is. ok false: nothing to adopt.
+func (s *Service) mirrorAdoption(guildID string, v linkView) (next func(*linkTable, int), changes int) {
+	p, ok := s.heldPersonaMap(guildID)
+	_, chronID, hasArchive := s.guildChronicle(guildID)
+	if !ok || !hasArchive || p.Chronicle != chronID {
+		return nil, 0
+	}
+	pol := s.bridgePolicy(guildID, p.Net)
+	if pol == nil {
+		return nil, 0
+	}
+	var cur linkTable
+	if v.HasTable && v.Table.Chronicle == chronID {
+		cur = v.Table
+	}
+	have := map[string]int{}
+	for _, e := range cur.Personas {
+		have[e.Pid] = e.Author
+	}
+	for _, e := range p.Map {
+		if a, ok := have[e.Pid]; !ok || a != e.Author {
+			changes++
+		}
+	}
+	if len(cur.Personas) > len(p.Map) {
+		changes += len(cur.Personas) - len(p.Map)
+	}
+	var adds []mirrorAuthor
+	if p.Complete {
+		inMap := map[string]bool{}
+		for _, e := range p.Map {
+			inMap[e.Pid] = true
+		}
+		known := map[string]bool{}
+		for _, a := range cur.MirrorAuthors {
+			known[a.Pid] = true
+		}
+		rows, err := s.store.BridgePersonas(guildID, maxPersonas)
+		if err == nil {
+			for _, r := range rows {
+				if r.Net != p.Net || !bytes.Equal(r.Signer, pol.Bridge) || inMap[r.PID] || known[r.PID] {
+					continue
+				}
+				per, by, err := decodePersona(guildID, r.Raw)
+				if err != nil || !bytes.Equal(by, pol.Bridge) || per.Gone {
+					continue
+				}
+				name := chronimport.SanitizeName(per.Name)
+				if !validMirrorName(name) {
+					continue
+				}
+				if len(cur.MirrorAuthors)+len(adds) >= maxMirrorAuthors {
+					break
+				}
+				known[r.PID] = true
+				adds = append(adds, mirrorAuthor{Pid: r.PID, Name: name})
+			}
+		}
+	}
+	changes += len(adds)
+	if changes == 0 {
+		return nil, 0
+	}
+	mapped := make([]linkPersona, 0, len(p.Map))
+	for _, e := range p.Map {
+		mapped = append(mapped, linkPersona{Pid: e.Pid, Author: e.Author})
+	}
+	return func(t *linkTable, _ int) {
+		t.Personas = mapped
+		// Append only: an author index keeps naming the same person.
+		known := map[string]bool{}
+		for _, a := range t.MirrorAuthors {
+			known[a.Pid] = true
+		}
+		t.MirrorAuthors = slices.Clip(t.MirrorAuthors)
+		for _, a := range adds {
+			if !known[a.Pid] && len(t.MirrorAuthors) < maxMirrorAuthors {
+				t.MirrorAuthors = append(t.MirrorAuthors, a)
+			}
+		}
+	}, changes
+}
+
+// adoptMirrorAuthors signs the next table edition with the correspondence.
+func (s *Service) adoptMirrorAuthors(guildID string) (int, error) {
+	apply, n := s.mirrorAdoption(guildID, s.guildLinkView(guildID))
+	if apply == nil {
+		return 0, nil
+	}
+	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
+		apply(t, len(m.Authors))
+		return nil
+	})
+	return n, err
+}
+
+// ArchiveSample is one archived message: its Discord channel and id.
+type ArchiveSample struct {
+	Channel string `json:"channel"`
+	ID      string `json:"id"`
+}
+
+// ArchiveAuthorSamples is, for the guild's archive, up to per messages of
+// each author, newest first, with rows the source marked bot or webhook left
+// out: what the bridge asks Discord about (DISCORD-BRIDGE 15.2). per 0
+// answers with the archive's id and author count only.
+func (s *Service) ArchiveAuthorSamples(guildID string, per int) (string, int, map[int][]ArchiveSample, error) {
+	m, chronID, ok := s.guildChronicle(guildID)
+	if !ok {
+		return "", 0, nil, nil
+	}
+	n := len(m.Authors)
+	if per <= 0 {
+		return chronID, n, nil, nil
+	}
+	refs := append([]chronicleChunkRef(nil), m.Chunks...)
+	slices.SortFunc(refs, func(a, b chronicleChunkRef) int {
+		switch {
+		case a.LastNano > b.LastNano:
+			return -1
+		case a.LastNano < b.LastNano:
+			return 1
+		}
+		return 0
+	})
+	out := map[int][]ArchiveSample{}
+	full := 0
+	for _, ref := range refs {
+		if full == n || !snowflakeIDRe.MatchString(ref.Channel) {
+			continue
+		}
+		ct, err := s.chronicleChunk(guildID, ref.ID, true)
+		if err != nil {
+			continue
+		}
+		msgs, err := openChronicleChunk(ct, ref.Keys)
+		if err != nil {
+			continue
+		}
+		for i := len(msgs) - 1; i >= 0; i-- {
+			msg := msgs[i]
+			if msg.Bot || msg.Author < 0 || msg.Author >= n || !snowflakeIDRe.MatchString(msg.ID) || len(out[msg.Author]) >= per {
+				continue
+			}
+			out[msg.Author] = append(out[msg.Author], ArchiveSample{Channel: ref.Channel, ID: msg.ID})
+			if len(out[msg.Author]) == per {
+				full++
+			}
+		}
+	}
+	return chronID, n, out, nil
+}
+
+// snowflakeIDRe is a Discord id: only these are asked about.
+var snowflakeIDRe = regexp.MustCompile(`^[0-9]{17,20}$`)

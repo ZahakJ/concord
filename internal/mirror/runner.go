@@ -41,6 +41,16 @@ type Core interface {
 	SendMirrorTally(channelID, targetID string, t app.MirrorTally, sendID string) error
 	// OpenMirroredThread opens the thread a remote thread is mirrored into.
 	OpenMirroredThread(parent, threadID, title string, tags []string) error
+	// ArchiveAuthorSamples is, for the guild's archive, up to per archived
+	// messages of each author, newest first, bot rows left out
+	// (DISCORD-BRIDGE 15.2).
+	ArchiveAuthorSamples(guildID string, per int) (chronicle string, authors int, samples map[int][]app.ArchiveSample, err error)
+	// PublishPersonaMap sends the bridge's correspondence proposal.
+	PublishPersonaMap(guildID string, p app.PersonaMap) error
+	// MirrorLinkCodes is the code watch on one message a person wrote
+	// (15.5); RepublishLinkChecks sends the checks again while pending.
+	MirrorLinkCodes(guildID string, in app.LinkCodeInput) int
+	RepublishLinkChecks(guildID string)
 }
 
 // State is the bridge's sealed state (4.1), as Service.BridgeState gives it.
@@ -356,6 +366,10 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	r.describe(ctx)
 	lastDescribe := r.now()
+	// The archive's authors as personas, and the checks sent while away
+	// (DISCORD-BRIDGE 15.2, 15.5): now, then every republishEvery.
+	go r.matchArchive(ctx)
+	lastRepublish := r.now()
 	tick := time.NewTicker(r.tick)
 	defer tick.Stop()
 	recheck := time.NewTicker(recheckEvery)
@@ -403,6 +417,11 @@ func (r *Runner) Run(ctx context.Context) error {
 			if r.now().Sub(lastDescribe) >= describeEvery {
 				r.describe(ctx)
 				lastDescribe = r.now()
+			}
+			if r.now().Sub(lastRepublish) >= republishEvery {
+				go r.matchArchive(ctx)
+				go r.core.RepublishLinkChecks(r.guild)
+				lastRepublish = r.now()
 			}
 			pub(false)
 		}
@@ -1244,6 +1263,9 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 		}
 	}
 	sendID := r.SendID(rm.id, e.ID, 0)
+	if e.Person {
+		r.linkCodes(rm, e, in.Pid)
+	}
 	text := shapeText(e.Text)
 	fileLines := ""
 	if len(e.Files) > 0 {

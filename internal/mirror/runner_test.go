@@ -52,6 +52,22 @@ type fakeNet struct {
 	reads   int
 	// streamEnd, when set, is called as Stream returns, after its context ends.
 	streamEnd func()
+	// authors: who wrote each message MessageAuthor is asked about, by id;
+	// absent is a message that does not exist. authorErr fails every ask.
+	authors   map[string]Author
+	authorErr error
+	asks      int
+}
+
+func (f *fakeNet) MessageAuthor(_ context.Context, _ RoomID, id string) (Author, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asks++
+	if f.authorErr != nil {
+		return Author{}, false, f.authorErr
+	}
+	a, ok := f.authors[id]
+	return a, ok, nil
 }
 
 func (f *fakeNet) setState(id string, st MsgState) {
@@ -275,7 +291,39 @@ type fakeCore struct {
 	tallies  []tallySent
 	opened   map[string]threadOpened // thread id here -> how it was opened
 	personas []app.PersonaInput      // persona records published, in order
+	// The archive the core holds (ArchiveAuthorSamples), the maps the
+	// runner proposed, and the messages it handed the code watch.
+	chron    string
+	nAuthors int
+	samples  map[int][]app.ArchiveSample
+	maps     []app.PersonaMap
+	codes    []app.LinkCodeInput
 }
+
+func (c *fakeCore) ArchiveAuthorSamples(_ string, per int) (string, int, map[int][]app.ArchiveSample, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if per <= 0 {
+		return c.chron, c.nAuthors, nil, nil
+	}
+	return c.chron, c.nAuthors, c.samples, nil
+}
+
+func (c *fakeCore) PublishPersonaMap(_ string, p app.PersonaMap) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.maps = append(c.maps, p)
+	return nil
+}
+
+func (c *fakeCore) MirrorLinkCodes(_ string, in app.LinkCodeInput) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.codes = append(c.codes, in)
+	return 0
+}
+
+func (c *fakeCore) RepublishLinkChecks(string) {}
 
 type tallySent struct {
 	channel, target string
