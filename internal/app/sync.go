@@ -1212,6 +1212,10 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			continue
 		}
 		ch.GuildID = guildID
+		// A view is not taken from a served record: any member may answer a
+		// sync, and every view was set by a signed op, so the log in this
+		// same payload gives it (settleChannelLayout below) or nobody set it.
+		ch.View = ""
 		s.addChannel(guildID, ch)
 	}
 	// Adopt the guild profile (icon/banner/description) the peer served — the

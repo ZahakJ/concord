@@ -346,7 +346,14 @@ func (s *Service) PanelConfigure(channelID, panelID string, set PanelSettings) e
 		Open  bool    `json:"open,omitempty"`
 		Group string  `json:"group,omitempty"`
 		Allow []allow `json:"allow,omitempty"`
+		Ord   int64   `json:"ord,omitempty"`
 	}{Title: title, Open: set.Open, Group: set.Group}
+	// The settings sheet does not edit the grid position (§12.3); a rewrite
+	// that left it out would move the panel on every dashboard without
+	// anyone having asked.
+	if cur := s.panelConfig(panelID, owner); cur != nil {
+		cfg.Ord = cur.Ord
+	}
 	total := 0
 	for _, w := range set.Writers {
 		key, ok := s.memberKey(guildID, w.Fingerprint)
