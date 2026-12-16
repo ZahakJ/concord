@@ -14,7 +14,7 @@ import { draftIn, noteDraft } from "./drafts.svelte.js";
 import { mentionsSelf } from "./mention.js";
 import { clampAccent, resolveAccent } from "./guildaccent.js";
 import { matchedWord as matchedAlertWord, normalize as normalizeAlertWords } from "./alertwords.js";
-import { awayLongEnough, guildLastSeen, buildDigest, worthShowing } from "./digest.js";
+import { awayLongEnough, guildLastSeen, buildDigest, worthShowing, digestKeys, allVisited } from "./digest.js";
 import {
   playVoiceJoin,
   playVoiceLeave,
@@ -330,11 +330,11 @@ export const S = $state({
   // The activity inbox: everything that concerns you, across every guild and
   // DM. Filled by refreshInbox() from a local query — nothing about it travels.
   inbox: { entries: [], unread: 0, readAt: 0, loading: false },
-  // The catch-up card, or null. A SNAPSHOT taken the moment a guild opens, not
-  // a derivation: the numbers it reports are about the moment you arrived, and
-  // reading the first message would otherwise start dismantling the summary of
-  // what you came back to.
-  catchUp: null,
+  // "Since you were away", one entry per guild, drawn at the top of the Inbox.
+  // SNAPSHOTS taken when you came back, not derivations: the numbers are about
+  // that moment, and reading the first message would otherwise start
+  // dismantling the summary of what you came back to.
+  catchUps: [],
   // Guild-rail layout: device-local ordering and folders (see lib/rail.js). An
   // array of { t:"g", id } / { t:"f", id, name, color, open,
   // ids }. Reconciled against the live guild list on render.
@@ -1069,6 +1069,9 @@ function adoptAccountValues() {
   S.hiddenMessages = loadJSON("concord.hiddenMessages", []);
   for (const k of Object.keys(lastRead)) delete lastRead[k];
   Object.assign(lastRead, loadJSON("concord.lastRead", {}));
+  // Another account's away summary is not this one's.
+  for (const k of Object.keys(awayTrack)) delete awayTrack[k];
+  S.catchUps = [];
   const place = loadJSON("concord.lastPlace", { guildId: "", channels: {} });
   lastPlace.guildId = place.guildId || "";
   lastPlace.dm = place.dm;
@@ -2470,10 +2473,10 @@ export function refreshInbox({ soon = false } = {}) {
           readAt: page?.readAt || 0,
           loading: false,
         };
-        // The catch-up card's highlights come from these entries, and the inbox
-        // lands after the counts do — so it picks them up now rather than
-        // waiting for the next guild switch.
-        settleCatchUp();
+        // The away summary's highlights come from these entries, and the inbox
+        // lands after the counts do — so it picks them up now.
+        captureCatchUps();
+        settleCatchUps();
       } catch {
         // A failed refresh leaves the last answer on screen rather than
         // emptying the panel: an inbox that blanks itself when the core hiccups
@@ -2523,84 +2526,148 @@ export async function jumpToInboxEntry(entry) {
   await jumpToMessage(entry.channelId, entry.messageId);
 }
 
-// ---- the catch-up card -----------------------------------------------------
+// ---- since you were away ---------------------------------------------------
 //
-// Armed when a guild opens after a long enough absence, and torn down when you
-// leave it or dismiss it. There is nothing persistent here: the "when did I last
-// read this" mark it needs is the one the sidebar already keeps, so a second
-// last-visited timestamp would be a second thing that can be wrong.
-// Two phases, and the split is load-bearing. The MARK has to be captured before
-// anything opens a channel, because opening one moves it — a card computed after
-// the fact would always find that you had just been here. The CONTENT has to be
-// computed afterwards, because the unread counts and the inbox are not known
-// until their own queries land. So arm captures the moment, settle fills it in.
-let pending = null;
-function armCatchUp(guildId) {
-  S.catchUp = null;
-  pending = null;
-  const g = S.guilds.find((x) => x.id === guildId);
-  if (!g || g.kind === "dm" || g.kind === "group") return;
-  const since = guildLastSeen(g, lastRead);
-  if (!awayLongEnough(since, Date.now())) return;
-  // A copy of the marks as they were, so the counts are asked for against the
-  // moment you arrived rather than against whatever reading has done since.
-  const marks = {};
-  for (const c of g.channels) put(marks, c.id, own(lastRead, c.id) || "");
-  pending = { guildId, sinceMs: since, atMs: Date.now(), marks };
-  // Deferred by a microtask rather than called straight through. selectGuild
-  // sets S.activeGuildId immediately AFTER this returns, and settleCatchUp's
-  // first act is to check the armed guild against it — so called inline it
-  // always saw the guild being LEFT, returned at once, and left the card to
-  // whichever later caller happened to reach it. In practice that was the
-  // inbox refresh, which meant a single failed Inbox call lost the summary
-  // entirely and an arriving message could produce one minutes late.
-  queueMicrotask(settleCatchUp);
+// A section at the top of the Inbox, one entry per guild you were away from
+// long enough: what was aimed at you there, then where the unread is. It is the
+// notifications surface's job, not one channel's, so it lives here and not in
+// the feed. Everything is computed on this device from what it already has.
+//
+// Two phases, and the split is load-bearing. The MARKS have to be captured
+// before anything opens a channel, because opening one moves them, and a
+// summary computed after the fact would always find that you had just been
+// here. The CONTENT is computed afterwards, because the unread counts and the
+// inbox are not known until their own queries land. So capture takes the
+// moment, settle fills it in.
+//
+// Session-only. What you visited or cleared is kept per guild until the app
+// closes; nothing here is written down and nothing travels.
+const awayTrack = {}; // guildId -> { sinceMs, atMs, marks, seen: Set, done }
+let awaySeq = 0;
+
+// captureCatchUps takes the read marks of every guild you have been away from
+// long enough and is not already tracking. Called before anything that moves
+// marks (selectChannel), and whenever the Inbox refreshes. A guild whose
+// section was finished is tracked again only after you read in it since and
+// then stayed away long enough a second time.
+function captureCatchUps() {
+  const now = Date.now();
+  let added = false;
+  for (const g of S.guilds) {
+    if (!g || g.kind === "dm" || g.kind === "group") continue;
+    const since = guildLastSeen(g, lastRead);
+    if (!awayLongEnough(since, now)) continue;
+    const t = own(awayTrack, g.id);
+    if (t && !(t.done && since > t.atMs)) continue;
+    // A copy of the marks as they were, so the counts are asked for against
+    // the moment you came back rather than against whatever reading has done
+    // since.
+    const marks = {};
+    for (const c of g.channels) put(marks, c.id, own(lastRead, c.id) || "");
+    put(awayTrack, g.id, { sinceMs: since, atMs: now, marks, seen: new Set(), done: false });
+    added = true;
+  }
+  if (added) queueMicrotask(settleCatchUps);
 }
 
-// settleCatchUp fills in (or refreshes) the armed card. Safe to call more than
-// once — the inbox lands after the counts do, and the card should pick up its
-// highlights when it does rather than waiting for a whole page load.
-export async function settleCatchUp() {
-  const p = pending;
-  if (!p || p.guildId !== S.activeGuildId) return;
-  const g = S.guilds.find((x) => x.id === p.guildId);
-  if (!g) return;
-
-  // The counts come from the cheap SQL path, asked against the captured marks:
-  // it counts rows without decrypting one, and it cannot be thrown off by the
-  // channel this session has already opened and read.
+// settleCatchUps fills in (or refreshes) every live guild's summary: one count
+// query for all of them, against the captured marks, then a digest each. Safe
+// to call often; a later call supersedes an earlier one still in flight.
+export async function settleCatchUps() {
+  const live = Object.keys(awayTrack).filter((id) => !awayTrack[id].done);
+  if (!live.length) {
+    publishCatchUps();
+    return;
+  }
+  const seq = ++awaySeq;
+  const ask = {};
+  for (const id of live) Object.assign(ask, awayTrack[id].marks);
   let counts = null;
   try {
-    counts = await api.unreadCounts(p.marks);
+    counts = (await api.unreadCounts(ask)) || {};
   } catch {
-    return; // no counts, no card — an empty summary is worse than none
+    return; // no counts, no summary: an empty one is worse than none
   }
-  if (pending !== p || p.guildId !== S.activeGuildId) return; // moved on mid-flight
-
-  const mentions = {};
-  for (const e of S.inbox.entries) {
-    if (e.guildId !== p.guildId || e.at <= p.sinceMs) continue;
-    put(mentions, e.channelId, (own(mentions, e.channelId) || 0) + 1);
+  if (seq !== awaySeq) return;
+  for (const id of live) {
+    const t = own(awayTrack, id);
+    const g = S.guilds.find((x) => x.id === id);
+    if (!t || t.done || !g) continue;
+    const mentions = {};
+    for (const e of S.inbox.entries) {
+      if (e.guildId !== id || e.at <= t.sinceMs) continue;
+      put(mentions, e.channelId, (own(mentions, e.channelId) || 0) + 1);
+    }
+    const unread = {};
+    for (const c of g.channels) {
+      const n = own(counts, c.id) || 0;
+      if (n > 0) unread[c.id] = { count: n, mentions: own(mentions, c.id) || 0 };
+    }
+    t.digest = buildDigest({
+      guild: g,
+      unread,
+      entries: S.inbox.entries,
+      sinceMs: t.sinceMs,
+      nowMs: t.atMs,
+      muted: (cid) => isMuted(cid, g.id),
+    });
   }
-  const unread = {};
-  for (const [id, n] of Object.entries(counts || {})) {
-    if (n > 0) unread[id] = { count: n, mentions: own(mentions, id) || 0 };
-  }
-
-  const d = buildDigest({
-    guild: g,
-    unread,
-    entries: S.inbox.entries,
-    sinceMs: p.sinceMs,
-    nowMs: p.atMs,
-    muted: (cid) => isMuted(cid, g.id),
-  });
-  S.catchUp = worthShowing(d) ? d : null;
+  publishCatchUps();
 }
 
-export function dismissCatchUp() {
-  pending = null;
-  S.catchUp = null;
+// publishCatchUps turns the tracked guilds into what the Inbox draws, in the
+// rail's guild order, with each one's visited keys folded in. A guild whose
+// every listed item has been visited is finished here.
+function publishCatchUps() {
+  const out = [];
+  for (const g of S.guilds) {
+    const t = own(awayTrack, g.id);
+    if (!t || t.done || !worthShowing(t.digest)) continue;
+    if (allVisited(t.digest, t.seen)) {
+      t.done = true;
+      continue;
+    }
+    out.push({
+      guildId: g.id,
+      guildName: g.name,
+      digest: t.digest,
+      seen: digestKeys(t.digest).filter((k) => t.seen.has(k)),
+    });
+  }
+  S.catchUps = out;
+}
+
+// visitCatchUp records that the summary took you somewhere ("m:" and a message
+// id for a highlight, "c:" and a channel id for a channel). Going somewhere is
+// using it, not finishing with it: the item is ticked and stays, and the
+// guild's section goes by itself only once nothing on it is left to visit.
+export function visitCatchUp(guildId, key) {
+  const t = own(awayTrack, guildId);
+  if (!t || t.done) return;
+  t.seen.add(key);
+  publishCatchUps();
+}
+
+// clearCatchUp puts one guild's section away; with no guild, all of them.
+export function clearCatchUp(guildId = "") {
+  for (const id of Object.keys(awayTrack)) {
+    if (!guildId || id === guildId) awayTrack[id].done = true;
+  }
+  publishCatchUps();
+}
+
+// openCatchUpChannel: a channel chip. The Inbox closes and the channel opens,
+// in whichever guild it is.
+export async function openCatchUpChannel(guildId, channelId) {
+  visitCatchUp(guildId, `c:${channelId}`);
+  S.modal = null;
+  await jumpToChannel(channelId);
+}
+
+// openCatchUpEntry: a highlight, landed on like any other Inbox row.
+export async function openCatchUpEntry(guildId, entry) {
+  visitCatchUp(guildId, `m:${entry.messageId}`);
+  await jumpToInboxEntry(entry);
 }
 
 // myRoleNames: the roles this account holds in the active guild. Roles are
@@ -3777,10 +3844,6 @@ export async function refreshGuilds() {
 }
 
 export async function selectGuild(id, { browse = false } = {}) {
-  // Before anything opens a channel and starts marking things read: the card is
-  // about the moment you arrived, and selectChannel below moves the read marks
-  // it is computed from.
-  armCatchUp(id);
   // Rows first, chrome second. When the channel this guild resumes to is in
   // the feed cache, its rows can be on screen in the frame after the click,
   // but rebuilding the sidebar for the new guild in the same task (every
@@ -4113,6 +4176,9 @@ export function closePost() {
 }
 
 export async function selectChannel(id) {
+  // Before anything marks a channel read: the away summary is about the moment
+  // you came back, and this is what moves the marks it is computed from.
+  captureCatchUps();
   // Walking to another channel puts the stage away. Opening the voice room's
   // own chat while the stage is up (the side pane) is not walking away.
   if (S.callStage) {
