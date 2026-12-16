@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -140,7 +141,11 @@ type Runner struct {
 	state    string // the policy's: on | paused | off
 	need     map[Problem]bool
 	newRooms []app.BridgeNewRoom // remote rooms the policy neither names nor declined
-	personas map[string]string   // pid -> name published this run
+	personas map[string]string   // pid -> name and picture URL published this run
+	// pictureFailed: pictures that could not be had, and when that was.
+	pictureFailed map[string]time.Time
+	// pictureHeld: pictures fetched whose record is not yet published.
+	pictureHeld map[string]string
 
 	ctx context.Context // Run's, for the workers of threads found as they come
 
@@ -211,7 +216,7 @@ func New(cfg Config) (*Runner, error) {
 	}
 	r := &Runner{
 		guild: cfg.Guild, core: cfg.Core, st: cfg.State, ad: cfg.Adapter, net: cfg.Adapter.Network(),
-		logf: cfg.Logf, rooms: map[RoomID]*room{}, need: map[Problem]bool{}, personas: map[string]string{},
+		logf: cfg.Logf, rooms: map[RoomID]*room{}, need: map[Problem]bool{}, personas: map[string]string{}, pictureFailed: map[string]time.Time{}, pictureHeld: map[string]string{},
 		now: time.Now, wait: 5 * time.Second, tick: 15 * time.Second, tallyWait: tallyEvery,
 		tmp: cfg.TempDir, limits: lim,
 	}
@@ -1107,6 +1112,12 @@ func (r *Runner) reconcileFrom(ctx context.Context, rm *room, from Cursor, max i
 			}
 			continue
 		}
+		// The persona of each author read: one who has not written since a
+		// start, or since the bridge carried pictures, is drawn as Discord
+		// now shows them, on every row of theirs, past ones too.
+		if e.Kind == KindMessage && !e.Skip {
+			r.persona(ctx, e.Author)
+		}
 		if e.Kind == KindMessage && !e.Skip && editedMS(e) > row.Edited {
 			e.Kind = KindEdit
 			if err := r.try(rm, e, r.applyEdit); err != nil {
@@ -1222,7 +1233,7 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 		return r.commit(rm, e, row.Edited, row.Deleted, true)
 	}
 	in := app.MirrorInput{
-		Net: r.net, Mid: e.ID, Pid: r.persona(e.Author), Name: authorName(e.Author),
+		Net: r.net, Mid: e.ID, Pid: r.persona(rm.ctx, e.Author), Name: authorName(e.Author),
 		T: e.Sent.UnixMilli(), Bot: e.Author.Bot,
 	}
 	if e.ReplyTo != "" {
@@ -1390,26 +1401,97 @@ func (r *Runner) applyDelete(rm *room, e Event) error {
 }
 
 // persona is the author's persona id, publishing the persona record when
-// this run has not yet, or the name changed.
-func (r *Runner) persona(a Author) string {
+// this run has not yet, or the name or picture changed. The picture is
+// fetched from the network's file hosts and redrawn small (3.2); one that
+// cannot be had is left out, and tried again no sooner than pictureRetry.
+func (r *Runner) persona(ctx context.Context, a Author) string {
 	r.mu.Lock()
 	space := r.space
 	r.mu.Unlock()
 	pid := app.PersonaID(r.kPersona, r.net, space, a.ID)
 	name := authorName(a)
 	r.mu.Lock()
-	known := r.personas[pid] == name
+	have := r.personas[pid]
 	r.mu.Unlock()
-	if !known {
-		if err := r.core.PublishPersona(r.guild, app.PersonaInput{Net: r.net, Pid: pid, Name: name, Bot: a.Bot}); err != nil {
-			r.logf("mirror: persona: %v", err)
-		} else {
-			r.mu.Lock()
-			r.personas[pid] = name
-			r.mu.Unlock()
-		}
+	if have == name+"\x00"+a.Picture {
+		return pid
+	}
+	avatar, ok := r.picture(ctx, a.Picture)
+	got := name + "\x00"
+	if ok {
+		got += a.Picture
+	}
+	if have == got || (!ok && strings.HasPrefix(have, name+"\x00")) {
+		// The same name, and the new picture is not to be had yet: what
+		// the guild holds stays, a picture it had included.
+		return pid
+	}
+	if err := r.core.PublishPersona(r.guild, app.PersonaInput{Net: r.net, Pid: pid, Name: name, Avatar: avatar, Bot: a.Bot}); err != nil {
+		r.logf("mirror: persona: %v", err)
+	} else {
+		r.mu.Lock()
+		r.personas[pid] = got
+		delete(r.pictureHeld, a.Picture)
+		r.mu.Unlock()
 	}
 	return pid
+}
+
+const (
+	// pictureCap bounds an author's picture as fetched; asked for at 64
+	// pixels, one is a few kilobytes.
+	pictureCap = 1 << 20
+	// pictureWait bounds one fetch: a message waits on its author's.
+	pictureWait = 20 * time.Second
+	// pictureRetry is how long a picture that could not be had is left
+	// before it is fetched again.
+	pictureRetry = 10 * time.Minute
+)
+
+// picture is the author's picture at url as a persona carries it. ok is
+// true for no picture at all; false for one not to be had now.
+func (r *Runner) picture(ctx context.Context, url string) (string, bool) {
+	if url == "" {
+		return "", true
+	}
+	r.mu.Lock()
+	at, failed := r.pictureFailed[url]
+	held, isHeld := r.pictureHeld[url]
+	r.mu.Unlock()
+	if isHeld {
+		return held, true // fetched, its record not yet taken (too soon after the last)
+	}
+	if failed && r.now().Sub(at) < pictureRetry {
+		return "", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fctx, cancel := context.WithTimeout(ctx, pictureWait)
+	defer cancel()
+	var buf bytes.Buffer
+	_, err := r.ad.Fetch(fctx, MediaRef{URL: url}, &buf, pictureCap)
+	uri, ok := "", false
+	if err == nil {
+		uri, ok = app.PersonaPortrait(buf.Bytes())
+		if !ok {
+			err = errors.New("not a picture that can be redrawn")
+		}
+	}
+	if !ok {
+		if ctx.Err() == nil { // stopping is no failure of the picture's
+			r.mu.Lock()
+			r.pictureFailed[url] = r.now()
+			r.mu.Unlock()
+		}
+		r.logf("mirror: persona picture: %v", err)
+		return "", false
+	}
+	r.mu.Lock()
+	delete(r.pictureFailed, url)
+	r.pictureHeld[url] = uri
+	r.mu.Unlock()
+	return uri, true
 }
 
 func authorName(a Author) string {

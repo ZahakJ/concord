@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	goimage "image"
 	"image/gif"
@@ -81,4 +82,25 @@ func shrinkPortrait(raw []byte) ([]byte, bool) {
 		}
 	}
 	return nil, false
+}
+
+// PersonaPortrait is a mirrored author's picture as their persona record
+// carries it (docs/DISCORD-BRIDGE.md 3.2): the network's file redrawn from its
+// pixels as a small JPEG data URI, within the cap every client holds a persona
+// portrait to. It is always redrawn, never passed through, so nothing the file
+// carried besides the picture reaches the guild. ok=false for a file that
+// cannot be read as a picture or will not fit.
+func PersonaPortrait(raw []byte) (string, bool) {
+	if len(raw) == 0 || len(raw) > portraitReadCap {
+		return "", false
+	}
+	small, ok := shrinkPortrait(raw)
+	if !ok {
+		return "", false
+	}
+	uri := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(small)
+	if !validImageDataURI(uri, maxPersonaAvatar) {
+		return "", false
+	}
+	return uri, true
 }

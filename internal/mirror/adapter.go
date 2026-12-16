@@ -43,6 +43,10 @@ type Author struct {
 	ID   string // remote user id; the runner turns it into a persona id
 	Name string // display name, unsanitised
 	Bot  bool
+	// Picture is where the author's picture is, on the network's file
+	// hosts: fetched with Fetch and redrawn into the persona (3.2). Empty
+	// for none.
+	Picture string
 }
 
 // Event is one remote change, in neutral terms. Text is already in

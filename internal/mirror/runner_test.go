@@ -262,18 +262,19 @@ type sent struct {
 }
 
 type fakeCore struct {
-	mu      sync.Mutex
-	key     []byte
-	byID    map[string]*sent // Concord message id -> message
-	order   []string         // Concord ids in the order first sent
-	sends   int              // SendMirrored calls, repeats included
-	status  *app.BridgeStatus
-	other   *app.BridgeStatus
-	policy  app.BridgePolicy
-	sealed  [][]byte // file bytes sealed, in order
-	sealErr error
-	tallies []tallySent
-	opened  map[string]threadOpened // thread id here -> how it was opened
+	mu       sync.Mutex
+	key      []byte
+	byID     map[string]*sent // Concord message id -> message
+	order    []string         // Concord ids in the order first sent
+	sends    int              // SendMirrored calls, repeats included
+	status   *app.BridgeStatus
+	other    *app.BridgeStatus
+	policy   app.BridgePolicy
+	sealed   [][]byte // file bytes sealed, in order
+	sealErr  error
+	tallies  []tallySent
+	opened   map[string]threadOpened // thread id here -> how it was opened
+	personas []app.PersonaInput      // persona records published, in order
 }
 
 type tallySent struct {
@@ -409,7 +410,18 @@ func (c *fakeCore) DeleteMessage(channelID, targetID string) error {
 	return nil
 }
 
-func (c *fakeCore) PublishPersona(string, app.PersonaInput) error { return nil }
+func (c *fakeCore) PublishPersona(_ string, in app.PersonaInput) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.personas = append(c.personas, in)
+	return nil
+}
+
+func (c *fakeCore) published() []app.PersonaInput {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.personas)
+}
 
 func (c *fakeCore) PublishBridgeStatus(st app.BridgeStatus) error {
 	c.mu.Lock()

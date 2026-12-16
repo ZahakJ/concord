@@ -349,6 +349,19 @@ personas; a former bridge's records stay, for its past rows, but the bridge
 in force makes room by dropping the oldest of them when the cap is reached. The bridge sends at most one update per persona per ten minutes, so
 a Discord user cycling nicknames costs the guild nothing.
 
+As built: the adapter names the picture Discord shows in the server, the
+server profile's over the account's and Discord's default for none, as the
+static 64-pixel PNG on `cdn.discordapp.com` (an animated avatar's first
+frame); ids and hashes are checked for shape before they enter the URL. The
+runner fetches it with the token-free file client (6.2), at most 1 MiB and 20
+seconds, redraws it as a JPEG within the cap (`app.PersonaPortrait`) and
+publishes it with the name. A picture that cannot be had leaves what the
+guild holds and is tried again after ten minutes. A changed picture is a new
+URL, so a new record. The re-check after each start (4.5) publishes the
+persona of every author it reads, so a record published without its picture
+heals on all of that author's rows, past ones too, since a row is drawn with
+the persona record held now.
+
 `pid` is not the Discord user id. It is
 
 ```
