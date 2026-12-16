@@ -1525,6 +1525,10 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 				}
 			}
 		}
+		// Rows new here, which alone may bring an archived chat back
+		// (resurfaceChat): a row already held that sync updates is no new
+		// message. Looked up only for an archived direct chat.
+		fresh := s.freshInArchivedChat(chID, accepted)
 		// One transaction per batch of rows rather than a commit per statement
 		// (store.UpsertSyncedMessages), with the same rules row for row.
 		changed, err := s.store.UpsertSyncedMessagesWith(accepted, self, store.SyncRules{
@@ -1559,6 +1563,9 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 			// just wrote (domain.Message.Backfill). But see syncedIsNews: the
 			// lane a row arrived by is not the answer.
 			full.Backfill = !news[full.ID]
+			if fresh[full.ID] {
+				s.resurfaceChat(full)
+			}
 			s.emitMessage(full)
 			if !full.Backfill {
 				s.noteDelivered(full)

@@ -244,6 +244,11 @@ func (s *Service) GuildArchived(guildID string) bool {
 // device saw it: every device that holds the message writes the same record,
 // and an archive made after the message, on any device, still wins. So a
 // device catching up on old messages cannot undo a newer archive.
+//
+// It is called only where a row first arrives here (the live ingest in
+// guild.go, rows new to this device in sync.go), never on a re-emit: a
+// reaction, a pin or a synced update to a row dated ahead of now would
+// otherwise undo every archive made after it.
 func (s *Service) resurfaceChat(m domain.Message) {
 	if m.Kind != "" || m.Edited || m.Deleted || m.Expired || len(m.Sender) == 0 {
 		return
@@ -280,6 +285,25 @@ func (s *Service) resurfaceChat(m domain.Message) {
 			_ = s.commitChatPrefs(map[string]store.ChatPref{m.ChannelID: {Archived: false, ArchAt: at}})
 		}
 	}()
+}
+
+// freshInArchivedChat names the rows in msgs this device does not hold yet,
+// when channelID is an archived chat: the only rows that may bring it back
+// (resurfaceChat). Anything else is nil, with no lookup.
+func (s *Service) freshInArchivedChat(channelID string, msgs []domain.Message) map[string]bool {
+	if len(msgs) == 0 {
+		return nil
+	}
+	if cur, err := s.store.ChatPref(channelID); err != nil || !cur.Archived {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, m := range msgs {
+		if _, held, err := s.store.MessageByID(m.ID); err == nil && !held {
+			out[m.ID] = true
+		}
+	}
+	return out
 }
 
 // notifsPageKey is the page value holding this device's notification levels

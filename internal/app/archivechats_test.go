@@ -143,6 +143,27 @@ func TestArchivedChatResurfaces(t *testing.T) {
 	if !archived(desk) {
 		t.Fatal("our own message brought the chat back")
 	}
+	// A row shown again (a reaction, a pin, a synced update) is no new
+	// message: only its first arrival may bring the chat back. One dated
+	// ahead of now would otherwise undo every later archive on each re-emit.
+	ahead := domain.Message{ID: "ahead", ChannelID: chat, Sender: []byte(other.PublicKey()),
+		Sent: time.Now().Add(time.Hour)}
+	desk.emitMessage(ahead)
+	time.Sleep(500 * time.Millisecond)
+	if !archived(desk) {
+		t.Fatal("a re-emitted row brought the archived chat back")
+	}
+	// Sync: of the rows served, only those this device does not hold yet may
+	// bring it back.
+	held := domain.Message{ID: "held", ChannelID: chat, Sender: []byte(other.PublicKey()),
+		Content: "already here", Sent: time.Now().Add(-time.Hour)}
+	if _, err := desk.store.SaveMessage(held); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	fresh := desk.freshInArchivedChat(chat, []domain.Message{held, ahead})
+	if len(fresh) != 1 || !fresh["ahead"] {
+		t.Fatalf("fresh rows in the archived chat: %v, want only the new one", fresh)
+	}
 
 	sendUntilReceived(t, other, otherChat, "are you there?", rec)
 	waitUntil(t, 30*time.Second, func() bool { return !archived(desk) },

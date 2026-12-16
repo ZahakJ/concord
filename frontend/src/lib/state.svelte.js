@@ -2885,10 +2885,23 @@ export const mentionRefs = () => refTables;
 // NUMBER shows — mentions in a guild, every message in a DM (lib/readstate.js)
 // — and `count` is what a quiet unread dot shows.
 export function guildUnread(g) {
-  // An archived chat is quiet everywhere: no badge on the Messages tab, the
-  // title or its row. A new message unmuted brings it back (resurfaceChat in
-  // the core), and its count with it.
+  // An archived chat is quiet on the Messages tab and in the title. A new
+  // message unmuted brings it back (resurfaceChat in the core), and its count
+  // with it. One that arrives late (stamped before the archive) does not, and
+  // is counted only inside Archived: archivedChatUnread.
   if (g.kind === "dm" && isArchived(S.chatPrefs, g)) return { count: 0, mentions: 0, attention: 0 };
+  return unreadOf(g);
+}
+
+// archivedChatUnread is an archived chat's own unread count, for its row
+// inside Archived and the Archived row: a plain number, never a badge. A
+// muted channel counts nothing here either.
+export function archivedChatUnread(g) {
+  if (g.kind !== "dm" || !isArchived(S.chatPrefs, g)) return 0;
+  return unreadOf(g).count;
+}
+
+function unreadOf(g) {
   let count = 0;
   let mentions = 0;
   let attn = 0;
