@@ -81,6 +81,11 @@ const (
 	// the overlap of an ICE restart.
 	turnRoomAllocs = 4
 	// turnUnscopedAllocs bounds what one credential with no room allocates.
+	// A web engine allocates once per local network, and the two ends of a
+	// call behind one address share turnAllocsPerAddr: two each. Today's app
+	// gives every connection of a call the same credential until it asks
+	// again (frontend/src/lib/voice.js, ICE_REFRESH_MS), so a group call with
+	// more than one relayed connection waits on room tokens (slice 4).
 	turnUnscopedAllocs = 2
 	// turnAllocsPerAddr bounds the allocations of one client address (a /64
 	// for IPv6).

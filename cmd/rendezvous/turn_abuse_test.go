@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -480,7 +481,7 @@ func TestTamperedCredentialsAreRefused(t *testing.T) {
 
 // Today's clients ask /turn with no room. Their credentials pair with each
 // other (each end asks on its own), never with a scoped room, and each holds
-// at most two allocations.
+// at most turnUnscopedAllocs allocations.
 func TestUnscopedCredentials(t *testing.T) {
 	r := newRelayRig(t, true)
 	cred := func() (string, string) {
@@ -517,14 +518,16 @@ func TestUnscopedCredentials(t *testing.T) {
 	if err := scoped.Client.CreatePermission(a.Relay.LocalAddr()); err == nil {
 		t.Fatal("a room opened a permission towards an unscoped allocation")
 	}
-	a2, err := r.tryCred(u1, p1, "127.0.10.3", nil)
-	if err != nil {
-		t.Fatalf("an unscoped credential's second allocation: %v", err)
+	for i := 2; i <= turnUnscopedAllocs; i++ {
+		e, err := r.tryCred(u1, p1, fmt.Sprintf("127.0.10.%d", 1+i), nil)
+		if err != nil {
+			t.Fatalf("an unscoped credential's allocation %d: %v", i, err)
+		}
+		defer e.Close()
 	}
-	defer a2.Close()
-	if e, err := r.tryCred(u1, p1, "127.0.10.4", nil); err == nil {
+	if e, err := r.tryCred(u1, p1, "127.0.10.99", nil); err == nil {
 		e.Close()
-		t.Fatal("an unscoped credential took a third allocation")
+		t.Fatalf("an unscoped credential took allocation %d", turnUnscopedAllocs+1)
 	}
 }
 

@@ -17,13 +17,19 @@ primary_region = "iad"
   PORT = "4001"
   # Guest gateway (browser guests joining a meeting — see cmd/rendezvous/guest.go).
   CONCORD_GUEST_PORT = "8080"
-  # TURN relay for IP-private calls (see cmd/rendezvous/turn.go). Dormant until
-  # CONCORD_TURN_SECRET is set as a fly SECRET — set it to enable the relay:
+  # Call relay (TURN over TCP, cmd/rendezvous/turn.go, docs/CALL-RELAY.md):
+  # what connects a call when the two networks allow no direct path, and what
+  # hides a caller's address. It runs when CONCORD_TURN_SECRET is set as a fly
+  # SECRET and the TCP 3478 service at the end of this file is uncommented:
   #   fly secrets set -a <your-app> CONCORD_TURN_SECRET=$(openssl rand -hex 32)
-  # The relay needs only TCP 3478 (the commented service at the end of this
-  # file). It sends to no address at all: a call's two ends both allocate on
-  # this node and their packets cross inside the process, so there is no peer
-  # address to filter. Clients that can't reach it fall back to a direct call.
+  # Running is not listed: /turn hands it to apps only with
+  # CONCORD_TURN_ADVERTISE = "1" below, set after the staged probe has carried
+  # media from outside (the steps are with the service). It sends to no
+  # address at all: a call's two ends both allocate on this node and their
+  # packets cross inside the process, so there is no peer address to filter.
+  # A call tries its direct paths as well and uses the relay when none works.
+  # CONCORD_TURN_ADVERTISE = "1"
+  # CONCORD_TURN_DAILY_GB = "10"
   CONCORD_TURN_PORT = "3478"
   # STUN responder (cmd/rendezvous/stun.go): gives callers their public address
   # without asking a third party. fly delivers UDP only on fly-global-services.
