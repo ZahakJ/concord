@@ -141,7 +141,8 @@ func dashboardSelect(cands []dashCandidate, manages func(fpr string) bool) []Pan
 }
 
 // DashboardPanels returns the panels a dashboard channel's grid shows, in
-// order (dashboardSelect). Every other message, other members' panels
+// order (dashboardSelect). A marked bot is held to its roles here as
+// everywhere else in panels: given Manage Channels, its panel is on the wall. Every other message, other members' panels
 // included, is in the timeline the toggle shows.
 func (s *Service) DashboardPanels(channelID string) ([]PanelInfo, error) {
 	guildID, err := s.panelGuildOf(channelID)
@@ -163,6 +164,6 @@ func (s *Service) DashboardPanels(channelID string) ([]PanelInfo, error) {
 		}
 	}
 	return dashboardSelect(cands, func(fpr string) bool {
-		return s.memberHasPerm(guildID, fpr, PermManageChannels) && !s.IsMarkedBot(guildID, fpr)
+		return s.memberHasPerm(guildID, fpr, PermManageChannels)
 	}), nil
 }
