@@ -56,6 +56,7 @@ var metaLanes = map[string]laneClass{
 	"event_removed":    lanePublic,
 	"event_rsvp":       lanePublic,
 	"forum_banner":     lanePublic,
+	"channel_view":     lanePublic, // a channel's layout, like its type and topic (design 4)
 	"post_meta":        lanePublic,
 	"gif_added":        lanePublic,
 	"gif_removed":      lanePublic,

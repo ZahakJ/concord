@@ -96,6 +96,20 @@ func TestConfigGolden(t *testing.T) {
 	if _, err := ParseConfig([]byte(r.Replace(`{"allow":[` + strings.Join(wide, ",") + `]}`))); err == nil {
 		t.Error("33 allow entries accepted")
 	}
+	// "ord" (§12.3) is a later field: read when it is an integer, 0 when it
+	// is not, and never the reason a config is refused.
+	for body, want := range map[string]int64{
+		`{"title":"x","ord":3}`:   3,
+		`{"ord":-2}`:              -2,
+		`{"ord":"first"}`:         0,
+		`{"ord":1.5,"title":"x"}`: 0,
+		`{"ord":null}`:            0,
+	} {
+		c, err := ParseConfig([]byte(body))
+		if err != nil || c.Ord != want {
+			t.Errorf("%s: ord %v, %v; want %d", body, c, err, want)
+		}
+	}
 	big := `{"title":"x","pad":"` + strings.Repeat("p", MaxOtherBody) + `"}`
 	if _, err := ParseConfig([]byte(big)); err == nil {
 		t.Error("a config over 4 KiB accepted")

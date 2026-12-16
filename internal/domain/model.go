@@ -105,7 +105,22 @@ type Channel struct {
 	// business, but a banner is part of what the forum IS, so every member has
 	// to see the same one or it is decoration rather than identity.
 	Banner string `json:"banner,omitempty"`
+
+	// View is how a TEXT channel's body is drawn: "" for the timeline, or
+	// ViewDashboard for a grid of its panels (docs/CHANNEL-PANELS.md §12.3).
+	// Advisory and ignorable in the same sense as the forum fields: a build
+	// that predates it drops the key on decode and shows the channel as the
+	// text channel it still is, with one readable line per panel. That is
+	// why it is a field and not a channel type: an older build refuses a type
+	// it does not know (validChannelType), and the channel would not draw.
+	// Set under Manage Channels on its own meta lane (channel_view) and
+	// logged as a signed op, so a member who was offline settles it from the
+	// log (app/channelname.go).
+	View string `json:"view,omitempty"`
 }
+
+// ViewDashboard is the one Channel.View other than the default timeline.
+const ViewDashboard = "dashboard"
 
 // A ForumTag is one entry in a forum's tag palette: a short label with a colour
 // the client renders a chip in. Colour is a strict "#rrggbb" — it is

@@ -488,6 +488,7 @@ export const api = {
   setPostLocked: (guildID, postID, locked) => call("SetPostLocked", guildID, postID, locked),
   // A forum's own artwork: a data URI, "preset:<id>", or "" to clear.
   setForumBanner: (guildID, forumID, banner) => call("SetForumBanner", guildID, forumID, banner),
+  setChannelView: (guildID, channelID, view) => call("SetChannelView", guildID, channelID, view),
   setPostSolved: (guildID, postID, solved) => call("SetPostSolved", guildID, postID, solved),
   deleteChannel: (guildID, channelID) => call("DeleteChannel", guildID, channelID),
   deleteCategory: (guildID, categoryID) => call("DeleteCategory", guildID, categoryID),
@@ -1027,6 +1028,7 @@ export const api = {
   // Channel panels (docs/CHANNEL-PANELS.md). Items and settings go as JSON
   // text; no revision ever comes back from the page.
   channelPanels: (channelID) => call("ChannelPanels", channelID),
+  dashboardPanels: (channelID) => call("DashboardPanels", channelID),
   panel: (channelID, panelID) => call("Panel", channelID, panelID),
   panelCreate: (channelID, title) => call("PanelCreate", channelID, title),
   panelConfigure: (channelID, panelID, settings) => call("PanelConfigure", channelID, panelID, JSON.stringify(settings)),

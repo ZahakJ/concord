@@ -1890,7 +1890,7 @@
                 oncontextmenu={coarse ? (e) => e.preventDefault() : (e) => pinMenu(e, p)}
                 use:longpress={{ handler: (e) => pinMenu(e, p) }}
               >
-                <Icon name={typeIcon(c.type)} size={13} />
+                <Icon name={typeIcon(c.type, c.view)} size={13} />
                 <span class="ch-name">{c.name}</span>
                 {#if c.type !== "voice" && u && !quiet}
                   <span class="ch-mark">
@@ -2068,7 +2068,7 @@
               use:longpress={{ handler: (e) => (c.type === "voice" ? voiceLongpress(e, c) : channelMenu(e, c)) }}
               aria-keyshortcuts={c.type === "voice" && peekable(c) ? "P" : undefined}
             >
-              <Icon name={typeIcon(c.type)} size={13} />
+              <Icon name={typeIcon(c.type, c.view)} size={13} />
               <span class="ch-name">{c.name}</span>
               {#if peekLive && !coarse}
                 <!-- Something in here can be peeked at: rest the pointer on

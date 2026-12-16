@@ -300,7 +300,7 @@ func (s *Service) PanelCreate(channelID, title string) (string, error) {
 	if title == "" {
 		title = "Projects"
 	}
-	text := "Panel: " + strings.TrimSuffix(title, ".") + ". Shown live in a newer Concord.\n" + panel.Marker
+	text := strings.TrimSuffix(title, ".") + " panel — update Concord to see it live.\n" + panel.Marker
 	m, err := s.SendMessage(channelID, text, "", "")
 	if err != nil {
 		return "", err

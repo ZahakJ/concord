@@ -9,6 +9,7 @@
   import { ownsPlace, ownerLabel } from "./lib/ownermark.js";
   import { isNotesLike } from "./lib/notes.js";
   import Menu from "./Menu.svelte";
+  import ViewToggle from "./ViewToggle.svelte";
   import {
     S,
     activeGuild,
@@ -286,7 +287,7 @@
       </button>
       <strong class="post-name" title={ch.name}>{ch.name}</strong>
     {:else if ch}
-      <Icon name={channelTypeIcon(ch.type)} size={15} />
+      <Icon name={channelTypeIcon(ch.type, ch.view)} size={15} />
       <strong>{ch.name}</strong>
       {#if slowSecs > 0}
         <!-- Slow mode was invisible until you opened the panel that set it, so
@@ -361,6 +362,7 @@
     {/if}
   </div>
   <div class="row">
+    {#if ch && !ch.parent}<ViewToggle channel={ch} />{/if}
     <form
       class="search-wrap"
       class:open={!!S.searchQuery || S.searchResults !== null}

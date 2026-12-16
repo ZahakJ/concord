@@ -18,6 +18,7 @@
   import Select from "../Select.svelte";
   import Icon from "../Icon.svelte";
   import AccessEditor from "./AccessEditor.svelte";
+  import LayoutPick from "./LayoutPick.svelte";
   import { S, activeGuild, refreshGuilds, flash } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { PERM, has } from "../lib/perms.js";
@@ -33,6 +34,8 @@
   const ch = $derived(g?.channels.find((c) => c.id === channel.id) || channel);
   const isVoice = $derived(ch?.type === "voice");
   const isThread = $derived(!!ch?.parent);
+  // Only a guild's text channel has a layout (lib/dashboard.js isDashboard).
+  const hasLayout = $derived(!!g && !g.kind && (ch?.type || "text") === "text" && !isThread);
 
   const canManage = $derived(!!g && (g.isOwner || has(g.myPerms || 0, PERM.MANAGE_CHANNELS)));
   const canRetain = $derived(has(g?.myPerms || 0, PERM.MANAGE_GUILD));
@@ -62,6 +65,7 @@
   let topic = $state(untrack(() => channel?.topic || ""));
   let category = $state(untrack(() => channel?.category || ""));
   let slow = $state(untrack(() => Number(channel?.slowMode) || 0));
+  let view = $state(untrack(() => (channel?.view === "dashboard" ? "dashboard" : "")));
   let retain = $state(-1);
   let guildRetain = $state(0);
   let busy = $state(false);
@@ -73,6 +77,7 @@
       topic: c?.topic || "",
       category: c?.category || "",
       slow: Number(c?.slowMode) || 0,
+      view: c?.view === "dashboard" ? "dashboard" : "",
       retain: eff === gr ? -1 : eff,
     };
   }
@@ -90,8 +95,9 @@
   const nameChanged = $derived(!!finalName && finalName !== base.name);
   const metaChanged = $derived(topic.trim() !== base.topic || category !== base.category);
   const slowChanged = $derived(slow !== base.slow);
+  const viewChanged = $derived(hasLayout && view !== base.view);
   const retainChanged = $derived(canRetain && retain !== base.retain);
-  const generalDirty = $derived(nameChanged || metaChanged || slowChanged || retainChanged);
+  const generalDirty = $derived(nameChanged || metaChanged || slowChanged || viewChanged || retainChanged);
   let accessDirty = $state(false);
 
   const categories = $derived([{ value: "", label: "No category" }, ...(g?.categories || []).map((c) => ({ value: c.id, label: c.name }))]);
@@ -103,11 +109,12 @@
       if (nameChanged) await api.renameChannel(gid, ch.id, finalName);
       if (metaChanged) await api.setChannelMeta(gid, ch.id, ch.type || "", category, ch.position || 0, topic.trim());
       if (slowChanged) await api.setSlowMode(gid, ch.id, slow);
+      if (viewChanged) await api.setChannelView(gid, ch.id, view);
       // 0 seconds is how the op says "no override" as well as "keep forever";
       // inheriting a guild that keeps forever IS keeping forever.
       if (retainChanged) await api.setRetention(gid, ch.id, retain < 0 ? 0 : retain);
       await refreshGuilds();
-      base = { name: finalName, topic: topic.trim(), category, slow, retain };
+      base = { name: finalName, topic: topic.trim(), category, slow, view, retain };
       name = finalName;
       flash(`#${finalName} saved`, "success");
     } catch (err) {
@@ -163,7 +170,7 @@
 <RailShell title={`#${ch?.name || "channel"}`} {onClose} size="l">
   <div class="head">
     <div class="ident">
-      <span class="glyph"><Icon name={isVoice ? "speaker" : ch?.type === "forum" ? "forum" : ch?.type === "announcement" ? "megaphone" : "hash"} size={16} /></span>
+      <span class="glyph"><Icon name={isVoice ? "speaker" : ch?.type === "forum" ? "forum" : ch?.type === "announcement" ? "megaphone" : hasLayout && view === "dashboard" ? "dashboard" : "hash"} size={16} /></span>
       {#if ch?.restricted}
         <button class="access-chip" onclick={() => (tab = "access")}>
           <Icon name="lock" size={11} />
@@ -230,6 +237,18 @@
       {/if}
     </div>
     </SettingsSection>
+
+    {#if hasLayout}
+      <SettingsSection label="Layout">
+        <div class="form cs-form">
+          <LayoutPick value={view} disabled={!canManage} onPick={(v) => (view = v)} />
+          <span class="hint">
+            For everyone in the guild. The grid holds panels made by people who manage this channel; anyone can switch to the
+            timeline, and older Concord builds show only the timeline.
+          </span>
+        </div>
+      </SettingsSection>
+    {/if}
 
     {#if !isVoice || canRetain}
     <SettingsSection label="Messages">

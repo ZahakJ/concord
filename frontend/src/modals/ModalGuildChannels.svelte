@@ -27,7 +27,7 @@
     return out.filter((grp) => grp.channels.length || grp.id);
   });
 
-  const glyph = (c) => (c.type === "voice" ? "speaker" : c.type === "forum" ? "forum" : c.type === "announcement" ? "megaphone" : "hash");
+  const glyph = (c) => (c.type === "voice" ? "speaker" : c.type === "forum" ? "forum" : c.type === "announcement" ? "megaphone" : c.view === "dashboard" ? "dashboard" : "hash");
 
   // Only a restricted channel says who can see it; open is the default.
   const accessLabel = (c) => (c.access ? c.access[0].toUpperCase() + c.access.slice(1) : "Restricted");

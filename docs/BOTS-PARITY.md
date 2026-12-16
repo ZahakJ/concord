@@ -87,6 +87,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChannelAccess` | `call` |
 | `ChannelMembers` | `call` |
 | `ChannelPanels` | `call` |
+| `DashboardPanels` | `call` |
 | `ChatPrefs` | `call` |
 | `CheckFile` | `attach` (asks the same question when it sends; `mode` answers it) |
 | `CheckForUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
@@ -344,6 +345,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetChannelAccess` | `call` |
 | `SetChannelLinks` | `call` |
 | `SetChannelMeta` | `call` |
+| `SetChannelView` | `call` |
 | `SetChatArchived` | `call` |
 | `SetChatPinned` | `call` |
 | `SetChatPinOrder` | `call` |

@@ -8,6 +8,7 @@
   import { api } from "../lib/api.js";
   import { S, activeGuild, flash } from "../lib/state.svelte.js";
   import { mayPinPanel, requestFirstItem } from "../lib/panels.js";
+  import { isDashboard, managesChannels } from "../lib/dashboard.js";
 
   let { channelId, onClose } = $props();
   let title = $state("");
@@ -15,7 +16,10 @@
 
   const g = $derived(activeGuild());
   const ch = $derived((g?.channels || []).find((c) => c.id === channelId));
-  const pins = $derived(mayPinPanel(g));
+  // A dashboard channel shows its panels in the grid, so a new one is not
+  // pinned there: the pin would only add a card above its timeline.
+  const dash = $derived(isDashboard(ch));
+  const pins = $derived(!dash && mayPinPanel(g));
   const where = $derived(g?.kind ? "this conversation" : ch?.name ? `#${ch.name}` : "this channel");
 
   async function create() {
@@ -46,7 +50,11 @@
   <p class="muted">
     A live list in {where}. Each item has a status, an owner, a release and a date, and every change shows for
     everyone at once.
-    {pins ? "It is pinned at the top." : "It appears in the timeline; a moderator can pin it to the top."}
+    {#if dash}
+      {managesChannels(g) ? "It appears on the dashboard." : "It appears in the timeline; the dashboard shows panels from people who manage the channel."}
+    {:else}
+      {pins ? "It is pinned at the top." : "It appears in the timeline; a moderator can pin it to the top."}
+    {/if}
   </p>
   <label class="field">
     <span>Title</span>

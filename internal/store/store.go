@@ -542,6 +542,10 @@ CREATE TABLE IF NOT EXISTS chronicle_chunks (
 		// chat — and unlike an ordinary attachment there is nobody else to fetch
 		// them back from, because the import happened here and nowhere else.
 		`ALTER TABLE attachments ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
+		// A text channel's view: "" (the timeline) or "dashboard" (a grid of
+		// its panels). A database written before it reads back as all
+		// timelines, which is what every channel was.
+		`ALTER TABLE channels ADD COLUMN chan_view TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.db.Exec(col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return fmt.Errorf("store: migrate: %w", err)
@@ -794,16 +798,17 @@ func (s *Store) SaveGuild(g domain.Guild) error {
 	for _, c := range g.Channels {
 		if _, err := tx.Exec(
 			`INSERT INTO channels (id, guild_id, name, type, category, position, topic, parent, links,
-			   forum_tags, post_tags, pinned, solved, banner, locked, locked_by)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   forum_tags, post_tags, pinned, solved, banner, locked, locked_by, chan_view)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type,
 			   category=excluded.category, position=excluded.position, topic=excluded.topic,
 			   parent=excluded.parent, links=excluded.links, forum_tags=excluded.forum_tags,
 			   post_tags=excluded.post_tags, pinned=excluded.pinned, solved=excluded.solved,
-			   banner=excluded.banner, locked=excluded.locked, locked_by=excluded.locked_by`,
+			   banner=excluded.banner, locked=excluded.locked, locked_by=excluded.locked_by,
+			   chan_view=excluded.chan_view`,
 			c.ID, g.ID, c.Name, c.Type, c.Category, c.Position, c.Topic, c.Parent, encodeLinks(c.Links),
 			encodeForumTags(c.ForumTags), encodeLinks(c.Tags), boolToInt(c.Pinned), boolToInt(c.Solved),
-			c.Banner, boolToInt(c.Locked), c.LockedBy,
+			c.Banner, boolToInt(c.Locked), c.LockedBy, c.View,
 		); err != nil {
 			return fmt.Errorf("store: save channel: %w", err)
 		}
@@ -846,7 +851,7 @@ func (s *Store) Guilds() ([]domain.Guild, error) {
 func (s *Store) channelsFor(guildID string) ([]domain.Channel, error) {
 	rows, err := s.rd().Query(
 		`SELECT id, guild_id, name, type, category, position, topic, parent, links,
-		        forum_tags, post_tags, pinned, solved, banner, locked, locked_by FROM channels
+		        forum_tags, post_tags, pinned, solved, banner, locked, locked_by, chan_view FROM channels
 		 WHERE guild_id = ? ORDER BY position ASC, rowid ASC`, guildID)
 	if err != nil {
 		return nil, err
@@ -858,7 +863,7 @@ func (s *Store) channelsFor(guildID string) ([]domain.Channel, error) {
 		var links, forumTags, postTags string
 		var pinned, solved, locked int
 		if err := rows.Scan(&c.ID, &c.GuildID, &c.Name, &c.Type, &c.Category, &c.Position, &c.Topic, &c.Parent,
-			&links, &forumTags, &postTags, &pinned, &solved, &c.Banner, &locked, &c.LockedBy); err != nil {
+			&links, &forumTags, &postTags, &pinned, &solved, &c.Banner, &locked, &c.LockedBy, &c.View); err != nil {
 			return nil, err
 		}
 		c.Links = decodeLinks(links)
@@ -955,15 +960,16 @@ func (s *Store) Categories(guildID string) ([]domain.Category, error) {
 	return out, rows.Err()
 }
 
-// UpdateChannelForumMeta writes just one channel's forum state. SaveGuild would
+// UpdateChannelForumMeta writes just one channel's forum state, and its view
+// (the other per-channel field set through mutateChannel). SaveGuild would
 // also do it, but it upserts EVERY channel in the guild — so pinning one post in
 // a forum with five hundred of them would rewrite five hundred rows, on an action
 // a moderator repeats. Narrow by design.
 func (s *Store) UpdateChannelForumMeta(c domain.Channel) error {
 	_, err := s.db.Exec(
-		`UPDATE channels SET forum_tags=?, post_tags=?, pinned=?, solved=?, banner=?, locked=?, locked_by=? WHERE id=?`,
+		`UPDATE channels SET forum_tags=?, post_tags=?, pinned=?, solved=?, banner=?, locked=?, locked_by=?, chan_view=? WHERE id=?`,
 		encodeForumTags(c.ForumTags), encodeLinks(c.Tags), boolToInt(c.Pinned), boolToInt(c.Solved),
-		c.Banner, boolToInt(c.Locked), c.LockedBy, c.ID)
+		c.Banner, boolToInt(c.Locked), c.LockedBy, c.View, c.ID)
 	if err != nil {
 		return fmt.Errorf("store: update channel forum meta: %w", err)
 	}

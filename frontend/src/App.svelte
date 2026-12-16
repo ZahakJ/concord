@@ -123,6 +123,8 @@
   import PeekViewer from "./PeekViewer.svelte";
   import ChatHeader from "./ChatHeader.svelte";
   import MessageList from "./MessageList.svelte";
+  import DashboardView from "./DashboardView.svelte";
+  import { gridShown } from "./lib/dashview.svelte.js";
   import Composer from "./Composer.svelte";
   import TransfersStrip from "./TransfersStrip.svelte";
   import Inspector from "./Inspector.svelte";
@@ -374,6 +376,8 @@
   const activeChannelObj = $derived(
     activeGuild()?.channels.find((c) => c.id === S.activeChannelId) || null,
   );
+  // A dashboard channel showing its grid (lib/dashview.svelte.js).
+  const dashObj = $derived(gridShown(activeChannelObj) ? activeChannelObj : null);
 
   // A post (or a thread started from a message) is a channel parented to
   // another one. Opening it used to REPLACE the board with a plain chat: the
@@ -2310,7 +2314,7 @@
     flash(made ? `${name.trim()} is ready — ${made}` : `${name.trim()} created`, "success");
   }
 
-  async function createChannel({ name, type, category, topic }) {
+  async function createChannel({ name, type, view, category, topic }) {
     if (!name?.trim() || !S.activeGuildId) return;
     let made;
     try {
@@ -2325,6 +2329,14 @@
     if (topic?.trim() && made?.id) {
       try {
         await api.setChannelMeta(S.activeGuildId, made.id, type || "", category || "", 0, topic.trim());
+      } catch (err) {
+        flash(err);
+      }
+    }
+    // The layout too: a dashboard is a text channel with a view.
+    if (view && made?.id) {
+      try {
+        await api.setChannelView(S.activeGuildId, made.id, view);
       } catch (err) {
         flash(err);
       }
@@ -2694,7 +2706,15 @@
               {#if postObj}
                 <PostHeader channel={postObj} />
               {/if}
-              <MessageList onJoinVoice={joinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
+              {#if dashObj}
+                <!-- A dashboard channel draws its panels' grid in place of the
+                     feed, until this device asks for the timeline (header
+                     toggle). The composer stays: posting follows the
+                     channel's own rule, whichever view is up. -->
+                <DashboardView channel={dashObj} />
+              {:else}
+                <MessageList onJoinVoice={joinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
+              {/if}
               <TransfersStrip />
               {#if dmRejoin}
                 <div class="call-rejoin" role="region" aria-label="Call in this conversation">

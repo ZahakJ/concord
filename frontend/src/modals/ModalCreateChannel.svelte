@@ -42,12 +42,17 @@
     { id: "voice", label: "Voice", icon: "speaker", hint: "Talk together in a call" },
     { id: "announcement", label: "Announce", icon: "megaphone", hint: "A text channel for updates" },
     { id: "forum", label: "Forum", icon: "forum", hint: "A board of posts, each its own thread" },
+    // Not a type: a text channel drawn as a grid of its panels (its view,
+    // docs/CHANNEL-PANELS.md §12.3). Offered here because that is how people
+    // think of it, and it saves a trip to the channel's settings.
+    { id: "dashboard", label: "Dashboard", icon: "dashboard", hint: "Live panels side by side, with a timeline behind them" },
   ];
+  const wireType = $derived(type === "dashboard" ? "text" : type);
 
   function submit(e) {
     e?.preventDefault();
     if (!slugged) return;
-    onSubmit({ name: slugged, type, category, topic: topic.trim() });
+    onSubmit({ name: slugged, type: wireType, view: type === "dashboard" ? "dashboard" : "", category, topic: topic.trim() });
   }
 </script>
 
