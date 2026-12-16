@@ -1481,6 +1481,52 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.21 --------------------------------------------------------------
+  {
+    version: "0.69.21",
+    name: "name-guard",
+    async run(k) {
+      // Maya imports the book club's history; Priya then goes by the name of
+      // one of its authors, Hana, whom nobody has linked. Every member sees
+      // the mark after her name, and her card says whom she is not.
+      const [maya, priya] = await k.cast(["maya", "priya"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, priya] });
+      const dir = path.join(k.world.dir, "export");
+      writeExport(dir);
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { includeReactions: true, includeEmoji: true, includeImages: true });
+      await k.waitFor(async () => {
+        const s = await maya.rpc("ChronicleImportStatus", job);
+        if (s.error) throw Object.assign(new Error(s.error), { fatal: true });
+        return !s.running && s.phase !== "scanning";
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      await k.waitFor(async () => (await priya.rpc("ChronicleInfo", g.id))?.id, { timeout: 60000, message: "Priya to have the archive" });
+      await priya.rpc("SetProfile", "Hana", "", "", "", avatarURI("priya"), "", "", CAST.priya.bio);
+      const general = g.channel("general");
+      await priya.send(general, "Hi all, I'm new. Is the Thursday meeting still on?");
+      await k.waitFor(async () => {
+        const ms = (await maya.rpc("Members", g.id)) || [];
+        return ms.find((m) => m.fingerprint === priya.fingerprint)?.guard?.mark;
+      }, { timeout: 60000, message: "Maya to draw the mark" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        await m.waitForMessage("Thursday meeting still on");
+        const row = m.page.locator(".msg", { hasText: "Thursday meeting still on" }).last();
+        await row.locator(".sender").click();
+        const card = m.page.locator(".pop-wrap").first();
+        await card.getByTestId("guard-line").waitFor();
+        await m.page.waitForTimeout(600);
+        const rb = await row.boundingBox();
+        const cb = await card.boundingBox();
+        const x = Math.min(rb.x, cb.x) - 12;
+        const y = Math.min(rb.y, cb.y) - 12;
+        const right = Math.max(cb.x + cb.width, rb.x + Math.min(rb.width, 560)) + 12;
+        const bottom = Math.max(rb.y + rb.height, cb.y + cb.height) + 12;
+        await k.capture(m, "name-guard", { x, y, width: right - x, height: bottom - y }, { settle: 600, keepMouse: true });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
