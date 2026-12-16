@@ -2,7 +2,9 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/domain"
 )
@@ -164,5 +166,42 @@ func TestMirrorRehomeDuplicateForum(t *testing.T) {
 	// Both channels are still there.
 	if !s.guildHasChannel(mpGuild, dup) || !s.guildHasChannel(mpGuild, impForum) {
 		t.Fatal("a channel was removed")
+	}
+}
+
+// A post the bridge mirrored is on the board by its Discord author, matched
+// to the archive's, never by the bridge's account.
+func TestForumBoardMirroredPostAuthor(t *testing.T) {
+	c := newMirrorCast(t)
+	c.personaEverywhere(t, c.pidAlice, "alice on discord")
+	post := domain.ThreadIDWith(mpRoom, "0123456789abcdef")
+	s := c.a
+	s.mu.Lock()
+	s.guilds[mpGuild].Channels = []domain.Channel{{ID: mpRoom, Name: "help", Type: "forum"}, {ID: post, Name: "A post", Type: "thread", Parent: mpRoom}}
+	s.channelToGuild[post] = mpGuild
+	s.mu.Unlock()
+	in := MirrorInput{Net: "discord", Mid: "1201234567890000001", Pid: c.pidAlice, Name: "alice on discord", T: time.Now().Add(-time.Minute).UnixMilli()}
+	m := mirrored(t, c.bridge, c.bridge, post, in)
+	s.screenOrigin(mpGuild, &m, true)
+	if _, err := s.store.SaveMessage(m); err != nil {
+		t.Fatal(err)
+	}
+	board, err := s.ForumBoard(mpGuild, mpRoom)
+	if err != nil || len(board.Posts) != 1 {
+		t.Fatalf("board %+v %v", board, err)
+	}
+	p := board.Posts[0]
+	if !p.Mirrored || p.AuthorName != "alice on discord" || p.AuthorFingerprint != "" || !strings.HasPrefix(p.AuthorAvatar, "data:image/") {
+		t.Fatalf("post %+v", p)
+	}
+	// Matched to the archive: by the archive's name.
+	c.propose(t, c.bridge.Fingerprint(), c.proposal(1, true))
+	if _, err := c.o.MirrorAuthorsApply(mpGuild); err != nil {
+		t.Fatal(err)
+	}
+	c.carry(t)
+	board, _ = s.ForumBoard(mpGuild, mpRoom)
+	if p := board.Posts[0]; p.AuthorName != "Alice" || p.AuthorArchive == nil || *p.AuthorArchive != 0 {
+		t.Fatalf("matched post %+v", p)
 	}
 }

@@ -64,15 +64,15 @@ func TestScanFollowsTheSidecarLayout(t *testing.T) {
 	for _, c := range st.Channels {
 		by[c.ID] = c
 	}
-	if ChannelTypeOf(by["c_lounge"].Type) != "voice" || ChannelTypeOf(by["c_news"].Type) != "announcement" ||
-		ChannelTypeOf(by["c_help"].Type) != "forum" || !IsThread(by["p_crash"].Type) {
+	if ChannelTypeOf(by["1100000000000000103"].Type) != "voice" || ChannelTypeOf(by["1100000000000000108"].Type) != "announcement" ||
+		ChannelTypeOf(by["1100000000000000104"].Type) != "forum" || !IsThread(by["1100000000000000105"].Type) {
 		t.Fatalf("types: %+v", by)
 	}
-	if by["c_memes"].Category != "Chat" || by["c_memes"].Messages != 0 {
-		t.Fatalf("an empty channel was not added under its category: %+v", by["c_memes"])
+	if by["1100000000000000102"].Category != "Chat" || by["1100000000000000102"].Messages != 0 {
+		t.Fatalf("an empty channel was not added under its category: %+v", by["1100000000000000102"])
 	}
-	if by["th_side"].CategoryID != "c_general" {
-		t.Fatalf("a thread's parent is %q", by["th_side"].CategoryID)
+	if by["1100000000000000106"].CategoryID != "1100000000000000101" {
+		t.Fatalf("a thread's parent is %q", by["1100000000000000106"].CategoryID)
 	}
 
 	c := st.Clone
@@ -100,13 +100,13 @@ func TestScanFollowsTheSidecarLayout(t *testing.T) {
 		t.Fatalf("stickers %d unsupported %d", c.Stickers, c.StickersUnsupported)
 	}
 	for _, p := range c.Channels {
-		if p.ID == "c_rules" && p.Slowmode != 10 {
+		if p.ID == "1100000000000000107" && p.Slowmode != 10 {
 			t.Fatalf("slowmode %+v", p)
 		}
-		if p.ID == "c_memes" && !p.NSFW {
+		if p.ID == "1100000000000000102" && !p.NSFW {
 			t.Fatalf("nsfw %+v", p)
 		}
-		if p.ID == "p_crash" && p.Parent != "help" {
+		if p.ID == "1100000000000000105" && p.Parent != "help" {
 			t.Fatalf("post parent %+v", p)
 		}
 	}
