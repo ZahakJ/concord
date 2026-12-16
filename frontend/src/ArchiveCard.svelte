@@ -143,6 +143,23 @@
     }
   }
 
+  // DISCORD-BRIDGE 8.5: whether what this Discord account posts through the
+  // mirror is shown as linked to the member. Theirs alone to choose.
+  const liveChosen = $derived(!!cs.link?.liveChosen);
+  const bridgeOn = $derived(!!S.bridge?.policy && S.bridge.policy.state !== "off");
+  async function toggleLive() {
+    if (busy) return;
+    busy = true;
+    try {
+      await api.chronicleLinkSetLive(S.activeGuildId, authorIx, !liveChosen);
+      await refreshChronLinks();
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   // 2.9: the one Undo, while it is good, for this persona.
   const canUndo = $derived(!!S.chronUndo && S.chronUndo.guild === S.activeGuildId && S.chronUndo.author === authorIx);
   function useLook() {
@@ -208,6 +225,16 @@
           </span>
           <Switch on={lookChosen && !lookOff} />
         </button>
+        {#if bridgeOn || liveChosen}
+          <button type="button" class="lk-toggle" role="switch" aria-checked={liveChosen} data-testid="arc-live"
+            disabled={busy} onclick={toggleLive}>
+            <span class="lk-tw">
+              <span class="lk-tt">Show what I post on Discord now as mine</span>
+              <span class="lk-ts">Messages this account writes on Discord, mirrored here, carry the link to you.</span>
+            </span>
+            <Switch on={liveChosen} />
+          </button>
+        {/if}
       {/if}
       <div class="acts">
         <button type="button" class="quiet sm" onclick={openProfile}><Icon name="user" size={12} /> Open profile</button>

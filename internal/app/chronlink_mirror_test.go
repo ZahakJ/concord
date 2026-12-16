@@ -439,7 +439,6 @@ func TestLinkCheckAutoConfirm(t *testing.T) {
 	}
 }
 
-
 // The link helpers of chronlink_test.go are for guild "g1", which is no
 // entity id a bridge policy can name; these are the same for mpGuild.
 

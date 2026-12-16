@@ -1064,6 +1064,12 @@ export const api = {
   // Slice 2: the member's current look on their archived rows, and the
   // owner's guild-wide switch, which can only keep the archive's names.
   chronicleLinkSetLook: (guildID, author, on) => call("ChronicleLinkSetLook", guildID, author, on),
+  // The mirror's authors (docs/DISCORD-BRIDGE.md 8.5, 15).
+  chronicleLinkSetLive: (guildID, author, on) => call("ChronicleLinkSetLive", guildID, author, on),
+  chronicleLinkLiveIntent: (guildID, claimID, on) => call("ChronicleLinkLiveIntent", guildID, claimID, on),
+  mirrorAuthors: (guildID) => call("MirrorAuthors", guildID),
+  mirrorAuthorsApply: (guildID) => call("MirrorAuthorsApply", guildID),
+  setMirrorAutoConfirm: (guildID, on) => call("SetMirrorAutoConfirm", guildID, on),
   chronicleLinkLookPolicy: (guildID, archiveOnly) => call("ChronicleLinkLookPolicy", guildID, archiveOnly),
   // Slice 3: Use this name and picture, with one Undo.
   chronicleLinkAttachPictures: (guildID) => call("ChronicleLinkAttachPictures", guildID),

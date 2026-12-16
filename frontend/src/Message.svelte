@@ -42,6 +42,9 @@
   import BotBadge from "./BotBadge.svelte";
   import MirrorMark from "./MirrorMark.svelte";
   import PersonaCard from "./PersonaCard.svelte";
+  import ArchiveCard from "./ArchiveCard.svelte";
+  import { archiveFace as archiveFaceOf } from "./lib/state.svelte.js";
+  import { lineText as linkLineText, linkLine as linkLineParts } from "./lib/chronlink.js";
   import {
     isMirrored,
     isUnattributed,
@@ -1074,6 +1077,27 @@
   const persona = $derived(mirror ? personaCard(m) : null);
   const mirrorStamp = $derived(mirror ? mirrorTip(m) : "");
   let personaOpen = $state(false);
+  // A mirrored persona the owner's table matched to an archive author
+  // (DISCORD-BRIDGE 15.3): drawn as that author's archived rows are, by
+  // name, portrait and card. The link mark and the member's current look
+  // come only with the member's live consent, which the core decided.
+  const mirrorAuthor = $derived(mirror && Number.isInteger(m.mirror.author) && m.mirror.author >= 0 ? m.mirror.author : -1);
+  const mirrorLink = $derived(mirrorAuthor >= 0 ? m.mirror.link || null : null);
+  const mirrorFace = $derived(
+    mirrorAuthor >= 0 && mirrorLink?.look
+      ? archiveFaceOf(mirrorAuthor, m.mirror.name, m.mirror.avatar)
+      : { name: m.mirror?.name || "", image: persona?.avatar || "", color: tintFor(m.mirror?.name || "?"), importedAs: "" },
+  );
+  const mirrorLinkTitle = $derived.by(() => {
+    if (!mirrorLink) return "";
+    const g = activeGuild();
+    const owner = g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner";
+    return linkLineText(linkLineParts(mirrorLink, faceFor(mirrorLink.member).name, owner));
+  });
+  const mirrorLinkMine = $derived(!!mirrorLink && mirrorLink.member === S.identity?.fingerprint);
+  function togglePersona() {
+    personaOpen = !personaOpen;
+  }
   const unsignedMark = $derived(showUnsignedMark(m, S.identity.fingerprint));
 
   // Moderator reveal of a deleted GUILD message (lib/reveal.js): never in a
@@ -1504,9 +1528,9 @@
         use:tooltip={`${m.mirror.name} on Discord`}
         aria-label="{m.mirror.name} on Discord"
         aria-expanded={personaOpen}
-        onclick={() => (personaOpen = !personaOpen)}
+        onclick={togglePersona}
       >
-        <Avatar name={m.mirror.name} image={persona?.avatar || ""} color={tintFor(m.mirror.name)} size={avSize} />
+        <Avatar name={mirrorFace.name} image={mirrorFace.image} color={mirrorFace.color} size={avSize} />
       </button>
     {:else}
       <button
@@ -1547,11 +1571,18 @@
         {:else if mirror}
           <button
             class="sender mirror-sender"
+            class:arc-author={mirrorAuthor >= 0}
             aria-expanded={personaOpen}
-            onclick={() => (personaOpen = !personaOpen)}>{m.mirror.name}</button
+            onclick={togglePersona}>{mirrorFace.name}</button
           >
+          {#if mirrorFace.importedAs}<span class="imported-as">· as {mirrorFace.importedAs}</span>{/if}
           {#if m.mirror.bot}<BotBadge title="A bot on Discord" />{/if}
-          <MirrorMark tip={mirrorStamp} />
+          {#if mirrorLink}
+            <button type="button" class="arc-linkmark" class:mine={mirrorLinkMine} title={mirrorLinkTitle}
+              aria-label={mirrorLinkMine ? "Linked to you. " + mirrorLinkTitle : mirrorLinkTitle} onclick={togglePersona}
+              ><Icon name="link" size={11} />{#if mirrorLinkMine}<span>you</span>{/if}</button
+            >
+          {/if}
         {:else}
           <button
             class="sender"
@@ -1582,6 +1613,7 @@
           class="muted time"
           use:tooltip={{ text: mirror ? mirrorStamp : new Date(m.sent).toLocaleString(appLocale()) }}>{fmtTime(mirror ? originalTime(m).toISOString() : m.sent)}</span
         >
+        {#if mirror}<MirrorMark tip={mirrorStamp} />{/if}
         {#if m.pinned}<span class="pin-mark" role="img" use:tooltip={"Pinned"} aria-label="Pinned"
             ><Icon name="pin" size={11} /></span
           >{/if}
@@ -1614,7 +1646,10 @@
       >
     {/if}
 
-    {#if mirror && personaOpen && persona}
+    {#if mirror && personaOpen && mirrorAuthor >= 0}
+      <ArchiveCard authorIx={mirrorAuthor} name={m.mirror.name} avatar={m.mirror.avatar || ""} roles={persona?.roles || []}
+        nameColor="" onClose={() => (personaOpen = false)} />
+    {:else if mirror && personaOpen && persona}
       <PersonaCard card={persona} onclose={() => (personaOpen = false)} />
     {/if}
 
@@ -2465,6 +2500,35 @@
     flex-shrink: 0;
     font-size: var(--fs-micro);
     color: var(--warn-text, var(--text-faint));
+  }
+  /* A mirrored row of a matched author reads as its archived rows do
+     (DISCORD-BRIDGE 15.3): the same link mark and "as" line. */
+  .imported-as {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .arc-linkmark {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    align-self: center;
+    padding: 1px 6px;
+    border: 0;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+    font-size: var(--fs-micro);
+    font-weight: 600;
+    line-height: 15px;
+    cursor: pointer;
+  }
+  .arc-linkmark:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .mirror-sender {
     color: var(--text);
