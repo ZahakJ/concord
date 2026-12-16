@@ -804,6 +804,100 @@ change, all specified in DISCORD-BRIDGE 15 and reviewed with it:
   **Avicenna**"*. Pasting the post (`post`) and the owner's word (`word`)
   stay.
 
+### 2.15 Bots are refused where consent is read **[security review]**
+
+Added 16 December 2026. A link says a person wrote a persona's messages, and
+until now the only thing that kept a bot from giving that consent was the
+bot interface's list of methods a bot may not call, on the bot's own
+machine. A bot not run by this build never consults it. So every honest
+reader now refuses, wherever a consent is read:
+
+- a consent by a key the guild **marks as a bot**, or by a **bridge's key**
+  (the one in force or a former one), is not stored at claim ingest, its
+  table entry is not honoured, and the owner's host does not take its
+  invite acceptance;
+- a person's key is never linked to a persona the **mirror flags as a bot**
+  (the persona record of the bridge in force says `bot`). The owner's own
+  device also knows, from his located export, which archived authors were
+  bots, and refuses those too.
+
+The entry is dropped alone, before the conflict count, as an entry with no
+living evidence is (2.4). The table that carries it is still stored and
+relayed byte for byte: an edition an older build signed with such an entry
+in it stays valid, and older builds still draw what they drew. The owner's
+client signs no edition the rule would drop, the member's client signs no
+such claim or acceptance, and each refusal says why. A bot marked after it
+was linked stops being drawn as the persona on the next read; the rule is
+over state every member holds (bot marks fold with governance, persona
+records carry the flag), so it needs no record of its own.
+
+A bot persona has no honest home yet: re-homing an old bot as a Concord bot
+waits for owner-sent offers, which will let a bot key take only a bot
+persona, and only through an offer.
+
+### 2.16 Names are guarded **[security review]**
+
+Added 16 December 2026. The hole is an open name in the history: a newcomer
+sets their name to an archived author's that nobody has linked, and their
+live rows read as that person's. The guard closes it for every name in the
+history, by drawing, not by records.
+
+**The fold.** Two names collide when their folds are equal
+(`textnorm.NameFold`): format characters dropped (zero-width spaces and
+joiners, the direction marks, embeddings, overrides and isolates, the
+blank letters), NFKC, case, combining marks, the UTS 39 confusable
+skeleton before and after lowercasing, *i* and *l* as one letter, the Arabic
+letters writers vary without changing a name, and runs of space. The
+confusables table is Unicode's, generated into the source
+(`internal/textnorm/gen_confusables.go`) and searched by binary search.
+
+**Who collides.** A seated member's shown name (the nickname in the guild,
+else the profile name) collides when its fold equals the fold of
+
+- a name in the history, an archived author or a persona the mirror
+  publishes, of which the member is not the **confirmed** link (an
+  invite link nobody has confirmed does not exempt it: that is the
+  unconfirmed state of PERSONAL-INVITES 2.7, now drawn this way);
+- the owner's shown name;
+- the shown name of an account the guild marks as a bot, or the bridge's;
+- the shown name of a member seated earlier.
+
+The holder, the owner and the earlier member are drawn plainly. *Earlier* is
+this device's own order of first seeing each account seated: the accounts
+present the first time it looked share one rank, and two accounts of one
+rank with one name are both marked, since nothing here says which came
+first. An account that leaves and returns is seated anew.
+
+**The mark.** Four characters of the account's fingerprint after the name,
+in the muted ink of the row's metadata: on rows, in the roster, on the card
+and in mentions (a mention names a name, so it carries the mark only when
+every member with that name is marked). It accuses nobody; it only lets two
+people with one name be told apart. It replaces the *unconfirmed* chip.
+
+**The words** are on the card: *Not the **Malikovnikov's Rule** who wrote
+here before the move.*, *Not the guild's owner, **Avicenna**.*, *Not the
+bot **Binary**.*, *Not **Sam**, who was here first.* The owner's, the bot's
+or the earlier member's name opens that account's card; an archived name is
+drawn strong, and its own card is one tap away on its rows.
+
+**Nicknames are refused** with the reason, as they are typed and on save,
+by the member's client and for a moderator renaming someone. A profile name
+is global and is never refused; the profile editor says in which guilds the
+mark will follow it. A nickname another client sends is not refused on
+arrival: it is drawn with the mark.
+
+**Cost.** The history is folded once per change of archive, table or
+persona records: 7 ms for 4,096 authors on a desktop, including the link
+view it reads. A roster of 300 is judged in 0.37 ms, one fold and a few map
+lookups per member, and each row reads its member's guard: nothing is
+computed per row drawn. The link view the guard reads used to decode and
+verify the archive's manifest on every call (2.8 ms at 4,096 authors); it
+now keeps the manifest it verified beside the hash of the bytes it verified,
+and takes 0.17 ms.
+
+Pictures are not compared: a perceptual match is a guess, and one changed
+pixel defeats an exact one.
+
 ## 3. Onboarding
 
 Benzene's final export and import are done, and no claim window was run

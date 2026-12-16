@@ -1064,6 +1064,8 @@ export const api = {
   chronicleLinkRemove: (guildID, author) => call("ChronicleLinkRemove", guildID, author),
   // The mirror's authors (docs/DISCORD-BRIDGE.md 8.5, 15).
   mirrorAuthors: (guildID) => call("MirrorAuthors", guildID),
+  nameClash: (guildID, fingerprint, name) => call("NameClash", guildID, fingerprint, name),
+  profileNameClash: (name) => call("ProfileNameClash", name),
   mirrorAuthorsApply: (guildID) => call("MirrorAuthorsApply", guildID),
   mirrorRehome: (guildID, apply) => call("MirrorRehome", guildID, !!apply),
   // Slice 3: Use this name and picture, confirmed before and after; no Undo.

@@ -109,6 +109,8 @@ var botRPCArgs = map[string][]RPCArg{
 	"Messages":                    {{"channelID", "string"}},
 	"MessagesBefore":              {{"channelID", "string"}, {"beforeISO", "string"}, {"arg2", "int64"}},
 	"MirrorAuthors":               {{"guildID", "string"}},
+	"NameClash":                   {{"guildID", "string"}, {"fingerprint", "string"}, {"name", "string"}},
+	"ProfileNameClash":            {{"name", "string"}},
 	"MirrorAuthorsApply":          {{"guildID", "string"}},
 	"MirrorRehome":                {{"guildID", "string"}, {"apply", "bool"}},
 	"MuteMember":                  {{"guildID", "string"}, {"fingerprint", "string"}, {"minutes", "int"}, {"reason", "string"}},

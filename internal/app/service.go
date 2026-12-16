@@ -60,6 +60,9 @@ type Service struct {
 	// linkPublishMu orders the owner's link-table editions on this device.
 	linkCache     linkViewCache
 	linkPublishMu sync.Mutex
+	// nameGuard keeps each guild's folded history names and seat order
+	// (nameguard.go).
+	nameGuard nameGuardState
 	// manifests keeps each guild's verified archive manifest (chronicle.go).
 	manifests manifestCache
 	// hosted: the bridge this app runs as its child, per guild, and the

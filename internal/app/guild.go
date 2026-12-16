@@ -3332,6 +3332,9 @@ func (s *Service) SetMemberNickname(guildID, fingerprint, nick string) error {
 	if !s.nickAllowed(guildID, s.id.Fingerprint(), fingerprint) {
 		return fmt.Errorf("app: you can't change that member's nickname")
 	}
+	if err := s.refuseCollidingNick(guildID, fingerprint, nick); err != nil {
+		return err
+	}
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
 	var groupID []byte
@@ -3354,6 +3357,11 @@ func (s *Service) SetNickname(guildID, nick string) error {
 	}
 	nick = strings.TrimSpace(nick)
 	nick = clampBytes(nick, maxNameBytes)
+	// A nickname that would be drawn with the guard's mark is refused, with
+	// the reason (nameguard.go). A profile name is global and is not.
+	if err := s.refuseCollidingNick(guildID, s.id.Fingerprint(), nick); err != nil {
+		return err
+	}
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
 	var groupID []byte

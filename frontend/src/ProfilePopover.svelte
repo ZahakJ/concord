@@ -33,6 +33,7 @@
     refreshRightPanel,
     startDM,
     flash,
+    openProfilePopover,
     roleColorFor,
     nameInk,
     isBlocked,
@@ -41,6 +42,8 @@
     openContextMenu,
   } from "./lib/state.svelte.js";
   import PersonaSection from "./PersonaSection.svelte";
+  import NameMark from "./NameMark.svelte";
+  import { guardSentence, nickRefusal } from "./lib/nameguard.js";
   import { api } from "./lib/api.js";
   import { PERM, PERM_ALL, has, adminRoleOf } from "./lib/perms.js";
   import { splitStatus } from "./lib/presence.js";
@@ -74,8 +77,38 @@
 
   function startEditNick() {
     nickText = mem?.username ? mem.name : "";
+    nickWhy = "";
     editingNick = true;
   }
+
+  // The name guard (MIGRATION-DISCORD 2.16): the field says, as the name is
+  // typed, why the core would refuse it, and Save waits until it would not.
+  let nickWhy = $state("");
+  let nickAsk = 0;
+  $effect(() => {
+    if (!editingNick) return;
+    const name = nickText.trim();
+    const who = mem?.isSelf ? "" : mem?.fingerprint || "";
+    const guild = S.activeGuildId;
+    const ask = ++nickAsk;
+    if (!name) {
+      nickWhy = "";
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const g = await api.nameClash(guild, who, name);
+        if (ask === nickAsk) nickWhy = nickRefusal(g);
+      } catch {
+        if (ask === nickAsk) nickWhy = "";
+      }
+    }, 180);
+    return () => clearTimeout(t);
+  });
+
+  // The card's sentence. The owner's, a bot's or an earlier member's name
+  // opens that account's own card.
+  const guardLine = $derived(guardSentence(mem?.guard));
 
   async function saveNick(e) {
     e?.preventDefault();
@@ -608,6 +641,7 @@
         <strong style={S.prefs.roleNameColors && roleColorFor(mem.fingerprint) ? `color:${nameInk(roleColorFor(mem.fingerprint))}` : ""}
           >{mem.name || mem.fingerprint.slice(0, 9)}</strong
         >
+        {#if mem.guard}<NameMark guard={mem.guard} />{/if}
         {#if mem.isSelf}<span class="tag">you</span>{/if}
         {#if mem.bot}<BotBadge owner={mem.botOwner} ownerName={mem.botOwnerName} />{:else if mem.declaresBot}<BotBadge claimed title="Says it is a bot; no moderator has marked it" />{/if}
         <!-- Roles are named once, in the Roles row below; a "mod" tag here
@@ -621,6 +655,15 @@
         {/if}
       </div>
       {#if mem.username}<div class="username muted">{mem.username}</div>{/if}
+      {#if guardLine.length}
+        <p class="guard-line" data-testid="guard-line">
+          {#each guardLine as p, i (i)}{#if p.name !== undefined}{#if p.other}<button
+                  type="button"
+                  class="guard-name"
+                  onclick={(e) => openProfilePopover(p.other, e.currentTarget)}>{p.name}</button
+                >{:else}<strong>{p.name}</strong>{/if}{:else}{p.text}{/if}{/each}
+        </p>
+      {/if}
 
       {#if mem.verified && mem.newDevice && !mem.isSelf}
         <!-- Verified, and a device has joined their account since: on its
@@ -720,8 +763,9 @@
             maxlength="64"
             disabled={nickBusy}
           />
-          <button type="submit" class="primary nick-save" disabled={nickBusy}>Save</button>
+          <button type="submit" class="primary nick-save" disabled={nickBusy || !!nickWhy}>Save</button>
         </form>
+        {#if nickWhy}<p class="nick-why" role="status" data-testid="nick-why">{nickWhy}</p>{/if}
       {/if}
 
       {#if memberRoles.length || (canAssignRoles && addableRoles.length)}
@@ -1385,6 +1429,40 @@
       border-color: var(--accent-hover);
       background: var(--bg-3);
     }
+  }
+  .guard-line {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-small, 13px);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  .guard-line strong,
+  .guard-name {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .guard-name {
+    all: unset;
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+    text-underline-offset: 2px;
+  }
+  .guard-name:hover {
+    text-decoration-color: currentColor;
+  }
+  .guard-name:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  .nick-why {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-small, 13px);
+    line-height: 1.4;
+    color: var(--text-muted);
   }
   .nick-box {
     display: flex;

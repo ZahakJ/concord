@@ -16,8 +16,8 @@
   import { untrack } from "svelte";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
-  import UnconfirmedMark from "./UnconfirmedMark.svelte";
-  import { S, activeGuild, faceFor, flash, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
+  import NameMark from "./NameMark.svelte";
+  import { S, activeGuild, faceFor, flash, memberByFpr, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { cardState, claimOffer, linkLine, linkSelf, lineText, nextLine, postURL } from "./lib/chronlink.js";
 
@@ -54,6 +54,7 @@
     cardState({ authorIx, links: S.chronLinks, mine: S.chronMine, viewer, seated: seated && authorIx >= 0 }),
   );
   const member = $derived(cs.link ? faceFor(cs.link.member) : null);
+  const memberGuard = $derived(cs.link ? memberByFpr(cs.link.member)?.guard || null : null);
   const line = $derived(cs.link ? linkLine(cs.link, member?.name || "a member", ownerName) : []);
   const seePost = $derived(cs.link ? postURL(cs.link.post) : "");
   // Members' pending claims on this persona, for the owner. His own is
@@ -175,7 +176,7 @@
           <Avatar name={member?.name || "?"} image={member?.image || ""} color={member?.color} size={28} />
           <span class="lk-name">{member?.name}{cs.state === "linkedMe" ? " (you)" : ""}</span>
         </button>
-        {#if cs.link.unconfirmed}<UnconfirmedMark persona={name} />{/if}
+        {#if memberGuard}<NameMark guard={memberGuard} />{/if}
       </div>
       <p class="lk-line" data-testid="arc-link-line">
         {#each line as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}

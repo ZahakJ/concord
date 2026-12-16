@@ -319,7 +319,11 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
     // member; it's escaped, so it's inert as an attribute value.
     s = s.replace(new RegExp(`@(${n.esc})(?![\\w])`, "g"), (whole, name, at, str) =>
       standsAlone(str, at)
-        ? stash(`<span class="mention${n.self ? " mention-self" : ""}" data-mention="${name}">@${name}</span>`)
+        ? stash(
+            `<span class="mention${n.self ? " mention-self" : ""}" data-mention="${name}">@${name}${
+              n.mark ? `<span class="name-mark">${escapeHtml(n.mark)}</span>` : ""
+            }</span>`,
+          )
         : whole,
     );
   }

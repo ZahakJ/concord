@@ -3147,6 +3147,19 @@ html[data-modal]:has([data-modal-overlay])::before {
   unicode-bidi: isolate;
 }
 
+/* The name guard's mark inside a mention (MIGRATION-DISCORD 2.16), in the
+   ink NameMark.svelte draws it in on rows and in the roster. */
+.mention .name-mark {
+  margin-inline-start: 0.35em;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.78em;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+
 /* Anything you TYPE prose into resolves direction per line, exactly the way a
    sent message does — so the draft box is a real preview of the result rather
    than a left-to-right approximation of it.

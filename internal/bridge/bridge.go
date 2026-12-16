@@ -602,6 +602,9 @@ type MemberView struct {
 	// account's name here. Empty for everyone else.
 	BotOwner     string `json:"botOwner,omitempty"`
 	BotOwnerName string `json:"botOwnerName,omitempty"`
+	// Guard: the name collides, and is drawn with the fingerprint mark
+	// after it (docs/MIGRATION-DISCORD.md 2.16, app/nameguard.go).
+	Guard *appsvc.NameGuard `json:"guard,omitempty"`
 }
 
 type ContactView struct {
@@ -2926,6 +2929,7 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 
 	verified := svc.VerifiedFingerprints()
 	heir := svc.GuildHeir(guildID)
+	guards := svc.NameGuards(guildID)
 	out := make([]MemberView, 0, len(creds))
 	// One row per ACCOUNT: an account's linked devices are separate MLS leaves,
 	// but they're the same person — collapse them by account fingerprint so a
@@ -2983,6 +2987,9 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 			Bot:         svc.IsMarkedBot(guildID, fpr),
 			DeclaresBot: p.Bot,
 		})
+		if g, ok := guards[fpr]; ok {
+			out[len(out)-1].Guard = &g
+		}
 		if owner := svc.BotOwner(guildID, fpr); owner != "" {
 			row := &out[len(out)-1]
 			row.BotOwner = owner
@@ -3016,6 +3023,27 @@ func (b *Bridge) Members(guildID string) ([]MemberView, error) {
 	// look like they were already in the room.
 	_ = svc.PendingMembersFor(guildID) // still clears anyone who has since joined
 	return out, nil
+}
+
+// NameClash is the guard a nickname would draw the account with in the
+// guild, or nil; the nickname field asks it as the member types. An empty
+// fingerprint is this account.
+func (b *Bridge) NameClash(guildID, fingerprint, name string) (*appsvc.NameGuard, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.NameClash(guildID, fingerprint, name), nil
+}
+
+// ProfileNameClash lists the guilds where a profile name would be drawn
+// with the guard's mark; the profile editor says so before saving.
+func (b *Bridge) ProfileNameClash(name string) ([]appsvc.NameClashView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ProfileNameClash(name), nil
 }
 
 // SetNickname sets this member's own per-guild display name (empty clears it).
@@ -5810,6 +5838,10 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.PersonalInviteDismiss(argStr(args, 0), argStr(args, 1))
 	case "ChronicleLinkWithdraw":
 		return nil, b.ChronicleLinkWithdraw(argStr(args, 0), argStr(args, 1))
+	case "NameClash":
+		return b.NameClash(argStr(args, 0), argStr(args, 1), argStr(args, 2))
+	case "ProfileNameClash":
+		return b.ProfileNameClash(argStr(args, 0))
 	case "MirrorAuthors":
 		return b.MirrorAuthors(argStr(args, 0))
 	case "MirrorAuthorsApply":

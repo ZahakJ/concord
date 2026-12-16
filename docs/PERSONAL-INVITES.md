@@ -400,6 +400,16 @@ Revoking a `redeemed` invite is an **unlink** (2.12).
 
 ### 2.7 The unconfirmed mark **[security review]**
 
+*Since 16 December 2026 the unconfirmed state is drawn by the name guard
+(MIGRATION-DISCORD 2.16), not by a chip of its own: an account whose link
+rests on an invite nobody has confirmed is not the persona's confirmed
+link, so while it goes by the persona's name, as a new account does from
+the consent on, it is drawn with four characters of its fingerprint after
+that name wherever the name is drawn, and its card says it is not the
+person who wrote under that name before the move. The card's link line
+still says the link is not yet confirmed. What follows is the rule as first
+built.*
+
 There is no waiting period. The link entry is published as soon as the member
 consents, and until the Discord account presses **That's me** the persona
 carries a visible **unconfirmed** mark for every member to see, **wherever

@@ -25,9 +25,8 @@
     isBlocked,
     channelMembers,
     activeChannel,
-    unconfirmedLink,
   } from "./lib/state.svelte.js";
-  import UnconfirmedMark from "./UnconfirmedMark.svelte";
+  import NameMark from "./NameMark.svelte";
   import { api } from "./lib/api.js";
   import { longpress } from "./lib/touch.js";
   import { splitStatus } from "./lib/presence.js";
@@ -352,9 +351,7 @@
             {:else if mem.declaresBot && g?.canManage}
               <BotBadge claimed />
             {/if}
-            {#if unconfirmedLink(mem.fingerprint)}
-              <UnconfirmedMark compact persona={unconfirmedLink(mem.fingerprint).name} />
-            {/if}
+            {#if mem.guard}<NameMark guard={mem.guard} />{/if}
             {#if birthdayToday(mem)}
               <span class="bday" title="Birthday today"><Icon name="spark" size={12} /></span>
             {/if}

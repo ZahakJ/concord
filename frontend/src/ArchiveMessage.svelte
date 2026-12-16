@@ -26,7 +26,7 @@
   import Avatar from "./Avatar.svelte";
   import ArchiveCard from "./ArchiveCard.svelte";
   import BotBadge from "./BotBadge.svelte";
-  import UnconfirmedMark from "./UnconfirmedMark.svelte";
+  import NameMark from "./NameMark.svelte";
   import Icon from "./Icon.svelte";
   import Attachment from "./Attachment.svelte";
   import FileAttachment from "./FileAttachment.svelte";
@@ -38,7 +38,7 @@
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
   import { splitPlaceholders, archiveToken } from "./lib/chronicle.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild, archiveFace, appLocale, openProfilePopover } from "./lib/state.svelte.js";
+  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild, archiveFace, appLocale, openProfilePopover, memberByFpr } from "./lib/state.svelte.js";
   import { linkLine, lineText } from "./lib/chronlink.js";
   import { reactionImage } from "./lib/customemoji.js";
   import { longpress } from "./lib/touch.js";
@@ -213,7 +213,7 @@
             aria-label={linkMine ? "Linked to you. " + linkTitle : linkTitle} onclick={openFace}>
             <Icon name="link" size={11} />{#if linkMine}<span>you</span>{/if}
           </button>
-          {#if link.unconfirmed}<UnconfirmedMark compact persona={m.author || ""} />{/if}
+          {#if link.look && memberByFpr(link.member)?.guard}<NameMark guard={memberByFpr(link.member).guard} />{/if}
         {/if}
         <!-- No per-row ARCHIVE chip. The import produces one divider that says
              the whole thing once — "imported archive · Jan 2019 – Dec 2021" —

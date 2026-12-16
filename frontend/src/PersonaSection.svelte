@@ -7,7 +7,6 @@
   // leave the persona (2.8); the owner may unlink. The core refuses each of
   // them to anyone else, so this file only decides what is offered.
   import Icon from "./Icon.svelte";
-  import UnconfirmedMark from "./UnconfirmedMark.svelte";
   import { S, activeGuild, faceFor, flash, refreshChronLinks, closeProfilePopover } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { acct } from "./lib/pagestore.js";
@@ -96,7 +95,6 @@
     <div class="ph">
       <Icon name="clock" size={12} />
       <span class="pt">Imported as <strong>{link.name}</strong></span>
-      {#if link.unconfirmed}<UnconfirmedMark persona={link.name} />{/if}
     </div>
     <p class="pl" data-testid="persona-link-line">
       {#each line as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}

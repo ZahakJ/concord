@@ -16,6 +16,7 @@
   import { rangefill } from "../lib/rangefill.js";
   import { pointOf } from "../lib/place.js";
   import { coverMap, mergeCovers } from "../lib/coverbackfill.js";
+  import { profileNote } from "../lib/nameguard.js";
   let { identity, onSubmit, onClose } = $props();
   let name = $state(identity.displayName || "");
   let status = $state(identity.status || "");
@@ -290,6 +291,28 @@
 
   const room = $derived(bioRoom(bio));
   const nameOk = $derived(hasVisible(name));
+  // A profile name is never refused; where another name already holds it,
+  // the field says that members there will see the mark after it
+  // (MIGRATION-DISCORD 2.16).
+  let nameNote = $state("");
+  let noteAsk = 0;
+  $effect(() => {
+    const n = name.trim();
+    const ask = ++noteAsk;
+    if (!n || n === (identity.displayName || "").trim()) {
+      nameNote = "";
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const c = await api.profileNameClash(n);
+        if (ask === noteAsk) nameNote = profileNote(c);
+      } catch {
+        if (ask === noteAsk) nameNote = "";
+      }
+    }, 220);
+    return () => clearTimeout(t);
+  });
   let saving = $state(false);
 
   async function save() {
@@ -462,6 +485,7 @@
       aria-invalid={!nameOk ? "true" : undefined}
       aria-describedby="name-hint"
     />
+    {#if nameNote}<span class="name-note" role="status" data-testid="profile-name-note">{nameNote}</span>{/if}
   </label>
   <div class="field">
     <span class="muted">Availability</span>
@@ -626,6 +650,11 @@
     display: flex;
     align-items: baseline;
     gap: var(--sp-2);
+  }
+  .name-note {
+    font-size: var(--fs-small, 13px);
+    line-height: 1.4;
+    color: var(--text-muted);
   }
   .hint {
     margin-inline-start: auto;

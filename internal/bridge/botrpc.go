@@ -205,7 +205,7 @@ func init() {
 		"ChronicleLinkLookPreview",
 		"ChronicleLinkMine", "ChronicleLinkQueue", "ChronicleLinkRemove",
 		"ChronicleLinks",
-		"MirrorAuthors", "MirrorAuthorsApply", "MirrorRehome",
+		"MirrorAuthors", "MirrorAuthorsApply", "MirrorRehome", "NameClash", "ProfileNameClash",
 		"ChronicleLinkWithdraw", "ChronicleMessages",
 		"ChronicleMessagesAfter", "ChroniclePins", "ClaimOwnership", "ClearHeir",
 		"ConfirmHeld", "ConnectionMetered", "ContactDevices", "Contacts",
