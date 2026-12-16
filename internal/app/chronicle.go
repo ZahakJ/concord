@@ -1155,6 +1155,10 @@ func (s *Service) guildChronicle(guildID string) (chronicleManifest, string, boo
 		return chronicleManifest{}, "", false
 	}
 	for _, r := range rows {
+		sum := sha256.Sum256(r.Raw)
+		if m, ok := s.manifests.get(guildID, r.ChronicleID, sum); ok {
+			return m, r.ChronicleID, true
+		}
 		m, err := decodeChronicleManifest(r.Raw)
 		if err != nil {
 			// Stored bytes that no longer verify: the signature is checked on
@@ -1165,9 +1169,45 @@ func (s *Service) guildChronicle(guildID string) (chronicleManifest, string, boo
 		if m.GuildID != guildID {
 			continue
 		}
+		s.manifests.put(guildID, r.ChronicleID, sum, m)
 		return m, r.ChronicleID, true
 	}
 	return chronicleManifest{}, "", false
+}
+
+// manifestCache keeps the last manifest each guild's archive verified as,
+// with the hash of the bytes it verified. A load whose stored bytes hash the
+// same is those bytes, already verified; any other bytes are decoded and
+// verified again. Decoding and verifying a large archive's manifest took a
+// few milliseconds on every link view, archive page and roster drawn.
+type manifestCache struct {
+	mu sync.Mutex
+	by map[string]cachedManifest
+}
+
+type cachedManifest struct {
+	id  string
+	sum [32]byte
+	m   chronicleManifest
+}
+
+func (c *manifestCache) get(guildID, id string, sum [32]byte) (chronicleManifest, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.by[guildID]
+	if !ok || e.id != id || e.sum != sum {
+		return chronicleManifest{}, false
+	}
+	return e.m, true
+}
+
+func (c *manifestCache) put(guildID, id string, sum [32]byte, m chronicleManifest) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.by == nil {
+		c.by = map[string]cachedManifest{}
+	}
+	c.by[guildID] = cachedManifest{id: id, sum: sum, m: m}
 }
 
 // ChronicleInfo describes a guild's archive, or the zero view when it has none.

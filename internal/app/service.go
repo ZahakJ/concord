@@ -60,6 +60,8 @@ type Service struct {
 	// linkPublishMu orders the owner's link-table editions on this device.
 	linkCache     linkViewCache
 	linkPublishMu sync.Mutex
+	// manifests keeps each guild's verified archive manifest (chronicle.go).
+	manifests manifestCache
 	// hosted: the bridge this app runs as its child, per guild, and the
 	// owner's pending adoption of its correspondence (chronlink_mirror.go).
 	hosted hostedBridges
