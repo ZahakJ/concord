@@ -170,13 +170,28 @@ export function confirmReady({ basis, mine, code, pasted, link, mapServer, check
 }
 
 // rowName is how an archived row names its author (2.10). With the member's
-// current look on, the row carries the member's current name and the archive's
-// name after it, in plain text, always: a reader sees who the export said
-// wrote it without opening anything. Otherwise the archive's name alone.
+// current look on, the row carries the member's current name, and, when it
+// differs, the archive's name after it in plain text: a reader sees who the
+// export said wrote it without opening anything. Otherwise the archive's name
+// alone.
 export function rowName(link, archiveName, currentName) {
   const arc = archiveName || "unknown";
-  if (link?.look && currentName && currentName !== arc) return { name: currentName, importedAs: arc };
+  if (link?.look && currentName) return { name: currentName, importedAs: currentName !== arc ? arc : "" };
   return { name: arc, importedAs: "" };
+}
+
+// linkedFace is the whole face an archived row draws (2.10). Once the core
+// says the link draws (link.look), the member's live picture and colour
+// always show, even when the live name equals the archive's: the confirmed
+// claim is consent to the live face, not to a name change. importedAs is set
+// only when the names differ. Without the look, the archive's own face.
+export function linkedFace(link, archive, live) {
+  const arcName = archive?.name || "unknown";
+  if (link?.look && live) {
+    const r = rowName(link, arcName, live.name);
+    return { name: r.name, image: live.image || "", color: live.color, importedAs: r.importedAs, live: true };
+  }
+  return { name: arcName, image: archive?.avatar || "", color: archive?.color, importedAs: "", live: false };
 }
 
 // claimOffer is what an unclaimed persona's card offers its viewer. The
@@ -212,4 +227,56 @@ export async function linkSelf(api, { guild, chronicle, author, me, pending = ""
   }
   await api.chronicleLinkConfirm(guild, me, claimId, "self", "", "");
   return claimId;
+}
+
+// ---- the one-time notice for members linked before 0.69.19 ----
+//
+// A member whose link was confirmed under the old rules agreed to a mark
+// beside the archive's name; from this build the link draws their live name
+// and picture. The first time this build reads a guild's links on a device,
+// the viewer's own drawn links are noted, and each gets one quiet line in
+// their own profile card until they dismiss it or leave. A link made after
+// that went through the claim and confirm sheets, which say it, so it gets
+// none. The note is the account's sealed store on this device ({guildID:
+// [author, ...]}); a guild named with an empty list is one already seen.
+
+export const LIVE_NOTICE_KEY = "chronLiveNotice";
+const LIVE_NOTICE_MAX_GUILDS = 256;
+
+function readNotice(raw) {
+  try {
+    const v = JSON.parse(raw || "{}");
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    const out = {};
+    for (const [g, a] of Object.entries(v)) if (Array.isArray(a)) out[g] = a.filter((x) => Number.isInteger(x) && x >= 0);
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+// liveNoticeSeed takes the stored note and one successful read of a guild's
+// links, and returns the note to store, or null when nothing changes.
+export function liveNoticeSeed(raw, guildID, links, me) {
+  if (!guildID || !me || !Array.isArray(links)) return null;
+  const v = readNotice(raw);
+  if (Object.hasOwn(v, guildID)) return null;
+  if (Object.keys(v).length >= LIVE_NOTICE_MAX_GUILDS) return null;
+  v[guildID] = links.filter((l) => l && l.member === me && l.look && Number.isInteger(l.author)).map((l) => l.author);
+  return JSON.stringify(v);
+}
+
+// liveNoticeShown says whether the viewer's own card for this persona shows
+// the line.
+export function liveNoticeShown(raw, guildID, author) {
+  const a = readNotice(raw)[guildID];
+  return !!a && a.includes(author);
+}
+
+// liveNoticeDismiss returns the note with that line gone, or null.
+export function liveNoticeDismiss(raw, guildID, author) {
+  const v = readNotice(raw);
+  if (!v[guildID]?.includes(author)) return null;
+  v[guildID] = v[guildID].filter((x) => x !== author);
+  return JSON.stringify(v);
 }

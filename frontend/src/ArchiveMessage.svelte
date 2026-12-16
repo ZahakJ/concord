@@ -130,8 +130,8 @@
   let card = $state(false);
 
   // The persona's link, read live by author index so a link confirmed or
-  // withdrawn anywhere redraws the row. The row keeps the archive's name and
-  // face (2.6): a link adds a mark after the name, nothing else.
+  // withdrawn anywhere redraws the row. Once the link draws (link.look), the
+  // row shows the member's live name, picture and colour (2.10).
   const link = $derived(m.authorIx >= 0 ? S.chronLinks?.[m.authorIx] || null : null);
   const linkMine = $derived(!!link && link.member === S.identity?.fingerprint);
   // The face the row draws: the archive's, or the member's current look when

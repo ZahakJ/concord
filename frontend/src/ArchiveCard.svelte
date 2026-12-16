@@ -122,7 +122,7 @@
     S.modal = {
       kind: "confirm",
       title: `Unlink ${name}?`,
-      body: `${member?.name || "The member"} stops being shown as ${name}. Their profile is not touched. A new link needs a new request from them.`,
+      body: `${name}'s messages go back to the archive's name and picture, and ${member?.name || "the member"} is no longer shown on them. Their profile is not touched.`,
       confirmLabel: "Unlink",
       onConfirm: async () => {
         S.modal = null;

@@ -212,7 +212,7 @@
     S.modal = {
       kind: "confirm",
       title: `Unlink ${persona}?`,
-      body: `${faceFor(l.member).name} stops being shown as ${persona}. Their profile is not touched. A new link needs a new request from them.`,
+      body: `${persona}'s messages go back to the archive's name and picture, and ${faceFor(l.member).name} is no longer shown on them. Their profile is not touched.`,
       confirmLabel: "Unlink",
       onConfirm: async () => {
         S.modal = { kind: "migration", guildId: S.activeGuildId };

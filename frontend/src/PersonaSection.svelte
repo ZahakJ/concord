@@ -10,7 +10,8 @@
   import UnconfirmedMark from "./UnconfirmedMark.svelte";
   import { S, activeGuild, faceFor, flash, refreshChronLinks, closeProfilePopover } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
-  import { linkLine, postURL } from "./lib/chronlink.js";
+  import { acct } from "./lib/pagestore.js";
+  import { linkLine, postURL, liveNoticeShown, liveNoticeDismiss, LIVE_NOTICE_KEY } from "./lib/chronlink.js";
 
   let { link } = $props();
 
@@ -23,6 +24,15 @@
   const line = $derived(link ? linkLine(link, memberName || "a member", ownerName) : []);
   const seePost = $derived(link ? postURL(link.post) : "");
   let busy = $state(false);
+  // Once, for a member linked before links drew the live profile: one line
+  // saying what changed, until dismissed (chronlink.js liveNoticeSeed).
+  const notice = $derived(!!link && mine && !!link.look && liveNoticeShown(S.chronLiveNotice, S.activeGuildId, link.author));
+
+  function dismissNotice(guild = S.activeGuildId, author = link?.author) {
+    const next = liveNoticeDismiss(acct.getItem(LIVE_NOTICE_KEY), guild, author);
+    if (next) acct.setItem(LIVE_NOTICE_KEY, next);
+    S.chronLiveNotice = acct.getItem(LIVE_NOTICE_KEY) || "";
+  }
 
   function useLook() {
     closeProfilePopover();
@@ -32,6 +42,8 @@
   function leave() {
     const name = link.name;
     const claimId = link.evidence;
+    const guild = S.activeGuildId;
+    const author = link.author;
     closeProfilePopover();
     S.modal = {
       kind: "confirm",
@@ -42,6 +54,7 @@
         S.modal = null;
         try {
           await api.chronicleLinkWithdraw(S.activeGuildId, claimId);
+          dismissNotice(guild, author);
           await refreshChronLinks();
           flash(`You left ${name}`, "success");
         } catch (err) {
@@ -54,12 +67,12 @@
   function unlink() {
     const name = link.name;
     const author = link.author;
-    const who = memberName || "The member";
+    const who = memberName || "the member";
     closeProfilePopover();
     S.modal = {
       kind: "confirm",
       title: `Unlink ${name}?`,
-      body: `${who} stops being shown as ${name}. Their profile is not touched. A new link needs a new request from them.`,
+      body: `${name}'s messages go back to the archive's name and picture, and ${who} is no longer shown on them. Their profile is not touched.`,
       confirmLabel: "Unlink",
       onConfirm: async () => {
         S.modal = null;
@@ -89,6 +102,13 @@
       {#each line as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
       {#if seePost}<a href={seePost} target="_blank" rel="noopener noreferrer">See the post</a>{/if}
     </p>
+    {#if notice}
+      <p class="pn" data-testid="persona-live-notice">
+        Your current name and picture now show on these messages.
+        <button type="button" class="plink danger" disabled={busy} onclick={leave} data-testid="persona-notice-leave">Leave</button>
+        <button type="button" class="plink quiet" onclick={() => dismissNotice()} data-testid="persona-notice-dismiss">Dismiss</button>
+      </p>
+    {/if}
     {#if mine || isOwner}
       <div class="pa">
         {#if mine}
@@ -131,6 +151,17 @@
     margin-left: var(--sp-1);
     color: var(--text-muted);
     text-decoration: underline;
+  }
+  .pn {
+    margin: var(--sp-1) 0 0;
+    line-height: 1.45;
+    color: var(--text);
+  }
+  .pn .plink {
+    margin-left: var(--sp-2);
+  }
+  .plink.quiet {
+    color: var(--text-muted);
   }
   .pa {
     display: flex;
