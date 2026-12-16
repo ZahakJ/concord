@@ -4,8 +4,9 @@
 // pastes the link into the Join dialog: she is let in with nothing linked and
 // asked whether she is Grace. She closes the sheet unanswered; the question
 // waits in the channel list and reopens it. She says yes. Every member then
-// sees her as Grace, marked unconfirmed on her live messages and in the
-// roster, until Alice confirms the link by hand.
+// sees her as Grace, with the name guard's fingerprint mark on her live
+// messages and in the roster (MIGRATION-DISCORD 2.16: an unconfirmed link
+// does not exempt its holder), until Alice confirms the link by hand.
 //
 // With SHOTS_OUT set it writes the before/after pairs for the consent sheet,
 // the pending nudge and the unconfirmed mark: Pixel (412x915) and desktop
@@ -217,9 +218,15 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
     await waitFor(async () => (await p.rpc("ChronicleLinks", g.id))?.some((l) => l.member === carol.fingerprint && l.unconfirmed && l.basis === "invite"),
       { timeout: 60000, message: `${p.name} to see Carol as Grace, unconfirmed` });
   }
-  await a.page.getByTestId("unconfirmed-mark").first().waitFor({ timeout: 30000 });
+  // A new account takes the persona's name at the consent; Carol already
+  // had one, so she takes Grace's herself. Until the link is confirmed she
+  // is not its confirmed holder, and the guard marks her.
+  if (!(await carol.rpc("Members", g.id)).find((m) => m.fingerprint === carol.fingerprint && m.name === "Grace")) {
+    await carol.rpc("SetProfile", "Grace", "", "", "", "", "", "", "");
+  }
+  await a.page.getByTestId("name-mark").first().waitFor({ timeout: 30000 });
   await both(a, "pinvite-mark", "after", "desktop");
-  await ap.page.getByTestId("unconfirmed-mark").first().waitFor({ timeout: 30000 });
+  await ap.page.getByTestId("name-mark").first().waitFor({ timeout: 30000 });
   await both(ap, "pinvite-mark", "after", "phone");
   assert.equal(await c.page.getByTestId("pinvite-nudge").count(), 0, "the answered question is gone");
 
@@ -250,4 +257,7 @@ test("a personal invite lets one person in, asks, and links them unconfirmed", a
     await waitFor(async () => (await p.rpc("ChronicleLinks", g.id))?.some((l) => l.member === carol.fingerprint && !l.unconfirmed && l.confirmedBy === "owner"),
       { timeout: 90000, message: `${p.name} to see the link confirmed` });
   }
+  // The confirmed holder goes by Grace plainly.
+  await waitFor(async () => !(await bashir.rpc("Members", g.id))?.find((m) => m.fingerprint === carol.fingerprint)?.guard,
+    { timeout: 60000, message: "the mark to go once the link is confirmed" });
 });
