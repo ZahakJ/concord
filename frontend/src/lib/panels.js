@@ -181,8 +181,10 @@ export function onFirstItem(fn) {
   firstListeners.add(fn);
   return () => firstListeners.delete(fn);
 }
-export function takeFirstItem(panelId, inline) {
-  if (!addFirst || addFirst.panelId !== panelId || addFirst.pinned === !!inline) return false;
+// A dashboard tile (any) takes it whether or not the panel was pinned: the
+// grid is where the panel is shown, whichever card would draw it elsewhere.
+export function takeFirstItem(panelId, inline, any = false) {
+  if (!addFirst || addFirst.panelId !== panelId || (!any && addFirst.pinned === !!inline)) return false;
   addFirst = null;
   return true;
 }

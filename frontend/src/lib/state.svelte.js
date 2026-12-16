@@ -1,6 +1,7 @@
 // state.svelte.js — Concord's shared UI state (Svelte 5 runes) and the actions
 // that mutate it. Components import { S, ... } and read/mutate S's properties;
 // api.js stays the only transport layer underneath.
+import { gridShown, setTimeline } from "./dashview.svelte.js";
 import { releasePhonePick } from "./phonepick.js";
 import { tick, untrack } from "svelte";
 import { buildForward, canJump } from "./forward.js";
@@ -1789,8 +1790,12 @@ export async function setOffDeviceSearch(key, on) {
 // "# Voice drops after ~40 minutes on a flaky link". A post is not a text
 // channel and does not appear in the channel list; the honest thing to say is
 // that it lives in a forum, which is also what the back arrow beside it says.
-export const channelTypeIcon = (t) =>
-  t === "voice"
+// A text channel set to draw as a dashboard (lib/dashboard.js) has a glyph of
+// its own, so the list says which channels are walls before you open one.
+export const channelTypeIcon = (t, view = "") =>
+  view === "dashboard" && (t || "text") === "text"
+    ? "dashboard"
+    : t === "voice"
     ? "speaker"
     : t === "announcement"
       ? "megaphone"
@@ -3170,6 +3175,9 @@ export async function jumpToMessage(channelId, id) {
     }
   }
   const ch = S.activeChannelId;
+  // A dashboard channel's grid draws no messages: a jump shows its timeline.
+  const shown = activeGuild()?.channels?.find((c) => c.id === ch);
+  if (gridShown(shown)) setTimeline(ch, true);
   // A channel switch is still fetching its first page.
   for (let i = 0; i < 100 && S.feedLoading && S.activeChannelId === ch; i++) await sleep(50);
   const have = () => S.messages.some((m) => m.id === id);

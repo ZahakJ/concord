@@ -236,6 +236,8 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 			e.Name = o.Name // the archived author's name
 		case "channel_topic":
 			e.Name = o.Name // the topic; "" when it was cleared
+		case "channel_view":
+			e.Name = o.Name // "dashboard", or "" for the timeline
 		case "channel_access":
 			// The record in words, names resolved here where they are known.
 			e.Name = s.describeChanACL(guildID, o.Name, roleNames)

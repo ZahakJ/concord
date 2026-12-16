@@ -71,6 +71,9 @@
   import { runSearch, closeSearch, queueSearch, registerSearchInput } from "./lib/search.js";
   import ChannelList from "./ChannelList.svelte";
   import MessageList from "./MessageList.svelte";
+  import DashboardView from "./DashboardView.svelte";
+  import ViewToggle from "./ViewToggle.svelte";
+  import { gridShown } from "./lib/dashview.svelte.js";
   import PostHeader from "./PostHeader.svelte";
   import Composer from "./Composer.svelte";
   import TransfersStrip from "./TransfersStrip.svelte";
@@ -121,6 +124,8 @@
   const activeChannelObj = $derived(
     activeGuild()?.channels.find((c) => c.id === S.activeChannelId) || null,
   );
+  // A dashboard channel showing its grid (lib/dashview.svelte.js).
+  const dashObj = $derived(gridShown(activeChannelObj) ? activeChannelObj : null);
   // The tiles are a layer, same as the desktop shell. Joining does not open them.
   // A DM has a page on the right too: its Media tab (Inspector.svelte).
   const canRight = $derived(hasChannel);
@@ -172,7 +177,7 @@
     if (!g || g.kind === "dm") return "";
     if (S.callStage) return "speaker";
     const ch = g.channels?.find((c) => c.id === S.activeChannelId);
-    return ch ? channelTypeIcon(ch.type) : "";
+    return ch ? channelTypeIcon(ch.type, ch.view) : "";
   });
 
   // ---- the stack ----
@@ -884,6 +889,7 @@
             <span>Join</span>
           </button>
         {/if}
+        {#if hasChannel && activeChannelObj && !S.callStage}<ViewToggle channel={activeChannelObj} compact />{/if}
         {#if canRight && isDM}
           <!-- A DM's page from the right is its media; a guild channel's is
                the whole inspector. -->
@@ -997,7 +1003,13 @@
                 {#if postObj}
                   <PostHeader channel={postObj} />
                 {/if}
-                <MessageList {onJoinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
+                {#if dashObj}
+                  <!-- One column of panel rows, each opening its sheet: see
+                       the desktop shell. -->
+                  <DashboardView channel={dashObj} />
+                {:else}
+                  <MessageList {onJoinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
+                {/if}
                 <TransfersStrip />
               <Composer bind:this={composer} />
               </div>

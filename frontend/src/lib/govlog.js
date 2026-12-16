@@ -38,6 +38,7 @@ export const GOV_FILTERS = [
       "channel_delete",
       "channel_move",
       "channel_topic",
+      "channel_view",
       "category_create",
       "category_rename",
       "category_delete",
@@ -184,6 +185,8 @@ function baseSentence(e) {
       return e.name
         ? [who, text(" set the topic of "), channel(e), text(` to “${e.name}”`)]
         : [who, text(" cleared the topic of "), channel(e)];
+    case "channel_view":
+      return [who, text(" set "), channel(e), text(e.name === "dashboard" ? " to show as a dashboard" : " to show as a timeline")];
     // A category names itself in the same field a channel does, but it is not
     // a channel and must not wear the # sigil — that sigil is the thing you
     // type to link a room.

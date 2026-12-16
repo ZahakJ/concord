@@ -3059,6 +3059,11 @@ type guildMeta struct {
 	// the two ride the same struct and confusing them would put a member's
 	// picture on a channel.
 	ForumBanner string `json:"forumBanner,omitempty"`
+	// channel_view: how the text channel named by ChannelID is drawn, "" or
+	// "dashboard" (dashboard.go). Its own type for the reason forum_tags has
+	// one: channel_updated carries a bare Channel, and a build that predates
+	// views would send every move without it and clear the view on arrival.
+	ChannelView string `json:"chView,omitempty"`
 	// post_meta: board state for the forum post named by ChannelID. POINTERS,
 	// so "field absent" is distinguishable from "field set to false" — a nil
 	// PostSolved means unchanged, not reopen. Each is authorized separately
@@ -4147,6 +4152,7 @@ func (s *Service) addChannel(guildID string, ch domain.Channel) {
 	// hand us a ten-thousand-entry tag palette whose colour is
 	// "#fff;background:url(…)" — and sync is the call site that gets forgotten.
 	sanitizeForumMeta(&ch)
+	sanitizeChannelView(&ch)
 	s.mu.Lock()
 	g, ok := s.guilds[guildID]
 	if !ok {
@@ -4615,6 +4621,10 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		s.applyForumBanner(guildID, actor, m.ChannelID, m.ForumBanner)
 	case "post_meta":
 		s.applyPostMeta(guildID, actor, m)
+	case "channel_view":
+		// Manage Channels, a text channel, a value this build draws: the same
+		// checks as the local path (dashboard.go).
+		s.applyChannelView(guildID, actor, m.ChannelID, m.ChannelView)
 	case "gif_added", "gif_removed":
 		// Permission gating and strict field validation live in gifs.go, so the
 		// receive path and the local add path share one implementation.

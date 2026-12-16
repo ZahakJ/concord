@@ -378,6 +378,9 @@ type ChannelView struct {
 	LockedBy   string `json:"lockedBy,omitempty"`
 	LockedName string `json:"lockedName,omitempty"`
 	Banner     string `json:"banner,omitempty"` // forum: its own artwork
+	// View is "dashboard" for a text channel drawn as a grid of its panels
+	// (docs/CHANNEL-PANELS.md §12.3), "" for the timeline.
+	View string `json:"view,omitempty"`
 }
 
 type CategoryView struct {
@@ -4457,7 +4460,7 @@ func channelView(c domain.Channel) ChannelView {
 	return ChannelView{ID: c.ID, Name: cleanName(c.Name), Type: c.ChannelType(), Category: c.Category,
 		Position: c.Position, Topic: c.Topic, Parent: c.Parent, Links: c.Links,
 		ForumTags: c.ForumTags, Tags: c.Tags, Pinned: c.Pinned, Solved: c.Solved,
-		Locked: c.Locked, LockedBy: c.LockedBy, Banner: c.Banner}
+		Locked: c.Locked, LockedBy: c.LockedBy, Banner: c.Banner, View: c.View}
 }
 
 // viewContext holds what building a guild view needs from outside the guild,
@@ -5697,6 +5700,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.Panel(argStr(args, 0), argStr(args, 1))
 	case "ChannelPanels":
 		return b.ChannelPanels(argStr(args, 0))
+	case "DashboardPanels":
+		return b.DashboardPanels(argStr(args, 0))
 	case "PanelItemVersions":
 		return b.PanelItemVersions(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3))
 	case "RevealDeleted":
@@ -6032,6 +6037,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.RenameChannel(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "SetChannelMeta":
 		return nil, b.SetChannelMeta(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argInt(args, 4), argStr(args, 5))
+	case "SetChannelView":
+		return nil, b.SetChannelView(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "RenameGuild":
 		return nil, b.RenameGuild(argStr(args, 0), argStr(args, 1))
 	case "LeaveGuild":

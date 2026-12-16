@@ -52,7 +52,7 @@ follows. §13 lists what is deliberately left out.
   channel #requests
   ┌───────────────────────────────────────────────────────────────────┐
   │ ANCHOR   an ordinary message, signed by the panel's owner, pinned │
-  │          "Panel: Projects. Shown live in a newer Concord."        │
+  │          "Projects panel — update Concord to see it live."        │
   └───────────────────────────────────────────────────────────────────┘
         ▲ every cell names its anchor
         │
@@ -104,7 +104,7 @@ A panel is created by sending one message of the ordinary kind (`Kind ""`)
 whose content is a line of plain text followed by a fixed marker:
 
 ```
-Panel: Projects. Shown live in a newer Concord.
+Projects panel — update Concord to see it live.
 [panel](concord://panel/v1)
 ```
 
@@ -646,8 +646,10 @@ floor of 0.69.15 already cuts them off from upgrades, so no compatibility work
 is done for them):
 
 - shows the anchor as a message: the text the creator's client wrote, then
-  the literal marker. The text is a sentence, for example *"Panel: Projects.
-  Shown live in a newer Concord."*, so the line reads properly;
+  the literal marker. The text is a sentence that says what the line is and
+  what to do, for example *"Projects panel — update Concord to see it
+  live."* Builds up to 0.69.16 wrote *"Panel: Projects. Shown live in a
+  newer Concord."*; receivers read only the marker, never the text;
 - can pin, unpin and delete the anchor, with the usual permissions;
 - drops `panel_cell` frames in `wireMessageKind`, silently, before storing
   anything. No clutter, no unread count, no notification;
@@ -847,6 +849,21 @@ In dashboard view the channel's body is a grid of every panel anchor in it
 whose author holds Manage Channels now, ordered by the config's `ord`, then
 `Sent`. Other messages are not drawn in the grid; a toggle shows the plain
 timeline. Who may post there is the channel's existing send rule.
+
+The view is set under Manage Channels on its own guild-meta type,
+`channel_view`, carrying the value in `chView`, and logged as a signed
+`channel_view` op whose `Name` is the value, so a member who was offline
+settles it from the log as a rename is settled. A build that predates it
+relays the op as one it does not recognise. Only a guild's text channel
+carries a view; on any other the field is dropped where records arrive
+(`sanitizeChannelView`). `ord` is a later field of the config, read on its
+own and 0 when malformed; no control writes it yet.
+
+The toggle between grid and timeline is the device's, remembered per
+channel. A jump to a message in the channel, and a message sent from the
+grid, switch it to the timeline, so nothing sent or sought is hidden. On a
+phone the grid is one column; each panel's row opens its sheet and lists the
+items in motion beneath it.
 
 ---
 

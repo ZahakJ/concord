@@ -32,7 +32,13 @@
   import Icon from "./Icon.svelte";
   import BottomSheet from "./BottomSheet.svelte";
 
-  let { channelId, panelId, inline = false, others = [], onSwitch = null, onMissing = null } = $props();
+  // `tile` draws the card as one tile of a dashboard channel's grid
+  // (DashboardView): on a desktop it is the inline card, expanded and without
+  // the collapse chevron, filling its grid cell (class "tile"); on a phone it
+  // is the 44 px row that opens the sheet, framed on all four sides. The grid
+  // owns the cell's width and gaps; the card only fills what it is given.
+  let { channelId, panelId, inline: inlineProp = false, tile = false, others = [], onSwitch = null, onMissing = null } = $props();
+  const inline = $derived(inlineProp || (tile && !S.isMobile));
 
   let info = $state(null);
   let missing = $state(false);
@@ -109,7 +115,7 @@
   }
 
   function firstItem() {
-    if (!info?.canWrite || form || !takeFirstItem(panelId, inline)) return;
+    if (!info?.canWrite || form || !takeFirstItem(panelId, inline, tile)) return;
     if (S.isMobile && !inline) sheet = true;
     startAdd();
     form.focus = true;
@@ -529,7 +535,7 @@
 {/snippet}
 
 {#if !missing}
-  <div class="card" class:inline class:phone={S.isMobile && !inline} class:open={open && !(S.isMobile && !inline)} role="region" aria-label="Panel {info?.title || ''}">
+  <div class="card" class:inline class:tile class:phone={S.isMobile && !inline} class:open={open && !(S.isMobile && !inline)} role="region" aria-label="Panel {info?.title || ''}">
     <div class="head">
       <button class="h-main" onclick={toggleOpen} aria-expanded={open}>
         <span class="title ell">{info?.title || "Panel"}</span>
@@ -844,6 +850,25 @@
   .inline .body {
     max-height: none;
     mask-image: none;
+  }
+  /* A grid tile: the inline card filling its cell. Its body takes the
+     cell's height and scrolls past a tile's worth of rows, with the fade. */
+  .card.tile {
+    margin: 0;
+    max-width: none;
+  }
+  .card.tile:not(.phone) {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .card.tile.phone {
+    border-radius: var(--radius-md);
+  }
+  .tile .body {
+    flex: 1 1 auto;
+    max-height: 420px;
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
   }
   @keyframes open {
     from {

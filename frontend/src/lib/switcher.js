@@ -47,7 +47,7 @@ export function buildDests(guilds, people = [], self = "") {
       // says where it lives, not a "#" that reads as a channel of its own.
       const parent = c.parent ? byId.get(c.parent) : null;
       const post = parent?.type === "forum";
-      const icon = post ? "forum" : c.type === "voice" ? "speaker" : c.type === "announcement" ? "megaphone" : c.type === "forum" ? "forum" : "hash";
+      const icon = post ? "forum" : c.type === "voice" ? "speaker" : c.type === "announcement" ? "megaphone" : c.type === "forum" ? "forum" : c.view === "dashboard" && !c.parent ? "dashboard" : "hash";
       const sub = post ? `post in ${parent.name} · ${g.name}` : parent ? `thread in #${parent.name} · ${g.name}` : g.name;
       out.push({ kind: "channel", key: `c:${c.id}`, label: c.name, sub, c, g, channelId: c.id, icon });
     }

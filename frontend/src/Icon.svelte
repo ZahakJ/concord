@@ -55,6 +55,10 @@
     deafened: "M3 6v4h2.5L9 13V3L5.5 6z M2.5 2.5l11 11",
     underline: "M4 3v5a4 4 0 0 0 8 0V3 M3.5 13.5h9",
     list: "M3 4.5h.01 M6 4.5h7.5 M3 8h.01 M6 8h7.5 M3 11.5h.01 M6 11.5h7.5",
+    // A dashboard channel: one tall tile and two short ones, the grid its
+    // body is drawn as. Unlike `apps` (four equal squares), it reads as a
+    // layout of different things.
+    dashboard: "M2.5 2.5h4.5v11H2.5z M9 2.5h4.5V7H9z M9 9h4.5v4.5H9z",
     heading: "M4 3v10 M12 3v10 M4 8h8",
     megaphone: "M3 7v2l7 3V4L3 7z M3 7H2v2h1 M5 9.2v2.3a1 1 0 0 0 1.8.6 M10 4a4 4 0 0 1 0 8",
     search: "M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z M10.3 10.3 14 14",

@@ -15,6 +15,10 @@ type Config struct {
 	Open  bool    `json:"open,omitempty"`
 	Group string  `json:"group,omitempty"`
 	Allow []Allow `json:"allow,omitempty"`
+	// Ord places the panel in its channel's dashboard grid, lowest first,
+	// ties by the anchor's Sent (docs/CHANNEL-PANELS.md §12.3). A later
+	// field: decoded on its own, and one that fails is read as 0.
+	Ord int64 `json:"ord,omitempty"`
 }
 
 // Allow lists one more writer and how many slots it has.
@@ -107,6 +111,9 @@ func ParseConfig(body []byte) (*Config, error) {
 	case "", "status", "release":
 	default:
 		c.Group = "" // advisory: an unknown grouping falls back to the default
+	}
+	if v, ok := raw["ord"]; ok && json.Unmarshal(v, &c.Ord) != nil {
+		c.Ord = 0
 	}
 	return &c, nil
 }

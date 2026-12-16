@@ -2,8 +2,8 @@ package app
 
 import "github.com/ZahakJ/concord/internal/domain"
 
-// channelname.go settles what a channel is called, its topic and its category
-// from the governance log.
+// channelname.go settles what a channel is called, its topic, its category
+// and its view from the governance log.
 //
 // All three travel on the guild-meta lane, and that lane is applied in arrival
 // order and only by whoever is online. Two admins renaming the same channel at
@@ -20,13 +20,13 @@ import "github.com/ZahakJ/concord/internal/domain"
 // when its has-flag is set: a channel the log never touched in that respect
 // keeps whatever it has.
 type loggedChannel struct {
-	name, topic, category          string
-	hasName, hasTopic, hasCategory bool
+	name, topic, category, view             string
+	hasName, hasTopic, hasCategory, hasView bool
 }
 
 // isChannelLayoutOp reports an op type settleChannelLayout reads.
 func isChannelLayoutOp(t string) bool {
-	return t == "channel_rename" || t == "channel_topic" || t == "channel_move" || t == "category_delete"
+	return t == "channel_rename" || t == "channel_topic" || t == "channel_move" || t == "channel_view" || t == "category_delete"
 }
 
 // loggedChannels maps each channel the log has renamed, given a topic or moved
@@ -66,6 +66,13 @@ func (s *Service) loggedChannels(guildID string) map[string]loggedChannel {
 			c.name, c.hasName = o.Name, true
 		case "channel_topic":
 			c.topic, c.hasTopic = o.Name, true
+		case "channel_view":
+			// A value this build does not draw settles nothing, rather than
+			// clearing a view it does draw.
+			if o.Name != "" && o.Name != domain.ViewDashboard {
+				continue
+			}
+			c.view, c.hasView = o.Name, true
 		case "channel_move":
 			// Only a move that says where it went: Add marks one whose Target
 			// names the category ("" for none). Older builds logged only the
@@ -110,7 +117,7 @@ func (s *Service) settleChannelLayout(guildID string) {
 		if !s.channelInGuild(chID, guildID) {
 			continue
 		}
-		renamed, rest := false, false
+		renamed, rest, viewed := false, false, false
 		updated, _, changed := s.mutateChannel(guildID, chID, func(c *domain.Channel) bool {
 			if want.hasName && c.Name != want.name {
 				c.Name, renamed = want.name, true
@@ -118,13 +125,18 @@ func (s *Service) settleChannelLayout(guildID string) {
 			if want.hasTopic && c.Topic != want.topic {
 				c.Topic, rest = want.topic, true
 			}
+			// Only where a view means something: the field is not carried on
+			// a channel that is not a text channel (sanitizeChannelView).
+			if want.hasView && c.View != want.view && viewable(*c) {
+				c.View, viewed = want.view, true
+			}
 			// A category this device has not heard of yet would put the channel
 			// in a section that is not on screen; the settle that runs when the
 			// category arrives puts it there.
 			if want.hasCategory && c.Category != want.category && known[want.category] {
 				c.Category, rest = want.category, true
 			}
-			return renamed || rest
+			return renamed || rest || viewed
 		})
 		if !changed {
 			continue

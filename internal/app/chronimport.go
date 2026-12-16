@@ -844,7 +844,7 @@ func foldName(s string) string {
 
 // pristineChannel reports whether a channel is still exactly as a new guild's
 // default channel is made (domain.NewGuild): a text channel with no category,
-// position, topic, parent, links, forum state, slow mode or access rules, that
+// position, topic, parent, links, forum state, view, slow mode or access rules, that
 // nobody has written in (system notices aside).
 func (s *Service) pristineChannel(guildID, channelID string) bool {
 	s.mu.RLock()
@@ -859,7 +859,7 @@ func (s *Service) pristineChannel(guildID, channelID string) bool {
 	}
 	s.mu.RUnlock()
 	if !found || c.ChannelType() != "text" || c.Category != "" || c.Position != 0 || c.Topic != "" ||
-		c.Parent != "" || len(c.Links) > 0 || len(c.ForumTags) > 0 || c.Banner != "" || c.Locked {
+		c.Parent != "" || len(c.Links) > 0 || len(c.ForumTags) > 0 || c.Banner != "" || c.Locked || c.View != "" {
 		return false
 	}
 	if s.SlowModeSeconds(guildID, channelID) != 0 || s.channelRestricted(guildID, channelID) {

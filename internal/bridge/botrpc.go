@@ -232,7 +232,7 @@ func init() {
 		"SendFileWithoutText", "SendGuildGif", "SendMessage",
 		"SendOriginalAttachment", "SendSearchedGif", "SendTyping", "SendVideo",
 		"SendVoiceClip", "SetBookingConfig", "SetBridgeAuto", "SetBridgePolicy", "SetBridgeState", "SetChannelAccess",
-		"SetChannelLinks", "SetChannelMeta", "SetChatArchived", "SetChatPinned",
+		"SetChannelLinks", "SetChannelMeta", "SetChannelView", "DashboardPanels", "SetChatArchived", "SetChatPinned",
 		"SetChatPinOrder", "SetChatTimer", "SetChroniclePinned", "SetDMIcon",
 		"SetForumBanner", "SetForumTags", "SetGames",
 		"SetGuestLinkHistory", "SetGuildDoor", "SetGuildProfile", "SetHeir",
