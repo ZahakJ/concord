@@ -69,7 +69,7 @@
     /voice/i.test(type || "") ? "speaker" : /forum|thread/i.test(type || "") ? "forum" : "hash";
 </script>
 
-<RailShell title="Archive" wide {onClose}>
+<RailShell title="Discord history" wide {onClose}>
   {#if !c}
     <!-- EmptyState centres its own contents, not the block. In the hub's
          1000×660 pane that left a 400px card stuck in the top-left of a

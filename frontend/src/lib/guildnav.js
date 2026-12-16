@@ -168,8 +168,11 @@ export const GUILD_GROUPS = [
         sub: "Activity & diagnostics for this guild",
       },
       {
+        // "Discord history", not "Archive": Archive guild, by the guild's
+        // name, hides a guild from the rail, and one word for two things in
+        // one page is a clash.
         kind: "chronicle",
-        title: "Archive",
+        title: "Discord history",
         icon: "clock",
         sub: (g, S) =>
           S?.chronicle
@@ -299,7 +302,7 @@ export function inGuildHub(kind) {
 // only a panel reached through the hub wears the hub's furniture. The trail
 // says which: `hub` is stamped on the modal when the hub is opened, carried
 // sideways by switchPanel, and left on the stack entry when a page drills into
-// a sub-panel of its own (Archive → Import). A stamped entry that is not itself
+// a sub-panel of its own (Discord history → Import). A stamped entry that is not itself
 // a rail page lights nothing, exactly as a settings sub-panel does.
 export function guildRailFor(modal, stack = []) {
   if (modal?.hub) return inGuildHub(modal.kind) ? modal.kind : "";
