@@ -144,8 +144,10 @@ func TestDashboardChannel(t *testing.T) {
 	if b.channelByID(gid, ch).View != domain.ViewDashboard {
 		t.Fatal("a member's frame cleared the view")
 	}
-	// It survives a restart of the record: what the store holds.
-	if gs, _ := b.store.Guilds(); func() string {
+	// It survives a restart of the record: what the store holds. The row is
+	// written just after the channel changes in memory, so wait for it.
+	stored := func() string {
+		gs, _ := b.store.Guilds()
 		for _, g := range gs {
 			for _, c := range g.Channels {
 				if c.ID == ch {
@@ -154,9 +156,8 @@ func TestDashboardChannel(t *testing.T) {
 			}
 		}
 		return ""
-	}() != domain.ViewDashboard {
-		t.Fatal("the view was not stored")
 	}
+	waitUntil(t, 10*time.Second, func() bool { return stored() == domain.ViewDashboard }, "the view was not stored")
 
 	projects, err := owner.PanelCreate(ch, "Projects")
 	if err != nil {
