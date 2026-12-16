@@ -280,6 +280,13 @@ the design still guarantees is that being a member is the only way in.
 
 ### 2.4 Guild keys, grants and the membership log **[security review]**
 
+> **Before this is built:** the wrap below (X25519 from the account key) is
+> open to a quantum computer, and these wraps sit on nodes beside the history
+> they open. [POST-QUANTUM.md](POST-QUANTUM.md) §5.5 replaces it with a
+> hybrid wrap (ML-KEM-768 and X25519, 1,136 bytes a wrap against 48) to a
+> grant key each account publishes in its `admit` entry. Nothing else in this
+> section changes.
+
 **The key.** A guild key is 32 random bytes with a generation number.
 Channel keys are derived from it by HKDF over the channel's id, so one
 generation covers every open channel. Sealing is XChaCha20-Poly1305 as in
