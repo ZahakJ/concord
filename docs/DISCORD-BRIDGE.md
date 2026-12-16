@@ -2430,8 +2430,10 @@ as `link_check`, again each hour while the claim is pending. Only the
 owner's device acts on it, only from the bridge in force, and only when
 its own table maps the claimed author to the persona the check names. In **Link requests** the row says *"Checked by the
 mirror: the code was posted from this author's Discord account, 16 Dec
-2026."* with **Confirm** as one tap. An owner setting, off by default,
-**Confirm links the mirror checked**, confirms on arrival. The evidence is
+2026."* with **Confirm** as one tap, and only that tap confirms it. (An
+owner setting, **Confirm links the mirror checked**, once confirmed on
+arrival; it was removed on 16 December 2026 because it made the owner's
+device sign on the bridge's say-so, and a stored value is ignored.) The evidence is
 ordinary hand evidence with `basis: "bot"` and the post; members see
 *"Linked to **Malik**. Checked by the mirror from a Discord post and
 confirmed by **Avicenna** on 16 December 2026."* Never "verified". Pasting
@@ -2443,8 +2445,8 @@ the key's signature, and Discord's gateway, not the post's text, says which
 account posted. It is check 2 of 2.4 done by software. It does not prove
 more than the owner's own look would: a stolen Discord account can be
 linked by the thief, and a compromised bridge can sign a check for anything,
-which is why it is labelled with who checked, why the owner still confirms
-unless he chose otherwise, and why auto-confirm is his choice alone.
+which is why it is labelled with who checked, and why the owner confirms
+each one himself.
 
 **What cannot fake it.** A webhook or bot post (rule 2). Someone posting
 another member's code from their own account (rule 4: the poster's persona is
@@ -2517,8 +2519,8 @@ Three slices on one branch, each with its tests:
    `link_live` record, the claim sheet's box and the card's switch; since
    16 December 2026, the link alone).
 3. *Claims checked by the mirror.* The bridge's code watch, `link_check`,
-   the queue line, one-tap confirm with `basis: "bot"`, the owner's
-   auto-confirm setting.
+   the queue line, one-tap confirm with `basis: "bot"` (the owner's
+   auto-confirm setting of the first build is gone, MIGRATION-DISCORD 2.14).
 
 Tests: a webhook, bot, edited, forwarded or other-account post never makes a
 check; a check from a former or foreign bridge is ignored; a map record that

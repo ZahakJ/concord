@@ -406,35 +406,49 @@ func TestLinkCheckedByTheMirror(t *testing.T) {
 	}
 }
 
-func TestLinkCheckAutoConfirm(t *testing.T) {
+// A check never confirms itself (MIGRATION-DISCORD 8.2 of the design, 2.14):
+// the switch that let it is gone, a value an older build stored for it is
+// ignored, and the table moves only on the owner's tap.
+func TestLinkCheckNeverConfirmsItself(t *testing.T) {
 	c := newMirrorCast(t)
 	c.propose(t, c.bridge.Fingerprint(), c.proposal(1, true))
 	if _, err := c.o.MirrorAuthorsApply(mpGuild); err != nil {
 		t.Fatal(err)
 	}
 	c.carry(t)
-	if err := c.a.SetMirrorAutoConfirm(mpGuild, true); err == nil {
-		t.Fatal("a member set the owner's switch")
-	}
-	if err := c.o.SetMirrorAutoConfirm(mpGuild, true); err != nil {
+	// What 0.69.20 wrote when the owner turned the switch on.
+	if err := c.o.store.SetSetting("chronlink_autocheck/"+mpGuild, "1"); err != nil {
 		t.Fatal(err)
 	}
-	res, _ := c.a.ChronicleLinkClaim(mpGuild, c.chronID(), 1, "")
-	_ = res
-	// Bob's author (1) claimed by Alice: Alice's code from Bob's account is
-	// checked as Bob's, and the link is Alice's key on Bob's author only if
-	// Bob's Discord account posted Alice's code, which is what "control of
-	// the account" means; here Alice holds Bob's account.
+	res, err := c.a.ChronicleLinkClaim(mpGuild, c.chronID(), 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, s := range []*Service{c.o, c.b} {
 		s.ingestLinkClaim(mpGuild, mpClaimRaw(t, c.a, res.ClaimID))
 	}
+	before, _, _ := c.o.store.LinkTable(mpGuild)
 	post := mgSpace + "/" + mpChannel + "/1300000000000099998"
 	if n := c.b.MirrorLinkCodes(mpGuild, LinkCodeInput{Net: "discord", Pid: c.pidBob, Post: post, Text: "CONCORD-LINK " + res.Code}); n != 1 {
 		t.Fatal("no check")
 	}
 	c.o.applyLinkCheckMeta(mpGuild, c.bridge.Fingerprint(), guildMeta{LinkCheck: c.b.sentChecks(mpGuild)[res.ClaimID]})
+	if c.o.checkFor(mpGuild, res.ClaimID) == nil {
+		t.Fatal("the check was not kept as a hint")
+	}
+	after, _, _ := c.o.store.LinkTable(mpGuild)
+	if after.TableID != before.TableID || after.Seq != before.Seq {
+		t.Fatalf("a check produced an edition without the owner: seq %d -> %d", before.Seq, after.Seq)
+	}
+	if _, linked := c.o.guildLinkView(mpGuild).Links[1]; linked {
+		t.Fatal("a check linked by itself")
+	}
+	// The owner's one tap.
+	if err := c.o.ChronicleLinkConfirm(mpGuild, c.alice.Fingerprint(), res.ClaimID, basisBot, "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if l := c.o.guildLinkView(mpGuild).Links[1]; l.KeyFpr != c.alice.Fingerprint() || l.Evidence.Basis != basisBot {
-		t.Fatalf("auto-confirm did not link: %+v", l)
+		t.Fatalf("the owner's confirm did not link: %+v", l)
 	}
 }
 
@@ -503,11 +517,8 @@ func TestFormerBridgeMapAndCheckDoNotStand(t *testing.T) {
 	if err := c.o.ChronicleLinkConfirm(mpGuild, c.alice.Fingerprint(), res.ClaimID, basisBot, "", ""); err == nil {
 		t.Fatal("confirmed on a former bridge's check")
 	}
-	if err := c.o.SetMirrorAutoConfirm(mpGuild, true); err != nil {
-		t.Fatal(err)
-	}
 	if _, linked := c.o.guildLinkView(mpGuild).Links[0]; linked {
-		t.Fatal("auto-confirm linked on a former bridge's check")
+		t.Fatal("a former bridge's check linked")
 	}
 	// The former bridge, still a member, sends again: nothing is kept.
 	c.propose(t, c.bridge.Fingerprint(), last)

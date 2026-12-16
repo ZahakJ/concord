@@ -1066,7 +1066,6 @@ export const api = {
   mirrorAuthors: (guildID) => call("MirrorAuthors", guildID),
   mirrorAuthorsApply: (guildID) => call("MirrorAuthorsApply", guildID),
   mirrorRehome: (guildID, apply) => call("MirrorRehome", guildID, !!apply),
-  setMirrorAutoConfirm: (guildID, on) => call("SetMirrorAutoConfirm", guildID, on),
   // Slice 3: Use this name and picture, confirmed before and after; no Undo.
   chronicleLinkAttachPictures: (guildID) => call("ChronicleLinkAttachPictures", guildID),
   chronicleLinkLookPreview: (guildID, author) => call("ChronicleLinkLookPreview", guildID, author),

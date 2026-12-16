@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/identity"
@@ -18,8 +17,8 @@ import (
 // to, and not by a webhook or a bot (the runner decides that from Discord's
 // own fields), makes a check: sent on the guild's meta topic, whose sender
 // the group authenticates, and kept only by the owner's device and only from
-// the bridge in force. The owner confirms it with one tap, or has it confirm
-// itself. The evidence is hand evidence with basis "bot": the owner's word
+// the bridge in force. The owner confirms it with one tap; nothing confirms
+// it for him. The evidence is hand evidence with basis "bot": the owner's word
 // that the mirror checked, never "verified".
 
 const (
@@ -170,7 +169,11 @@ func (s *Service) RepublishLinkChecks(guildID string) {
 func heldCheckKey(guildID, claimID string) string {
 	return "chronlink_check/" + guildID + "/" + claimID
 }
-func autoCheckKey(guildID string) string { return "chronlink_autocheck/" + guildID }
+
+// The owner's former switch, "Confirm links the mirror checked", stored
+// under "chronlink_autocheck/<guild>", is gone (MIGRATION-DISCORD 8.2): it
+// made the owner's device sign on a bridge's say-so. A stored value is never
+// read; a held check is a hint the owner confirms with one tap.
 
 // applyLinkCheckMeta keeps a check on the owner's device: from the bridge in
 // force only (the group authenticates actor), for a claim pending here, on
@@ -205,11 +208,6 @@ func (s *Service) applyLinkCheckMeta(guildID, actor string, m guildMeta) {
 	if err := s.store.SetSetting(heldCheckKey(guildID, chk.Claim), string(held)); err != nil {
 		return
 	}
-	if s.MirrorAutoConfirm(guildID) {
-		if err := s.ChronicleLinkConfirm(guildID, identity.FingerprintOf(chk.Key), chk.Claim, basisBot, "", ""); err != nil {
-			log.Printf("link check: auto-confirm: %v", err)
-		}
-	}
 	s.emitGuildUpdate()
 }
 
@@ -239,35 +237,6 @@ func (s *Service) heldCheck(guildID, claimID string) (LinkCheck, bool) {
 		return LinkCheck{}, false
 	}
 	return chk, true
-}
-
-// MirrorAutoConfirm reports the owner's choice to confirm what the mirror
-// checked without asking.
-func (s *Service) MirrorAutoConfirm(guildID string) bool {
-	v, _ := s.store.GetSetting(autoCheckKey(guildID))
-	return v == "1"
-}
-
-// SetMirrorAutoConfirm is the owner's switch, off by default.
-func (s *Service) SetMirrorAutoConfirm(guildID string, on bool) error {
-	if err := s.requireOwner(guildID); err != nil {
-		return err
-	}
-	v := ""
-	if on {
-		v = "1"
-	}
-	if err := s.store.SetSetting(autoCheckKey(guildID), v); err != nil {
-		return err
-	}
-	if on {
-		for _, p := range s.pendingClaims(guildID) {
-			if _, ok := s.heldCheck(guildID, p.Claim.ID); ok {
-				_ = s.ChronicleLinkConfirm(guildID, identity.FingerprintOf(p.Claim.Key), p.Claim.ID, basisBot, "", "")
-			}
-		}
-	}
-	return nil
 }
 
 // LinkCheckView is what the queue shows of a check.

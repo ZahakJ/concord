@@ -3546,16 +3546,6 @@ func (b *Bridge) MirrorRehome(guildID string, apply bool) ([]appsvc.RehomeRoom, 
 	return svc.MirrorRehome(guildID, apply)
 }
 
-// SetMirrorAutoConfirm is the owner's switch to confirm links the mirror
-// checked without asking (15.5).
-func (b *Bridge) SetMirrorAutoConfirm(guildID string, on bool) error {
-	svc, err := b.service()
-	if err != nil {
-		return err
-	}
-	return svc.SetMirrorAutoConfirm(guildID, on)
-}
-
 // ChronicleLinkAttachPictures attaches the full-size picture to the links
 // that have none (owner, located export).
 func (b *Bridge) ChronicleLinkAttachPictures(guildID string) (int, error) {
@@ -5826,8 +5816,6 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.MirrorAuthorsApply(argStr(args, 0))
 	case "MirrorRehome":
 		return b.MirrorRehome(argStr(args, 0), argBool(args, 1))
-	case "SetMirrorAutoConfirm":
-		return nil, b.SetMirrorAutoConfirm(argStr(args, 0), argBool(args, 1))
 	case "ChronicleLinkAttachPictures":
 		return b.ChronicleLinkAttachPictures(argStr(args, 0))
 	case "ChronicleLinkLookPreview":

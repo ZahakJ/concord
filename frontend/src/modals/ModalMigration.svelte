@@ -18,7 +18,6 @@
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
   import Segmented from "../Segmented.svelte";
-  import Switch from "../Switch.svelte";
   import { S, activeGuild, faceFor, flash, refreshChronLinks, refreshChronicle, tintFor, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { codeMatch, confirmReady, lineText, linkLine, linkDate, linkSelf, parseMessageLink, postURL } from "../lib/chronlink.js";
@@ -92,16 +91,6 @@
       flash(e);
     } finally {
       applying = false;
-    }
-  }
-  async function setAutoConfirm() {
-    if (!mirrorAuthors) return;
-    try {
-      await api.setMirrorAutoConfirm(S.activeGuildId, !mirrorAuthors.autoConfirm);
-      loadMirrorAuthors();
-      await refreshChronLinks();
-    } catch (e) {
-      flash(e);
     }
   }
   // One tap on a request the mirror checked.
@@ -476,16 +465,6 @@
             </button>
           </div>
         {/if}
-        <button type="button" class="policy" role="switch" aria-checked={mirrorAuthors.autoConfirm} onclick={setAutoConfirm} data-testid="auto-confirm">
-          <span class="pw">
-            <span class="pt">Confirm links the mirror checked</span>
-            <span class="ps">
-              When a member posts their code in a mirrored channel from the Discord account that wrote the author's messages, link
-              them without asking. Off: you confirm each with one tap.
-            </span>
-          </span>
-          <Switch on={mirrorAuthors.autoConfirm} />
-        </button>
       </section>
     {/if}
 
@@ -695,44 +674,6 @@
   .sm {
     padding: 4px 10px;
     font-size: var(--fs-small);
-  }
-  .policy {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    width: 100%;
-    margin-top: var(--sp-3);
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-    color: var(--text);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .policy:hover:not(:disabled) {
-    border-color: var(--border-strong);
-  }
-  .policy:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .pw {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-  }
-  .pt {
-    font-size: var(--fs-ui);
-    font-weight: 600;
-  }
-  .ps {
-    font-size: var(--fs-small);
-    line-height: 1.45;
-    color: var(--text-muted);
   }
   .pic-row {
     display: flex;

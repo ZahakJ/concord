@@ -328,8 +328,6 @@ type MirrorAuthorsView struct {
 	Matched       int `json:"matched"`
 	MirrorAuthors int `json:"mirrorAuthors"`
 	Pending       int `json:"pending"`
-	// AutoConfirm: links the mirror checked are confirmed on arrival.
-	AutoConfirm bool `json:"autoConfirm"`
 }
 
 // MirrorAuthors is the owner's view of the correspondence.
@@ -337,7 +335,7 @@ func (s *Service) MirrorAuthors(guildID string) (MirrorAuthorsView, error) {
 	if err := s.requireOwner(guildID); err != nil {
 		return MirrorAuthorsView{}, err
 	}
-	out := MirrorAuthorsView{Hosted: s.bridgeHostedHere(guildID), AutoConfirm: s.MirrorAutoConfirm(guildID)}
+	out := MirrorAuthorsView{Hosted: s.bridgeHostedHere(guildID)}
 	p, ok := s.heldPersonaMap(guildID)
 	out.Proposal, out.Complete = ok, ok && p.Complete
 	v := s.guildLinkView(guildID)

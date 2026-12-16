@@ -192,7 +192,6 @@ var botRPCArgs = map[string][]RPCArg{
 	"SetGuildProfile":             {{"guildID", "string"}, {"name", "string"}, {"icon", "string"}, {"banner", "string"}, {"description", "string"}},
 	"SetHeir":                     {{"guildID", "string"}, {"fingerprint", "string"}},
 	"SetMemberNickname":           {{"guildID", "string"}, {"fingerprint", "string"}, {"nick", "string"}},
-	"SetMirrorAutoConfirm":        {{"guildID", "string"}, {"on", "bool"}},
 	"SetNickname":                 {{"guildID", "string"}, {"nick", "string"}},
 	"SetPostLocked":               {{"guildID", "string"}, {"postID", "string"}, {"locked", "bool"}},
 	"SetPostPinned":               {{"guildID", "string"}, {"postID", "string"}, {"pinned", "bool"}},

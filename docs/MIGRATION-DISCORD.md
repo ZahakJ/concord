@@ -796,7 +796,10 @@ change, all specified in DISCORD-BRIDGE 15 and reviewed with it:
   channel from the claimed author's Discord account, and not by a webhook or
   a bot, is checked by the bridge against the gateway's author id. The owner
   sees *"Checked by the mirror"* in **Link requests** and confirms with one
-  tap, or has it confirm itself. The evidence is `hand` with `basis: "bot"`;
+  tap. Nothing confirms it for him: the switch *Confirm links the mirror
+  checked* made his device sign on a bridge's say-so, and was removed on
+  16 December 2026; a value an older build stored for it is ignored. The
+  evidence is `hand` with `basis: "bot"`;
   the line reads *"Checked by the mirror from a Discord post and confirmed by
   **Avicenna**"*. Pasting the post (`post`) and the owner's word (`word`)
   stay.
