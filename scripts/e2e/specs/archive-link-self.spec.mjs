@@ -14,6 +14,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "../harness.mjs";
 
+// An 8x8 PNG, Alice's live picture.
+const AVATAR =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
+
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 test("the owner claims his own archived persona in one tap, and the link shows", async ({ world, assert, step, waitFor, shot }) => {
@@ -75,9 +79,22 @@ test("the owner claims his own archived persona in one tap, and the link shows",
   for (const id of ["persona-use-look", "persona-leave", "persona-unlink"]) {
     assert.equal(await section.getByTestId(id).count(), 1, `${id} is on her card`);
   }
+  assert.equal(await section.getByTestId("persona-live-notice").count(), 0, "a link made in this build gets no one-time line");
   await a.page.waitForTimeout(500); // the card's entrance
   await shot(a, "owner profile card imported as dark desktop");
   await a.page.keyboard.press("Escape");
+
+  step("with her live name the same as the archive's, the row still draws her live picture");
+  await alice.rpc("SetProfile", "Ada", "", "", "#e8743b", AVATAR, "", "online", "", "", "", "", "", "");
+  await waitFor(async () => {
+    const rows = a.page.locator(".msg.arc", { has: a.page.locator(".arc-sender", { hasText: /^Ada$/ }) });
+    if ((await rows.count()) === 0) return false;
+    const row = rows.first();
+    if ((await row.getByTestId("arc-imported-as").count()) !== 0) return false;
+    return (await row.locator(".avatar img").first().getAttribute("src").catch(() => "")) === AVATAR;
+  }, { timeout: 30000, message: "Ada's row to draw Alice's live picture with no imported-as" });
+  await alice.rpc("SetProfile", "Alice", "", "", "#e8743b", "", "", "online", "", "", "", "", "", "");
+  await waitFor(async () => (await a.page.getByTestId("arc-imported-as").count()) > 0, { timeout: 30000, message: "imported as Ada back on her rows" });
 
   step("Bashir reads the same link, and his own way in is the personal invite");
   await waitFor(async () => (await bashir.rpc("ChronicleLinks", g.id))?.[0]?.basis === "self", { timeout: 60000, message: "Bashir to receive the link" });

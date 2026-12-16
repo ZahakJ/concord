@@ -52,7 +52,7 @@ import { micReason } from "./devices.js";
 import { PERM, has } from "./perms.js";
 import { plur } from "./plural.js";
 import { fmtCount } from "./chronicle.js";
-import { rowName } from "./chronlink.js";
+import { linkedFace, liveNoticeSeed, LIVE_NOTICE_KEY } from "./chronlink.js";
 import { hash32 } from "./hash32.js";
 import { raisedFor } from "./syncflag.js";
 import { keepStable } from "./stable.js";
@@ -298,7 +298,9 @@ export const S = $state({
   chronMine: [],
   chronQueue: [],
   chronExpired: [],
-  // The one Undo of Use this name and picture: { available, guild, author }.
+  // The one-time line for members linked before links drew the live
+  // profile (chronlink.js liveNoticeSeed): the account's note on this device.
+  chronLiveNotice: "",
   // How many archive cards are open inline in the feed. While any is, the
   // feed does not re-pin itself to the newest message: a card opened near the
   // bottom grows its row, and the re-pin would push the card's top out of view.
@@ -2296,7 +2298,7 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   }
   const isOwner = !!S.guilds.find((g) => g.id === guildID)?.isOwner;
   const [links, mine, queue] = await Promise.all([
-    api.chronicleLinks(guildID).catch(() => []),
+    api.chronicleLinks(guildID).catch(() => null),
     api.chronicleLinkMine(guildID).catch(() => []),
     isOwner ? api.chronicleLinkQueue(guildID).catch(() => []) : Promise.resolve([]),
   ]);
@@ -2304,6 +2306,11 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   const byAuthor = {};
   for (const l of links || []) byAuthor[l.author] = l;
   S.chronLinks = byAuthor;
+  if (acct.ready) {
+    const seeded = liveNoticeSeed(acct.getItem(LIVE_NOTICE_KEY), guildID, links, S.identity?.fingerprint || "");
+    if (seeded) acct.setItem(LIVE_NOTICE_KEY, seeded);
+    S.chronLiveNotice = acct.getItem(LIVE_NOTICE_KEY) || "";
+  }
   S.chronMine = mine || [];
   // The queue holds live requests; ones that went unanswered for 90 days
   // come flagged, shown apart for a few days and counted nowhere.
@@ -2337,10 +2344,9 @@ export function archiveFace(authorIx, name, avatar) {
   if (link?.look) {
     const mem = memberByFpr(link.member);
     const f = faceFor(link.member);
-    const r = rowName(link, name, mem?.name || f.name);
-    if (r.importedAs) return { name: r.name, image: mem?.avatar || f.image || "", color: mem?.color || f.color, importedAs: r.importedAs };
+    return linkedFace(link, { name, avatar }, { name: mem?.name || f.name, image: mem?.avatar || f.image || "", color: mem?.color || f.color });
   }
-  return { name: name || "unknown", image: avatar || "", color: tintFor(name || "?"), importedAs: "" };
+  return linkedFace(null, { name, avatar, color: tintFor(name || "?") }, null);
 }
 
 // archiveChannel is the archived channel whose history sits above the one on

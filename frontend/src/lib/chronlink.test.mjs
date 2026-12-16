@@ -12,6 +12,10 @@ import {
   linksByAuthor,
   confirmReady,
   rowName,
+  linkedFace,
+  liveNoticeSeed,
+  liveNoticeShown,
+  liveNoticeDismiss,
   claimOffer,
   nextLine,
   linkSelf,
@@ -97,7 +101,45 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
     const none = rowName(null, "ada", "Malik");
     ok(none.name === "ada" && !none.importedAs, "no link: the archive's name");
     const same = rowName({ look: true }, "Malik", "Malik");
-    ok(same.name === "Malik", "the same name is not said twice");
+    ok(same.name === "Malik" && !same.importedAs, "the same name is not said twice");
+  }
+  {
+    // The one-time line for members linked before this build: seeded from
+    // the first read of a guild's links, never again; one line per own drawn
+    // link, gone once dismissed.
+    const links = [
+      { author: 1, member: "ME", look: true },
+      { author: 2, member: "ME", look: false },
+      { author: 3, member: "OTHER", look: true },
+    ];
+    const seeded = liveNoticeSeed(null, "g1", links, "ME");
+    ok(liveNoticeShown(seeded, "g1", 1), "an own drawn link gets the line");
+    ok(!liveNoticeShown(seeded, "g1", 2) && !liveNoticeShown(seeded, "g1", 3), "not an undrawn link, nor another member's");
+    ok(liveNoticeSeed(seeded, "g1", [...links, { author: 4, member: "ME", look: true }], "ME") === null, "a guild is seeded once: a later link gets no line");
+    const gone = liveNoticeDismiss(seeded, "g1", 1);
+    ok(gone && !liveNoticeShown(gone, "g1", 1), "dismissed for good");
+    ok(liveNoticeSeed(gone, "g1", links, "ME") === null, "dismissed is not seeded again");
+    ok(liveNoticeDismiss(gone, "g1", 1) === null, "a second dismiss changes nothing");
+    const empty = liveNoticeSeed(null, "g2", [], "ME");
+    ok(!liveNoticeShown(empty, "g2", 0) && liveNoticeSeed(empty, "g2", links, "ME") === null, "a guild first read with no link stays quiet");
+    ok(liveNoticeSeed(null, "g1", null, "ME") === null, "a failed read seeds nothing");
+    ok(!liveNoticeShown("not json", "g1", 1), "a damaged note shows nothing");
+  }
+  {
+    // A confirmed link draws the live picture and colour even when the live
+    // name equals the archive's (Fable review, 0.69.19).
+    const arc = { name: "Malik", avatar: "arc.png", color: "#111111" };
+    const live = { name: "Malik", image: "live.png", color: "#222222" };
+    const same = linkedFace({ look: true }, arc, live);
+    ok(same.image === "live.png" && same.color === "#222222" && same.name === "Malik" && !same.importedAs && same.live, "same name: live picture and colour, no imported-as");
+    const diff = linkedFace({ look: true }, { ...arc, name: "Malikovnikov" }, live);
+    ok(diff.image === "live.png" && diff.name === "Malik" && diff.importedAs === "Malikovnikov", "other name: live face, archive name kept");
+    const off = linkedFace({ look: false }, arc, live);
+    ok(off.image === "arc.png" && off.color === "#111111" && !off.live, "look off: the archive's face");
+    const none = linkedFace(null, arc, null);
+    ok(none.image === "arc.png" && none.name === "Malik", "no link: the archive's face");
+    const blank = linkedFace({ look: true }, arc, { name: "", image: "", color: "#333333" });
+    ok(blank.name === "Malik" && blank.image === "" && blank.color === "#333333", "live member with no picture: no archive portrait either");
   }
   const exp = cardState({ authorIx: 1, links, mine: [{ author: 1, state: "expired", claimId: "c2" }], viewer: "ME" });
   ok(exp.state === "unclaimed" && exp.note === "expired" && exp.canClaim, "expired unanswered, and may ask again");
