@@ -120,7 +120,10 @@ function line(policy, room, status, channelId, nowMs, ownerName) {
   const rs = channelId ? (status.rooms || {})[channelId] || null : null;
   const state = rs ? rs.state : status.state;
   if (state === "catching-up") {
-    const tip = "Fetching what was said on Discord while the mirror was off.";
+    let tip = "Fetching what was said on Discord while the mirror was off.";
+    if (rs?.stuck) {
+      tip = `This channel has fetched nothing from Discord since ${clock(rs.stuck)}. The mirror keeps trying; the other channels are live.`;
+    }
     if (channelId) {
       const n = (rs?.caught || 0) + (rs?.behind || 0);
       return { kind: "catching", label: n > 0 ? `Catching up: ${count(n)} ${n === 1 ? "message" : "messages"}` : "Catching up", tip };

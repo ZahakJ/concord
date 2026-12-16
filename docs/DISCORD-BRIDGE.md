@@ -566,6 +566,23 @@ the token redactor; the app that runs it as a child drops its stderr. Only a
 regular file of that name is opened, never a link, and the log does not
 depend on stderr taking the line.
 
+**One room cannot hold the bridge (16 December 2026).** #heisenbug sat in
+`catching-up`, and with it the whole bridge, for half an hour after a
+restart, logging nothing. Its done Re-check stayed in the policy, and the
+runner took it again at every tick (it compared the request time with the
+one in progress, cleared once done), marking the room for a catch-up every
+fifteen seconds; the tick's status, taken just after, showed it catching up
+nearly every time. A request is now taken by its time once a run
+(`recheckSeen`), and a done one not at all. Beyond that fault: a room seen
+catching up for ten minutes with nothing applied by its catch-up is
+*stuck*: its line carries `stuck` (since when), the bridge's state is no
+longer held by it, the log says what asked for the catch-up, what the room
+is doing, how many catch-ups finished meanwhile and its last failure, and a
+catch-up still running is stopped and tried again; then again after twenty
+minutes, forty, up to an hour. A failed room waits five seconds before it
+is tried again, doubling to five minutes. A catch-up or re-check that runs
+past a minute logs its pages and messages each minute, and what it took.
+
 ### 5.1 Three sizes of gap
 
 | Gap | Route |

@@ -120,6 +120,18 @@ const (
 	// secretRecheck prefixes the request time of the last "Re-check this
 	// channel" done for a room.
 	secretRecheck = "mirror.recheck/"
+	// maxWait bounds the wait before a failed room is tried again.
+	maxWait = 5 * time.Minute
+	// stuckAfter: a room seen catching up this long with no message applied
+	// by its catch-up is stuck. It is named in the status but no longer
+	// holds the bridge's state, its step is stopped and tried again, and
+	// it is logged with what it is doing; again after stuckEvery, doubling
+	// up to stuckLogMax.
+	stuckAfter  = 10 * time.Minute
+	stuckLogMax = time.Hour
+	// progressEvery: a catch-up or re-check that runs longer logs how far
+	// it has got this often, and how long it took when it ends.
+	progressEvery = time.Minute
 )
 
 var (
@@ -214,13 +226,49 @@ type room struct {
 	opened bool
 	start  Cursor
 	// recheck: the owner's "Re-check this channel" not yet done, from
-	// recheckFrom (unix seconds), asked at recheckAt.
-	recheckFrom, recheckAt int64
+	// recheckFrom (unix seconds), asked at recheckAt. recheckSeen is the
+	// newest request this run has taken, done or not.
+	recheckFrom, recheckAt, recheckSeen int64
 	// States wanted (KindReact), by remote message, when they are due; and
 	// when each was last sent. The worker's own.
 	stateDue  map[string]time.Time
 	stateLast map[string]time.Time
 	stateWake *time.Timer
+
+	// What the watch (Runner.watch) knows of the room, under mu. armedBy
+	// is what last asked for a catch-up; phase what the worker is doing;
+	// lastErr its last failure, and fails how many in a row. shownSince is
+	// when the room was first seen catching up in an unbroken run of
+	// ticks, and catchRuns how many catch-ups finished in that run;
+	// progressAt is when a catch-up last applied a message. A room past
+	// stuckAfter without progress is logged at stuckNext, then after
+	// stuckEvery, doubling. stepCancel stops the step in progress.
+	armedBy, phase, lastErr string
+	fails, catchRuns        int
+	shownSince, progressAt  time.Time
+	stuckNext               time.Time
+	stuckEvery              time.Duration
+	stepCancel              context.CancelFunc
+	// stepCtx is the context of the step in progress: the worker's own.
+	stepCtx context.Context
+}
+
+// want marks the room for a catch-up, saying why. The caller holds rm.mu.
+func (rm *room) want(by string) {
+	rm.needCatch = true
+	rm.armedBy = by
+}
+
+// callCtx is the context of the room's calls out: the step's while one
+// runs, so the watch can stop a step that hangs. The worker's own.
+func (rm *room) callCtx() context.Context {
+	if rm.stepCtx != nil {
+		return rm.stepCtx
+	}
+	if rm.ctx != nil {
+		return rm.ctx
+	}
+	return context.Background()
 }
 
 // New loads or makes the runner's keys and picks this start's instance id.
@@ -462,7 +510,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			pub(true)
 			return err
 		case <-recheck.C:
-			r.catchAll(false)
+			r.catchAll(false, "the periodic re-read")
 		case <-tick.C:
 			if err := r.guard(); err != nil {
 				return err
@@ -491,7 +539,7 @@ func (r *Runner) Run(ctx context.Context) error {
 					r.logf("mirror: the gateway hears Discord again")
 					// With the re-check: edits and deletes made while
 					// nothing listened came by no other road.
-					r.catchAll(true)
+					r.catchAll(true, "the gateway hearing again")
 					pub(true)
 				case !hearing && now.Sub(streamFrom) >= gatewayStale:
 					// Nothing on this stream for gatewayStale, or nothing
@@ -505,7 +553,7 @@ func (r *Runner) Run(ctx context.Context) error {
 					pub(true)
 				}
 				if !hearing && was && now.Sub(lastPoll) >= pollEvery {
-					r.catchAll(false)
+					r.catchAll(false, "a poll while the gateway is silent")
 					lastPoll = now
 				}
 			}
@@ -519,6 +567,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				go r.core.RepublishLinkChecks(r.guild)
 				lastRepublish = r.now()
 			}
+			r.watch()
 			pub(false)
 		}
 	}
@@ -585,20 +634,25 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 		if _, ok := r.rooms[id]; ok {
 			continue
 		}
-		rm := &room{id: id, channel: ch, wake: make(chan struct{}, 1), needCatch: true, done: make(chan struct{})}
+		rm := &room{id: id, channel: ch, wake: make(chan struct{}, 1), needCatch: true, armedBy: "the start", done: make(chan struct{})}
 		r.rooms[id] = rm
 		start = append(start, rm)
 	}
-	var asked []*room
+	// A re-check stays in the policy after it is done, so a request is
+	// taken by the time it was asked at, once: only one newer than the last
+	// this run took is looked at (recheckSeen). Comparing with recheckAt,
+	// which is cleared once done, took the same request again at every
+	// tick, and marked its room for a catch-up every tick for ever.
+	type ask struct {
+		rm *room
+		rc [2]int64
+	}
+	var asked []ask
 	for id, rc := range recheck {
 		if rm := r.rooms[id]; rm != nil {
 			rm.mu.Lock()
-			if rc[1] > rm.recheckAt {
-				rm.recheckFrom, rm.recheckAt = rc[0], rc[1]
-				// The owner pressed Re-check because something did not
-				// arrive: what is new is read too, not only what changed.
-				rm.needCatch = true
-				asked = append(asked, rm)
+			if rc[1] > rm.recheckSeen {
+				asked = append(asked, ask{rm, rc})
 			}
 			rm.mu.Unlock()
 		}
@@ -650,19 +704,27 @@ func (r *Runner) syncPolicy(ctx context.Context) error {
 		go r.work(wctx, rm)
 	}
 	// A re-check the owner asked for, done once: the request time of the
-	// last one done is kept.
-	for _, rm := range asked {
-		v, _, err := r.st.MirrorSecret(secretRecheck + string(rm.id))
+	// last one done is kept, across starts.
+	for _, a := range asked {
+		v, _, err := r.st.MirrorSecret(secretRecheck + string(a.rm.id))
 		if err != nil {
 			return err
 		}
 		done, _ := strconv.ParseInt(string(v), 10, 64)
+		rm, rc := a.rm, a.rc
 		rm.mu.Lock()
-		if rm.recheckAt <= done {
-			rm.recheckAt = 0
+		todo := rc[1] > rm.recheckSeen && rc[1] > done
+		rm.recheckSeen = max(rm.recheckSeen, rc[1])
+		if todo {
+			rm.recheckFrom, rm.recheckAt = rc[0], rc[1]
+			// The owner pressed Re-check because something did not
+			// arrive: what is new is read too, not only what changed.
+			rm.want("the owner's re-check")
 		}
 		rm.mu.Unlock()
-		rm.poke()
+		if todo {
+			rm.poke()
+		}
 	}
 	if resumed {
 		r.gap()
@@ -718,7 +780,7 @@ func (r *Runner) thread(parentID, id RoomID) *room {
 	if cur == "" {
 		cur = string(parent.start)
 	}
-	rm := &room{id: id, channel: ch, parent: parent, cursor: Cursor(cur), wake: make(chan struct{}, 1), needCatch: true, done: make(chan struct{})}
+	rm := &room{id: id, channel: ch, parent: parent, cursor: Cursor(cur), wake: make(chan struct{}, 1), needCatch: true, armedBy: "a new thread", done: make(chan struct{})}
 	// Its worker ends with its room's.
 	wctx, cancel := context.WithCancel(parent.ctx)
 	rm.cancel, rm.ctx = cancel, wctx
@@ -762,7 +824,7 @@ func (r *Runner) sink(e Event) {
 	rm.mu.Lock()
 	if len(rm.inbox) >= maxInbox {
 		rm.inbox = nil
-		rm.needCatch = true
+		rm.want("a full inbox")
 	} else {
 		rm.inbox = append(rm.inbox, e)
 	}
@@ -771,11 +833,12 @@ func (r *Runner) sink(e Event) {
 }
 
 // gap marks every room for a catch-up (4.4).
-func (r *Runner) gap() { r.catchAll(true) }
+func (r *Runner) gap() { r.catchAll(true, "a gap in the stream") }
 
 // catchAll has every room catch up; with recheck, also re-read its last
-// days for edits and deletes it may have missed (4.5).
-func (r *Runner) catchAll(recheck bool) {
+// days for edits and deletes it may have missed (4.5). by is why, for the
+// log of a room that does not get there.
+func (r *Runner) catchAll(recheck bool, by string) {
 	r.mu.Lock()
 	rooms := make([]*room, 0, len(r.rooms))
 	for _, rm := range r.rooms {
@@ -784,7 +847,7 @@ func (r *Runner) catchAll(recheck bool) {
 	r.mu.Unlock()
 	for _, rm := range rooms {
 		rm.mu.Lock()
-		rm.needCatch = true
+		rm.want(by)
 		if recheck {
 			rm.reconciled = false
 		}
@@ -801,7 +864,8 @@ func (rm *room) poke() {
 }
 
 // work is one room's worker: events of a room are applied by it alone, in
-// order; rooms run side by side (4.3).
+// order; rooms run side by side (4.3). A step that fails is tried again
+// after r.wait, doubling with each failure in a row up to maxWait.
 func (r *Runner) work(ctx context.Context, rm *room) {
 	defer close(rm.done)
 	rm.poke()
@@ -815,19 +879,37 @@ func (r *Runner) work(ctx context.Context, rm *room) {
 			// Nothing moves while paused; what was missed is caught up on
 			// resume, the cursor not having moved.
 			rm.mu.Lock()
-			rm.inbox, rm.needCatch = nil, true
+			rm.inbox = nil
+			rm.want("the resume")
 			rm.mu.Unlock()
 			continue
 		}
-		if err := r.step(ctx, rm); err != nil {
+		sctx, scancel := context.WithCancel(ctx)
+		rm.mu.Lock()
+		rm.stepCtx, rm.stepCancel = sctx, scancel
+		rm.mu.Unlock()
+		// A step the watch stopped ends in its context's error, and is
+		// tried again as after a failure.
+		err := r.step(sctx, rm)
+		scancel()
+		rm.mu.Lock()
+		rm.stepCtx, rm.stepCancel = nil, nil
+		rm.mu.Unlock()
+		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			r.logf("mirror: room %s: %v", rm.id, err)
 			rm.mu.Lock()
-			rm.failed, rm.needCatch = true, true
+			rm.failed = true
+			rm.want("a failure")
+			rm.fails++
+			rm.lastErr = err.Error()
+			d := backoff(r.wait, rm.fails)
+			rm.phase = "waiting to try again"
+			n := rm.fails
 			rm.mu.Unlock()
-			t := time.NewTimer(r.wait)
+			r.logf("mirror: room %s: %v (failure %d in a row; trying again in %v)", rm.id, err, n, d)
+			t := time.NewTimer(d)
 			select {
 			case <-ctx.Done():
 				t.Stop()
@@ -838,13 +920,29 @@ func (r *Runner) work(ctx context.Context, rm *room) {
 			continue
 		}
 		rm.mu.Lock()
-		rm.failed = false
+		rm.failed, rm.fails, rm.phase = false, 0, "idle"
 		more := len(rm.inbox) > 0 || rm.needCatch
 		rm.mu.Unlock()
 		if more {
 			rm.poke()
 		}
 	}
+}
+
+// backoff is the wait before try n+1 after n failures in a row.
+func backoff(base time.Duration, n int) time.Duration {
+	d := base
+	for i := 1; i < n && d < maxWait; i++ {
+		d *= 2
+	}
+	return min(d, max(base, maxWait))
+}
+
+// setPhase says what the room's worker is doing, for the watch's log.
+func (rm *room) setPhase(p string) {
+	rm.mu.Lock()
+	rm.phase = p
+	rm.mu.Unlock()
 }
 
 // take takes the catch-up flag and the queued events together, under one
@@ -865,9 +963,13 @@ func (r *Runner) take(rm *room) (catch bool, batch []Event) {
 func (r *Runner) step(ctx context.Context, rm *room) error {
 	catch, batch := r.take(rm)
 	if catch {
+		rm.setPhase("catching up from " + string(rm.cursor))
 		err := r.catchUp(ctx, rm)
 		rm.mu.Lock()
 		rm.catching, rm.caught = false, 0
+		if err == nil {
+			rm.catchRuns++
+		}
 		again := !rm.reconciled
 		rm.mu.Unlock()
 		if err != nil {
@@ -875,8 +977,10 @@ func (r *Runner) step(ctx context.Context, rm *room) error {
 		}
 		if again {
 			if rm.parent == nil {
+				rm.setPhase("finding its threads")
 				r.findThreads(ctx, rm)
 			}
+			rm.setPhase("re-checking its last days")
 			if err := r.reconcile(ctx, rm); err != nil {
 				return r.requeue(rm, batch, err)
 			}
@@ -884,6 +988,9 @@ func (r *Runner) step(ctx context.Context, rm *room) error {
 			rm.reconciled = true
 			rm.mu.Unlock()
 		}
+	}
+	if len(batch) > 0 {
+		rm.setPhase(fmt.Sprintf("applying %d live events", len(batch)))
 	}
 	// A message created and deleted while it waited here is never sent:
 	// its delete is applied first, as a tombstone (4.4).
@@ -919,7 +1026,7 @@ func (r *Runner) step(ctx context.Context, rm *room) error {
 		return err
 	}
 	r.flushStates(ctx, rm)
-	return nil
+	return ctx.Err()
 }
 
 // recheckAsked does the owner's "Re-check this channel" when one waits:
@@ -931,6 +1038,7 @@ func (r *Runner) recheckAsked(ctx context.Context, rm *room) error {
 	if at == 0 {
 		return nil
 	}
+	rm.setPhase("the owner's re-check")
 	if err := r.reconcileFrom(ctx, rm, r.ad.CursorAt(time.Unix(from, 0)), recheckMax); err != nil {
 		return err
 	}
@@ -962,7 +1070,7 @@ func (r *Runner) findThreads(ctx context.Context, rm *room) {
 		}
 		if t := r.thread(rm.id, th.ID); t != nil {
 			t.mu.Lock()
-			t.needCatch = true
+			t.want("its room finding it")
 			t.mu.Unlock()
 			t.poke()
 		}
@@ -1151,32 +1259,80 @@ func (r *Runner) catchUp(ctx context.Context, rm *room) error {
 		}
 		rm.cursor = c
 	}
+	p := r.progress(rm, "catch-up")
 	for {
 		evs, next, done, err := r.ad.History(ctx, rm.id, rm.cursor, pageSize)
 		if err != nil {
+			p.end(err)
 			return err
 		}
+		p.page(len(evs))
 		for _, e := range evs {
 			if e.Kind != KindMessage || r.ad.Compare(Cursor(e.ID), rm.cursor) <= 0 {
 				continue
 			}
 			if err := r.try(rm, e, r.applyMessage); err != nil {
+				p.end(err)
 				return err
 			}
+			p.applied++
 			rm.mu.Lock()
 			rm.caught++
+			rm.progressAt = r.now()
 			rm.mu.Unlock()
 		}
 		if r.ad.Compare(next, rm.cursor) > 0 {
 			if err := r.st.SetMirrorCursor(r.guild, r.net, string(rm.id), string(next)); err != nil {
+				p.end(err)
 				return err
 			}
 			rm.cursor = next
 		}
 		if done || len(evs) == 0 {
+			p.end(nil)
 			return nil
 		}
 	}
+}
+
+// progress logs a long catch-up or re-check of one room: how far it has
+// got every progressEvery, and what it took when it ends, so a slow room
+// is never silent. A short one logs nothing.
+type progress struct {
+	r                    *Runner
+	rm                   *room
+	what                 string
+	began, logged        time.Time
+	pages, read, applied int
+}
+
+func (r *Runner) progress(rm *room, what string) *progress {
+	now := r.now()
+	return &progress{r: r, rm: rm, what: what, began: now, logged: now}
+}
+
+func (p *progress) page(n int) {
+	p.pages++
+	p.read += n
+	now := p.r.now()
+	if now.Sub(p.logged) >= progressEvery {
+		p.logged = now
+		p.r.logf("mirror: room %s: %s running %v: %d pages, %d messages read, %d applied",
+			p.rm.id, p.what, now.Sub(p.began).Round(time.Second), p.pages, p.read, p.applied)
+	}
+}
+
+func (p *progress) end(err error) {
+	took := p.r.now().Sub(p.began)
+	if took < progressEvery {
+		return
+	}
+	how := "done"
+	if err != nil {
+		how = "stopped: " + err.Error()
+	}
+	p.r.logf("mirror: room %s: %s %s after %v: %d pages, %d messages read, %d applied",
+		p.rm.id, p.what, how, took.Round(time.Second), p.pages, p.read, p.applied)
 }
 
 // reconcile is the re-check of 4.5: it reads the room's messages of the
@@ -1195,17 +1351,20 @@ func (r *Runner) reconcile(ctx context.Context, rm *room) error {
 // messages from it: the last week's after a start, or the range the owner
 // chose ("Re-check this channel"). The room's pins are compared too, and
 // each message's reactions and pin as the listing shows them.
-func (r *Runner) reconcileFrom(ctx context.Context, rm *room, from Cursor, max int) error {
+func (r *Runner) reconcileFrom(ctx context.Context, rm *room, from Cursor, max int) (err error) {
 	if r.ad.Compare(from, rm.cursor) >= 0 {
 		return nil
 	}
 	seen := map[string]Event{}
 	cur, upto := from, rm.cursor
+	p := r.progress(rm, "re-check")
+	defer func() { p.end(err) }()
 	for n := 0; ; {
 		evs, next, done, err := r.ad.History(ctx, rm.id, cur, pageSize)
 		if err != nil {
 			return err
 		}
+		p.page(len(evs))
 		past := false
 		for _, e := range evs {
 			if r.ad.Compare(Cursor(e.ID), rm.cursor) > 0 {
@@ -1389,7 +1548,7 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 		return r.commit(rm, e, row.Edited, row.Deleted, true)
 	}
 	in := app.MirrorInput{
-		Net: r.net, Mid: e.ID, Pid: r.persona(rm.ctx, e.Author), Name: authorName(e.Author),
+		Net: r.net, Mid: e.ID, Pid: r.persona(rm.callCtx(), e.Author), Name: authorName(e.Author),
 		T: e.Sent.UnixMilli(), Bot: e.Author.Bot,
 	}
 	if e.ReplyTo != "" {
@@ -1414,10 +1573,7 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 		if held, ok := r.core.MessageContent(id); ok {
 			fileLines = strings.TrimPrefix(strings.TrimPrefix(held, text), "\n")
 		} else {
-			ctx := rm.ctx
-			if ctx == nil {
-				ctx = context.Background()
-			}
+			ctx := rm.callCtx()
 			lines := r.files(ctx, rm, e)
 			// Stopped mid-download: nothing is sent and nothing committed;
 			// the next start fetches the file (review 22, F2).
@@ -1444,10 +1600,7 @@ func (r *Runner) applyMessage(rm *room, e Event) error {
 	}
 	// Reactions and a pin it had when it was listed (a catch-up).
 	if e.HasState && (len(e.Counts) > 0 || e.Pinned) {
-		ctx := rm.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
+		ctx := rm.callCtx()
 		if err := r.applyState(ctx, rm, e.ID, &MsgState{Counts: e.Counts, Pinned: e.Pinned}); err != nil {
 			r.logf("mirror: room %s: state of %s: %v", rm.id, e.ID, err)
 		}
@@ -1461,11 +1614,7 @@ func (r *Runner) openThread(rm *room) error {
 	if rm.parent == nil || rm.opened {
 		return nil
 	}
-	ctx := rm.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	th, err := r.ad.Thread(ctx, rm.id)
+	th, err := r.ad.Thread(rm.callCtx(), rm.id)
 	if err != nil {
 		return err
 	}
@@ -1691,6 +1840,77 @@ func shapeText(text string) string {
 	return s
 }
 
+// watch looks at every room each tick. A room seen catching up for
+// stuckAfter with nothing applied by its catch-up is logged with why it is
+// there (what asked for the catch-up, what the worker is doing, how many
+// catch-ups finished meanwhile, its last failure), and a catch-up that is
+// still running is stopped, to be tried again after the failure wait.
+// Then again after a wait that doubles, up to stuckLogMax.
+func (r *Runner) watch() {
+	now := r.now()
+	paused := r.paused()
+	r.mu.Lock()
+	rooms := make([]*room, 0, len(r.rooms))
+	for _, rm := range r.rooms {
+		rooms = append(rooms, rm)
+	}
+	r.mu.Unlock()
+	for _, rm := range rooms {
+		rm.mu.Lock()
+		// A failed room is still catching up (it is marked to): its
+		// failures do not start its time again.
+		if paused || !(rm.catching || rm.needCatch) {
+			rm.shownSince, rm.catchRuns, rm.stuckNext, rm.stuckEvery, rm.lastErr = time.Time{}, 0, time.Time{}, 0, ""
+			rm.mu.Unlock()
+			continue
+		}
+		if rm.shownSince.IsZero() {
+			rm.shownSince = now
+		}
+		from := stuckFrom(rm)
+		if now.Sub(from) < stuckAfter || now.Before(rm.stuckNext) {
+			rm.mu.Unlock()
+			continue
+		}
+		rm.stuckEvery = min(max(2*rm.stuckEvery, stuckAfter), stuckLogMax)
+		rm.stuckNext = now.Add(rm.stuckEvery)
+		line := fmt.Sprintf("mirror: room %s: catching up for %v with nothing applied; asked by %s; %d catch-ups finished meanwhile; now %s",
+			rm.id, now.Sub(from).Round(time.Second), orNone(rm.armedBy), rm.catchRuns, orNone(rm.phase))
+		if rm.lastErr != "" {
+			line += "; last failure: " + rm.lastErr
+		}
+		stop := rm.stepCancel
+		if !rm.catching {
+			stop = nil // waiting on a step that is not its catch-up
+		}
+		next := rm.stuckEvery
+		rm.mu.Unlock()
+		if stop != nil {
+			line += "; its catch-up is stopped and tried again"
+		}
+		r.logf("%s; the bridge is live without it; next look in %v", line, next)
+		if stop != nil {
+			stop()
+		}
+	}
+}
+
+// stuckFrom is since when the room has been catching up with nothing
+// applied by its catch-up. The caller holds rm.mu; shownSince is set.
+func stuckFrom(rm *room) time.Time {
+	if rm.progressAt.After(rm.shownSince) {
+		return rm.progressAt
+	}
+	return rm.shownSince
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "nothing known"
+	}
+	return s
+}
+
 // status is the record of 1.3, without its time.
 func (r *Runner) status() app.BridgeStatus {
 	r.mu.Lock()
@@ -1731,12 +1951,13 @@ func (r *Runner) status() app.BridgeStatus {
 			for _, t := range list {
 				rs.Last, rs.Behind, rs.Caught = max(rs.Last, t.Last), rs.Behind+t.Behind, rs.Caught+t.Caught
 				if rs.State == "live" && t.State != "live" {
-					rs.State = t.State
+					rs.State, rs.Stuck = t.State, t.Stuck
 				}
 			}
 			st.Rooms[ch] = rs
 		}
 	}()
+	now := r.now()
 	for _, rm := range rooms {
 		rm.mu.Lock()
 		rs := app.BridgeRoomStatus{State: "live", Last: rm.last, Behind: len(rm.inbox), Caught: rm.caught}
@@ -1747,6 +1968,11 @@ func (r *Runner) status() app.BridgeStatus {
 			rs.State = "waiting"
 		case rm.catching || rm.needCatch:
 			rs.State = "catching-up"
+			if !rm.shownSince.IsZero() {
+				if from := stuckFrom(rm); now.Sub(from) >= stuckAfter {
+					rs.Stuck = from.Unix()
+				}
+			}
 		}
 		rm.mu.Unlock()
 		st.Queue += rs.Behind
@@ -1757,7 +1983,9 @@ func (r *Runner) status() app.BridgeStatus {
 			continue
 		}
 		st.Rooms[rm.channel] = rs
-		if rs.State == "catching-up" && st.State == "live" {
+		// A stuck room is named on its own line, and holds nothing else:
+		// one room cannot keep the whole bridge from live.
+		if rs.State == "catching-up" && rs.Stuck == 0 && st.State == "live" {
 			st.State = "catching-up"
 		}
 	}
@@ -1779,7 +2007,7 @@ func statusSig(st app.BridgeStatus) string {
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
-		fmt.Fprintf(&b, "%s=%s,", k, st.Rooms[k].State)
+		fmt.Fprintf(&b, "%s=%s/%v,", k, st.Rooms[k].State, st.Rooms[k].Stuck > 0)
 	}
 	return b.String()
 }
