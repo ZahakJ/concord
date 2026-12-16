@@ -194,10 +194,14 @@ come from. No family in the set declares a Reserved Font Name.
     `Group.SetAdvertisedExtensions` and one line in `createUpdatePath` (a
     commit's own leaf lists it too); `Group.SetExporterPSKs` and a branch in
     `collectPSKsFromProposals` (an external pre-shared key whose value is
-    derived from the current epoch's exporter and never stored);
+    derived from the current epoch's exporter, with the added key packages
+    as context, and never stored; the same function notes what the commit
+    carried, `Group.LastCommit`);
     `Group.ProposeExporterPSK`; `JoinFacts`, set in `JoinFromWelcome`, and
     `Client.JoinGroupWith` (the caller hands over a pre-shared key for the
     welcome and sees the joined group before anything is stored);
+    `Client.ProcessCommitWith` (the caller sees a group a received commit
+    has moved before it is stored, and a refusal drops the cached group);
     `TreeLeaf.Extensions`. No cryptographic primitive is added to the
     library: ML-KEM and the seal are Concord's (`internal/pqwelcome`, Go's
     `crypto/mlkem`). Tests: `internal/crypto/mls/pq_test.go`.
