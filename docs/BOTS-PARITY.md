@@ -30,6 +30,12 @@ the agent's own socket and under the same rules as an answer at once. The agent 
 because they are the owner steering their agent, not because an agent is less
 of a member.
 
+Claiming an archived persona, confirming a claim and writing the persona's
+look onto a profile are human only as well. A confirmed claim draws the
+member's live name and picture on every row the persona wrote, so the claim
+is the person's own consent, and a bot holding the account's key must not be
+able to give it.
+
 Polls are not a call of their own: the app writes a poll as a message and a
 vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 `vote` do the same.
@@ -101,8 +107,8 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleImportStatus` | `call` |
 | `ChronicleInfo` | `call` |
 | `ChronicleLinkAttachPictures` | `call` |
-| `ChronicleLinkClaim` | `call` |
-| `ChronicleLinkConfirm` | `call` |
+| `ChronicleLinkClaim` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
+| `ChronicleLinkConfirm` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkDecline` | `call` |
 | `ChronicleLinkLookPreview` | `call` |
 | `ChronicleLinkMine` | `call` |
@@ -113,7 +119,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `MirrorAuthorsApply` | `call` |
 | `MirrorRehome` | `call` |
 | `SetMirrorAutoConfirm` | `call` |
-| `ChronicleLinkUseLook` | `call` |
+| `ChronicleLinkUseLook` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkWithdraw` | `call` |
 | `ChronicleLocatedExport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `ChronicleLocateExport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
