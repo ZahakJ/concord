@@ -117,7 +117,7 @@ type ViewEnv struct {
 	IsMember func(key []byte) bool
 	// IsBanned: banned from the guild now.
 	IsBanned func(key []byte) bool
-	// MayRemove: holds Manage Messages now and is not a marked bot.
+	// MayRemove: holds Manage Messages now (a marked bot included).
 	MayRemove func(key []byte) bool
 }
 

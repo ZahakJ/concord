@@ -19,8 +19,8 @@ import (
 const Marker = "[panel](concord://panel/v1)"
 
 // IsAnchorContent reports whether a message body makes its row a panel anchor:
-// it ends with exactly the marker. Deletion and the bot mark are the caller's
-// to check; they are not in the body.
+// it ends with exactly the marker. Deletion and the signature are the
+// caller's to check; they are not in the body.
 func IsAnchorContent(content string) bool {
 	return strings.HasSuffix(content, Marker)
 }

@@ -2498,6 +2498,9 @@ func (s *Service) PinMessage(channelID, targetID string, sendID ...string) error
 	if !s.mayPin(guildID, s.id.Fingerprint()) {
 		return fmt.Errorf("app: you need the Manage messages permission to pin")
 	}
+	if err := s.botPanelSkewRefusal(targetID); err != nil {
+		return err
+	}
 	return s.sendActionOnce(channelID, "pin", "pin", targetID, "", oneID(sendID))
 }
 
@@ -2513,10 +2516,6 @@ func (s *Service) applyPin(actionID, targetID string, bySender []byte, channelID
 	guildID := s.channelToGuild[channelID]
 	s.mu.RUnlock()
 	if !s.mayPin(guildID, accountFingerprintOf(bySender)) {
-		return nil
-	}
-	// A marked bot neither attaches nor detaches a panel (panels.go).
-	if s.panelTargetGuarded(guildID, targetID, bySender) {
 		return nil
 	}
 	_, applied, err := s.store.TogglePinnedOnce(actionKey(bySender, actionID), targetID)
@@ -2561,6 +2560,9 @@ func (s *Service) DeleteMessage(channelID, targetID string) error {
 		if m, ok, err := s.store.MessageByID(targetID); err == nil && ok && !bytes.Equal(m.Sender, s.PublicKey()) {
 			return fmt.Errorf("app: in a direct message you can delete only your own messages")
 		}
+	}
+	if err := s.botPanelSkewRefusal(targetID); err != nil {
+		return err
 	}
 	_, err := s.send(channelID, "deleted", "delete", targetID)
 	return err
@@ -2660,10 +2662,6 @@ func (s *Service) applyDelete(targetID string, bySender []byte, channelID string
 	s.mu.RUnlock()
 	if signed && guildID != "" && !s.noModerators(guildID) {
 		force = s.memberHasPerm(guildID, accountFingerprintOf(bySender), PermManageMessages)
-	}
-	// A marked bot does not remove a panel, whatever roles it holds (panels.go).
-	if s.panelTargetGuarded(guildID, targetID, bySender) {
-		return
 	}
 	deleted, ok, err := s.store.MarkDeleted(targetID, bySender, force)
 	if err != nil || !ok {

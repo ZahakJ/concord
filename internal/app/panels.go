@@ -107,10 +107,11 @@ func (c *panelCounters) add(limited, refused, stored, ignored int) {
 }
 
 // panelAnchor returns the owner of the panel panelID in channelID: the
-// anchor's sender, when this device holds the anchor live in that channel,
-// it is an ordinary message ending in the marker, and its author is not a
-// marked bot (§2, §7).
-func (s *Service) panelAnchor(guildID, channelID, panelID string) ([]byte, bool) {
+// anchor's sender, when this device holds the anchor live in that channel and
+// it is an ordinary message ending in the marker (§2). A marked bot's anchor
+// is a panel like anyone's: a bot is held to the roles it has (§7). Who may
+// post the anchor at all is the live lane's send gate, as for any message.
+func (s *Service) panelAnchor(_, channelID, panelID string) ([]byte, bool) {
 	m, ok, err := s.store.MessageByID(panelID)
 	if err != nil || !ok || m.ChannelID != channelID {
 		return nil, false
@@ -118,15 +119,12 @@ func (s *Service) panelAnchor(guildID, channelID, panelID string) ([]byte, bool)
 	if !isPanelAnchorRow(m) {
 		return nil, false
 	}
-	if s.IsMarkedBot(guildID, accountFingerprintOf(m.Sender)) {
-		return nil, false
-	}
 	return m.Sender, true
 }
 
 // isPanelAnchorRow: a live ordinary message whose body ends in the marker,
 // by an account key, and proven: an unsigned row can arrive by sync from any
-// member under anyone's name, and must not make a panel in that name. The bot mark is governance, asked by the caller.
+// member under anyone's name, and must not make a panel in that name.
 func isPanelAnchorRow(m domain.Message) bool {
 	return !m.Deleted && !m.Unverified && m.Kind == "" && len(m.Sender) == 32 && panel.IsAnchorContent(m.Content)
 }
@@ -145,11 +143,10 @@ func (s *Service) panelConfig(panelID string, owner []byte) *panel.Config {
 	return cfg
 }
 
-// panelMayRemove: the key holds Manage Messages in the guild now and is not
-// a marked bot (§4, §7).
+// panelMayRemove: the key holds Manage Messages in the guild now (§4). A
+// marked bot is asked the same question as a person (§7).
 func (s *Service) panelMayRemove(guildID string, key []byte) bool {
-	fpr := identity.FingerprintOf(key)
-	return s.memberHasPerm(guildID, fpr, PermManageMessages) && !s.IsMarkedBot(guildID, fpr)
+	return s.memberHasPerm(guildID, identity.FingerprintOf(key), PermManageMessages)
 }
 
 func (s *Service) panelIsMember(guildID string, key []byte) bool {
@@ -493,18 +490,40 @@ func (s *Service) writePanelCell(channelID, panelID string, slot uint16, kind st
 	return c, nil
 }
 
-// panelTargetGuarded reports whether target is a panel anchor that a marked
-// bot may not pin, unpin or delete (§7). A bot's own marker message is not a
-// panel, so it stays the bot's to delete.
-func (s *Service) panelTargetGuarded(guildID, targetID string, actor []byte) bool {
-	if guildID == "" || !s.IsMarkedBot(guildID, accountFingerprintOf(actor)) {
-		return false
-	}
+// errBotPanelSkew is the honest bot's refusal while builds that refuse it are
+// still peers (§7, §10).
+var errBotPanelSkew = errors.New("app: a bot does not yet pin, unpin or delete a panel another account made: " +
+	"Concord 0.69.16 and older refuse it, and a pin is a toggle, so the guild would disagree about the channel")
+
+// botPanelSkewRefusal is checked by this device before it sends a pin, unpin
+// or delete (§7, §10). Receivers on this build judge a marked bot's pin and
+// delete by its roles alone, like a person's. Receivers on 0.69.16 and older
+// refuse them when the target is a panel anchor whose author is not a marked
+// bot. A pin is a toggle, so a pin that some devices apply and others refuse
+// leaves the guild disagreeing about the pinned state until the next toggle
+// inverts it, and a delete that some devices refuse leaves a panel standing
+// on them. So an honest marked bot does not send either while those builds
+// may still be peers. Its own panel is not held back: old builds see a bot's
+// anchor as an ordinary message, which its author may pin and delete there
+// too. Lifting this later is a change to senders only.
+//
+// The row is judged in the guild its own channel belongs to, not the one the
+// caller names, so naming another channel does not step around it.
+func (s *Service) botPanelSkewRefusal(targetID string) error {
 	m, ok, err := s.store.MessageByID(targetID)
 	if err != nil || !ok || !isPanelAnchorRow(m) {
-		return false
+		return nil
 	}
-	return !s.IsMarkedBot(guildID, accountFingerprintOf(m.Sender))
+	s.mu.RLock()
+	guildID := s.channelToGuild[m.ChannelID]
+	s.mu.RUnlock()
+	if guildID == "" || !s.IsMarkedBot(guildID, s.id.Fingerprint()) {
+		return nil
+	}
+	if s.IsMarkedBot(guildID, accountFingerprintOf(m.Sender)) {
+		return nil
+	}
+	return errBotPanelSkew
 }
 
 // PanelView is what panel panelID in channelID shows on this device (§4): a

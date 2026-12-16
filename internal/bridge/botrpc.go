@@ -38,7 +38,7 @@ const (
 	whyLock     = "unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE"
 	whyIdentity = "identity setup, export, recovery and wiping; the operator does these on the data directory"
 	whyPage     = "the app page's own storage and keys"
-	whyPanels   = "panels are created, configured, attached and removed by a person"
+	whyPanels   = "a bot makes a panel with PanelCreate, so that text it relays never makes one"
 	whyLink     = "linking and unlinking this account's devices; one bot is one device"
 	whyJoinLink = "a join link the operating system opened on this device; a bot joins with the code itself"
 	whyNet      = "network settings; the operator sets CONCORD_BOOTSTRAP and the config files"
@@ -58,9 +58,6 @@ const (
 var humanOnly = map[string]string{
 	"SetBotAccess":              whyBots,
 	"BotInviteCode":             whyBots,
-	"PanelCreate":               whyPanels,
-	"PanelConfigure":            whyPanels,
-	"PanelRemoveItem":           whyPanels,
 	"DiscordHostStatus":         whyDiscord,
 	"DiscordHostBegin":          whyDiscord,
 	"DiscordHostCheck":          whyDiscord,
@@ -221,7 +218,7 @@ func init() {
 		"MessagesBefore", "MessageVersions", "MuteMember", "NetworkStats",
 		"NetworkStatus", "NewDMInvite", "NotesDM", "Nudge", "OpenEventGuests",
 		"PauseLargeFile", "PersonalInviteDecline", "PersonalInviteDismiss",
-		"PersonalInvites", "Panel", "PanelAddItem", "PanelItemVersions", "PanelUpdateItem", "ChannelPanels", "PinMessage", "PostStory", "PropsTally", "PurgeMessages",
+		"PersonalInvites", "Panel", "PanelAddItem", "PanelConfigure", "PanelCreate", "PanelItemVersions", "PanelRemoveItem", "PanelUpdateItem", "ChannelPanels", "PinMessage", "PostStory", "PropsTally", "PurgeMessages",
 		"ReachabilityStatus", "ReadmitMember", "ReadReceiptsEnabled", "ReadState", "RecheckBridgeRoom",
 		"Receipts", "RecentMedia", "ReleaseMailboxRecord", "RemoveCustomEmoji",
 		"RemovedMembers", "RemoveGuildGif", "RemoveLargeFile", "RemoveMember",

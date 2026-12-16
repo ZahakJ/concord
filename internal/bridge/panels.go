@@ -112,29 +112,22 @@ func (b *Bridge) PanelItemVersions(channelID, panelID, author string, slot int) 
 	return svc.PanelItemVersions(channelID, panelID, author, slot)
 }
 
-// botAnchorRefusal: a bot does not pin, unpin or delete a panel anchor, and
-// does not make one (§7). Receivers refuse a marked bot's too; this stops an
-// honest binary first, marked or not.
+// botAnchorRefusal: no argument of a bot's call may end in a panel's marker
+// (§7). An anchor is any message whose text ends in it, so a bot's
+// SendMessage, EditMessage or ScheduleSend with that text would make a panel
+// in the bot's name. A bot that relays someone else's words must not do that
+// by accident, and one that means to has PanelCreate, which also writes the
+// config. This is not a permission: PanelCreate is open to a bot, under the
+// roles it holds, as it is to a person.
 //
-// Making one needs no panel call: an anchor is any message whose text ends in
-// the marker, so a bot's SendMessage or EditMessage with that text would be
-// PanelCreate by another name. No argument of a bot's call may end in it.
+// Pin, unpin and delete of a panel anchor are judged by the core
+// (Service.botPanelSkewRefusal), not here.
 func (b *Bridge) botAnchorRefusal(method string, pos []json.RawMessage) error {
 	for _, a := range pos {
 		var text string
 		if json.Unmarshal(a, &text) == nil && panel.IsAnchorContent(text) {
 			return fmt.Errorf("%s is not open to bots with a panel's marker: %s", method, whyPanels)
 		}
-	}
-	if method != "PinMessage" && method != "DeleteMessage" {
-		return nil
-	}
-	svc, err := b.service()
-	if err != nil {
-		return nil
-	}
-	if svc.IsPanelAnchor(argStr(pos, 0), argStr(pos, 1)) {
-		return fmt.Errorf("%s is not open to bots on a panel: %s", method, whyPanels)
 	}
 	return nil
 }

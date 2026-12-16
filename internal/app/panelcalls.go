@@ -287,20 +287,18 @@ type PanelWriter struct {
 
 // PanelCreate posts a panel's anchor in a channel and writes its first
 // config, and returns the panel's id. The anchor is an ordinary message: its
-// text is what a build without panels shows.
+// text is what a build without panels shows. It needs what posting in the
+// channel needs, of a person and of a marked bot alike (§4, §7); SendMessage
+// asks it here and the live lane asks it on every receiver.
 func (s *Service) PanelCreate(channelID, title string) (string, error) {
 	s.panelOut.write.Lock()
 	defer s.panelOut.write.Unlock()
-	guildID, err := s.panelGuildOf(channelID)
-	if err != nil {
+	if _, err := s.panelGuildOf(channelID); err != nil {
 		return "", err
 	}
 	title = panel.Clean(title, panel.MaxTitle)
 	if title == "" {
 		title = "Projects"
-	}
-	if s.IsMarkedBot(guildID, s.id.Fingerprint()) {
-		return "", fmt.Errorf("app: a bot cannot create a panel")
 	}
 	text := "Panel: " + strings.TrimSuffix(title, ".") + ". Shown live in a newer Concord.\n" + panel.Marker
 	m, err := s.SendMessage(channelID, text, "", "")
@@ -477,7 +475,7 @@ func (s *Service) PanelUpdateItem(channelID, panelID string, slot int, it panel.
 
 // PanelRemoveItem hides another author's item: an entry in this account's
 // own removal list at the revision held now. The owner may, and anyone
-// holding Manage Messages who is not a marked bot. author is the writer's key
+// holding Manage Messages, a marked bot included. author is the writer's key
 // in base64, as Panel returns it, or its fingerprint.
 func (s *Service) PanelRemoveItem(channelID, panelID, author string, slot int) error {
 	s.panelOut.write.Lock()
