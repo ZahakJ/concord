@@ -186,3 +186,51 @@ export function takeFirstItem(panelId, inline) {
   addFirst = null;
   return true;
 }
+
+// ---- the picture behind a row ---------------------------------------------
+//
+// A row's link may point at a message (concord://msg/<channel>/<message>).
+// The row's detail shows the first pictures that message carries, so "the
+// fix" can be looked at where the item is tracked. Nothing is added to the
+// item: the pictures are the linked message's own attachments, read from this
+// device's copy of it.
+
+// How many of the linked message's pictures the detail shows.
+export const MAX_LINK_PICTURES = 2;
+
+// How far back the detail looks for the linked message when it is not in the
+// newest page: this many older pages, of this size.
+export const LINK_LOOKBACK_PAGES = 4;
+export const LINK_PAGE = 100;
+
+// linkedPictures decides what the detail shows for a linked message.
+//   known   whether this account holds the link's channel at all
+//   found   whether the message was found on this device
+//   msg     the message, when found
+//   images  its image tokens (lib/attachments.js parseAttachTokens)
+// Returns { state, images, note }. state is "pictures", "none" (found, no
+// pictures: nothing to say), or one of the quiet cases, each with its own
+// sentence: "noaccess", "missing", "deleted".
+export function linkedPictures({ known, found, msg, images }) {
+  if (!known) return { state: "noaccess", images: [], note: "The linked message is in a channel you are not in." };
+  if (!found || !msg) return { state: "missing", images: [], note: "The linked message is not on this device yet." };
+  if (msg.deleted) return { state: "deleted", images: [], note: "The linked message was deleted." };
+  const shown = (images || []).filter((t) => t && t.blobId).slice(0, MAX_LINK_PICTURES);
+  if (!shown.length) return { state: "none", images: [], note: "" };
+  return { state: "pictures", images: shown, note: "", more: Math.max(0, (images || []).length - shown.length) };
+}
+
+// shippedLine is the header's summary in words: "2 of 8 shipped". An empty
+// panel says nothing here; its body does.
+export function shippedLine(counts) {
+  const total = counts?.total || 0;
+  if (!total) return "";
+  return `${counts.shipped || 0} of ${total} shipped`;
+}
+
+// countsTitle spells the counts out for a tooltip: "3 asked · 2 building".
+export function countsTitle(counts) {
+  const parts = [];
+  for (const k of [...STATUSES, "other"]) if (counts?.[k]) parts.push(`${counts[k]} ${STATUS_LABEL[k].toLowerCase()}`);
+  return parts.join(" · ");
+}

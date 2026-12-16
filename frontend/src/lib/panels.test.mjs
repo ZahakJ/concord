@@ -1,7 +1,7 @@
 // panels.test.mjs — the status panel card's pure half: grouping, release
 // order, ETA wording, string cleaning, links and the anchor test.
 import assert from "node:assert/strict";
-import { groupItems, statusCounts, compareRelease, formatEta, cleanText, panelLink, isPanelAnchor, PANEL_MARKER, ago, mayCreatePanel, mayPinPanel, requestFirstItem, takeFirstItem, onFirstItem } from "./panels.js";
+import { groupItems, statusCounts, compareRelease, formatEta, cleanText, panelLink, isPanelAnchor, PANEL_MARKER, ago, mayCreatePanel, mayPinPanel, requestFirstItem, takeFirstItem, onFirstItem, linkedPictures, shippedLine, countsTitle, MAX_LINK_PICTURES } from "./panels.js";
 
 const it = (t, st, extra = {}) => ({ author: extra.author || "A", slot: extra.slot || 16, item: { t, st, ...extra.item } });
 
@@ -110,5 +110,33 @@ requestFirstItem("p3", false);
 offFirst();
 assert.equal(heard, "p3", "a card already loaded hears the hand-off");
 assert.equal(takeFirstItem("p3", true), true);
+
+// The pictures behind a row's message link, and the quiet cases.
+{
+  const imgs = [{ blobId: "a" }, { blobId: "b" }, { blobId: "c" }];
+  const ok = linkedPictures({ known: true, found: true, msg: { id: "m" }, images: imgs });
+  assert.equal(ok.state, "pictures");
+  assert.deepEqual(ok.images.map((t) => t.blobId), ["a", "b"], "the first two");
+  assert.equal(ok.images.length, MAX_LINK_PICTURES);
+  assert.equal(ok.more, 1);
+  assert.equal(linkedPictures({ known: true, found: true, msg: { id: "m" }, images: [] }).state, "none");
+  assert.equal(linkedPictures({ known: true, found: true, msg: { id: "m" }, images: [] }).note, "", "a message with no pictures says nothing");
+  assert.equal(linkedPictures({ known: false, found: false }).state, "noaccess");
+  assert.equal(linkedPictures({ known: true, found: false }).state, "missing");
+  assert.equal(linkedPictures({ known: true, found: true, msg: { id: "m", deleted: true }, images: imgs }).state, "deleted");
+  assert.deepEqual(linkedPictures({ known: true, found: true, msg: { id: "m", deleted: true }, images: imgs }).images, [], "a deleted message shows no pictures");
+  for (const st of ["noaccess", "missing", "deleted"]) {
+    const r = linkedPictures({ known: st !== "noaccess", found: st === "deleted", msg: st === "deleted" ? { deleted: true } : null });
+    assert.equal(r.state, st);
+    assert.ok(r.note && !/error|fail/i.test(r.note), "a quiet sentence, not an error");
+  }
+}
+
+// The header's summary in words.
+assert.equal(shippedLine({ total: 0 }), "", "an empty panel leaves it to the body");
+assert.equal(shippedLine({ total: 8, shipped: 2 }), "2 of 8 shipped");
+assert.equal(shippedLine({ total: 3 }), "0 of 3 shipped");
+assert.equal(countsTitle({ asked: 3, building: 2, review: 0, shipped: 2, other: 1, total: 8 }), "3 asked · 2 building · 2 shipped · 1 other");
+assert.equal(countsTitle(null), "");
 
 console.log("panels: ok");
