@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -373,9 +374,10 @@ func TestPanelAuthorityAtRender(t *testing.T) {
 	}
 	waitTitles(t, svcs, ch, anchorID, "a2|b1", "a demoted moderator's removal lapses")
 
-	// b, a moderator again and now a marked bot: its removals are ignored,
-	// its anchor is not a panel, and receivers refuse its pin and delete of
-	// the owner's anchor.
+	// b, a moderator again and now a marked bot: held to its roles as a
+	// person is (§7). Its removal is honoured on every node, its anchor is a
+	// panel, and its own device holds back a pin or delete of the owner's
+	// anchor while older builds would refuse it (§10).
 	if err := owner.AssignRole(gid, bFpr, role, true); err != nil {
 		t.Fatal(err)
 	}
@@ -391,28 +393,25 @@ func TestPanelAuthorityAtRender(t *testing.T) {
 	if _, err := b.writePanelCell(ch, anchorID, 1, panel.KindRm, rmBody(panel.Removal{A: a.PublicKey(), S: 17, R: 1})); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.PinMessage(ch, anchorID); err != nil {
-		t.Fatal(err)
+	waitTitles(t, svcs, ch, anchorID, "b1", "a moderator bot's removal")
+	if err := b.PinMessage(ch, anchorID); !errors.Is(err, errBotPanelSkew) {
+		t.Fatalf("a bot's pin of the owner's anchor: %v", err)
 	}
-	if err := b.DeleteMessage(ch, anchorID); err != nil {
-		t.Fatal(err)
+	if err := b.DeleteMessage(ch, anchorID); !errors.Is(err, errBotPanelSkew) {
+		t.Fatalf("a bot's delete of the owner's anchor: %v", err)
 	}
 	botAnchor, err := b.SendMessage(ch, panelAnchorText, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 30*time.Second, func() bool { _, ok, _ := owner.store.MessageByID(botAnchor.ID); return ok }, "the bot's message never arrived")
-	time.Sleep(3 * time.Second)
+	for _, s := range []*Service{owner, a} {
+		s := s
+		waitUntil(t, 30*time.Second, func() bool { _, ok, _ := s.PanelView(ch, botAnchor.ID); return ok }, "a bot's anchor is not a panel")
+	}
 	for i, s := range []*Service{owner, a} {
 		row, _, _ := s.store.MessageByID(anchorID)
 		if row.Deleted || row.Pinned {
-			t.Errorf("node %d: a bot's delete or pin of the anchor was applied (deleted=%v pinned=%v)", i, row.Deleted, row.Pinned)
-		}
-		if got := titles(t, s, ch, anchorID); got != "a2|b1" {
-			t.Errorf("node %d: a bot's removal was honoured: %q", i, got)
-		}
-		if _, ok, _ := s.PanelView(ch, botAnchor.ID); ok {
-			t.Errorf("node %d: a bot's anchor is a panel", i)
+			t.Errorf("node %d: the owner's anchor changed (deleted=%v pinned=%v)", i, row.Deleted, row.Pinned)
 		}
 	}
 

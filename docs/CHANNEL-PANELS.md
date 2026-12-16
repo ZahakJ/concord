@@ -109,8 +109,8 @@ Panel: Projects. Shown live in a newer Concord.
 ```
 
 A row is a panel anchor when its content ends with exactly that marker, the
-row is not deleted, and its author is not marked as a bot (§7). The marker
-carries no data. The text before it is free and is what an older build
+row is not deleted, and the row is signed by its author. Who wrote it, person
+or marked bot, does not matter (§7). The marker carries no data. The text before it is free and is what an older build
 displays.
 
 Because the anchor is a message, a panel inherits without new code:
@@ -287,13 +287,13 @@ else will, but that check is a courtesy.
 
 | Act | Who | The check, on every receiver |
 |---|---|---|
-| Create a panel | any member who may post in the channel, not a marked bot | the anchor is an ordinary message through the live gates; a bot-marked author's anchor is not a panel |
-| Attach or detach (sticky) | Manage Messages; anyone in a DM | `applyPin` → `mayPin`, unchanged, plus: refused from a bot-marked account when the target is an anchor |
+| Create a panel | any member who may post in the channel, a marked bot included | the anchor is an ordinary message through the live gates |
+| Attach or detach (sticky) | Manage Messages; anyone in a DM | `applyPin` → `mayPin`, unchanged |
 | Change settings, list or unlist writers | the owner | the config is honoured only in the register (panel, anchor's `Sender`, 0); the signature is the check |
 | Add or change an item | its author, if the config admits them | the cell's signature against the key in the register's name |
 | Change someone else's item | nobody | there is no register two keys can write |
-| Remove someone else's item | the owner, or Manage Messages | an `rm` entry, honoured at render from the owner's key or from an account that holds Manage Messages now and is not a marked bot |
-| Remove the panel | the owner, or Manage Messages | `applyDelete`, unchanged, plus: refused from a bot-marked account when the target is an anchor. Cells go in the same transaction |
+| Remove someone else's item | the owner, or Manage Messages | an `rm` entry, honoured at render from the owner's key or from an account that holds Manage Messages now |
+| Remove the panel | the owner, or Manage Messages | `applyDelete`, unchanged. Cells go in the same transaction |
 
 Three choices here need their reasons.
 
@@ -324,9 +324,8 @@ drops an entry once the register has moved past it, so the list stays short.
 time, it would split the fold: two devices receiving the same removal a day
 apart could answer differently and remember their answers. Asked at render
 time it is a function of the governance log, which every device folds to the
-same state (DESIGN §7.4). The same goes for the two other governance
-questions rendering asks: an author whom the guild has banned is not shown,
-and a marked bot's anchors and removals are not honoured.
+same state (DESIGN §7.4). The same goes for the other governance question
+rendering asks: an author whom the guild has banned is not shown.
 
 Admission on the live lane additionally applies the gates every action
 already passes in `deliverMessageAs`: the sending leaf is a member, not
@@ -477,41 +476,62 @@ unlisted an author stops their cells from spreading.
 A bot is an account the guild's owner has marked with a `bot_mark` op. The
 mark is owner-signed governance state, so every device agrees on it.
 
-On every receiver, a marked bot:
+For panels a marked bot is held to exactly the role permissions a person
+with the same roles has. Every row of the table in §4 applies to it
+unchanged, on its own device and on every receiver:
 
-- may write cells in its own registers, when the config admits it;
-- is never a panel's owner: an anchor it posts is an ordinary message;
-- has no `rm` list: one it writes is ignored;
-- cannot pin, unpin or delete a panel anchor, whatever roles it holds.
+- it creates a panel where it may post, and owns the panels it creates:
+  it configures them, lists and unlists writers and removes items from them;
+- it writes cells only in its own registers, when the config admits it, and
+  within the same slot ranges as anyone (§8): 256 as an owner, its quota as a
+  listed writer, 16 in an open panel;
+- its `rm` list is honoured while it holds Manage Messages, and lapses on
+  every device when it loses it, as a demoted moderator's does;
+- it pins, unpins and deletes an anchor under `mayPin` and the delete rule,
+  like any member. Its own device holds back one case while older builds are
+  peers; see below and §10.
 
-A bot that the owner has not marked is, to every device, a member, and has
-what a member with its roles has. That is the same statement `bot_mark`
-already makes about restricted channels, and the remedy is the same: mark it.
+The owner keeps control in the usual ways: take away the role (posting in
+the channel, Manage Messages), unlist the bot from a panel, unmark, kick or
+ban it. A banned owner's panel is drawn as its anchor text on every device.
 
-**The calls.** Two are open to bots in phase 1, and one more in phase 2:
+Until builds after 0.69.16 the rule was the opposite: creating,
+configuring, attaching and removing were human only, and receivers refused
+a marked bot's anchor, `rm` list, pin and delete of an anchor. The owner
+reversed it: bots act like members in every channel, with exceptions only
+where an act belongs to the person rather than to the account (steering an
+agent, giving consent, deciding what bots may read). A panel is not one of
+those, and an admin bot that could delete any message but not post a status
+board was an exception without a reason.
 
-| Call | Does |
-|---|---|
-| `PanelAddItem(channelID, panelID, item)` | writes the item to the bot's lowest free slot; returns the slot |
-| `PanelUpdateItem(channelID, panelID, slot, item)` | rewrites the bot's own slot at the next revision; an empty item clears the slot |
-| `PanelPush(channelID, panelID, slot, data)` (phase 2) | writes a data cell to the bot's own slot |
+**Why roles and not a separate bot rule.** Chat platforms that host bots
+mostly put a bot through the same permission system as a person: a bot
+account holds roles, a channel's overrides apply to it as to anyone, and an
+administrator grants it exactly what its job needs. Where they have
+bot-only rules, they are about what an automated client may *be* (how it
+authenticates, what events it receives), not about which ordinary acts it
+may do. A second, bot-only list of acts is a parallel permission system that
+the owner cannot see in the roles screen and that drifts from it. Concord
+already has the bot mark for the few things that are bot-specific (who may
+read a restricted channel, BOT-ACCESS.md); panels need none of it.
 
-Clearing its own slot is allowed because a tracker that runs for months must
-be able to retire items, and a slot is the bot's own. Everything else is
-**human only** in `internal/bridge/botrpc.go` and in `docs/BOTS-PARITY.md`,
-with the reason "panels are created, configured, attached and removed by a
-person": `PanelCreate`, `PanelConfigure`, `PanelRemoveItem`, `PanelDelete`.
-`PinMessage` and `DeleteMessage` stay open to bots and gain one refusal: the
-target is a panel anchor. The read calls (`Panel`, `PanelItemVersions`) are
-open.
+**The calls.** All of them are open to a bot in `internal/bridge/botrpc.go`
+and `docs/BOTS-PARITY.md`, and each runs the same checks as the app's own
+button: `PanelCreate`, `PanelConfigure`, `PanelAddItem`, `PanelUpdateItem`,
+`PanelRemoveItem`, `Panel`, `PanelItemVersions`, `ChannelPanels`, and
+`PanelPush` in phase 2. The two that remain specific to bots are not
+permissions:
 
-The bot mark is asked when a pin or delete arrives, and the answer is
-recorded: a device that has not folded the mark yet applies a marked bot's
-delete of an anchor, and if that device is a sync host its tombstone spreads.
-That is the standing of `mayPin` and of every delete, not something panels add.
+- No argument of a bot's call may end in the panel marker (the bridge,
+  `botAnchorRefusal`). A bot that relays other people's text must not make a
+  panel in its own name by accident, and one that means to calls
+  `PanelCreate`, which also writes the config.
+- A marked bot's own device does not send a pin, unpin or delete of a panel
+  anchor that another account made (`botPanelSkewRefusal`, §10). It may do
+  all three to its own panels.
 
-The bridge refusals stop an honest binary. A modified one is stopped by the
-receivers, which is where the table at the top of this section is enforced.
+The bridge and core refusals stop an honest binary. A modified one is
+stopped by the receivers, which judge it by its roles.
 
 **The Workshop tracker.** The owner creates the panel in `#requests`, lists
 each bot that reports there with a slot quota (Jabir with 128, say) and pins
@@ -582,8 +602,8 @@ Written as the earlier reviews were: what holds, then what is left.
   are followed only by a tap.
 - *Inject markup or style.* Bodies are parsed into typed fields and drawn as
   text; colours come from the client's own tokens.
-- *As a bot: create, attach, detach or remove a panel, or hide anyone's
-  item.* Refused by every receiver from a marked account.
+- *As a bot, do more than its roles allow.* A marked bot is judged by every
+  receiver exactly as a member with the same roles.
 
 **Can, and what bounds it**
 
@@ -641,6 +661,49 @@ message that every edit rewrites would cost more than it gives.
 Within builds that have panels, forward compatibility is the admission rule:
 unknown kinds and unknown fields are stored and served, and drawn as a
 placeholder that says the widget needs a newer build.
+
+**Bots under their roles, and builds 0.65.0 to 0.69.16.** Those builds
+apply the earlier bot rule (§7): a marked bot's anchor is not a panel, its
+`rm` list is not honoured, and its pin or delete of a person's anchor is
+refused. Beside a newer build, a member on one of them sees:
+
+- *A panel a bot made:* the anchor as an ordinary message, the text the bot's
+  client wrote, "Panel: Projects. Shown live in a newer Concord.", ending in
+  the marker. If the anchor is pinned, the row shows the one-line pinned
+  reference that build draws for any pinned anchor, nothing is drawn at the
+  top of the channel, because that build's core lists no such panel, and the
+  Pins list leaves it out as it leaves out every anchor. No error, and
+  nothing stored differs.
+- *The bot's cells:* dropped on arrival, counted as refused, never stored as
+  rows. On updating, the device holds the anchor, so panel sync asks peers for
+  the cells and the panel appears. Nothing on the old device has to be undone.
+- *A moderator bot's removal in a person's panel:* not stored there, since
+  that build's admission asks the old question, so the item stays visible on
+  that device. After updating, panel sync brings the removal cell and render
+  honours it. Nothing has to be undone.
+- *Pin, unpin or delete by the bot of its own panel:* to that build it is an
+  ordinary message, pinned under Manage Messages and deleted by its author,
+  exactly as newer builds judge it.
+
+The one act that would leave stored state disagreeing is a marked bot's pin,
+unpin or delete of an anchor a person made. Older builds refuse it and
+record nothing; newer ones apply it. A pin is a toggle, so the pinned state
+would differ and the next toggle would invert it on both sides; a delete
+would leave the panel standing on older devices until a sync host brings
+the tombstone. Rather than split the guild, a marked bot's own core refuses
+to send those three acts (`botPanelSkewRefusal`), with an error that says
+why. Receivers on newer builds already accept them under the bot's roles,
+so lifting the hold later changes senders only, and creates no new skew
+between newer builds. A modified bot that sends them anyway splits only the
+older devices from the newer, which is what a moderator bot with a modified
+client could do with any message before.
+
+There is no guard on creation. A bot's panel on an older build is an
+ordinary message whose text says what it is, and creation forks nothing.
+A guard would have to know which members still run older builds, and the
+only signal a device has is the hello capabilities of the peers seen in
+this run, which misses everyone offline. The cost of an unguarded panel is
+one message that reads as a sentence until the member updates.
 
 ---
 
@@ -985,8 +1048,8 @@ bans, bot marks.
 Tests: two members writing different items at once both appear on a third;
 a removal by the owner hides the item on every node, and a removal by a
 demoted moderator stops hiding it on every node with no further message; a
-marked bot's anchor is not a panel, its `rm` list is ignored, and its pin
-and delete of an anchor are refused by receivers; unlisting hides an
+marked bot's anchor is a panel and its `rm` list is honoured while it holds
+Manage Messages; unlisting hides an
 author's items everywhere; the view is identical on a node that watched
 live and one that joined afterwards and synced from an ordinary member.
 
@@ -999,9 +1062,12 @@ build in the exchange is unaffected.
 **6. Calls and bots.** `PanelCreate`, `PanelConfigure`, `PanelAddItem`,
 `PanelUpdateItem`, `PanelRemoveItem`, `Panel`, `PanelItemVersions`; the
 bridge table and `BOTS-PARITY.md`.
-Tests: the parity tests pass with the four human-only calls listed; a bot is
-refused `PanelCreate` and `PanelRemoveItem` at the bridge; `DeleteMessage`
-and `PinMessage` on an anchor are refused to a bot; the sender rate limit
+Tests: the parity tests pass with every panel call open to bots; a bot with
+the right to post creates, configures and removes, and other members' nodes
+accept it; a bot without it is refused at its device and on every receiver,
+a forged anchor and config included; its slots stay within the quota; its
+own device refuses `DeleteMessage` and `PinMessage` on another account's
+anchor (§10); the sender rate limit
 answers with an error rather than sending; a full write of a hundred items
 lands on a peer.
 
@@ -1052,7 +1118,7 @@ panels better for Concord in general.
 |---|---|---|
 | Writers may add and change only their own items, enforced by a per-item signature every receiver checks | **Adopt** | It is the design's central rule (§4): single-writer registers remove the need for any merge and make authority a signature check that survives sync. Adopted for people as well as bots. |
 | The owner or an administrator may remove any item and may not edit it | **Adopt** | Falls out of the same rule; removal is a list in the remover's own register (§4). |
-| Bots get only add and update; creating and deleting panels is human only | **Adopt**, with one reading | Enforced on receivers from the bot mark (§7). A bot may also clear its own slot, since a long-running tracker has to retire items. |
+| Bots get only add and update; creating and deleting panels is human only | **Adopted, then reversed** | Built that way in phase 1 and enforced on receivers from the bot mark. Reversed by the owner after 0.69.16: a bot is held to its roles as a person is (§7), and the skew with older builds is handled in §10. |
 | A different field list: id, ask, requested-by, assignee, result link | **Adapt** | The fields are the owner's: title, status, owner, target release, ETA, link. "Ask" is the title, "assignee" the owner, "result link" the link, and the id is the register. Requested-by is left out of version 1; unknown fields are preserved, so it can be added without a protocol change. |
 | A different status vocabulary: waiting, building, live, done | **Reject** | The owner's asked, building, review, shipped fits a release tracker, and one fixed vocabulary keeps the progress strip and grouping meaningful. An unknown status is shown, not dropped, so a later per-panel vocabulary stays possible. |
 | Approval requires a human tap | **Reject for now** | A panel records state; it does not gate anything. Where a status must be set by a person, that person's key should own the item, which the design already allows. |
@@ -1083,8 +1149,9 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
 - **Slot 1 is admitted** from the owner, or from an account that holds Manage
   Messages now and is not a marked bot. Rendering asks again. A cell refused
   because the mark or the role had not arrived yet is brought later by sync.
+  (The bot exception is gone after 0.69.16; see "Bots under their roles".)
 - **The bot mark is also asked at admission:** no cell is stored for an anchor
-  whose author is a marked bot. Rendering asks again.
+  whose author is a marked bot. Rendering asks again. (Gone after 0.69.16.)
 - **An author keeps its own cells** in data slots (16–271) even when the
   config its device holds does not admit them yet. Rendering shows them only
   once a config admits them, and a responder serves only what it would admit,
@@ -1194,7 +1261,8 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
   the store. A write at the last revision is an error rather than a wrap.
 - **Bots** are refused `PanelCreate`, `PanelConfigure` and `PanelRemoveItem`
   at the bridge, and `PinMessage` and `DeleteMessage` when the target is an
-  anchor this device draws (`IsPanelAnchor`).
+  anchor this device draws (`IsPanelAnchor`). (Replaced after 0.69.16; see
+  "Bots under their roles".)
 - **The card, slice 7** (`PanelCard.svelte`, `PanelStrip.svelte`,
   `lib/panels.js`). Built to §14 with three changes the app's design rules
   require: labels are sentence case at `--fs-small`, weight 600, rather than
@@ -1251,3 +1319,32 @@ admission, view), `internal/store/panels.go`, `internal/app/panels.go`,
   is "a synced kind or an action that build knows", which a `panel_cell` frame
   is neither, so it is dropped before storage. That is by reading the earlier
   build's code; a run beside such a build is still not done.
+
+### Bots under their roles (after 0.69.16)
+
+The owner reversed the phase 1 bot rule (§7). What changed, by place:
+
+- **Bridge** (`internal/bridge/botrpc.go`): `PanelCreate`, `PanelConfigure`
+  and `PanelRemoveItem` moved from `humanOnly` to the open list.
+  `botAnchorRefusal` keeps only the marker check on message text; it no
+  longer looks at pin and delete targets.
+- **Core, sending** (`internal/app/panelcalls.go`, `guild.go`): `PanelCreate`
+  no longer refuses a marked bot; posting in the channel is the check, as for
+  a person. `PanelRemoveItem` asks Manage Messages alone. `PinMessage` and
+  `DeleteMessage` call `botPanelSkewRefusal`, which refuses a marked bot's
+  pin, unpin or delete of an anchor another account made, for §10.
+- **Core, receiving** (`internal/app/panels.go`, `guild.go`): `panelAnchor`
+  no longer refuses a bot's anchor, `panelMayRemove` no longer refuses a
+  bot's `rm` list at admission or at render, and `applyPin` and
+  `applyDelete` no longer call `panelTargetGuarded`, which is removed.
+  Everything else a receiver checks is unchanged: the live lane's send gate
+  for the anchor and for every cell, the signature, the slot ranges, bans.
+- **Tests:** `TestBotPanelsUnderRoles` covers the sender and the receivers
+  with and without the role, forged anchors, configs and removals, slot
+  bounds, pins and deletes, and a role taken away.
+  `TestPanelAuthorityAtRender` and the bridge's panel tests now assert the
+  new rule.
+
+No test runs beside a 0.69.16 build. The §10 behaviour of older builds is by
+reading their code: `panelAnchor`, `panelMayRemove` and `panelTargetGuarded`
+as they stood in 0.69.16, and the card's fallback in `Message.svelte`.

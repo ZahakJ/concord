@@ -138,7 +138,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `DeleteCategory` | `call` |
 | `DeleteChannel` | `call` |
 | `DeleteEvent` | `call` |
-| `DeleteMessage` | `delete`; refused on a panel anchor, in whichever channel the bot names |
+| `DeleteMessage` | `delete`; for now refused on a panel anchor another account made (CHANNEL-PANELS.md §10) |
 | `DeleteRole` | `call` |
 | `DeleteStory` | `call` |
 | `DiscardHeld` | `call` |
@@ -259,12 +259,12 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `PersonalInvites` | `call` |
 | `Panel` | `call` |
 | `PanelAddItem` | `call` |
-| `PanelConfigure` | human only: panels are created, configured, attached and removed by a person |
-| `PanelCreate` | human only: panels are created, configured, attached and removed by a person |
+| `PanelConfigure` | `call`; the panel's owner only, a bot that owns one included |
+| `PanelCreate` | `call`; needs what posting in the channel needs |
 | `PanelItemVersions` | `call` |
-| `PanelRemoveItem` | human only: panels are created, configured, attached and removed by a person |
+| `PanelRemoveItem` | `call`; the panel's owner, or Manage Messages |
 | `PanelUpdateItem` | `call` |
-| `PinMessage` | `pin`, `unpin`; refused on a panel anchor |
+| `PinMessage` | `pin`, `unpin`; for now refused on a panel anchor another account made (CHANNEL-PANELS.md §10) |
 | `PostStory` | `call` |
 | `PrepareAttachment` | `attach` (several files with `text` go as one message, the way the composer sends them) |
 | `PropsTally` | `call` |
@@ -324,7 +324,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SendFileAsIs` | `attach` |
 | `SendFileWithoutText` | `attach` |
 | `SendGuildGif` | `call` |
-| `SendMessage` | `send`; refused when the text ends in a panel's marker, as is any call |
+| `SendMessage` | `send`; refused when the text ends in a panel's marker, as is any call: a bot makes a panel with `PanelCreate` |
 | `SendOriginalAttachment` | `call` |
 | `SendSearchedGif` | `call` |
 | `SendStagedFile` | `attach` |

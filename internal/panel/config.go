@@ -150,7 +150,7 @@ type AdmitEnv struct {
 	Config      *Config
 	// IsMember: the key is a member account of the guild now.
 	IsMember func(author []byte) bool
-	// MayRemove: the key holds Manage Messages now and is not a marked bot.
+	// MayRemove: the key holds Manage Messages now (a marked bot included).
 	// Only asked for slot 1; rendering asks again (§4).
 	MayRemove func(author []byte) bool
 }

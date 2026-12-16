@@ -6,7 +6,7 @@
 export const PANEL_MARKER = "[panel](concord://panel/v1)";
 
 /** Whether a message row is a panel anchor by its shape (the core decides
- *  for certain: a bot's or an unverified row is not one). */
+ *  for certain: an unverified row is not one). */
 export const isPanelAnchor = (m) =>
   !!m && !m.deleted && !m.kind && typeof m.content === "string" && m.content.endsWith(PANEL_MARKER);
 
