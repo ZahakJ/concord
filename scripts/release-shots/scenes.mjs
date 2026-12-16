@@ -1118,6 +1118,221 @@ export const SCENES = [
       }
     },
   },
+
+  // ---- 0.69.17 --------------------------------------------------------------
+  {
+    version: "0.69.17",
+    name: "inbox-away",
+    async run(k) {
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina], channels: ["mixing", "schedule", "location"] });
+      // Maya read the whole guild nine hours ago; since then the others wrote.
+      const then = Date.now() - 9 * 3600_000;
+      const all = ["general", "mixing", "schedule", "location"].map((n) => g.channel(n));
+      for (const c of all) await maya.rpc("MarkRead", c, then);
+      await tomas.send(g.channel("general"), "Morning. Coffee is on in the edit suite.");
+      await tomas.send(g.channel("mixing"), "@Maya Okafor the rain bed under scene two is in, can you listen before lunch?");
+      await lina.send(g.channel("mixing"), "Dialogue stem is up as well.");
+      await lina.send(g.channel("schedule"), "@Maya Okafor can we move the review to Thursday at ten?");
+      await tomas.send(g.channel("location"), "Permit for the jetty came through.");
+      await lina.send(g.channel("location"), "Great, I will tell the crew.");
+      await k.waitFor(async () => ((await maya.rpc("Inbox", [], 0, 50, false))?.entries || []).length >= 2, { timeout: 60000, message: "the mentions to reach Maya" });
+      const iso = new Date(then).toISOString();
+      for (const theme of k.THEMES) {
+        // Each page starts as one closed nine hours ago would have left it.
+        for (const c of all) await maya.rpc("MarkRead", c, then);
+        await maya.rpc("WritePageValues", { "concord.lastRead": JSON.stringify(Object.fromEntries(all.map((c) => [c, iso]))) }, []);
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.page.getByRole("button", { name: /^Inbox/ }).first().click();
+        const dlg = m.dialog();
+        await dlg.locator("section.group.away").waitFor({ timeout: 30000 });
+        await dlg.locator(".item").filter({ hasText: "review to Thursday" }).waitFor({ timeout: 30000 });
+        await m.page.evaluate(() => document.activeElement?.blur());
+        await k.capture(m, "inbox-away", dlg, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.17",
+    name: "dashboard",
+    phone: true,
+    async run(k) {
+      const [maya, tomas, lina] = await k.cast(["maya", "tomas", "lina"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas, lina], channels: ["status"] });
+      const ch = g.channel("status");
+      await tomas.send(ch, "Where do we see what is left before the festival?");
+      await maya.send(ch, "Here. One panel for each thing we track.");
+      const day = (n) => (n ? new Date(Date.now() + n * 86400000).toISOString().slice(0, 10) : "");
+      const panels = {
+        Trailer: [
+          ["Picture lock", "shipped", "Cut 3", -4, lina],
+          ["Colour grade, scenes 1 to 6", "building", "Cut 3", 2, tomas],
+          ["Dialogue mix", "review", "Cut 3", 1, maya],
+          ["Title cards", "asked", "Cut 3", 5, lina],
+        ],
+        Festival: [
+          ["Subtitles, French and German", "building", "Festival", 6, tomas],
+          ["Press kit", "asked", "Festival", 9, lina],
+          ["Festival upload", "asked", "Festival", 12, maya],
+        ],
+        Locations: [
+          ["Jetty permit", "shipped", "", -1, tomas],
+          ["Boathouse at dawn", "review", "", 3, lina],
+          ["Ferry crossing", "asked", "", 8, maya],
+        ],
+      };
+      for (const [title, items] of Object.entries(panels)) {
+        const pid = await maya.rpc("PanelCreate", ch, title);
+        for (const [i, [t, st, rel, eta, who]] of items.entries()) {
+          await maya.rpc("PanelAddItem", ch, pid, JSON.stringify({ t, st, rel, eta: day(eta), o: who.fingerprint, ord: i * 10 }));
+        }
+        await k.waitFor(async () => (await maya.rpc("Panel", ch, pid)).items.length === items.length, { timeout: 60000, message: `${title} to land` });
+      }
+      await maya.rpc("SetChannelView", g.id, ch, "dashboard");
+      await k.waitFor(async () => (await maya.rpc("DashboardPanels", ch)).length === 3, { timeout: 60000, message: "the grid to hold three panels" });
+      for (const theme of k.THEMES) {
+        for (const phone of [false, true]) {
+          const m = await k.open(maya, { theme, viewport: phone ? "phone" : { width: 1440, height: 900 }, quiet: [g.id] });
+          if (phone) await m.phoneHome();
+          await m.openChannel("status", "Northwind");
+          const grid = m.page.getByTestId("dashboard");
+          await grid.waitFor({ timeout: 30000 });
+          await grid.getByText("Dialogue mix").first().waitFor({ timeout: 30000 }).catch(() => {});
+          if (!phone) {
+            const x = m.page.getByRole("button", { name: "Close the inspector" });
+            if (await x.count()) await x.click();
+            await m.page.waitForTimeout(500);
+            await k.capture(m, "dashboard", { x: 0, y: 0, width: 1440, height: 900 }, { settle: 900 });
+          } else {
+            await k.capture(m, "dashboard", { x: 0, y: 0, width: 390, height: 844 }, { phone, settle: 900 });
+          }
+          await m.close();
+        }
+      }
+    },
+  },
+  {
+    version: "0.69.17",
+    name: "settings-you",
+    phone: true,
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      for (const theme of k.THEMES) {
+        for (const phone of [false, true]) {
+          const m = await k.open(maya, { theme, viewport: phone ? "phone" : { width: 1280, height: 860 } });
+          const dlg = await m.openSettings();
+          await dlg.locator("[data-settings-door]").first().waitFor();
+          await m.page.evaluate(() => document.activeElement?.blur());
+          await k.capture(m, "settings-you", phone ? { x: 0, y: 0, width: 390, height: 844 } : dlg, { phone, settle: 900 });
+          await m.close();
+        }
+      }
+    },
+  },
+  {
+    version: "0.69.17",
+    name: "mirror-authors",
+    async run(k) {
+      const [maya] = await k.cast(["maya"]);
+      const [bridge] = await k.world.peers(1, { names: ["Night Owls Bridge"] });
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, bridge], channels: [] });
+      const general = g.channel("general");
+      const SPACE = "1301234567890123456";
+      await maya.rpc(
+        "SetBridgePolicy",
+        g.id,
+        JSON.stringify({
+          bridge: bridge.fingerprint, net: "discord", space: SPACE, spaceName: "Night Owls", state: "on", auto: "ask",
+          rooms: [{ channel: general, remote: "1401234567890000001", mode: "mirror", local: false, since: Math.floor(Date.now() / 1000) - 3600 }],
+        }),
+      );
+      await k.waitFor(async () => (await bridge.rpc("BridgePolicy", g.id, "discord"))?.seq === 1, { timeout: 60000, message: "the bridge to hold the policy" });
+      // Each Discord author's picture as the bridge redraws it: a 64 px JPEG.
+      const m0 = await k.open(maya, { theme: k.THEMES[0], viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+      const jpeg = (key) =>
+        m0.page.evaluate(async (src) => {
+          const img = new Image();
+          img.src = src;
+          await img.decode();
+          const c = document.createElement("canvas");
+          c.width = c.height = 64;
+          const x = c.getContext("2d");
+          x.fillStyle = "#fff";
+          x.fillRect(0, 0, 64, 64);
+          x.drawImage(img, 0, 0, 64, 64);
+          return c.toDataURL("image/jpeg", 0.82);
+        }, avatarURI(key, 64));
+      const people = [
+        ["a1".repeat(16), "Inés", await jpeg("lina")],
+        ["b2".repeat(16), "Kofi", await jpeg("tomas")],
+        ["c3".repeat(16), "Sam", await jpeg("jonas")],
+      ];
+      await m0.close();
+      for (const [pid, name, avatar] of people) {
+        await bridge.rpc("E2EPublishPersona", g.id, JSON.stringify({ net: "discord", pid, name, avatar }));
+      }
+      const said = [
+        [0, "Did everyone get through the first seven chapters?"],
+        [1, "Just about. The bit on the ice had me reading past midnight."],
+        [2, "Halfway. No spoilers past the sledge please"],
+        [0, "Fair. Thursday at Ferro's, back room, half seven."],
+        [1, "I'll bring the map from the inside cover, printed big."],
+      ];
+      const t0 = Date.now() - 20 * 60 * 1000;
+      let mid = 1501234567890123000n;
+      for (const [n, [i, text]] of said.entries()) {
+        mid += 1n;
+        const [pid, name] = people[i];
+        await bridge.rpc("E2ESendMirrored", general, text, JSON.stringify({ net: "discord", mid: String(mid), pid, name, t: t0 + n * 90000 }), `discord-${mid}`);
+      }
+      await k.waitFor(async () => (await maya.messages(general)).filter((m) => m.mirror?.name).length === said.length, { timeout: 60000, message: "the mirrored rows" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 860 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls", { readOnly: true });
+        await m.waitForMessage(said[4][1]);
+        const imgs = m.page.locator(".msg[data-msg-id] .av-btn img");
+        await k.waitFor(async () => (await imgs.count()) >= 3, { timeout: 30000, message: "the authors' pictures" });
+        await k.waitFor(async () => imgs.evaluateAll((l) => l.every((i) => i.complete && i.naturalWidth > 0)), { timeout: 30000, message: "the pictures to load" });
+        const first = await m.page.locator(".msg", { hasText: "first seven chapters" }).last().boundingBox();
+        const last = await m.page.locator(".msg", { hasText: "inside cover" }).last().boundingBox();
+        const feed = await m.page.locator(".feed").first().boundingBox();
+        // The rows only: with no Discord behind the kit, the header's chip says offline.
+        const top = first.y - 14;
+        await k.capture(m, "mirror-authors", { x: feed.x, y: top, width: feed.width, height: last.y + last.height + 16 - top }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.17",
+    name: "call-controls",
+    async run(k) {
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas] });
+      await k.world.dm(tomas, maya);
+      const t = await tomas.open({ viewport: "laptop", watchMedia: true, init: speakingMic });
+      await t.openDM("Maya");
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: "phone", watchMedia: true, init: quietMic, quiet: [g.id] });
+        await t.page.getByRole("button", { name: "Start a call" }).click();
+        const ring = m.page.locator(".ring-full");
+        await ring.waitFor({ timeout: 45000 });
+        await ring.getByRole("button", { name: "Answer" }).click();
+        await m.page.getByRole("button", { name: /End call|Hang up|Leave/ }).first().waitFor({ timeout: 45000 });
+        await m.page.waitForTimeout(4000);
+        // The kit runs with no rendezvous; its notice is not this release's subject.
+        const note = m.page.getByText("No rendezvous is set").locator("xpath=ancestor::*[.//button][1]");
+        if (await note.count()) await note.getByRole("button").last().click();
+        await m.page.getByText("No rendezvous is set").waitFor({ state: "detached", timeout: 10000 }).catch(() => {});
+        await k.capture(m, "call-controls", { x: 0, y: 0, width: 390, height: 844 }, { settle: 600 });
+        await t.page.getByRole("button", { name: /End call|Hang up|Leave/ }).first().click().catch(() => {});
+        await m.page.waitForTimeout(1500);
+        await m.close();
+        await k.sleep(1500);
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
