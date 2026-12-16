@@ -762,8 +762,9 @@ func (s *Service) ingestPersona(guildID string, raw []byte, now time.Time) (bool
 	})
 	if ok {
 		// A persona's bot flag is part of what a link view honours
-		// (linkbots.go).
-		s.bumpLinkVersion()
+		// (linkbots.go), and its name of what the name guard folds: both
+		// read this guild's persona generation, and nothing else moves.
+		s.bumpPersonaGen(guildID)
 	}
 	return ok, err
 }

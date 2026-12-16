@@ -116,12 +116,13 @@ func (s *Service) linkRefusal(guildID string, v linkView, author int, fpr string
 }
 
 // linkBotToken is what the cached link view depends on of this rule: the
-// guild's governance generation (bot marks fold there) and the bridge keys.
-// A persona record changing its bot flag bumps the link version itself.
+// guild's governance generation (bot marks fold there), the guild's persona
+// generation (a persona's bot flag) and the bridge keys.
 func (s *Service) linkBotToken(guildID string) string {
 	s.mu.RLock()
 	gen := s.govGen[guildID]
 	s.mu.RUnlock()
+	pgen := s.personaGen(guildID)
 	var keys []string
 	for net := range bridgeNets {
 		if p := s.bridgePolicy(guildID, net); p != nil {
@@ -132,5 +133,5 @@ func (s *Service) linkBotToken(guildID string) string {
 		}
 	}
 	sort.Strings(keys)
-	return strconv.FormatUint(gen, 10) + "/" + strings.Join(keys, ",")
+	return strconv.FormatUint(gen, 10) + "/" + strconv.FormatUint(pgen, 10) + "/" + strings.Join(keys, ",")
 }

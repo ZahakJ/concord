@@ -821,6 +821,10 @@ reader now refuses, wherever a consent is read:
   device also knows, from his located export, which archived authors were
   bots, and refuses those too.
 
+If the bridge in force flips a persona's record to `bot`, every reader
+drops the human link to that author at once; a persona record can change
+only so often (DISCORD-BRIDGE 15).
+
 The entry is dropped alone, before the conflict count, as an entry with no
 living evidence is (2.4). The table that carries it is still stored and
 relayed byte for byte: an edition an older build signed with such an entry
@@ -843,12 +847,18 @@ live rows read as that person's. The guard closes it for every name in the
 history, by drawing, not by records.
 
 **The fold.** Two names collide when their folds are equal
-(`textnorm.NameFold`): format characters dropped (zero-width spaces and
-joiners, the direction marks, embeddings, overrides and isolates, the
-blank letters), NFKC, case, combining marks, the UTS 39 confusable
-skeleton before and after lowercasing, *i* and *l* as one letter, the Arabic
-letters writers vary without changing a name, and runs of space. The
-confusables table is Unicode's, generated into the source
+(`textnorm.NameFold`), which is only ever compared, never shown. It drops
+what shows nothing: format characters (zero-width spaces and joiners, the
+direction marks, embeddings, overrides and isolates, tags),
+default-ignorable and invisible symbol characters, and every kind of space,
+thin, hair and narrow no-break included. Then NFKC; a capital I after a
+lowercase letter read as l (MaIik) and any other capital I as i (NEIL is
+not Nell); the UTS 39 confusable skeleton before and after full case
+folding (ß is ss); combining marks dropped after Latin, Greek, Cyrillic,
+Arabic and common bases but kept after scripts whose marks are letters
+(Thai, Devanagari, kana); the Arabic letters writers vary without changing
+a name; and punctuation or symbols at either end (Malik.). The confusables
+table is Unicode's, generated into the source
 (`internal/textnorm/gen_confusables.go`) and searched by binary search.
 
 **Who collides.** A seated member's shown name (the nickname in the guild,
@@ -862,11 +872,16 @@ else the profile name) collides when its fold equals the fold of
 - the shown name of an account the guild marks as a bot, or the bridge's;
 - the shown name of a member seated earlier.
 
-The holder, the owner and the earlier member are drawn plainly. *Earlier* is
-this device's own order of first seeing each account seated: the accounts
-present the first time it looked share one rank, and two accounts of one
-rank with one name are both marked, since nothing here says which came
-first. An account that leaves and returns is seated anew.
+The holder, the owner and the earlier member are drawn plainly; the
+confirmed holder of a name is plain whoever else reads the same, and a bot
+is never marked because a person shares its name. *Earlier* is this
+device's own order of first seeing each account seated **under the name it
+goes by now**: the accounts present the first time it looked share one
+rank, a later sighting takes the next, and so does an account whose name
+changes, so an early member who renames onto a later member's name is the
+later one. Two accounts of one rank with one name are both marked, since
+nothing here says which came first. An account that leaves and returns is
+seated anew.
 
 **The mark.** Four characters of the account's fingerprint after the name,
 in the muted ink of the row's metadata: on rows, in the roster, on the card
@@ -886,11 +901,15 @@ is global and is never refused; the profile editor says in which guilds the
 mark will follow it. A nickname another client sends is not refused on
 arrival: it is drawn with the mark.
 
-**Cost.** The history is folded once per change of archive, table or
-persona records: 7 ms for 4,096 authors on a desktop, including the link
-view it reads. A roster of 300 is judged in 0.37 ms, one fold and a few map
-lookups per member, and each row reads its member's guard: nothing is
-computed per row drawn. The link view the guard reads used to decode and
+**Cost.** The history is folded once per change of this guild's archive,
+table, bridge or persona records, one build at a time, and a persona record
+is verified once per sequence number: 7 ms for 4,096 authors on a desktop,
+including the link view it reads. A name's fold is remembered by its
+string, and a peer's profile name is held to 64 bytes as our own is. A
+roster of 300 is judged in about 0.4 ms, and each row reads its member's
+guard: nothing is computed per row drawn. During a mirror's first sync of
+2,000 personas, a roster refresh after each record costs 2.4 ms, where the
+first build of the guard took 45 ms. The link view the guard reads used to decode and
 verify the archive's manifest on every call (2.8 ms at 4,096 authors); it
 now keeps the manifest it verified beside the hash of the bytes it verified,
 and takes 0.17 ms.

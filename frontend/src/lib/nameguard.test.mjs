@@ -34,7 +34,8 @@ test("no word of the guard accuses anybody or names another product", () => {
 });
 
 test("the nickname field gives the reason", () => {
-  assert.match(nickRefusal({ kind: "archive", name: "ada" }), /history/);
+  assert.match(nickRefusal({ kind: "archive", name: "ada" }), /^That reads the same as ada, a name from this guild’s history/);
+  assert.match(nickRefusal({ kind: "member", name: "Sam" }), /reads the same as Sam/);
   assert.match(nickRefusal({ kind: "owner", name: "A" }), /owner/);
   assert.equal(nickRefusal(null), "");
 });

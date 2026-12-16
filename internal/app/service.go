@@ -1687,6 +1687,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 				p.Banner = ""
 			}
 			sanitizeProfileExtras(&p)
+			p.Name = clampBytes(p.Name, maxNameBytes)
 			s.profiles[r.Fingerprint] = p
 		}
 	}
@@ -2883,6 +2884,9 @@ func (s *Service) learnProfile(fingerprint string, p Profile) bool {
 	p.Activity = sanitizeActivity(p.Activity)
 	p.Games = sanitizeGames(p.Games) // bound peers' collections like our own
 	sanitizeProfileExtras(&p)        // and their decorative extras
+	// A name is drawn and folded on every roster refresh on every peer: a
+	// peer's is held to the length our own is (maxNameBytes).
+	p.Name = clampBytes(p.Name, maxNameBytes)
 	// Don't let a partial update wipe fields we already learned. Peers relay each
 	// other's profiles over the sync roster, and a peer that only knows someone
 	// as "unknown" (empty name) would otherwise blank a good name — which the UI

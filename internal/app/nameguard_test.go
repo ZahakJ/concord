@@ -39,13 +39,11 @@ func named(t *testing.T, s *Service, names map[*identity.Identity]string) {
 	}
 }
 
+func kindOf(g map[string]NameGuard, id *identity.Identity) string { return g[id.Fingerprint()].Kind }
+
 func TestNameGuardRule(t *testing.T) {
 	c := newLinkCast(t)
 	eve, sam := mustID(t), mustID(t)
-	// Seated first: the owner, Alice, Bob, Mallory. Then Eve and Sam.
-	_ = c.a.NameGuards("g1")
-	seat(c.a, c.owner, c.alice, c.bob, c.mallory, eve, sam)
-
 	// Bob is grace's confirmed link.
 	res := c.claim(t, c.b, 1, "")
 	if err := c.o.ChronicleLinkConfirm("g1", c.bob.Fingerprint(), res.ClaimID, basisWord, "", ""); err != nil {
@@ -55,66 +53,92 @@ func TestNameGuardRule(t *testing.T) {
 		t.Fatal("table refused")
 	}
 	markBot(c.a, "g1", c.alice.Fingerprint())
+	seat(c.a, c.owner, c.alice, c.bob, c.mallory, eve, sam)
+	// Everyone this device first sees together shares a rank.
 	named(t, c.a, map[*identity.Identity]string{
-		c.owner:   "linus",  // the owner takes an archive name: drawn plainly
-		c.alice:   "Binary", // a bot
-		c.bob:     "Grace",  // the holder
-		c.mallory: "A​da",   // an unlinked archive name, zero-width inside
-		eve:       "Bіnary", // Cyrillic і: the bot's name
-		sam:       "‮GRACE", // the held name, under an override
+		c.owner:   "linus",       // the owner takes an archive name: drawn plainly
+		c.alice:   "Binary",      // a bot
+		c.bob:     "Grace",       // the holder
+		c.mallory: "A\u200bda",   // an unlinked archive name, zero-width inside
+		eve:       "Bіnary",      // Cyrillic і: the bot's name
+		sam:       "\u202eGRACE", // the held name, under an override, at the holder's rank
 	})
 	g := c.a.NameGuards("g1")
-	want := map[string]string{
-		c.mallory.Fingerprint(): "archive",
-		eve.Fingerprint():       "bot",
-		sam.Fingerprint():       "archive",
-	}
-	for fpr, kind := range want {
-		got, ok := g[fpr]
-		if !ok || got.Kind != kind {
-			t.Errorf("%s: got %+v, want %s", fpr[:4], got, kind)
-		}
-		if got.Mark != fpr[:4] {
-			t.Errorf("mark %q for %q", got.Mark, fpr)
+	for id, kind := range map[*identity.Identity]string{c.mallory: "archive", eve: "bot", sam: "archive"} {
+		got := g[id.Fingerprint()]
+		if got.Kind != kind || got.Mark != id.Fingerprint()[:4] {
+			t.Errorf("%s: got %+v, want %s", id.Fingerprint()[:4], got, kind)
 		}
 	}
+	// The holder is plain though an imitator shares his rank and name.
 	for _, plain := range []*identity.Identity{c.owner, c.alice, c.bob} {
 		if got, ok := g[plain.Fingerprint()]; ok {
 			t.Errorf("%s is marked: %+v", plain.Fingerprint()[:4], got)
 		}
 	}
 	if g[c.mallory.Fingerprint()].Author != 0 || g[sam.Fingerprint()].Author != 1 {
-		t.Errorf("the card links the wrong author: %+v %+v", g[c.mallory.Fingerprint()], g[sam.Fingerprint()])
+		t.Errorf("the card names the wrong author: %+v %+v", g[c.mallory.Fingerprint()], g[sam.Fingerprint()])
+	}
+	// A bot that takes the holder's name marks the bot, never the holder;
+	// and so does a member seated before the holder took it.
+	named(t, c.a, map[*identity.Identity]string{c.alice: "grace", eve: "Grace"})
+	g = c.a.NameGuards("g1")
+	if kindOf(g, c.bob) != "" {
+		t.Errorf("the holder is marked: %+v", g[c.bob.Fingerprint()])
+	}
+	if kindOf(g, c.alice) != "archive" || kindOf(g, eve) != "archive" {
+		t.Errorf("the bot and the imitator: %+v %+v", g[c.alice.Fingerprint()], g[eve.Fingerprint()])
+	}
+	if c.a.NameClash("g1", c.bob.Fingerprint(), "Grace") != nil {
+		t.Error("the holder's own name is refused him")
 	}
 
-	// The owner's name, and an earlier member's.
-	named(t, c.a, map[*identity.Identity]string{c.owner: "Avicenna", c.mallory: "Malik", eve: "AVICENNA", sam: "Ma1ik"})
+	// The owner's name.
+	named(t, c.a, map[*identity.Identity]string{c.owner: "Avicenna", c.alice: "Binary", eve: "AVICENNA"})
 	g = c.a.NameGuards("g1")
 	if got := g[eve.Fingerprint()]; got.Kind != "owner" || got.Other != c.owner.Fingerprint() || got.Name != "Avicenna" {
 		t.Errorf("owner imitation: %+v", got)
 	}
+	// An earlier member's: Mallory goes by Malik first, Sam takes it later.
+	named(t, c.a, map[*identity.Identity]string{c.mallory: "Malik"})
+	_ = c.a.NameGuards("g1")
+	named(t, c.a, map[*identity.Identity]string{sam: "Ma1ik"})
+	g = c.a.NameGuards("g1")
 	if got := g[sam.Fingerprint()]; got.Kind != "member" || got.Other != c.mallory.Fingerprint() {
 		t.Errorf("earlier-member imitation: %+v", got)
 	}
-	for _, plain := range []*identity.Identity{c.owner, c.mallory} {
-		if got, ok := g[plain.Fingerprint()]; ok {
-			t.Errorf("%s is marked: %+v", plain.Fingerprint()[:4], got)
-		}
+	if kindOf(g, c.mallory) != "" || kindOf(g, c.owner) != "" {
+		t.Errorf("the earlier member or the owner is marked: %+v", g)
 	}
-	// Two accounts this device first saw together, one name: both marked,
-	// as nothing says which was first.
-	named(t, c.a, map[*identity.Identity]string{c.mallory: "Sam", eve: "sam ", sam: "Zed"})
+	// Two names taken at once: both marked, as nothing says which was first.
+	named(t, c.a, map[*identity.Identity]string{eve: "Zed", sam: "zed"})
 	g = c.a.NameGuards("g1")
-	if g[c.mallory.Fingerprint()].Kind != "" {
-		t.Errorf("mallory, seated before eve, is marked: %+v", g[c.mallory.Fingerprint()])
-	}
-	if g[eve.Fingerprint()].Kind != "member" {
-		t.Errorf("eve is not marked: %+v", g[eve.Fingerprint()])
-	}
-	named(t, c.a, map[*identity.Identity]string{eve: "Zed"})
-	g = c.a.NameGuards("g1")
-	if g[eve.Fingerprint()].Kind != "member" || g[sam.Fingerprint()].Kind != "member" {
+	if kindOf(g, eve) != "member" || kindOf(g, sam) != "member" {
 		t.Errorf("a tie must mark both: eve %+v, sam %+v", g[eve.Fingerprint()], g[sam.Fingerprint()])
+	}
+}
+
+// An early account that renames onto a later member's name is the later
+// sighting of that name: the renamer is marked, not the member.
+func TestNameGuardRenameOntoAnotherName(t *testing.T) {
+	c := newLinkCast(t)
+	named(t, c.a, map[*identity.Identity]string{c.owner: "Owner", c.alice: "Alice", c.bob: "Bob", c.mallory: "Mallory"})
+	_ = c.a.NameGuards("g1") // everyone seated, Mallory early
+	late := mustID(t)
+	seat(c.a, c.owner, c.alice, c.bob, c.mallory, late)
+	named(t, c.a, map[*identity.Identity]string{late: "Lina"})
+	_ = c.a.NameGuards("g1") // Lina arrives later
+	named(t, c.a, map[*identity.Identity]string{c.mallory: "LINA"})
+	g := c.a.NameGuards("g1")
+	if got := g[c.mallory.Fingerprint()]; got.Kind != "member" || got.Other != late.Fingerprint() {
+		t.Fatalf("the renamer is not marked: %+v", got)
+	}
+	if kindOf(g, late) != "" {
+		t.Fatalf("the member whose name was taken is marked: %+v", g[late.Fingerprint()])
+	}
+	// And the nickname field refuses the same move before it is made.
+	if err := c.a.refuseCollidingNick("g1", c.alice.Fingerprint(), "lina"); err == nil || !strings.Contains(err.Error(), "reads the same as") {
+		t.Fatalf("a nickname onto a later member's name: %v", err)
 	}
 }
 

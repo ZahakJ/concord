@@ -43,15 +43,15 @@ export function nickRefusal(g) {
   if (!g || !g.kind) return "";
   switch (g.kind) {
     case "archive":
-      return `${g.name} is a name from this guild’s history. Only the member linked to it can use it here.`;
+      return `That reads the same as ${g.name}, a name from this guild’s history. Only the member linked to it can use it here.`;
     case "mirror":
-      return `${g.name} is a name on the mirrored guild. Only the member linked to it can use it here.`;
+      return `That reads the same as ${g.name}, a name on the mirrored guild. Only the member linked to it can use it here.`;
     case "owner":
-      return "That is the guild owner’s name.";
+      return "That reads the same as the guild owner’s name.";
     case "bot":
-      return "That is the name of a bot in this guild.";
+      return "That reads the same as the name of a bot in this guild.";
     case "member":
-      return `${g.name} was here first under that name.`;
+      return `That reads the same as ${g.name}, who has gone by it here longer.`;
   }
   return "";
 }

@@ -74,21 +74,107 @@ type historyFolds struct {
 }
 
 type nameGuardState struct {
-	mu      sync.Mutex
-	history map[string]historyFolds
-	seats   map[string]map[string]int // guild -> account -> seat rank
+	mu       sync.Mutex
+	history  map[string]historyFolds
+	building map[string]*sync.Mutex          // guild -> one history build at a time
+	seats    map[string]map[string]seatEntry // guild -> account -> seat
+	personas map[string]personaName          // guild|net|pid -> its name at a seq
+	pgen     map[string]uint64               // guild -> persona generation
+	folds    map[string]string               // name -> NameFold(name)
 }
 
-func seatOrderSetting(guildID string) string { return "nameguard.seats." + guildID }
+// seatEntry is when this device first saw an account seated under the name
+// whose fold is F.
+type seatEntry struct {
+	R int    `json:"r"`
+	F string `json:"f"`
+}
+
+// personaName is a persona record's name as this device verified it.
+type personaName struct {
+	seq    int64
+	signer string
+	name   string
+}
+
+// The order as first built ranked the account alone, so an early member who
+// renamed onto a later member's name was drawn as the earlier one; the
+// "nameguard.seats." values it wrote are not read.
+func seatOrderSetting(guildID string) string { return "nameguard.seats2." + guildID }
+
+// maxFoldCache bounds the name -> fold cache; past it the cache starts over.
+const maxFoldCache = 16384
+
+// foldName is textnorm.NameFold, remembered by name string: a roster refresh
+// folds each member's name once per distinct name, not once per refresh.
+func (s *Service) foldName(name string) string {
+	g := &s.nameGuard
+	g.mu.Lock()
+	f, ok := g.folds[name]
+	g.mu.Unlock()
+	if ok {
+		return f
+	}
+	f = textnorm.NameFold(name)
+	g.mu.Lock()
+	if g.folds == nil || len(g.folds) >= maxFoldCache {
+		g.folds = map[string]string{}
+	}
+	g.folds[name] = f
+	g.mu.Unlock()
+	return f
+}
+
+// personaGen is the guild's persona generation: it moves whenever a persona
+// record is stored, and nothing else does.
+func (s *Service) personaGen(guildID string) uint64 {
+	g := &s.nameGuard
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pgen[guildID]
+}
+
+func (s *Service) bumpPersonaGen(guildID string) {
+	g := &s.nameGuard
+	g.mu.Lock()
+	if g.pgen == nil {
+		g.pgen = map[string]uint64{}
+	}
+	g.pgen[guildID]++
+	g.mu.Unlock()
+}
 
 // guildHistoryFolds folds every name in the guild's history once, and again
-// only when the archive, the table or the persona records change.
+// only when this guild's archive, table, bridge or persona records change.
+// One build runs per guild at a time; the others wait for it and take its
+// result.
 func (s *Service) guildHistoryFolds(guildID string, v linkView) map[string][]historyName {
-	s.linkCache.mu.Lock()
-	ver := s.linkCache.version
-	s.linkCache.mu.Unlock()
-	key := v.Chronicle + "|" + v.TableID + "|" + strconv.FormatUint(ver, 10)
+	var bridges []*BridgePolicy
+	key := v.Chronicle + "|" + v.TableID
+	for net := range bridgeNets {
+		if p := s.bridgePolicy(guildID, net); p != nil {
+			bridges = append(bridges, p)
+			key += "|" + net + ":" + fingerprintOfKey(p.Bridge)
+		}
+	}
+	key += "|" + strconv.FormatUint(s.personaGen(guildID), 10)
 	g := &s.nameGuard
+	g.mu.Lock()
+	if h, ok := g.history[guildID]; ok && h.key == key {
+		g.mu.Unlock()
+		return h.folds
+	}
+	if g.building == nil {
+		g.building = map[string]*sync.Mutex{}
+	}
+	bm := g.building[guildID]
+	if bm == nil {
+		bm = &sync.Mutex{}
+		g.building[guildID] = bm
+	}
+	g.mu.Unlock()
+	bm.Lock()
+	defer bm.Unlock()
 	g.mu.Lock()
 	if h, ok := g.history[guildID]; ok && h.key == key {
 		g.mu.Unlock()
@@ -98,7 +184,7 @@ func (s *Service) guildHistoryFolds(guildID string, v linkView) map[string][]his
 
 	folds := map[string][]historyName{}
 	add := func(name string, author int, pid string) {
-		if f := textnorm.NameFold(name); f != "" {
+		if f := s.foldName(name); f != "" {
 			for _, h := range folds[f] {
 				if h.author == author && author >= 0 {
 					return
@@ -117,29 +203,41 @@ func (s *Service) guildHistoryFolds(guildID string, v linkView) map[string][]his
 		add(a.Name, i, "")
 	}
 	// The mirror's personas, as the bridge in force signed them. A persona
-	// the table maps to an author is that author.
-	for net := range bridgeNets {
-		p := s.bridgePolicy(guildID, net)
-		if p == nil {
-			continue
-		}
+	// the table maps to an author is that author. A record is verified once
+	// per sequence number: a stored row whose signer and seq this device has
+	// already verified is read by the name it had.
+	for _, p := range bridges {
 		rows, err := s.store.BridgePersonas(guildID, maxPersonas)
 		if err != nil {
 			continue
 		}
+		bkey := string(p.Bridge)
 		for _, r := range rows {
-			if r.Net != net {
+			if r.Net != p.Net || string(r.Signer) != bkey {
 				continue
 			}
-			per, by, err := decodePersona(guildID, r.Raw)
-			if err != nil || !bytes.Equal(by, p.Bridge) {
-				continue
+			ck := guildID + "|" + r.Net + "|" + r.PID
+			g.mu.Lock()
+			pn, hit := g.personas[ck]
+			g.mu.Unlock()
+			if !hit || pn.seq != r.Seq || pn.signer != bkey {
+				per, by, err := decodePersona(guildID, r.Raw)
+				if err != nil || !bytes.Equal(by, p.Bridge) || per.Pid != r.PID {
+					continue
+				}
+				pn = personaName{seq: r.Seq, signer: bkey, name: per.Name}
+				g.mu.Lock()
+				if g.personas == nil || len(g.personas) >= 4*maxPersonas {
+					g.personas = map[string]personaName{}
+				}
+				g.personas[ck] = pn
+				g.mu.Unlock()
 			}
 			ix := -1
-			if a, ok := v.Personas[per.Pid]; ok {
+			if a, ok := v.Personas[r.PID]; ok {
 				ix = a
 			}
-			add(per.Name, ix, per.Pid)
+			add(pn.name, ix, r.PID)
 		}
 	}
 	g.mu.Lock()
@@ -152,58 +250,55 @@ func (s *Service) guildHistoryFolds(guildID string, v linkView) map[string][]his
 }
 
 // seatRanks is this device's order of first seeing each seated account in
-// the guild: the accounts present the first time it looked share rank 0,
-// and every later sighting takes the next rank. An account that is no longer
-// seated is forgotten, so one who leaves and returns is seated anew.
-func (s *Service) seatRanks(guildID string, seated []string) map[string]int {
+// the guild under the name it goes by now: the accounts present the first
+// time it looked share rank 0, every later sighting takes the next rank, and
+// so does an account whose name's fold changes. Taking someone's name later
+// is a later sighting, however early the account came. An account that is
+// no longer seated is forgotten, so one who leaves and returns is seated
+// anew.
+func (s *Service) seatRanks(guildID string, folds map[string]string) map[string]int {
 	g := &s.nameGuard
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.seats == nil {
-		g.seats = map[string]map[string]int{}
+		g.seats = map[string]map[string]seatEntry{}
 	}
-	ranks, ok := g.seats[guildID]
+	seats, ok := g.seats[guildID]
 	if !ok {
-		ranks = map[string]int{}
+		seats = map[string]seatEntry{}
 		if raw, err := s.store.GetSetting(seatOrderSetting(guildID)); err == nil && raw != "" {
-			_ = json.Unmarshal([]byte(raw), &ranks)
+			_ = json.Unmarshal([]byte(raw), &seats)
 		}
-		g.seats[guildID] = ranks
+		g.seats[guildID] = seats
 	}
-	if len(seated) == 0 {
-		return ranks
-	}
-	next, changed := 0, false
-	for _, r := range ranks {
-		if r+1 > next {
-			next = r + 1
+	if len(folds) > 0 {
+		next, changed := 0, false
+		for _, e := range seats {
+			if e.R+1 > next {
+				next = e.R + 1
+			}
 		}
-	}
-	if len(ranks) == 0 {
-		next = 0
-	}
-	now := make(map[string]bool, len(seated))
-	for _, f := range seated {
-		now[f] = true
-		if _, ok := ranks[f]; !ok {
-			ranks[f] = next
-			changed = true
+		for f, fold := range folds {
+			if e, ok := seats[f]; !ok || e.F != fold {
+				seats[f] = seatEntry{R: next, F: fold}
+				changed = true
+			}
 		}
-	}
-	for f := range ranks {
-		if !now[f] {
-			delete(ranks, f)
-			changed = true
+		for f := range seats {
+			if _, now := folds[f]; !now {
+				delete(seats, f)
+				changed = true
+			}
 		}
-	}
-	if changed {
-		if b, err := json.Marshal(ranks); err == nil {
-			_ = s.store.SetSetting(seatOrderSetting(guildID), string(b))
+		if changed {
+			if b, err := json.Marshal(seats); err == nil {
+				_ = s.store.SetSetting(seatOrderSetting(guildID), string(b))
+			}
 		}
 	}
-	out := make(map[string]int, len(ranks))
-	for f, r := range ranks {
-		out[f] = r
+	out := make(map[string]int, len(seats))
+	for f, e := range seats {
+		out[f] = e.R
 	}
 	return out
 }
@@ -254,7 +349,7 @@ func (s *Service) gatherGuard(guildID string) (guardInputs, bool) {
 			in.bots[f] = true
 		}
 		n := s.shownName(guildID, f, self)
-		fold := textnorm.NameFold(n)
+		fold := s.foldName(n)
 		in.names[f], in.folds[f] = n, fold
 		if fold != "" {
 			in.byFold[fold] = append(in.byFold[fold], f)
@@ -265,7 +360,7 @@ func (s *Service) gatherGuard(guildID string) (guardInputs, bool) {
 			in.bots[fingerprintOfKey(p.Bridge)] = true
 		}
 	}
-	in.ranks = s.seatRanks(guildID, ms.list)
+	in.ranks = s.seatRanks(guildID, in.folds)
 	v := s.guildLinkView(guildID)
 	in.history = s.guildHistoryFolds(guildID, v)
 	in.holders = map[int]string{}
@@ -291,14 +386,17 @@ func (in guardInputs) judge(fpr, f string) *NameGuard {
 				break
 			}
 		}
-		if !held {
-			h := hs[0]
-			kind := "archive"
-			if h.author < 0 {
-				kind = "mirror"
-			}
-			return &NameGuard{Mark: guardMark(fpr), Kind: kind, Name: h.name, Author: h.author}
+		if held {
+			// The confirmed link goes by the name he is linked to, plainly,
+			// whoever else reads the same.
+			return nil
 		}
+		h := hs[0]
+		kind := "archive"
+		if h.author < 0 {
+			kind = "mirror"
+		}
+		return &NameGuard{Mark: guardMark(fpr), Kind: kind, Name: h.name, Author: h.author}
 	}
 	if in.owner != "" && in.folds[in.owner] == f {
 		return &NameGuard{Mark: guardMark(fpr), Kind: "owner", Name: in.names[in.owner], Author: -1, Other: in.owner}
@@ -312,6 +410,11 @@ func (in guardInputs) judge(fpr, f string) *NameGuard {
 	// A member seated earlier, or at the same rank: two accounts this device
 	// first saw together are both marked, as nothing here says which came
 	// first and the mark is neutral.
+	// A bot's name is the one guarded against people, by the rule above; a
+	// person who shares it does not mark the bot.
+	if in.bots[fpr] {
+		return nil
+	}
 	mine, seated := in.ranks[fpr]
 	var best *NameGuard
 	bestRank := 0
@@ -353,15 +456,15 @@ type errNameCollides struct{ g NameGuard }
 func (e errNameCollides) Error() string {
 	switch e.g.Kind {
 	case "archive":
-		return "app: " + e.g.Name + " is a name from this guild's history, and only the member linked to it may use it here"
+		return "app: that reads the same as " + e.g.Name + ", a name from this guild's history; only the member linked to it may use it here"
 	case "mirror":
-		return "app: " + e.g.Name + " is a name on the mirrored guild, and only the member linked to it may use it here"
+		return "app: that reads the same as " + e.g.Name + ", a name on the mirrored guild; only the member linked to it may use it here"
 	case "owner":
-		return "app: that is the guild owner's name"
+		return "app: that reads the same as the guild owner's name"
 	case "bot":
-		return "app: that is the name of a bot in this guild"
+		return "app: that reads the same as the name of a bot in this guild"
 	}
-	return "app: a member who joined before you goes by that name here"
+	return "app: that reads the same as " + e.g.Name + ", who has gone by it here longer"
 }
 
 // NameClash is the guard a name would draw fpr with in the guild, or nil;
@@ -374,13 +477,15 @@ func (s *Service) NameClash(guildID, fpr, name string) *NameGuard {
 	if !ok {
 		return nil
 	}
-	f := textnorm.NameFold(name)
+	f := s.foldName(name)
+	// A name the account does not go by yet would be a new sighting: later
+	// than everyone's.
+	if _, seated := in.ranks[fpr]; !seated || in.folds[fpr] != f {
+		in.ranks[fpr] = 1 << 30
+	}
 	in.folds[fpr] = f
 	if f != "" {
 		in.byFold[f] = append(in.byFold[f], fpr)
-	}
-	if _, seated := in.ranks[fpr]; !seated {
-		in.ranks[fpr] = 1 << 30
 	}
 	return in.judge(fpr, f)
 }

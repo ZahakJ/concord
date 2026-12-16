@@ -689,9 +689,11 @@ func (s *Service) guildLinkView(guildID string) linkView {
 	m, chronID, hasArchive := s.guildChronicle(guildID)
 	row, ok, _ := s.store.LinkTable(guildID)
 	owner := s.effectiveOwner(guildID)
+	// Taken before linkCache.mu, which stays a leaf: the token reads s.mu.
+	botToken := s.linkBotToken(guildID)
 	c := &s.linkCache
 	c.mu.Lock()
-	key := fmt.Sprintf("%d|%s|%s|%s|%v|%s", c.version, row.TableID, chronID, owner, ok, s.linkBotToken(guildID))
+	key := fmt.Sprintf("%d|%s|%s|%s|%v|%s", c.version, row.TableID, chronID, owner, ok, botToken)
 	if v, hit := c.views[guildID]; hit && v.key == key {
 		c.mu.Unlock()
 		return v.view
