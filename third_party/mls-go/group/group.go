@@ -97,6 +97,14 @@ type Group struct {
 	pskMu                 sync.RWMutex
 	cachedPsks            map[string][]byte
 	PSKStore              PSKStore
+	// Concord-added, none of it stored (group/concord_pq.go): the extension
+	// types this client's own leaf advertises when a commit rewrites it, what
+	// the welcome this group was joined from said, and the external
+	// pre-shared keys that are an exporter value of the current epoch.
+	advertised   []uint16
+	joinFacts    *JoinFacts
+	exporterPSKs map[string]string
+
 	// paddingSize controls the block size used to pad encrypted application
 	// messages (RFC 9420 §14). Zero disables padding.
 	paddingSize int
@@ -1223,6 +1231,7 @@ func (g *Group) createUpdatePath(
 	if caps == nil {
 		caps = &treesync.LeafNodeCapabilities{}
 	}
+	caps = g.withAdvertised(caps) // Concord-added
 
 	// Determine signature key bytes to embed in the leaf node.
 	// For ECDSA: convert to *ecdsa.PublicKey (and keep raw bytes nil).
@@ -2396,7 +2405,16 @@ func (g *Group) collectPSKsFromProposals(proposals []*Proposal) ([]schedule.Psk,
 				PskEpoch:   pid.PskEpoch,
 			})
 		} else { // External or Branch PSK
-			pskBytes, ok = g.cachedPsks[string(pid.ID)]
+			// Concord-added: an id registered with SetExporterPSKs is
+			// derived from the epoch this commit leaves, never looked up.
+			if derived, isExporter, xErr := g.exporterPSK(pid); isExporter {
+				if xErr != nil {
+					return nil, fmt.Errorf("deriving exporter PSK: %w", xErr)
+				}
+				pskBytes, ok = derived, true
+			} else {
+				pskBytes, ok = g.cachedPsks[string(pid.ID)]
+			}
 			if !ok && g.PSKStore != nil {
 				pskBytes, err = g.PSKStore.GetPSK(pid.ID)
 				if err != nil {

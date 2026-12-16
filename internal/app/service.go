@@ -1411,6 +1411,10 @@ type Config struct {
 	// build from before envelope version 2: no advert, version 1 only. Tests
 	// use it to stand in for an older peer.
 	mailboxClassicalOnly bool
+	// mlsClassicalOnly makes this service's MLS engine behave like a build
+	// from before the post-quantum welcome (mls.Options.Classical). Tests
+	// only.
+	mlsClassicalOnly bool
 	// Passphrase unlocks the identity keystore.
 	Passphrase string
 	// Bot declares this account a bot (concord --bot): its profile says so,
@@ -1562,7 +1566,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// credential (default) or the device cert + device signing key (linked).
 	mlsCred, mlsSigning := mlsIdentity(id, marker)
 	var engine mls.Engine
-	engine, err = mls.NewPersistent(mlsCred, mlsSigning, mlsDir)
+	engine, err = mls.NewWith(mlsCred, mlsSigning, mlsDir, mls.Options{Classical: cfg.mlsClassicalOnly})
 	if err != nil {
 		_ = host.Close()
 		_ = st.Close()

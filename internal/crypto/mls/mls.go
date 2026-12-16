@@ -175,6 +175,14 @@ type Engine interface {
 	// commit backfill).
 	Epoch(ctx context.Context, gid GroupID) (uint64, error)
 
+	// PQ reports whether a recording of the group's traffic is closed to a
+	// quantum computer, as far as this device knows (pq.go).
+	PQ(ctx context.Context, gid GroupID) (PQState, error)
+
+	// AdmissionBatches sorts key packages into the commits they can share:
+	// indexes into kps, one slice for each AddMembers call (pq.go).
+	AdmissionBatches(ctx context.Context, gid GroupID, kps [][]byte) [][]int
+
 	// leafEngine: single leaves of the current tree (leaves.go).
 	leafEngine
 
@@ -194,6 +202,8 @@ type mlsEngine struct {
 	// no welcome for them: members added to the tree that nobody can reach,
 	// forever. This mutex is what makes the staged window indivisible.
 	commitMu sync.Mutex
+	// pq is the post-quantum welcome's state (pq.go).
+	pq *pqEngine
 }
 
 // New creates an in-memory MLS engine. credential is the member's identity (in
@@ -202,17 +212,17 @@ type mlsEngine struct {
 // library generate a random one) is what lets a restarted member keep signing.
 // Group state is lost on exit; use NewPersistent for durability.
 func New(credential []byte, signingKey ed25519.PrivateKey) (Engine, error) {
-	return newEngine(credential, signingKey, "")
+	return newEngineWith(credential, signingKey, "", Options{})
 }
 
 // NewPersistent creates an MLS engine backed by on-disk storage under dir. With
 // a deterministic signingKey, a restarted member recovers both its group state
 // (from disk) and its signing key (re-supplied), so it can receive AND send.
 func NewPersistent(credential []byte, signingKey ed25519.PrivateKey, dir string) (Engine, error) {
-	return newEngine(credential, signingKey, dir)
+	return newEngineWith(credential, signingKey, dir, Options{})
 }
 
-func newEngine(credential []byte, signingKey ed25519.PrivateKey, dir string) (Engine, error) {
+func newEngineWith(credential []byte, signingKey ed25519.PrivateKey, dir string, o Options) (Engine, error) {
 	if len(credential) == 0 {
 		return nil, fmt.Errorf("mls: credential must not be empty")
 	}
@@ -225,6 +235,14 @@ func newEngine(credential []byte, signingKey ed25519.PrivateKey, dir string) (En
 		// signing survives restarts and binds the MLS leaf to the account key.
 		upstream.WithEd25519SignatureKey(credential, signingKey),
 	}
+	if !o.Classical {
+		opts = append(opts,
+			// Every leaf this device writes says it seals welcomes, and the
+			// key a sealing commit names is derived, never stored (pq.go).
+			upstream.WithAdvertisedExtensions(extPQWelcome),
+			upstream.WithExporterPSK([]byte(pqLabel), pqLabel),
+		)
+	}
 	if dir != "" {
 		fs, err := filestore.NewStore(dir)
 		if err != nil {
@@ -236,10 +254,13 @@ func newEngine(credential []byte, signingKey ed25519.PrivateKey, dir string) (En
 	if err != nil {
 		return nil, fmt.Errorf("mls: new client: %w", err)
 	}
-	return &mlsEngine{c: c}, nil
+	return &mlsEngine{c: c, pq: newPQ(!o.Classical, dir)}, nil
 }
 
 func (e *mlsEngine) KeyPackage(ctx context.Context) ([]byte, error) {
+	if e.pq.on {
+		return e.keyPackagePQ(ctx)
+	}
 	return e.c.FreshKeyPackageBytes(ctx)
 }
 
@@ -248,6 +269,7 @@ func (e *mlsEngine) CreateGroup(ctx context.Context) (GroupID, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mls: create group: %w", err)
 	}
+	e.created(gid)
 	return GroupID(gid), nil
 }
 
@@ -256,16 +278,88 @@ func (e *mlsEngine) CreateGroupWithID(ctx context.Context, gid GroupID) (GroupID
 	if err != nil {
 		return nil, fmt.Errorf("mls: create group: %w", err)
 	}
+	e.created(out)
 	return GroupID(out), nil
+}
+
+// created records a group this engine made: its first epoch was never on a
+// wire, so a sealing engine starts it protected.
+func (e *mlsEngine) created(gid []byte) {
+	if e.pq.on {
+		e.pq.set(gid, PQState{Protected: true})
+	}
 }
 
 func (e *mlsEngine) Invite(ctx context.Context, gid GroupID, kp []byte) (commit, welcome []byte, err error) {
 	e.commitMu.Lock()
 	defer e.commitMu.Unlock()
 	e.discardOrphanProposals(ctx, gid)
+	pqOffered := false
+	if e.pq.on {
+		offer, oErr := offerOf(kp)
+		if oErr != nil {
+			return nil, nil, fmt.Errorf("mls: invite member: %w", oErr)
+		}
+		pqOffered = offer != nil
+		if offer != nil && e.canSeal(ctx, gid) {
+			if _, err := e.c.ProposeAddMember(ctx, gid, kp); err != nil {
+				e.discardOrphanProposals(ctx, gid)
+				return nil, nil, fmt.Errorf("mls: invite member: %w", err)
+			}
+			commit, welcome, err = e.commitSealed(ctx, gid, [][]byte{kp}, [][]byte{offer})
+			if err != nil {
+				return nil, nil, fmt.Errorf("mls: invite member: %w", err)
+			}
+			return commit, welcome, nil
+		}
+	}
 	commit, welcome, err = e.c.InviteMember(ctx, gid, kp)
 	if err != nil {
 		return nil, nil, fmt.Errorf("mls: invite member: %w", err)
+	}
+	e.openedBy(gid, pqOffered)
+	return commit, welcome, nil
+}
+
+// openedBy records that a join made here was not sealed, and why: a joiner
+// that offered was held back by a member that could not have followed;
+// otherwise the joiner did not offer.
+func (e *mlsEngine) openedBy(gid GroupID, offered bool) {
+	if !e.pq.on {
+		return
+	}
+	if offered {
+		e.pq.open(gid, pqWhyMember)
+		return
+	}
+	e.pq.open(gid, pqWhyClassical)
+}
+
+// commitSealed commits the Adds already staged for kps as a sealing commit:
+// it names the pre-shared key derived from the epoch being left, and wraps
+// the welcome with a seal of that key for each joiner. Caller holds commitMu.
+// On failure nothing is left staged and the group has not moved.
+func (e *mlsEngine) commitSealed(ctx context.Context, gid GroupID, kps, offers [][]byte) (commit, welcome []byte, err error) {
+	clean := e.pq.get(gid).Protected
+	epoch, secret, err := e.c.ProposeExporterPSK(ctx, gid, []byte(pqLabel))
+	if err != nil {
+		e.discardOrphanProposals(ctx, gid)
+		return nil, nil, err
+	}
+	commit, mlsWelcome, err := e.c.CommitPendingProposals(ctx, gid)
+	if err != nil {
+		e.discardOrphanProposals(ctx, gid)
+		return nil, nil, err
+	}
+	if len(mlsWelcome) == 0 {
+		return nil, nil, fmt.Errorf("mls: commit of %d adds produced no welcome", len(kps))
+	}
+	welcome, err = e.sealWelcome(gid, mlsWelcome, kps, offers, epoch, secret, clean)
+	if err != nil {
+		// The group has moved and the joiners are seated; a welcome they
+		// cannot use is worse than none, so there is none. They ask again,
+		// and the stale-leaf path re-seats them.
+		return nil, nil, err
 	}
 	return commit, welcome, nil
 }
@@ -303,10 +397,37 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 			}
 		}
 	}
+	// One welcome serves every joiner of a commit, and a joiner from an older
+	// build cannot read one that names a pre-shared key. So a commit is all
+	// of one kind: sealed, if any key package offers; the others are left
+	// for a commit of their own (the app sorts them first, see OffersPQ).
+	offers := make([][]byte, len(kps))
+	refused := make([]bool, len(kps))
+	sealing, heldBack := false, false
+	if e.pq.on {
+		canSeal := e.canSeal(ctx, gid)
+		for i, kp := range kps {
+			o, oErr := offerOf(kp)
+			switch {
+			case oErr != nil:
+				// Unparseable, or it says it takes a seal and carries no
+				// offer we can seal to: never admitted without one.
+				refused[i] = true
+			case o != nil && canSeal:
+				offers[i] = o
+				sealing = true
+			case o != nil:
+				heldBack = true
+			}
+		}
+	}
 	staged := make([]int, 0, len(kps))
 	for i, kp := range kps {
 		if len(staged) >= maxBatchAdds {
 			break
+		}
+		if refused[i] || (sealing && offers[i] == nil) {
+			continue
 		}
 		sig, sErr := signatureKeyOf(kp)
 		if sErr != nil || inTree[string(sig)] {
@@ -324,6 +445,17 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 		return nil, nil, nil, fmt.Errorf("mls: add members: no admissible key packages")
 	}
 
+	if sealing {
+		sKPs, sOffers := make([][]byte, 0, len(staged)), make([][]byte, 0, len(staged))
+		for _, i := range staged {
+			sKPs, sOffers = append(sKPs, kps[i]), append(sOffers, offers[i])
+		}
+		commit, welcome, err = e.commitSealed(ctx, gid, sKPs, sOffers)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("mls: commit pending adds: %w", err)
+		}
+		return commit, welcome, staged, nil
+	}
 	commit, welcome, err = e.c.CommitPendingProposals(ctx, gid)
 	if err != nil {
 		// Nothing was merged (the upstream commit validates before it mutates),
@@ -338,6 +470,7 @@ func (e *mlsEngine) AddMembers(ctx context.Context, gid GroupID, kps [][]byte) (
 		// check is here because the failure would be silent and permanent.
 		return nil, nil, nil, fmt.Errorf("mls: commit of %d adds produced no welcome", len(staged))
 	}
+	e.openedBy(gid, heldBack)
 	return commit, welcome, staged, nil
 }
 
@@ -387,7 +520,13 @@ func (e *mlsEngine) discardOrphanProposals(ctx context.Context, gid GroupID) {
 }
 
 func (e *mlsEngine) Join(ctx context.Context, welcome []byte) (GroupID, error) {
-	gid, err := e.c.JoinGroup(ctx, welcome)
+	var gid []byte
+	var err error
+	if e.pq.on {
+		gid, err = e.joinPQ(ctx, welcome, nil)
+	} else {
+		gid, err = e.c.JoinGroup(ctx, welcome)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("mls: join group: %w", err)
 	}
@@ -395,7 +534,16 @@ func (e *mlsEngine) Join(ctx context.Context, welcome []byte) (GroupID, error) {
 }
 
 func (e *mlsEngine) JoinAs(ctx context.Context, welcome []byte, want GroupID) (GroupID, error) {
-	gid, err := e.c.JoinGroupAs(ctx, welcome, want)
+	var gid []byte
+	var err error
+	if e.pq.on {
+		if len(want) == 0 {
+			return nil, fmt.Errorf("mls: join group: %w", upstream.ErrEmptyGroupID)
+		}
+		gid, err = e.joinPQ(ctx, welcome, want)
+	} else {
+		gid, err = e.c.JoinGroupAs(ctx, welcome, want)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("mls: join group: %w", err)
 	}
@@ -403,8 +551,20 @@ func (e *mlsEngine) JoinAs(ctx context.Context, welcome []byte, want GroupID) (G
 }
 
 func (e *mlsEngine) ApplyCommit(ctx context.Context, gid GroupID, commit []byte) error {
+	var pq *commitPQ
+	if e.pq.on {
+		pq = e.readCommitPQ(ctx, gid, commit)
+		if pq != nil && pq.offered && !pq.sealed && pq.all {
+			// Every member could have followed a sealed join, the joiner
+			// asked for one, and the commit is not sealed. Not applied.
+			return fmt.Errorf("mls: process commit: %w", ErrPQDowngrade)
+		}
+	}
 	if err := e.c.ProcessCommit(ctx, gid, commit); err != nil {
 		return fmt.Errorf("mls: process commit: %w", err)
+	}
+	if pq != nil && pq.adds > 0 && !pq.sealed {
+		e.openedBy(gid, pq.offered)
 	}
 	return nil
 }

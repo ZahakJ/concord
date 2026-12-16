@@ -290,10 +290,37 @@ func (s *Service) evictStaleLeaf(g *domain.Guild, keyPackage []byte) ([]byte, er
 	return nil, errNoStaleLeaf
 }
 
-// admitRound runs one batch commit and fills in the welcome for every ticket
+// admitRound admits a round of tickets and fills in the welcome for every one
 // that made it in. The returned set is who was served.
+//
+// It is one commit unless the round mixes joiners that asked for a
+// post-quantum sealed welcome with joiners from older builds, in a group that
+// can seal: one welcome serves every joiner of a commit, and an older build
+// cannot read a sealed one, so those go in two commits (mls.AdmissionBatches,
+// docs/POST-QUANTUM.md).
 func (s *Service) admitRound(g *domain.Guild, tickets []*admissionTicket) map[*admissionTicket]bool {
 	served := map[*admissionTicket]bool{}
+	kps := make([][]byte, 0, len(tickets))
+	for _, t := range tickets {
+		kps = append(kps, t.req.KeyPackage)
+	}
+	batches := s.mls.AdmissionBatches(s.ctx, g.GroupID, kps)
+	if len(batches) < 2 {
+		s.admitBatch(g, tickets, served)
+		return served
+	}
+	for _, idx := range batches {
+		batch := make([]*admissionTicket, 0, len(idx))
+		for _, i := range idx {
+			batch = append(batch, tickets[i])
+		}
+		s.admitBatch(g, batch, served)
+	}
+	return served
+}
+
+// admitBatch runs one batch commit and marks who it served.
+func (s *Service) admitBatch(g *domain.Guild, tickets []*admissionTicket, served map[*admissionTicket]bool) {
 	kps := make([][]byte, 0, len(tickets))
 	for _, t := range tickets {
 		kps = append(kps, t.req.KeyPackage)
@@ -311,7 +338,7 @@ func (s *Service) admitRound(g *domain.Guild, tickets []*admissionTicket) map[*a
 	}
 	commit, welcome, accepted, err := s.mls.AddMembers(s.ctx, g.GroupID, kps)
 	if err != nil {
-		return served
+		return
 	}
 	s.logCommit(g.GroupID, commit)
 	// One publish for the whole batch: the saving that makes a join wave cheap
@@ -324,7 +351,8 @@ func (s *Service) admitRound(g *domain.Guild, tickets []*admissionTicket) map[*a
 	}
 	for _, i := range accepted {
 		t := tickets[i]
-		t.welcome = welcome
+		// A sealed welcome holds a seal for each joiner; each is sent its own.
+		t.welcome = mls.WelcomeFor(welcome, t.req.KeyPackage)
 		served[t] = true
 		// Learn the joiner's display name over this reliable stream (their
 		// gossip announce may be lost while their mesh warms up).
@@ -333,5 +361,4 @@ func (s *Service) admitRound(g *domain.Guild, tickets []*admissionTicket) map[*a
 		// Keep this member reachable, especially over a relay.
 		s.host.Protect(t.from)
 	}
-	return served
 }

@@ -983,6 +983,12 @@ func JoinFromWelcomeWithContext(
 	for id, pskBytes := range externalPsks {
 		group.cachedPsks[id] = append([]byte(nil), pskBytes...)
 	}
+	// Concord-added: what this welcome said, for the caller to judge before
+	// it stores the group (group/concord_pq.go).
+	group.joinFacts = &JoinFacts{
+		Signer: LeafNodeIndex(groupInfo.Signer),
+		PSKs:   append([]PskID(nil), groupSecrets.Psks...),
+	}
 
 	// Derive PathNodePrivKeys from path_secret (RFC 9420 §12.4.3.1).
 	// The path_secret lets the joiner derive private keys for the committer's

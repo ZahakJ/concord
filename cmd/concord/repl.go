@@ -66,6 +66,20 @@ func dispatch(svc *app.Service, line string) bool {
 		fmt.Printf("PeerID: %s\nFingerprint: %s\n", svc.PeerID(), svc.Fingerprint())
 	case "mailbox":
 		mailboxCmd(svc, rest)
+	case "pq":
+		if rest == "" {
+			fmt.Println("usage: pq <guildID>")
+			break
+		}
+		st, err := svc.GuildPostQuantum(rest)
+		switch {
+		case err != nil:
+			fmt.Println("error:", err)
+		case st.Protected:
+			fmt.Println("post-quantum: protected")
+		default:
+			fmt.Println("post-quantum: open:", st.Why)
+		}
 	case "contacts":
 		listContacts(svc)
 	case "verify":
@@ -229,6 +243,7 @@ func printHelp() {
   create <name>            create a guild (server)
   guilds                   list guilds and channel IDs
   members <guildID>        list guild members
+  pq <guildID>             is a recording of this guild closed to a quantum computer
   kick <guildID> <#>       remove a member (owner only)
   invite <guildID>         print an invite code to share
   join <code>              join a guild from an invite code
