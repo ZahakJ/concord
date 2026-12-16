@@ -202,3 +202,16 @@ var errHostRefused = fmt.Errorf("%w: it named a gateway address that is not Disc
 
 // hdr is a response header's value, trimmed.
 func hdr(h http.Header, k string) string { return strings.TrimSpace(h.Get(k)) }
+
+// gatewayTLS is the TLS config for the gateway's WebSocket: a copy of the
+// client's, offering HTTP/1.1 only. The REST transport attempts HTTP/2, and
+// net/http adds "h2" to the NextProtos of the config it is given on its first
+// request. The gateway shared that config, so after any REST call it offered
+// h2, Discord's edge chose it, and every WebSocket upgrade failed with
+// "malformed HTTP response" (an HTTP/2 SETTINGS frame). A WebSocket upgrade
+// is an HTTP/1.1 request; RFC 6455 has no other.
+func (c *Client) gatewayTLS() *tls.Config {
+	t := c.tls.Clone()
+	t.NextProtos = []string{"http/1.1"}
+	return t
+}
