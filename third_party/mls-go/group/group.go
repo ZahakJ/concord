@@ -522,8 +522,20 @@ func NewGroup(
 		TreeHash:    ratchetTree.TreeHash(),
 	}
 
-	// Initialize key schedule with zeros for first epoch
-	initSecret := ciphersuite.ZeroSecretCS(cipherSuite)
+	// Concord: upstream started the first epoch's key schedule from an
+	// all-zero init secret (and the commit secret below is zero), so a new
+	// group's first epoch secret was a function of its GroupContext and
+	// nothing else. RFC 9420 section 11 has "Epoch secret: A fresh random
+	// value of size KDF.Nh". A random init secret gives that: the epoch
+	// secret is derived from it, and nobody else ever derives epoch 0. It
+	// matters past epoch 0, because a group's only member commits with no
+	// path, so the first join's epoch is derived from this one and a zero
+	// commit secret (docs/POST-QUANTUM.md section 3.2 in the Concord tree).
+	initBytes := make([]byte, cipherSuite.HashLength())
+	if _, err := rand.Read(initBytes); err != nil {
+		return nil, fmt.Errorf("drawing the first epoch's secret: %w", err)
+	}
+	initSecret := ciphersuite.NewSecretForCS(cipherSuite, initBytes)
 	keySchedule := schedule.NewKeySchedule(cipherSuite, initSecret)
 
 	// Compute epoch secrets

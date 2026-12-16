@@ -173,6 +173,14 @@ come from. No family in the set declares a Reserved Font Name.
     it, the record of used generations being kept in memory only. Tests:
     `secrettree/deletion_test.go` (`TestAConsumedGenerationIsDeletedAtOnce`),
     `internal/crypto/mls/model_test.go`. Intended to go upstream.
+  - `group/group.go` (`NewGroup`): a new group's first epoch started from
+    an all-zero init secret and an all-zero commit secret, so its secrets
+    were a function of the GroupContext alone, where RFC 9420 §11 has
+    "Epoch secret: a fresh random value". The first join's epoch inherited
+    that, since a group's only member commits with no path. The init secret
+    is now random. Nobody else derives epoch 0, so nothing on the wire
+    changes. Test: `group/concord_firstepoch_test.go`. To be reported
+    upstream.
   - Removed `interop/server` and `interop/testrunner` (upstream's cross-library
     interop harness, which Concord does not build).
 
