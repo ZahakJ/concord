@@ -88,6 +88,49 @@
   const NARROW_BAR = 640;
   let barNarrow = $state(false);
 
+  // A row the feed keeps in view while the room around it changes: Reply and
+  // Edit on a phone ask for it (lib/kbfocus.js keepInView), because the
+  // keyboard and the reply strip are about to take a third of the screen.
+  // It is decided here, in the passes that would otherwise pin the feed to
+  // the newest message, so the conversation has one scroll writer. Two used
+  // to take turns: this file pinned to the bottom on every resize, and a
+  // frame later kbfocus pulled the replied-to row back down, and the feed
+  // shook between the two for the length of the keyboard's arrival.
+  //
+  // The hold ends after a moment, when its row leaves the DOM, or when the
+  // reader touches the feed.
+  let held = null; // { row, until }
+  function placeHeld() {
+    if (!held || !feedEl) return false;
+    if (!held.row.isConnected || performance.now() > held.until) {
+      held = null;
+      return false;
+    }
+    const ch = feedEl.clientHeight;
+    const st = feedEl.scrollTop;
+    const max = Math.max(0, feedEl.scrollHeight - ch);
+    const f = feedEl.getBoundingClientRect();
+    const r = held.row.getBoundingClientRect();
+    const top = r.top - f.top + st;
+    const bottom = top + r.height;
+    // Where the feed would be without the row (the newest message, or where
+    // the reader left it), then the least movement that shows the row: its
+    // top, or for a row taller than the feed, its last lines, the part
+    // nearest the reply.
+    let want = atBottom ? max : st;
+    if (bottom > want + ch) want = bottom - ch + 8;
+    else if (top < want) want = r.height + 16 > ch ? bottom - ch + 8 : top - 8;
+    want = Math.round(Math.min(max, Math.max(0, want)));
+    // Following the newest message would take the row off the screen at the
+    // next resize: the reader is on this row now.
+    if (want < max - 1) atBottom = false;
+    if (Math.abs(want - st) > 1) {
+      feedEl.scrollTop = want;
+      lastScrollTop = want;
+    }
+    return true;
+  }
+
   // Keep the feed pinned to the newest message while the user is at the bottom,
   // even as late-loading content (images, embeds, avatars, custom fonts) grows
   // the thread AFTER the initial scroll. Without this, opening a channel scrolls
@@ -113,6 +156,7 @@
         if (w !== lastW) {
           const anchor = atBottom ? null : takeAnchor();
           advance.clear();
+          guessed.clear();
           typeMean.clear();
           typeSamples.clear();
           measure();
@@ -129,7 +173,7 @@
       // the bar is laid out in, so the app's 125%/150% steps fall out of this
       // for free rather than needing a second rule.
       barNarrow = feedEl.clientWidth < NARROW_BAR;
-      if (atBottom) feedEl.scrollTop = feedEl.scrollHeight;
+      if (!placeHeld() && atBottom) feedEl.scrollTop = feedEl.scrollHeight;
       // A row that changed height is a row whose cached advance is now a lie,
       // and the window is sized from those numbers, so the next pass reads
       // them again before it decides anything.
@@ -142,6 +186,15 @@
     // spacers are skipped deliberately: their height is an OUTPUT of the
     // measure pass, so observing them would feed it back into itself.
     const ro = new ResizeObserver(repin);
+    const hold = (e) => {
+      e.preventDefault();
+      held = { row: e.detail.row, until: performance.now() + e.detail.ms };
+      placeHeld();
+    };
+    const letGo = () => (held = null);
+    feedEl.addEventListener("feedhold", hold);
+    feedEl.addEventListener("touchstart", letGo, { passive: true });
+    feedEl.addEventListener("wheel", letGo, { passive: true });
     ro.observe(feedEl); // container resize (e.g. mobile keyboard opening)
     const watch = () => {
       for (const child of feedEl.children) if (!child.classList.contains("vs")) ro.observe(child);
@@ -152,6 +205,10 @@
     return () => {
       ro.disconnect();
       mo.disconnect();
+      feedEl.removeEventListener("feedhold", hold);
+      feedEl.removeEventListener("touchstart", letGo);
+      feedEl.removeEventListener("wheel", letGo);
+      held = null;
     };
   });
 
@@ -643,7 +700,25 @@
 
   const guessFor = (it) =>
     typeMean.get(it.t) ?? (it.t === "row" || it.t === "arc" || it.t === "pending" ? 46 : 30);
-  const hOf = (it) => advance.get(it.k) ?? guessFor(it);
+  // An unmeasured row keeps the guess it was first given. The median moves as
+  // rows are measured, and it used to move every guess with it: hundreds of
+  // unread rows above the window each a few pixels taller or shorter at once,
+  // so the top spacer jumped by thousands of pixels in one frame, in the
+  // middle of a scroll, with nothing on screen to anchor it to (a channel of
+  // short lines and long folded posts flips its median between the two). The
+  // browser's scroll anchoring chased it, the next window was computed from a
+  // scrollTop that no longer meant the same row, and scrolling up skipped
+  // dozens of messages at a time. A guess now changes only by being measured,
+  // which happens to rows in the window, where the anchor holds the reader.
+  // Rows that arrive later (an older page) take the median of their day.
+  const guessed = new Map(); // key -> the guess an unmeasured row was given
+  const hOf = (it) => {
+    const h = advance.get(it.k);
+    if (h !== undefined) return h;
+    let g = guessed.get(it.k);
+    if (g === undefined) guessed.set(it.k, (g = guessFor(it)));
+    return g;
+  };
 
   function rebuildCum() {
     const n = items.length;
@@ -743,9 +818,9 @@
     // viewport. The ResizeObserver deliberately does not watch the spacers (it
     // would feed its own output back in), so the one case that must not be
     // missed is said here: while following the newest message, stay on it.
-    if (atBottom)
+    if (atBottom || held)
       tick().then(() => {
-        if (feedEl && atBottom) feedEl.scrollTop = feedEl.scrollHeight;
+        if (feedEl && !placeHeld() && atBottom) feedEl.scrollTop = feedEl.scrollHeight;
       });
   }
 
@@ -758,14 +833,22 @@
   // at the very top of the new page — where no scroll event can ever fire to
   // ask for the next one.
   const stableItem = (it) => it?.t === "row" || it?.t === "arc" || it?.t === "pending";
-  function takeAnchor() {
+  //
+  // `pastOldest` passes over the oldest loaded message. An older page is about
+  // to go in above it, and the message it lands under can take its name line
+  // away (the same sender, minutes apart: it becomes a continuation row), so
+  // its top stays put while its words move up by the header. Anchored on it,
+  // a reader parked at the top waiting for the page saw the conversation jump
+  // by that much when it came in.
+  function takeAnchor({ pastOldest = false } = {}) {
     const s = spacers();
     if (!s || !feedEl) return null;
     const [top, bot] = s;
     const st = feedEl.scrollTop;
+    const oldest = pastOldest ? items.findIndex(stableItem) : -1;
     let i = lo;
     for (let n = top.nextElementSibling; n && n !== bot; n = n.nextElementSibling, i++) {
-      if (n.offsetTop + n.offsetHeight > st && stableItem(items[i]))
+      if (n.offsetTop + n.offsetHeight > st && stableItem(items[i]) && i !== oldest)
         return { k: items[i].k, delta: n.offsetTop - st };
     }
     return null;
@@ -920,7 +1003,9 @@
     applyPads();
     await tick();
     if (!feedEl) return;
-    if (pin) feedEl.scrollTop = feedEl.scrollHeight;
+    if (placeHeld()) {
+      // The held row decided.
+    } else if (pin) feedEl.scrollTop = feedEl.scrollHeight;
     else restoreAnchor(anchor);
     checkLastRow();
     // The measurements just taken can change the answer to "which rows belong
@@ -947,6 +1032,7 @@
     windowChannel = ch;
     untrack(() => {
       advance.clear();
+      guessed.clear();
       typeMean.clear();
       typeSamples.clear();
       headerH = 0;
@@ -988,6 +1074,9 @@
   // jump-to-message paths (reply refs, pin jumps, search hits, the reading-
   // position stash, the unread divider) still have an element to aim at.
   function revealKey(key) {
+    // A deliberate jump (a message sent, Jump to latest, a reply ref) ends a
+    // held row: the reader asked to be somewhere else.
+    held = null;
     // "follow the newest message again" — the jump-to-latest buttons, a
     // channel switch, a message you just sent. Said out loud rather than
     // inferred from geometry a frame later, because the window is still
@@ -1290,7 +1379,7 @@
       tick().then(() => {
         if (!feedEl || S.archiveLoading || S.archiveReachedStart || S.archiveWaiting) return;
         if (feedEl.scrollHeight > feedEl.clientHeight + 240) return;
-        pageBack(() => loadArchiveOlder());
+        pageBack((mark) => loadArchiveOlder(mark));
       });
     });
   });
@@ -1301,7 +1390,7 @@
     if (!S.archiveRetry) return;
     untrack(() => {
       if (!S.archiveWaiting || S.archiveLoading || !arcChan) return;
-      pageBack(() => loadArchiveOlder());
+      pageBack((mark) => loadArchiveOlder(mark));
     });
   });
 
@@ -1337,17 +1426,29 @@
   // estimate is not good enough to hold somebody's place. Instead the window
   // slides down by however many items appeared above it — the SAME rows stay
   // rendered — and the anchor puts the pixel offset back exactly.
+  //
+  // Where the reader is gets read when the page goes in, not when it was asked
+  // for. The fetch takes a while (two hundred rows through the core) and the
+  // reader keeps scrolling meanwhile: an anchor taken at the request put them
+  // back where they had been when it went out, a jump the length of however
+  // far they had flung in between, at every older page.
   async function pageBack(fetchOlder) {
     if (!feedEl) return 0;
-    const anchor = takeAnchor();
+    let anchor = null;
     let firstKey = "";
     let firstAt = 0; // how far into the window that row sat
-    for (let i = lo; i < hi && !firstKey; i++)
-      if (stableItem(items[i])) {
-        firstKey = items[i].k;
-        firstAt = i - lo;
-      }
-    const added = await fetchOlder();
+    const mark = () => {
+      if (!feedEl) return;
+      anchor = takeAnchor({ pastOldest: true });
+      firstKey = "";
+      for (let i = lo; i < hi && !firstKey; i++)
+        if (stableItem(items[i])) {
+          firstKey = items[i].k;
+          firstAt = i - lo;
+        }
+    };
+    mark();
+    const added = await fetchOlder(mark);
     if (added > 0) {
       await tick();
       if (!feedEl) return added;
@@ -1380,7 +1481,7 @@
   async function pageMore() {
     if (!feedEl || feedEl.scrollTop >= 240) return;
     if (!S.feedLoading && !S.loadingOlder && !S.feedReachedStart && !S.historyError) {
-      await pageBack(loadOlder);
+      await pageBack((mark) => loadOlder(mark));
       return;
     }
     // Live history has run out and this channel has an archive above it: keep
@@ -1393,7 +1494,7 @@
       !S.archiveReachedStart &&
       !S.archiveWaiting
     ) {
-      await pageBack(() => loadArchiveOlder());
+      await pageBack((mark) => loadArchiveOlder(mark));
     }
   }
 

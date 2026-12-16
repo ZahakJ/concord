@@ -13,6 +13,26 @@
     window.addEventListener("keyup", set, true);
     window.addEventListener("blur", () => document.documentElement.removeAttribute("data-shift-held"));
   }
+
+  // Which mounted bodies are long enough to fold, decided for all of them at
+  // once and before the frame paints (see foldLong). Every read first, then
+  // every write, so a window of forty new rows is one layout, not forty.
+  const foldChecks = new Set();
+  let foldQueued = false;
+  function runFoldChecks() {
+    foldQueued = false;
+    const checks = [...foldChecks];
+    foldChecks.clear();
+    const verdicts = checks.map((c) => c.read());
+    checks.forEach((c, i) => c.write(verdicts[i]));
+  }
+  function queueFoldCheck(c) {
+    foldChecks.add(c);
+    if (!foldQueued) {
+      foldQueued = true;
+      queueMicrotask(runFoldChecks);
+    }
+  }
 </script>
 
 <script>
@@ -318,13 +338,25 @@
   // that counts, not the number of newlines.
   let longBody = $state(false);
   let expanded = $state(false);
+  //
+  // Decided before the row's first paint, not on the frame after it. The row
+  // used to be drawn once at full length and folded a frame later, so every
+  // long message the feed mounted (and the window mounts them all the time
+  // while you scroll up) stood hundreds of pixels taller for one frame. The
+  // window measured that height, the browser's scroll anchoring moved the
+  // conversation to make room for it, and the next frame took it all back:
+  // scrolling up through a channel jumped by a long message's height at a
+  // time and skipped the rows in between.
   function foldLong(node) {
-    const check = () => {
-      const lh = parseFloat(getComputedStyle(node).lineHeight) || 24;
-      longBody = node.scrollHeight > lh * 30;
+    const check = {
+      // A row unmounted before the check ran has nothing to decide.
+      read: () => (node.isConnected ? node.scrollHeight > (parseFloat(getComputedStyle(node).lineHeight) || 24) * 30 : null),
+      write: (v) => {
+        if (v !== null) longBody = v;
+      },
     };
-    requestAnimationFrame(check);
-    return { update: () => requestAnimationFrame(check) };
+    queueFoldCheck(check);
+    return { update: () => queueFoldCheck(check) };
   }
   const avSize = $derived(S.isMobile ? 34 : S.prefs.density === "comfortable" ? 40 : 36);
 

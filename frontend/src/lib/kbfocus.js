@@ -83,14 +83,28 @@ export function landKeyboard(el) {
 }
 
 // keepInView keeps `row` visible inside its scroller while the keyboard comes
-// up and the feed above the composer shrinks under it. The keyboard's arrival
-// is a resize the page sees over several frames (and, in the Android shell, a
-// value pushed from native code), so this watches for a short while rather
-// than guessing one moment.
+// up and the feed above the composer shrinks under it (and the reply strip
+// grows the composer into it).
+//
+// The feed is asked, not scrolled. MessageList owns the conversation's
+// scrollTop: while it follows the newest message it pins the feed to the
+// bottom on every resize, and the keyboard's arrival is exactly such a resize.
+// This used to run its own loop for 900ms, reading the row and writing
+// scrollTop every frame; for a row nearer the top of the screen than the
+// keyboard is tall, the pin put the row above the feed, this loop pulled it
+// back, the next resize pinned it away again, and the conversation shook for
+// as long as the two took turns: the stutter on Reply. Now the feed holds the
+// row itself, in the same pass that would have pinned (MessageList.svelte,
+// holdInView), so there is one writer and one decision per resize.
+//
+// A scroller that does not answer the request (anything but the feed) gets
+// the old watch.
 export function keepInView(row, { ms = 900 } = {}) {
   if (!row) return;
   const scroller = row.closest(".feed");
   if (!scroller) return;
+  const ask = new CustomEvent("feedhold", { detail: { row, ms: Math.max(ms, 1500) }, cancelable: true });
+  if (!scroller.dispatchEvent(ask)) return;
   const until = performance.now() + ms;
   const step = () => {
     if (!row.isConnected) return;
