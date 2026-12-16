@@ -85,6 +85,8 @@ var metaLanes = map[string]laneClass{
 	"bridge_policy": lanePublic, // owner-signed; names rooms by id, carries no content (mirrored rows go through sendCore, sealed)
 	"persona":       lanePublic, // a Discord author's display name and portrait, as seen by the whole Discord server
 	"bridge_status": lanePublic, // the mirror's health, rooms by id and counts, no content
+	"persona_map":   lanePublic, // which persona each archive author is: pids and author indexes, no Discord ids
+	"link_check":    lanePublic, // the mirror saw a claim's code posted: a claim id, a key, a pid, a Discord message ref
 }
 
 var streamLanes = map[string]laneClass{
