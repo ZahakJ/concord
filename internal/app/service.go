@@ -2774,10 +2774,9 @@ func (s *Service) SetProfile(p Profile) error {
 	sanitizeProfileExtras(&p)
 	s.profileMu.Lock()
 	// The picture this replaces goes into this device's past pictures
-	// (pichistory.go), which never leave it.
-	if prev, _ := s.store.GetSetting("avatar_image"); prev != p.Avatar {
-		s.notePastPicture(prev, p.Avatar)
-	}
+	// (pichistory.go), which never leave it: noted once the new one is
+	// written, so a failed save records nothing.
+	prevAvatar, _ := s.store.GetSetting("avatar_image")
 	for k, v := range map[string]string{
 		"display_name": strings.TrimSpace(p.Name),
 		"status_text":  strings.TrimSpace(p.Status),
@@ -2797,6 +2796,9 @@ func (s *Service) SetProfile(p Profile) error {
 		if err := s.store.SetSetting(k, v); err != nil {
 			s.profileMu.Unlock()
 			return err
+		}
+		if k == "avatar_image" && prevAvatar != v {
+			s.notePastPicture(prevAvatar, v)
 		}
 	}
 	s.bumpProfileStamp()

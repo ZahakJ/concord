@@ -388,14 +388,16 @@ func (s *Service) setOwnNameAvatar(name, avatar *string) error {
 		set["display_name"] = strings.TrimSpace(n)
 	}
 	s.profileMu.Lock()
-	if a, ok := set["avatar_image"]; ok {
-		prev, _ := s.store.GetSetting("avatar_image")
-		s.notePastPicture(prev, a)
-	}
+	// The replaced picture goes into this device's past pictures only once
+	// the new one is written: a failed save records nothing.
+	prevAvatar, _ := s.store.GetSetting("avatar_image")
 	for k, v := range set {
 		if err := s.store.SetSetting(k, v); err != nil {
 			s.profileMu.Unlock()
 			return err
+		}
+		if k == "avatar_image" {
+			s.notePastPicture(prevAvatar, v)
 		}
 	}
 	s.bumpProfileStamp()
