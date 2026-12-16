@@ -199,4 +199,24 @@ func TestArchivedChatResurfaces(t *testing.T) {
 	if desk.chatMutedHere(chat, dm.ID) {
 		t.Fatal("a chat set to All reads as muted")
 	}
+
+	// Somebody blocked brings nothing back.
+	if err := desk.WritePageValues(map[string]string{
+		notifsPageKey: `{"channels":{},"guilds":{}}`,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !archived(desk) {
+		t.Fatal("the chat is not archived before the block")
+	}
+	if err := desk.BlockUser(other.Fingerprint()); err != nil {
+		t.Fatalf("BlockUser: %v", err)
+	}
+	blocked := quiet
+	blocked.Sent = time.Now().Add(time.Second)
+	desk.resurfaceChat(blocked)
+	time.Sleep(500 * time.Millisecond)
+	if !archived(desk) {
+		t.Fatal("a blocked sender's message brought the archived chat back")
+	}
 }
