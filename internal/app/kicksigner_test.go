@@ -137,8 +137,19 @@ func TestKickRevokesBeforeItKicks(t *testing.T) {
 		t.Fatal("the kicked member kept the designation or a role")
 	}
 
+	// The claim is checked in the fold, not only at ingest, which drops it
+	// because the member has left the group: replay the log with it added.
+	claim := govOp{Type: "claim_heir", Seq: owner.nextGovSeq(gid), Signer: x.id.PublicKey(), Time: time.Now().UnixNano()}
+	claim.Sig = x.id.Sign(claim.signingBytes())
+	owner.mu.RLock()
+	withClaim := append(append([]govOp(nil), owner.govOps[gid]...), claim)
+	anchor := owner.foldAnchorLocked(owner.guilds[gid])
+	owner.mu.RUnlock()
+	st, verdicts := replayGuildOpsIn(gid, anchor, withClaim, true, govOp.verifySig)
+	if verdicts[claim.hash()].Applied || st.Owner() != owner.id.Fingerprint() {
+		t.Fatal("the kicked heir's claim folded")
+	}
 	forgeAs(x, owner, gid, govOp{Type: "readmit", Target: xFpr})
-	forgeAs(x, owner, gid, govOp{Type: "claim_heir"})
 	forgeAs(x, owner, gid, govOp{Type: "role_assign", Target: xFpr, RoleID: warden, Add: true})
 	if !owner.isRemoved(gid, xFpr) {
 		t.Fatal("the kicked member readmitted themselves")

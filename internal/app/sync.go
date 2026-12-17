@@ -1750,8 +1750,8 @@ func (s *Service) advanceSyncCursor(p peer.ID, cur syncCursor, payload *syncPayl
 // whose log has never recorded a rename (a DM's label, or a guild from before
 // the log existed) still takes the served name, as before.
 func (s *Service) adoptSyncedGuildName(guildID, served string) {
-	name := s.loggedGuildName(guildID)
-	if name == "" {
+	name, logged := s.loggedGuildName(guildID)
+	if !logged {
 		name = served
 	}
 	if strings.TrimSpace(name) == "" {
@@ -1772,19 +1772,21 @@ func (s *Service) adoptSyncedGuildName(guildID, served string) {
 
 // loggedGuildName is the name the guild's governance log last gave it: the
 // newest guild_rename, in the log's canonical order, whose signer held manage-
-// guild at that point. "" when the log holds no rename.
+// guild at that point. logged is false when the log holds no rename, or the
+// guild is a DM, whose label travels only on the meta lane (RenameDM).
 //
 // A log whose every rename was refused still has an answer, and it is not
 // "": that sent adoptSyncedGuildName to the served name, so a member could
 // sign a rename nobody honours and then serve the name in a snapshot. The
 // guild keeps the name it has here, which is the one it was created or
-// joined under, or the last one an authorized member gave it.
-func (s *Service) loggedGuildName(guildID string) string {
+// joined under, or the last one an authorized member gave it; with none
+// here, it stays unnamed rather than take the served one.
+func (s *Service) loggedGuildName(guildID string) (name string, logged bool) {
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
-	if !ok {
+	if !ok || g.Kind == "dm" {
 		s.mu.RUnlock()
-		return ""
+		return "", false
 	}
 	ops := append([]govOp(nil), s.govOps[guildID]...)
 	owner := s.foldAnchorLocked(g)
@@ -1799,16 +1801,16 @@ func (s *Service) loggedGuildName(guildID string) string {
 		}
 	}
 	if !renamed {
-		return ""
+		return "", false
 	}
 	_, verdicts := replayGuildOpsIn(guildID, owner, ops, true, s.govSigs.verify)
-	name := kept
+	name = kept
 	for _, o := range canonicalOps(ops) {
 		if o.Type == "guild_rename" && o.Name != "" && verdicts[o.hash()].Applied {
 			name = o.Name
 		}
 	}
-	return name
+	return name, true
 }
 
 // botFromFilter drops the rows sent before from (unix seconds; 0 keeps all),

@@ -318,7 +318,7 @@ func TestKickedCuratorRenamesNoGuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	forge(govOp{Type: "guild_rename", Name: "hijacked"})
-	if got := owner.loggedGuildName(gid); got != "Riverside" {
+	if got, _ := owner.loggedGuildName(gid); got != "Riverside" {
 		t.Fatalf("a kicked moderator's rename settled the guild's name: %q", got)
 	}
 	owner.adoptSyncedGuildName(gid, "hijacked")
@@ -346,7 +346,7 @@ func TestRefusedRenameKeepsGenesisName(t *testing.T) {
 		t.Fatalf("unexpected starting name %q", genesis)
 	}
 	forge(govOp{Type: "guild_rename", Name: "hijacked"})
-	if got := owner.loggedGuildName(gid); got != genesis {
+	if got, _ := owner.loggedGuildName(gid); got != genesis {
 		t.Fatalf("loggedGuildName = %q, want the genesis name %q", got, genesis)
 	}
 	owner.adoptSyncedGuildName(gid, "hijacked")

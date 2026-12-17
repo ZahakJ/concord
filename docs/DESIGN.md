@@ -1337,11 +1337,15 @@ kicker is the owner, signs a `role_assign` removal for each role it may take,
 and only then signs `remove_member`. Revoked after, there was a stretch of the
 order in which the member was out and still held a role, and a self-readmit
 placed there folded everywhere; revoked first, any op placed after the kick
-meets a signer with nothing to sign with. A ban needs none of this, since the
+meets a signer with nothing to sign with, provided every removal was signed
+(a kick whose removals failed says so and stops). A ban needs none of this, since the
 fold strips a banned member's roles in the ban itself and a banned heir cannot
 claim. A kick by a moderator who lacks manage-roles cannot strip; the owner's
-device signs the removals (and the heir revocation) when it takes the kick in.
-That lands after the kick, so it narrows that case without closing it. All of
+device signs the removals (and the heir revocation) when it takes the kick in,
+but only for a kick that arrived live from a kicker who outranks the member
+and is not out themselves: the fold has no rank check, so without that a
+patched client's kick of an admin would have the owner's own signature strip
+them. It lands after the kick, so it narrows that case without closing it. All of
 these are ordinary ops every build folds alike.
 
 What remains open is backdating, and it needs ops that commit to the log's

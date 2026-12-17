@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -297,7 +298,7 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 	if len(added) > 0 {
 		s.maybeResign(guildID)
 		for _, a := range added {
-			if a.o.Type == "remove_member" {
+			if live && a.o.Type == "remove_member" {
 				s.stripKickedRoles(guildID, a.o)
 			}
 		}
@@ -426,13 +427,24 @@ func (s *Service) issueGovOp(guildID string, o govOp) error {
 	if c := membershipBinding(guildID, o.Type); c != "" {
 		o.Color = c
 	}
-	o.Seq = s.nextGovSeq(guildID)
+	// Seq is picked and then ingested without a lock between, so two issuers
+	// on this device (a UI action and a background strip or re-sign) can
+	// pick the same Seq, and the backdating guard then refuses the second.
+	// That loss is retried with a fresh Seq; any other refusal is final.
 	o.Signer = s.id.PublicKey()
-	o.Time = time.Now().UnixNano()
-	o.Sig = s.id.Sign(o.signingBytes())
-
-	if !s.ingestGovOp(guildID, o, true) {
-		return fmt.Errorf("app: governance op rejected locally")
+	for try := 0; ; try++ {
+		o.Seq = s.nextGovSeq(guildID)
+		o.Time = time.Now().UnixNano()
+		o.Sig = s.id.Sign(o.signingBytes())
+		if s.ingestGovOp(guildID, o, true) {
+			break
+		}
+		s.mu.RLock()
+		lost := o.Seq <= s.highestSeqBySignerLocked(guildID, s.id.Fingerprint()) && !s.govHashes[guildID][o.hash()]
+		s.mu.RUnlock()
+		if !lost || try == 3 {
+			return fmt.Errorf("app: governance op rejected locally")
+		}
 	}
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
@@ -547,9 +559,12 @@ var errOutranked = fmt.Errorf("app: you can only do that to members whose highes
 // came back through an invite was an admin again on arrival. Changing the
 // replay would make builds disagree about who holds what; ordinary role_assign
 // revocations fold the same way on every build.
-func (s *Service) stripRoles(guildID, targetFpr string) {
+//
+// It returns the first removal that could not be signed, so a kick does not
+// go ahead with a role left behind.
+func (s *Service) stripRoles(guildID, targetFpr string) error {
 	if !s.hasPerm(guildID, PermManageRoles) {
-		return
+		return nil
 	}
 	me := s.id.Fingerprint()
 	s.mu.RLock()
@@ -563,9 +578,16 @@ func (s *Service) stripRoles(guildID, targetFpr string) {
 		}
 	}
 	s.mu.RUnlock()
+	var first error
 	for _, rid := range drop {
-		_ = s.issueGovOp(guildID, govOp{Type: "role_assign", Target: targetFpr, RoleID: rid, Add: false})
+		if err := s.issueGovOp(guildID, govOp{Type: "role_assign", Target: targetFpr, RoleID: rid, Add: false}); err != nil {
+			log.Printf("concord/app: guild %s: revoking role %s: %v", guildID, rid, err)
+			if first == nil {
+				first = err
+			}
+		}
 	}
+	return first
 }
 
 // stripKickedRoles is the owner's half of the stopgap above. A kick signed
@@ -582,12 +604,21 @@ func (s *Service) stripRoles(guildID, targetFpr string) {
 // close it.
 //
 // Only the owner's devices do it, since the owner may take any role; only
-// for a kick someone else signed, since KickMember strips its own; and only
-// while the fold still says the member is out and holds a role, read again
-// just before signing. It runs off the ingest path, because the removals it
-// signs are ingested in turn.
+// for a kick someone else signed, since KickMember strips its own; only for a
+// kick that arrived live, since a catch-up may hold the kick and not yet the
+// readmit after it; only when the kicker outranks the member and is not out
+// themselves, since the fold has no rank check and a patched client could
+// otherwise have the owner's own signature strip an admin; and only while the
+// fold still says the member is out and holds something, read again after a
+// short random wait (another of the owner's devices may already have done
+// it) and just before signing. It runs off the ingest path, because the
+// removals it signs are ingested in turn.
 func (s *Service) stripKickedRoles(guildID string, kick govOp) {
 	if s.id == nil || kick.Target == "" || kick.signerFpr() == s.id.Fingerprint() {
+		return
+	}
+	kicker := kick.signerFpr()
+	if s.outOfGuild(guildID, kicker) || !s.outranks(guildID, kicker, kick.Target) {
 		return
 	}
 	if !s.kickedHoldsRoles(guildID, kick.Target) {
@@ -610,14 +641,32 @@ func (s *Service) stripKickedRoles(guildID string, kick govOp) {
 			delete(s.stripping, key)
 			s.botMarkMu.Unlock()
 		}()
+		time.Sleep(stripJitter())
 		if !s.kickedHoldsRoles(guildID, kick.Target) {
 			return
 		}
 		if s.GuildHeir(guildID) == kick.Target {
-			_ = s.ClearHeir(guildID)
+			if err := s.ClearHeir(guildID); err != nil {
+				log.Printf("concord/app: guild %s: revoking a kicked heir: %v", guildID, err)
+			}
 		}
-		s.stripRoles(guildID, kick.Target)
+		_ = s.stripRoles(guildID, kick.Target)
 	}()
+}
+
+// stripJitter spreads the owner's devices apart, so the second sees the
+// first's removals before it signs its own.
+func stripJitter() time.Duration {
+	var b [2]byte
+	_, _ = rand.Read(b[:])
+	return time.Duration(int(b[0])<<8|int(b[1]))%1500*time.Millisecond + 200*time.Millisecond
+}
+
+// outOfGuild is outOfGuildLocked under the read lock.
+func (s *Service) outOfGuild(guildID, fpr string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.outOfGuildLocked(guildID, fpr)
 }
 
 // kickedHoldsRoles: this device owns the guild, and the log records fpr as
@@ -875,9 +924,11 @@ func (s *Service) KickMember(guildID, targetFpr, reason string) error {
 			return err
 		}
 	}
-	s.stripRoles(guildID, targetFpr)
+	if err := s.stripRoles(guildID, targetFpr); err != nil {
+		return fmt.Errorf("app: could not revoke their roles, so they were not kicked: %w", err)
+	}
 	if err := s.issueGovOp(guildID, govOp{Type: "remove_member", Target: targetFpr, Name: sanitizeReason(reason)}); err != nil {
-		return err
+		return fmt.Errorf("app: their roles were revoked, but the kick itself failed; try again: %w", err)
 	}
 	return s.removeMemberByFingerprint(guildID, targetFpr)
 }
@@ -900,7 +951,7 @@ func (s *Service) ReadmitMember(guildID, targetFpr string) error {
 	}
 	// Whatever the kick could not strip (its issuer lacked manage-roles) goes
 	// now, so the person comes back as a member and is promoted deliberately.
-	s.stripRoles(guildID, targetFpr)
+	_ = s.stripRoles(guildID, targetFpr)
 	return s.issueGovOp(guildID, govOp{Type: "readmit", Target: targetFpr})
 }
 
