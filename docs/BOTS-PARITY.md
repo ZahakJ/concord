@@ -104,6 +104,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChooseFolder` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `ChooseImportPath` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `ChronicleAuthors` | `call` |
+| `ChronicleAuthorStats` | `call` |
 | `ChronicleImportStatus` | `call` |
 | `ChronicleClosedNames` | `call` |
 | `ChronicleInfo` | `call` |

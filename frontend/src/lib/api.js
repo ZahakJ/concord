@@ -1049,6 +1049,9 @@ export const api = {
   // the basis he recorded.
   searchChronicleFrom: (guildID, query, fromMe) => call("SearchChronicleFrom", guildID, query, !!fromMe),
   chronicleAuthors: (guildID, query = "", limit = 200) => call("ChronicleAuthors", guildID, query, limit),
+  // Each archived author's message count and span, over the pages this
+  // device holds; complete says whether that is all of them.
+  chronicleAuthorStats: (guildID) => call("ChronicleAuthorStats", guildID),
   chronicleLinks: (guildID) => call("ChronicleLinks", guildID),
   chronicleLinkClaim: (guildID, chronicleID, author, discordName) =>
     call("ChronicleLinkClaim", guildID, chronicleID, author, discordName),
