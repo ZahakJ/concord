@@ -54,11 +54,22 @@ func (s *Store) heldVolatile(k panel.Key) (volatileCell, bool) {
 	return e, ok
 }
 
-func (s *Store) dropVolatile(k panel.Key) {
+// volatileOf copies the cells held for one panel. Readers take it before
+// they open a query, so no reader holds a pooled connection while it waits
+// for pvol.mu: the lock order is pvol.mu, then the database, everywhere.
+func (s *Store) volatileOf(panelID string) map[panel.Key]volatileCell {
 	s.pvol.mu.Lock()
-	delete(s.pvol.cells, k)
-	delete(s.pvol.wrote, k)
-	s.pvol.mu.Unlock()
+	defer s.pvol.mu.Unlock()
+	var out map[panel.Key]volatileCell
+	for k, e := range s.pvol.cells {
+		if k.Panel == panelID {
+			if out == nil {
+				out = map[panel.Key]volatileCell{}
+			}
+			out[k] = e
+		}
+	}
+	return out
 }
 
 // PanelDataPending reports how many data cells are held in memory, not yet
@@ -71,7 +82,9 @@ func (s *Store) PanelDataPending() int {
 
 // FlushPanelData writes the data cells held in memory to disk: those whose
 // register was last written PanelDataWriteGap ago or more, or every one when
-// all is set. It returns how many rows it wrote.
+// all is set, in one transaction. It returns how many rows it wrote. The
+// lock order is pvol.mu, then the database, as in PutPanelCell and
+// DropPanelRegisters.
 func (s *Store) FlushPanelData(all bool) int {
 	now := time.Now()
 	s.pvol.mu.Lock()
@@ -83,17 +96,35 @@ func (s *Store) FlushPanelData(all bool) int {
 			delete(s.pvol.wrote, k)
 		}
 	}
-	n := 0
-	for k, e := range s.pvol.cells {
-		if !all && now.Sub(s.pvol.wrote[k]) < PanelDataWriteGap {
-			continue
+	var due []panel.Key
+	for k := range s.pvol.cells {
+		if all || now.Sub(s.pvol.wrote[k]) >= PanelDataWriteGap {
+			due = append(due, k)
 		}
-		wrote, err := s.writeVolatile(e)
+	}
+	if len(due) == 0 {
+		return 0
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0 // kept, and tried again at the next pass
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	wrote := map[panel.Key]bool{}
+	for _, k := range due {
+		ok, err := s.writeVolatile(tx, s.pvol.cells[k])
 		if err != nil {
-			continue // kept, and tried again at the next pass
+			return 0
 		}
+		wrote[k] = ok
+	}
+	if tx.Commit() != nil {
+		return 0
+	}
+	n := 0
+	for _, k := range due {
 		delete(s.pvol.cells, k)
-		if wrote {
+		if wrote[k] {
 			s.pvol.wrote[k] = now
 			n++
 		}
@@ -105,13 +136,13 @@ func (s *Store) FlushPanelData(all bool) int {
 // anchor are still there. The held cell is always the newer: every write of
 // the register goes through PutPanelCell, under pvol.mu, and a write to disk
 // drops the entry. The caller holds pvol.mu.
-func (s *Store) writeVolatile(e volatileCell) (bool, error) {
+func (s *Store) writeVolatile(q querier, e volatileCell) (bool, error) {
 	c := e.c
 	enc, nonce, err := s.sealBytes(c.Body)
 	if err != nil {
 		return false, err
 	}
-	res, err := s.db.Exec(`UPDATE panel_cells SET rev = ?, kind = ?, at = ?, body_enc = ?, nonce = ?, sig = ?, tie = ?
+	res, err := q.Exec(`UPDATE panel_cells SET rev = ?, kind = ?, at = ?, body_enc = ?, nonce = ?, sig = ?, tie = ?
 		WHERE panel_id = ? AND author = ? AND slot = ?
 		  AND EXISTS (SELECT 1 FROM messages WHERE id = ? AND deleted = 0)`,
 		int64(c.Rev), c.Kind, c.At, enc, nonce, c.Sig, nilIfEmpty(e.tie),

@@ -170,8 +170,9 @@ func TestDataBodies(t *testing.T) {
 // items: an unlisted, banned or removed register is empty, a cell of another
 // kind is "kind", and a feed is drawn only while the owner may bind it.
 func TestRenderWidgets(t *testing.T) {
-	owner, bot, feed, stranger := keyFrom(90), keyFrom(91), keyFrom(92), keyFrom(93)
-	cfg := fmt.Sprintf(`{"title":"Ops","allow":[{"a":%q,"n":8,"name":"bot"},{"a":%q,"n":4,"name":"ci","feed":true}],"w":[
+	owner, bot, feed, stranger, outsider := keyFrom(90), keyFrom(91), keyFrom(92), keyFrom(93), keyFrom(94)
+	cfg := fmt.Sprintf(`{"title":"Ops","allow":[{"a":%q,"n":8,"name":"bot"},{"a":%q,"n":4,"name":"ci","feed":true},{"a":%q,"n":4,"name":"unflagged"}],"w":[
+		{"id":"out","t":"num","src":[3,16]},
 		{"id":"load","t":"num","src":[0,16],"unit":"%%","th":[70,90]},
 		{"id":"disk","t":"gauge","src":[1,16],"min":0,"max":100},
 		{"id":"cpu","t":"series","src":[1,17],"th":[70,90]},
@@ -182,7 +183,7 @@ func TestRenderWidgets(t *testing.T) {
 		{"id":"far","t":"num","src":[5,16]},
 		{"id":"work","t":"list","src":[1]},
 		{"id":"heat","t":"heatmap","src":[0,16]}
-	]}`, base64.StdEncoding.EncodeToString(pub(bot)), base64.StdEncoding.EncodeToString(pub(feed)))
+	]}`, base64.StdEncoding.EncodeToString(pub(bot)), base64.StdEncoding.EncodeToString(pub(feed)), base64.StdEncoding.EncodeToString(pub(outsider)))
 	rm, _ := json.Marshal(Removals{Rm: []Removal{{A: pub(bot), S: 18, R: 5}}})
 	cells := []Cell{
 		signed(owner, 0, 1, KindConfig, cfg),
@@ -197,15 +198,20 @@ func TestRenderWidgets(t *testing.T) {
 		signed(bot, 21, 1, KindItem, `{"t":"deploy","st":"building"}`),
 		signed(owner, 17, 1, KindItem, `{"t":"owner's"}`),
 		signed(stranger, 16, 1, KindNum, `{"v":1}`),
+		signed(outsider, 16, 1, KindNum, `{"v":7}`),
 	}
-	env := ViewEnv{Owner: pub(owner), FeedsBound: true}
+	member := func(k []byte) bool { return bytes.Equal(k, pub(owner)) || bytes.Equal(k, pub(bot)) }
+	env := ViewEnv{Owner: pub(owner), FeedsBound: true, IsMember: member}
 	v := Render(tPanel, env, cells)
 	byID := map[string]WidgetView{}
 	for _, w := range v.Widgets {
 		byID[w.W.ID] = w
 	}
-	if len(v.Widgets) != 10 {
+	if len(v.Widgets) != 11 {
 		t.Fatalf("%d widgets", len(v.Widgets))
+	}
+	if w := byID["out"]; w.State != "ok" || w.Num.V != 7 {
+		t.Errorf("an outside key while bound: %+v", w)
 	}
 	if w := byID["load"]; w.State != "ok" || w.Num.V != 93.5 || w.Num.S != "hot" || w.Level != "bad" {
 		t.Errorf("load %+v", w)
@@ -234,8 +240,8 @@ func TestRenderWidgets(t *testing.T) {
 	env.FeedsBound = false
 	v = Render(tPanel, env, cells)
 	for _, w := range v.Widgets {
-		if w.W.ID == "svc" && w.State != "empty" {
-			t.Errorf("a feed drawn while unbound: %+v", w)
+		if (w.W.ID == "svc" || w.W.ID == "out") && w.State != "empty" {
+			t.Errorf("an outside key drawn while unbound, flagged or not: %+v", w)
 		}
 		if w.W.ID == "disk" && w.State != "ok" {
 			t.Errorf("a member writer hidden with the feeds: %+v", w)

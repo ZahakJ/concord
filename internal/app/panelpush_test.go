@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,4 +280,169 @@ func keyOfSeed(b byte) []byte {
 		k[i] = b
 	}
 	return k
+}
+
+// The review's fixes to the calling side, on one node.
+func TestPanelPushReviewFixes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svcs, _, ch := guildOf(t, ctx, 3)
+	s, a, b := svcs[0], svcs[1], svcs[2]
+	id, err := s.PanelCreate(ch, "Fixes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 30*time.Second, func() bool { _, err := a.Panel(ch, id); return err == nil }, "the panel never reached a")
+
+	// H2: 300 appends at full precision never jam: values are cut to six
+	// digits and the window drops its oldest points to fit a cell.
+	ws := []panel.Widget{{ID: "s", T: "series", Src: []int{0, 16}}, {ID: "n", T: "num", Src: []int{0, 17}}}
+	if err := s.PanelConfigure(ch, id, PanelSettings{Title: "Fixes", Widgets: &ws}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	for i := 0; i < 300; i++ {
+		v := -123456.789012345 / float64(i+7)
+		if err := s.PanelPush(ch, id, 16, "series", raw(fmt.Sprintf(`{"append":[%d,%.17g],"dt":1}`, now-300+int64(i), v))); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	c, _, _ := s.store.PanelCell(id, s.PublicKey(), 16)
+	w, ok := panel.ParseSeries(c.Body)
+	if !ok || len(c.Body) > panel.MaxOtherBody || len(w.V) < 200 || *w.V[len(w.V)-1] != -403.454 {
+		t.Fatalf("window of %d bytes, %d points, last %v", len(c.Body), len(w.V), *w.V[len(w.V)-1])
+	}
+	// A whole window at full precision, then appends: the oldest go.
+	var long []string
+	for i := 0; i < 240; i++ {
+		long = append(long, fmt.Sprintf("%.17g", -1.2345678901234567e-123/float64(i+3)))
+	}
+	body := fmt.Sprintf(`{"t0":%d,"dt":1,"v":[%s]}`, now-239, strings.Join(long[:160], ","))
+	if err := s.PanelPush(ch, id, 16, "series", raw(body)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 70; i++ {
+		if err := s.PanelPush(ch, id, 16, "series", raw(fmt.Sprintf(`{"append":[%d,0.12345678912345678]}`, now-59+int64(i)))); err != nil {
+			t.Fatalf("append over a long window %d: %v", i, err)
+		}
+	}
+	c, _, _ = s.store.PanelCell(id, s.PublicKey(), 16)
+	if w, ok := panel.ParseSeries(c.Body); !ok || len(c.Body) > panel.MaxOtherBody || len(w.V) >= 240 {
+		t.Fatalf("a long window took appends to %d bytes, %d points", len(c.Body), len(w.V))
+	}
+	// L4: a data cell's revision is at least the clock in milliseconds, so
+	// revisions lost in memory at an unclean exit are passed at once.
+	if c, _, _ := s.store.PanelCell(id, s.PublicKey(), 16); c.Rev < uint64(time.Now().Add(-time.Minute).UnixMilli()) {
+		t.Fatalf("a data cell at revision %d", c.Rev)
+	}
+	// L3: a point more than a day ahead is refused.
+	if err := s.PanelPush(ch, id, 16, "series", raw(fmt.Sprintf(`{"append":[%d,1]}`, now+2*86400))); !errors.Is(err, errPanelAppend) {
+		t.Fatalf("a point two days ahead: %v", err)
+	}
+
+	// L2: an item does not go to a slot a widget reads, and a push does not
+	// write over an item.
+	slot, err := s.PanelAddItem(ch, id, panel.Item{T: "first", St: "asked"})
+	if err != nil || slot != 18 {
+		t.Fatalf("an item went to slot %d (%v); 16 and 17 are the widgets'", slot, err)
+	}
+	if err := s.PanelPush(ch, id, 18, "num", raw(`{"v":1}`)); !errors.Is(err, errPanelSlotItem) {
+		t.Fatalf("a push over an item: %v", err)
+	}
+
+	// L5: pushes replaced inside the floor do not spend the budget. 400 of
+	// about 1 KiB would be 400 KiB a minute; one leaves.
+	row := `["` + strings.Repeat("x", 38) + `","ok"]`
+	rows := strings.TrimSuffix(strings.Repeat(row+",", 20), ",")
+	for i := 0; i < 400; i++ {
+		if err := s.PanelPush(ch, id, 20, "table", raw(`{"rows":[`+rows+`]}`)); err != nil {
+			t.Fatalf("table push %d: %v", i, err)
+		}
+	}
+
+	// M1: widgets follow their writer's key when the list changes, and go
+	// when their writer does; fields this build does not know are kept.
+	two := []PanelWriter{{Fingerprint: a.id.Fingerprint(), Slots: 4}, {Fingerprint: b.id.Fingerprint(), Slots: 4}}
+	wb := []panel.Widget{{ID: "fromb", T: "num", Src: []int{2, 16}}, {ID: "froma", T: "gauge", Src: []int{1, 16}}, {ID: "own", T: "num", Src: []int{0, 17}}}
+	if err := s.PanelConfigure(ch, id, PanelSettings{Title: "Fixes", Writers: two, Widgets: &wb}); err != nil {
+		t.Fatal(err)
+	}
+	bad := []panel.Widget{{ID: "x", T: "num", Src: []int{3, 16}}}
+	if err := s.PanelConfigure(ch, id, PanelSettings{Title: "Fixes", Writers: two, Widgets: &bad}); err == nil {
+		t.Fatal("a widget naming writer 3 of 2 was configured")
+	}
+	// Add an unknown field to one widget, as a later build would write it.
+	rawW := s.panelConfigRawW(id, s.PublicKey())
+	var entries []map[string]json.RawMessage
+	_ = json.Unmarshal(rawW, &entries)
+	entries[0]["future"] = json.RawMessage(`{"keep":true}`)
+	cur, _, _ := s.store.PanelCell(id, s.PublicKey(), panel.SlotConfig)
+	var top map[string]json.RawMessage
+	_ = json.Unmarshal(cur.Body, &top)
+	top["w"], _ = json.Marshal(entries)
+	nb, _ := json.Marshal(top)
+	s.panelOut.write.Lock()
+	_, err = s.writeOwnCell(ch, id, panel.SlotConfig, panel.KindConfig, nb)
+	s.panelOut.write.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a leaves the list: b moves to place 1, a's widget goes.
+	if err := s.PanelConfigure(ch, id, PanelSettings{Title: "Fixes", Writers: two[1:]}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.Panel(ch, id)
+	got := map[string][]int{}
+	for _, w := range p.Widgets {
+		got[w.W.ID] = w.W.Src
+	}
+	if len(got) != 2 || got["fromb"][0] != 1 || got["own"][0] != 0 {
+		t.Fatalf("after a left: %v", got)
+	}
+	if rw := s.panelConfigRawW(id, s.PublicKey()); !strings.Contains(string(rw), `"future":{"keep":true}`) {
+		t.Fatalf("an unknown widget field was lost: %s", rw)
+	}
+	if err := s.PanelConfigure(ch, id, PanelSettings{Title: "Fixes"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := s.Panel(ch, id); len(p.Widgets) != 1 || p.Widgets[0].W.ID != "own" {
+		t.Fatalf("with no writers: %+v", p.Widgets)
+	}
+}
+
+// L1: a write waiting in the queue is replaced only by a newer one.
+func TestPanelQueueKeepsTheNewer(t *testing.T) {
+	s := &Service{}
+	s.panelOut.queues = map[string]*panelQueue{"ch": {running: true}}
+	k := keyOfSeed(3)
+	mk := func(rev uint64) panel.Cell { return panel.Cell{Panel: "p", Author: k, Slot: 16, Rev: rev, Kind: "num"} }
+	for _, rev := range []uint64{5, 3, 7, 6} {
+		if err := s.enqueuePanelCell("ch", mk(rev)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if q := s.panelOut.queues["ch"]; len(q.cells) != 1 || q.cells[0].Rev != 7 {
+		t.Fatalf("queued %+v", q.cells)
+	}
+}
+
+// L5: the budget counts what leaves.
+func TestPanelDataBudget(t *testing.T) {
+	var d panelData
+	now := time.Now()
+	if err := d.room("p", panelDataBudget, now); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	d.countLocked("p", panelDataBudget-10, now)
+	d.mu.Unlock()
+	if err := d.room("p", 11, now); !errors.Is(err, errPanelDataBudget) {
+		t.Fatalf("over the budget: %v", err)
+	}
+	if err := d.room("p", 11, now.Add(panelDataWindow)); err != nil {
+		t.Fatalf("a minute later: %v", err)
+	}
 }

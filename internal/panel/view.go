@@ -231,10 +231,16 @@ func Render(panelID string, env ViewEnv, cells []Cell) View {
 			}
 		}
 	}
+	// An outside key bound to the guild: an entry marked as a feed, and any
+	// listed key that is not a member account, flagged or not, since the
+	// flag is the owner's own word and binding a key is the decision (§12.2).
 	feeds := map[string]bool{}
 	if cfg != nil && !env.FeedsBound {
 		for _, a := range cfg.Allow {
-			if a.Feed && !bytes.Equal(a.A, env.Owner) {
+			if bytes.Equal(a.A, env.Owner) {
+				continue
+			}
+			if a.Feed || !ask(env.IsMember, a.A) {
 				feeds[string(a.A)] = true
 			}
 		}

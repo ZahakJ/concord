@@ -1538,3 +1538,72 @@ shots) and `perf-dashboard-widgets.spec.mjs`. Not done: the CSP test that the
 widget code makes no request (§15 slice 9); the e2e asserts no charting
 script is loaded, and the widget code has no fetch, but no CSP report is
 read.
+
+### After the review of phase 2
+
+- **One lock order in the store: the held data cells, then the database.**
+  `DropPanelRegisters` held the write connection while it waited for the
+  held cells, and `FlushPanelData` and `PutPanelCell` the other way round,
+  which could deadlock. It now takes the held cells first, as they do. The
+  flush writes everything due in one transaction. Readers copy the held
+  cells of their panel before they open a query, so none holds a pooled
+  connection while it waits. `TestPanelDataLockOrder`.
+- **An append never jams.** An appended value is cut to six significant
+  digits, and a window that would pass the 4 KiB a cell holds drops its
+  oldest points, moving `t0` on, until it fits; points pushed earlier as a
+  whole window may carry more digits. A point more than a day ahead of the
+  device's clock is refused.
+- **A data cell's revision is at least the time in milliseconds.** Data
+  cells reach disk at most every 30 s, so after an unclean exit (a crash, a
+  killed process, power) a device holds an older revision of its own
+  register than its peers do, and has lost the pushes of up to the last
+  30 s. Counting on from the revision on disk, its next pushes would lose
+  the fold on every peer until they passed the lost ones; from the clock they
+  win at once. A clock set back below the revisions held counts on by one,
+  as before. Items and configs are written to disk at once and are not
+  affected.
+- **Widgets follow their writer.** A widget names its writer by its place in
+  the allow list, so rewriting the list without widgets (the settings sheet)
+  would have bound a widget to whoever took the place. `PanelConfigure` now
+  moves each widget to its writer key's new place and drops a widget whose
+  writer is no longer listed. Given widgets, a writer number past the list is
+  an error.
+- **This build keeps what it does not know in a widget.** A rewrite without
+  widgets carries the held `w` entries as their bytes, adjusting only `src`.
+  Fields a later build adds to a widget survive this build's settings
+  sheet. Unknown fields at the top of the config are still not kept, as in
+  phase 1.
+- **An outside key is a feed, flag or not.** At render a listed key that is
+  not a member account of the guild is drawn only while the panel's owner
+  may bind keys (Manage Channels), whether or not its entry says
+  `feed: true`: the flag is advisory, and binding an outside key is the
+  administrator's decision either way.
+- **A slot is an item's or a widget's.** `PanelAddItem` skips the slots the
+  config's widgets read for the caller, and `PanelPush` refuses a slot that
+  holds one of the caller's items.
+- **A queued write is replaced only by a newer one,** so a push released
+  from the floor cannot overtake a fresher push already queued.
+- **The budget counts what leaves.** Pushes replaced inside the floor cost
+  nothing; a push is refused only when what has left in the last minute and
+  this one would pass 240 KiB.
+- **The grid** reads the whole wall again when a panel's config changes its
+  order, title or widgets (`Panel` now returns `ord`); falls back to the
+  panel's own columns where `subgrid` is not supported; and draws a table's
+  `ok` dot in `--presence-on` rather than `--ok`, which is ink in the
+  default theme. A series or gauge whose range reaches ±1.8e308 is computed
+  in halves and draws without NaN.
+
+**Older builds (§10), for widgets.** A build with phase 1 only:
+
+- reads a config with `w` as before, the field being a later one, and draws
+  the panel as its status list: the owner's and listed writers' items, and
+  the data cells counted as registers it cannot draw;
+- stores and serves data cells, live and by sync, like any later kind at
+  the 4 KiB cap, but keeps no in-memory copy, so on those devices each
+  arriving push is a disk write. It has no `PanelPush`, so it sends none;
+- **drops `w` if its owner saves the panel's settings there**, since that
+  build writes the config from its own fields: the widgets disappear on every
+  device until the owner configures them again from a newer build. Data
+  cells are untouched and reappear with the widgets.
+
+Builds before panels see the anchor's text, as before.

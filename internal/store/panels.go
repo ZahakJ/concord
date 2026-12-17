@@ -304,6 +304,7 @@ func (s *Store) PanelCells(panelID string, afterAuthor []byte, afterSlot uint16,
 		q += ` LIMIT ?`
 		args = append(args, limit)
 	}
+	held := s.volatileOf(panelID)
 	rows, err := s.rd().Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -315,7 +316,7 @@ func (s *Store) PanelCells(panelID string, afterAuthor []byte, afterSlot uint16,
 		if err != nil {
 			return nil, err
 		}
-		if e, held := s.heldVolatile(panel.KeyOf(c)); held {
+		if e, ok := held[panel.KeyOf(c)]; ok {
 			c = e.c
 		}
 		out = append(out, c)
@@ -327,6 +328,7 @@ func (s *Store) PanelCells(panelID string, afterAuthor []byte, afterSlot uint16,
 // order, with the tie stored beside each, without opening a body. A row
 // written before the tie column has none; the caller opens its cells then.
 func (s *Store) PanelTriples(panelID string) ([]panel.Triple, error) {
+	held := s.volatileOf(panelID)
 	rows, err := s.rd().Query(`SELECT author, slot, rev, tie FROM panel_cells WHERE panel_id = ? ORDER BY author, slot`, panelID)
 	if err != nil {
 		return nil, err
@@ -340,7 +342,7 @@ func (s *Store) PanelTriples(panelID string) ([]panel.Triple, error) {
 			return nil, err
 		}
 		t.Slot, t.Rev = uint16(slot), uint64(rev)
-		if e, held := s.heldVolatile(panel.Key{Panel: panelID, Author: string(t.Author), Slot: t.Slot}); held {
+		if e, ok := held[panel.Key{Panel: panelID, Author: string(t.Author), Slot: t.Slot}]; ok {
 			t.Rev, t.Tie = e.c.Rev, e.tie
 		}
 		out = append(out, t)
@@ -383,13 +385,18 @@ func (s *Store) DropPanelRegisters(panelID string, regs []panel.Triple) error {
 	if len(regs) == 0 {
 		return nil
 	}
+	// pvol.mu, then the database: the one lock order (panelvolatile.go).
+	s.pvol.mu.Lock()
+	defer s.pvol.mu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	for _, r := range regs {
-		s.dropVolatile(panel.Key{Panel: panelID, Author: string(r.Author), Slot: r.Slot})
+		k := panel.Key{Panel: panelID, Author: string(r.Author), Slot: r.Slot}
+		delete(s.pvol.cells, k)
+		delete(s.pvol.wrote, k)
 		if _, err := tx.Exec(`DELETE FROM panel_cell_versions WHERE panel_id = ? AND author = ? AND slot = ?`, panelID, r.Author, int64(r.Slot)); err != nil {
 			return fmt.Errorf("store: drop panel register versions: %w", err)
 		}

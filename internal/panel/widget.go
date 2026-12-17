@@ -425,3 +425,22 @@ func ParseData(kind string, body []byte) (any, bool) {
 	}
 	return nil, false
 }
+
+// BoundSlots are the slots of author's registers that the config's data
+// widgets read. An item is not added to one (it would hide the widget's
+// data, and a push would write over the item).
+func (c *Config) BoundSlots(owner, author []byte) map[uint16]bool {
+	out := map[uint16]bool{}
+	if c == nil {
+		return out
+	}
+	for _, w := range c.W {
+		if w.T == WidgetList || len(w.Src) != 2 {
+			continue
+		}
+		if k, ok := writerKey(c, owner, w.Src[0]); ok && bytes.Equal(k, author) {
+			out[uint16(w.Src[1])] = true
+		}
+	}
+	return out
+}

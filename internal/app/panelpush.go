@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"sync"
 	"time"
 
@@ -38,6 +39,7 @@ var (
 	errPanelDataBudget = errors.New("app: this panel has had 240 KiB of data pushed in the last minute; push less often")
 	errPanelAppend     = errors.New("app: an append is {\"append\":[t, v]}, t in unix seconds and v a number or null, and only to a series")
 	errPanelAppendPast = errors.New("app: that point is older than the window held")
+	errPanelSlotItem   = errors.New("app: that slot holds one of your items; push data to another slot")
 )
 
 // panelData is the sender's floor and budget.
@@ -53,11 +55,9 @@ type dataSpend struct {
 	n  int
 }
 
-// spend counts n bytes of data against the panel's budget, and refuses when
-// the minute's budget would be passed.
-func (d *panelData) spend(panelID string, n int, now time.Time) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+// spentLocked is what the panel's data cells that left in the last minute
+// took, dropping older entries. The caller holds d.mu.
+func (d *panelData) spentLocked(panelID string, now time.Time) int {
 	if d.budget == nil {
 		d.budget = map[string][]dataSpend{}
 	}
@@ -69,17 +69,31 @@ func (d *panelData) spend(panelID string, n int, now time.Time) error {
 			total += e.n
 		}
 	}
-	if total+n > panelDataBudget {
+	if len(keep) == 0 {
+		delete(d.budget, panelID)
+	} else {
 		d.budget[panelID] = keep
+	}
+	return total
+}
+
+// room refuses a push of n bytes when what left in the last minute and this
+// would pass the panel's budget. It counts nothing: the budget counts what
+// leaves (countLocked), not what is pushed and then replaced inside the
+// floor.
+func (d *panelData) room(panelID string, n int, now time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.spentLocked(panelID, now)+n > panelDataBudget {
 		return errPanelDataBudget
 	}
-	d.budget[panelID] = append(keep, dataSpend{at: now, n: n})
-	for id, es := range d.budget {
-		if len(es) == 0 || now.Sub(es[len(es)-1].at) >= panelDataWindow {
-			delete(d.budget, id)
-		}
-	}
 	return nil
+}
+
+// countLocked records a data cell leaving. The caller holds d.mu.
+func (d *panelData) countLocked(panelID string, n int, now time.Time) {
+	d.spentLocked(panelID, now)
+	d.budget[panelID] = append(d.budget[panelID], dataSpend{at: now, n: n})
 }
 
 // pushDataCell hands a stored data cell to the queue, no more often than the
@@ -104,6 +118,7 @@ func (s *Service) pushDataCell(channelID string, c panel.Cell) error {
 	last, sent := d.last[k]
 	if !sent || now.Sub(last) >= panelDataFloor {
 		d.last[k] = now
+		d.countLocked(c.Panel, len(c.Body), now)
 		d.mu.Unlock()
 		return s.enqueuePanelCell(channelID, c)
 	}
@@ -123,7 +138,9 @@ func (s *Service) releaseDataCell(channelID string, k panel.Key) {
 	c, ok := d.wait[k]
 	delete(d.wait, k)
 	if ok {
-		d.last[k] = time.Now()
+		now := time.Now()
+		d.last[k] = now
+		d.countLocked(c.Panel, len(c.Body), now)
 	}
 	d.mu.Unlock()
 	if !ok || s.ctx.Err() != nil {
@@ -176,7 +193,13 @@ func (s *Service) PanelPush(channelID, panelID string, slot int, kind string, da
 	if _, ok := panel.ParseData(kind, body); !ok {
 		return errPanelBadData
 	}
-	if err := s.panelData.spend(panelID, len(body), time.Now()); err != nil {
+	// A data push does not write over an item this account keeps there.
+	if held, ok, err := s.store.PanelCell(panelID, s.PublicKey(), uint16(slot)); err != nil {
+		return err
+	} else if ok && held.Kind == panel.KindItem && len(held.Body) > 0 {
+		return errPanelSlotItem
+	}
+	if err := s.panelData.room(panelID, len(body), time.Now()); err != nil {
 		return err
 	}
 	_, err := s.writeOwnCellVia(channelID, panelID, uint16(slot), kind, body, s.pushDataCell)
@@ -203,7 +226,9 @@ func (s *Service) appendSeries(panelID string, slot uint16, data json.RawMessage
 		return nil, errPanelAppend
 	}
 	var t int64
-	if json.Unmarshal(req.Append[0], &t) != nil || t < 0 {
+	// A point at most a day ahead of this clock: further, and the step index
+	// below could overflow.
+	if json.Unmarshal(req.Append[0], &t) != nil || t < 0 || t > now.Unix()+86400 {
 		return nil, errPanelAppend
 	}
 	var v *float64
@@ -212,6 +237,9 @@ func (s *Service) appendSeries(panelID string, slot uint16, data json.RawMessage
 		if json.Unmarshal(req.Append[1], &f) != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, errPanelAppend
 		}
+		// Six significant digits: 240 points at full precision are past
+		// the 4 KiB a cell may hold.
+		f, _ = strconv.ParseFloat(strconv.FormatFloat(f, 'g', 6, 64), 64)
 		v = &f
 	}
 	if req.Dt < 0 || req.Dt > 86400 {
@@ -261,13 +289,26 @@ func (s *Service) appendSeries(panelID string, slot uint16, data json.RawMessage
 	if win.V == nil {
 		win.V = []*float64{}
 	}
-	return json.Marshal(win)
+	// The window must fit a cell. Points pushed as a whole window may carry
+	// more digits than appends do: drop the oldest until it fits, so an
+	// append never jams on a full window.
+	for {
+		b, err := json.Marshal(win)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) <= panel.MaxOtherBody || len(win.V) <= 1 {
+			return b, nil
+		}
+		win.V = win.V[1:]
+		win.T0 += step
+	}
 }
 
 // normalizeWidgets reads a widget list given to PanelConfigure as receivers
 // will read it, and refuses one they would drop, so the owner is told rather
 // than shown a widget that never appears.
-func normalizeWidgets(in []panel.Widget) ([]panel.Widget, error) {
+func normalizeWidgets(in []panel.Widget, writers int) ([]panel.Widget, error) {
 	if len(in) > panel.MaxWidgets {
 		return nil, fmt.Errorf("app: a panel has at most %d widgets", panel.MaxWidgets)
 	}
@@ -278,6 +319,9 @@ func normalizeWidgets(in []panel.Widget) ([]panel.Widget, error) {
 		got := panel.ParseWidgets(raw)
 		if len(got) != 1 {
 			return nil, fmt.Errorf("app: widget %d (%q) needs an id of 1 to 24 of a-z, 0-9, - and _, a type, and for data a src of [writer, slot]: writer 0 the owner or k the k-th listed writer, slot 16 or above", i+1, w.ID)
+		}
+		if len(got[0].Src) > 0 && got[0].Src[0] > writers {
+			return nil, fmt.Errorf("app: widget %q reads writer %d, and the panel lists %d", w.ID, got[0].Src[0], writers)
 		}
 		if seen[got[0].ID] {
 			return nil, fmt.Errorf("app: two widgets are called %q", w.ID)
@@ -327,4 +371,70 @@ func widgetInfos(ws []panel.WidgetView, self []byte, now int64, item func(panel.
 		out = append(out, wi)
 	}
 	return out
+}
+
+// panelConfigRawW is the "w" value of the config held, as its bytes.
+func (s *Service) panelConfigRawW(panelID string, owner []byte) json.RawMessage {
+	c, ok, err := s.store.PanelCell(panelID, owner, panel.SlotConfig)
+	if err != nil || !ok || c.Kind != panel.KindConfig {
+		return nil
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(c.Body, &raw) != nil {
+		return nil
+	}
+	return raw["w"]
+}
+
+// remapWidgets moves each widget's writer from its place in the old allow
+// list to the same key's place in the new one (the first, as the config
+// reads a key listed twice), and drops a widget whose writer is gone. Writer
+// 0 is the owner and stays. Every other field of an entry is kept as it was,
+// unknown ones included.
+func remapWidgets(raw json.RawMessage, old []panel.Allow, newKeys [][]byte) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return raw, nil // not a list: receivers read it as no widgets, and so do we
+	}
+	place := func(key []byte) int {
+		for i, k := range newKeys {
+			if bytes.Equal(k, key) {
+				return i + 1
+			}
+		}
+		return 0
+	}
+	out := make([]json.RawMessage, 0, len(entries))
+	for _, e := range entries {
+		var obj map[string]json.RawMessage
+		var src []int
+		if json.Unmarshal(e, &obj) != nil || obj == nil || json.Unmarshal(obj["src"], &src) != nil || len(src) == 0 || src[0] == 0 {
+			out = append(out, e)
+			continue
+		}
+		if src[0] < 1 || src[0] > len(old) {
+			continue // named no writer before; names none now
+		}
+		j := place(old[src[0]-1].A)
+		if j == 0 {
+			continue // the writer is no longer listed
+		}
+		if j != src[0] {
+			src[0] = j
+			obj["src"], _ = json.Marshal(src)
+			b, err := json.Marshal(obj)
+			if err != nil {
+				return nil, err
+			}
+			e = b
+		}
+		out = append(out, e)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(out)
 }

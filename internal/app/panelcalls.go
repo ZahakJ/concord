@@ -89,7 +89,11 @@ func (s *Service) enqueuePanelCell(channelID string, c panel.Cell) error {
 	k := panel.KeyOf(c)
 	for i, x := range q.cells {
 		if panel.KeyOf(x) == k {
-			q.cells[i] = c
+			// Only a newer write replaces one waiting: a floor release
+			// that raced a fresher push must not send the older value.
+			if c.Rev > x.Rev {
+				q.cells[i] = c
+			}
 			return nil
 		}
 	}
@@ -358,26 +362,19 @@ func (s *Service) PanelConfigure(channelID, panelID string, set PanelSettings) e
 		Name string `json:"name,omitempty"`
 	}
 	cfg := struct {
-		Title string         `json:"title,omitempty"`
-		Open  bool           `json:"open,omitempty"`
-		Group string         `json:"group,omitempty"`
-		Allow []allow        `json:"allow,omitempty"`
-		Ord   int64          `json:"ord,omitempty"`
-		W     []panel.Widget `json:"w,omitempty"`
+		Title string          `json:"title,omitempty"`
+		Open  bool            `json:"open,omitempty"`
+		Group string          `json:"group,omitempty"`
+		Allow []allow         `json:"allow,omitempty"`
+		Ord   int64           `json:"ord,omitempty"`
+		W     json.RawMessage `json:"w,omitempty"`
 	}{Title: title, Open: set.Open, Group: set.Group}
 	// The settings sheet does not edit the grid position (§12.3); a rewrite
 	// that left it out would move the panel on every dashboard without
 	// anyone having asked. Nor the widgets, unless they are given.
-	if cur := s.panelConfig(panelID, owner); cur != nil {
+	cur := s.panelConfig(panelID, owner)
+	if cur != nil {
 		cfg.Ord = cur.Ord
-		cfg.W = cur.W
-	}
-	if set.Widgets != nil {
-		ws, err := normalizeWidgets(*set.Widgets)
-		if err != nil {
-			return err
-		}
-		cfg.W = ws
 	}
 	total := 0
 	for _, w := range set.Writers {
@@ -398,11 +395,37 @@ func (s *Service) PanelConfigure(channelID, panelID string, set PanelSettings) e
 	if total > panel.MaxAllowTotal {
 		return fmt.Errorf("app: writers' slots total at most %d", panel.MaxAllowTotal)
 	}
+	newKeys := make([][]byte, len(cfg.Allow))
+	for i, a := range cfg.Allow {
+		newKeys[i] = a.A
+	}
+	wantW := 0
+	if set.Widgets != nil {
+		ws, err := normalizeWidgets(*set.Widgets, len(cfg.Allow))
+		if err != nil {
+			return err
+		}
+		if len(ws) > 0 {
+			cfg.W, _ = json.Marshal(ws)
+		}
+		wantW = len(ws)
+	} else if cur != nil {
+		// The widgets held, as their bytes: fields this build does not know
+		// are kept. Each writer is named by its place in the allow list, so
+		// a widget follows its writer's key to its new place, and one whose
+		// writer is no longer listed goes.
+		w, err := remapWidgets(s.panelConfigRawW(panelID, owner), cur.Allow, newKeys)
+		if err != nil {
+			return err
+		}
+		cfg.W = w
+		wantW = len(panel.ParseWidgets(w))
+	}
 	body, _ := json.Marshal(cfg)
 	if len(body) > panel.MaxOtherBody {
 		return fmt.Errorf("app: those settings take %d bytes, and a panel's settings fit in %d; shorten titles or drop widgets", len(body), panel.MaxOtherBody)
 	}
-	if parsed, err := panel.ParseConfig(body); err != nil || len(parsed.W) != len(cfg.W) {
+	if parsed, err := panel.ParseConfig(body); err != nil || len(parsed.W) != wantW {
 		return fmt.Errorf("app: those settings do not fit a panel")
 	}
 	_, err = s.writeOwnCell(channelID, panelID, panel.SlotConfig, panel.KindConfig, body)
@@ -454,7 +477,8 @@ func (s *Service) PanelAddItem(channelID, panelID string, it panel.Item) (int, e
 	if !ok {
 		return 0, errPanelNotPanel
 	}
-	lo, hi, ok := panel.SlotRange(s.panelConfig(panelID, owner), owner, s.PublicKey(), s.panelIsMember(guildID, s.PublicKey()))
+	cfg := s.panelConfig(panelID, owner)
+	lo, hi, ok := panel.SlotRange(cfg, owner, s.PublicKey(), s.panelIsMember(guildID, s.PublicKey()))
 	if !ok {
 		return 0, errPanelNoWrite
 	}
@@ -462,9 +486,10 @@ func (s *Service) PanelAddItem(channelID, panelID string, it panel.Item) (int, e
 	if err != nil {
 		return 0, err
 	}
-	used := map[uint16]bool{}
+	// Slots a widget reads are data, even before their first push.
+	used := cfg.BoundSlots(owner, s.PublicKey())
 	for _, c := range mine {
-		if bytes.Equal(c.Author, s.PublicKey()) && len(c.Body) > 0 {
+		if bytes.Equal(c.Author, s.PublicKey()) && (len(c.Body) > 0 || panel.IsData(c.Kind)) {
 			used[c.Slot] = true
 		}
 	}
@@ -580,6 +605,7 @@ type PanelInfo struct {
 	HasConfig bool            `json:"hasConfig"`
 	Pinned    bool            `json:"pinned"`
 	Sent      int64           `json:"sent"` // unix ms
+	Ord       int64           `json:"ord"`  // the config's place in a dashboard grid
 	CanWrite  bool            `json:"canWrite"`
 	CanRemove bool            `json:"canRemove"`
 	Writers   []PanelWriter   `json:"writers"`
@@ -619,6 +645,9 @@ func (s *Service) Panel(channelID, panelID string) (PanelInfo, error) {
 		Writers: []PanelWriter{}, Items: make([]PanelItemInfo, 0, len(v.Items)), Unknown: len(v.Unknown),
 	}
 	cfg := s.panelConfig(panelID, v.Owner)
+	if cfg != nil {
+		out.Ord = cfg.Ord
+	}
 	_, _, out.CanWrite = panel.SlotRange(cfg, v.Owner, self, s.panelIsMember(guildID, self))
 	out.CanRemove = out.Mine || s.panelMayRemove(guildID, self)
 	for _, w := range v.Writers {

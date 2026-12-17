@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ZahakJ/concord/internal/panel"
 )
@@ -140,5 +142,51 @@ func TestPanelDataFlushAndCascade(t *testing.T) {
 	}
 	if cells, _ := panelRows(t, s, m.ID); cells != 0 {
 		t.Fatalf("%d rows left", cells)
+	}
+}
+
+// H1: DropPanelRegisters, FlushPanelData, PutPanelCell and the readers all
+// take pvol.mu before the database, so running them at once over many
+// rounds finishes. With the old order (Drop: database, then pvol.mu) this
+// deadlocked on the single write connection.
+func TestPanelDataLockOrder(t *testing.T) {
+	old := PanelDataWriteGap
+	PanelDataWriteGap = 0
+	defer func() { PanelDataWriteGap = old }()
+	s, _ := openTestStore(t)
+	m := anchor(t, s, pChan)
+	k := pKey(9)
+	author := []byte(k.Public().(ed25519.PublicKey))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for w := 0; w < 4; w++ {
+			wg.Add(1)
+			go func(w int) {
+				defer wg.Done()
+				for i := 1; i <= 200; i++ {
+					slot := uint16(16 + w)
+					switch w {
+					case 0, 1:
+						c := pData(k, m.ID, slot, uint64(i), panel.KindNum, fmt.Sprintf(`{"v":%d}`, i))
+						_, _ = s.PutPanelCell(c, panel.Tie(pGuild, pChan, c), beatsIn(c))
+					case 2:
+						_ = s.DropPanelRegisters(m.ID, []panel.Triple{{Author: author, Slot: 16}, {Author: author, Slot: 17}})
+						s.FlushPanelData(i%2 == 0)
+					case 3:
+						_, _ = s.PanelCells(m.ID, nil, 0, 0)
+						_, _ = s.PanelTriples(m.ID)
+						_, _, _ = s.PanelCell(m.ID, author, 16)
+					}
+				}
+			}(w)
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("drop, flush, put and read deadlocked")
 	}
 }

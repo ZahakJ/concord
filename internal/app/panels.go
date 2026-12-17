@@ -489,6 +489,16 @@ func (s *Service) signPanelCell(guildID, channelID string, c panel.Cell) (panel.
 		c.Rev = held.Rev + 1
 	}
 	c.At = time.Now().UnixMilli()
+	// A data cell's revision is at least the time in milliseconds, as a
+	// feed's is (§12.2). Data cells reach disk at most every 30 s, so after
+	// an unclean exit this device may hold an older revision than its peers
+	// do; counting on from it, its pushes would lose the fold until they
+	// passed the lost ones. The clock is past them.
+	if panel.IsData(c.Kind) {
+		if ms := c.At; ms > 0 && uint64(ms) > c.Rev {
+			c.Rev = uint64(ms)
+		}
+	}
 	c.Sig = s.id.Sign(panel.SigningBytes(guildID, channelID, c))
 	return c, nil
 }

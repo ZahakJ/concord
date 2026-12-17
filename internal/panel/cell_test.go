@@ -365,6 +365,7 @@ func TestRenderAuthority(t *testing.T) {
 		rm(owner, 16), rm(mod, 17), rm(ex, 18),
 	}
 	env := ViewEnv{Owner: pub(owner),
+		IsMember:  func([]byte) bool { return true },
 		IsBanned:  func(k []byte) bool { return bytes.Equal(k, pub(ex)) },
 		MayRemove: func(k []byte) bool { return bytes.Equal(k, pub(mod)) }}
 	got := func(v View) string {
