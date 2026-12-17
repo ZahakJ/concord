@@ -56,11 +56,13 @@ type MoveRecordView struct {
 }
 
 // MoveChannel is one room's share: the messages this device holds that the
-// mirror brought over and that are still honoured.
+// mirror brought over and that are still honoured, and the messages the
+// guild's archive put in front of the channel. First and Last span both.
 type MoveChannel struct {
 	Channel  string `json:"channel"`
 	Ended    bool   `json:"ended,omitempty"`
 	Messages int    `json:"messages"`
+	Archived int    `json:"archived,omitempty"`
 	First    int64  `json:"first,omitempty"` // unix milliseconds
 	Last     int64  `json:"last,omitempty"`
 }
@@ -160,6 +162,41 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 		}
 		idx[r.Channel] = len(out.Channels)
 		out.Channels = append(out.Channels, MoveChannel{Channel: r.Channel, Ended: r.Mode == "ended"})
+	}
+
+	// The archive's share (the import is half of the move): each page's
+	// count, under the channel here its channel was put in front of. A
+	// channel the archive fills that the mirror does not is a row too.
+	if m, _, ok := s.guildChronicle(guildID); ok {
+		mapped := map[string]string{}
+		for _, c := range m.Channels {
+			if c.Mapped != "" {
+				mapped[c.ID] = c.Mapped
+			}
+		}
+		for _, ck := range m.Chunks {
+			ch := mapped[ck.Channel]
+			if ch == "" || ck.Count <= 0 {
+				continue
+			}
+			i, ok := idx[ch]
+			if !ok {
+				if !s.guildHasChannel(guildID, ch) || !s.canSeeChannel(guildID, ch, self) {
+					continue
+				}
+				i = len(out.Channels)
+				idx[ch] = i
+				out.Channels = append(out.Channels, MoveChannel{Channel: ch})
+			}
+			c := &out.Channels[i]
+			c.Archived += ck.Count
+			if a := ck.FirstNano / 1e6; a > 0 && (c.First == 0 || a < c.First) {
+				c.First = a
+			}
+			if b := ck.LastNano / 1e6; b > c.Last {
+				c.Last = b
+			}
+		}
 	}
 
 	// The rooms the viewer sees and their threads.

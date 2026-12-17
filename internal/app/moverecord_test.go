@@ -160,3 +160,31 @@ func TestMoveRecordRenameNoteNeedsSameSigner(t *testing.T) {
 		t.Fatalf("the rename: %+v", notes)
 	}
 }
+
+// The archive is half of the move: its messages count under the channel
+// here it was put in front of, beside the mirrored ones, and widen the span.
+// An archive channel put in front of no channel here counts nowhere.
+func TestMoveRecordCountsTheArchive(t *testing.T) {
+	c := newMirrorCastMapped(t, mpRoom)
+	c.row(t, c.o, c.pidAlice, "alice on discord")
+	r, err := c.o.MoveRecord(mpGuild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Channels) != 1 {
+		t.Fatalf("the channels: %+v", r.Channels)
+	}
+	ch := r.Channels[0]
+	if ch.Channel != mpRoom || ch.Archived != 30 || ch.Messages != 1 {
+		t.Fatalf("the archive's share: %+v", ch)
+	}
+	if ch.First != 1_700_000_000_000 || ch.Last <= ch.First {
+		t.Fatalf("the span leaves out the archive: %+v", ch)
+	}
+
+	c2 := newMirrorCastMapped(t, "")
+	r2, err := c2.o.MoveRecord(mpGuild)
+	if err != nil || len(r2.Channels) != 1 || r2.Channels[0].Archived != 0 {
+		t.Fatalf("an unmapped archive was counted: %v %+v", err, r2.Channels)
+	}
+}

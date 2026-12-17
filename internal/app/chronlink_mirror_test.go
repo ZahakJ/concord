@@ -36,10 +36,17 @@ func pidOf(b byte) string { return strings.Repeat(fmt.Sprintf("%02x", b), 16) }
 // three devices holding both.
 func newMirrorCast(t *testing.T) *mirrorCast {
 	t.Helper()
+	return newMirrorCastMapped(t, "")
+}
+
+// newMirrorCastMapped is newMirrorCast with the archive's channel put in
+// front of the channel here named mapped.
+func newMirrorCastMapped(t *testing.T, mapped string) *mirrorCast {
+	t.Helper()
 	c := &mirrorCast{owner: mustID(t), alice: mustID(t), bob: mustID(t), bridge: mustID(t),
 		pidAlice: pidOf(0xa1), pidBob: pidOf(0xb0), pidNew: pidOf(0xee)}
 	builder := mpService(t, c.owner, c.owner)
-	channels := []chronicleChannel{{ID: mpChannel, Name: "general", Type: "text"}}
+	channels := []chronicleChannel{{ID: mpChannel, Name: "general", Type: "text", Mapped: mapped}}
 	authors := []chronicleAuthor{
 		{Name: "Alice", Avatar: "data:image/png;base64," + strings.Repeat("A", 120)},
 		{Name: "Bob"},
