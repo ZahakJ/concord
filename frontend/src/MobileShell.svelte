@@ -58,7 +58,7 @@
     memberByFpr,
   } from "./lib/state.svelte.js";
   import { mayCreatePanel } from "./lib/panels.js";
-  import { mirrorOnlyNote } from "./lib/bridgechip.js";
+  import { headerLine, mirrorOnlyNote } from "./lib/bridgechip.js";
   import { dmCallButton } from "./lib/callbg.js";
   import { LEVELS } from "./lib/notifs.js";
   import { isNotesLike, isPersonDM } from "./lib/notes.js";
@@ -171,6 +171,13 @@
   const subtitle = $derived.by(() => {
     const g = activeGuild();
     if (!g || g.kind === "dm" || !hasChannel || S.callStage) return "";
+    // A mirrored channel whose copy is not healthy says so here, under the
+    // title, in place of the guild's name (MIGRATION-DISCORD 2.18).
+    if (S.bridge) {
+      const who = g.isOwner ? "you" : memberByFpr(S.bridge.policy?.signer)?.name || "The owner";
+      const line = headerLine(S.bridge.policy, S.bridge.status, S.activeChannelId, Date.now(), who);
+      if (line) return line;
+    }
     return g.name;
   });
   const titleIcon = $derived.by(() => {

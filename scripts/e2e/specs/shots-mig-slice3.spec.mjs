@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "../harness.mjs";
+import { pairClip, stitchPairs } from "../shots-pair.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SPACE = "1101234567890123456";
@@ -212,6 +213,61 @@ test("shots: the clean row and the two cards", async ({ world, waitFor, shot, st
     }
   }
 
+  // ---- pairs: each surface cropped to what changed, at 2x, outlined and
+  // stitched Before | After (scripts/e2e/shots-pair.mjs) ----
+  const pairs = out ? path.join(out, "pairs") : "";
+  const pair = (a, name, caption, region, mark, pad) => pairs && pairClip(a.page, { dir: pairs, name, tag, caption, region, mark, pad });
+  if (pairs) {
+    for (const theme of ["light", "dark"]) {
+      for (const vp of ["desktop", "phone"]) {
+        const a = await bashir.open({ viewport: vp, colorScheme: theme, scale: 2 });
+        await a.prefs({ theme });
+        await a.reload();
+        await a.openChannel("general", "Benzene", { readOnly: true });
+        await a.waitForMessage(said[2][2]);
+        const row = rowOf(a, said[0][2]);
+        await a.page.locator(".arc-divider").first().scrollIntoViewIfNeeded().catch(() => {});
+        await a.page.mouse.move(2, 2);
+        await a.page.waitForTimeout(700);
+        await pair(a, `feed-seam-${vp}-${theme}`,
+          `The seam and the first mirrored row (${vp}, ${theme}): the head line's time is dotted and nothing else marks it; the seam says when the guild moved; the link draws one line where join lines go.`,
+          [a.page.locator(".arc-divider > span").first(), row.locator(".av-btn"), row.locator(".msg-head > *")],
+          [row.locator(".msg-head > *"), a.page.locator("[data-testid=link-note] > span")], 20);
+
+        const t = row.locator(".msg-head .time").first();
+        if (vp === "desktop") {
+          if (after) await t.click();
+          else await t.hover();
+          await a.page.waitForTimeout(900);
+          const shown = [a.page.getByTestId("prov-line"), a.page.locator(".app-tooltip.show")];
+          await pair(a, `sentence-${vp}-${theme}`,
+            `The sentence behind the time (${vp}, ${theme}): who wrote it, under which old name, who brought it here, and that it was not signed.`,
+            [row.locator(".av-btn"), row.locator(".msg-head > *"), ...shown], shown, 20);
+          if (after) await t.click();
+        } else {
+          await a.longPress(row.locator(".body").first());
+          await a.page.waitForTimeout(700);
+          await pair(a, `sentence-${vp}-${theme}`,
+            `The long-press sheet of a mirrored row (${vp}, ${theme}): its first line is the sentence.`,
+            a.page.locator(".bs-sheet").last(), a.page.locator(".bs-title").last());
+          await a.page.keyboard.press("Escape");
+          await a.page.mouse.click(5, 5).catch(() => {});
+          await a.page.waitForTimeout(400);
+        }
+
+        await row.locator(".sender").click();
+        const sec = a.page.getByTestId("persona-section").first();
+        await sec.waitFor({ timeout: 15000 });
+        if (after) await sec.getByTestId("persona-open").click();
+        await a.page.waitForTimeout(600);
+        await pair(a, `profile-${vp}-${theme}`,
+          `The member's profile card (${vp}, ${theme}): one line, Also wrote as Grace, opened to the link and its controls (before: the Imported as section).`,
+          a.page.locator(".pop-wrap").first(), sec);
+        await a.close();
+      }
+    }
+  }
+
   step("the owner pauses the mirror: the header says so");
   await alice.rpc("SetBridgePolicy", g.id, JSON.stringify({
     bridge: bridge.fingerprint, net: "discord", space: SPACE, spaceName: "Benzene", state: "paused", pausedAt: now(), auto: "ask",
@@ -226,8 +282,28 @@ test("shots: the clean row and the two cards", async ({ world, waitFor, shot, st
       await a.openChannel("general", "Benzene", { readOnly: true });
       await a.waitForMessage(said[2][2]);
       await save(a, `paused-${vp}-${theme}`, "a paused copy: the header's one line (before: the chip)");
+      if (pairs) {
+        const z = await bashir.open({ viewport: vp, colorScheme: theme, scale: 2 });
+        await z.prefs({ theme });
+        await z.reload();
+        await z.openChannel("general", "Benzene", { readOnly: true });
+        await z.waitForMessage(said[2][2]);
+        await z.page.mouse.move(2, 2);
+        await z.page.waitForTimeout(700);
+        // The title and what stands beside or under it, not the whole bar.
+        const head = vp === "desktop" ? z.page.locator(".chat-head strong, .chat-head .chan-topic, .chat-head [data-testid=bridge-line], .chat-head .bridge-chip") : z.page.locator(".mtopbar:visible");
+        const line = vp === "desktop" ? [z.page.getByTestId("bridge-line"), z.page.locator(".bridge-chip")] : z.page.locator(".mtopbar:visible .mtitle-sub");
+        await pair(z, `paused-header-${vp}-${theme}`,
+          `The header of a paused copy (${vp}, ${theme}): one plain sentence, Paused by Avicenna, in place of the chip${vp === "phone" ? "; on a phone, under the title, where nothing was said before" : ""}.`,
+          head, line, 4);
+        await pair(z, `paused-composer-${vp}-${theme}`,
+          `The composer of a read-only copy (${vp}, ${theme}): it says where the conversation is.`,
+          z.page.locator(".locked-strip").last(), z.page.locator(".locked-strip").last(), 8);
+        await z.close();
+      }
       await a.close();
     }
   }
   if (out) fs.appendFileSync(path.join(out, "shots.txt"), notes.join("\n") + "\n");
+  if (pairs && after) await stitchPairs(pairs);
 }, { timeout: 15 * 60 * 1000 });
