@@ -945,6 +945,29 @@ func (s *Service) offerAfter(g domain.Guild, err error) (domain.Guild, error) {
 // invite) must honour it — the human just said "I want back in", and it is the
 // only voice allowed to override an earlier "get me out".
 func (s *Service) JoinViaInvite(code string) (domain.Guild, error) {
+	return s.joinViaInvite(code, nil)
+}
+
+// errNotAutoCode: a path that redeems a code on its own and undoes what it
+// was not promised takes only a plain invite code (see joinFresh).
+var errNotAutoCode = errors.New("app: not a plain invite code")
+
+// joinFresh is JoinViaInvite for a path that redeems a code on its own (a
+// pushed DM invite, a message request, a contact answer) and may undo the
+// result: fresh reports whether this call created the membership, decided
+// under the guild's join claim so that a join the user made at the same
+// moment is never taken for this one. Only a plain invite code is taken;
+// a personal invite (CP1) is refused, since nothing that arrives this way
+// is one.
+func (s *Service) joinFresh(code string) (g domain.Guild, fresh bool, err error) {
+	if isPersonalInvite(code) {
+		return domain.Guild{}, false, errNotAutoCode
+	}
+	g, err = s.joinViaInvite(code, &fresh)
+	return g, fresh, err
+}
+
+func (s *Service) joinViaInvite(code string, fresh *bool) (domain.Guild, error) {
 	// A personal invite, as a code or as either spelling of its link.
 	if isPersonalInvite(code) {
 		return s.JoinPersonalInvite(code)
@@ -972,6 +995,12 @@ func (s *Service) JoinViaInvite(code string) (domain.Guild, error) {
 	// declines the redundant case entirely.
 	release := s.claimJoin(ic.GuildID)
 	defer release()
+	if fresh != nil {
+		s.mu.RLock()
+		_, held := s.guilds[ic.GuildID]
+		s.mu.RUnlock()
+		*fresh = !held
+	}
 	// Believing we are a healthy member is not knowing it: a ban or kick lands
 	// on our device only when its commit or op arrives, and a code pasted in
 	// between used to be told "joined" while the guild had already put us out.

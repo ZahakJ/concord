@@ -443,8 +443,10 @@ func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byt
 	}
 	// One request per person a day: a newer one replaces the waiting one,
 	// but not sooner, so one key cannot churn the tray.
-	if older != nil && now.UnixMilli()-older.Sent < contactOutEvery.Milliseconds() {
-		return final()
+	// Judged on our own clock: the request's time is the requester's word.
+	// Not remembered, so a request that comes again later is judged afresh.
+	if older != nil && now.UnixMilli()-max(older.Taken, older.Arrived) < contactOutEvery.Milliseconds() {
+		return nonce, false
 	}
 	limit := contactLinkPending
 	if link.Once {
@@ -470,7 +472,7 @@ func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byt
 	b.Reqs[nonce] = &contactReqRec{
 		Nonce: nonce, Link: linkID, From: from, FromKey: append([]byte(nil), req.From...),
 		Name: clip(cleanContactText(req.Name), contactMaxName), Note: clip(cleanContactText(req.Note), contactMaxNote),
-		Sent: req.At, Arrived: arrived,
+		Sent: req.At, Arrived: arrived, Taken: now.UnixMilli(),
 		ReplyTag: req.ReplyTag, ReplyKey: req.ReplyKey, ReplyNodes: req.ReplyNodes,
 		State: contactPending, At: b.stamp(),
 	}
@@ -530,6 +532,7 @@ func (s *Service) AcceptContactRequest(nonce string) error {
 	if s.IsBlocked(from) {
 		return fmt.Errorf("app: %s is blocked — unblock them first", shortFpr(from))
 	}
+	existed := s.findPeerDM(from) != nil
 	g, err := s.StartDM(from)
 	if err != nil {
 		return err
@@ -545,7 +548,9 @@ func (s *Service) AcceptContactRequest(nonce string) error {
 		// conversation: the lower DM id wins, as in mergeContactReq.
 		if r.DM < g.ID {
 			s.contactMu.Unlock()
-			s.dropLosingContactDM(g.ID, from)
+			if !existed {
+				s.dropLosingContactDM(g.ID, from)
+			}
 			return nil
 		}
 	}

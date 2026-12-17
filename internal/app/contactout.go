@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
 
 	"github.com/ZahakJ/concord/internal/identity"
 )
@@ -73,9 +75,14 @@ func (s *Service) PreviewContactLink(text string) (ContactPreview, error) {
 func (s *Service) contactDialNodes(nodes []string) (out []string, known bool) {
 	mine := map[string]string{}
 	for _, pi := range s.bootstrapPeers() {
+		// The first of our addresses for it that the throwaway host can use:
+		// public, by name or by IP, and not /dnsaddr.
 		for _, a := range pi.Addrs {
-			mine[pi.ID.String()] = a.String() + "/p2p/" + pi.ID.String()
-			break
+			full := a.String() + "/p2p/" + pi.ID.String()
+			if contactAddrLooksUsable(a) {
+				mine[pi.ID.String()] = full
+				break
+			}
 		}
 	}
 	for _, n := range nodes {
@@ -90,6 +97,25 @@ func (s *Service) contactDialNodes(nodes []string) (out []string, known bool) {
 		out = append(out, n)
 	}
 	return out, known
+}
+
+// contactAddrLooksUsable: a public IP literal, or a DNS name (checked when
+// dialled), never /dnsaddr. No lookup: the preview makes no network call.
+func contactAddrLooksUsable(a ma.Multiaddr) bool {
+	ok := false
+	ma.ForEach(a, func(c ma.Component) bool {
+		switch c.Protocol().Code {
+		case ma.P_DNS, ma.P_DNS4, ma.P_DNS6:
+			ok = true
+		case ma.P_IP4, ma.P_IP6:
+			ip, err := netip.ParseAddr(c.Value())
+			ok = err == nil && (contactNodesAnyAddr.Load() || contactPublicIP(ip))
+		default:
+			return true
+		}
+		return false
+	})
+	return ok
 }
 
 // nodeHost is the host part of a multiaddr, for showing.
@@ -355,9 +381,22 @@ func (s *Service) redeemContactReply(nonce string) {
 		done()
 		return
 	}
-	heldBefore := s.holdsCodeGuild(code)
-	if !heldBefore {
-		if _, err := s.JoinViaInvite(stripCodeBootstrap(code)); err != nil {
+	// Ours to undo: a membership an earlier call of this request set out to
+	// make (the marker), or the one this call makes (fresh, judged under the
+	// join claim, so a join the user makes at the same moment is not ours).
+	s.contactMu.Lock()
+	wasMarked := o.Redeemed == dm
+	marked := wasMarked
+	if !marked && !s.holdsCodeGuild(code) {
+		o.Redeemed, marked = dm, true
+		s.persistContactsLocked()
+	}
+	s.contactMu.Unlock()
+	ours := false
+	if marked {
+		_, fresh, err := s.joinFresh(stripCodeBootstrap(code))
+		ours = fresh || wasMarked
+		if err != nil {
 			if strings.Contains(err.Error(), "unknown guild") {
 				// That conversation is gone (another of their devices'
 				// accept won); a later answer names the one to take.
@@ -383,7 +422,7 @@ func (s *Service) redeemContactReply(nonce string) {
 		if _, resolved := s.dmOtherAccounts(groupID); ok && !resolved {
 			return // not readable yet: try again
 		}
-		if !heldBefore {
+		if ours {
 			_ = s.deleteGuildLocal(dm)
 			s.emitGuildUpdate()
 		}

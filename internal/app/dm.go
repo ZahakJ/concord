@@ -39,7 +39,14 @@ type dmState struct {
 	// Door is the version of the DM door this state was written under; below
 	// dmDoorVersion, loadDMState carries older DMs over once (migrateDMDoor).
 	Door int `json:"door,omitempty"`
+	// DoorLeft: DMs the carry-over could not read yet, the only ones a later
+	// start looks at again; DoorTries counts those later starts.
+	DoorLeft  []string `json:"doorLeft,omitempty"`
+	DoorTries int      `json:"doorTries,omitempty"`
 }
+
+// dmDoorTries bounds how many starts the carry-over retries an unreadable DM.
+const dmDoorTries = 10
 
 // dmDoorVersion is the DM door's state version: 1 since every DM refuses a
 // newcomer at a device that holds no reason to admit them (dmDoorRefusal).
@@ -79,6 +86,7 @@ func (s *Service) persistDMState() {
 		st.Open = append(st.Open, id)
 	}
 	st.Door = s.dmDoor
+	st.DoorLeft, st.DoorTries = s.dmDoorLeft, s.dmDoorTries
 	s.dmInviteMu.Unlock()
 	if raw, err := json.Marshal(st); err == nil {
 		_ = s.store.SetSetting(dmStateKey, string(raw))
@@ -138,6 +146,7 @@ func (s *Service) loadDMState() {
 		}
 	}
 	s.dmDoor = st.Door
+	s.dmDoorLeft, s.dmDoorTries = st.DoorLeft, st.DoorTries
 	s.dmInviteMu.Unlock()
 }
 
@@ -684,6 +693,15 @@ func (s *Service) dmDoorRefusal(guildID, fingerprint string) (refusal string, re
 func (s *Service) migrateDMDoor() {
 	s.dmInviteMu.Lock()
 	done := s.dmDoor >= dmDoorVersion
+	// A retry looks only at what the first pass could not read: a DM made
+	// since then was made under the door and must not be widened by it.
+	var only map[string]bool
+	if s.dmDoorTries > 0 {
+		only = map[string]bool{}
+		for _, id := range s.dmDoorLeft {
+			only[id] = true
+		}
+	}
 	s.dmInviteMu.Unlock()
 	if done {
 		return
@@ -697,7 +715,7 @@ func (s *Service) migrateDMDoor() {
 	var cands []cand
 	s.mu.RLock()
 	for id, g := range s.guilds {
-		if g.Kind != "dm" || isNotesGuild(*g, s.PublicKey()) {
+		if g.Kind != "dm" || isNotesGuild(*g, s.PublicKey()) || (only != nil && !only[id]) {
 			continue
 		}
 		c := cand{id: id, groupID: g.GroupID, forPeer: s.dmPeers[id] != ""}
@@ -709,16 +727,16 @@ func (s *Service) migrateDMDoor() {
 	s.mu.RUnlock()
 	self := s.id.Fingerprint()
 	open, link := map[string]bool{}, map[string]bool{}
-	unresolved := false
+	var unresolved []string
 	for _, c := range cands {
 		if len(c.groupID) == 0 {
 			continue
 		}
 		others, ok := s.dmOtherAccounts(c.groupID)
 		if !ok {
-			// Unreadable now: the carry-over runs again on the next start
-			// rather than leave this one closed for good.
-			unresolved = true
+			// Unreadable now: the carry-over looks at it again on the next
+			// start rather than leave it closed for good.
+			unresolved = append(unresolved, c.id)
 			continue
 		}
 		s.dmInviteMu.Lock()
@@ -761,8 +779,10 @@ func (s *Service) migrateDMDoor() {
 			s.linkDMs[id] = ""
 		}
 	}
-	if !unresolved {
-		s.dmDoor = dmDoorVersion
+	s.dmDoorTries++
+	s.dmDoorLeft = unresolved
+	if len(unresolved) == 0 || s.dmDoorTries > dmDoorTries {
+		s.dmDoor, s.dmDoorLeft = dmDoorVersion, nil
 	}
 	s.dmInviteMu.Unlock()
 	s.persistDMState()
@@ -1213,18 +1233,17 @@ func (s *Service) handleDMInvite(_ context.Context, from peer.ID, request []byte
 		// A guild this device already holds is never undone below: the code
 		// named it, and deleting it would let anyone who knows a shared guild's
 		// code wipe it from our device.
-		heldBefore := s.holdsCodeGuild(req.Code)
 		code := req.Code
 		// Asked for by a contact request (contactout.go): nothing from the
 		// other side becomes our bootstrap.
 		if s.weSentContactRequestTo(senderFpr) {
 			code = stripCodeBootstrap(code)
 		}
-		g, err := s.JoinViaInvite(code)
+		g, fresh, err := s.joinFresh(code)
 		if err != nil {
 			return
 		}
-		if heldBefore {
+		if !fresh {
 			if s.isLegitDMWith(g.ID, senderFpr) {
 				s.recordDMPeer(g.ID, senderFpr)
 				s.unhideDM(g.ID)

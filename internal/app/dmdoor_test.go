@@ -89,7 +89,7 @@ func resetDoor(s *Service, gid string) {
 	s.dmInviteMu.Lock()
 	delete(s.linkDMs, gid)
 	delete(s.openDMs, gid)
-	s.dmDoor = 0
+	s.dmDoor, s.dmDoorTries, s.dmDoorLeft = 0, 0, nil
 	s.dmInviteMu.Unlock()
 }
 

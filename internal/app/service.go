@@ -210,7 +210,9 @@ type Service struct {
 	openDMs map[string]bool
 	// dmDoor is the DM door version dmState was last written under
 	// (dmDoorVersion). Under dmInviteMu.
-	dmDoor int
+	dmDoor      int
+	dmDoorLeft  []string
+	dmDoorTries int
 
 	// The contact book (contactbook.go): links, their requests, aliases, and
 	// the requests this device sent. contactHostMu runs one throwaway host at

@@ -264,11 +264,12 @@ func (s *Service) dropLosingContactDM(dm, from string) {
 	s.mu.RLock()
 	g, held := s.guilds[dm]
 	var groupID []byte
+	kind := ""
 	if held {
-		groupID = g.GroupID
+		groupID, kind = g.GroupID, g.Kind
 	}
 	s.mu.RUnlock()
-	if !held || g.Kind != "dm" || s.IsNotesGroup(dm) {
+	if !held || kind != "dm" || s.IsNotesGroup(dm) {
 		return
 	}
 	if others, ok := s.dmOtherAccounts(groupID); !ok || len(others) > 0 {

@@ -89,6 +89,7 @@ type contactReqRec struct {
 	Note       string   `json:"note,omitempty"`
 	Sent       int64    `json:"sent"`
 	Arrived    int64    `json:"arrived"`
+	Taken      int64    `json:"taken,omitempty"` // when this device took this one in
 	ReplyTag   []byte   `json:"replyTag"`
 	ReplyKey   []byte   `json:"replyKey"`
 	ReplyNodes []string `json:"replyNodes"`
@@ -119,6 +120,10 @@ type contactOut struct {
 	DM         string   `json:"dm,omitempty"`
 	Code       string   `json:"code,omitempty"`
 	Joined     bool     `json:"joined,omitempty"`
+	// Redeemed is the DM this device set out to join for the answer, written
+	// before the join: a retry after a crash or an unreadable roster still
+	// knows the membership is this request's to undo.
+	Redeemed string `json:"redeemed,omitempty"`
 }
 
 type contactBook struct {

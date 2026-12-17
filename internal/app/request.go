@@ -107,7 +107,8 @@ func (s *Service) MessageRequests() []MessageRequest {
 // rows, and keeps its original arrival time so the tray stays in the order
 // people actually knocked.
 func (s *Service) recordMessageRequest(fingerprint, code string) {
-	if fingerprint == "" || code == "" {
+	// A DM invite is a plain invite code; a personal invite is never one.
+	if fingerprint == "" || code == "" || isPersonalInvite(code) {
 		return
 	}
 	name := s.ProfileName(fingerprint)
@@ -177,8 +178,7 @@ func (s *Service) AcceptMessageRequest(fingerprint string) (domain.Guild, error)
 	if s.IsBlocked(fingerprint) {
 		return domain.Guild{}, fmt.Errorf("app: %s is blocked — unblock them first", shortFpr(fingerprint))
 	}
-	heldBefore := s.holdsCodeGuild(req.Code)
-	g, err := s.JoinViaInvite(req.Code)
+	g, fresh, err := s.joinFresh(req.Code)
 	if err != nil {
 		// Keep the request. The usual cause is that the sender is offline right
 		// now (redeeming dials them), and discarding it would throw away the only
@@ -190,7 +190,7 @@ func (s *Service) AcceptMessageRequest(fingerprint string) (domain.Guild, error)
 		// The code was not a DM with them at all. Undo hard: LeaveGuild merely
 		// closes a DM, which must not leave unsolicited membership behind. A
 		// guild we held before the code is left alone.
-		if !heldBefore {
+		if fresh {
 			_ = s.deleteGuildLocal(g.ID)
 		}
 		s.dropMessageRequest(fingerprint)
