@@ -421,14 +421,16 @@ func (s *Service) custodyClosed(guildID string, v linkView, author int, pid, fpr
 	return true
 }
 
-// custodyClosedToAll: the register closes the name to everyone, the owner
-// included; what an invite for it is refused by.
-func (s *Service) custodyClosedToAll(v linkView, author int) bool {
+// custodyRefusesInvite: the register forbids a personal invite for the
+// name: retired, or offered to someone. A held name keeps its invites, for
+// an invite is the owner handing the name out; holding one cancels those
+// already out, and switching to handed does not (re-review N2).
+func (s *Service) custodyRefusesInvite(v linkView, author int) bool {
 	if !v.HasTable {
-		return v.StaleOwner
+		return false
 	}
 	base, _, _, offer := v.stateOf(author, v.pid(author))
-	return base != baseOpen || offer
+	return base == baseRetired || offer
 }
 
 // claimPersona is the current archive's author and pid a claim names, as far
@@ -506,6 +508,14 @@ func (s *Service) kickCustodyJob(guildID, name string, job func(string)) {
 // member waiting, and only an edition ends that.
 func (s *Service) noteStray(guildID string, c linkClaim) {
 	if s.id == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		return
+	}
+	// Without a table of this owner's (he has just become owner) a request
+	// is refused or hidden, never declined: the names read closed only
+	// until his first edition, an act of his, since a new owner's edition
+	// carries the register and the ids but none of the former owner's
+	// links (re-review N1).
+	if v := s.guildLinkView(guildID); !v.HasTable {
 		return
 	}
 	fpr := identity.FingerprintOf(c.Key)
@@ -888,6 +898,9 @@ func (s *Service) ensureCustody(guildID string) {
 	if s.id == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return
 	}
+	if raw, _ := s.store.GetSetting(custodyRestoreSetting(guildID)); raw != "" {
+		s.restoreCustody(guildID)
+	}
 	// A ban whose edition never came (the device was off, or it failed)
 	// is swept here too (review 9).
 	if s.bannedLinked(guildID) {
@@ -1086,19 +1099,57 @@ func (s *Service) noteCustody(guildID string, t linkTable) {
 		return
 	}
 	_ = s.store.SetSetting(custodyDroppedSetting(guildID), fmt.Sprint(t.Seq))
-	s.kickCustodyJob(guildID, "restore", func(g string) {
-		err := s.publishNextTable(g, func(n *linkTable, _ chronicleManifest) error {
-			if len(n.Custody) > 0 && string(n.Custody) != "null" {
-				n.Custody = mergeCustody(custodyDoc(n.Custody), custodyDoc(last.Raw)).raw()
-			} else {
-				n.Custody = custodyDoc(last.Raw).raw()
-			}
-			return nil
-		})
-		if err != nil {
-			log.Printf("link table: putting the register back: %v", err)
+	// Kept until it is done, so a restart before the job runs loses
+	// nothing: Start and People run it again (re-review).
+	if b, err := json.Marshal(last); err == nil {
+		_ = s.store.SetSetting(custodyRestoreSetting(guildID), string(b))
+	}
+	s.kickCustodyJob(guildID, "restore", s.restoreCustody)
+}
+
+func custodyRestoreSetting(guildID string) string { return "chronlink.custody.restore." + guildID }
+
+// restoreCustody publishes the register an edition of the owner's own
+// dropped, when one is pending, and then forgets it.
+func (s *Service) restoreCustody(guildID string) {
+	raw, err := s.store.GetSetting(custodyRestoreSetting(guildID))
+	if err != nil || raw == "" {
+		return
+	}
+	var last lastCustody
+	if json.Unmarshal([]byte(raw), &last) != nil || len(last.Raw) == 0 || s.id == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		_ = s.store.SetSetting(custodyRestoreSetting(guildID), "")
+		return
+	}
+	err = s.publishNextTable(guildID, func(n *linkTable, _ chronicleManifest) error {
+		if len(n.Custody) > 0 && string(n.Custody) != "null" {
+			n.Custody = mergeCustody(custodyDoc(n.Custody), custodyDoc(last.Raw)).raw()
+		} else {
+			n.Custody = custodyDoc(last.Raw).raw()
 		}
+		return nil
 	})
+	if err != nil {
+		log.Printf("link table: putting the register back: %v", err)
+		return
+	}
+	_ = s.store.SetSetting(custodyRestoreSetting(guildID), "")
+}
+
+// resumeCustody runs, at start, a restore of the register that a restart
+// interrupted.
+func (s *Service) resumeCustody() {
+	s.mu.RLock()
+	ids := make([]string, 0, len(s.guilds))
+	for id := range s.guilds {
+		ids = append(ids, id)
+	}
+	s.mu.RUnlock()
+	for _, id := range ids {
+		if raw, _ := s.store.GetSetting(custodyRestoreSetting(id)); raw != "" {
+			s.restoreCustody(id)
+		}
+	}
 }
 
 func custodyDroppedSetting(guildID string) string { return "chronlink.custody.dropped." + guildID }
@@ -1136,6 +1187,10 @@ func mergeCustody(a, b linkCustody) linkCustody {
 		}
 		if len(out.Entries) < maxCustodyEntries {
 			out.Entries = append(out.Entries, pick)
+		} else {
+			// A union past the cap cannot name every name: the ones left
+			// out follow the mode, which closes them (re-review N4).
+			out.Mode = custodyHanded
 		}
 	}
 	return out

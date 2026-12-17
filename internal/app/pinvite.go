@@ -885,9 +885,10 @@ func inviteEvidence(row pinvRow) linkEvidence {
 // one persona are then shown unlinked until the owner decides (rule 2).
 // Nothing here picks a winner.
 func (s *Service) publishInviteLink(row pinvRow) error {
-	// The register: an invite links no name it closes, whenever the invite
-	// was minted (review of slice 4, 4).
-	if v := s.guildLinkView(row.Guild); s.custodyClosed(row.Guild, v, row.Author, v.pid(row.Author), identity.FingerprintOf(row.RedeemedBy)) {
+	// The register: an invite links no retired or offered name, whenever
+	// it was minted (review of slice 4, 4; re-review N2). A held name is the
+	// owner's to hand out, and holding cancels the invites already out.
+	if v := s.guildLinkView(row.Guild); s.custodyRefusesInvite(v, row.Author) {
 		return errClaimHeld
 	}
 	gone := s.supersededIIDs(row)

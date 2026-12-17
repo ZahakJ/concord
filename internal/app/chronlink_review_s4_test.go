@@ -259,16 +259,135 @@ func TestReviewS4InvitesRespectTheRegister(t *testing.T) {
 	if ok, err := c.o.store.AddPInvite(iid, "g1", plain); !ok || err != nil {
 		t.Fatal(err)
 	}
+	// Handed: the invite already out stays out, and may link the name it
+	// is for: an invite is the owner handing a name out (re-review N2).
+	if err := c.o.ChronicleCustodyMode("g1", custodyHanded); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := c.o.pinvLoad(iid); r.State != pinvIssued {
+		t.Fatalf("switching to handed cancelled an invite: %s", r.State)
+	}
+	redeemed := row
+	redeemed.State, redeemed.RedeemedBy, redeemed.Author, redeemed.AuthorName = pinvRedeemed, c.alice.PublicKey(), 1, "grace"
+	if err := c.o.publishInviteLink(redeemed); errors.Is(err, errClaimHeld) {
+		t.Fatal("an invite was refused on a name handed out")
+	}
+	// Holding it by hand cancels the invites still out.
 	if err := c.o.ChronicleCustodyHold("g1", []int{1}); err != nil {
 		t.Fatal(err)
 	}
 	if r, _, _ := c.o.pinvLoad(iid); r.State != pinvRevoked {
 		t.Fatalf("an invite for a held name is still %s", r.State)
 	}
-	redeemed := row
-	redeemed.State, redeemed.RedeemedBy, redeemed.Author, redeemed.AuthorName = pinvRedeemed, c.alice.PublicKey(), 1, "grace"
+	// Retired: no invite links it.
+	pid := c.o.guildLinkView("g1").pid(1)
+	retired := c.hostile(t, func(n *linkTable) {
+		n.Custody = json.RawMessage(`{"mode":"ask","entries":[{"pid":"` + pid + `","base":"retired","kind":"closed"}]}`)
+	})
+	if !c.o.ingestLinkTable("g1", retired) {
+		t.Fatal("not taken")
+	}
 	if err := c.o.publishInviteLink(redeemed); !errors.Is(err, errClaimHeld) {
-		t.Fatalf("an invite linked a held name: %v", err)
+		t.Fatalf("an invite linked a retired name: %v", err)
+	}
+}
+
+// N1. A new owner's device, before any edition of his, declines nothing:
+// requests waiting on it are refused or hidden until he acts.
+func TestReviewS4NewOwnerDeclinesNothing(t *testing.T) {
+	old := strayDelay.get()
+	strayDelay.set(0)
+	t.Cleanup(func() { strayDelay.set(old) })
+	c := custodyCast(t)
+	raw, cl := forgeClaim(t, c, c.bob, 2)
+	if !c.a.ingestLinkClaim("g1", raw) {
+		t.Fatal("Alice's device did not store Bob's request")
+	}
+	before, _, _ := c.a.store.LinkTable("g1")
+	c.a.mu.Lock()
+	c.a.guilds["g1"].OwnerID = c.alice.PublicKey()
+	c.a.govState = map[string]GuildState{}
+	c.a.mu.Unlock()
+	c.a.bumpLinkVersion()
+	_ = c.a.pendingClaims("g1")
+	raw2, _ := forgeClaim(t, c, c.bob, 0)
+	if c.a.ingestLinkClaim("g1", raw2) {
+		t.Fatal("a request was stored in the stale window")
+	}
+	time.Sleep(200 * time.Millisecond)
+	after, _, _ := c.a.store.LinkTable("g1")
+	if after.TableID != before.TableID {
+		t.Fatal("the new owner's device published an edition by itself")
+	}
+	c.a.custody.mu.Lock()
+	n := len(c.a.custody.strays["g1"])
+	c.a.custody.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d requests queued for decline (Bob's %s among them)", n, cl.ID)
+	}
+}
+
+// N3. fillIDs with nothing to add costs no portrait hashing.
+func BenchmarkFillIDsNothingToAdd(b *testing.B) {
+	owner := fixedID(b, 0x0a)
+	s := peopleBenchSetup(b, owner, 2000)
+	m, _, _ := s.guildChronicle("g1")
+	v := s.guildLinkView("g1")
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		trial := linkTable{Chronicle: v.Chronicle, IDs: append([]linkID(nil), v.Table.IDs...)}
+		s.fillIDs("g1", &trial, m, nil)
+	}
+}
+
+// N4. A merged register too large to name every name closes the rest.
+func TestReviewS4MergeOverflowClosesTheRest(t *testing.T) {
+	var a, b linkCustody
+	a.Mode, b.Mode = custodyAsk, custodyAsk
+	for i := 0; i < maxCustodyEntries; i++ {
+		a.Entries = append(a.Entries, custodyEntry{Pid: fmt.Sprintf("%032x", i+1), Base: baseOpen})
+		b.Entries = append(b.Entries, custodyEntry{Pid: fmt.Sprintf("%032x", i+1+maxCustodyEntries), Base: baseOpen})
+	}
+	out := mergeCustody(a, b)
+	if out.Mode != custodyHanded || len(out.Entries) != maxCustodyEntries {
+		t.Fatalf("mode %s, %d entries", out.Mode, len(out.Entries))
+	}
+	if base, _ := out.baseOf(fmt.Sprintf("%032x", 2*maxCustodyEntries)); base != baseHeld {
+		t.Fatalf("a name left out reads %s", base)
+	}
+}
+
+// A restore of the register that a restart interrupted runs at start.
+func TestReviewS4PendingRestoreSurvivesARestart(t *testing.T) {
+	c := custodyCast(t)
+	if err := c.o.ChronicleCustodyHold("g1", []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	pid := c.o.guildLinkView("g1").pid(1)
+	held, _ := decodeLinkTable(tableRaw(t, c.o))
+	// The restore was recorded, and the device stopped before it ran.
+	pending, _ := json.Marshal(lastCustody{Signer: held.Signer, Seq: held.Seq, Raw: held.Custody})
+	if err := c.o.store.SetSetting(custodyRestoreSetting("g1"), string(pending)); err != nil {
+		t.Fatal(err)
+	}
+	older := c.hostile(t, func(n *linkTable) { n.Custody = nil })
+	c.o.custody.mu.Lock()
+	c.o.custody.jobs = map[string]int{"restore|g1": 1} // no job starts from the ingest
+	c.o.custody.mu.Unlock()
+	if !c.o.ingestLinkTable("g1", older) {
+		t.Fatal("not taken")
+	}
+	if c.o.guildLinkView("g1").Reg.Has {
+		t.Fatal("the register came back before the restart")
+	}
+	fresh := &Service{store: c.o.store, id: c.owner, guilds: c.o.guilds, govOps: c.o.govOps, govState: c.o.govState, govHashes: c.o.govHashes}
+	seat(fresh, c.owner, c.alice, c.bob, c.mallory)
+	fresh.resumeCustody()
+	if v := fresh.guildLinkView("g1"); !v.Reg.Has || !v.Reg.closed(pid) {
+		t.Fatal("the pending restore was lost")
+	}
+	if raw, _ := fresh.store.GetSetting(custodyRestoreSetting("g1")); raw != "" {
+		t.Fatal("the restore is still pending after it ran")
 	}
 }
 

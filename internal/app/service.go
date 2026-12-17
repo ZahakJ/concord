@@ -2074,6 +2074,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	go s.runStoryGCLoop()
 	go s.runRetentionLoop()
 	go s.runPinvRetryLoop()
+	go s.resumeCustody()
 	go s.runEphemeralLoop()
 	// The blob index backfill, then, once per device, every deleted body
 	// already at rest and its blobs (deletedbodies.go), which need the index.
