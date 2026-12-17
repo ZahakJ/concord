@@ -365,6 +365,23 @@
     if (v) api.personalInviteDismiss(v.guild, v.iid).catch(() => {});
   }
 
+  // A new member in a guild that brought its history over: once, a quiet
+  // line that old names can be claimed, and how (walkthrough 070). Gone
+  // when dismissed, when they open the list, or once they hold a name.
+  let claimHintGone = $state(0);
+  const claimHint = $derived.by(() => {
+    void claimHintGone;
+    const gg = activeGuild();
+    if (!gg || gg.kind === "dm" || gg.isOwner || !S.chronicle?.id || !acct.ready) return false;
+    const me = S.identity?.fingerprint;
+    if ((S.chronMine || []).length || Object.values(S.chronLinks || {}).some((l) => l?.member === me)) return false;
+    return acct.getItem(`claimHint:${gg.id}`) !== "1";
+  });
+  function claimHintDone() {
+    const gg = activeGuild();
+    if (gg) acct.setItem(`claimHint:${gg.id}`, "1");
+    claimHintGone++;
+  }
   const nudgeNow = $derived(
     S.prefs.backupPending && !phraseLater.on
       ? "phrase"
@@ -380,7 +397,9 @@
           ? "notify"
             : S.update
               ? "update"
-              : layoutHint
+              : claimHint
+                ? "claim"
+                : layoutHint
                 ? "layout"
                 : "",
   );
@@ -1519,7 +1538,7 @@
             {#if reachable === 0}
               <span class="reach-w">Nobody online</span>
             {:else}
-              <span class="reach-n">{reachable}<span class="reach-w">&nbsp;online now</span></span>
+              <span class="reach-n">{reachable}<span class="reach-w">&nbsp;{showBridge ? "online" : "online now"}</span></span>
             {/if}
           {/if}
         </button>
@@ -1743,6 +1762,21 @@
           onDismiss={layoutHintDone}
         >
           <strong>Prefer a different layout?</strong> Sidebar or Rail, and three densities.
+        </Nudge>
+      </div>
+    {:else if nudgeNow === "claim"}
+      <div class="nudge-row" data-testid="claim-hint">
+        <Nudge
+          icon="clock"
+          action="Find my name"
+          onAction={() => {
+            claimHintDone();
+            S.modal = { kind: "chronLink", guildId: activeGuild()?.id };
+          }}
+          dismissLabel="Not now"
+          onDismiss={claimHintDone}
+        >
+          <strong>Wrote in the old guild?</strong> Its messages came over. Find your old name, or tap it on a message, and ask to have it linked to you.
         </Nudge>
       </div>
     {:else if nudgeNow === "update"}
@@ -3726,7 +3760,9 @@
      no ground. */
   .ph-bridge {
     all: unset;
-    flex: 0 1 auto;
+    /* The mirror's word keeps its whole width ("Connecting…" was cut to
+       "Connect…"); the reach count beside it gives way first. */
+    flex: 0 0 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3771,6 +3807,9 @@
     font-size: var(--fs-tiny);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
   }
   .reach-n {
     overflow: hidden;

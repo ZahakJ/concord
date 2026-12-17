@@ -11,7 +11,7 @@
   //
   // The core decides; this page only offers what the sentence allows, and
   // says the core's refusal when one comes back.
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import RailShell from "./RailShell.svelte";
   import Avatar from "../Avatar.svelte";
   import Icon from "../Icon.svelte";
@@ -132,6 +132,47 @@
       })
       .catch(() => {})
       .finally(() => ids.forEach((a) => asking.delete(a)));
+  });
+
+  // ---- the code in a direct message ----
+  // One request, no mirror check: look in the direct messages with the asker
+  // for a line carrying this request's code.
+  let dmCheck = $state(null);
+  // A plain key, so a reload of the names or of the guild list (presence,
+  // renames) does not blank the line and fetch again.
+  const dmAsk = $derived(row?.asks?.length === 1 && !row.asks[0].mine && !row.asks[0].checked ? row.asks[0] : null);
+  const dmChan = $derived(dmAsk ? (S.guilds || []).find((x) => x.kind === "dm" && x.dmPeer === dmAsk.member)?.channels?.[0]?.id || "" : "");
+  const dmKey = $derived(dmAsk ? `${dmAsk.member}|${dmAsk.code}|${dmChan}` : "");
+  $effect(() => {
+    const key = dmKey;
+    if (!key) {
+      dmCheck = null;
+      return;
+    }
+    const a = untrack(() => dmAsk);
+    const chan = untrack(() => dmChan);
+    let live = true;
+    const who = a.memberName || "the member";
+    const base = { who, code: a.code, found: false, when: "" };
+    if (!chan) {
+      dmCheck = base;
+      return;
+    }
+    api
+      .messages(chan)
+      .then((ms) => {
+        if (!live) return;
+        // A message the member sent and signed: not a system row, a deleted
+        // one, or an unverified backfill.
+        const hit = (ms || [])
+          .filter((m) => m.sender === a.member && !m.kind && !m.deleted && !m.unverified && codeMatch(m.content || "", a.code) === "ok")
+          .pop();
+        dmCheck = hit
+          ? { ...base, found: true, when: new Date(hit.sent).toLocaleString(locale, { day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }) }
+          : base;
+      })
+      .catch(() => live && (dmCheck = base));
+    return () => (live = false);
   });
 
   // ---- a name's sheet ----
@@ -257,6 +298,17 @@
         </div>
       </div>
       <p class="state" data-testid="people-state">{@render sentence(sh.parts)}</p>
+      {#if dmCheck}
+        <!-- Has the code come? Read from the direct messages with the asker,
+             matched against this request's code (walkthrough 078). -->
+        <p class="dmcheck" class:ok={dmCheck.found} data-testid="people-dm-check">
+          {#if dmCheck.found}
+            <Icon name="check" size={12} /> {dmCheck.who}'s code arrived in your direct messages{dmCheck.when ? `, ${dmCheck.when}` : ""}: <span class="mono">CONCORD-LINK {dmCheck.code}</span>, the code of this request.
+          {:else}
+            Not in your direct messages from {dmCheck.who} yet. It should read <span class="mono">CONCORD-LINK {dmCheck.code}</span>.
+          {/if}
+        </p>
+      {/if}
 
       {#if row.asks?.length > 1}
         <ul class="asks">
@@ -577,10 +629,15 @@
     min-width: 5.5em;
     text-align: end;
   }
+  /* A fixed column, so a long "amina.k on Discord" never pushes the
+     numbers out of line; it gives way with an ellipsis. */
   .ph {
     flex: none;
-    min-width: 5.5em;
+    width: 9.5em;
     text-align: end;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .st {
     flex: none;
@@ -686,6 +743,16 @@
     margin: 0;
     font-size: var(--fs-ui);
     line-height: 1.55;
+    white-space: pre-line;
+  }
+  .dmcheck {
+    margin: 0;
+    font-size: var(--fs-small);
+    line-height: 1.5;
+    color: var(--text-muted);
+  }
+  .dmcheck.ok {
+    color: var(--ok-text, var(--text));
   }
   .acts {
     display: flex;
@@ -734,7 +801,7 @@
       min-width: 4.5em;
     }
     .ph {
-      min-width: 4em;
+      width: 6.5em;
     }
     .find {
       width: 40%;

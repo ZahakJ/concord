@@ -15,7 +15,7 @@
   import { applyFormat as formatField, chordFor, isFormatBarChord, replaceRange } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
   import { setPostLocked } from "./lib/postactions.svelte.js";
-  import { mirrorOnlyNote, twoWayNote, ownerMirrorNote } from "./lib/bridgechip.js";
+  import { mirrorOnlyNote, twoWayNote, ownerMirrorNote, ownerMirrorNotes } from "./lib/bridgechip.js";
   import { mayCreatePanel } from "./lib/panels.js";
   import { sendText as outSendText, sendAttachment as outSendAttachment, sendAlbum as outSendAlbum } from "./lib/outbox.svelte.js";
   import { ALBUM_MAX } from "./lib/album.js";
@@ -157,6 +157,25 @@
   // the internal "#dm" channel name.
   // What a screen reader hears: the whole sentence, channel included, where
   // a phone's placeholder has room only for "Not sent to Discord".
+  // The longest of the owner's placeholder forms that fits the box, by the
+  // box's own font and width (kept by a resize observer below).
+  let boxW = $state(0);
+  let measureCtx = null;
+  function fitNote(forms) {
+    if (!forms.length) return "";
+    if (!composerEl || !boxW) return S.isMobile ? forms[forms.length - 1] : forms[0];
+    measureCtx ??= document.createElement("canvas").getContext("2d");
+    const cs = getComputedStyle(composerEl);
+    measureCtx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const room = boxW - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0) - 4;
+    return forms.find((f) => measureCtx.measureText(f).width <= room) || forms[forms.length - 1];
+  }
+  $effect(() => {
+    if (!composerEl) return;
+    const ro = new ResizeObserver(() => (boxW = composerEl?.clientWidth || 0));
+    ro.observe(composerEl);
+    return () => ro.disconnect();
+  });
   const composerLabel = $derived.by(() => {
     const g = activeGuild();
     const c = activeChannel();
@@ -186,7 +205,7 @@
     const twoWay = S.bridge ? twoWayNote(S.bridge.policy, ch.id, ch.name) : "";
     // The owner writing in a mirror-only channel, live or paused: it stays
     // here, unsent. The short form on a phone, where the long one was cut.
-    const paused = S.bridge ? ownerMirrorNote(S.bridge.policy, ch.id, ch.name, !!g?.isOwner, { short: S.isMobile }) : "";
+    const paused = S.bridge ? fitNote(ownerMirrorNotes(S.bridge.policy, ch.id, ch.name, !!g?.isOwner)) : "";
     return twoWay || paused || `Message #${ch.name}`;
   });
 

@@ -149,7 +149,12 @@ assert.equal(stateLine(policy({ state: "off", offAt: 1 }), status(0), now), null
 
 // The owner's placeholder while paused.
 {
-  const { pausedOwnerNote } = await import("./bridgechip.js");
+  const { pausedOwnerNote, ownerMirrorNotes } = await import("./bridgechip.js");
+  const forms = ownerMirrorNotes(policy(), "c1", "general", true);
+  assert.equal(forms[0], "Message #general · not sent to Discord");
+  assert.ok(forms.every((f, i) => i === 0 || f.length <= forms[i - 1].length), "longest first");
+  assert.ok(forms.every((f) => /not (sent to|on) Discord$/i.test(f)), "every form says it");
+  assert.deepEqual(ownerMirrorNotes(policy(), "c1", "general", false), []);
   assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c1", "general", true), "Message #general · not sent to Discord");
   assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c1", "general", false), "");
   assert.equal(pausedOwnerNote(policy(), "c1", "general", true), "Message #general · not sent to Discord", "live too: the same composer, the same words");

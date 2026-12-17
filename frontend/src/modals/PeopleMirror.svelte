@@ -22,6 +22,9 @@
   // onApplied: the page reloads its names after an Apply.
   let { part = "matches", onApplied = null } = $props();
 
+  // What the last Apply did, said where it was done (walkthrough 029)
+  // rather than in a toast that is gone by the time the reader looks.
+  let applied = $state(0);
   let located = $state(null);
   let dir = $state("");
   let editing = $state(false);
@@ -70,7 +73,8 @@
     applying = true;
     try {
       const n = await api.mirrorAuthorsApply(S.activeGuildId);
-      flash(n ? `Applied ${plural(n, "change")}` : "Nothing to apply", n ? "success" : "info");
+      applied = n || 0;
+      if (!n) flash("Nothing to apply", "info");
       loadMirrorAuthors();
       await refreshChronLinks().catch(() => {});
       onApplied?.();
@@ -110,10 +114,15 @@
   const more = $derived(Math.max(0, (mirrorAuthors?.pending || 0) - changes.length));
 </script>
 
-{#if part === "matches" && mirrorAuthors && (mirrorAuthors.pending || rehome.length || (S.bridge?.policy && !mirrorAuthors.proposal))}
+{#if part === "matches" && mirrorAuthors && (applied || mirrorAuthors.pending || rehome.length || (S.bridge?.policy && !mirrorAuthors.proposal))}
   <section data-testid="mirror-authors">
     <h4>From the mirror</h4>
-    {#if !mirrorAuthors.proposal}
+    {#if applied && !mirrorAuthors.pending}
+      <p class="body" data-testid="mirror-applied">
+        {plural(applied, "change")} applied. A matched name nobody is linked to shows its Discord name under Linked to.
+      </p>
+    {/if}
+    {#if !mirrorAuthors.proposal && !applied}
       <p class="body">The mirror has not matched Discord's accounts to the history's names yet.</p>
     {/if}
     {#if mirrorAuthors.pending}

@@ -472,6 +472,18 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
     await DD.page.getByTestId("claim-ask").click();
     await DD.page.locator("[data-testid=arc-code]").first().waitFor({ timeout: 15000 });
     await snap(DD, "h6 claim code desktop dark");
+    // She sends it to the owner from the card, as a direct message.
+    const send = DD.page.getByTestId("arc-send").first();
+    if (await send.isVisible().catch(() => false)) {
+      await send.click();
+      // The direct message opens with the code written; she sends it.
+      const box = DD.composer();
+      await waitFor(async () => /CONCORD-LINK/.test(await box.inputValue().catch(() => "")), { timeout: 20000, message: "the code written in the direct message" });
+      await box.focus();
+      await DD.page.keyboard.press("Enter");
+      await DD.page.waitForTimeout(1500);
+      await snap(DD, "h6b code sent by direct message desktop dark");
+    } else note("h: no Send to the owner on the code card");
     await DD.closeModals();
   }, [DD]);
 
@@ -481,6 +493,7 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
     await D.page.getByTestId("people-wait-row").filter({ hasText: "Noor" }).click();
     const sheet = D.page.getByTestId("people-sheet");
     await sheet.waitFor();
+    await waitFor(async () => /arrived/.test(await sheet.getByTestId("people-dm-check").innerText().catch(() => "")), { timeout: 30000, message: "the code to show as arrived" }).catch(() => note("h: the owner's sheet did not show Dana's code as arrived"));
     await snap(D, "h7 owner sees dana's request desktop dark");
     await sheet.getByTestId("people-link").first().click();
     await waitFor(async () => /is Dana since/.test(await sheet.getByTestId("people-state").innerText()), { timeout: 30000, message: "Noor is Dana's" });

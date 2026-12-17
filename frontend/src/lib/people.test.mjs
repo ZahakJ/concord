@@ -26,6 +26,7 @@ eq(phrase({ base: "held", member: "M", memberName: "Malik", seated: true }), "Ma
 eq(linkedTo({ base: "held", member: "M", memberName: "Malik", seated: true }), "Malik", "the link column names the member");
 eq(stateWord({ base: "held", member: "M", memberName: "Malik", seated: true }), "", "and the state column is quiet");
 eq(linkedTo({ base: "held" }), "", "a held name is linked to nobody");
+eq(linkedTo({ base: "open", discord: "amina.k" }), "amina.k on Discord", "a mirror match shows where no member is linked");
 eq(stateWord({ base: "held" }), "held back", "and says held back");
 eq(/release/.test(phraseTip({ base: "held" })), true, "held says how it ends");
 eq(/ask/.test(phraseTip({ base: "open", asks: [{}] })), true, "asks says what it is");
@@ -62,7 +63,7 @@ eq(sh({ name: "q", base: "held", explicit: true }), ["You are holding this back.
 eq(sh({ name: "q", base: "held", explicit: false }), ["You hand this out yourself. Nobody can ask for it.", ["release"]], "handed");
 eq(sh({ name: "q", base: "held", kind: "bot", explicit: true }), ["Held back: it was a bot.", ["release"]], "a bot");
 eq(sh({ name: "q", base: "retired", kind: "closed" }), ["Closed. It cannot be linked.", []], "retired");
-eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik" }] }), ["Malik asks. Their code comes to you in a Concord direct message, which you can link on their word, or as a post in the old Discord guild, which you can paste below. Neither is here yet.", ["linkWord", "decline", "linkPost"]], "one ask");
+eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik" }] }), ["Malik asks to be linked to q.\nTheir code comes by Concord direct message, or as a post in the old Discord guild.", ["linkWord", "decline", "linkPost"]], "one ask");
 {
   const s2 = sheet({ name: "q", base: "open", asks: [{ memberName: "Malik" }] }, "en-GB", { ended: true });
   eq(s2.acts, ["linkWord", "decline"], "after the end: no post to paste");

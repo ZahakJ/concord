@@ -49,7 +49,8 @@ export function phrase(r) {
 // columns, so a member's name never shares a column with "held" or "bot":
 // "Linked to" says who the name is; "State" says what can happen to it.
 export function linkedTo(r) {
-  return r.member ? phrase(r) : "";
+  if (r.member) return phrase(r);
+  return r.discord ? `${r.discord} on Discord` : "";
 }
 export function stateWord(r) {
   return r.member ? "" : phrase(r);
@@ -59,6 +60,7 @@ export function stateWord(r) {
 // word means and what can be done about it.
 export function phraseTip(r) {
   const p = phrase(r);
+  if (!r.member && r.discord && !phrase(r)) return `The mirror matched this name to ${r.discord} on Discord. No member is linked to it yet.`;
   if (r.member) {
     if (r.you) return "Linked to you: these messages show your name.";
     return r.seated ? `Linked: these messages show ${r.memberName || "a member"}'s name.` : "Linked to someone who has left the guild.";
@@ -164,14 +166,15 @@ export function sheet(r, locale, { ended = false } = {}) {
     // "Send this code to …"): a direct message, or, while the mirror runs, a
     // post in the old Discord guild. After the end nothing can check the old
     // account, so the link rests on the owner's word.
+    // Two short lines (walkthrough 034): who asks, and how the code comes.
     if (ended) {
       return {
-        parts: S({ name: a.memberName || "Someone" }, " asks. Their code comes to you in a Concord direct message; with the mirror ended, nothing checks the old account, so linking rests on your word."),
+        parts: S({ name: a.memberName || "Someone" }, " asks to be linked to ", { name: r.name }, ".\nTheir code comes by Concord direct message. The mirror has ended, so linking rests on your word."),
         acts: ["linkWord", "decline"],
       };
     }
     return {
-      parts: S({ name: a.memberName || "Someone" }, " asks. Their code comes to you in a Concord direct message, which you can link on their word, or as a post in the old Discord guild, which you can paste below. Neither is here yet."),
+      parts: S({ name: a.memberName || "Someone" }, " asks to be linked to ", { name: r.name }, ".\nTheir code comes by Concord direct message, or as a post in the old Discord guild."),
       acts: ["linkWord", "decline", "linkPost"],
     };
   }

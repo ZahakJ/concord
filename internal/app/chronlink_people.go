@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ZahakJ/concord/internal/chronimport"
 	"github.com/ZahakJ/concord/internal/identity"
 )
 
@@ -43,6 +44,10 @@ type PersonRow struct {
 	// Deleted: Discord's "Deleted User", held because no account is left
 	// behind it to link. People shows it as gone rather than as "held".
 	Deleted bool `json:"deleted,omitempty"`
+	// Discord: the account the mirror matched to this name, by its current
+	// Discord name, once the owner applied the match. Shown in Linked to
+	// while no member holds the name (walkthrough 029). Not an id.
+	Discord string `json:"discord,omitempty"`
 	// Twin: another name has its name and portrait.
 	Twin bool `json:"twin,omitempty"`
 	// The link, when the name has one.
@@ -207,6 +212,9 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 			if l.Evidence.Kind == evInvite {
 				r.Basis = evInvite
 			}
+		}
+		if r.Member == "" && i < n {
+			r.Discord = s.matchedDiscordName(guildID, aliases[i])
 		}
 		r.Asks = asks[i]
 		out.Names = append(out.Names, r)
@@ -634,4 +642,32 @@ func (s *Service) unboundToRetire(guildID string) []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// matchedDiscordName is the current name of the first persona among pids
+// that the bridge in force signed, or "".
+func (s *Service) matchedDiscordName(guildID string, pids []string) string {
+	if len(pids) == 0 {
+		return ""
+	}
+	sorted := append([]string(nil), pids...)
+	sort.Strings(sorted)
+	for net := range bridgeNets {
+		p := s.bridgePolicy(guildID, net)
+		if p == nil {
+			continue
+		}
+		for _, pid := range sorted {
+			per := s.personaFor(guildID, net, pid, p.Bridge)
+			if per == nil || per.Gone {
+				continue
+			}
+			// The name as a persona is drawn anywhere: cleaned, and only a
+			// name the mirror's own rule accepts.
+			if nm := chronimport.SanitizeName(per.Name); validMirrorName(nm) {
+				return nm
+			}
+		}
+	}
+	return ""
 }

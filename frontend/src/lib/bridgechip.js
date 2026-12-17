@@ -197,6 +197,14 @@ export function ownerMirrorNote(policy, channelId, channelName, isOwner, { short
   if (!isOwner || !room || room.mode !== "mirror" || room.local || policy.state === "off") return "";
   return short ? "Not sent to Discord" : `Message #${channelName} · not sent to Discord`;
 }
+// ownerMirrorNotes is every form of that placeholder, longest first, for a
+// composer to take the longest that fits its width: the channel's name when
+// there is room, and never a sentence cut mid-word (walkthrough 048).
+export function ownerMirrorNotes(policy, channelId, channelName, isOwner) {
+  const full = ownerMirrorNote(policy, channelId, channelName, isOwner);
+  if (!full) return [];
+  return [full, `#${channelName} · not sent to Discord`, "Message · not sent to Discord", `#${channelName} · not on Discord`, "Here only, not on Discord", "Here, not on Discord"];
+}
 // pausedOwnerNote is the old name of ownerMirrorNote.
 export const pausedOwnerNote = ownerMirrorNote;
 

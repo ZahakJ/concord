@@ -303,23 +303,25 @@
   {:else if step === "bot"}
     <h2>Make a bot</h2>
     <ol class="cards">
-      <li>
-        <span class="num" aria-hidden="true"></span>
+      <!-- One mark for all three: a bullet until the token proves the step
+           done, then a check (walkthrough 014). -->
+      <li class:ok={!!probe}>
+        <span class="num" aria-hidden="true">{#if probe}<Icon name="check" size={13} />{/if}</span>
         <div class="body">
           <b>Create an application</b>
           <span>Choose <i>New Application</i> and give it any name, such as <i>Concord Bridge</i>.</span>
         </div>
         <a class="btn" href={PORTAL} target="_blank" rel="noreferrer">Open Discord <Icon name="forward" size={12} /></a>
       </li>
-      <li class:warn={probe && !probe.content}>
-        <span class="num" aria-hidden="true"></span>
+      <li class:warn={probe && !probe.content} class:ok={!!probe?.content}>
+        <span class="num" aria-hidden="true">{#if probe?.content}<Icon name="check" size={13} />{/if}</span>
         <div class="body">
           <b>Turn on Message Content Intent</b>
           <span>On the application's <i>Bot</i> page, switch it on and save. Without it, messages arrive empty.</span>
         </div>
-        {#if probe?.appId}
-          <a class="btn" href={`${PORTAL}/${probe.appId}/bot`} target="_blank" rel="noreferrer">Open Bot page <Icon name="forward" size={12} /></a>
-        {/if}
+        <!-- Offered before the token: until Discord says which application,
+             the portal's list, where the application opens on its Bot page. -->
+        <a class="btn" href={probe?.appId ? `${PORTAL}/${probe.appId}/bot` : PORTAL} target="_blank" rel="noreferrer">Open Bot page <Icon name="forward" size={12} /></a>
       </li>
       <li class:ok={!!probe}>
         <span class="num" aria-hidden="true">{#if probe}<Icon name="check" size={13} />{/if}</span>
@@ -540,26 +542,30 @@
     align-items: center;
     gap: 7px;
   }
+  /* The steps as type: a numeral in the step's ink, no discs (house
+     taste: calm, typographic, container-light; walkthrough 012). The step
+     you are on is the accent and an underline; a done one, a check. */
   .steps .n {
-    display: grid;
+    display: inline-grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    font-weight: 700;
-    font-size: var(--fs-micro);
-    background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+    min-width: 10px;
+    font-weight: 600;
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-faint);
   }
   .steps li.now {
     color: var(--text);
     font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: var(--accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 6px;
   }
   .steps li.now .n {
-    background: var(--accent);
-    color: var(--accent-contrast, #fff);
+    color: var(--accent-hover);
   }
   .steps li.done .n {
-    background: color-mix(in srgb, var(--ok) 20%, transparent);
     color: var(--ok);
   }
   .hero {
@@ -606,15 +612,19 @@
     grid-template-columns: 1fr 1fr;
     gap: var(--sp-2);
   }
+  /* A choice of two as two lines of type, not two bordered cards: the one
+     chosen wears the accent's ink and a hairline beneath it. */
   .opt {
     display: flex;
     gap: var(--sp-3);
     align-items: center;
     text-align: left;
-    padding: 14px;
-    border-radius: var(--radius, 10px);
-    border: 1.5px solid var(--border);
+    padding: 10px 4px;
+    border: 0;
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 0;
     background: transparent;
+    color: var(--text-muted);
   }
   .opt span {
     display: grid;
@@ -625,9 +635,11 @@
     font-size: var(--fs-small);
   }
   .opt.on {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border-bottom: 2px solid var(--accent);
     color: var(--text);
+  }
+  .opt.on :global(svg) {
+    color: var(--accent-hover);
   }
   .cards {
     list-style: none;
@@ -821,9 +833,10 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    padding: 10px 12px;
-    border-radius: var(--radius, 10px);
-    border: 1.5px solid var(--border);
+    padding: 8px 4px;
+    border: 0;
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 0;
     background: transparent;
     text-align: left;
   }
@@ -831,8 +844,6 @@
     flex: 1;
   }
   .server.on {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
     color: var(--text);
   }
   .server.on :global(svg) {

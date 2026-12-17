@@ -21,7 +21,9 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import BotBadge from "./BotBadge.svelte";
-  import { S, activeGuild, faceFor, flash, loadChronStats, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
+  import { S, activeGuild, faceFor, flash, loadChronStats, openProfilePopover, refreshChronLinks, refreshGuilds, selectGuild, tintFor } from "./lib/state.svelte.js";
+  import { acct } from "./lib/pagestore.js";
+  import { noteDraft } from "./lib/drafts.svelte.js";
   import { api } from "./lib/api.js";
   import { cardState, claimOffer, linkSelf } from "./lib/chronlink.js";
   import { cardLines, privateLine } from "./lib/oldname.js";
@@ -180,6 +182,37 @@
     S.modal = { kind: "people", guildId: S.activeGuildId, author: authorIx };
   }
 
+  // "Send to Avicenna": the code, in a direct message to the owner, which
+  // is where the owner's sheet looks for it (walkthrough 077).
+  let sendingCode = $state(false);
+  async function sendCode() {
+    if (!cs.pending?.code || !g?.ownerFingerprint || sendingCode) return;
+    sendingCode = true;
+    // Read before the DM opens: it changes the active guild, and with it
+    // who "the owner" is.
+    const to = g.ownerFingerprint;
+    const name = ownerName;
+    const code = cs.pending.code;
+    try {
+      S.modal = null;
+      // The direct message opens with the code already written, for her
+      // to send: what goes to the owner is hers to see go.
+      const dm = await api.startDM(to);
+      const chan = dm?.channels?.[0]?.id;
+      if (chan) {
+        acct.setItem(`concord.draft.${chan}`, `CONCORD-LINK ${code}`);
+        noteDraft(chan, `CONCORD-LINK ${code}`);
+      }
+      await refreshGuilds();
+      await selectGuild(dm.id);
+      flash(`Your code is written in your message to ${name}. Send it when ready.`, "info");
+    } catch (e) {
+      flash(e);
+    } finally {
+      sendingCode = false;
+    }
+  }
+
   // History: the log's lines for this name, in sentences. Read when the
   // card opens, so "History" is offered only when there is some: a bare
   // word with nothing behind it read as a stray label (walkthrough 075).
@@ -264,7 +297,12 @@
       <p class="code-line"><code class="code" data-testid="arc-code">CONCORD-LINK {cs.pending.code}</code></p>
       <p class="wait" data-testid="arc-wait">Waiting for {ownerName} to confirm.</p>
       <div class="acts spread">
-        <button type="button" class="plink strong" onclick={copyCode}><Icon name="copy" size={12} /> Copy code</button>
+        {#if g?.ownerFingerprint}
+          <button type="button" class="plink strong" disabled={sendingCode} onclick={sendCode} data-testid="arc-send">
+            <Icon name="send" size={12} /> Send to {ownerName}
+          </button>
+        {/if}
+        <button type="button" class="plink" onclick={copyCode}><Icon name="copy" size={12} /> Copy code</button>
         <button type="button" class="plink danger" disabled={busy} onclick={() => withdraw(cs.pending.claimId, false)}>Withdraw the request</button>
       </div>
     </div>

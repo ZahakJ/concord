@@ -622,20 +622,20 @@
           <span class="rs">Shown as counts — archived messages can't be reacted to.</span>
         </span>
       </label>
-      <label class="chk">
-        <input type="checkbox" bind:checked={ui.emoji} />
-        <span class="rtext">
-          <span class="rt">Import custom emoji</span>
-          <span class="rs">
-            {#if stats?.emoji?.length}
+      <!-- Only when the export brought emoji: a choice about nothing was a
+           checkbox cut off at the pane's edge (walkthrough 005). -->
+      {#if stats?.emoji?.length}
+        <label class="chk">
+          <input type="checkbox" bind:checked={ui.emoji} />
+          <span class="rtext">
+            <span class="rt">Import custom emoji</span>
+            <span class="rs">
               {plural(stats.emoji.filter((e) => e.local && e.sanitized).length, "emoji")} can come
               across; the rest were links rather than files.
-            {:else}
-              This export brought none.
-            {/if}
+            </span>
           </span>
-        </span>
-      </label>
+        </label>
+      {/if}
 
     </div>
 

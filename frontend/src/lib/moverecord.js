@@ -95,7 +95,14 @@ export function timeline(r, now = Date.now() / 1000) {
   if (r.paused) pts.push({ key: "paused", word: "Paused", date: day(r.paused, a), x: at(r.paused) });
   if (r.ended) pts.push({ key: "ended", word: "Ended", date: day(r.ended, a), x: 1 });
   else pts.push({ key: "now", word: r.paused ? "Paused" : "Live", date: "now", x: 1, open: true });
-  return { pts, ran: r.paused && !r.ended ? at(r.paused) : 1 };
+  let ran = r.paused && !r.ended ? at(r.paused) : 1;
+  // A pause close to now is drawn at the end: a run line stopping a few
+  // pixels short of the Paused dot read as a broken line (walkthrough 044).
+  if (ran < 1 && ran > 0.92) {
+    ran = 1;
+    for (const p of pts) if (p.key === "paused") p.x = 1;
+  }
+  return { pts, ran };
 }
 
 // The strip's labels laid out on a strip `width` px wide, so none runs over

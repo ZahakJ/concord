@@ -4,6 +4,7 @@
   import { S, selectGuild } from "../lib/state.svelte.js";
   import { joinFailure } from "../lib/joinerror.js";
   import { inviteCodeIn, peekInvite } from "../lib/invitetext.js";
+  import { tileColor } from "../lib/guildaccent.js";
   let { onSubmit, onClose, error, initial = "" } = $props();
   // A concord://join link the app was opened with arrives here filled in
   // (lib/deeplink.js); joining still takes the press.
@@ -50,12 +51,17 @@
 
   // Same hash and initials the rail uses, so the bubble previewed here is
   // pixel-for-pixel the one that lands in the rail after joining.
+  // The tile the guild will wear in the rail once joined (guildaccent.js
+  // tileColor, the same ground and ink as the place header's icon): a
+  // gradient of its own here was a different colour from the guild it
+  // opened (walkthrough 069). The invitation carries no picture.
   function tint(id) {
-    let h = 0;
-    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-    const hue = h % 360;
-    return `background:linear-gradient(135deg, hsl(${hue} 42% 34%), hsl(${(hue + 45) % 360} 48% 25%));color:#fff`;
+    const c = tileColor({ id });
+    return `background:color-mix(in srgb, ${c} 18%, var(--bg-3));color:color-mix(in srgb, ${c} 70%, var(--text));border-color:transparent`;
   }
+  // Once a whole invitation is read, the field gives way to its summary:
+  // the code is a wall of base64 nobody reads. "Change" brings it back.
+  let editing = $state(false);
   const initials = $derived(
     (preview?.name || "")
       .trim()
@@ -107,6 +113,12 @@
     {/if}
   </div>
 
+  {#if ready && !editing && !failure}
+    <p class="pasted" data-testid="join-pasted">
+      <Icon name="check" size={12} /> Invitation to <strong>{preview.name || "a guild"}</strong> pasted.
+      <button type="button" class="link" onclick={() => (editing = true)}>Change</button>
+    </p>
+  {:else}
   <div class="input-well" class:err={showError} class:ok={ready}>
     <!-- Not autofocused on a phone: the soft keyboard would open while the
          sheet is still sliding up and make the panel jump (see ModalCreate). -->
@@ -121,6 +133,7 @@
       onkeydown={(e) => e.key === "Enter" && !e.shiftKey && (e.preventDefault(), join())}
     ></textarea>
   </div>
+  {/if}
 
   {#if failure}<div class="error shake" id="join-error" role="alert"><Icon name="close" size={12} /> {failure.detail}</div>{/if}
 
@@ -154,6 +167,18 @@
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+  }
+  .pasted {
+    margin: 0 0 var(--sp-2);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+  }
+  .pasted strong {
+    color: var(--text);
   }
   .bubble {
     flex: none;
