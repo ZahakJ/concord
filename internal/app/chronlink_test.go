@@ -740,10 +740,11 @@ func TestChronLinkConfirmRefusals(t *testing.T) {
 	if l.KeyFpr != c.alice.Fingerprint() || l.Evidence.Basis != basisPost || l.Evidence.Post != "555/2/3" || l.Entry.DiscordID != "200" {
 		t.Fatalf("the link recorded %+v", l)
 	}
-	// Bob's declined claim says so on Bob's card once he has the table.
+	// Bob's declined claim says so on Bob's card once he has the table: the
+	// name went to someone else (MIGRATION-DISCORD 2.18).
 	c.b.ingestLinkTable("g1", tableRaw(t, c.o))
 	mine, _ := c.b.ChronicleLinkMine("g1")
-	if len(mine) != 1 || mine[0].State != "declined" {
+	if len(mine) != 1 || mine[0].State != "other" {
 		t.Fatalf("Bob's card: %+v", mine)
 	}
 	// A second claim on a linked persona by another key is refused at confirm.
