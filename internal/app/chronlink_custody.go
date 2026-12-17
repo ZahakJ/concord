@@ -458,8 +458,26 @@ func (s *Service) declineStrays(guildID string, batch map[string]linkDecline) er
 	if s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return nil
 	}
+	// Nothing to sign when every one is declined already or the list is
+	// full of declines still fresh: asked again on every read of the
+	// pending set, that must cost no edition.
+	now := time.Now().Unix()
+	v := s.guildLinkView(guildID)
+	fresh, todo := 0, 0
+	for _, d := range v.Table.Declined {
+		if claimFresh(d.At, now) {
+			fresh++
+		}
+	}
+	for k, d := range batch {
+		if !v.Declined[k] && claimFresh(d.At, now) {
+			todo++
+		}
+	}
+	if todo == 0 || fresh >= maxLinkDeclined {
+		return errNoEdition
+	}
 	return s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
-		now := time.Now().Unix()
 		pruneDeclined(t, now)
 		have := map[string]bool{}
 		for _, d := range t.Declined {
