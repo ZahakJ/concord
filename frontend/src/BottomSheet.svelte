@@ -72,7 +72,7 @@
     }}
   >
     <span class="bs-handle"></span>
-    {#if title}<div class="bs-title">{title}</div>{/if}
+    {#if title}<div class="bs-title" class:long={title.length > 60}>{title}</div>{/if}
   </div>
   <div class="bs-body" bind:this={bodyEl}>
     {@render children?.()}
@@ -146,6 +146,15 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* A sentence, not a name (a brought-over row's long-press sheet opens on
+     who wrote it and how it came here, MIGRATION-DISCORD 2.18): it wraps,
+     in reading size, rather than losing its end to an ellipsis. */
+  .bs-title.long {
+    white-space: normal;
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    line-height: 1.45;
   }
   .bs-body {
     flex: 1;

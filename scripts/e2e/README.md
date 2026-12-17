@@ -255,3 +255,15 @@ test-only attributes.
   Two `open()`s of the same peer do not share appearance or notification
   settings; the theme, in particular, is an in-app setting and not
   `prefers-color-scheme`.
+
+## Before/after pairs
+
+A full-window shot of a small change is two pictures nobody can tell apart.
+Shot specs crop each side to the changed region at 2x (`open({ scale: 2 })`),
+outline the change with a 2 px accent rectangle drawn on the image, and stitch
+the two sides into one image labelled Before and After, with one plain caption
+line each. `scripts/e2e/shots-pair.mjs` does it: `pairClip` in each run
+(`SHOTS_TAG=before`, then `after`), `stitchPairs` at the end of the last.
+ImageMagick draws when it is installed, else a page's canvas. A full-window
+shot is for a change of layout only. `specs/shots-mig-slice3.spec.mjs` is an
+example.
