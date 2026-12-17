@@ -296,6 +296,11 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 	}
 	if len(added) > 0 {
 		s.maybeResign(guildID)
+		for _, a := range added {
+			if a.o.Type == "remove_member" {
+				s.stripKickedRoles(guildID, a.o)
+			}
+		}
 	}
 	if len(added) == 0 {
 		return 0
@@ -561,6 +566,59 @@ func (s *Service) stripRoles(guildID, targetFpr string) {
 	for _, rid := range drop {
 		_ = s.issueGovOp(guildID, govOp{Type: "role_assign", Target: targetFpr, RoleID: rid, Add: false})
 	}
+}
+
+// stripKickedRoles is the owner's half of the stopgap above. A kick signed
+// by a moderator without manage-roles leaves the member's roles in the log,
+// and a kicked holder of manage-members can then sign a readmit of
+// themselves that every build folds (docs/DESIGN.md 7.4). When the owner's
+// device takes in such a kick, it signs the removals the kicker could not.
+//
+// Only the owner's devices do it, since the owner may take any role; only
+// for a kick someone else signed, since KickMember strips its own; and only
+// while the fold still says the member is out and holds a role, read again
+// just before signing. It runs off the ingest path, because the removals it
+// signs are ingested in turn.
+func (s *Service) stripKickedRoles(guildID string, kick govOp) {
+	if s.id == nil || kick.Target == "" || kick.signerFpr() == s.id.Fingerprint() {
+		return
+	}
+	if !s.kickedHoldsRoles(guildID, kick.Target) {
+		return
+	}
+	key := guildID + "|" + kick.Target
+	s.botMarkMu.Lock()
+	if s.stripping == nil {
+		s.stripping = map[string]bool{}
+	}
+	if s.stripping[key] {
+		s.botMarkMu.Unlock()
+		return
+	}
+	s.stripping[key] = true
+	s.botMarkMu.Unlock()
+	go func() {
+		defer func() {
+			s.botMarkMu.Lock()
+			delete(s.stripping, key)
+			s.botMarkMu.Unlock()
+		}()
+		if s.kickedHoldsRoles(guildID, kick.Target) {
+			s.stripRoles(guildID, kick.Target)
+		}
+	}()
+}
+
+// kickedHoldsRoles: this device owns the guild, and the log records fpr as
+// kicked (not banned: a ban strips in the fold) while still holding a role.
+func (s *Service) kickedHoldsRoles(guildID, fpr string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st, ok := s.govState[guildID]
+	if !ok || s.effectiveOwnerLocked(guildID) != s.id.Fingerprint() {
+		return false
+	}
+	return st.Removed[fpr] && !st.Banned[fpr] && len(st.MemberRoles[fpr]) > 0
 }
 
 // ---- exported accessors for the bridge ----

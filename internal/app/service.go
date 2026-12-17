@@ -437,6 +437,7 @@ type Service struct {
 	botMarkMu  sync.Mutex
 	botMarking map[string]bool
 	resigning  map[string]bool // maybeResign in flight, per guild (botMarkMu)
+	stripping  map[string]bool // stripKickedRoles in flight, per guild (botMarkMu)
 	// ownerPins are the handovers this device has folded, per guild, and
 	// ownerConflicts when it last refused a rewrite of them (ownerpin.go).
 	// Loaded on first use; guarded by mu.
