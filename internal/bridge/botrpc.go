@@ -248,7 +248,7 @@ func init() {
 		"EnsureMedia", "EventICS", "Events", "EventsICS", "ExpireMessage",
 		"ExportMarkdown", "FetchAttachment", "FetchFile", "FileGoesAsIs",
 		"ForumBoard", "GameSearchEnabled", "GetBootstrap", "GetListenPort",
-		"GetMediaRelay", "GetPublicDHT", "GetUnlisted", "GifSearchEnabled", "GifSearchMedia",
+		"GetMediaRelay", "GetPublicDHT", "GetUnlisted", "GuildPostQuantum", "GifSearchEnabled", "GifSearchMedia",
 		"GifSearchStatus", "GovernanceLog", "GuestLinkHistory", "GuildGifs",
 		"GuildInsights", "GuildRetention", "Guilds", "GuildStats", "GuildStories",
 		"HiddenMessages", "HideMessage", "Identity", "ImportMemes", "Inbox",

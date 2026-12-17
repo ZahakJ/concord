@@ -217,6 +217,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `GetMediaRelay` | `call` |
 | `GetPublicDHT` | `call` |
 | `GetUnlisted` | `call` |
+| `GuildPostQuantum` | `call` |
 | `GetRendezvousSource` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `GetRestoreRendezvous` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `GifSearchEnabled` | `call` |

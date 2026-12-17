@@ -26,6 +26,7 @@ import (
 	appsvc "github.com/ZahakJ/concord/internal/app"
 	"github.com/ZahakJ/concord/internal/calllog"
 	"github.com/ZahakJ/concord/internal/chronimport"
+	"github.com/ZahakJ/concord/internal/crypto/mls"
 	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/memepack"
@@ -1054,6 +1055,17 @@ func (b *Bridge) SetPublicDHT(on bool) error {
 		return err
 	}
 	return appsvc.SavePublicDHT(dir, on)
+}
+
+// GuildPostQuantum reports whether a recording of a guild's or direct
+// conversation's traffic is closed to a quantum computer, as far as this
+// device knows, and why not when it is not (docs/POST-QUANTUM.md §3.6).
+func (b *Bridge) GuildPostQuantum(guildID string) (mls.PQState, error) {
+	svc, err := b.service()
+	if err != nil {
+		return mls.PQState{}, err
+	}
+	return svc.GuildPostQuantum(guildID)
 }
 
 // GetUnlisted reports whether this node stays out of the rendezvous listing
@@ -5605,6 +5617,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.SetPublicDHT(argBool(args, 0))
 	case "GetUnlisted":
 		return b.GetUnlisted()
+	case "GuildPostQuantum":
+		return b.GuildPostQuantum(argStr(args, 0))
 	case "SetUnlisted":
 		return nil, b.SetUnlisted(argBool(args, 0))
 	case "GetMediaRelay":

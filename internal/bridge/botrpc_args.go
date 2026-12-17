@@ -87,6 +87,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"GuildDoor":                   {{"guildID", "string"}},
 	"GuildGifs":                   {{"guildID", "string"}},
 	"GuildInsights":               {{"guildID", "string"}},
+	"GuildPostQuantum":            {{"guildID", "string"}},
 	"GuildRetention":              {{"guildID", "string"}},
 	"GuildStats":                  {{"guildID", "string"}},
 	"GuildStories":                {{"guildID", "string"}},
