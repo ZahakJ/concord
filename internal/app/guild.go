@@ -3835,15 +3835,16 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 		return fmt.Errorf("app: unknown guild %s", guildID)
 	}
 	topic = strings.TrimSpace(topic)
-	wasCategory, wasTopic := "", ""
+	wasCategory, wasTopic, wasType := "", "", ""
 	s.mu.RLock()
 	for _, c := range g.Channels {
 		if c.ID == channelID {
-			wasCategory, wasTopic = c.Category, c.Topic
+			wasCategory, wasTopic, wasType = c.Category, c.Topic, c.ChannelType()
 		}
 	}
 	s.mu.RUnlock()
 	_ = s.store.UpdateChannelMeta(channelID, ctype, category, position, topic)
+	unviewed, viewedCh := false, domain.Channel{}
 	s.mu.Lock()
 	for i := range g.Channels {
 		if g.Channels[i].ID == channelID {
@@ -3851,15 +3852,25 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 			g.Channels[i].Category = category
 			g.Channels[i].Position = position
 			g.Channels[i].Topic = topic
+			if g.Channels[i].View != "" {
+				sanitizeChannelView(&g.Channels[i]) // a view lives only on text
+				unviewed = g.Channels[i].View == ""
+				viewedCh = g.Channels[i]
+			}
 		}
 	}
 	s.mu.Unlock()
+	if unviewed {
+		_ = s.store.UpdateChannelForumMeta(viewedCh)
+	}
 	if ctype == "voice" {
 		s.watchVoice(groupID, channelID) // idempotent; see receiveGuildMeta
 	}
 	s.emitGuildUpdate()
-	s.publishMeta(groupID, guildMeta{Type: "channel_updated",
-		Channel: domain.Channel{ID: channelID, GuildID: guildID, Type: ctype, Category: category, Position: position, Topic: topic}})
+	// The ops go out before the frame: a receiver settles from its log right
+	// after applying the frame, and an op that arrived second would have it
+	// put the old type back for a moment.
+	//
 	// Only a MOVE is worth a row. This call is also how a drag within a category
 	// settles positions and how a topic gets edited, and a log that prints a
 	// line every time somebody nudges a channel up two places is a log nobody
@@ -3868,9 +3879,9 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 	// The move and the topic are also what a member who was offline catches up
 	// from: the meta frame reaches only who is online, the log reaches everyone
 	// (channelname.go). So the move says where to, in fields older builds
-	// already relay (Add marks it as one that does), and a topic gets an op
-	// of its own; a build that does not know that type lists it as an
-	// operation it does not recognise and relays it untouched.
+	// already relay (Add marks it as one that does), and a topic and a type
+	// each get an op of their own; a build that does not know that type lists
+	// it as an operation it does not recognise and relays it untouched.
 	if category != wasCategory {
 		_ = s.issueGovOp(guildID, govOp{Type: "channel_move", ChannelID: channelID,
 			Name: s.channelName(guildID, channelID), Target: category, Add: true})
@@ -3878,6 +3889,14 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 	if topic != wasTopic {
 		_ = s.issueGovOp(guildID, govOp{Type: "channel_topic", ChannelID: channelID, Name: topic})
 	}
+	// A conversion: without it a device that was away for one kept the old
+	// type for good, and an announcement turned into a dashboard never drew
+	// its grid there.
+	if wasType != "" && (domain.Channel{Type: ctype}).ChannelType() != wasType {
+		_ = s.issueGovOp(guildID, govOp{Type: "channel_type", ChannelID: channelID, Name: ctype})
+	}
+	s.publishMeta(groupID, guildMeta{Type: "channel_updated",
+		Channel: domain.Channel{ID: channelID, GuildID: guildID, Type: ctype, Category: category, Position: position, Topic: topic}})
 	return nil
 }
 
@@ -4544,6 +4563,7 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 					g.Channels[i].Position = m.Channel.Position
 					g.Channels[i].Topic = m.Channel.Topic
 					g.Channels[i].Links = m.Channel.Links
+					sanitizeChannelView(&g.Channels[i]) // a view lives only on text
 				}
 			}
 			gc = g.Clone()

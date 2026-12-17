@@ -86,6 +86,16 @@ eq(
   "topic cleared",
 );
 eq(
+  govSentenceText(e({ type: "channel_type", channelName: "dashboard", name: "text" })),
+  "Ada turned #dashboard into a text channel",
+  "channel converted",
+);
+eq(
+  govSentenceText(e({ type: "channel_type", channelName: "news", name: "announcement" })),
+  "Ada turned #news into an announcement channel",
+  "channel converted to announcement",
+);
+eq(
   govSentenceText(e({ type: "guild_rename", name: "Riverside", prevName: "Riverbank" })),
   "Ada renamed the guild from Riverbank to Riverside",
   "guild renamed with a known former name",
@@ -240,6 +250,7 @@ const KNOWN = [
   "remove_member", "readmit",
   "slow_mode", "retention", "transfer_owner", "set_heir", "claim_heir",
   "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic",
+  "channel_view", "channel_type",
   "guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove",
   "persona_hold", "persona_open", "persona_offer", "persona_mode",
   "channel_access", "bot_mark", "thread_bind", "thread_unbind",

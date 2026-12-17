@@ -76,7 +76,7 @@ type govOp struct {
 	//     mute | unmute | remove_member | readmit | transfer_owner | set_heir |
 	//     claim_heir | slow_mode | retention | door
 	//   AUDIT-ONLY — channel_create | channel_rename | channel_delete |
-	//     channel_move | channel_topic | channel_view | category_create | category_rename | category_delete |
+	//     channel_move | channel_topic | channel_view | channel_type | category_create | category_rename | category_delete |
 	//     guild_rename | emoji_add | emoji_remove | link_add | link_remove |
 	//     persona_hold | persona_open | persona_offer | persona_mode
 	// An audit-only op records that an authorized member did something whose
@@ -686,7 +686,7 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if o.ChannelID == "" {
 			return false
 		}
-	case "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic", "channel_view":
+	case "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic", "channel_view", "channel_type":
 		// AUDIT ONLY. The channel itself is created, renamed, moved and deleted
 		// over the guild-meta lane, and that stays true — this op does not
 		// duplicate the effect, it records the decision. What replay contributes
@@ -694,6 +694,13 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		// AT THAT POINT IN THE LOG, which is the only thing that makes the row
 		// worth reading later.
 		if !isOwner && !st.Can(cur, signer, PermManageChannels) {
+			return false
+		}
+		// Nor from someone the log has put out of the guild: a kick leaves
+		// roles in place, and the meta lane already refuses a removed actor
+		// (memberHasPerm). Settle reads these verdicts (channelname.go), so
+		// without this a kicked moderator's op still renamed or converted.
+		if !isOwner && (st.Removed[signer] || st.Banned[signer]) {
 			return false
 		}
 		if o.ChannelID == "" {

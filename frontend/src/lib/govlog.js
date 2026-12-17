@@ -39,6 +39,7 @@ export const GOV_FILTERS = [
       "channel_move",
       "channel_topic",
       "channel_view",
+      "channel_type",
       "category_create",
       "category_rename",
       "category_delete",
@@ -114,6 +115,15 @@ const renamedTo = (e) => (e.name ? { k: "channel", v: `#${e.name}` } : channel(e
 
 // govSentence returns the sentence as parts, so the panel can style a name, a
 // role and a channel differently without this file emitting markup.
+// What a channel_type op names, in the article a sentence wants.
+const CHANNEL_KINDS = {
+  text: "a text",
+  voice: "a voice",
+  announcement: "an announcement",
+  forum: "a forum",
+  thread: "a thread",
+};
+
 export function govSentence(e) {
   const parts = baseSentence(e);
   // The moderator's note, when there is one. Appended rather than woven in:
@@ -191,6 +201,8 @@ function baseSentence(e) {
         : [who, text(" cleared the topic of "), channel(e)];
     case "channel_view":
       return [who, text(" set "), channel(e), text(e.name === "dashboard" ? " to show as a dashboard" : " to show as a timeline")];
+    case "channel_type":
+      return [who, text(" turned "), channel(e), text(` into ${CHANNEL_KINDS[e.name || "text"] || "another kind of"} channel`)];
     // A category names itself in the same field a channel does, but it is not
     // a channel and must not wear the # sigil — that sigil is the thing you
     // type to link a room.

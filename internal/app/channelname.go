@@ -11,7 +11,8 @@ import "github.com/ZahakJ/concord/internal/domain"
 // last, and a member who was offline for a rename, a topic or a move never
 // heard of it at all: catch-up serves the channel list, but only channels the
 // member did not have yet were adopted from it. Every one of those changes is
-// also a signed op in the log (channel_rename, channel_topic, channel_move),
+// also a signed op in the log (channel_rename, channel_topic, channel_move,
+// channel_type),
 // the log reaches everyone through catch-up, and it has one order on every
 // device, so once it holds such an op the newest authorized one decides,
 // exactly as loggedGuildName settles the guild's own name.
@@ -20,13 +21,13 @@ import "github.com/ZahakJ/concord/internal/domain"
 // when its has-flag is set: a channel the log never touched in that respect
 // keeps whatever it has.
 type loggedChannel struct {
-	name, topic, category, view             string
-	hasName, hasTopic, hasCategory, hasView bool
+	name, topic, category, view, ctype               string
+	hasName, hasTopic, hasCategory, hasView, hasType bool
 }
 
 // isChannelLayoutOp reports an op type settleChannelLayout reads.
 func isChannelLayoutOp(t string) bool {
-	return t == "channel_rename" || t == "channel_topic" || t == "channel_move" || t == "channel_view" || t == "category_delete"
+	return t == "channel_rename" || t == "channel_topic" || t == "channel_move" || t == "channel_view" || t == "channel_type" || t == "category_delete"
 }
 
 // loggedChannels maps each channel the log has renamed, given a topic or moved
@@ -66,6 +67,13 @@ func (s *Service) loggedChannels(guildID string) map[string]loggedChannel {
 			c.name, c.hasName = o.Name, true
 		case "channel_topic":
 			c.topic, c.hasTopic = o.Name, true
+		case "channel_type":
+			// A conversion. A type this build does not know settles nothing,
+			// as the meta frame refuses one (validChannelType); "" is text.
+			if !validChannelType(o.Name) {
+				continue
+			}
+			c.ctype, c.hasType = o.Name, true
 		case "channel_view":
 			// A value this build does not draw settles nothing, rather than
 			// clearing a view it does draw.
@@ -118,9 +126,20 @@ func (s *Service) settleChannelLayout(guildID string) {
 			continue
 		}
 		renamed, rest, viewed := false, false, false
-		updated, _, changed := s.mutateChannel(guildID, chID, func(c *domain.Channel) bool {
+		updated, groupID, changed := s.mutateChannel(guildID, chID, func(c *domain.Channel) bool {
 			if want.hasName && c.Name != want.name {
 				c.Name, renamed = want.name, true
+			}
+			// The type first: whether a view may stand depends on it. A
+			// channel that is not text drops its view, as addChannel would
+			// (sanitizeChannelView), whichever path converted it; one turned
+			// to text lets the logged view settle below. "" and "text" are the same type and not a change.
+			if want.hasType && (domain.Channel{Type: want.ctype}).ChannelType() != c.ChannelType() {
+				c.Type, rest = want.ctype, true
+			}
+			if was := c.View; was != "" {
+				sanitizeChannelView(c)
+				viewed = c.View != was
 			}
 			if want.hasTopic && c.Topic != want.topic {
 				c.Topic, rest = want.topic, true
@@ -146,6 +165,11 @@ func (s *Service) settleChannelLayout(guildID string) {
 		}
 		if rest {
 			_ = s.store.UpdateChannelMeta(chID, updated.Type, updated.Category, updated.Position, updated.Topic)
+		}
+		// A channel converted to voice needs its presence topic watched, as
+		// the meta path does (receiveGuildMeta); watchVoice is idempotent.
+		if want.hasType && updated.Type == "voice" {
+			s.watchVoice(groupID, chID)
 		}
 	}
 }
