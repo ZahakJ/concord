@@ -1,7 +1,7 @@
 // Ending the Discord mirror (docs/DISCORD-BRIDGE.md 14.1): the owner ends it
 // from the Discord page with one confirm; every member's channel then reads
 // as a plain channel, with no state line and an ordinary composer, and the
-// owner's page offers to connect as for a guild that never mirrored. A
+// owner's page leads with the move record and offers to connect again. A
 // mirrored row keeps its author and its dotted time.
 //
 // The bridge is a peer driven through the e2ehooks test methods
@@ -21,7 +21,7 @@ test("the owner ends the mirror and the guild reads as a plain guild", async ({ 
   const now = () => Math.floor(Date.now() / 1000);
   await alice.rpc("SetBridgePolicy", g.id, JSON.stringify({
     bridge: bridge.fingerprint, net: "discord", space: SPACE, spaceName: "Benzene", state: "on", auto: "ask",
-    rooms: [{ channel: general, remote: REMOTE, mode: "mirror", local: false, since: now() - 60 }],
+    rooms: [{ channel: general, remote: REMOTE, mode: "mirror", local: false, since: now() - 3600 }], // past "Connecting…": the header speaks
   }));
   for (const p of [bridge, bashir]) {
     await waitFor(async () => (await p.rpc("BridgePolicy", g.id, "discord"))?.seq === 1, { timeout: 60000, message: `${p.name} to hold the policy` });
@@ -51,7 +51,10 @@ test("the owner ends the mirror and the guild reads as a plain guild", async ({ 
   await dlg.getByRole("button", { name: "End the mirror…" }).click();
   await dlg.getByRole("button", { name: "End the mirror", exact: true }).click();
   await waitFor(async () => (await alice.rpc("BridgePolicy", g.id, "discord"))?.state === "off", { timeout: 30000, message: "the off edition" });
-  await dlg.getByRole("button", { name: "Get started" }).waitFor({ timeout: 15000 });
+  // The page leads with the move record; connecting again is a quiet link.
+  await dlg.locator("[data-move-record].lead").waitFor({ timeout: 15000 });
+  assert.equal(await dlg.getByRole("button", { name: "Get started" }).count(), 0, "the wizard led the ended page");
+  await dlg.getByRole("button", { name: "Connect Discord again…" }).waitFor();
   assert.equal(await dlg.getByRole("button", { name: "Pause", exact: true }).count(), 0, "the dead mirror's controls are gone");
 
   step("Bashir's #general is a plain channel: no line, an ordinary composer, the copied row kept");

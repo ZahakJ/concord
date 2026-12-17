@@ -83,7 +83,9 @@ assert.equal(mirrorEnded(null), false);
 
 // TestMirrorOnlyComposerReadOnly
 assert.equal(mirrorOnlyNote(policy(), "c1"), "The conversation is still on Discord. This is a live copy.");
-assert.equal(mirrorOnlyNote(policy({ state: "paused" }), "c1"), mirrorOnlyNote(policy(), "c1"), "paused is still read-only");
+assert.equal(mirrorOnlyNote(policy({ state: "paused" }), "c1"), "The conversation is still on Discord. This copy is paused.", "paused is still read-only, and says paused");
+assert.equal(mirrorOnlyNote(policy({ state: "paused" }), "c1", true), "", "the owner keeps his composer while paused");
+assert.equal(mirrorOnlyNote(policy(), "c1", true), "The conversation is still on Discord. This is a live copy.", "but not while it runs");
 assert.equal(twoWayNote(policy(), "c2", "general"), "Message #general · also sent to Discord, outside encryption");
 assert.equal(twoWayNote(policy(), "c1", "general"), "", "a read-only copy takes no posts");
 assert.equal(twoWayNote(policy({ state: "off" }), "c2", "general"), "");
@@ -125,5 +127,33 @@ assert.equal(stateLine(policy({ state: "paused" }), status(0), now).kind, "pause
 assert.equal(stateLine(policy(), status(OFFLINE_AFTER_MS + 1000), now).kind, "offline");
 assert.equal(stateLine(null, null, now), null);
 assert.equal(stateLine(policy({ state: "off", offAt: 1 }), status(0), now), null, "the owner's line goes with the mirror");
+
+// Just started: one calm "Connecting…" until the bridge's first report,
+// everywhere the state is drawn; offline only once it had time to be on.
+{
+  const fresh = (over = {}) => policy({ rooms: [{ channel: "c1", remote: "1", mode: "mirror", since: sec(now - 20_000) }], ...over });
+  const k = chipFor(fresh(), null, "c1", now);
+  assert.equal(k.kind, "connecting");
+  assert.equal(k.label, "Connecting…");
+  assert.equal(stateLine(fresh(), null, now).label, "Connecting…");
+  assert.equal(rowStateText(k), "", "a row says nothing while connecting");
+  assert.equal(headerLine(fresh(), null, "c1", now), "", "nor does the channel's header");
+  assert.equal(mirrorSummary(["connecting"]), "1 channel");
+  assert.equal(chipFor(fresh(), null, "c1", now + OFFLINE_AFTER_MS).kind, "offline", "no report for twelve minutes is offline");
+  assert.equal(chipFor(fresh(), status(0), "c1", now).kind, "live", "the first report ends it");
+  assert.equal(chipFor(fresh({ state: "paused" }), null, "c1", now).kind, "paused", "a pause is the owner's word, at once");
+  assert.equal(chipFor(fresh(), status(3 * 3600_000), "c1", now).kind, "connecting", "an ended mirror's old report is no report on a reconnect");
+  const adopted = policy({ rooms: [{ channel: "c1", remote: "1", mode: "mirror", since: sec(now - 86400_000) }, { channel: "c5", remote: "5", mode: "mirror", since: sec(now - 5000) }] });
+  assert.equal(chipFor(adopted, status(60_000), "c1", now).kind, "live", "a channel adopted later is not a new start");
+}
+
+// The owner's placeholder while paused.
+{
+  const { pausedOwnerNote } = await import("./bridgechip.js");
+  assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c1", "general", true), "Message #general · not sent to Discord");
+  assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c1", "general", false), "");
+  assert.equal(pausedOwnerNote(policy(), "c1", "general", true), "");
+  assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c2", "general", true), "", "two-way says its own");
+}
 
 console.log("bridgechip: chip states and the read-only composer agree");

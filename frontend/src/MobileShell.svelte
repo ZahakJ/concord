@@ -479,7 +479,7 @@
           guild: g,
           channel: chan,
           bot: !!memberByFpr(S.identity?.fingerprint)?.bot,
-          mirrorNote: S.bridge && chan ? mirrorOnlyNote(S.bridge.policy, chan.id) : "",
+          mirrorNote: S.bridge && chan ? mirrorOnlyNote(S.bridge.policy, chan.id, !!g?.isOwner) : "",
         }) && { label: "New panel", icon: "list", onClick: () => (S.modal = { kind: "newPanel", channelId: chan.id }) },
         S.voice && !S.callStage && { label: "Open the call", icon: "screen", onClick: () => openCallStage() },
         !isNotesLike(g) &&

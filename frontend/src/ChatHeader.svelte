@@ -121,7 +121,7 @@
       guild: g,
       channel: ch,
       bot: !!memberByFpr(S.identity?.fingerprint)?.bot,
-      mirrorNote: S.bridge && ch ? mirrorOnlyNote(S.bridge.policy, ch.id) : "",
+      mirrorNote: S.bridge && ch ? mirrorOnlyNote(S.bridge.policy, ch.id, !!g?.isOwner) : "",
     });
   const canManageChannels = $derived(!!g && (g.isOwner || has(g.myPerms || 0, PERM.MANAGE_CHANNELS)));
   async function copyChannelLink() {

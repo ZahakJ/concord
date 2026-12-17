@@ -15,7 +15,7 @@
   import { applyFormat as formatField, chordFor, isFormatBarChord, replaceRange } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
   import { setPostLocked } from "./lib/postactions.svelte.js";
-  import { mirrorOnlyNote, twoWayNote } from "./lib/bridgechip.js";
+  import { mirrorOnlyNote, twoWayNote, pausedOwnerNote } from "./lib/bridgechip.js";
   import { mayCreatePanel } from "./lib/panels.js";
   import { sendText as outSendText, sendAttachment as outSendAttachment, sendAlbum as outSendAlbum } from "./lib/outbox.svelte.js";
   import { ALBUM_MAX } from "./lib/album.js";
@@ -176,7 +176,9 @@
     // Words written here also go to the old guild, outside encryption: the
     // box says so for as long as it is true (MIGRATION-DISCORD 2.18).
     const twoWay = S.bridge ? twoWayNote(S.bridge.policy, ch.id, ch.name) : "";
-    return twoWay || `Message #${ch.name}`;
+    // The owner writing in a paused mirror-only channel: it stays here, unsent.
+    const paused = S.bridge ? pausedOwnerNote(S.bridge.policy, ch.id, ch.name, !!g?.isOwner) : "";
+    return twoWay || paused || `Message #${ch.name}`;
   });
 
   const ch = $derived(activeChannel());
@@ -253,7 +255,7 @@
     return () => clearTimeout(muteTimer);
   });
   const muted = $derived(myMutedUntil > mutedNow);
-  const mirrorNote = $derived(S.bridge ? mirrorOnlyNote(S.bridge.policy, ch?.id) : "");
+  const mirrorNote = $derived(S.bridge ? mirrorOnlyNote(S.bridge.policy, ch?.id, !!activeGuild()?.isOwner) : "");
   // "New panel" (docs/CHANNEL-PANELS.md §4): the posting rule, and never for a
   // bot-marked account. The core refuses both; this only keeps the offer honest.
   const canPanel = $derived(

@@ -15,9 +15,11 @@
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
   import { barRows } from "../lib/widgets.js";
-  import { spanLine, renameSteps, moreUnclaimed, count, day, timeline, memberRoles } from "../lib/moverecord.js";
+  import { spanLine, renameSteps, moreUnclaimed, count, day, timeline, placeTimeline, broughtLine, memberRoles } from "../lib/moverecord.js";
 
-  let { guild } = $props();
+  // lead: the record is the page's first thing (after the end), with no
+  // rule above it.
+  let { guild, lead = false } = $props();
 
   let rec = $state(null);
   let err = $state("");
@@ -40,11 +42,17 @@
     S.modal = { kind: "chronLink", guildId: guild.id, author: n.author, name: n.name, avatar: n.avatar || "" };
   };
   const more = $derived(rec ? moreUnclaimed(rec) : 0);
-  const line = $derived(rec ? timeline(rec) : null);
-  // Each channel's bar against the largest (widgets.js, as a panel's bars).
-  const top = $derived(Math.max(0, ...(rec?.channels || []).map((c) => c.messages || 0)));
-  const frac = (n) => barRows([{ l: "", v: n || 0 }], top, 0.01).rows[0]?.f || 0;
-  const total = $derived((rec?.channels || []).reduce((n, c) => n + (c.messages || 0), 0));
+  // The strip, its labels laid out on its measured width.
+  let stripW = $state(0);
+  const line = $derived(rec ? placeTimeline(timeline(rec), stripW) : null);
+  // A channel's share: what the archive put in front of it and what the
+  // mirror copied. Each channel's bar against the largest (widgets.js, as a
+  // panel's bars); with one channel a bar measures nothing, so none.
+  const n = (c) => (c.messages || 0) + (c.archived || 0);
+  const bars = $derived((rec?.channels || []).length > 1);
+  const top = $derived(Math.max(0, ...(rec?.channels || []).map(n)));
+  const frac = (v) => barRows([{ l: "", v: v || 0 }], top, 0.01).rows[0]?.f || 0;
+  const brought = $derived(rec ? broughtLine(rec.channels) : "");
   const rolesOf = (fpr) => memberRoles(memberByFpr(fpr)?.roleIds, S.roles).slice(0, 3);
 </script>
 
@@ -56,7 +64,7 @@
   {/if}
 {/snippet}
 
-<section class="record" data-move-record aria-labelledby="move-record-title">
+<section class="record" class:lead data-move-record aria-labelledby="move-record-title">
   <div class="title">
     <h3 id="move-record-title">Move record</h3>
     {#if rec?.space}<span class="from">from {rec.space}</span>{/if}
@@ -71,11 +79,16 @@
     {#if line?.one}
       <p class="oneday" data-timeline>{line.one}</p>
     {:else if line}
-      <div class="tl" data-timeline role="list" aria-label="When the mirror ran">
+      <div class="tl" data-timeline role="list" aria-label="When the mirror ran" bind:clientWidth={stripW}>
         <div class="track" aria-hidden="true"><span class="ran" style:width="{line.ran * 100}%"></span></div>
         {#each line.pts as p (p.key)}
-          <div class="pt {p.key}" class:open={p.open} class:edge-l={p.x === 0} class:edge-r={p.x === 1} style:left="{p.x * 100}%" role="listitem">
-            <span class="pdot" aria-hidden="true"></span>
+          <span class="pdot {p.key}" class:open={p.open} style:left="{p.x * 100}%" aria-hidden="true"></span>
+          <div
+            class="lab {p.align || 'mid'}"
+            style:left={p.align ? null : `${p.left}px`}
+            style:width={p.align ? null : `${p.width}px`}
+            role="listitem"
+          >
             <span class="pw">{p.word}</span>
             <span class="pd">{p.date}</span>
           </div>
@@ -84,16 +97,18 @@
     {/if}
 
     {#if rec.channels.length}
-      <div class="head"><h4>Brought over</h4><span class="sum">{count(total, "message")}, counted on this device</span></div>
-      <div class="chans" role="list">
+      <div class="head"><h4>Brought over</h4><span class="sum" data-brought>{brought}</span></div>
+      <div class="chans" class:bars role="list">
         {#each rec.channels as c (c.channel)}
-          <div class="ch" role="listitem" aria-label={`#${channelName(c.channel)}: ${count(c.messages, "message")}`}>
+          <div class="ch" role="listitem" aria-label={`#${channelName(c.channel)}: ${broughtLine([c])}`}>
             <span class="name"><span class="hash" aria-hidden="true">#</span>{channelName(c.channel)}</span>
-            <svg class="bt" aria-hidden="true" preserveAspectRatio="none">
-              {#if c.messages}<rect class="bf" x="0" y="0" height="100%" width="{(frac(c.messages) * 100).toFixed(3)}%" rx="2" />{/if}
-            </svg>
-            <span class="num">{(c.messages || 0).toLocaleString("en-US")}</span>
-            <span class="span">{spanLine(c)}</span>
+            {#if bars}
+              <svg class="bt" aria-hidden="true" preserveAspectRatio="none">
+                {#if n(c)}<rect class="bf" x="0" y="0" height="100%" width="{(frac(n(c)) * 100).toFixed(3)}%" rx="2" />{/if}
+              </svg>
+            {/if}
+            <span class="num">{n(c).toLocaleString("en-US")}</span>
+            <span class="span">{spanLine({ ...c, messages: n(c) })}</span>
           </div>
         {/each}
       </div>
@@ -176,6 +191,11 @@
     padding-block: var(--sp-4) var(--sp-3);
     border-top: 1px solid var(--hairline);
   }
+  .record.lead {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
   .title {
     display: flex;
     align-items: baseline;
@@ -204,6 +224,8 @@
   }
   h4 {
     margin: 0;
+    flex: none;
+    white-space: nowrap;
     font-size: var(--fs-small);
     font-weight: 600;
     color: var(--text-muted);
@@ -240,44 +262,49 @@
     background: var(--chart-1);
     border-radius: 1px;
   }
-  .pt {
+  .pdot {
     position: absolute;
     top: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    transform: translateX(-50%);
-    white-space: nowrap;
-  }
-  .pt.edge-l {
-    transform: translateX(-6px);
-    align-items: flex-start;
-  }
-  .pt.edge-r {
-    transform: translateX(calc(-100% + 6px));
-    align-items: flex-end;
-  }
-  .pdot {
     width: 12px;
     height: 12px;
     border-radius: 50%;
+    transform: translateX(-50%);
     background: var(--chart-1);
     box-shadow: 0 0 0 3px var(--bg-1, var(--bg));
   }
-  .pt.paused .pdot {
+  .pdot.paused {
     background: var(--warn);
   }
-  .pt.ended .pdot {
+  .pdot.ended {
     background: var(--text-muted);
   }
-  .pt.open .pdot {
+  .pdot.open {
     background: var(--bg-1, var(--bg));
     box-shadow:
       inset 0 0 0 2px var(--chart-1),
       0 0 0 3px var(--bg-1, var(--bg));
   }
+  /* A label hangs under its dot: the ends from the strip's ends, a pause
+     centred where the layout (placeTimeline) found it room. */
+  .lab {
+    position: absolute;
+    top: 18px;
+    display: flex;
+    flex-direction: column;
+    white-space: nowrap;
+  }
+  .lab.start {
+    left: -6px;
+    align-items: flex-start;
+  }
+  .lab.end {
+    right: -6px;
+    align-items: flex-end;
+  }
+  .lab.mid {
+    align-items: center;
+  }
   .pw {
-    margin-top: 6px;
     font-size: var(--fs-small);
     font-weight: 600;
     color: var(--text);
@@ -296,7 +323,8 @@
   }
   .ch {
     display: grid;
-    grid-template-columns: minmax(0, 10em) minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 10em) auto auto;
+    justify-content: start;
     align-items: center;
     gap: var(--sp-3);
     min-height: 28px;
@@ -313,6 +341,10 @@
     margin-inline-end: 5px;
     color: var(--text-faint);
     font-weight: 400;
+  }
+  .bars .ch {
+    grid-template-columns: minmax(0, 10em) minmax(0, 1fr) auto auto;
+    justify-content: stretch;
   }
   .bt {
     width: 100%;
@@ -492,10 +524,10 @@
     flex: none;
   }
 
-  :global(:root[data-phone]) .ch {
+  :global(:root[data-phone]) .bars .ch {
     grid-template-columns: minmax(0, 7em) minmax(0, 1fr) auto;
   }
-  :global(:root[data-phone]) .ch .span {
+  :global(:root[data-phone]) .bars .ch .span {
     display: none;
   }
   :global(:root[data-phone]) .claim {

@@ -121,7 +121,7 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
   const gear = async (app) => {
     await app.closeModals();
     if (app.isPhone) await app.openGuild("Benzene");
-    else await app.openChannel("general", "Benzene", { readOnly: mirroring });
+    else await app.openChannel("general", "Benzene", { readOnly: mirroring && !paused });
     await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
     await app.dialog().waitFor();
   };
@@ -140,6 +140,7 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
     await app.openChannel("general", "Benzene", { readOnly: mirroring });
   };
   let mirroring = false;
+  let paused = false; // the owner keeps his composer while paused
 
   // ------------------------------------------------------------ a. import
   await attempt("a. create the guild and import the export", async () => {
@@ -359,13 +360,19 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
     const dlg = D.dialog();
     await dlg.getByRole("button", { name: "Pause", exact: true }).click();
     await waitFor(async () => (await owner.rpc("BridgePolicy", g.id, "discord"))?.state === "paused", { timeout: 30000, message: "paused" });
+    paused = true;
     await status("paused");
     await D.page.waitForTimeout(1200);
     await views("d1 discord page paused", (a) => (a === D ? Promise.resolve() : page(a, "Discord")));
-    await views("d2 general while paused", general);
+    // The owner keeps his composer while paused (the core lets the owner post).
+    await views("d2 general while paused", async (a) => {
+      await a.closeModals();
+      await a.openChannel("general", "Benzene");
+    });
     await page(D, "Discord");
     await D.dialog().getByRole("button", { name: "Resume", exact: true }).click();
     await waitFor(async () => (await owner.rpc("BridgePolicy", g.id, "discord"))?.state === "on", { timeout: 30000, message: "resumed" });
+    paused = false;
     await status("live");
     await D.page.waitForTimeout(1200);
     await views("d3 discord page resumed", (a) => (a === D ? Promise.resolve() : page(a, "Discord")));

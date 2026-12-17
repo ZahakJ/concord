@@ -44,6 +44,22 @@ export function spanLine(c) {
   return da === db ? db : `${da} to ${db}`;
 }
 
+// What was brought over, as one line: the archive's messages and the
+// mirror's, from the record's channels (or one channel).
+export function broughtLine(channels) {
+  let arch = 0;
+  let mir = 0;
+  for (const c of channels || []) {
+    arch += c.archived || 0;
+    mir += c.messages || 0;
+  }
+  const n = (v) => v.toLocaleString("en-US");
+  if (arch && mir) return `${count(arch + mir, "message")}: ${n(arch)} from the archive, ${n(mir)} mirrored`;
+  if (arch) return `${count(arch, "message")} from the archive`;
+  if (mir) return `${count(mir, "message")} mirrored`;
+  return "None on this device yet";
+}
+
 // A rename's steps: the names in order, and for each step after the first
 // whether it came after the name was linked to the member.
 export function renameSteps(r) {
@@ -80,6 +96,63 @@ export function timeline(r, now = Date.now() / 1000) {
   if (r.ended) pts.push({ key: "ended", word: "Ended", date: day(r.ended, a), x: 1 });
   else pts.push({ key: "now", word: r.paused ? "Still paused" : "Live", date: "now", x: 1, open: true });
   return { pts, ran: r.paused && !r.ended ? at(r.paused) : 1 };
+}
+
+// The strip's labels laid out on a strip `width` px wide, so none runs over
+// another or past the edge. The first label hangs from the left end, the
+// last from the right; a pause between is centred under its dot, nudged
+// inward as long as it still sits under the dot. A pause with no room is
+// folded into a neighbour: while paused, the end reads "Still paused, since
+// <its day>"; after the end, the nearer end's word takes it ("Started, then
+// paused", "Paused, then ended"). Two end labels that cannot both fit make
+// the strip one line. `measure` is a label's width in px.
+export const LABEL_GAP = 12;
+export function labelWidth(p) {
+  return Math.ceil(Math.max(p.word.length * 7.4, p.date.length * 6.9)) + 6;
+}
+export function placeTimeline(line, width, measure = labelWidth) {
+  if (!line || line.one) return line;
+  const W = width > 0 ? width : 640;
+  let pts = line.pts.map((p) => ({ ...p }));
+  let first = pts[0];
+  let last = pts[pts.length - 1];
+  const mids = pts.slice(1, -1);
+  const fits = () => measure(first) + measure(last) + LABEL_GAP <= W;
+  for (const m of mids) {
+    const wm = measure(m);
+    const lo = measure(first) + LABEL_GAP;
+    const hi = W - measure(last) - LABEL_GAP;
+    const cx = m.x * W;
+    const left = Math.min(Math.max(cx - wm / 2, lo), hi - wm);
+    if (hi - lo >= wm && left <= cx - 6 && left + wm >= cx + 6) {
+      m.left = left;
+      m.width = wm;
+      continue;
+    }
+    m.fold = true;
+    if (last.key === "now") {
+      last = { key: "paused", word: "Still paused", date: `since ${m.date}`, x: 1 };
+    } else if (m.x >= 0.5) {
+      last = { ...last, word: "Paused, then ended" };
+    } else {
+      first = { ...first, word: "Started, then paused" };
+    }
+  }
+  pts = [first, ...mids.filter((m) => !m.fold), last];
+  if (!fits()) return { one: oneLine(line.pts), pts: [], ran: line.ran };
+  first.align = "start";
+  last.align = "end";
+  return { pts, ran: line.ran };
+}
+
+// The strip said as one line, for a strip too narrow for its labels.
+function oneLine(pts) {
+  return pts
+    .map((p, i) => {
+      const word = p.key === "now" ? (p.word === "Live" ? "live now" : "still paused") : i ? p.word.toLowerCase() : p.word;
+      return p.key === "now" ? word : `${word} ${p.date}`;
+    })
+    .join(" · ");
 }
 
 function sameDay(a, b) {

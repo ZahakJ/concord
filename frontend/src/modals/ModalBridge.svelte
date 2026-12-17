@@ -16,11 +16,14 @@
   import Select from "../Select.svelte";
 
   let { onClose } = $props();
+  // The owner asked to connect again after an end: the wizard, in place.
+  let reconnecting = $state(false);
 
   const guild = $derived(activeGuild());
   const owner = $derived(!!guild?.isOwner);
-  // An ended mirror (state "off") is no mirror here: the owner sees the
-  // wizard, as for a guild that never mirrored, and a member sees nothing.
+  // An ended mirror (state "off") is no mirror here: the page leads with
+  // the move record for the owner and Manage guild, the owner may connect
+  // again from a quiet link under it, and a member sees nothing.
   const policy = $derived(S.bridge?.policy && S.bridge.policy.state !== "off" ? S.bridge.policy : null);
   const status = $derived(S.bridge?.status || null);
   // The move record (14.2): the owner and Manage guild, under the page while
@@ -275,7 +278,7 @@
             {#if words}<span class="words">{words}</span>{/if}
             {#if recheckAsked(r)}<span class="when">Re-check asked</span>
             {:else if rs?.last}<span class="when">{ago(now - rs.last * 1000)} ago</span>{/if}
-            {#if c}<span class="dot" aria-hidden="true"></span><span class="sr-only">{c.label}</span>{/if}
+            {#if c && c.kind !== "connecting"}<span class="dot" aria-hidden="true"></span>{/if}{#if c}<span class="sr-only">{c.label}</span>{/if}
           </span>
         </li>
       {/each}
@@ -323,14 +326,17 @@
         </div>
       {/if}
     {/if}
-  {:else if !owner && admin && mirrored}
-    <p class="muted small">The mirror from {S.bridge.policy.spaceName} has ended. Its channels are ordinary channels here.</p>
+  {:else if mirrored && admin && !reconnecting}
+    <MoveRecord {guild} lead />
+    {#if owner}
+      <p class="again"><button class="link" onclick={() => (reconnecting = true)}>Connect Discord again…</button></p>
+    {/if}
   {:else if !owner}
-    <p class="muted small">This guild doesn't mirror a Discord server.</p>
+    <p class="muted small">This guild doesn't mirror Discord.</p>
   {:else}
     <BridgeWizard {guild} />
   {/if}
-  {#if admin && mirrored}
+  {#if admin && policy}
     <MoveRecord {guild} />
   {/if}
 </Modal>
@@ -360,8 +366,9 @@
   }
   .titleline {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--sp-2);
+    gap: 2px var(--sp-2);
   }
   .server {
     font-size: 18px;
@@ -433,6 +440,19 @@
   button.link {
     font-size: var(--fs-compact);
     font-weight: 600;
+    white-space: nowrap;
+    flex: none;
+  }
+  /* After the end: connecting again is a quiet line under the record. */
+  .again {
+    margin: var(--sp-4) 0 0;
+  }
+  .again button.link {
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .again button.link:hover {
+    color: var(--text);
   }
   .rows {
     list-style: none;
@@ -566,6 +586,10 @@
     justify-content: space-between;
     gap: var(--sp-4);
     min-height: 48px;
+    padding-block: var(--sp-3);
+    /* The page body is a flex column: a row that shrank let a two-line
+       caption run into the next row on a phone. */
+    flex: none;
     border-top: 1px solid var(--hairline);
   }
   .rows + .setting {
@@ -586,6 +610,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    white-space: nowrap;
     font-size: var(--fs-small);
     font-weight: 600;
     color: var(--text-muted);

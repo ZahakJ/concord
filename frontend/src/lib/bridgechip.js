@@ -44,10 +44,19 @@ export function mirrorEnded(policy) {
   return policy?.state === "off";
 }
 
+// startedAt is when this mirror started (unix seconds): the earliest start
+// of a room still mirrored (a reconnect leaves the old mirror's rooms ended;
+// a channel adopted later is not a new start), 0 when none says.
+export function startedAt(policy) {
+  let t = 0;
+  for (const r of policy?.rooms || []) if (r.mode !== "ended" && r.since > 0 && (!t || r.since < t)) t = r.since;
+  return t;
+}
+
 // chipFor is the chip for a channel, or null when the channel is not
 // mirrored, or no longer is: its room ended, or the whole mirror did (14.1).
-// kind is one of live, bridged, catching, waiting, paused, offline,
-// problem. ownerName names who paused it.
+// kind is one of connecting, live, bridged, catching, waiting, paused,
+// offline, problem. ownerName names who paused it.
 export function chipFor(policy, status, channelId, nowMs, ownerName = "The owner") {
   const room = roomOf(policy, channelId);
   if (!room) return null;
@@ -94,7 +103,19 @@ function line(policy, room, status, channelId, nowMs, ownerName) {
       tip: `${ownerName} paused the mirror${at ? ` on ${dayLabel(at)}` : ""}. Messages from Discord will appear when it resumes.`,
     };
   }
+  // Just started, and the bridge has not reported yet: one calm state, not
+  // "offline" before it has had the chance to be on. A report from before
+  // the start (an ended mirror's, served again on a reconnect) is none.
+  const since = startedAt(policy);
+  if (status && since && status.at < since) status = null;
   const age = status ? nowMs - status.at * 1000 : Infinity;
+  if (!status && since && nowMs - since * 1000 < OFFLINE_AFTER_MS) {
+    return {
+      kind: "connecting",
+      label: "Connecting…",
+      tip: "The mirror is starting. Messages from Discord will appear in a moment.",
+    };
+  }
   if (!status || age > OFFLINE_AFTER_MS) {
     return {
       kind: "offline",
@@ -156,11 +177,23 @@ function line(policy, room, status, channelId, nowMs, ownerName) {
 
 // mirrorOnlyNote is the line that replaces the composer in a channel that
 // is mirrored from Discord and not open to posting here, or "". A channel
-// whose mirror ended is an ordinary channel again.
-export function mirrorOnlyNote(policy, channelId) {
+// whose mirror ended is an ordinary channel again. The owner may always post
+// in it (the core's mirror-only rule lets the owner through); while the
+// mirror is paused he keeps his composer, since nothing from Discord is
+// arriving to interleave with what he writes.
+export function mirrorOnlyNote(policy, channelId, isOwner = false) {
   const room = roomOf(policy, channelId);
   if (!room || room.mode !== "mirror" || room.local || policy.state === "off") return "";
+  if (policy.state === "paused") return isOwner ? "" : "The conversation is still on Discord. This copy is paused.";
   return "The conversation is still on Discord. This is a live copy.";
+}
+
+// pausedOwnerNote is the owner's placeholder in a mirror-only channel while
+// the mirror is paused, or "": what he writes is not sent to Discord.
+export function pausedOwnerNote(policy, channelId, channelName, isOwner) {
+  const room = roomOf(policy, channelId);
+  if (!isOwner || !room || room.mode !== "mirror" || room.local || policy.state !== "paused") return "";
+  return `Message #${channelName} · not sent to Discord`;
 }
 
 // twoWayNote is the composer's placeholder in a channel whose posts are also
@@ -195,6 +228,7 @@ export function headerLine(policy, status, channelId, nowMs, ownerName = "The ow
   switch (c.kind) {
     case "live":
     case "bridged":
+    case "connecting":
       return "";
     case "paused":
       return policy.pausedAt ? `Paused by ${ownerName} on ${longDay(policy.pausedAt, false)}.` : `Paused by ${ownerName}.`;
@@ -216,7 +250,7 @@ export function headerLine(policy, status, channelId, nowMs, ownerName = "The ow
 // state keeps its words.
 export function rowStateText(chip) {
   if (!chip) return "";
-  if (chip.kind === "live") return "";
+  if (chip.kind === "live" || chip.kind === "connecting") return "";
   if (chip.kind === "bridged") return "Two-way";
   return chip.label;
 }

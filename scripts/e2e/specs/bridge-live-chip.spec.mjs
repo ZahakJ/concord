@@ -35,7 +35,7 @@ test("the live chip follows the bridge's status and the owner's pause", async ({
     });
   }
 
-  step("Bashir opens #general: no status yet reads as offline, and the composer is read only");
+  step("Bashir opens #general: just started, no status yet, the header is calm and the composer is read only");
   const b = await bashir.open();
   await b.openChannel("lounge", "Benzene");
   assert.equal(await b.page.getByTestId("bridge-line").count(), 0, "#lounge is not mirrored and says nothing");
@@ -44,10 +44,10 @@ test("the live chip follows the bridge's status and the owner's pause", async ({
   // is wrong, naming no other service.
   const chip = b.page.getByTestId("bridge-line");
   const said = async () => ((await chip.count()) ? (await chip.innerText()).trim() : "");
-  await waitFor(async () => (await said()) === "The copy has not started yet.", {
-    timeout: 20000,
-    message: "the header to say the copy has not started",
-  });
+  // Connecting: until the bridge's first report the copy is not "offline"
+  // or "not started"; the header says nothing at all.
+  await b.page.locator(".locked-strip").waitFor({ timeout: 20000 });
+  assert.equal(await said(), "", "a mirror that just started reads as offline");
   assert.equal(await b.page.locator(".bridge-chip").count(), 0, "no chip");
   const strip = b.page.locator(".locked-strip");
   assert.match(await strip.innerText(), /The conversation is still on Discord\. This is a live copy\./);
@@ -109,6 +109,15 @@ test("the live chip follows the bridge's status and the owner's pause", async ({
     message: "Bashir's header to say Alice paused it",
   });
   assert.equal((await bashir.rpc("BridgePolicy", g.id, "discord")).state, "paused");
+  assert.match(await b.page.locator(".locked-strip").innerText(), /This copy is paused\./, "the paused strip still said live");
+  // The owner keeps his composer while paused, and is told it stays here.
+  for (let i = 0; i < 3 && (await a.page.locator("[role=dialog]").count()); i++) await a.page.keyboard.press("Escape");
+  const ownerBox = a.page.locator("form.composer textarea.draft");
+  await ownerBox.waitFor({ timeout: 15000 });
+  assert.equal(await a.page.locator(".locked-strip").count(), 0, "the owner's composer was taken while paused");
+  assert.match((await ownerBox.getAttribute("placeholder")) || "", /not sent to Discord/);
+  await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
+  await a.dialog().getByText("Discord", { exact: true }).first().click();
   await a.page.getByRole("button", { name: "Resume", exact: true }).click();
   await waitFor(async () => (await chip.count()) === 0, {
     timeout: 60000,

@@ -160,7 +160,7 @@
       guild: g,
       channel,
       bot: !!memberByFpr(S.identity?.fingerprint)?.bot,
-      mirrorNote: S.bridge && channel ? mirrorOnlyNote(S.bridge.policy, channel.id) : "",
+      mirrorNote: S.bridge && channel ? mirrorOnlyNote(S.bridge.policy, channel.id, !!g?.isOwner) : "",
     }),
   );
   const hidden = $derived(hiddenCount(S.messages, channelId, panels.map((p) => p.id)));

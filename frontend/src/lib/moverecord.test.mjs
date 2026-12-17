@@ -73,3 +73,74 @@ console.log("moverecord: ok");
   assert.deepEqual(memberRoles([], [{ id: "a" }]), []);
   console.log("moverecord timeline: ok");
 }
+
+// The strip's labels never overlap or run past the edge.
+{
+  const { timeline, placeTimeline, labelWidth, LABEL_GAP } = await import("./moverecord.js");
+  const a = sec(2026, 12, 17);
+  const clear = (pl, W) => {
+    const boxes = pl.pts.map((p) => {
+      const w = labelWidth(p);
+      if (p.align === "start") return [0, w];
+      if (p.align === "end") return [W - w, W];
+      return [p.left, p.left + p.width];
+    });
+    for (const [l, r] of boxes) assert.ok(l >= 0 && r <= W, `a label runs past the edge: ${l} ${r} of ${W}`);
+    for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i][0] >= boxes[i - 1][1], `labels overlap: ${JSON.stringify(boxes)}`);
+  };
+  // Three points with room: each under its dot.
+  const three = timeline({ started: a, paused: a + 5 * 86400 }, a + 10 * 86400);
+  let pl = placeTimeline(three, 640);
+  assert.deepEqual(pl.pts.map((p) => p.key), ["started", "paused", "now"]);
+  clear(pl, 640);
+  // Paused a moment ago: the pause folds into the end, which says since when.
+  const justPaused = timeline({ started: a - 86400, paused: a - 60 }, a);
+  pl = placeTimeline(justPaused, 640);
+  assert.deepEqual(pl.pts.map((p) => [p.key, p.word, p.date]), [
+    ["started", "Started", day(a - 86400, 1)],
+    ["paused", "Still paused", `since ${day(a - 60, a - 86400)}`],
+  ]);
+  clear(pl, 640);
+  // Paused just after the start, long ago, and still paused: the end says it.
+  pl = placeTimeline(timeline({ started: a, paused: a + 600 }, a + 40 * 86400), 640);
+  assert.equal(pl.pts.length, 2);
+  assert.equal(pl.pts[1].word, "Still paused");
+  // After the end: the pause folds into the nearer end.
+  pl = placeTimeline(timeline({ started: a, paused: a + 9.9 * 86400, ended: a + 10 * 86400 }), 640);
+  assert.deepEqual(pl.pts.map((p) => p.word), ["Started", "Paused, then ended"]);
+  pl = placeTimeline(timeline({ started: a, paused: a + 0.05 * 86400, ended: a + 10 * 86400 }), 640);
+  assert.deepEqual(pl.pts.map((p) => p.word), ["Started, then paused", "Ended"]);
+  // A long date, on a phone and on a desktop.
+  const long = timeline({ started: sec(2025, 9, 30), paused: sec(2026, 11, 28) }, sec(2027, 1, 2));
+  for (const W of [300, 340, 640]) {
+    pl = placeTimeline(long, W);
+    if (pl.one) assert.match(pl.one, /^Started 30 September 2025/);
+    else clear(pl, W);
+  }
+  // Too narrow for both ends: one line.
+  pl = placeTimeline(timeline({ started: sec(2025, 9, 30), ended: sec(2026, 11, 28) }), 150);
+  assert.equal(pl.one, `Started 30 September 2025 · ended ${day(sec(2026, 11, 28), sec(2025, 9, 30))}`);
+  assert.equal(pl.pts.length, 0);
+  assert.ok(LABEL_GAP > 0);
+  // Every width from a phone up, every pause: never an overlap.
+  for (let W = 240; W <= 720; W += 40) {
+    for (const f of [0, 0.02, 0.1, 0.3, 0.5, 0.7, 0.9, 0.98, 1]) {
+      for (const ended of [false, true]) {
+        const r = { started: a, paused: a + f * 30 * 86400 };
+        if (ended) r.ended = a + 30 * 86400;
+        const p = placeTimeline(timeline(r, a + 30 * 86400), W);
+        if (!p.one) clear(p, W);
+      }
+    }
+  }
+}
+
+// Brought over: the archive counts, and the line says what it counts.
+{
+  const { broughtLine } = await import("./moverecord.js");
+  assert.equal(broughtLine([{ messages: 4, archived: 160 }]), "164 messages: 160 from the archive, 4 mirrored");
+  assert.equal(broughtLine([{ messages: 0, archived: 160 }]), "160 messages from the archive");
+  assert.equal(broughtLine([{ messages: 1 }]), "1 message mirrored");
+  assert.equal(broughtLine([{ messages: 3, archived: 1000 }, { messages: 2 }]), "1,005 messages: 1,000 from the archive, 5 mirrored");
+  assert.equal(broughtLine([]), "None on this device yet");
+}
