@@ -216,6 +216,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `GetListenPort` | `call` |
 | `GetMediaRelay` | `call` |
 | `GetPublicDHT` | `call` |
+| `GetUnlisted` | `call` |
 | `GetRendezvousSource` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `GetRestoreRendezvous` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `GifSearchEnabled` | `call` |
@@ -419,6 +420,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `SetProvisionalName` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `SetPublicDHT` | human only: network settings; the operator sets CONCORD_BOOTSTRAP and the config files |
 | `SetReadReceiptsEnabled` | `call` |
+| `SetUnlisted` | human only: network settings; the operator sets CONCORD_UNLISTED |
 | `SetRendezvousInput` | human only: identity setup, export, recovery and wiping; the operator does these on the data directory |
 | `SetRetention` | `call` |
 | `SetRichPresence` | `call` |

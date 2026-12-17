@@ -619,6 +619,7 @@ func (s *Service) ingestHelloFrom(from peer.ID, raw []byte, asked bool) {
 		return
 	}
 	before := s.presence(from).Fingerprint
+	s.noteProvenPeer(from, accountFingerprintOf(f.Credential))
 	s.learnDeviceCert(f.Credential)
 	s.noteChanSealCap(accountFingerprintOf(f.Credential), from.String(), f.ChanSeal)
 	// The original device dials with the bare account key, a linked one with

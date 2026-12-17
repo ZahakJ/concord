@@ -70,6 +70,9 @@ Environment:
                         default concord folder in the user config directory
   CONCORD_BOOTSTRAP     comma-separated rendezvous multiaddrs to bootstrap from
   CONCORD_DISABLE_MDNS  set to 1 to stop finding peers on the local network
+  CONCORD_UNLISTED      set to 1 to stay out of the rendezvous listing: reach
+                        your contacts by peer ID instead (docs/UNLISTED.md).
+                        The rendezvous then sees which peer IDs you look up
 `
 
 func main() {
@@ -179,6 +182,9 @@ func serviceConfig(dataDir, pass string) app.Config {
 	}
 	if os.Getenv("CONCORD_DISABLE_MDNS") == "1" {
 		cfg.DisableMDNS = true
+	}
+	if os.Getenv("CONCORD_UNLISTED") == "1" {
+		cfg.Unlisted = true
 	}
 	return cfg
 }

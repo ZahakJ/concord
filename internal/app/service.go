@@ -48,6 +48,10 @@ type Service struct {
 	// settleMu serializes settleChannelLayout: each settle reads the log and
 	// then writes channel by channel, and an older read must not land last.
 	settleMu sync.Mutex
+	// unlisted holds an unlisted node's proven peers and cached lookup sets
+	// (unlisted.go); made on first use.
+	unlistedOnce sync.Once
+	unlisted     *unlistedState
 	// releaseProfile lets go of the shared profile lock (profilelock.go).
 	releaseProfile func()
 	// pinIx caches which archive pages hold pins (ChroniclePins).
@@ -1476,6 +1480,10 @@ type Config struct {
 	DeviceSecret []byte
 	// DisableMDNS turns off LAN discovery; tests set it for determinism.
 	DisableMDNS bool
+	// Unlisted keeps this node out of the rendezvous listing
+	// (docs/UNLISTED.md), whatever the saved net config says. The headless
+	// binary sets it from CONCORD_UNLISTED.
+	Unlisted bool
 	// BootstrapPeers are multiaddrs of rendezvous/relay nodes for internet-wide
 	// discovery. When any are set, the DHT is enabled.
 	BootstrapPeers []string
@@ -1579,14 +1587,24 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	if linked {
 		hostKey = id.DeviceKey()
 	}
+	unlisted := cfg.Unlisted || netCfg.Unlisted
+	publicDHT := netCfg.PublicDHT
+	if unlisted && publicDHT {
+		// Unlisted wins: its lookups sent to public servers would tell
+		// strangers whom it is looking for.
+		log.Printf("concord/app: unlisted, so the public DHT stays off")
+		publicDHT = false
+	}
 	host, err := cnet.New(ctx, cnet.Config{
-		Identity:        id,
-		HostKey:         hostKey,
-		EnableMDNS:      !cfg.DisableMDNS,
+		Identity: id,
+		HostKey:  hostKey,
+		Unlisted: unlisted,
+		// mDNS would announce an unlisted node to everyone on the LAN.
+		EnableMDNS:      !cfg.DisableMDNS && (!unlisted || netCfg.UnlistedLAN),
 		ListenPort:      netCfg.ListenPort,
-		EnableDHT:       wantDHT(bootstrap, netCfg.PublicDHT, remembered),
+		EnableDHT:       wantDHT(bootstrap, publicDHT, remembered),
 		BootstrapPeers:  bootstrap,
-		PublicBootstrap: netCfg.PublicDHT,
+		PublicBootstrap: publicDHT,
 		RememberedPeers: remembered,
 		ListenAddrs:     listenAddrsFor(cfg),
 		BlockedIPs:      append(append([]string(nil), cfg.blockedIPs...), e2eBlockedIPs()...),
@@ -2116,6 +2134,9 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// Keep this account's own devices reachable. Rendezvous discovery would get
 	// there eventually; our own devices are the one set of peers we can look up
 	// by name instead of searching for (see devices.go).
+	if s.host.Unlisted() {
+		s.host.SetContacts(s.unlistedLookupSet, s.unlistedAllowSet)
+	}
 	go s.keepDevicesClose()
 
 	// Send-later queue: fire scheduled messages whose time has come, so a

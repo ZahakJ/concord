@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -42,6 +43,15 @@ type NetConfig struct {
 	// CallLogOff turns off the local call log (internal/calllog): on unless
 	// the user turned it off.
 	CallLogOff bool `json:"callLogOff,omitempty"`
+
+	// Unlisted keeps this node out of the rendezvous listing: it never
+	// announces itself under the shared key, and reaches its contacts by
+	// peer ID instead (docs/UNLISTED.md). Off unless asked for. Cannot be on
+	// together with PublicDHT.
+	Unlisted bool `json:"unlisted,omitempty"`
+	// UnlistedLAN keeps mDNS on for an unlisted node, which otherwise turns it
+	// off so the node is not announced to the local network.
+	UnlistedLAN bool `json:"unlistedLAN,omitempty"`
 }
 
 // validListenPort reports whether p is a port a user can pin. 0 means "off".
@@ -135,7 +145,24 @@ func SaveBootstrap(dataDir string, addrs []string) error {
 // host starts.
 func SavePublicDHT(dataDir string, on bool) error {
 	c := LoadNetConfig(dataDir)
+	if on && c.Unlisted {
+		return errUnlistedPublic
+	}
 	c.PublicDHT = on
+	return SaveNetConfig(dataDir, c)
+}
+
+var errUnlistedPublic = errors.New("app: an unlisted node cannot use the public DHT, whose lookups would tell strangers whom it is looking for")
+
+// SaveUnlisted turns unlisted mode on or off, preserving the rest of the file.
+// It takes effect on the next launch, as the DHT is configured when the host
+// starts. Refused while the public DHT is on.
+func SaveUnlisted(dataDir string, on bool) error {
+	c := LoadNetConfig(dataDir)
+	if on && c.PublicDHT {
+		return errUnlistedPublic
+	}
+	c.Unlisted = on
 	return SaveNetConfig(dataDir, c)
 }
 

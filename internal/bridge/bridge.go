@@ -1056,6 +1056,31 @@ func (b *Bridge) SetPublicDHT(on bool) error {
 	return appsvc.SavePublicDHT(dir, on)
 }
 
+// GetUnlisted reports whether this node stays out of the rendezvous listing
+// (docs/UNLISTED.md).
+func (b *Bridge) GetUnlisted() (bool, error) {
+	// A running node answers for itself: CONCORD_UNLISTED makes it unlisted
+	// whatever the saved config says.
+	if svc, err := b.service(); err == nil {
+		return svc.Unlisted(), nil
+	}
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return false, err
+	}
+	return appsvc.LoadNetConfig(dir).Unlisted, nil
+}
+
+// SetUnlisted turns unlisted mode on or off. Takes effect on the next launch;
+// refused while the public DHT is on.
+func (b *Bridge) SetUnlisted(on bool) error {
+	dir, err := appsvc.DataDir()
+	if err != nil {
+		return err
+	}
+	return appsvc.SaveUnlisted(dir, on)
+}
+
 // GetMediaRelay reports "Carry my own calls through this computer": whether
 // this device can serve a call media relay and whether it does.
 func (b *Bridge) GetMediaRelay() (appsvc.MediaRelayState, error) {
@@ -5578,6 +5603,10 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.GetPublicDHT()
 	case "SetPublicDHT":
 		return nil, b.SetPublicDHT(argBool(args, 0))
+	case "GetUnlisted":
+		return b.GetUnlisted()
+	case "SetUnlisted":
+		return nil, b.SetUnlisted(argBool(args, 0))
 	case "GetMediaRelay":
 		return b.GetMediaRelay()
 	case "SetMediaRelay":
