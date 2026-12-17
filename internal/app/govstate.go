@@ -77,7 +77,8 @@ type govOp struct {
 	//     claim_heir | slow_mode | retention | door
 	//   AUDIT-ONLY — channel_create | channel_rename | channel_delete |
 	//     channel_move | channel_topic | channel_view | category_create | category_rename | category_delete |
-	//     guild_rename | emoji_add | emoji_remove | link_add | link_remove
+	//     guild_rename | emoji_add | emoji_remove | link_add | link_remove |
+	//     persona_hold | persona_open | persona_offer | persona_mode
 	// An audit-only op records that an authorized member did something whose
 	// EFFECT travels on the guild-meta lane; replay checks the authority and
 	// changes no state. It exists so the moderation log can answer "who deleted
@@ -716,6 +717,25 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 			return false
 		}
 		if !fprRe.MatchString(o.Target) || o.Name == "" {
+			return false
+		}
+	case "persona_hold", "persona_open", "persona_offer":
+		// Audit only (MIGRATION-DISCORD 2.18): the owner held back, released
+		// or reserved a name of the history. The register itself travels in
+		// the owner's signed link table; RoleID is the name's pid and Name
+		// its name. persona_offer names no addressee.
+		if !isOwner {
+			return false
+		}
+		if !pidRe.MatchString(o.RoleID) || o.Name == "" || o.Target != "" {
+			return false
+		}
+	case "persona_mode":
+		// Audit only: what a name nobody held back or released is.
+		if !isOwner {
+			return false
+		}
+		if o.Name != "ask" && o.Name != "handed" {
 			return false
 		}
 	case "channel_access", "bot_mark", "thread_bind", "thread_unbind", "bot_access":

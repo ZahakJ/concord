@@ -109,6 +109,11 @@ func twinCastOf(t *testing.T, c *linkCast) *linkCast {
 	saveMap(t, c.o, authorMap{Chronicle: c.chronID(), DiscordServer: "1000", Authors: []authorMapEntry{
 		{Index: 0, Key: "id:111", Name: "ada"}, {Index: 1, Key: "id:444", Name: "Deleted User"}, {Index: 2, Key: "id:555", Name: "Deleted User"}}})
 	c.o.ensureLinkIDs("g1")
+	// Deleted accounts are held by default (the register); these twins are
+	// about consent, so the owner opens them.
+	if err := c.o.ChronicleCustodyRelease("g1", []int{1, 2}); err != nil {
+		t.Fatal(err)
+	}
 	c.spread(t)
 	return c
 }

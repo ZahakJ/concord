@@ -3667,6 +3667,117 @@ func (b *Bridge) ChronicleLinkRemove(guildID string, author int) error {
 	return svc.ChronicleLinkRemove(guildID, author)
 }
 
+// ChroniclePeople is the owner's People page: every name of the history,
+// the register, and the requests waiting.
+func (b *Bridge) ChroniclePeople(guildID string) (appsvc.PeopleView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.PeopleView{}, err
+	}
+	return svc.ChroniclePeople(guildID)
+}
+
+// ChronicleClosedNames is the names the register closes to this account.
+func (b *Bridge) ChronicleClosedNames(guildID string) ([]int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleClosedNames(guildID)
+}
+
+// ChroniclePortraits is the portraits of some names, for the rows on screen.
+func (b *Bridge) ChroniclePortraits(guildID string, authors []int) (map[int]string, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChroniclePortraits(guildID, authors)
+}
+
+// ChronicleNameHistory is the log's lines for one name.
+func (b *Bridge) ChronicleNameHistory(guildID string, author int) ([]appsvc.NameHistoryLine, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleNameHistory(guildID, author)
+}
+
+// ChronicleRegisterCheck is where the register and the moderation log disagree.
+func (b *Bridge) ChronicleRegisterCheck(guildID string) ([]appsvc.CustodyDisagreement, error) {
+	svc, err := b.service()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChronicleRegisterCheck(guildID)
+}
+
+// ChronicleCustodyHold holds names back: nobody may ask for them.
+func (b *Bridge) ChronicleCustodyHold(guildID string, authors []int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleCustodyHold(guildID, authors)
+}
+
+// ChronicleCustodyRelease opens names to requests again.
+func (b *Bridge) ChronicleCustodyRelease(guildID string, authors []int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleCustodyRelease(guildID, authors)
+}
+
+// ChronicleCustodyMode sets whether members may ask (ask) or the owner hands
+// names out (handed).
+func (b *Bridge) ChronicleCustodyMode(guildID, mode string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleCustodyMode(guildID, mode)
+}
+
+// ChronicleLinkPick links one asker of a name and declines the others.
+func (b *Bridge) ChronicleLinkPick(guildID, member, claimID, basis, pastedText, messageLink string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkPick(guildID, member, claimID, basis, pastedText, messageLink)
+}
+
+// ChronicleLinkCheckedBatch links every request the mirror checked, at once.
+func (b *Bridge) ChronicleLinkCheckedBatch(guildID string) (int, error) {
+	svc, err := b.service()
+	if err != nil {
+		return 0, err
+	}
+	return svc.ChronicleLinkCheckedBatch(guildID)
+}
+
+// ChronicleLinkSettle publishes the next edition, ending a fork's hold.
+func (b *Bridge) ChronicleLinkSettle(guildID string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkSettle(guildID)
+}
+
+// ChronicleLinkReconsent signs consent v2 for one of this account's links
+// made without a persona id.
+func (b *Bridge) ChronicleLinkReconsent(guildID string, author int) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	return svc.ChronicleLinkReconsent(guildID, author)
+}
+
 // ChronicleLocateExport rebuilds the owner's author map from the export.
 func (b *Bridge) ChronicleLocateExport(guildID, dir string) (appsvc.LocateExportResult, error) {
 	svc, err := b.service()
@@ -5868,6 +5979,30 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return nil, b.ChronicleLinkDecline(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "ChronicleLinkRemove":
 		return nil, b.ChronicleLinkRemove(argStr(args, 0), argInt(args, 1))
+	case "ChroniclePeople":
+		return b.ChroniclePeople(argStr(args, 0))
+	case "ChronicleClosedNames":
+		return b.ChronicleClosedNames(argStr(args, 0))
+	case "ChroniclePortraits":
+		return b.ChroniclePortraits(argStr(args, 0), argInts(args, 1))
+	case "ChronicleNameHistory":
+		return b.ChronicleNameHistory(argStr(args, 0), argInt(args, 1))
+	case "ChronicleRegisterCheck":
+		return b.ChronicleRegisterCheck(argStr(args, 0))
+	case "ChronicleCustodyHold":
+		return nil, b.ChronicleCustodyHold(argStr(args, 0), argInts(args, 1))
+	case "ChronicleCustodyRelease":
+		return nil, b.ChronicleCustodyRelease(argStr(args, 0), argInts(args, 1))
+	case "ChronicleCustodyMode":
+		return nil, b.ChronicleCustodyMode(argStr(args, 0), argStr(args, 1))
+	case "ChronicleLinkPick":
+		return nil, b.ChronicleLinkPick(argStr(args, 0), argStr(args, 1), argStr(args, 2), argStr(args, 3), argStr(args, 4), argStr(args, 5))
+	case "ChronicleLinkCheckedBatch":
+		return b.ChronicleLinkCheckedBatch(argStr(args, 0))
+	case "ChronicleLinkSettle":
+		return nil, b.ChronicleLinkSettle(argStr(args, 0))
+	case "ChronicleLinkReconsent":
+		return nil, b.ChronicleLinkReconsent(argStr(args, 0), argInt(args, 1))
 	case "ChronicleLocateExport":
 		return b.ChronicleLocateExport(argStr(args, 0), argStr(args, 1))
 	case "ChronicleLocatedExport":
@@ -6308,6 +6443,15 @@ func argForumTags(args []json.RawMessage, i int) []domain.ForumTag {
 	var t []domain.ForumTag
 	_ = json.Unmarshal(args[i], &t)
 	return t
+}
+
+func argInts(args []json.RawMessage, i int) []int {
+	if i >= len(args) {
+		return nil
+	}
+	var n []int
+	_ = json.Unmarshal(args[i], &n)
+	return n
 }
 
 func argInt(args []json.RawMessage, i int) int {

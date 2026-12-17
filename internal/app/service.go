@@ -60,6 +60,9 @@ type Service struct {
 	// linkPublishMu orders the owner's link-table editions on this device.
 	linkCache     linkViewCache
 	linkPublishMu sync.Mutex
+	// custody is the owner's device's queue of requests on names closed to
+	// them, declined in its next edition (chronlink_custody.go).
+	custody custodyState
 	// nameGuard keeps each guild's folded history names and seat order
 	// (nameguard.go).
 	nameGuard nameGuardState

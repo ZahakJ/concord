@@ -326,6 +326,15 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 	if removesUs {
 		s.noteGovernanceRemoval(guildID)
 	}
+	// A ban takes the banned account's links off the history and holds
+	// their names, in an edition only the owner's device signs
+	// (chronlink_custody.go). Outside the lock and the ingest.
+	for _, a := range added {
+		if a.o.Type == "ban" && s.id != nil && s.effectiveOwner(guildID) == s.id.Fingerprint() {
+			go s.custodyAfterBan(guildID)
+			break
+		}
+	}
 	for _, a := range added {
 		if isChannelLayoutOp(a.o.Type) {
 			s.settleChannelLayout(guildID)

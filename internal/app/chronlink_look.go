@@ -207,8 +207,18 @@ func (s *Service) linkDrawn(guildID string, v linkView, l resolvedLink) bool {
 // logLinkOp writes the owner's link or unlink to the moderation log as an
 // audit-only op: the member in Target, the persona's name in Name.
 func (s *Service) logLinkOp(guildID, kind, member, persona string) {
+	s.logLinkOpPid(guildID, kind, member, persona, "")
+}
+
+// logLinkOpPid is logLinkOp with the persona's id in RoleID, a field every
+// build relays, so a name's History finds its lines by id and twins keep
+// theirs apart (chronlink_custody.go).
+func (s *Service) logLinkOpPid(guildID, kind, member, persona, pid string) {
 	if member == "" || persona == "" {
 		return
 	}
-	_ = s.issueGovOp(guildID, govOp{Type: kind, Target: member, Name: persona})
+	if !pidRe.MatchString(pid) {
+		pid = ""
+	}
+	_ = s.issueGovOp(guildID, govOp{Type: kind, Target: member, Name: persona, RoleID: pid})
 }
