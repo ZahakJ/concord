@@ -233,6 +233,20 @@ type Config struct {
 	// network. Opt-in only — see NetConfig.PublicDHT.
 	PublicBootstrap bool
 
+	// Unlisted keeps this node out of the rendezvous listing (docs/UNLISTED.md).
+	// It never Provides the rendezvous key; its DHT is a client that queries
+	// and routes through BootstrapPeers only, so no stranger running a DHT
+	// server is ever dialled; discovery dials only peers Contacts names; and
+	// the contacts the listing cannot find are looked up by peer ID. Refused
+	// together with PublicBootstrap, whose lookups would go to strangers.
+	Unlisted bool
+	// Contacts names the peers an unlisted node looks up by peer ID, most
+	// wanted first, and Allowed the peers it may dial when the listing offers
+	// them (Contacts when nil). The app builds both; the net layer knows
+	// nothing of guilds. Ignored unless Unlisted.
+	Contacts func() []peer.ID
+	Allowed  func() []peer.ID
+
 	// BlockedIPs lists IPs this node must treat as unreachable: outbound dials
 	// to them are refused and inbound connections from them rejected. It exists
 	// so a test can build the topology every real deployment has and no test
@@ -243,6 +257,15 @@ type Config struct {
 
 // Host is Concord's networking node.
 type Host struct {
+	// contacts and allowed are Config.Contacts and Config.Allowed (or
+	// SetContacts) on an unlisted node. Guarded by mu.
+	contacts func() []peer.ID
+	allowed  func() []peer.ID
+	// unlisted is Config.Unlisted.
+	unlisted bool
+	// lookups is the unlisted node's per-contact lookup backoff (unlisted.go).
+	lookups lookupState
+
 	h          host.Host
 	serviceTag string
 	bwc        *metrics.BandwidthCounter // live in/out byte + rate meter
@@ -340,6 +363,9 @@ type Host struct {
 func New(ctx context.Context, cfg Config) (*Host, error) {
 	if cfg.Identity == nil {
 		return nil, fmt.Errorf("net: Config.Identity is required")
+	}
+	if cfg.Unlisted && cfg.PublicBootstrap {
+		return nil, fmt.Errorf("net: an unlisted node cannot use the public DHT: its lookups would tell strangers whom it is looking for")
 	}
 
 	hostKey := ed25519.PrivateKey(cfg.Identity.PrivateKey())

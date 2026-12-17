@@ -937,6 +937,13 @@ the reference deployment, and why a *dead* relay is worse than no relay.
 That list is the metadata cost of peer-to-peer. It is not a bug that can be
 patched out; onion-routed discovery is the only real answer and is future work.
 
+An **unlisted** node (`docs/UNLISTED.md`, off by default) changes two rows.
+It is absent from the listing, so the node no longer learns from a provider
+record that it runs Concord. But it finds the contacts the listing cannot
+find by asking for their peer IDs, so the node sees those lookups: its own
+devices, its direct-message peers, and a few members of each guild it has too
+few connections in. Repeated over time, that is partial guild membership.
+
 ### 6.4 What it provably cannot
 
 | It cannot | Because |
@@ -945,7 +952,7 @@ patched out; onion-routed discovery is the only real answer and is future work.
 | Read the peer-to-peer session it relays | it is not an endpoint of that Noise handshake (§5.3) |
 | Read any voice or video | media is DTLS-SRTP between browsers and never transits it (§9) |
 | Read a mailbox envelope | it is sealed to keys derived from a seed it never sees; since 0.69, between updated devices, with ML-KEM-768 and X25519 together, so a recording stays closed against a future quantum computer too |
-| Learn who is in a guild, or that a guild exists | membership lives in MLS ratchet trees on members' devices; topic names are hashes |
+| Learn who is in a guild, or that a guild exists | membership lives in MLS ratchet trees on members' devices; topic names are hashes. For an unlisted node, partly: its peer-ID lookups name some members (§6.3) |
 | Impersonate anybody | a PeerID *is* a public key; the handshake would fail (§3) |
 | Forge, alter or reorder a message | every message is authenticated under the group key |
 | Retain your history | it stores no messages, and the mailbox is bounded, opaque and in memory |
@@ -2613,6 +2620,7 @@ Security claims are meaningless without a stated adversary.
 | **A removed pack entry can come back through sync** | Injection is closed — pack and emoji records prove their author's manage-guild on both lanes (§12) — but the sync payload carries only additions, so a member holding an old copy can re-offer a record its author legitimately signed and later removed. Fixing that is a tombstone, not a signature. |
 | **What an off-grid link exposes** | A file or any future radio link has no Noise layer. Each bundle is sealed again under a key exported from the guild's current MLS epoch, so someone who is not a member at that epoch reads no content, group identifier, epoch or roster, and cannot recognise the guild. They do see each bundle's day and an eight-byte tag that changes every day and every epoch, so they can count one guild's bundles per day and measure their sizes, and a transmitting radio reveals that a device is there. The seal has no forward secrecy inside an epoch: a seized member device opens the outer layer of everything recorded since the last membership change, though inner MLS still protects past epochs. A member one commit behind can open nothing newer until a repeated commit reaches it, and a removed member still reads the commit that removes them. Only guild channel messages and commits travel; direct messages, attachments, Welcomes and joins do not. |
 | **A removed member watching the roster** | Commits are signed but not encrypted, and a former member still knows the group identifier, so they can keep observing membership churn. Content stays sealed (§7.6). |
+| **A stranger can sit in the rendezvous's DHT** | Anyone may join the rendezvous's DHT as a server. The rendezvous then hands that node out as a "closer peer", and a listed node's lookups and table refreshes dial it, so it learns the listed node's addresses. An unlisted node (`docs/UNLISTED.md`) queries and routes through its rendezvous only and is not reached this way. |
 | **The `contacts` table grows and is never pruned** | One row per peer ID ever seen. Only unverified rows are ever deleted, and this is the same mechanism that lets strangers reach you at all. |
 | **Concurrent membership commits do not merge** | One branch loses and its members recover by re-admission (§7.5). |
 | **A call reveals your IP unless a relay carries it** | The rendezvous relay (§9.2) hides it from the other party, not from the relay's operator. Guest meetings are the case that most needs one. A member relay (§9.3) carries calls that cannot connect directly, but it is one of the two parties and so learns both IPs; it hides nothing from them. |

@@ -28,10 +28,11 @@ func (n *Host) startDHT(cfg Config) error {
 	}
 
 	boot := bootstrapSet(cfg)
-	kdht, err := dht.New(n.h,
-		dht.Mode(dht.ModeAuto),
-		dht.BootstrapPeers(boot...),
-	)
+	opts := []dht.Option{dht.Mode(dht.ModeAuto), dht.BootstrapPeers(boot...)}
+	if cfg.Unlisted {
+		opts = unlistedDHTOptions(boot)
+	}
+	kdht, err := dht.New(n.h, opts...)
 	if err != nil {
 		return fmt.Errorf("net: create dht: %w", err)
 	}
@@ -44,6 +45,19 @@ func (n *Host) startDHT(cfg Config) error {
 	n.disc = kdht
 	n.noLookups = cfg.PublicBootstrap
 	n.lookupSlots = make(chan struct{}, rememberedLookups)
+	if cfg.Unlisted {
+		// No Provide: nobody can find this node by asking for the listing.
+		// Discovery still reads the listing, but dials only contacts, and
+		// the lookup loop finds the contacts the listing cannot.
+		n.mu.Lock()
+		n.unlisted = true
+		n.contacts, n.allowed = cfg.Contacts, cfg.Allowed
+		n.mu.Unlock()
+		go n.keepBootstrapped(kdht, boot, cfg.RememberedPeers)
+		go n.discoverLoop(disc, rendezvous)
+		go n.lookupLoop(n, &n.lookups)
+		return nil
+	}
 	go n.advertiseLoop(kdht, disc, rendezvous)
 	go n.keepBootstrapped(kdht, boot, cfg.RememberedPeers)
 	go n.discoverLoop(disc, rendezvous)
@@ -661,6 +675,7 @@ func (n *Host) findAndConnect(disc peerFinder, rendezvous string) []peer.ID {
 		return nil
 	}
 	var acted []peer.ID
+	allowed := n.contactSet() // nil unless unlisted: then only contacts are dialled
 	// A provider record frequently arrives with the peer id and NO addresses —
 	// the record is in the DHT but the addresses were never cached, or expired.
 	// Skipping those outright (which this did) is survivable on a desktop, which
@@ -678,6 +693,9 @@ func (n *Host) findAndConnect(disc peerFinder, rendezvous string) []peer.ID {
 	for p := range peers {
 		if p.ID == n.h.ID() {
 			continue
+		}
+		if allowed != nil && !allowed[p.ID] {
+			continue // unlisted: a provider who is not a contact is never dialled
 		}
 		if n.h.Network().Connectedness(p.ID) == network.Connected {
 			continue
