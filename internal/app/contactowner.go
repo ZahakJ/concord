@@ -590,4 +590,3 @@ func (s *Service) contactDoorAdmits(guildID, fingerprint string) bool {
 	}
 	return false
 }
-

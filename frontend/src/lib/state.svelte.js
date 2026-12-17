@@ -214,6 +214,12 @@ export const S = $state({
   // NOT redeemed ([{ from, fromName, code, at }]). Until one is accepted the
   // sender has learned nothing about us — see internal/app/request.go.
   requests: [],
+  // Contact requests: people who used one of your contact links
+  // (docs/CONTACT-LINKS.md), waiting for Accept. And the aliases you gave
+  // people, shown on your screens only.
+  contactRequests: [],
+  pendingContactCode: "",
+  aliases: {},
   // Pinned/archived DMs: { [chatId]: { p, k, pa, a, aa } } from the backend.
   chatPrefs: {},
 
@@ -848,6 +854,8 @@ export function nameFor(fpr, frozenName = "") {
   // Fall back beyond the active guild's roster to the contact's learned profile
   // name, so people show their display name in contact/add/block lists (and any
   // guild they're not a current member of) instead of a cryptic fingerprint.
+  // An alias you gave them is your name for them, on your screens only.
+  if (fpr && S.aliases[fpr]) return S.aliases[fpr];
   return (
     memberByFpr(fpr)?.name ||
     (fpr && S.contacts.find((c) => c.fingerprint === fpr)?.name) ||
@@ -3962,6 +3970,22 @@ export async function refreshRequests() {
   } catch {
     /* older backend or locked — the tray just stays empty */
   }
+  try {
+    S.contactRequests = (await api.contactRequests()) || [];
+    S.aliases = (await api.contactAliases()) || {};
+  } catch {
+    /* older backend */
+  }
+}
+export async function acceptContact(nonce) {
+  await api.acceptContactRequest(nonce);
+  await refreshRequests();
+  await refreshGuilds();
+}
+export async function declineContact(nonce, block = false) {
+  await api.declineContactRequest(nonce, block);
+  await refreshRequests();
+  if (block) await refreshBlocked();
 }
 export async function acceptRequest(fingerprint) {
   const dm = await api.acceptMessageRequest(fingerprint);

@@ -1739,14 +1739,14 @@
       <SetupCard hidden={nudgeNow !== "setup"} bind:wants={setupWants} />
     {/if}
     {#if g?.kind === "dm"}
-      {#if S.requests.length}
+      {#if S.requests.length + S.contactRequests.length}
         <!-- Strangers wait here. Deliberately a quiet row, not a badge on the
              rail: a request has cost the sender nothing and must not be able to
              ring your app. -->
         <button class="dm-item requests" onclick={() => (S.modal = { kind: "requests" })}>
           <span class="dm-notes-icon"><Icon name="members" size={15} /></span>
           <span class="dm-name">Message requests</span>
-          <Badge dot label="{S.requests.length} waiting" />
+          <Badge dot label="{S.requests.length + S.contactRequests.length} waiting" />
         </button>
       {/if}
       {#if showArchived}
@@ -2397,14 +2397,14 @@
        guild. Newest last, and it never reorders while it is on screen — a row
        leaves only when it is read, so the one you were reaching for is still
        where it was. -->
-  {#if !S.isMobile && strip && g?.kind !== "dm" && (dmBlock.length || S.requests.length)}
+  {#if !S.isMobile && strip && g?.kind !== "dm" && (dmBlock.length || S.requests.length || S.contactRequests.length)}
     <div class="unread-block" aria-label="Unread messages" role="group">
       <div class="ub-head">Unread messages</div>
-      {#if S.requests.length}
+      {#if S.requests.length + S.contactRequests.length}
         <button class="ub-row" onclick={() => (S.modal = { kind: "requests" })}>
           <span class="ub-ic"><Icon name="members" size={14} /></span>
           <span class="ub-name">Message requests</span>
-          <Badge dot label="{S.requests.length} waiting" />
+          <Badge dot label="{S.requests.length + S.contactRequests.length} waiting" />
         </button>
       {/if}
       {#each dmBlock.slice(-3) as dm (dm.id)}

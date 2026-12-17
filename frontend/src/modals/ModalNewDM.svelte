@@ -68,6 +68,9 @@
     }
   }
 
+  // A contact link pasted into the search box opens as one.
+  const pastedContact = $derived(/CC1[A-Za-z0-9_-]{60,}/.exec(query)?.[0] || "");
+
   async function inviteByLink() {
     try {
       const code = await api.newDMInvite();
@@ -79,7 +82,12 @@
 </script>
 
 <Modal title="New message" {onClose}>
-  <input class="search" bind:value={query} placeholder="Search contacts…" autofocus={!S.isMobile} />
+  <input class="search" bind:value={query} placeholder="Search contacts, or paste a contact link" autofocus={!S.isMobile} />
+  {#if pastedContact}
+    <button class="link open-contact" onclick={() => (S.modal = { kind: "contactOpen", code: pastedContact })}>
+      Open this contact link
+    </button>
+  {/if}
 
   {#if isGroup}
     <p class="hint muted">
@@ -129,7 +137,10 @@
   </div>
 
   <div class="foot">
-    <button class="link" onclick={inviteByLink}>Invite by link…</button>
+    <span class="ways">
+      <button class="link" onclick={() => (S.modal = { kind: "contactLink" })}>Your contact link</button>
+      <button class="link" onclick={inviteByLink}>Invite by link…</button>
+    </span>
     <button class="primary" disabled={!canCreate} onclick={create}>
       {picked.size >= 2 ? "Create group" : "Message"}
     </button>
@@ -137,6 +148,13 @@
 </Modal>
 
 <style>
+  .ways {
+    display: flex;
+    gap: var(--sp-4);
+  }
+  .open-contact {
+    margin-top: var(--sp-2);
+  }
   .search {
     font-size: var(--fs-ui);
   }

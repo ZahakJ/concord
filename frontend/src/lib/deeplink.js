@@ -68,6 +68,14 @@ function handleURL(url) {
     return;
   }
 
+  // A contact link (docs/CONTACT-LINKS.md). Opening one shows whose it is
+  // and sends nothing; the request takes its own press.
+  const contact = contactCodeFromURL(u);
+  if (contact) {
+    openContactCode(contact);
+    return;
+  }
+
   // A personal invite (PERSONAL-INVITES 4.3). Opening one does nothing a
   // person did not choose: it fills in the Join dialog, and joining, then
   // linking, each take their own press.
@@ -115,6 +123,20 @@ export function openJoinCode(code) {
   else S.pendingJoinCode = code;
 }
 
+// contactCodeFromURL is the CC1 code of a concord://contact link, or "".
+export function contactCodeFromURL(url) {
+  const m = /^concord:\/\/contact\?(?:.*&)?c=(CC1[A-Za-z0-9_-]{60,1197})(?:[&#]|$)/i.exec((url || "").trim());
+  return m ? m[1] : "";
+}
+
+// openContactCode shows a contact link's preview, never over a dialog that is
+// open: it waits behind it, like a personal invite.
+export function openContactCode(code) {
+  if (!code) return;
+  if (S.ready && !S.modal) S.modal = { kind: "contactOpen", code };
+  else S.pendingContactCode = code;
+}
+
 // takeHeldJoin asks the core for a join link the operating system handed
 // it (the desktop's scheme handler, main_web.go), once.
 export async function takeHeldJoin() {
@@ -122,6 +144,11 @@ export async function takeHeldJoin() {
     openJoinCode(await api.takeJoinCode());
   } catch {
     /* an older core, or not answering yet */
+  }
+  try {
+    openContactCode(await api.takeContactCode());
+  } catch {
+    /* an older core */
   }
 }
 

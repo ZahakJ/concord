@@ -8,7 +8,7 @@
   import RailShell from "./RailShell.svelte";
   import Icon from "../Icon.svelte";
   import Avatar from "../Avatar.svelte";
-  import { S, flash, acceptRequest, declineRequest, nameFor } from "../lib/state.svelte.js";
+  import { S, flash, acceptRequest, declineRequest, acceptContact, declineContact, nameFor } from "../lib/state.svelte.js";
 
   let { onClose } = $props();
   let busy = $state("");
@@ -34,6 +34,33 @@
     }
   }
 
+  // Contact requests (docs/CONTACT-LINKS.md): someone used one of your
+  // contact links. The name is the one they gave themselves; the safety
+  // number is the only thing that says who they are.
+  let openNote = $state("");
+  async function acceptC(r) {
+    busy = r.nonce;
+    try {
+      await acceptContact(r.nonce);
+      flash(`Accepted. The conversation opens when ${r.name || "they"} next come online.`, "success");
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = "";
+    }
+  }
+  async function declineC(r, block) {
+    busy = r.nonce;
+    try {
+      await declineContact(r.nonce, block);
+      flash(block ? "Blocked" : "Request deleted", "success");
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = "";
+    }
+  }
+
   async function decline(r, block) {
     busy = r.from;
     try {
@@ -48,7 +75,36 @@
 </script>
 
 <RailShell title="Message requests" {onClose}>
-  {#if S.requests.length === 0}
+  {#if S.contactRequests.length}
+    <section class="contacts" aria-label="Contact requests">
+      <h4 class="ch">Through your contact link</h4>
+      {#each S.contactRequests as r (r.nonce)}
+        <div class="crow" data-testid="contact-request">
+          <div class="cwho">
+            <span class="cname">{r.name || "No name given"}</span>
+            <span class="cself">their own name{r.nameClash ? " — the same as someone you know" : ""}</span>
+            <span class="cfpr" title="Safety number">{r.from}</span>
+            <span class="cvia">via {r.label || "your link"}</span>
+          </div>
+          {#if r.note}
+            {#if openNote === r.nonce}
+              <p class="cnote">{r.note}</p>
+            {:else}
+              <button class="link cshow" onclick={() => (openNote = r.nonce)}>Show their note</button>
+            {/if}
+          {/if}
+          <div class="cacts">
+            <button class="link" disabled={busy === r.nonce} onclick={() => declineC(r, false)}>Delete</button>
+            <button class="link danger" disabled={busy === r.nonce} onclick={() => declineC(r, true)}>Block</button>
+            <button class="primary" disabled={busy === r.nonce} onclick={() => acceptC(r)}>Accept</button>
+          </div>
+        </div>
+      {/each}
+    </section>
+  {/if}
+  {#if S.requests.length === 0 && S.contactRequests.length}
+    <!-- Only contact requests: nothing more to say. -->
+  {:else if S.requests.length === 0}
     <EmptyState
       compact
       icon="user"
@@ -99,6 +155,66 @@
 </RailShell>
 
 <style>
+  .contacts {
+    margin-bottom: var(--sp-5);
+  }
+  .ch {
+    margin: 0 0 var(--sp-2);
+    font-size: var(--fs-compact);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .crow {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--border);
+  }
+  .cwho {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px var(--sp-2);
+  }
+  .cname {
+    font-size: var(--fs-ui);
+    font-weight: 650;
+  }
+  .cself,
+  .cvia {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .cself {
+    font-style: italic;
+  }
+  .cfpr {
+    flex-basis: 100%;
+    font-family: var(--mono-font);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .cnote {
+    margin: 0;
+    font-size: var(--fs-ui);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .cshow {
+    align-self: flex-start;
+    font-size: var(--fs-small);
+  }
+  .cacts {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--sp-4);
+  }
+  .cacts .danger {
+    color: var(--danger);
+  }
   .empty {
     font-size: var(--fs-ui);
     line-height: 1.5;

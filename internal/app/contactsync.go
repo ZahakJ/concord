@@ -317,7 +317,7 @@ func (s *Service) runContactLoop() {
 			return
 		case <-s.bgWakeCh():
 			force = true
-		case <-time.After(time.Minute):
+		case <-time.After(contactSweepTick):
 		}
 	}
 }

@@ -47,9 +47,16 @@ const (
 	contactMaxAlias       = 48
 	contactMaxAliases     = 2000
 	contactQuietAfter     = 24 * time.Hour
-	contactSweepEvery     = 10 * time.Minute
-	contactSweepQuiet     = time.Hour
 	contactReplyRetryLife = 14 * 24 * time.Hour
+)
+
+// The drain cadence: a live link's box every contactSweepEvery, hourly once
+// it has been quiet a day, checked every contactSweepTick. Variables only so
+// that the e2e build (contacthost_e2e.go) can run them in seconds.
+var (
+	contactSweepEvery = 10 * time.Minute
+	contactSweepQuiet = time.Hour
+	contactSweepTick  = time.Minute
 )
 
 type contactLinkRec struct {

@@ -106,7 +106,7 @@
   import { onRaiseGate } from "./lib/gateraise.js";
   import { fingerprintUsed } from "./lib/passnudge.js";
   import PassNudge from "./PassNudge.svelte";
-  import { initDeepLinks, consumePendingChannel, openJoinCode } from "./lib/deeplink.js";
+  import { initDeepLinks, consumePendingChannel, openJoinCode, openContactCode } from "./lib/deeplink.js";
   import { closeSearch } from "./lib/search.js";
   import { armGuildSetup } from "./lib/setup.js";
   import { scaffoldTemplate } from "./lib/guildtemplates.js";
@@ -215,6 +215,8 @@
     nameAsk: () => import("./modals/ModalNameAsk.svelte"),
     blocked: () => import("./modals/ModalBlocked.svelte"),
     requests: () => import("./modals/ModalRequests.svelte"),
+    contactLink: () => import("./modals/ModalContactLink.svelte"),
+    contactOpen: () => import("./modals/ModalContactOpen.svelte"),
     events: () => import("./modals/ModalEvents.svelte"),
     myCalendar: () => import("./modals/ModalMyCalendar.svelte"),
     storyCompose: () => import("./modals/ModalStoryCompose.svelte"),
@@ -2441,6 +2443,13 @@
     S.pendingJoinCode = "";
     openJoinCode(code);
   });
+  // The same for a contact link.
+  $effect(() => {
+    if (!S.ready || S.modal || !S.pendingContactCode) return;
+    const code = S.pendingContactCode;
+    S.pendingContactCode = "";
+    openContactCode(code);
+  });
 
   // An account made from an invite asked no name, since the persona brings
   // one at the consent. If none came (the invite failed, the person answered
@@ -3164,6 +3173,10 @@
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "requests"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "contactLink"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "contactOpen"}
+      <ModalView code={S.modal.code} onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "events"}
       <!-- onJoinVoice: a voice-channel-located event's Join enters the call
            through the same lifecycle a sidebar click uses (knock included). -->

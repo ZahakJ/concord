@@ -289,6 +289,13 @@
     </div>
     <button class="link who-edit" onclick={() => openPanel("profile", "account")}>Edit profile</button>
   </div>
+  <!-- How people who share no guild with you can ask to talk with you. -->
+  <SettingRow
+    icon="link"
+    title="Your contact link"
+    sub="Let people ask to talk with you. Nothing opens until you accept."
+    onclick={() => openPanel("contactLink", "account")}
+  />
 
   <div class="desk-cols">
   <!-- KEEPING IT. The two things that decide whether this account survives the
