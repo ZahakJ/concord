@@ -53,6 +53,14 @@ assert.ok(steps.find((s) => s.id === "import").done);
 // A thread is not a second channel.
 assert.equal(setupSteps({ ...fresh, channels: [{ id: "c1" }, { id: "t", parent: "c1" }] })[1].done, false);
 assert.deepEqual(setupSteps(null), []);
+// The move shows on the card: an import sets the channels up, and the
+// import row says what happened.
+{
+  const moved = setupSteps(fresh, { imported: true, mirroring: "Benzene" });
+  assert.equal(moved[1].done, true);
+  assert.equal(moved[4].sub, "Mirroring Benzene");
+  assert.equal(setupProgress(moved).done, 1);
+}
 assert.deepEqual(setupProgress([]), { done: 0, total: 0, frac: 0 });
 
 console.log("setup: ok");

@@ -74,5 +74,5 @@ test("the owner ends the mirror and the guild reads as a plain guild", async ({ 
 
   step("the owner's channel list has no mirror line");
   await a.page.keyboard.press("Escape");
-  assert.equal(await a.page.locator(".bridge-row").count(), 0, "the owner's mirror line outlived the mirror");
+  assert.equal(await a.page.locator(".bridge-row, .ph-bridge").count(), 0, "the owner's mirror line outlived the mirror");
 });

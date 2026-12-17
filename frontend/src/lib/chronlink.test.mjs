@@ -188,6 +188,8 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
   const code = nextLine({ offer: "code", owner: "Avicenna", guild: "Benzene", bridgeOn: false });
   ok(/code/.test(code) && /Benzene on Discord/.test(code) && /Avicenna then confirms/.test(code), `a member's next line: ${code}`);
   const mirror = nextLine({ offer: "code", owner: "Avicenna", guild: "Benzene", bridgeOn: true });
+  const over = nextLine({ offer: "code", owner: "Avicenna", guild: "Benzene", bridgeOn: false, ended: true });
+  ok(!/Discord|Post/.test(over) && /Send it to Avicenna/.test(over), `after the end, no post in Discord: ${over}`);
   ok(/mirror checks who posted it/.test(mirror), `with the mirror: ${mirror}`);
   for (const l of [self, code, mirror]) ok(!/server|verified/i.test(l), `no server, no verified: ${l}`);
 }

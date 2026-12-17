@@ -115,7 +115,7 @@
       await api.chronicleLinkClaim(S.activeGuildId, S.chronicle?.id || "", picked.index, "");
       await refreshChronLinks();
       step = "card";
-      flash("Request sent. Post the line it shows in Discord.", "success");
+      flash(`Asked ${ownerName}. Your code is on the card.`, "success");
     } catch (e) {
       err = e?.message || String(e);
     } finally {
@@ -187,17 +187,15 @@
         <strong>{picked.name}</strong>
       </div>
       <p class="consent" data-testid="claim-consent">
-        Ask <strong>{ownerName}</strong> to link you to the messages <strong>{picked.name}</strong> wrote in
-        {g?.name || "this guild"} before the move. Once confirmed, they{bridgeOn ? ", and what this Discord account posts from now on," : ""}
-        show your name and picture, with the old name one tap away. Members will see the link and that {ownerName} confirmed it.
-        Your profile does not change, and you can withdraw at any time.
+        Ask <strong>{ownerName}</strong> to link you to what <strong>{picked.name}</strong> wrote in {g?.name || "this guild"}
+        before the move. Once confirmed, those messages{bridgeOn ? ", and what that Discord account posts from now on," : ""} show
+        your name and picture. Your profile does not change, and you can withdraw at any time.
       </p>
       <p class="published" data-testid="claim-published">
-        Once linked, every member will see the Discord username and user id the export recorded for {picked.name}. {ownerName} may also
-        attach the full-size picture the export holds for {picked.name}, which you could then choose to use as your own; your
-        profile never changes unless you do.
+        Every member will see the link, that {ownerName} confirmed it, and the Discord username and user id the export recorded
+        for {picked.name}. {ownerName} may also share the old picture, which you can choose to use.
       </p>
-      <p class="hint" data-testid="claim-next">{nextLine({ offer: "code", owner: ownerName, guild: g?.name || "", bridgeOn })}</p>
+      <p class="hint" data-testid="claim-next">{nextLine({ offer: "code", owner: ownerName, guild: g?.name || "", bridgeOn, ended: S.bridge?.policy?.state === "off" })}</p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
       <div class="actions">
         <button type="button" class="ghost" onclick={() => (start.step === "claim" ? onClose() : (step = "card"))}>Cancel</button>

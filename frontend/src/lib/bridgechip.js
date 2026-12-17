@@ -177,24 +177,28 @@ function line(policy, room, status, channelId, nowMs, ownerName) {
 
 // mirrorOnlyNote is the line that replaces the composer in a channel that
 // is mirrored from Discord and not open to posting here, or "". A channel
-// whose mirror ended is an ordinary channel again. The owner may always post
-// in it (the core's mirror-only rule lets the owner through); while the
-// mirror is paused he keeps his composer, since nothing from Discord is
-// arriving to interleave with what he writes.
+// whose mirror ended is an ordinary channel again. The owner always keeps
+// his composer, live or paused: the core's mirror-only rule lets the owner
+// through (mirrorOnlyRefuses), and a composer that came and went with the
+// pause, saying nothing, read as broken (walkthrough 023–027, 046–050).
 export function mirrorOnlyNote(policy, channelId, isOwner = false) {
   const room = roomOf(policy, channelId);
-  if (!room || room.mode !== "mirror" || room.local || policy.state === "off") return "";
-  if (policy.state === "paused") return isOwner ? "" : "The conversation is still on Discord. This copy is paused.";
+  if (!room || room.mode !== "mirror" || room.local || policy.state === "off" || isOwner) return "";
+  if (policy.state === "paused") return "The conversation is still on Discord. This copy is paused.";
   return "The conversation is still on Discord. This is a live copy.";
 }
 
-// pausedOwnerNote is the owner's placeholder in a mirror-only channel while
-// the mirror is paused, or "": what he writes is not sent to Discord.
-export function pausedOwnerNote(policy, channelId, channelName, isOwner) {
+// ownerMirrorNote is the owner's placeholder in a mirror-only channel while
+// the mirror runs or is paused, or "": what he writes stays here and is not
+// sent to Discord. Short on a phone, where the long form was cut mid-word
+// ("Message #general · not s", walkthrough 048).
+export function ownerMirrorNote(policy, channelId, channelName, isOwner, { short = false } = {}) {
   const room = roomOf(policy, channelId);
-  if (!isOwner || !room || room.mode !== "mirror" || room.local || policy.state !== "paused") return "";
-  return `Message #${channelName} · not sent to Discord`;
+  if (!isOwner || !room || room.mode !== "mirror" || room.local || policy.state === "off") return "";
+  return short ? `#${channelName} · stays here` : `Message #${channelName} · not sent to Discord`;
 }
+// pausedOwnerNote is the old name of ownerMirrorNote.
+export const pausedOwnerNote = ownerMirrorNote;
 
 // twoWayNote is the composer's placeholder in a channel whose posts are also
 // sent to Discord (MIGRATION-DISCORD 2.18), or "". One of the places a member

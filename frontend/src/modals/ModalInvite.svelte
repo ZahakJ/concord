@@ -274,9 +274,12 @@
     justify-content: center;
     gap: 6px;
   }
-  .ok {
-    background: var(--ok);
-    color: var(--ok-fg);
+  /* Copied: the check and the word say it; the button keeps its own colour.
+     --ok is the theme's ink, and on the dark theme that flashed a cream
+     slab (walkthrough 068). */
+  .primary.ok {
+    background: var(--accent);
+    color: var(--accent-fg);
   }
   .add-list {
     display: flex;

@@ -304,7 +304,7 @@
     <h2>Make a bot</h2>
     <ol class="cards">
       <li>
-        <span class="num">1</span>
+        <span class="num" aria-hidden="true"></span>
         <div class="body">
           <b>Create an application</b>
           <span>Choose <i>New Application</i> and give it any name, such as <i>Concord Bridge</i>.</span>
@@ -312,7 +312,7 @@
         <a class="btn" href={PORTAL} target="_blank" rel="noreferrer">Open Discord <Icon name="forward" size={12} /></a>
       </li>
       <li class:warn={probe && !probe.content}>
-        <span class="num">2</span>
+        <span class="num" aria-hidden="true"></span>
         <div class="body">
           <b>Turn on Message Content Intent</b>
           <span>On the application's <i>Bot</i> page, switch it on and save. Without it, messages arrive empty.</span>
@@ -322,7 +322,7 @@
         {/if}
       </li>
       <li class:ok={!!probe}>
-        <span class="num">{#if probe}<Icon name="check" size={13} />{:else}3{/if}</span>
+        <span class="num" aria-hidden="true">{#if probe}<Icon name="check" size={13} />{/if}</span>
         <div class="body">
           <b>Paste the token</b>
           <span>On the same page choose <i>Reset Token</i>, then copy it.</span>
@@ -368,7 +368,11 @@
   {:else if step === "server"}
     <h2>Add it to your server</h2>
     <p class="lede">Discord asks which server. Choose yours and approve. The bot can only see channels and read their history.</p>
-    <a class="btn primary wide" href={probe?.invite} target="_blank" rel="noreferrer">Add to Discord <Icon name="forward" size={13} /></a>
+    <!-- The way in until the bot is in a server; once one is there to pick,
+         Continue is the next thing and this steps back to a quiet link. -->
+    {#if !probe?.servers?.length}
+      <a class="btn primary wide" href={probe?.invite} target="_blank" rel="noreferrer">Add to Discord <Icon name="forward" size={13} /></a>
+    {/if}
     {#if probe?.servers?.length}
       <ul class="servers" role="radiogroup" aria-label="Server">
         {#each probe.servers as s (s.id)}
@@ -381,6 +385,7 @@
           </li>
         {/each}
       </ul>
+      <p class="say muted">Not listed? <a class="quiet-a" href={probe?.invite} target="_blank" rel="noreferrer">Add it to another server <Icon name="forward" size={12} /></a></p>
     {:else}
       <p class="say"><span class="spin" aria-hidden="true"></span>Waiting for the bot to join…</p>
     {/if}
@@ -393,7 +398,7 @@
     <h2>Set it up on that machine</h2>
     <ol class="cards">
       <li>
-        <span class="num">1</span>
+        <span class="num" aria-hidden="true"></span>
         <div class="body">
           <b>Make a bot</b>
           <span>Create an application, turn on <i>Message Content Intent</i> on its Bot page, add it to your server, and copy its token.</span>
@@ -401,7 +406,7 @@
         <a class="btn" href={PORTAL} target="_blank" rel="noreferrer">Open Discord <Icon name="forward" size={12} /></a>
       </li>
       <li>
-        <span class="num">2</span>
+        <span class="num" aria-hidden="true"></span>
         <div class="body">
           <b>Run this there</b>
           <span>It asks for a passphrase and the token, and joins this guild.</span>
@@ -409,7 +414,7 @@
         </div>
       </li>
       <li>
-        <span class="num">3</span>
+        <span class="num" aria-hidden="true"></span>
         <div class="body">
           <b>Paste the line it prints</b>
           <input class="token" spellcheck="false" placeholder="concord-bridge:…" aria-label="The line the bridge printed" bind:value={line} />
@@ -641,21 +646,34 @@
   .cards li:last-child {
     border-bottom: none;
   }
+  .quiet-a {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--accent-hover);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .quiet-a:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  /* A ring, not a second number: the steps above already count (walkthrough
+     013, "1 Bot" over a card numbered 1). Done, it holds a check. */
   .num {
     flex: none;
     display: grid;
     place-items: center;
-    width: 26px;
-    height: 26px;
+    width: 16px;
+    height: 16px;
+    margin: 3px 5px 0;
     border-radius: 50%;
-    font-weight: 700;
-    font-size: var(--fs-ui);
     color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
   }
   .cards li.ok .num {
     color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 16%, transparent);
+    box-shadow: none;
   }
   .cards li.warn .num {
     color: var(--warn-text);

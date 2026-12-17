@@ -32,7 +32,7 @@
   <span class="ic" aria-hidden="true"><Icon name={icon} size={16} /></span>
   <span class="txt">{@render children?.()}</span>
   {#if action}
-    <button type="button" class="primary sm act" onclick={onAction}>{action}</button>
+    <button type="button" class="act" class:primary={floating} class:sm={floating} class:word={!floating} onclick={onAction}>{action}</button>
   {/if}
   {#if onDismiss}
     <button type="button" class="iconbtn x" aria-label={dismissLabel} title={dismissLabel} onclick={onDismiss}>
@@ -52,13 +52,35 @@
     align-items: center;
     gap: 6px 10px;
     min-height: 40px;
-    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
-    border-radius: var(--radius-md);
-    background: var(--bg-3);
+    padding: var(--sp-2) var(--sp-1) var(--sp-2) var(--sp-3);
     color: var(--text);
     font-size: var(--fs-compact);
+    /* In a list it is a few words on a hairline, not a box (the owner's
+       taste: calm, typographic, container-light). */
+    border-bottom: 1px solid var(--hairline);
+  }
+  .act.word {
+    all: unset;
+    flex: none;
+    order: 3;
+    margin-left: auto;
+    cursor: pointer;
+    color: var(--accent-hover);
+    font-weight: 600;
+    font-size: var(--fs-compact);
+  }
+  .act.word:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .act.word:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 2px;
   }
   .nudge.floating {
+    border-bottom: 0;
+    border-radius: var(--radius-md);
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     box-shadow: var(--shadow-pop);

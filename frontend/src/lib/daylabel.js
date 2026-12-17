@@ -10,8 +10,11 @@ import { numLocale } from "./numerals.js";
 const DAY = 86400000;
 
 // dayLabel(day, now, locale): `day` is anything Date accepts (the feed passes
-// Date#toDateString keys); `now` is injectable for tests.
-export function dayLabel(day, now = new Date(), locale = numLocale()) {
+// Date#toDateString keys); `now` is injectable for tests. The date is
+// written as the rest of Concord writes one, "18 May 2021": the divider
+// alone followed the system's "May 18, 2021", and a screen with the move
+// record or the seam on it carried two date formats (walkthrough 016).
+export function dayLabel(day, now = new Date(), locale = numLocale() || "en-GB") {
   const d = new Date(day);
   if (isNaN(d)) return "";
   const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();

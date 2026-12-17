@@ -119,6 +119,29 @@ func TestMoveRecord(t *testing.T) {
 		t.Fatalf("the second read: %v %+v", err, r2.Channels)
 	}
 
+	// People counts what the mirror brought over: a name that writes only
+	// in the old guild has its messages (walkthrough 038), and an exported
+	// name's mirrored rows add to its count.
+	pv, err := c.o.ChroniclePeople(mpGuild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newRow, aliceRow *PersonRow
+	for i := range pv.Names {
+		switch {
+		case pv.Names[i].Name == "Newcomer":
+			newRow = &pv.Names[i]
+		case pv.Names[i].Author == 0:
+			aliceRow = &pv.Names[i]
+		}
+	}
+	if newRow == nil || !newRow.Mirror || newRow.Messages != 3 {
+		t.Fatalf("the newcomer's count: %+v", newRow)
+	}
+	if aliceRow == nil || aliceRow.Messages < 2 {
+		t.Fatalf("Alice's count leaves out her mirrored rows: %+v", aliceRow)
+	}
+
 	// The end, dated before the rows: nothing they date later is counted.
 	off := time.Now().Add(-time.Hour).Unix()
 	pol := BridgePolicy{

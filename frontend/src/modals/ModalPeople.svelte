@@ -266,7 +266,7 @@
               {#if a.warnings?.length}<span class="faint">{a.warnings[0]}</span>{/if}
               <span class="acts">
                 <button type="button" class="text strong" disabled={busy || !!a.warnings?.length} onclick={() => link(row, a, a.mine ? "self" : a.checked ? "bot" : "word")}
-                  data-testid="people-link">{a.checked ? "Link" : "Link on my word"}</button>
+                  data-testid="people-link">{a.checked ? "Link" : "Link, I know it's them"}</button>
                 <button type="button" class="text" disabled={busy} onclick={() => decline(row, a)}>Decline</button>
               </span>
             </li>
@@ -284,7 +284,7 @@
             {:else if k === "link"}
               <button type="button" class="text strong" disabled={busy || !!a?.warnings?.length} onclick={() => link(row, a, "bot")} data-testid="people-link">Link</button>
             {:else if k === "linkWord"}
-              <button type="button" class="text strong" disabled={busy || !!a?.warnings?.length || pasteState === "ok"} onclick={() => link(row, a, "word")} data-testid="people-link">Link on my word</button>
+              <button type="button" class="text strong" disabled={busy || !!a?.warnings?.length || pasteState === "ok"} onclick={() => link(row, a, "word")} data-testid="people-link">Link, I know it's them</button>
             {:else if k === "decline"}
               <button type="button" class="text" disabled={busy} onclick={() => decline(row, a)} data-testid="people-decline">Decline</button>
             {:else if k === "self"}
@@ -294,6 +294,11 @@
             {/if}
           {/each}
         </div>
+        {#if sh.acts.includes("hold")}
+          <p class="quiet-line">Hold back keeps this name out of reach: nobody can ask for it until you release it.</p>
+        {:else if sh.acts.includes("release")}
+          <p class="quiet-line">Release lets members ask for this name again.</p>
+        {/if}
         {#if sh.acts.includes("linkPost")}
           <div class="paste">
             <label for="people-paste" class="faint">
@@ -335,6 +340,12 @@
     {@const m = P.modeSentence(view.mode)}
     <p class="mode" data-testid="people-mode">
       {m[0]}<button type="button" class="word" onclick={() => (modeAsk = !modeAsk)} aria-expanded={modeAsk}>{m[1]}</button>{m[2]}
+      <button type="button" class="text" onclick={() => (modeAsk = !modeAsk)} aria-expanded={modeAsk} data-testid="people-mode-change">Change</button>
+    </p>
+    <p class="quiet-line">
+      {view.mode === "handed"
+        ? "Nobody can ask for an old name: you link each one yourself."
+        : "A member can ask to be linked to an old name, and you say yes or no."}
     </p>
     {#if modeAsk}
       <p class="confirm">
@@ -385,15 +396,20 @@
     <div class="head">
       <h4>Everyone <span class="faint">{P.count(names.length, locale)}</span></h4>
       <input class="find" type="search" bind:value={q} placeholder="Find a name" aria-label="Find a name" />
-      <button type="button" class="text" onclick={() => ((selecting = !selecting), (picked = {}))} data-testid="people-select">{selecting ? "Done" : "Select"}</button>
+      <button type="button" class="text" onclick={() => ((selecting = !selecting), (picked = {}))} data-testid="people-select"
+        title="Pick several names to hold back or release together">{selecting ? "Done" : "Select"}</button>
     </div>
+    {#if selecting}
+      <p class="quiet-line">Pick names, then hold them back (nobody can ask for them) or release them together.</p>
+    {/if}
     {#if view.noIds}
       <p class="faint">{plural(view.noIds, "name")} {view.noIds === 1 ? "has" : "have"} no id yet, so {view.noIds === 1 ? "it" : "they"} cannot be held back or released.</p>
     {/if}
     <div class="cols" aria-hidden="true">
       <span class="c-name">Name</span>
       <span class="n">Messages</span>
-      <span class="ph"></span>
+      <span class="st">State</span>
+      <span class="ph">Linked to</span>
     </div>
     <div class="list" bind:this={listEl} style:height="{shown.length * ROW}px" data-testid="people-list">
       {#each drawn as r, k (r.author)}
@@ -403,7 +419,8 @@
           {@render face(r, 28)}
           <span class="nm">{r.name}</span>
           <span class="n faint">{P.count(r.messages, locale)}</span>
-          <span class="ph faint">{P.phrase(r)}</span>
+          <span class="st faint" title={P.phraseTip(r)}>{P.stateWord(r)}</span>
+          <span class="ph faint" title={P.phraseTip(r)}>{P.linkedTo(r)}</span>
         </button>
       {/each}
     </div>
@@ -446,6 +463,12 @@
     margin: 0;
     color: var(--danger-text);
     font-size: var(--fs-small);
+  }
+  .quiet-line {
+    margin: 0;
+    color: var(--text-faint);
+    font-size: var(--fs-small);
+    line-height: 1.5;
   }
   .mode {
     margin: 0;
@@ -557,6 +580,11 @@
   .ph {
     flex: none;
     min-width: 5.5em;
+    text-align: end;
+  }
+  .st {
+    flex: none;
+    min-width: 3.5em;
     text-align: end;
   }
   /* The column's name over its numbers, on every width. */

@@ -1,5 +1,6 @@
 // Run with: node lib/chronicle.test.mjs
 import {
+  archiveEndsEarly,
   fmtBytes,
   fmtCount,
   rangeLabel,
@@ -227,11 +228,14 @@ const lines = resultLines({
   manifestBytes: 12000,
 });
 ok(lines[0].startsWith("1,880 messages imported"), "the count leads");
-ok(lines.some((l) => l.includes("2 channels matched") && l.includes("2 created")), `structural matches add up: ${lines[1]}`);
+ok(lines.some((l) => l === "Into 2 new channels"), `structural matches add up: ${lines[1]}`);
 ok(!lines.some((l) => l.includes("custom emoji")), "a zero is not printed as a line");
 ok(lines.some((l) => l.includes("left out by the policy")), "what the policy dropped is reported");
 ok(resultLines(null).length === 0, "no result, no lines");
-ok(resultLines({ imported: 3, chunks: 1, chunkBytes: 10, manifestBytes: 0 }).some((l) => l.startsWith("1 page ·")), "one page is singular");
+ok(resultLines({ imported: 3, chunks: 1, chunkBytes: 10, manifestBytes: 0 }).some((l) => /of history on each member's device$/.test(l)), "the size, in plain words");
+ok(resultLines({ imported: 3, chunks: 1, chunkBytes: 4000, manifestBytes: 0 }, 5000).some((l) => /the estimate was about 5/.test(l)), "a size unlike the estimate says so");
+ok(!resultLines({ imported: 3, chunks: 1, chunkBytes: 4000, manifestBytes: 0 }, 4000).some((l) => /estimate/.test(l)), "and one like it does not");
+ok(resultLines({ imported: 3, channelsReused: 1, channels: 1 })[1] === "Into 1 existing channel", "one existing channel, said once");
 ok(
   resultLines({ imported: 300, skippedDuplicates: 100, chunks: 1 }).some((l) => l.startsWith("100 repeated in more than one file")),
   "duplicates folded together are reported",
@@ -274,9 +278,9 @@ ok(
     manifestBytes: 0,
   });
   ok(
-    split[1].includes("4 channels matched") &&
-      split[1].includes("2 created") &&
-      split[1].includes("2 already existed") &&
+    split[1].includes("Into 4 channels") &&
+      split[1].includes("2 new") &&
+      split[1].includes("2 existing") &&
       split[1].includes("1 received no messages"),
     `created+reused is the match count, not a parenthetical that disagrees: ${split[1]}`,
   );
@@ -356,6 +360,16 @@ ok(
   ok(/links/.test(replaceNotice(known, "Benzene", "1000")), "links are promised when the ids agree");
   ok(!/links/.test(replaceNotice(arc, "Benzene")), "and not when the server is not known");
   ok(/empty of it/.test(replaceNotice(known, "Benzene", "2000")), "another server keeps the warning");
+}
+
+// An archive read that ends short of the channel's last message is a gap,
+// never a seamless join to today (walkthrough 071).
+{
+  const chan = { lastNano: 1647000000000000000 };
+  ok(archiveEndsEarly([{ nano: 1621300000000000000 }], chan), "May 2021 against March 2022 is a gap");
+  ok(!archiveEndsEarly([{ nano: 1647000000000000000 - 300 }], chan), "JSON rounding is not a gap");
+  ok(!archiveEndsEarly([], chan), "nothing read is not a gap");
+  ok(!archiveEndsEarly([{ nano: 1 }], {}), "an index without a last time is not a gap");
 }
 
 console.log(fails ? `chronicle.js: ${fails} FAILED` : "chronicle.js: all tests passed");

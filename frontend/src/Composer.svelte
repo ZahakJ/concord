@@ -15,7 +15,7 @@
   import { applyFormat as formatField, chordFor, isFormatBarChord, replaceRange } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
   import { setPostLocked } from "./lib/postactions.svelte.js";
-  import { mirrorOnlyNote, twoWayNote, pausedOwnerNote } from "./lib/bridgechip.js";
+  import { mirrorOnlyNote, twoWayNote, ownerMirrorNote } from "./lib/bridgechip.js";
   import { mayCreatePanel } from "./lib/panels.js";
   import { sendText as outSendText, sendAttachment as outSendAttachment, sendAlbum as outSendAlbum } from "./lib/outbox.svelte.js";
   import { ALBUM_MAX } from "./lib/album.js";
@@ -176,8 +176,9 @@
     // Words written here also go to the old guild, outside encryption: the
     // box says so for as long as it is true (MIGRATION-DISCORD 2.18).
     const twoWay = S.bridge ? twoWayNote(S.bridge.policy, ch.id, ch.name) : "";
-    // The owner writing in a paused mirror-only channel: it stays here, unsent.
-    const paused = S.bridge ? pausedOwnerNote(S.bridge.policy, ch.id, ch.name, !!g?.isOwner) : "";
+    // The owner writing in a mirror-only channel, live or paused: it stays
+    // here, unsent. The short form on a phone, where the long one was cut.
+    const paused = S.bridge ? ownerMirrorNote(S.bridge.policy, ch.id, ch.name, !!g?.isOwner, { short: S.isMobile }) : "";
     return twoWay || paused || `Message #${ch.name}`;
   });
 
@@ -3842,11 +3843,11 @@
     align-items: center;
     justify-content: center;
     gap: var(--sp-2);
+    /* One calm line over a hairline, where the composer would be: no box,
+       no dashes, the same height so the feed does not jump. */
     margin: 0 var(--sp-4) var(--sp-4);
     padding: var(--sp-3) var(--sp-4);
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--bg-2);
+    border-top: 1px solid var(--hairline);
     color: var(--text-muted);
     font-size: var(--fs-compact);
     text-align: center;

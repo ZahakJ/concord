@@ -15,7 +15,7 @@
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
   import { barRows } from "../lib/widgets.js";
-  import { spanLine, renameSteps, moreUnclaimed, count, day, timeline, placeTimeline, broughtLine, memberRoles } from "../lib/moverecord.js";
+  import { spanLine, renameSteps, moreUnclaimed, count, day, timeline, placeTimeline, broughtLine, memberRoles, foldRenames } from "../lib/moverecord.js";
 
   // lead: the record is the page's first thing (after the end), with no
   // rule above it.
@@ -54,6 +54,7 @@
   const frac = (v) => barRows([{ l: "", v: v || 0 }], top, 0.01).rows[0]?.f || 0;
   const brought = $derived(rec ? broughtLine(rec.channels) : "");
   const rolesOf = (fpr) => memberRoles(memberByFpr(fpr)?.roleIds, S.roles).slice(0, 3);
+  const folded = $derived(rec ? foldRenames(rec) : { faces: [], renames: [] });
 </script>
 
 {#snippet roleList(roles)}
@@ -66,8 +67,9 @@
 
 <section class="record" class:lead data-move-record aria-labelledby="move-record-title">
   <div class="title">
-    <h3 id="move-record-title">Move record</h3>
-    {#if rec?.space}<span class="from">from {rec.space}</span>{/if}
+    <!-- Leading the page (after the end) the page's own title says it. -->
+    <h3 id="move-record-title" class:sr-only={lead}>Move record</h3>
+    {#if rec?.space}<span class="from">{lead ? "From" : "from"} {rec.space}</span>{/if}
   </div>
   {#if err}
     <p class="note">Couldn't count it: {err}</p>
@@ -146,12 +148,12 @@
     {#if rec.unclaimed}
       <div class="head"><h4>Not linked</h4><span class="sum">{count(rec.unclaimed, "name")}</span></div>
       <ul class="faces" data-unclaimed>
-        {#each rec.unclaimedTop as n, i (i)}
+        {#each folded.faces as n, i (i)}
           <li>
             <button class="face" disabled={n.author < 0} onclick={() => openCard(n)} title={n.author < 0 ? "Not in the table yet" : `Open ${n.name}'s card`}>
               <span class="grey"><Avatar name={n.name} image={n.avatar || ""} color={tintFor(n.name)} size={24} /></span>
-              <span class="fn">{n.name}</span>
-              {#if n.messages}<span class="fc">{n.messages.toLocaleString("en-US")}</span>{/if}
+              <span class="fn">{n.name}{#if n.now}<span class="fc">{` now ${n.now}`}</span>{/if}</span>
+              {#if n.messages}<span class="fc">· {count(n.messages, "message")} mirrored</span>{/if}
             </button>
           </li>
         {/each}
@@ -163,10 +165,10 @@
       {/if}
     {/if}
 
-    {#if rec.renames.length}
+    {#if folded.renames.length}
       <div class="head"><h4>Name changes</h4></div>
       <ul class="rows">
-        {#each rec.renames as r, i (i)}
+        {#each folded.renames as r, i (i)}
           {@const last = r.names[r.names.length - 1]}
           <li class="rename" data-rename>
             <Avatar name={last.name} image={r.avatar || ""} color={tintFor(last.name)} size={24} />
@@ -180,7 +182,7 @@
           </li>
         {/each}
       </ul>
-      {#if rec.renames.some((r) => r.names.some((n) => n.at))}<p class="note">Dates are when this device saw the change.</p>{/if}
+      {#if folded.renames.some((r) => r.names.some((n) => n.at))}<p class="note">Dates are when this device saw the change.</p>{/if}
     {/if}
   {/if}
 </section>

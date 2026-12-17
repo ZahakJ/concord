@@ -169,6 +169,13 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 			}
 		}
 	}
+	// What the mirror brought over, by persona: a name that writes only in
+	// the old guild (Sara, walkthrough 038) has no count in the export, and
+	// an exported name keeps writing there. Both count here.
+	var mirrored map[string]int
+	if rec, err := s.MoveRecord(guildID); err == nil {
+		mirrored = rec.perPid
+	}
 	for i, a := range m.Authors {
 		pid := v.pid(i)
 		r := PersonRow{Author: i, Name: a.Name, HasID: pid != "", Mirror: i >= n, Twin: twin[i]}
@@ -181,6 +188,9 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 		}
 		if e, ok := amap.author(i); ok && i < n {
 			r.Messages, r.First, r.Bot = e.Messages, e.First, e.Bot
+		}
+		for _, p := range aliases[i] {
+			r.Messages += int64(mirrored[p])
 		}
 		if !r.Bot && len(aliases[i]) > 0 && s.botPersonaAuthor(guildID, aliases, i) {
 			r.Bot = true

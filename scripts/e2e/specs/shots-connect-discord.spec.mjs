@@ -161,7 +161,7 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
     }),
   );
   await a.reload();
-  await a.openChannel("organic", "Benzene", { readOnly: true });
+  await a.openChannel("organic", "Benzene");
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
   await dlg.getByRole("button", { name: /^Discord(?! history)/ }).first().click();
   await dlg.getByText("Runs on this computer").waitFor({ timeout: 30000 });
@@ -175,6 +175,6 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await b.reload();
   await b.openChannel("organic", "Benzene", { readOnly: true });
   await b.page.locator("[data-place-head]").getByRole("button", { name: "Guild options" }).first().waitFor();
-  assert.equal(await b.page.locator(".bridge-row").count(), 0, "a member was shown the mirror's line");
+  assert.equal(await b.page.locator(".bridge-row, .ph-bridge").count(), 0, "a member was shown the mirror's line");
   assert.equal(await b.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).count(), 0, "a member was offered guild settings");
 });

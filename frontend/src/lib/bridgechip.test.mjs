@@ -85,7 +85,7 @@ assert.equal(mirrorEnded(null), false);
 assert.equal(mirrorOnlyNote(policy(), "c1"), "The conversation is still on Discord. This is a live copy.");
 assert.equal(mirrorOnlyNote(policy({ state: "paused" }), "c1"), "The conversation is still on Discord. This copy is paused.", "paused is still read-only, and says paused");
 assert.equal(mirrorOnlyNote(policy({ state: "paused" }), "c1", true), "", "the owner keeps his composer while paused");
-assert.equal(mirrorOnlyNote(policy(), "c1", true), "The conversation is still on Discord. This is a live copy.", "but not while it runs");
+assert.equal(mirrorOnlyNote(policy(), "c1", true), "", "and while it runs: the core lets the owner post");
 assert.equal(twoWayNote(policy(), "c2", "general"), "Message #general · also sent to Discord, outside encryption");
 assert.equal(twoWayNote(policy(), "c1", "general"), "", "a read-only copy takes no posts");
 assert.equal(twoWayNote(policy({ state: "off" }), "c2", "general"), "");
@@ -152,7 +152,9 @@ assert.equal(stateLine(policy({ state: "off", offAt: 1 }), status(0), now), null
   const { pausedOwnerNote } = await import("./bridgechip.js");
   assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c1", "general", true), "Message #general · not sent to Discord");
   assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c1", "general", false), "");
-  assert.equal(pausedOwnerNote(policy(), "c1", "general", true), "");
+  assert.equal(pausedOwnerNote(policy(), "c1", "general", true), "Message #general · not sent to Discord", "live too: the same composer, the same words");
+  assert.equal(pausedOwnerNote(policy(), "c1", "general", true, { short: true }), "#general · stays here", "a phone's short form fits");
+  assert.equal(pausedOwnerNote(policy({ state: "off" }), "c1", "general", true), "", "an ended mirror is an ordinary channel");
   assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c2", "general", true), "", "two-way says its own");
 }
 

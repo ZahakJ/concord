@@ -108,15 +108,28 @@ export function setupSteps(g, facts = {}) {
   const topLevel = (g.channels || []).filter((c) => !c.parent).length;
   return [
     { id: "face", label: "Icon and name", sub: "What everyone sees in their rail", icon: "image", done: !!g.icon },
-    { id: "channels", label: "Channels", sub: "Add rooms, or use a template", icon: "hash", done: topLevel > 1 },
+    // An import brings its channels: matched or made, they are set up
+    // (walkthrough 001–007: "0 of 4" with the import ticked).
+    {
+      id: "channels",
+      label: "Channels",
+      sub: facts.imported ? "Brought over with the history" : "Add channels, or use a template",
+      icon: "hash",
+      done: topLevel > 1 || !!facts.imported,
+    },
     { id: "roles", label: "Roles", sub: "Who can do what", icon: "spark", done: (facts.roles || 0) > 0 },
     { id: "invite", label: "Invite people", sub: "Send people a code", icon: "personPlus", done: !!facts.invited },
     {
       id: "import",
       label: "Import from Discord",
-      sub: "Bring a Discord guild's history with you",
+      // Says what the move has done, not what it could do.
+      sub: facts.mirroring
+        ? `Mirroring ${facts.mirroring}`
+        : facts.imported
+          ? "History brought over"
+          : "Bring a Discord guild's history with you",
       icon: "download",
-      done: !!facts.imported,
+      done: !!facts.imported || !!facts.mirroring,
       optional: true,
     },
   ];

@@ -71,7 +71,7 @@ test("the live chip follows the bridge's status and the owner's pause", async ({
     timeout: 60000,
     message: "the header to say the copy is catching up",
   });
-  assert.equal(await b.page.locator(".bridge-row").count(), 0, "the channel list's mirror row is the owner's");
+  assert.equal(await b.page.locator(".bridge-row, .ph-bridge").count(), 0, "the channel list's mirror row is the owner's");
 
   step("then live, with a channel made on Discord since");
   await bridge.rpc(

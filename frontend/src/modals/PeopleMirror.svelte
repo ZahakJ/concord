@@ -160,8 +160,9 @@
       <p class="body" title={located.dir}>
         Read from <strong>{folder(located.dir)}</strong>: {plural(located.authors, "author")}, {located.withIds} with their Discord account.
         Kept on this device only.
-        <button type="button" class="text" onclick={() => (editing = true)}>Locate again</button>
+        <button type="button" class="text" onclick={() => (editing = true)} title="Point at the export folder again, if it moved">Locate again</button>
       </p>
+      <p class="body faint-line">Locate again if the folder moved: requests then show the account the export recorded for each name.</p>
     {:else}
       <p class="body">
         Point at the export this archive was made from, and requests show the account it recorded for each name.

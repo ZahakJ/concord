@@ -8,9 +8,11 @@
   // prefers reduced motion.
   import { fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
+  import { tick } from "svelte";
   import { S, dismissToast } from "./lib/state.svelte.js";
   import Icon from "./Icon.svelte";
   import { reducedMotion } from "./lib/motion.js";
+  import { toastSpot, staleToasts } from "./lib/toastplace.js";
 
   const MAX_VISIBLE = 3;
   const visible = $derived(S.toasts.slice(-MAX_VISIBLE));
@@ -25,6 +27,73 @@
   // toast's text is written INTO them: a change to a region that was already
   // there is the case every screen reader announces. Cleared first and filled
   // a frame later so the same message twice is still two announcements.
+  // Never over a dialog's buttons or words, nor over a control floating on
+  // the feed (lib/toastplace.js). Measured when a toast arrives, when a
+  // dialog opens or closes, when the window changes size, and every quarter
+  // second while one is up.
+  let stackEl = $state(null);
+  let spot = $state(null);
+  const spotStyle = $derived.by(() => {
+    if (!spot) return "";
+    const side = (k) => (spot[k] !== undefined ? `${k}:${Math.round(spot[k])}px` : `${k}:auto`);
+    return [side("left"), side("right"), side("top"), side("bottom"), `width:${Math.round(spot.width)}px`, "transform:none"].join(";");
+  });
+  function rectOf(el) {
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  }
+  function measure() {
+    if (!stackEl) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // The largest open modal is the one on top that matters.
+    let dialog = null;
+    for (const el of document.querySelectorAll('[role="dialog"][aria-modal="true"], [data-toast-avoid]')) {
+      if (stackEl.contains(el)) continue;
+      const r = rectOf(el);
+      if (r.w > 0 && r.h > 0 && (!dialog || r.w * r.h > dialog.w * dialog.h)) dialog = r;
+    }
+    const floats = [...document.querySelectorAll("[data-toast-clear]")].map(rectOf);
+    // The stylesheet's own corner, measured without the last placement.
+    const was = stackEl.getAttribute("style") || "";
+    stackEl.setAttribute("style", "");
+    const home = rectOf(stackEl);
+    stackEl.setAttribute("style", was);
+    const h = Math.max(home.h, 56);
+    spot = toastSpot({ vw, vh, home: { ...home, h }, h, dialog, floats });
+  }
+  $effect(() => {
+    void visible.length;
+    void S.modal;
+    if (!visible.length) {
+      spot = null;
+      return;
+    }
+    tick().then(() => requestAnimationFrame(measure));
+  });
+  $effect(() => {
+    const on = () => visible.length && measure();
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  });
+  // A dialog that opens, animates in or changes page under a toast already
+  // on screen moves nothing the effects above can see: while a toast is up,
+  // look again a few times a second. Cheap (a handful of rects), and only
+  // for the few seconds a toast lives.
+  $effect(() => {
+    if (!visible.length) return;
+    const t = setInterval(measure, 250);
+    return () => clearInterval(t);
+  });
+
+  // Somewhere else: the toasts that belonged to where the reader was go.
+  let place = "";
+  $effect(() => {
+    const here = `${S.activeGuildId}|${S.activeChannelId}|${S.modal?.kind || ""}|${S.modal?.page || ""}`;
+    if (place && here !== place) for (const id of staleToasts(S.toasts, Date.now())) dismissToast(id);
+    place = here;
+  });
+
   let polite = $state("");
   let urgent = $state("");
   let said = 0;
@@ -46,7 +115,7 @@
 <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{polite}</div>
 <div class="sr-only" role="alert" aria-live="assertive" aria-atomic="true">{urgent}</div>
 
-<div class="toasts">
+<div class="toasts" bind:this={stackEl} style={spotStyle}>
   {#each visible as t (t.id)}
     <div
       class="toast {t.kind}"

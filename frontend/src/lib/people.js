@@ -43,6 +43,41 @@ export function phrase(r) {
   return "";
 }
 
+// linkedTo and stateWord split the phrase into People's two right-hand
+// columns, so a member's name never shares a column with "held" or "bot":
+// "Linked to" says who the name is; "State" says what can happen to it.
+export function linkedTo(r) {
+  return r.member ? phrase(r) : "";
+}
+export function stateWord(r) {
+  return r.member ? "" : phrase(r);
+}
+
+// phraseTip is the one line behind the right-hand word, on hover: what the
+// word means and what can be done about it.
+export function phraseTip(r) {
+  const p = phrase(r);
+  if (r.member) {
+    if (r.you) return "Linked to you: these messages show your name.";
+    return r.seated ? `Linked: these messages show ${r.memberName || "a member"}'s name.` : "Linked to someone who has left the guild.";
+  }
+  switch (p) {
+    case "closed":
+      return "Closed: nobody can be linked to this name.";
+    case "in memory":
+      return "Kept in memory: nobody can be linked to this name.";
+    case "offered":
+      return "You offered this name to a member; it waits for them to accept.";
+    case "bot":
+      return "A bot in the old guild: held back, so no member can be linked to it.";
+    case "held":
+      return "Held back: nobody can ask for this name until you release it.";
+    case "":
+      return "Not linked to anyone yet.";
+  }
+  return r.asks?.length === 1 ? "A member asks to be linked to this name. Open it to answer." : "Members ask to be linked to this name. Open it to answer.";
+}
+
 // waiting is what needs the owner, in order: requests (his own first), then
 // holders who left.
 export function waiting(names) {

@@ -121,7 +121,7 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
   const gear = async (app) => {
     await app.closeModals();
     if (app.isPhone) await app.openGuild("Benzene");
-    else await app.openChannel("general", "Benzene", { readOnly: mirroring && !paused });
+    else await app.openChannel("general", "Benzene");
     await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
     await app.dialog().waitFor();
   };
@@ -137,7 +137,7 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
   };
   const general = async (app) => {
     await app.closeModals();
-    await app.openChannel("general", "Benzene", { readOnly: mirroring });
+    await app.openChannel("general", "Benzene");
   };
   let mirroring = false;
   let paused = false; // the owner keeps his composer while paused
@@ -391,6 +391,11 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
     await waitFor(async () => (await owner.rpc("BridgePolicy", g.id, "discord"))?.state === "off", { timeout: 30000, message: "the end" });
     hosted = false;
     mirroring = false;
+    // The stand-in does what a real bridge does when it reads the end
+    // (TestEndedBridgeLeavesTheGuild): it leaves the guild, quietly.
+    await waitFor(async () => (await bridge.rpc("BridgePolicy", g.id, "discord"))?.state === "off", { timeout: 60000, message: "the bridge to read the end" });
+    await bridge.rpc("E2ELeaveQuietly", g.id);
+    await waitFor(async () => !((await owner.rpc("Members", g.id)) || []).some((m) => m.fingerprint === bridge.fingerprint), { timeout: 60000, message: "the owner to stop listing the bridge" }).catch(() => note("e: the owner's guild still lists the bridge after it left"));
     await D.page.waitForTimeout(1500);
     await snap(D, "e2 just ended desktop dark");
     for (const p of [bashir, chen]) await waitFor(async () => (await p.rpc("BridgePolicy", g.id, "discord"))?.state === "off", { timeout: 60000, message: `${p.name} to hold the end` });

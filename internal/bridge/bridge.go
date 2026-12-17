@@ -3369,7 +3369,9 @@ func chronicleMessagesView(msgs []appsvc.ChronicleMessageView, err error) (Chron
 	case errors.Is(err, appsvc.ErrChronicleMetered):
 		return ChronicleMessagesView{Metered: true}, nil
 	case errors.Is(err, appsvc.ErrChronicleUnavailable):
-		return ChronicleMessagesView{Unavailable: true}, nil
+		// Rows read up to a page nobody holds yet come with the flag: drawn,
+		// and the feed waits at the missing page.
+		return ChronicleMessagesView{Messages: msgs, Unavailable: true}, nil
 	case err != nil:
 		return ChronicleMessagesView{}, err
 	}

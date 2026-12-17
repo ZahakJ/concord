@@ -78,7 +78,7 @@
       ending = false;
       await refreshBridge(guild.id);
       flash(
-        r?.erased ? "Mirror ended. The bot token is erased from this computer." : "Mirror ended. The bridge erases its bot token as soon as it reads this.",
+        r?.erased ? "Mirror ended. The bot token is erased from this computer." : "Mirror ended. The bot's token is deleted the next time the bridge runs.",
         "success",
       );
     } catch (e) {
@@ -179,7 +179,8 @@
   }
 </script>
 
-<Modal title="Discord" size={owner && !policy && !mirrored ? "m" : "l"} {onClose}>
+<!-- After the end the page is the move's record, and says so. -->
+<Modal title={!policy && mirrored && admin && !reconnecting ? "Move record" : "Discord"} size={owner && !policy && !mirrored ? "m" : "l"} {onClose}>
   {#if policy}
     <div class="head">
       <span class="tile" aria-hidden="true">
@@ -198,9 +199,11 @@
       </div>
       {#if owner && policy.state !== "off"}
         {#if policy.state === "paused"}
-          <button class="primary" disabled={busy} onclick={() => setState("on")}><Icon name="play" size={14} /> Resume</button>
+          <!-- A word in the accent's ink, like the page's other acts: a big
+               filled button here outweighed everything on a phone. -->
+          <button class="link state-act" disabled={busy} onclick={() => setState("on")}><Icon name="play" size={13} /> Resume</button>
         {:else}
-          <button disabled={busy} title="Stop copying for now. The channels stay a read-only copy until you resume." onclick={() => setState("paused")}><Icon name="pause" size={14} /> Pause</button>
+          <button class="link state-act" disabled={busy} title="Stop copying for now. The channels stay a read-only copy until you resume." onclick={() => setState("paused")}><Icon name="pause" size={13} /> Pause</button>
         {/if}
       {/if}
     </div>
@@ -316,7 +319,7 @@
             and the old names stay open to claim. Anything not copied yet stays on Discord.
           </p>
           <p class="say">
-            The bridge stops and erases its bot token. Nothing changes on Discord; remove the bot there when you like.
+            The bridge stops and deletes the bot's token. Nothing changes on Discord; remove the bot there when you like.
             Mirroring again later means connecting from the start.
           </p>
           <div class="go">
@@ -329,7 +332,10 @@
   {:else if mirrored && admin && !reconnecting}
     <MoveRecord {guild} lead />
     {#if owner}
-      <p class="again"><button class="link" onclick={() => (reconnecting = true)}>Connect Discord again…</button></p>
+      <p class="again">
+        <button class="link" onclick={() => (reconnecting = true)}><Icon name="globe" size={13} /> Connect Discord again…</button>
+        <span class="muted small">Mirror the old guild here once more.</span>
+      </p>
     {/if}
   {:else if !owner}
     <p class="muted small">This guild doesn't mirror Discord.</p>
@@ -447,12 +453,16 @@
   .again {
     margin: var(--sp-4) 0 0;
   }
-  .again button.link {
-    font-weight: 500;
-    color: var(--text-muted);
+  .again {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-1) var(--sp-3);
   }
-  .again button.link:hover {
-    color: var(--text);
+  .again button.link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
   .rows {
     list-style: none;
@@ -640,5 +650,11 @@
   }
   :global(:root[data-phone]) .choose {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .state-act {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
   }
 </style>

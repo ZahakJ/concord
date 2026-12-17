@@ -137,7 +137,7 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await consent.waitFor();
   assert.ok(/Your profile does not change/.test(await consent.innerText()), "the consent says the profile is untouched");
   const published = await b.page.getByTestId("claim-published").innerText();
-  assert.ok(/every member/.test(published) && /user id/.test(published), `the sheet says what is published: ${published}`);
+  assert.ok(/every member/i.test(published) && /user id/.test(published), `the sheet says what is published: ${published}`);
   assert.equal(await b.page.locator("#claim-discord").count(), 0, "no Discord username field");
   assert.equal(await b.page.getByPlaceholder("e.g. malik").count(), 0, "no username placeholder");
   assert.ok(/code/.test(await b.page.getByTestId("claim-next").innerText()), "the sheet says what happens next");

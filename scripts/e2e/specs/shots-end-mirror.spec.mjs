@@ -69,7 +69,7 @@ test("shots: a guild whose mirror has ended", async ({ world, waitFor, step }) =
 
   step("the owner's Discord page: the actions it offers");
   const a = await alice.open({ scale: 2 });
-  await a.openChannel("general", "Benzene", { readOnly: true });
+  await a.openChannel("general", "Benzene");
   await openDiscord(a);
   const dlg = a.dialog();
   const pause = dlg.getByRole("button", { name: "Pause", exact: true });

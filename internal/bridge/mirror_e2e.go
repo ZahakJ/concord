@@ -18,7 +18,7 @@ import (
 // are bytes in every binary built with the tag (a switch on short constants
 // compiles to integer compares): the release targets grep for them and refuse
 // such a binary.
-var e2eHookNames = []string{"E2ESendMirrored", "E2EForgeMirrored", "E2EPublishPersona", "E2EPublishBridgeStatus", "E2ESendMirrorTally", "E2EPublishPersonaMap"}
+var e2eHookNames = []string{"E2ESendMirrored", "E2EForgeMirrored", "E2EPublishPersona", "E2EPublishBridgeStatus", "E2ESendMirrorTally", "E2EPublishPersonaMap", "E2ELeaveQuietly"}
 
 func init() {
 	e2eDispatch = func(b *Bridge, method string, args []json.RawMessage) (any, bool, error) {
@@ -44,6 +44,15 @@ func init() {
 				return nil, true, err
 			}
 			return messageView(m), true, nil
+		case "E2ELeaveQuietly":
+			// What a real bridge does when it reads the end (bridgecmd
+			// endIfEnded, TestEndedBridgeLeavesTheGuild): it leaves the
+			// guild without a "left" line.
+			svc, err := b.service()
+			if err != nil {
+				return nil, true, err
+			}
+			return nil, true, svc.LeaveGuildQuietly(argStr(args, 0))
 		case "E2EPublishPersona":
 			svc, err := b.service()
 			if err != nil {

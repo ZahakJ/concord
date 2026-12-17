@@ -8,8 +8,9 @@
 
 <script>
   // Floating profile card. Reads S.profilePopover ({fingerprint,
-  // rect}); positions itself above the anchor (or below when there's no room),
-  // clamped to the viewport. Rendered once at the app root so nothing clips it.
+  // rect}); positions itself beside the anchor, top edges level (the other
+  // side when there's no room), clamped to the viewport. Rendered once at the
+  // app root so nothing clips it.
   import BotBadge from "./BotBadge.svelte";
   import { popoverFocus } from "./lib/popoverfocus.js";
   import { tick } from "svelte";
@@ -188,7 +189,7 @@
   let scrimEl = $state(null);
   let pos = $state(null); // {left, top} once measured
 
-  // Measure then place: above the anchor if it fits, else below; clamp to
+  // Measure then place: beside the anchor if it fits, else the other side; clamp to
   // the viewport with an 8px margin. (Desktop only — the mobile presentation
   // is a bottom sheet and ignores the anchor entirely.)
   $effect(() => {
@@ -209,11 +210,15 @@
     // below; clamped low AND high, so a card taller than the viewport sits at
     // the margin and scrolls internally rather than losing its top edge.
     const place = () => {
+      // Beside the name, its top level with the name's: a card centred
+      // above a name near the feed's edge sat over the sidebar, nowhere near
+      // what was clicked (walkthrough 084). A name in the member list, at the
+      // window's right edge, flips the card to its left.
       const p = placeCard({
         anchor: rectOf(pop.rect),
         ...sizeOf(card),
-        side: "top",
-        align: "center",
+        side: "right",
+        align: "start",
         gap: 8,
       });
       pos = { left: p.left, top: p.top };
@@ -753,7 +758,10 @@
         </div>
       {/if}
 
-      {#if (mem.games || []).length || mem.isSelf}
+      <!-- Only a shelf with games on it: an empty "add your first game"
+           prompt is the profile editor's business, not a card opened from a
+           message. -->
+      {#if (mem.games || []).length}
         <div class="divider"></div>
         <GameShelf games={mem.games || []} editable={mem.isSelf} onchange={saveGames} />
       {/if}

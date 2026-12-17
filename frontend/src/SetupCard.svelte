@@ -73,7 +73,14 @@
     }
   });
 
-  const steps = $derived(setupSteps(g, { roles: S.roles?.length || 0, invited, imported: !!S.chronicle?.id }));
+  const steps = $derived(
+    setupSteps(g, {
+      roles: S.roles?.length || 0,
+      invited,
+      imported: !!S.chronicle?.id,
+      mirroring: S.bridge?.policy && S.bridge.policy.state !== "off" ? S.bridge.policy.spaceName || "Discord" : "",
+    }),
+  );
   const prog = $derived(setupProgress(steps));
   const left = $derived(prog.total - prog.done);
   // The step to do next: drawn with its line of explanation.

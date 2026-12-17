@@ -887,6 +887,10 @@ func (s *Service) chronicleChunk(guildID, chunkID string, allowMetered bool) ([]
 	if ct, ok, err := s.store.ChronicleChunk(chunkID); err == nil && ok {
 		return ct, nil
 	}
+	// No network (a store opened on its own): nobody to ask for the page.
+	if s.host == nil {
+		return nil, ErrChronicleUnavailable
+	}
 	if !allowMetered && s.host.Metered() {
 		return nil, ErrChronicleMetered
 	}
@@ -1313,12 +1317,27 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 	byID := map[string]chronicleMessage{}
 	opened := 0
 	var lastErr error
+	stopped := false
 	for _, ref := range refs {
 		ct, err := s.chronicleChunk(guildID, ref.ID, allowMetered)
 		if err != nil {
 			// A metered refusal ends the call: it is a decision, not a failure,
 			// and the caller has to be able to offer it as one.
 			if errors.Is(err, ErrChronicleMetered) {
+				return nil, err
+			}
+			// A page no reachable member holds yet is a stretch of history
+			// not loaded, not a stretch that is not there: the read stops at
+			// it, so the pages behind it never join the cursor's side
+			// seamlessly. What was read so far is returned WITH
+			// ErrChronicleUnavailable, so the caller draws the rows and then
+			// waits at the missing page, rather than taking a short page for
+			// the start of the archive.
+			if errors.Is(err, ErrChronicleUnavailable) {
+				if len(picked) > 0 {
+					stopped = true
+					break
+				}
 				return nil, err
 			}
 			// Anything else is one page nobody could serve, which must not hide
@@ -1361,7 +1380,11 @@ func (s *Service) ChronicleMessages(guildID, channelID string, beforeNano int64,
 	for i, j := 0, len(picked)-1; i < j; i, j = i+1, j-1 {
 		picked[i], picked[j] = picked[j], picked[i]
 	}
-	return s.archivePageViews(guildID, chronicleID, m, picked, byID), nil
+	views := s.archivePageViews(guildID, chronicleID, m, picked, byID)
+	if stopped {
+		return views, ErrChronicleUnavailable
+	}
+	return views, nil
 }
 
 // ChronicleMessagesAfter is the page AFTER a point in a channel's archive:
@@ -1387,10 +1410,20 @@ func (s *Service) ChronicleMessagesAfter(guildID, channelID string, afterNano in
 	byID := map[string]chronicleMessage{}
 	opened := 0
 	var lastErr error
+	stopped := false
 	for _, ref := range refs {
 		ct, err := s.chronicleChunk(guildID, ref.ID, allowMetered)
 		if err != nil {
 			if errors.Is(err, ErrChronicleMetered) {
+				return nil, err
+			}
+			// As ChronicleMessages: a page nobody holds yet stops the read,
+			// so later pages never join across it.
+			if errors.Is(err, ErrChronicleUnavailable) {
+				if len(picked) > 0 {
+					stopped = true
+					break
+				}
 				return nil, err
 			}
 			lastErr = err
@@ -1423,7 +1456,11 @@ func (s *Service) ChronicleMessagesAfter(guildID, channelID string, afterNano in
 	if opened == 0 && lastErr != nil {
 		return nil, lastErr
 	}
-	return s.archivePageViews(guildID, chronicleID, m, picked, byID), nil
+	views := s.archivePageViews(guildID, chronicleID, m, picked, byID)
+	if stopped {
+		return views, ErrChronicleUnavailable
+	}
+	return views, nil
 }
 
 // archivePageViews draws a page of archived messages, in reading order, with

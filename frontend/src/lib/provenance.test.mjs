@@ -8,6 +8,7 @@ import {
   mergeLinkNotes,
   rowSentence,
   seamText,
+  showSeam,
   sentenceText,
   timeLabel,
   whenText,
@@ -18,7 +19,7 @@ const at = new Date(2021, 2, 12, 14, 2);
 const clock = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 
 test("the sentence behind the dotted time, in its four states", () => {
-  const when = whenText(at, { now: new Date(2026, 11, 16), clock });
+  const when = whenText(at, { now: new Date(2026, 11, 16), clock, locale: "en-GB" });
   assert.equal(when, "on 12 March 2021 at 14:02");
   assert.equal(
     sentenceText(rowSentence({ kind: "archive", oldName: OLD, when, by: "Avicenna" })),
@@ -28,7 +29,7 @@ test("the sentence behind the dotted time, in its four states", () => {
     sentenceText(rowSentence({ kind: "archive", oldName: OLD, when, by: "Avicenna", member: "Malik" })),
     "Written as Malikovnikov's Rule on 12 March 2021 at 14:02, before the guild moved here. Brought over by Avicenna, who links that name to Malik. Malik accepted the link but did not sign this message.",
   );
-  const today = whenText(new Date(2026, 11, 16, 14, 2), { now: new Date(2026, 11, 16, 18), clock });
+  const today = whenText(new Date(2026, 11, 16, 14, 2), { now: new Date(2026, 11, 16, 18), clock, locale: "en-GB" });
   assert.equal(today, "today at 14:02");
   assert.equal(
     sentenceText(rowSentence({ kind: "mirror", oldName: OLD, when: today })),
@@ -77,9 +78,14 @@ test("the full byline away from the channel", () => {
 });
 
 test("the seam and the in-archive control", () => {
-  assert.equal(seamText(Date.UTC(2026, 11, 12, 12) / 1000), "Moved here on 12 December 2026");
-  assert.equal(seamText(0), "Moved here");
-  assert.equal(archiveSpot(at), "From the archive · March 2021 · Jump to now");
+  assert.equal(seamText(Date.UTC(2026, 11, 12, 12) / 1000, "en-GB"), "The move began on 12 December 2026");
+  assert.equal(seamText(0), "The move began");
+  // Only a move draws the seam: not a plain import, not an ended mirror.
+  assert.equal(showSeam(null), false);
+  assert.equal(showSeam({ state: "on" }), true);
+  assert.equal(showSeam({ state: "paused" }), true);
+  assert.equal(showSeam({ state: "off" }), false);
+  assert.equal(archiveSpot(at, "en-GB"), "From the archive · March 2021 · Jump to now");
   assert.equal(archiveSpot(new Date(NaN)), "From the archive · Jump to now");
   assert.equal(archiveSpot(at, "en-GB", { plain: true }), "March 2021 · Jump to now");
   assert.equal(archiveSpot(new Date(NaN), "en-GB", { plain: true }), "Jump to now");

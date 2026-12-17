@@ -1,5 +1,5 @@
 // Run with: node src/lib/people.test.mjs
-import { askers, phrase, waiting, waitLine, modeSentence, sheet, historyLine, changeLine, disagreeLine, forkLine, matches, windowOf, count } from "./people.js";
+import { askers, phrase, linkedTo, stateWord, phraseTip, waiting, waitLine, modeSentence, sheet, historyLine, changeLine, disagreeLine, forkLine, matches, windowOf, count } from "./people.js";
 import { cardState } from "./chronlink.js";
 
 let fails = 0;
@@ -21,6 +21,13 @@ eq(phrase({ base: "retired", kind: "closed" }), "closed", "closed");
 eq(phrase({ base: "open", asks: [{}] }), "asks", "asks");
 eq(phrase({ base: "open", asks: [{}, {}] }), "2 ask", "two ask");
 eq(phrase({ base: "held", member: "M", memberName: "Malik", seated: true }), "Malik", "linked, even if held");
+// Two columns: who a name is, and what can happen to it.
+eq(linkedTo({ base: "held", member: "M", memberName: "Malik", seated: true }), "Malik", "the link column names the member");
+eq(stateWord({ base: "held", member: "M", memberName: "Malik", seated: true }), "", "and the state column is quiet");
+eq(linkedTo({ base: "held" }), "", "a held name is linked to nobody");
+eq(stateWord({ base: "held" }), "held", "and says held");
+eq(/release/.test(phraseTip({ base: "held" })), true, "held says how it ends");
+eq(/ask/.test(phraseTip({ base: "open", asks: [{}] })), true, "asks says what it is");
 eq(phrase({ base: "open", member: "M", memberName: "Malik", seated: false }), "left", "left");
 eq(phrase({ base: "open", member: "M", you: true }), "you", "you");
 eq(phrase({ base: "open", offered: true }), "offered", "offered");

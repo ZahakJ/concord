@@ -60,7 +60,7 @@ console.log("moverecord: ok");
   assert.deepEqual(live.pts.map((p) => [p.key, p.x]), [["started", 0], ["now", 1]]);
   const held = timeline({ started: a, paused: a + 50 }, a + 100);
   assert.equal(held.ran, 0.5, "a paused mirror ran up to the pause");
-  assert.equal(held.pts[2].word, "Still paused");
+  assert.equal(held.pts[2].word, "Paused");
   assert.equal(timeline({}), null);
   // One day: no strip to draw, one line instead.
   const day1 = timeline({ started: sec(2026, 12, 17) + 3600, ended: sec(2026, 12, 17) + 7200 });
@@ -98,13 +98,13 @@ console.log("moverecord: ok");
   pl = placeTimeline(justPaused, 640);
   assert.deepEqual(pl.pts.map((p) => [p.key, p.word, p.date]), [
     ["started", "Started", day(a - 86400, 1)],
-    ["paused", "Still paused", `since ${day(a - 60, a - 86400)}`],
+    ["paused", "Paused", `since ${day(a - 60, a - 86400)}`],
   ]);
   clear(pl, 640);
   // Paused just after the start, long ago, and still paused: the end says it.
   pl = placeTimeline(timeline({ started: a, paused: a + 600 }, a + 40 * 86400), 640);
   assert.equal(pl.pts.length, 2);
-  assert.equal(pl.pts[1].word, "Still paused");
+  assert.equal(pl.pts[1].word, "Paused");
   // After the end: the pause folds into the nearer end.
   pl = placeTimeline(timeline({ started: a, paused: a + 9.9 * 86400, ended: a + 10 * 86400 }), 640);
   assert.deepEqual(pl.pts.map((p) => p.word), ["Started", "Paused, then ended"]);
@@ -143,4 +143,21 @@ console.log("moverecord: ok");
   assert.equal(broughtLine([{ messages: 1 }]), "1 message mirrored");
   assert.equal(broughtLine([{ messages: 3, archived: 1000 }, { messages: 2 }]), "1,005 messages: 1,000 from the archive, 5 mirrored");
   assert.equal(broughtLine([]), "None on this device yet");
+}
+
+// One entry per unlinked name: its rename rides on it.
+{
+  const { foldRenames } = await import("./moverecord.js");
+  const rec = {
+    unclaimedTop: [{ author: 1, name: "Amina", messages: 1 }, { author: -1, name: "Sara Haddad", messages: 2 }],
+    renames: [
+      { author: 1, names: [{ name: "Amina" }, { name: "amina.k" }] },
+      { author: 0, member: "m", names: [{ name: "deuterium" }, { name: "deut" }] },
+    ],
+  };
+  const f = foldRenames(rec);
+  assert.equal(f.faces[0].now, "amina.k");
+  assert.equal(f.faces[1].now, undefined);
+  assert.deepEqual(f.renames.map((r) => r.author), [0], "a linked name's rename stays in Name changes");
+  console.log("moverecord fold: ok");
 }

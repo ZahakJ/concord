@@ -94,7 +94,7 @@ test("a mirrored author's picture from the persona record is drawn on their rows
     if (BEFORE) assert.ok(!m.mirror.avatar, "a picture where the old bridge sent none");
     else assert.equal(m.mirror.avatar, people[i][2], `${people[i][1]}'s picture on the row`);
   }
-  await a.openChannel("general", "Benzene", { readOnly: true });
+  await a.openChannel("general", "Benzene");
   await a.waitForMessage(said[2][1]);
   const rowOf = (text) => a.page.locator(".msg[data-msg-id]", { has: a.page.locator(".body", { hasText: text }) }).last();
   for (const i of [0, 1]) {

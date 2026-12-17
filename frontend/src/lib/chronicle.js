@@ -428,18 +428,20 @@ export function billNotes(stats) {
   return out;
 }
 
-export function resultLines(res) {
+export function resultLines(res, estimated = 0) {
   if (!res) return [];
   const created = res.channelsCreated || 0;
   const reused = res.channelsReused || 0;
   const matched = created + reused;
   const withHistory = res.channels || 0;
   const empty = Math.max(0, matched - withHistory);
-  const bits = [];
-  if (created) bits.push(`${created} created`);
-  if (reused) bits.push(`${reused} already existed`);
-  let struct = `${fmtCount(matched)} ${matched === 1 ? "channel" : "channels"} matched`;
-  if (bits.length) struct += ` — ${bits.join(", ")}`;
+  // One vocabulary (walkthrough 007): channels, new or existing. "1
+  // channel matched — 1 already existed" said one thing twice.
+  let struct;
+  if (created && reused) struct = `Into ${fmtCount(matched)} channels: ${fmtCount(created)} new, ${fmtCount(reused)} existing`;
+  else if (reused) struct = `Into ${reused === 1 ? "1 existing channel" : `${fmtCount(reused)} existing channels`}`;
+  else if (created) struct = `Into ${created === 1 ? "1 new channel" : `${fmtCount(created)} new channels`}`;
+  else struct = `Into ${fmtCount(matched)} ${matched === 1 ? "channel" : "channels"}`;
   if (empty > 0) struct += `; ${empty} received no messages`;
   const out = [
     `${fmtCount(res.imported)} ${res.imported === 1 ? "message" : "messages"} imported`,
@@ -471,7 +473,12 @@ export function resultLines(res) {
     if (c.art > 0) out.push("the guild's icon, banner and description");
     for (const n of c.notes || []) out.push(n);
   }
-  out.push(`${plural(res.chunks || 0, "page")} · ${fmtBytes(res.chunkBytes + res.manifestBytes)} on every member's device`);
+  // The size stored, beside the estimate the reader planned against when
+  // they differ: "5 KB" on one screen and "4 KB" on the next, unexplained,
+  // read as two numbers for one thing (walkthrough 005, 007).
+  const stored = fmtBytes((res.chunkBytes || 0) + (res.manifestBytes || 0));
+  const planned = estimated > 0 ? fmtBytes(estimated) : "";
+  out.push(`${stored} of history on each member's device${planned && planned !== stored ? ` (the estimate was about ${planned})` : ""}`);
   return out;
 }
 
@@ -549,4 +556,14 @@ export function diskLine(est) {
   if (diskShort(est))
     return `Needs about ${fmtBytes(est.diskNeeded)} on this device and only ${fmtBytes(est.diskFree)} is free. Free some space, or lower the size limit.`;
   return `Needs about ${fmtBytes(est.diskNeeded)} on this device; ${fmtBytes(est.diskFree)} free.`;
+}
+
+// archiveEndsEarly: the archive rows the feed holds stop short of the
+// channel's last archived message, so a stretch below them is not loaded.
+// rows are in reading order; chan is the ChronicleInfo channel (lastNano).
+// A millisecond of slack: the times cross JSON as doubles.
+export function archiveEndsEarly(rows, chan) {
+  const last = Number(rows?.[rows.length - 1]?.nano) || 0;
+  const want = Number(chan?.lastNano) || 0;
+  return last > 0 && want > 0 && last < want - 1e6;
 }

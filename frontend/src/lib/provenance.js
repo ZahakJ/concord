@@ -99,12 +99,22 @@ export function byline(name, kind) {
 }
 
 // seamText is the one line between the archive and the channel's own
-// history: "Moved here on 12 December 2026". created is the archive's
-// unix seconds.
-export function seamText(created, locale = "en-GB") {
-  const n = Number(created) || 0;
-  if (n <= 0) return "Moved here";
-  return `Moved here on ${dayText(new Date(n * 1000), locale)}`;
+// history while a move is under way: "The move began on 12 December 2026".
+// started is the mirror's start, unix seconds. Only a move draws a seam
+// (showSeam): a plain import has moved nothing, and "Moved here" over rows
+// the mirror marks as still in the old guild said the opposite of them
+// (walkthrough 008–011, 023–027).
+export function seamText(started, locale = "en-GB") {
+  const n = Number(started) || 0;
+  if (n <= 0) return "The move began";
+  return `The move began on ${dayText(new Date(n * 1000), locale)}`;
+}
+
+// showSeam: a move is under way, which is a mirror policy that is on or
+// paused. No policy is a plain import; an ended one reads as an ordinary
+// guild with its history (DISCORD-BRIDGE 14.1), so no seam either.
+export function showSeam(policy) {
+  return !!policy && (policy.state === "on" || policy.state === "paused");
 }
 
 // archiveSpot is the control that returns to the present while the reader

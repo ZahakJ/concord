@@ -74,7 +74,7 @@ test("a mirrored author is drawn as the archive's, and the import's forum is con
   assert.ok((await row()).mirror.author === undefined, "a persona the table does not map is no archive author");
 
   const a = await alice.open({ viewport: "desktop" });
-  await a.openChannel("general", "Benzene", { readOnly: true });
+  await a.openChannel("general", "Benzene");
   await a.waitForMessage(said);
   if (SHOTS) {
     fs.mkdirSync(SHOTS, { recursive: true });
@@ -141,7 +141,7 @@ test("a mirrored author is drawn as the archive's, and the import's forum is con
   assert.equal(fresh.name, "Grace", "the core's row still carries the archive's name, never a snapshot of Alice's");
   // The archived rows of Grace, above the live ones.
   await a.page.reload();
-  await a.openChannel("general", "Benzene", { readOnly: true });
+  await a.openChannel("general", "Benzene");
   await waitFor(async () => (await arcName()) === "Al the Chemist", { timeout: 30000, message: "the archived rows to show the nickname" });
   await alice.rpc("SetNickname", g.id, "");
   await waitFor(async () => (await arcName()) === "Alice Prime", { timeout: 30000, message: "the archived rows to follow the profile name" });

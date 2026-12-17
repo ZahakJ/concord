@@ -51,7 +51,7 @@ const chimeGateState = {};
 import { micReason } from "./devices.js";
 import { PERM, has } from "./perms.js";
 import { plur } from "./plural.js";
-import { fmtCount } from "./chronicle.js";
+import { fmtCount, archiveEndsEarly } from "./chronicle.js";
 import { confirmedForMe, linkedFace, liveNoticeSeed, LIVE_NOTICE_KEY } from "./chronlink.js";
 import { hash32 } from "./hash32.js";
 import { raisedFor } from "./syncflag.js";
@@ -2255,7 +2255,15 @@ export function clearFeed() {
 // same "hold the reader's position" discipline as loadOlder, reached once live
 // history has run out.
 
+// archiveGen counts clears. A page asked for before the feed was cleared (a
+// channel reopened while a page was in flight) must not land in the new
+// feed: prepended above rows read after it, it put the archive's oldest page
+// BELOW its newest, so the archive seemed to end years early and joined
+// today's messages with no gap.
+let archiveGen = 0;
+
 function clearArchive() {
+  archiveGen++;
   S.archiveRows = [];
   S.archiveLoading = false;
   S.archiveReachedStart = false;
@@ -2429,17 +2437,22 @@ export async function loadArchiveOlder(onApply) {
   const chan = archiveChannel();
   if (!guildID || !chan || S.archiveLoading || S.archiveReachedStart) return 0;
   S.archiveLoading = true;
+  const gen = archiveGen;
   let prepended = 0;
   try {
     // The cursor is the oldest row we hold; nothing yet means "start at the
     // newest", which the backend spells 0.
     const before = S.archiveRows.length ? S.archiveRows[0].nano : 0;
     const page = await api.chronicleMessages(guildID, chan.id, before, 100, true);
-    if (S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
+    if (gen !== archiveGen || S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
     // Nobody connected holds this page. Not the end of history and not an
     // error: wait in place, and ask again when a member connects.
-    S.archiveWaiting = !!page?.unavailable;
-    if (S.archiveWaiting) return 0;
+    // Rows may come WITH the flag: read up to a page nobody holds yet. They
+    // are drawn, and the feed waits at the missing page; a short page here
+    // is not the start of the archive.
+    const waiting = !!page?.unavailable;
+    S.archiveWaiting = waiting;
+    if (waiting && !page?.messages?.length) return 0;
     const older = page?.messages || [];
     if (older.length === 0) {
       S.archiveReachedStart = true;
@@ -2456,16 +2469,23 @@ export async function loadArchiveOlder(onApply) {
       S.archiveRows = [...fresh, ...S.archiveRows];
     }
     prepended = fresh.length;
+    // The first page is the newest the archive can give. When it ends short
+    // of the channel's last archived message (a page between could not be
+    // read), the stretch below it is not loaded: say so with the "later
+    // archived messages" line rather than join it to the live history.
+    if (before === 0 && archiveEndsEarly(S.archiveRows, chan)) S.archiveNewerGap = true;
     // A short page is the end of this channel's archive. So is a full page that
     // was entirely a repeat, which is what a cursor that failed to advance
     // looks like.
-    if (older.length < 100 || prepended === 0) S.archiveReachedStart = true;
+    if (!waiting && (older.length < 100 || prepended === 0)) S.archiveReachedStart = true;
   } catch (err) {
     // One unreachable page must not look like the end of history: say so, and
     // let the reader try again by scrolling.
-    flash(err);
+    if (gen === archiveGen) flash(err);
   } finally {
-    S.archiveLoading = false;
+    // A clear while this page was in flight reset the flag already, and a
+    // newer read may own it now.
+    if (gen === archiveGen) S.archiveLoading = false;
   }
   return prepended;
 }
@@ -2478,24 +2498,25 @@ export async function loadArchiveNewer() {
   const chan = archiveChannel();
   if (!guildID || !chan || S.archiveLoading || !S.archiveNewerGap || !S.archiveRows.length) return 0;
   S.archiveLoading = true;
+  const gen = archiveGen;
   try {
     const after = S.archiveRows[S.archiveRows.length - 1].nano;
     const page = await api.chronicleMessagesAfter(guildID, chan.id, after, 100, true);
-    if (S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
+    if (gen !== archiveGen || S.activeGuildId !== guildID || archiveChannel()?.id !== chan.id) return 0;
     // Nobody connected holds the next page: the button stays, and works once
-    // its holder is back.
-    if (page?.unavailable) return 0;
+    // its holder is back. Rows read before that page are drawn.
     const newer = page?.messages || [];
     const have = new Set(S.archiveRows.map((r) => r.id).filter(Boolean));
     const fresh = newer.filter((r) => !r.id || !have.has(r.id));
     if (fresh.length) S.archiveRows = [...S.archiveRows, ...fresh];
+    if (page?.unavailable) return fresh.length;
     if (newer.length < 100 || fresh.length === 0) S.archiveNewerGap = false;
     return fresh.length;
   } catch (err) {
-    flash(err);
+    if (gen === archiveGen) flash(err);
     return 0;
   } finally {
-    S.archiveLoading = false;
+    if (gen === archiveGen) S.archiveLoading = false;
   }
 }
 
@@ -3012,7 +3033,7 @@ export function flash(msg, kind = "info", action = null) {
   if (kind === "info" && (msg instanceof Error || (typeof msg === "object" && msg?.message)))
     kind = "error";
   const id = ++toastSeq;
-  S.toasts.push({ id, kind, text: humanError(msg), action });
+  S.toasts.push({ id, kind, text: humanError(msg), action, at: Date.now() });
   // Every failure and every confirmation in the app comes through here, which
   // is why the sound is wired here and not at a hundred call sites: one
   // decision, and the two of them arrive everywhere at once. "info" stays

@@ -1,11 +1,11 @@
 <script>
   // The one mark for a bot, wherever a name is drawn: the member list, a
   // message's header, the profile card, the @-mention picker and the channel
-  // access dialog. A small pill in the accent's light — a robot's head and the
-  // word — sized to sit on a name's baseline without shouting over it.
+  // access dialog. Plain type in the accent's ink — a robot's head and the
+  // word, no pill — sized to sit on a name's baseline without shouting over it.
   //
   // `claimed`: the account says it is a bot and no moderator has marked it.
-  // Shown only where someone could mark it; outlined and quieter, with a "?".
+  // Shown only where someone could mark it; quieter ink, with a "?".
   //
   // `owner` / `ownerName`: the guild owner's mark says the bot is theirs (an
   // agent they paired; the mark can name nobody else), so the pill reads
@@ -44,9 +44,8 @@
     flex: none;
     gap: 3px;
     height: 16px;
-    padding: 0 6px 0 4px;
+    padding: 0;
     margin-left: var(--sp-1);
-    border-radius: 999px;
     vertical-align: 1px;
     font-size: var(--fs-micro);
     font-weight: 650;
@@ -54,8 +53,6 @@
     line-height: 1;
     white-space: nowrap;
     color: var(--accent-hover);
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
     user-select: none;
   }
   svg {
@@ -71,17 +68,15 @@
     stroke: none;
   }
   .t {
-    /* The owner's name makes the pill long; it gives way before the row does. */
+    /* The owner's name makes the mark long; it gives way before the row does. */
     max-width: 14em;
     overflow: hidden;
     text-overflow: ellipsis;
-    /* The word sits optically centred on the pill: the x-height, not the
-       ascenders, decides where the eye puts the middle. */
+    /* The word sits optically centred on the name's line: the x-height, not
+       the ascenders, decides where the eye puts the middle. */
     transform: translateY(0.2px);
   }
   .bot-badge.claimed {
     color: var(--text-muted);
-    background: transparent;
-    box-shadow: inset 0 0 0 1px var(--border-strong);
   }
 </style>

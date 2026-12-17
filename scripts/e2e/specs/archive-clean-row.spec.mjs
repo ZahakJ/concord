@@ -144,7 +144,7 @@ test("every brought-over head line carries the dotted time; groups break on prov
   assert.match(labels, /Written in the old guild as Grace, copied by the mirror, linked to Bashir, not signed by Bashir/);
   assert.match(labels, /Written in the old guild as Sara Haddad, copied by the mirror, not signed by a member/);
   assert.match(labels, /Written as \w+ before the guild moved here/);
-  assert.equal(await c.page.getByTestId("arc-seam").innerText().then((t) => /^Moved here on /.test(t.trim())), true, "the seam");
+  assert.equal(await c.page.getByTestId("arc-seam").innerText().then((t) => /^The move began on /.test(t.trim())), true, "the seam");
 
   step("tapping the time opens its sentence");
   await rowOf("mirrored one").getByTestId("prov-time").click();

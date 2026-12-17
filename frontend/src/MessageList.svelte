@@ -66,8 +66,8 @@
   import { gameAt, isGameToken } from "./lib/games.js";
   import { msOf, rangeLabel, archiveRunStarts } from "./lib/chronicle.js";
   import { authorName } from "./lib/mirror.js";
-  import { archiveSpot, linkNoteParts, linkNotes, mergeLinkNotes, seamText } from "./lib/provenance.js";
-  import { mirrorEnded } from "./lib/bridgechip.js";
+  import { archiveSpot, linkNoteParts, linkNotes, mergeLinkNotes, seamText, showSeam } from "./lib/provenance.js";
+  import { mirrorEnded, startedAt } from "./lib/bridgechip.js";
   import { threadsBySource } from "./lib/threadlinks.js";
   import { entriesFor } from "./lib/outbox.svelte.js";
   import { untrack, tick } from "svelte";
@@ -631,7 +631,9 @@
       // A window opened in the middle of the archive (a jump from the Media
       // tab) has later archived messages below it, read on from here.
       if (S.archiveNewerGap) out.push({ k: "arcgap", t: "arcgap" });
-      if (!ended) out.push({ k: "seam", t: "seam" });
+      // The seam marks a move under way, never a plain import (provenance.js
+      // showSeam), and is gone once the mirror ended.
+      if (showSeam(S.bridge?.policy)) out.push({ k: "seam", t: "seam" });
     }
     let lastM = null;
     for (const row of rows) {
@@ -1534,6 +1536,10 @@
   }
 
   const fmtDay = (day) => dayLabel(day, new Date(), appLocale());
+  const sysNameFor = (f) => {
+    const n = nameFor(f);
+    return f && n === f.slice(0, 9) && !memberByFpr(f) ? "A former member" : n;
+  };
 
   // Missed-call lines carry their own small timestamp (regular messages get
   // theirs from Message.svelte; system join notices don't need one).
@@ -2055,7 +2061,7 @@
            was said here. -->
       <div class="arc-divider" data-testid="arc-seam">
         <span use:tooltip={S.chronicle?.source ? `${S.chronicle.source}${arcRange ? ` · ${arcRange}` : ""}` : arcRange}
-          >{seamText(S.chronicle?.created, appLocale())}</span
+          >{seamText(startedAt(S.bridge?.policy) || S.chronicle?.created, appLocale())}</span
         >
       </div>
     {:else if it.t === "day"}
@@ -2085,7 +2091,10 @@
         </span>
       </div>
     {:else if it.row.m.kind === "system"}
-      {@const note = systemNote(it.row.m, { nameOf: (f) => nameFor(f), guildName: activeGuild()?.name || "", channel: activeChannel() })}
+      <!-- Someone this device never knew by name and who has since gone (a
+           bridge that left quietly when its mirror ended) is not drawn as a
+           fingerprint stub ("UT3R DYUH has joined the guild"). -->
+      {@const note = systemNote(it.row.m, { nameOf: (f) => sysNameFor(f), guildName: activeGuild()?.name || "", channel: activeChannel() })}
       <div class="system-msg" class:enter={it.row.m.id === animateId}>
         <span>
           <Icon name="spark" size={11} />
@@ -2262,17 +2271,17 @@
     <!-- A plain button keeps its control semantics; the live announcement lives
          in a separate visually-hidden region (below) so AT hears "new messages"
          without the button being demoted to a passive status region. -->
-    <button class="new-below" aria-label="New messages below — jump to latest" onclick={scrollSoon}>
+    <button class="new-below" data-toast-clear aria-label="New messages below — jump to latest" onclick={scrollSoon}>
       New messages <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
     </button>
     <span class="sr-only" role="status" aria-live="polite">New messages below</span>
   {:else if !atBottom && !lastRowSeen && arcSpot}
     <!-- Inside the archive, the way back says where you are (2.18). -->
-    <button class="older-bar" data-testid="archive-spot" aria-label="{arcSpot} — jump to latest" onclick={scrollSoon}>
+    <button class="older-bar" data-toast-clear data-testid="archive-spot" aria-label="{arcSpot} — jump to latest" onclick={scrollSoon}>
       <span class="ob-cta">{arcSpot}</span> <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
     </button>
   {:else if !atBottom && !lastRowSeen}
-    <button class="older-bar" aria-label="Viewing older messages — jump to latest" onclick={scrollSoon}>
+    <button class="older-bar" data-toast-clear aria-label="Viewing older messages — jump to latest" onclick={scrollSoon}>
       <span class="ob-cta">Jump to latest</span> <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
     </button>
   {/if}
@@ -2657,11 +2666,9 @@
     height: 1px;
     background: var(--hairline);
   }
+  /* The date is type on the rule, not a pill: no border, no ground. */
   .day-divider > span {
-    padding: 3px 10px;
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
-    background: var(--bg-2);
+    padding: 0 2px;
   }
   /* The New line is YOUR accent, as ink, at every size and in both themes:
      a hairline across and the word at the end. */
@@ -2914,25 +2921,30 @@
      "floating" look — a soft colored glow instead of the old flat chip. */
   /* The return-to-now chip: right-aligned, one quiet lifted surface. */
   .new-below,
+  /* The way back is a line of type in the feed's bottom fade, not a pill:
+     no border, no plate, no shadow. The fade under it keeps it legible. */
   .older-bar {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     height: 30px;
-    padding: 0 12px;
-    border-radius: 999px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    color: var(--text);
+    padding: 0 4px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--accent-hover);
     font-size: var(--fs-compact);
-    font-weight: 500;
-    box-shadow: var(--shadow-pop);
+    font-weight: 600;
+    text-shadow: 0 0 6px var(--bg), 0 0 2px var(--bg);
     z-index: 15;
     animation: float-in var(--dur-quick) var(--ease-spring);
   }
+  .older-bar:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   @media (pointer: fine) {
-    .new-below:hover,
-    .older-bar:hover {
+    .new-below:hover {
       background: var(--bg-3);
     }
   }
@@ -3025,7 +3037,6 @@
   /* Day dividers inside the archive are quieter than live ones: they are
      wayfinding through seven years, not "today". */
   .day-divider.archived span {
-    background: var(--bg-2);
     color: var(--text-faint);
     font-weight: 500;
   }

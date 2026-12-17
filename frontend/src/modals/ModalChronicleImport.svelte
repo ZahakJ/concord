@@ -33,6 +33,7 @@
     DEFAULT_UI,
     policyFor,
     estimateLine,
+    historyBytes,
     leftBehind,
     histogramBars,
     channelRows,
@@ -463,8 +464,8 @@
       </div>
       {#if merging}
         <p class="note">
-          Matching is by name. A row that lands in an existing channel puts that archive's history
-          under this guild's room of the same name — there is no undo after Import.
+          Channels are matched by name. A channel that lands in an existing one puts its history above that
+          channel's own, and Import cannot be undone.
         </p>
       {/if}
       <div class="tbl">
@@ -477,13 +478,13 @@
             Messages {#if sortKey === "messages"}<span class="caret"><span style="display:inline-flex;rotate:{sortDir < 0 ? '90deg' : '-90deg'}"><Icon name="chevron" size={10} /></span></span
               >{/if}
           </button>
-          <span class="c-range th">Span</span>
+          <span class="c-range th">Dates</span>
           <span class="c-land th">Lands in</span>
           <button
             class="c-num th"
             onclick={() => toggleSort("attachmentBytes")}
           >
-            Media named {#if sortKey === "attachmentBytes"}<span class="caret"
+            Media {#if sortKey === "attachmentBytes"}<span class="caret"
                 ><span style="display:inline-flex;rotate:{sortDir < 0 ? '90deg' : '-90deg'}"><Icon name="chevron" size={10} /></span></span
               >{/if}
           </button>
@@ -549,6 +550,14 @@
     {/if}
   {:else if step === "policy"}
     <div class="pol">
+      <!-- The archive's name first, as one labelled field: at the foot of the
+           page it sat under the fold as a heading with nothing under it
+           (walkthrough 005). -->
+      <label class="lblrow">
+        <span class="lblname">Archive name</span>
+        <input class="lbl" type="text" placeholder="Where this history came from" bind:value={ui.source} />
+      </label>
+      <p class="hint">Every member sees this beside the archive. The export's own name is filled in.</p>
       <div class="sec-head"><h4>Dates</h4></div>
       <div class="dates">
         <label class="dfld">
@@ -628,15 +637,6 @@
         </span>
       </label>
 
-      <div class="sec-head"><h4>Label</h4></div>
-      <input
-        class="lbl"
-        type="text"
-        placeholder="Where this history came from"
-        bind:value={ui.source}
-        aria-label="Archive label"
-      />
-      <p class="hint">Every member sees this beside the archive. The export's own name is filled in.</p>
     </div>
 
     <!-- The estimate, pinned. Fixed height on purpose: it recomputes on every
@@ -681,14 +681,13 @@
             device. Members will see those as missing. Free some space and import the archive again.
           </p>
         {/if}
-        {#each resultLines(done.result) as l (l)}
+        {#each resultLines(done.result, est ? historyBytes(est) : 0) as l (l)}
           <li><Icon name="check" size={12} /> {l}</li>
         {/each}
       </ul>
       <p class="hint">
-        Scroll up past the start of any of those channels and the archive continues above the
-        divider. Other members get the index automatically; the pages themselves come from
-        whoever has them, only when somebody reads that far.
+        Scroll up in those channels and the old history continues above their own. Other members
+        get it the same way, a stretch at a time, as they scroll back.
       </p>
       <div class="actions">
         <button class="primary" onclick={finish}>Done</button>
@@ -1025,11 +1024,12 @@
     display: grid;
     /* The railed pane is ~770px. Name stays the scan column; Lands in is why
        this table grew a sixth column — matching by name used to be silent
-       until after the import. Media named is the export's own figure, with
-       "in the folder" underneath for what is actually present. */
-    grid-template-columns: 22px minmax(0, 1fr) 84px 92px minmax(8rem, 1.1fr) 88px;
+       until after the import. Media is the export's own figure, with
+       "in the folder" underneath for what is actually present. Dates is wide
+       enough for "Mar 2021 – Mar 2022" whole: at 92px it was cut. */
+    grid-template-columns: 22px minmax(0, 1fr) 72px 9.5rem minmax(7rem, 1fr) 64px;
     align-items: center;
-    gap: var(--sp-1);
+    gap: var(--sp-1) var(--sp-3);
     padding: 6px var(--sp-2);
   }
   .thead {
@@ -1277,7 +1277,20 @@
     font-size: var(--fs-ui);
     color: var(--text-muted);
   }
+  .lblrow {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .lblname {
+    flex: none;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
   .lbl {
+    flex: 1;
+    min-width: 0;
     width: 100%;
   }
 

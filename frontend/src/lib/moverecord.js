@@ -94,7 +94,7 @@ export function timeline(r, now = Date.now() / 1000) {
   const pts = [{ key: "started", word: "Started", date: day(a, 1), x: 0 }];
   if (r.paused) pts.push({ key: "paused", word: "Paused", date: day(r.paused, a), x: at(r.paused) });
   if (r.ended) pts.push({ key: "ended", word: "Ended", date: day(r.ended, a), x: 1 });
-  else pts.push({ key: "now", word: r.paused ? "Still paused" : "Live", date: "now", x: 1, open: true });
+  else pts.push({ key: "now", word: r.paused ? "Paused" : "Live", date: "now", x: 1, open: true });
   return { pts, ran: r.paused && !r.ended ? at(r.paused) : 1 };
 }
 
@@ -102,7 +102,7 @@ export function timeline(r, now = Date.now() / 1000) {
 // another or past the edge. The first label hangs from the left end, the
 // last from the right; a pause between is centred under its dot, nudged
 // inward as long as it still sits under the dot. A pause with no room is
-// folded into a neighbour: while paused, the end reads "Still paused, since
+// folded into a neighbour: while paused, the end reads "Paused, since
 // <its day>"; after the end, the nearer end's word takes it ("Started, then
 // paused", "Paused, then ended"). Two end labels that cannot both fit make
 // the strip one line. `measure` is a label's width in px.
@@ -131,7 +131,7 @@ export function placeTimeline(line, width, measure = labelWidth) {
     }
     m.fold = true;
     if (last.key === "now") {
-      last = { key: "paused", word: "Still paused", date: `since ${m.date}`, x: 1 };
+      last = { key: "paused", word: "Paused", date: `since ${m.date}`, x: 1 };
     } else if (m.x >= 0.5) {
       last = { ...last, word: "Paused, then ended" };
     } else {
@@ -167,4 +167,28 @@ function sameDay(a, b) {
 export function memberRoles(roleIds, roles) {
   if (!roleIds?.length || !roles?.length) return [];
   return roles.filter((r) => roleIds.includes(r.id)).map((r) => ({ name: r.name, color: r.color || "" }));
+}
+
+// foldRenames keeps each unlinked name once (walkthrough 060: Amina in Not
+// linked, grey, and again in Name changes, in her colour). A rename of a
+// name nobody is linked to rides on its Not linked entry as "now amina.k";
+// Name changes keeps the renames of linked names and of personas the table
+// has not taken in. Returns { faces, renames }.
+export function foldRenames(rec) {
+  const top = rec?.unclaimedTop || [];
+  const shown = new Set(top.filter((n) => n.author >= 0).map((n) => n.author));
+  const now = new Map();
+  const renames = [];
+  for (const r of rec?.renames || []) {
+    if (r.author >= 0 && !r.member && shown.has(r.author) && r.names?.length > 1) {
+      now.set(r.author, r.names[r.names.length - 1].name);
+      continue;
+    }
+    renames.push(r);
+  }
+  const faces = top.map((n) => {
+    const later = n.author >= 0 ? now.get(n.author) : "";
+    return later && later !== n.name ? { ...n, now: later } : n;
+  });
+  return { faces, renames };
 }

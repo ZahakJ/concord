@@ -53,6 +53,10 @@ type MoveRecordView struct {
 	// Renames is each persona whose name changed: from the export's name,
 	// and the renames this device saw. Newest change first.
 	Renames []MoveRename `json:"renames"`
+
+	// perPid is the honoured mirrored messages by persona id, for People's
+	// counts (ChroniclePeople). Never sent: no persona id leaves the core.
+	perPid map[string]int
 }
 
 // MoveChannel is one room's share: the messages this device holds that the
@@ -280,6 +284,7 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 	memo.mu.Lock()
 	memo.byID = next
 	memo.mu.Unlock()
+	out.perPid = perPid
 
 	// The personas as the bridge in force signed them: current name, bot.
 	type per struct {

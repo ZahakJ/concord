@@ -71,6 +71,9 @@
   const viewer = $derived(S.identity?.fingerprint || "");
   const isOwner = $derived(!!g?.isOwner);
   const ownerName = $derived(g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner");
+  // The mirror has ended: nothing checks a post in the old guild any more,
+  // so the card does not ask for one.
+  const mirrorOver = $derived(S.bridge?.policy?.state === "off");
   const seated = $derived(!!g);
   const cs = $derived(
     cardState({ authorIx, links: S.chronLinks, mine: S.chronMine, viewer, seated: seated && authorIx >= 0, closed: !!S.chronClosed?.[authorIx] }),
@@ -229,20 +232,29 @@
     </div>
   {:else if cs.state === "pending" && isOwner}
     <div class="acts">
-      <button type="button" class="primary sm" disabled={busy} onclick={() => claimSelf(cs.pending.claimId)} data-testid="arc-self">This is me</button>
+      <button type="button" class="plink strong" disabled={busy} onclick={() => claimSelf(cs.pending.claimId)} data-testid="arc-self">This is me</button>
       <button type="button" class="plink danger" disabled={busy} onclick={() => withdraw(cs.pending.claimId, false)}>Withdraw</button>
     </div>
   {:else if cs.state === "pending"}
     <!-- The asker. Before the link service, the old account posts a line;
          this is one of the places a member must act on Discord, so it says
          where (D8). -->
+    <!-- Once the mirror has ended there is no checking a post in the old
+         guild: the code goes to the owner (walkthrough 077). The status is
+         its own line; the two acts are separate words, apart. -->
     <div class="pending" data-testid="arc-pending">
-      <p class="say">Post this line in the guild on Discord from the account that wrote these messages, or send it to {ownerName}:</p>
+      <p class="say">
+        {#if mirrorOver}
+          Send this code to {ownerName}:
+        {:else}
+          Post this code in the old Discord guild from the account that wrote these messages, or send it to {ownerName}:
+        {/if}
+      </p>
       <p class="code-line"><code class="code" data-testid="arc-code">CONCORD-LINK {cs.pending.code}</code></p>
-      <div class="acts">
-        <button type="button" class="plink" onclick={copyCode}>Copy</button>
-        <span class="wait">Waiting for {ownerName}.</span>
-        <button type="button" class="plink danger" disabled={busy} onclick={() => withdraw(cs.pending.claimId, false)}>Withdraw</button>
+      <p class="wait" data-testid="arc-wait">Waiting for {ownerName} to confirm.</p>
+      <div class="acts spread">
+        <button type="button" class="plink strong" onclick={copyCode}><Icon name="copy" size={12} /> Copy code</button>
+        <button type="button" class="plink danger" disabled={busy} onclick={() => withdraw(cs.pending.claimId, false)}>Withdraw the request</button>
       </div>
     </div>
   {:else}
@@ -259,11 +271,11 @@
     {/if}
     {#if offer === "self"}
       <div class="acts">
-        <button type="button" class="primary sm" disabled={busy} onclick={() => claimSelf()} data-testid="arc-self">This is me</button>
+        <button type="button" class="plink strong" disabled={busy} onclick={() => claimSelf()} data-testid="arc-self">This is me</button>
       </div>
     {:else if offer === "code"}
       <div class="acts">
-        <button type="button" class="primary sm" onclick={claim} data-testid="arc-claim">This was me</button>
+        <button type="button" class="plink strong" onclick={claim} data-testid="arc-claim">This was me</button>
       </div>
     {/if}
     {#if cs.note === "unlinked"}
@@ -326,16 +338,15 @@
     gap: var(--sp-2);
     min-width: 0;
   }
+  /* In the feed: no box, no shadow. A hairline on the leading edge ties the
+     card to the row it opened from; the feed's own ground shows through. */
   .arc-card.framed {
     position: relative;
     z-index: 5;
-    margin: var(--sp-1) 0;
+    margin: var(--sp-1) 0 var(--sp-2);
     width: min(340px, 100%);
-    padding: var(--sp-3);
-    border-radius: var(--radius-lg, 14px);
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    padding: var(--sp-1) 0 var(--sp-1) var(--sp-3);
+    border-inline-start: 1px solid var(--border-strong, var(--border));
   }
   .head {
     display: flex;
@@ -405,6 +416,16 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
     border-radius: 2px;
+  }
+  .plink.strong {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--accent-hover);
+    font-weight: 600;
+  }
+  .acts.spread {
+    gap: var(--sp-1) var(--sp-5);
   }
   .plink.danger {
     color: var(--danger-text);

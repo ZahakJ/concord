@@ -1447,6 +1447,13 @@
   const bridgeLine = $derived(
     S.bridge ? stateLine(S.bridge.policy, S.bridge.status, bridgeNow, activeGuild()?.isOwner ? "You" : "The owner") : null,
   );
+  // "Mirror paused" is "Paused" beside "3 reachable": the line is short, and
+  // the tooltip and the label keep the whole phrase.
+  const shortBridge = (l) => {
+    const w = String(l || "").replace(/^Mirror\s+/i, "");
+    return w.charAt(0).toUpperCase() + w.slice(1);
+  };
+  const showBridge = $derived(!!bridgeLine && !!activeGuild()?.isOwner && bridgeLine.kind !== "live" && bridgeLine.kind !== "bridged");
   $effect(() => {
     if (!bridgeLine) return;
     const t = setInterval(() => (bridgeNow = Date.now()), 30_000);
@@ -1492,6 +1499,7 @@
       </button>
       <!-- A guild of one has nobody to reach: no line saying so. -->
       {#if !g.evicted && (others.length > 0 || S.membersFor !== g.id)}
+        <span class="ph-sub">
         <button
           class="ph-reach"
           aria-label={reachLabel}
@@ -1512,6 +1520,14 @@
             {/if}
           {/if}
         </button>
+        <!-- The mirror's state, when it needs the owner, rides the header's
+             second line as words: a row under the search box pushed the
+             channel list down each time it came and went. -->
+        {#if showBridge && !S.isMobile}
+          <button class="ph-bridge {bridgeLine.kind}" use:tooltip={bridgeLine.tip} onclick={() => (S.modal = { kind: "bridge" })}
+            data-testid="bridge-row" aria-label={bridgeLine.label}>{shortBridge(bridgeLine.label)}</button>
+        {/if}
+        </span>
       {/if}
       <span class="ph-acts">
         {#if g.canManage && !g.evicted}
@@ -1595,7 +1611,7 @@
   <!-- The mirror's state is the owner's to look after: his row to its page,
        and only while something needs him. Members read a moved channel as a
        channel (MIGRATION-DISCORD 2.18). -->
-  {#if bridgeLine && g?.isOwner && bridgeLine.kind !== "live" && bridgeLine.kind !== "bridged"}
+  {#if showBridge && S.isMobile}
     <button class="bridge-row {bridgeLine.kind}" use:tooltip={bridgeLine.tip} onclick={() => (S.modal = { kind: "bridge" })}>
       <span class="bridge-dot" aria-hidden="true"></span>
       <span class="bridge-lbl">{bridgeLine.label}</span>
@@ -3678,9 +3694,50 @@
     color: var(--text-faint);
     rotate: 90deg;
   }
-  .ph-reach {
+  .ph-sub {
     grid-column: 1;
     grid-row: 2;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .place-head.onerow .ph-sub {
+    display: contents;
+  }
+  /* "· Mirror paused": words on the header's second line, the state's ink,
+     no ground. */
+  .ph-bridge {
+    all: unset;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    font-size: var(--fs-tiny);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .ph-bridge::before {
+    content: "·";
+    margin: 0 5px 0 1px;
+    color: var(--text-faint);
+    font-weight: 400;
+  }
+  .ph-bridge.waiting,
+  .ph-bridge.problem {
+    color: var(--warn-text);
+  }
+  .ph-bridge:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .ph-bridge:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+    border-radius: 2px;
+  }
+  .ph-reach {
     justify-self: start;
     max-width: 100%;
     display: flex;
@@ -3826,7 +3883,7 @@
     text-align: left;
     cursor: pointer;
     color: var(--text-muted);
-    background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+    background: transparent;
     min-width: 0;
   }
   .bridge-row .bridge-dot {
@@ -3850,12 +3907,10 @@
   }
   .bridge-row.live {
     color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 12%, transparent);
   }
   .bridge-row.waiting,
   .bridge-row.problem {
     color: var(--warn-text);
-    background: color-mix(in srgb, var(--warn) 14%, transparent);
   }
   .bridge-row.offline .bridge-dot {
     background: transparent;

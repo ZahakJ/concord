@@ -51,10 +51,10 @@ test("the owner holds a name and links one of two askers; the register refuses w
   const a = await amina.open({ viewport: "desktop" });
   await a.openChannel("general", "Benzene");
   await openPeople(a);
-  assert.equal((await a.page.getByTestId("people-mode").innerText()).trim(), "Members may ask for their old messages.", "the mode as a sentence");
+  assert.equal((await a.page.getByTestId("people-mode").innerText()).trim(), "Members may ask for their old messages. Change", "the mode as a sentence, and the word that changes it");
   const rowOf = (name) => a.page.getByTestId("people-row").filter({ has: a.page.locator(".nm", { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });
-  await waitFor(async () => (await rowOf("Binary").locator(".ph").innerText()).trim() === "bot", { message: "Binary reads as a bot" });
-  assert.equal((await rowOf("Deleted User").first().locator(".ph").innerText()).trim(), "held", "a deleted account is held");
+  await waitFor(async () => (await rowOf("Binary").locator(".st").innerText()).trim() === "bot", { message: "Binary reads as a bot" });
+  assert.equal((await rowOf("Deleted User").first().locator(".st").innerText()).trim(), "held", "a deleted account is held");
   await shot(a, "people dark desktop");
 
   step("Amina holds Malikovnikov's Rule back on its sheet");
