@@ -109,7 +109,7 @@ export function gaugeFraction(v, min, max) {
   const lo = Number.isFinite(min) ? min : 0;
   const hi = Number.isFinite(max) && max > lo ? max : lo + 100;
   if (!Number.isFinite(v)) return 0;
-  return Math.min(1, Math.max(0, (v - lo) / (hi - lo)));
+  return Math.min(1, Math.max(0, (v / 2 - lo / 2) / (hi / 2 - lo / 2)));
 }
 
 /** The 270° gauge arc as an SVG path on a circle of radius r centred at
@@ -161,7 +161,10 @@ export function seriesPaths(series, w, h, min, max, pad = 2) {
   const n = v.length;
   if (!ext || n === 0) return { line: "", area: "", step: 0, points: [] };
   const step = n > 1 ? w / (n - 1) : 0;
-  const y = (x) => pad + (h - 2 * pad) * (1 - (x - ext.lo) / (ext.hi - ext.lo));
+  // Halves, so a range near ±1.8e308 does not overflow to Infinity and
+  // put NaN in the path.
+  const half = ext.hi / 2 - ext.lo / 2;
+  const y = (x) => pad + (h - 2 * pad) * (1 - (x / 2 - ext.lo / 2) / half);
   const fx = (i) => (n > 1 ? i * step : w);
   let line = "";
   let area = "";

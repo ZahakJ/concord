@@ -106,4 +106,11 @@ assert.equal(cellState("ok"), "ok");
 assert.equal(cellState("OK"), "");
 assert.equal(cellState("bad "), "");
 
+// A range across nearly the whole of float64 draws, without NaN.
+const huge = seriesPaths({ v: [-1e308, 0, 1e308, 1.7e308] }, 100, 40);
+assert.ok(!/NaN|Infinity/.test(huge.line + huge.area), huge.line);
+assert.equal(huge.points.length, 4);
+assert.ok(Number.isFinite(gaugeFraction(0, -1e308, 1e308)));
+assert.equal(gaugeFraction(0, -1e308, 1e308), 0.5);
+
 console.log("widgets.test.mjs: ok");

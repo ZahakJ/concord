@@ -333,7 +333,7 @@
     vertical-align: middle;
   }
   .d-ok {
-    background: var(--ok);
+    background: var(--presence-on);
   }
   .d-warn {
     background: var(--warn);

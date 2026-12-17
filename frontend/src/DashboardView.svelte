@@ -95,6 +95,8 @@
     if (fresh && !overlay) untrack(() => setTimeline(channelId, true));
   });
 
+  const shapeOf = (p) => JSON.stringify([p.ord || 0, p.title || "", (p.widgets || []).map((w) => [w.w.id, w.w.t, w.w.span])]);
+
   // One panel changed: read that one again, rather than the whole wall. A
   // dashboard fed by a dozen series hears from each every few seconds.
   const pending = new Set();
@@ -112,7 +114,14 @@
           const next = await api.panel(ch, pid);
           if (ch !== channelId) return;
           const i = panels.findIndex((x) => x.id === pid);
-          if (i >= 0) panels[i] = { ...next, channelId: next.channelId || ch };
+          if (i < 0) continue;
+          // A new config can move the panel in the grid or change what it
+          // is: read the wall again in its order.
+          if (shapeOf(panels[i]) !== shapeOf(next)) {
+            soon();
+            continue;
+          }
+          panels[i] = { ...next, channelId: next.channelId || ch };
         } catch {
           soon();
         }
@@ -356,6 +365,13 @@
   }
   .wcell.r2 {
     grid-row: span 2;
+  }
+  /* Without subgrid, a panel's tiles run on its own columns, as many as
+     it spans. */
+  @supports not (grid-template-columns: subgrid) {
+    .pw {
+      grid-template-columns: repeat(var(--pspan, 12), minmax(0, 1fr));
+    }
   }
   @container (max-width: 1099px) {
     .pw {
