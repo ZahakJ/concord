@@ -24,6 +24,9 @@ Security issues do not belong in an issue or a pull request. See
   `internal/bridge` is the RPC surface the UI calls, `frontend/src` is the
   Svelte UI, `apps/mobile` wraps it for Android and iOS, `cmd/rendezvous` is
   the optional node.
+- A new feature or change of scope starts as a one-page design, not code.
+  [docs/IDEAS.md](docs/IDEAS.md) lists what it must answer and how it is
+  critiqued; bug fixes skip this.
 - `make peers` gives you two local peers to break things between, which is
   where most bugs live (see [the multi-peer dev loop](#the-multi-peer-dev-loop)).
 

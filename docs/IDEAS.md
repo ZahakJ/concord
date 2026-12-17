@@ -37,7 +37,13 @@ design cold and tries to break it. The work is built only if the design
 survives, revised as needed. A design that skipped this step goes back to
 step 1.
 
-## 3. After the build
+## 3. Saying no in the open
+
+Every idea that is rejected or changed gets one line where it was asked:
+what was decided, why, and what would change the answer. The decision is
+also logged with the maintainers' tracker.
+
+## 4. After the build
 
 Security-relevant work still gets its review before release (see
 `RELEASING.md`), and every UI change ships with before-and-after shots.
