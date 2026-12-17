@@ -195,3 +195,11 @@ func (s *Store) DeleteMessagesOfKind(kind string) (int64, error) {
 	}
 	return res.RowsAffected()
 }
+
+// AppliedActionCount is the number of action ids recorded. For tests and
+// diagnostics: panel cells must add none (docs/CHANNEL-PANELS.md §3.2).
+func (s *Store) AppliedActionCount() (int, error) {
+	var n int
+	err := s.rd().QueryRow(`SELECT COUNT(*) FROM applied_actions`).Scan(&n)
+	return n, err
+}

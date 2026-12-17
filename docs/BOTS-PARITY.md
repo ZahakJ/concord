@@ -272,6 +272,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `PanelConfigure` | `call`; the panel's owner only, a bot that owns one included |
 | `PanelCreate` | `call`; needs what posting in the channel needs |
 | `PanelItemVersions` | `call` |
+| `PanelPush` | `call`; the caller's own registers on a panel whose config admits it, as for items (CHANNEL-PANELS.md §11) |
 | `PanelRemoveItem` | `call`; the panel's owner, or Manage Messages |
 | `PanelUpdateItem` | `call` |
 | `PinMessage` | `pin`, `unpin`; for now refused on a panel anchor another account made (CHANNEL-PANELS.md §10) |

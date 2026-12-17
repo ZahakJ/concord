@@ -119,6 +119,10 @@ type ViewEnv struct {
 	IsBanned func(key []byte) bool
 	// MayRemove: holds Manage Messages now (a marked bot included).
 	MayRemove func(key []byte) bool
+	// FeedsBound: the panel's owner may bind an outside key to the guild now
+	// (the guild's owner, or Manage Channels, §12.2). While false, the cells
+	// of an allow entry marked as a feed are not drawn.
+	FeedsBound bool
 }
 
 // View is what a panel shows.
@@ -133,6 +137,31 @@ type View struct {
 	Items     []ItemView `json:"items"`
 	// Unknown holds the registers of kinds this build does not draw.
 	Unknown []Placeholder `json:"unknown,omitempty"`
+	// Widgets is the config's widget list with each one's data (§11); empty
+	// when the config names none, and the panel is then one status list.
+	Widgets []WidgetView `json:"widgets,omitempty"`
+}
+
+// WidgetView is one widget as drawn: its config, and what its register
+// holds. State says what there is to draw:
+//
+//	"ok"     a value
+//	"empty"  nothing held for the register (yet), or the register is cleared
+//	"kind"   the register holds a cell of another kind than the widget's
+//	"bad"    the body does not parse as the widget's kind
+//	"new"    a widget type this build does not draw
+type WidgetView struct {
+	W      Widget     `json:"w"`
+	Author []byte     `json:"author,omitempty"`
+	Slot   uint16     `json:"slot,omitempty"`
+	State  string     `json:"state"`
+	At     int64      `json:"at,omitempty"`
+	Level  string     `json:"level,omitempty"`
+	Num    *Num       `json:"num,omitempty"`
+	Gauge  *Gauge     `json:"gauge,omitempty"`
+	Series *Series    `json:"series,omitempty"`
+	Table  *Table     `json:"table,omitempty"`
+	Items  []ItemView `json:"items,omitempty"`
 }
 
 // Writer is one listed author, as the config names it.
@@ -202,11 +231,20 @@ func Render(panelID string, env ViewEnv, cells []Cell) View {
 			}
 		}
 	}
+	feeds := map[string]bool{}
+	if cfg != nil && !env.FeedsBound {
+		for _, a := range cfg.Allow {
+			if a.Feed && !bytes.Equal(a.A, env.Owner) {
+				feeds[string(a.A)] = true
+			}
+		}
+	}
+	data := map[reg]Cell{}
 	for _, c := range cells {
-		if c.Slot < FirstDataSlot || len(c.Body) == 0 {
+		if c.Slot < FirstDataSlot {
 			continue
 		}
-		if ask(env.IsBanned, c.Author) {
+		if ask(env.IsBanned, c.Author) || feeds[string(c.Author)] {
 			continue
 		}
 		lo, hi, ok := SlotRange(cfg, env.Owner, c.Author, ask(env.IsMember, c.Author))
@@ -214,6 +252,13 @@ func Render(panelID string, env ViewEnv, cells []Cell) View {
 			continue
 		}
 		if r, ok := hidden[reg{string(c.Author), c.Slot}]; ok && c.Rev <= r {
+			continue
+		}
+		if len(c.Body) == 0 {
+			continue
+		}
+		if IsData(c.Kind) {
+			data[reg{string(c.Author), c.Slot}] = c
 			continue
 		}
 		if c.Kind != KindItem {
@@ -236,6 +281,14 @@ func Render(panelID string, env ViewEnv, cells []Cell) View {
 		}
 		return a.Slot < b.Slot
 	})
+	if cfg != nil {
+		for _, w := range cfg.W {
+			v.Widgets = append(v.Widgets, widgetView(w, cfg, env.Owner, v.Items, func(author []byte, slot uint16) (Cell, bool) {
+				c, ok := data[reg{string(author), slot}]
+				return c, ok
+			}))
+		}
+	}
 	sort.Slice(v.Unknown, func(i, j int) bool {
 		a, b := v.Unknown[i], v.Unknown[j]
 		if c := bytes.Compare(a.Author, b.Author); c != 0 {
@@ -244,4 +297,86 @@ func Render(panelID string, env ViewEnv, cells []Cell) View {
 		return a.Slot < b.Slot
 	})
 	return v
+}
+
+// writerKey is the key a widget's src names: 0 the owner, k the k-th allow
+// entry.
+func writerKey(cfg *Config, owner []byte, i int) ([]byte, bool) {
+	if i == 0 {
+		return owner, true
+	}
+	if cfg == nil || i < 1 || i > len(cfg.Allow) {
+		return nil, false
+	}
+	return cfg.Allow[i-1].A, true
+}
+
+// widgetView fills a widget with what its register holds. Only cells that
+// rendering admits reach it: a removed, banned, unlisted or out-of-quota
+// register is "empty".
+func widgetView(w Widget, cfg *Config, owner []byte, items []ItemView, held func([]byte, uint16) (Cell, bool)) WidgetView {
+	wv := WidgetView{W: w, State: "empty"}
+	if !w.Known() {
+		wv.State = "new"
+		return wv
+	}
+	if w.T == WidgetList {
+		wv.State = "ok"
+		wv.Items = []ItemView{}
+		var key []byte
+		if len(w.Src) > 0 {
+			k, ok := writerKey(cfg, owner, w.Src[0])
+			if !ok {
+				return wv
+			}
+			key = k
+		}
+		for _, it := range items {
+			if key != nil && !bytes.Equal(it.Author, key) {
+				continue
+			}
+			if len(w.Src) == 3 && (int(it.Slot) < w.Src[1] || int(it.Slot) > w.Src[2]) {
+				continue
+			}
+			wv.Items = append(wv.Items, it)
+		}
+		return wv
+	}
+	key, ok := writerKey(cfg, owner, w.Src[0])
+	if !ok {
+		return wv
+	}
+	wv.Author, wv.Slot = key, uint16(w.Src[1])
+	c, ok := held(key, wv.Slot)
+	if !ok {
+		return wv
+	}
+	wv.At = c.At
+	if c.Kind != w.T {
+		wv.State = "kind"
+		return wv
+	}
+	d, ok := ParseData(c.Kind, c.Body)
+	if !ok {
+		wv.State = "bad"
+		return wv
+	}
+	wv.State = "ok"
+	switch d := d.(type) {
+	case Num:
+		wv.Num, wv.Level = &d, w.Level(d.V)
+	case Gauge:
+		wv.Gauge, wv.Level = &d, w.Level(d.V)
+	case Series:
+		wv.Series = &d
+		for i := len(d.V) - 1; i >= 0; i-- {
+			if d.V[i] != nil {
+				wv.Level = w.Level(*d.V[i])
+				break
+			}
+		}
+	case Table:
+		wv.Table = &d
+	}
+	return wv
 }

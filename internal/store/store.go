@@ -64,6 +64,9 @@ type Store struct {
 	emojiMu sync.Mutex
 	emoji   map[string][]CustomEmojiRow
 
+	// pvol holds data cells between their disk writes (panelvolatile.go).
+	pvol panelVolatile
+
 	// Work Open leaves running after it returns (the deadline backfill): Close
 	// signals closing and waits for bg.
 	closing   chan struct{}
@@ -142,9 +145,10 @@ func Open(path string, dataKey []byte) (*Store, error) {
 	// Best effort: an action id kept past its keep only costs a row.
 	_ = s.PruneAppliedActions(time.Now())
 	s.rdb = openReader(path)
-	s.bg.Add(2)
+	s.bg.Add(3)
 	go s.backfillExpires(expiresBackfillDelay)
 	go s.mediaDrainLoop(expiresBackfillDelay + mediaDrainAfterBackfill)
+	go s.panelDataFlushLoop()
 	return s, nil
 }
 

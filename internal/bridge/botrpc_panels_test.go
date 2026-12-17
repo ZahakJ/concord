@@ -12,7 +12,7 @@ import (
 // (docs/CHANNEL-PANELS.md §7).
 func TestPanelCallsForBots(t *testing.T) {
 	for _, m := range []string{"PanelCreate", "PanelConfigure", "PanelRemoveItem",
-		"PanelAddItem", "PanelUpdateItem", "Panel", "ChannelPanels", "PanelItemVersions", "PinMessage", "DeleteMessage"} {
+		"PanelAddItem", "PanelUpdateItem", "PanelPush", "Panel", "ChannelPanels", "PanelItemVersions", "PinMessage", "DeleteMessage"} {
 		if ok, _ := BotRPC(m); !ok {
 			t.Errorf("%s is closed to bots", m)
 		}

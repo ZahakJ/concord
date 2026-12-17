@@ -30,6 +30,26 @@ type panelFrame struct {
 	C []panel.Cell `json:"c"`
 }
 
+// panelFrameIsData reports whether a frame holds only data cells (§11): the
+// volatile lane, which is not deposited in mailboxes. The sender never mixes
+// the lanes in one frame (nextPanelFrame).
+func panelFrameIsData(content string) bool {
+	var f struct {
+		C []struct {
+			K string `json:"k"`
+		} `json:"c"`
+	}
+	if json.Unmarshal([]byte(content), &f) != nil || len(f.C) == 0 {
+		return false
+	}
+	for _, c := range f.C {
+		if !panel.IsData(c.K) {
+			return false
+		}
+	}
+	return true
+}
+
 // Receive-side limit (§8): per sending leaf and channel, this many panel
 // frames per window; the rest are dropped unread. The fold tolerates loss,
 // so a dropped frame costs a sync, never a split.
@@ -356,7 +376,8 @@ func (s *Service) holdPanelFrame(guildID, fpr string, m domain.Message) {
 		}
 	}
 	for _, c := range cells {
-		if panel.CheckEnvelope(c) != nil || !panel.Verify(guildID, m.ChannelID, c) {
+		// Data cells are not held at all (§6.1): sync brings them.
+		if panel.IsData(c.Kind) || panel.CheckEnvelope(c) != nil || !panel.Verify(guildID, m.ChannelID, c) {
 			continue
 		}
 		k := panel.KeyOf(c)
@@ -551,9 +572,10 @@ func (s *Service) PanelView(channelID, panelID string) (panel.View, bool, error)
 		return panel.View{}, false, err
 	}
 	return panel.Render(panelID, panel.ViewEnv{
-		Owner:     owner,
-		IsMember:  func(k []byte) bool { return s.panelIsMember(guildID, k) },
-		IsBanned:  func(k []byte) bool { return s.isBanned(guildID, identity.FingerprintOf(k)) },
-		MayRemove: func(k []byte) bool { return s.panelMayRemove(guildID, k) },
+		Owner:      owner,
+		FeedsBound: s.memberHasPerm(guildID, identity.FingerprintOf(owner), PermManageChannels),
+		IsMember:   func(k []byte) bool { return s.panelIsMember(guildID, k) },
+		IsBanned:   func(k []byte) bool { return s.isBanned(guildID, identity.FingerprintOf(k)) },
+		MayRemove:  func(k []byte) bool { return s.panelMayRemove(guildID, k) },
 	}, cells), true, nil
 }

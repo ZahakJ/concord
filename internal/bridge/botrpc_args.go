@@ -120,6 +120,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"PanelConfigure":              {{"channelID", "string"}, {"panelID", "string"}, {"settingsJSON", "string"}},
 	"PanelCreate":                 {{"channelID", "string"}, {"title", "string"}},
 	"PanelItemVersions":           {{"channelID", "string"}, {"panelID", "string"}, {"author", "string"}, {"slot", "int"}},
+	"PanelPush":                   {{"channelID", "string"}, {"panelID", "string"}, {"slot", "int"}, {"kind", "string"}, {"dataJSON", "string"}},
 	"PanelRemoveItem":             {{"channelID", "string"}, {"panelID", "string"}, {"author", "string"}, {"slot", "int"}},
 	"PanelUpdateItem":             {{"channelID", "string"}, {"panelID", "string"}, {"slot", "int"}, {"itemJSON", "string"}},
 	"PauseLargeFile":              {{"token", "string"}},

@@ -19,6 +19,10 @@ type Config struct {
 	// ties by the anchor's Sent (docs/CHANNEL-PANELS.md §12.3). A later
 	// field: decoded on its own, and one that fails is read as 0.
 	Ord int64 `json:"ord,omitempty"`
+	// W is the panel's widgets (§11), in the order drawn. Absent, the panel
+	// is one status list. A later field: decoded on its own by
+	// ParseWidgets, and one that fails is no widgets.
+	W []Widget `json:"w,omitempty"`
 }
 
 // Allow lists one more writer and how many slots it has.
@@ -26,7 +30,10 @@ type Allow struct {
 	A    []byte `json:"a"`
 	N    int    `json:"n"`
 	Name string `json:"name,omitempty"`
-	Feed bool   `json:"feed,omitempty"` // phase 3; phase 1 treats a feed entry as any other
+	// Feed marks a data source that is not a member (§12.1). Its cells are
+	// drawn only while the panel's owner may bind an outside key to the
+	// guild (ViewEnv.FeedsBound); admission treats it as any listed writer.
+	Feed bool `json:"feed,omitempty"`
 }
 
 // MaxTitle bounds a panel's title, in characters.
@@ -114,6 +121,9 @@ func ParseConfig(body []byte) (*Config, error) {
 	}
 	if v, ok := raw["ord"]; ok && json.Unmarshal(v, &c.Ord) != nil {
 		c.Ord = 0
+	}
+	if v, ok := raw["w"]; ok {
+		c.W = ParseWidgets(v)
 	}
 	return &c, nil
 }

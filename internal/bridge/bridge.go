@@ -5754,6 +5754,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.PanelAddItem(argStr(args, 0), argStr(args, 1), argStr(args, 2))
 	case "PanelUpdateItem":
 		return nil, b.PanelUpdateItem(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
+	case "PanelPush":
+		return nil, b.PanelPush(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3), argStr(args, 4))
 	case "PanelRemoveItem":
 		return nil, b.PanelRemoveItem(argStr(args, 0), argStr(args, 1), argStr(args, 2), argInt(args, 3))
 	case "Panel":

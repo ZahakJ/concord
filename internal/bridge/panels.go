@@ -76,6 +76,21 @@ func (b *Bridge) PanelUpdateItem(channelID, panelID string, slot int, itemJSON s
 	return svc.PanelUpdateItem(channelID, panelID, slot, it)
 }
 
+// PanelPush writes data to one of the caller's own registers on a panel
+// (docs/CHANNEL-PANELS.md §11): kind is num, gauge, series or table, and
+// dataJSON its body, or for a series {"append":[t, v]}. The owner's device
+// and a listed bot alike; the core checks the writer's standing.
+func (b *Bridge) PanelPush(channelID, panelID string, slot int, kind, dataJSON string) error {
+	svc, err := b.service()
+	if err != nil {
+		return err
+	}
+	if !json.Valid([]byte(dataJSON)) {
+		return fmt.Errorf("bridge: panel data is not JSON")
+	}
+	return svc.PanelPush(channelID, panelID, slot, kind, json.RawMessage(dataJSON))
+}
+
 // PanelRemoveItem hides someone's item, named by (author, slot).
 func (b *Bridge) PanelRemoveItem(channelID, panelID, author string, slot int) error {
 	svc, err := b.service()

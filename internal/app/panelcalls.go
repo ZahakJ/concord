@@ -53,6 +53,7 @@ var (
 	errPanelBadItem   = errors.New("app: an item needs a title of 1 to 120 characters, and must fit in 1 KiB")
 	errPanelMaxRev    = errors.New("app: this register is at its last revision")
 	errPanelNoSuchRow = errors.New("app: no such item")
+	errPanelBadData   = errors.New("app: that data does not fit its kind: see docs/CHANNEL-PANELS.md §11 for num, gauge, series and table, each within 4 KiB")
 )
 
 // panelOut is the queue of own cells waiting to leave, per channel.
@@ -125,7 +126,7 @@ func (s *Service) panelQueueRoom(channelID string, k panel.Key) bool {
 const panelFrameOverhead = len(`{"c":[]}`)
 
 // nextPanelFrame takes from the head of a queue the cells of one frame: those
-// of the first cell's panel, in order, at most panel.MaxCellsFrame of them and
+// of the first cell's panel and lane, in order, at most panel.MaxCellsFrame of them and
 // at most panel.MaxFrameBytes once marshalled, the cap every receiver drops a
 // frame over. Sixteen items of a few hundred bytes each are past that cap, so
 // the count alone does not bound a frame. The first cell always goes: one cell
@@ -135,10 +136,13 @@ func nextPanelFrame(cells []panel.Cell) (frame, rest []panel.Cell) {
 		return nil, nil
 	}
 	pid := cells[0].Panel
+	data := panel.IsData(cells[0].Kind)
 	size := panelFrameOverhead
 	full := false
 	for _, c := range cells {
-		if c.Panel != pid || full || len(frame) >= panel.MaxCellsFrame {
+		// One lane a frame: data cells are not deposited in mailboxes (§11),
+		// and a frame is deposited whole or not at all.
+		if c.Panel != pid || panel.IsData(c.Kind) != data || full || len(frame) >= panel.MaxCellsFrame {
 			rest = append(rest, c)
 			continue
 		}
@@ -217,6 +221,12 @@ func (s *Service) panelGuildOf(channelID string) (string, error) {
 // check, signs at the next revision, applies here, and queues for the wire.
 // The caller holds panelOut.write.
 func (s *Service) writeOwnCell(channelID, panelID string, slot uint16, kind string, body []byte) (panel.Cell, error) {
+	return s.writeOwnCellVia(channelID, panelID, slot, kind, body, s.enqueuePanelCell)
+}
+
+// writeOwnCellVia is writeOwnCell with the step that hands the stored cell to
+// the wire: the queue, or for a data cell the sender's floor (pushDataCell).
+func (s *Service) writeOwnCellVia(channelID, panelID string, slot uint16, kind string, body []byte, send func(string, panel.Cell) error) (panel.Cell, error) {
 	guildID, err := s.panelGuildOf(channelID)
 	if err != nil {
 		return panel.Cell{}, err
@@ -246,6 +256,8 @@ func (s *Service) writeOwnCell(channelID, panelID string, slot uint16, kind stri
 			return panel.Cell{}, errPanelNotOwner
 		case slot == panel.SlotRemovals:
 			return panel.Cell{}, errPanelNoRemove
+		case errors.Is(err, panel.ErrBody) && panel.IsData(kind):
+			return panel.Cell{}, errPanelBadData
 		case errors.Is(err, panel.ErrBody):
 			return panel.Cell{}, errPanelBadItem
 		default:
@@ -263,7 +275,7 @@ func (s *Service) writeOwnCell(channelID, panelID string, slot uint16, kind stri
 	} else if !stored {
 		return panel.Cell{}, errPanelNoWrite
 	}
-	if err := s.enqueuePanelCell(channelID, c); err != nil {
+	if err := send(channelID, c); err != nil {
 		return panel.Cell{}, err
 	}
 	return c, nil
@@ -276,6 +288,10 @@ type PanelSettings struct {
 	Open    bool          `json:"open"`
 	Group   string        `json:"group"`
 	Writers []PanelWriter `json:"writers"`
+	// Widgets replaces the panel's widget list (§11) when given; absent, the
+	// list held is kept, so the settings sheet, which does not edit it, does
+	// not wipe a dashboard. An empty list makes the panel a status list again.
+	Widgets *[]panel.Widget `json:"widgets,omitempty"`
 }
 
 // PanelWriter is one listed writer.
@@ -342,17 +358,26 @@ func (s *Service) PanelConfigure(channelID, panelID string, set PanelSettings) e
 		Name string `json:"name,omitempty"`
 	}
 	cfg := struct {
-		Title string  `json:"title,omitempty"`
-		Open  bool    `json:"open,omitempty"`
-		Group string  `json:"group,omitempty"`
-		Allow []allow `json:"allow,omitempty"`
-		Ord   int64   `json:"ord,omitempty"`
+		Title string         `json:"title,omitempty"`
+		Open  bool           `json:"open,omitempty"`
+		Group string         `json:"group,omitempty"`
+		Allow []allow        `json:"allow,omitempty"`
+		Ord   int64          `json:"ord,omitempty"`
+		W     []panel.Widget `json:"w,omitempty"`
 	}{Title: title, Open: set.Open, Group: set.Group}
 	// The settings sheet does not edit the grid position (§12.3); a rewrite
 	// that left it out would move the panel on every dashboard without
-	// anyone having asked.
+	// anyone having asked. Nor the widgets, unless they are given.
 	if cur := s.panelConfig(panelID, owner); cur != nil {
 		cfg.Ord = cur.Ord
+		cfg.W = cur.W
+	}
+	if set.Widgets != nil {
+		ws, err := normalizeWidgets(*set.Widgets)
+		if err != nil {
+			return err
+		}
+		cfg.W = ws
 	}
 	total := 0
 	for _, w := range set.Writers {
@@ -374,7 +399,10 @@ func (s *Service) PanelConfigure(channelID, panelID string, set PanelSettings) e
 		return fmt.Errorf("app: writers' slots total at most %d", panel.MaxAllowTotal)
 	}
 	body, _ := json.Marshal(cfg)
-	if _, err := panel.ParseConfig(body); err != nil {
+	if len(body) > panel.MaxOtherBody {
+		return fmt.Errorf("app: those settings take %d bytes, and a panel's settings fit in %d; shorten titles or drop widgets", len(body), panel.MaxOtherBody)
+	}
+	if parsed, err := panel.ParseConfig(body); err != nil || len(parsed.W) != len(cfg.W) {
 		return fmt.Errorf("app: those settings do not fit a panel")
 	}
 	_, err = s.writeOwnCell(channelID, panelID, panel.SlotConfig, panel.KindConfig, body)
@@ -557,6 +585,9 @@ type PanelInfo struct {
 	Writers   []PanelWriter   `json:"writers"`
 	Items     []PanelItemInfo `json:"items"`
 	Unknown   int             `json:"unknown"` // registers of kinds this build does not draw
+	// Widgets is the panel's widget list with each one's data (§11); empty
+	// for a status-list panel.
+	Widgets []PanelWidgetInfo `json:"widgets"`
 }
 
 // PanelItemInfo is one item.
@@ -594,12 +625,16 @@ func (s *Service) Panel(channelID, panelID string) (PanelInfo, error) {
 		out.Writers = append(out.Writers, PanelWriter{Fingerprint: identity.FingerprintOf(w.Key), Slots: w.N, Name: w.Name})
 	}
 	now := time.Now().UnixMilli()
-	for _, it := range v.Items {
-		out.Items = append(out.Items, PanelItemInfo{
+	itemInfo := func(it panel.ItemView) PanelItemInfo {
+		return PanelItemInfo{
 			Author: base64.StdEncoding.EncodeToString(it.Author), AuthorFpr: identity.FingerprintOf(it.Author),
 			Slot: int(it.Slot), At: min(it.At, now), Mine: bytes.Equal(it.Author, self), Item: it.Item,
-		})
+		}
 	}
+	for _, it := range v.Items {
+		out.Items = append(out.Items, itemInfo(it))
+	}
+	out.Widgets = widgetInfos(v.Widgets, self, now, itemInfo)
 	return out, nil
 }
 

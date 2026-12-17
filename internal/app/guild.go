@@ -2143,7 +2143,13 @@ func (s *Service) sendCoreWith(channelID, content, kind, replyTo, guestName, dir
 	// they receive it on reconnect even if no peer is online to sync from. For a
 	// restricted channel, only members allowed in it: an excluded device gets
 	// neither the envelope nor the push wake.
-	go s.depositForOfflineIn(groupID, ct, guildID, channelID)
+	// A frame of data cells is not: an offline member needs the newest value
+	// when they return, which panel sync gives them, and nothing in between;
+	// and a metric must not wake a phone (docs/CHANNEL-PANELS.md §11).
+	if !(kind == panelCellKind && panelFrameIsData(content)) {
+		s.depositsQueued.Add(1)
+		go s.depositForOfflineIn(groupID, ct, guildID, channelID)
+	}
 	if !isMessageAction(msg.Kind) {
 		s.noteSlowSend(channelID, slowKind(s.id.Fingerprint(), msg.Kind), msg.Sent)
 	}

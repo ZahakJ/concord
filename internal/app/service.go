@@ -125,6 +125,10 @@ type Service struct {
 	panelResume  panelResume
 	panelMissing panelNoAnchor
 	panelOut     panelOut
+	panelData    panelData // the volatile lane's floor and budget (panelpush.go)
+	// depositsQueued counts the sends that went on to the offline members'
+	// mailboxes; a frame of panel data cells does not (§11).
+	depositsQueued atomic.Int64
 
 	// inviteMu serializes the add-and-publish critical section of
 	// handleInviteRequest. The owner is the sole committer, but libp2p runs one

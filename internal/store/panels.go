@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/nacl/secretbox"
 
@@ -107,7 +108,14 @@ func (s *Store) scanPanelCell(sc interface{ Scan(...any) error }) (panel.Cell, e
 
 // PanelCell returns the cell held in one register.
 func (s *Store) PanelCell(panelID string, author []byte, slot uint16) (panel.Cell, bool, error) {
-	return s.panelCellQ(s.rd(), panelID, author, slot)
+	c, ok, err := s.panelCellQ(s.rd(), panelID, author, slot)
+	if err != nil || !ok {
+		return c, ok, err
+	}
+	if e, held := s.heldVolatile(panel.KeyOf(c)); held {
+		return e.c, true, nil
+	}
+	return c, true, nil
 }
 
 func (s *Store) panelCellQ(q querier, panelID string, author []byte, slot uint16) (panel.Cell, bool, error) {
@@ -131,6 +139,41 @@ func (s *Store) panelCellQ(q querier, panelID string, author []byte, slot uint16
 // table of messages: a cell for a row that is gone, or never was, would sit
 // outside every cascade.
 func (s *Store) PutPanelCell(c panel.Cell, tie []byte, beats func(held panel.Cell) bool) (bool, error) {
+	// Every write of a register passes here, one at a time, so the cell held
+	// in memory (panelvolatile.go) and the row on disk never race.
+	s.pvol.mu.Lock()
+	defer s.pvol.mu.Unlock()
+	s.pvol.init()
+	k := panel.KeyOf(c)
+	ov, hasOv := s.pvol.cells[k]
+	if panel.IsData(c.Kind) && time.Since(s.pvol.wrote[k]) < PanelDataWriteGap {
+		// The register was written to disk a moment ago: hold this one in
+		// memory, over a row that must still be there.
+		var live int
+		if err := s.rd().QueryRow(`SELECT COUNT(*) FROM messages WHERE id = ? AND deleted = 0`, c.Panel).Scan(&live); err != nil {
+			return false, err
+		}
+		if live == 0 {
+			return false, nil
+		}
+		held, ok, err := s.panelCellQ(s.rd(), c.Panel, c.Author, c.Slot)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			if hasOv {
+				held = ov.c
+			}
+			if !beats(held) {
+				return false, nil
+			}
+			s.pvol.cells[k] = volatileCell{c: c, tie: append([]byte(nil), tie...)}
+			return true, nil
+		}
+		// No row: the first write of the register goes to disk.
+		delete(s.pvol.cells, k)
+		hasOv = false
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
@@ -147,6 +190,9 @@ func (s *Store) PutPanelCell(c panel.Cell, tie []byte, beats func(held panel.Cel
 	if err != nil {
 		return false, err
 	}
+	if ok && hasOv {
+		held = ov.c
+	}
 	if ok && !beats(held) {
 		return false, nil
 	}
@@ -160,12 +206,22 @@ func (s *Store) PutPanelCell(c panel.Cell, tie []byte, beats func(held panel.Cel
 		c.Panel, c.Author, int64(c.Slot), int64(c.Rev), c.Kind, c.At, enc, nonce, c.Sig, nilIfEmpty(tie)); err != nil {
 		return false, err
 	}
+	// Data cells keep no versions (§11): the window is the history.
 	if ok && held.Kind == panel.KindItem && len(held.Body) > 0 && !bytes.Equal(held.Body, c.Body) {
 		if err := s.keepPanelVersion(tx, held); err != nil {
 			return false, err
 		}
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	delete(s.pvol.cells, k)
+	if panel.IsData(c.Kind) {
+		s.pvol.wrote[k] = time.Now()
+	} else {
+		delete(s.pvol.wrote, k)
+	}
+	return true, nil
 }
 
 // keepPanelVersion records a replaced item body and trims the register's
@@ -259,6 +315,9 @@ func (s *Store) PanelCells(panelID string, afterAuthor []byte, afterSlot uint16,
 		if err != nil {
 			return nil, err
 		}
+		if e, held := s.heldVolatile(panel.KeyOf(c)); held {
+			c = e.c
+		}
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -281,6 +340,9 @@ func (s *Store) PanelTriples(panelID string) ([]panel.Triple, error) {
 			return nil, err
 		}
 		t.Slot, t.Rev = uint16(slot), uint64(rev)
+		if e, held := s.heldVolatile(panel.Key{Panel: panelID, Author: string(t.Author), Slot: t.Slot}); held {
+			t.Rev, t.Tie = e.c.Rev, e.tie
+		}
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -327,6 +389,7 @@ func (s *Store) DropPanelRegisters(panelID string, regs []panel.Triple) error {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	for _, r := range regs {
+		s.dropVolatile(panel.Key{Panel: panelID, Author: string(r.Author), Slot: r.Slot})
 		if _, err := tx.Exec(`DELETE FROM panel_cell_versions WHERE panel_id = ? AND author = ? AND slot = ?`, panelID, r.Author, int64(r.Slot)); err != nil {
 			return fmt.Errorf("store: drop panel register versions: %w", err)
 		}

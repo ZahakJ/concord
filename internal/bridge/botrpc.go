@@ -229,7 +229,7 @@ func init() {
 		"MessagesBefore", "MessageVersions", "MuteMember", "NetworkStats",
 		"NetworkStatus", "NewDMInvite", "NotesDM", "Nudge", "OpenEventGuests",
 		"PauseLargeFile", "PersonalInviteDecline", "PersonalInviteDismiss",
-		"PersonalInvites", "Panel", "PanelAddItem", "PanelConfigure", "PanelCreate", "PanelItemVersions", "PanelRemoveItem", "PanelUpdateItem", "ChannelPanels", "PinMessage", "PostStory", "PropsTally", "PurgeMessages",
+		"PersonalInvites", "Panel", "PanelAddItem", "PanelConfigure", "PanelCreate", "PanelItemVersions", "PanelPush", "PanelRemoveItem", "PanelUpdateItem", "ChannelPanels", "PinMessage", "PostStory", "PropsTally", "PurgeMessages",
 		"ReachabilityStatus", "ReadmitMember", "ReadReceiptsEnabled", "ReadState", "RecheckBridgeRoom",
 		"Receipts", "RecentMedia", "ReleaseMailboxRecord", "RemoveCustomEmoji",
 		"RemovedMembers", "RemoveGuildGif", "RemoveLargeFile", "RemoveMember",
