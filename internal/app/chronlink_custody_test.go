@@ -6,10 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/ZahakJ/concord/internal/domain"
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // The register and People (docs/MIGRATION-DISCORD.md 2.18, slice 4 of the
@@ -480,5 +485,160 @@ func TestCustodyBatchLinksWhatTheMirrorChecked(t *testing.T) {
 	}
 	if adds != 1 {
 		t.Fatalf("%d link_add lines", adds)
+	}
+}
+
+// TestWriteCompatCustody writes, into the directory CONCORD_WRITE_COMPAT
+// names, what the run against a 0.69.22 build reads
+// (scripts/compat-0.69.22.sh): the archive, a table with a register and a
+// link, a table whose register cannot be read, and the owner's audit lines.
+// The cast's keys are fixedID 0x0a to 0x0d.
+func TestWriteCompatCustody(t *testing.T) {
+	dir := os.Getenv("CONCORD_WRITE_COMPAT")
+	if dir == "" {
+		t.Skip("set CONCORD_WRITE_COMPAT to a directory to write the records")
+	}
+	c := &linkCast{owner: fixedID(t, 0x0a), alice: fixedID(t, 0x0b), bob: fixedID(t, 0x0c), mallory: fixedID(t, 0x0d)}
+	builder := chronicleTestService(t, c.owner, c.owner)
+	c.archive, _ = sampleChronicle(t, builder, "g1")
+	all := []*identity.Identity{c.owner, c.alice, c.bob, c.mallory}
+	c.o = linkSvc(t, c.owner, c.owner, c.archive, all...)
+	c.a = linkSvc(t, c.alice, c.owner, c.archive, all...)
+	c.b = linkSvc(t, c.bob, c.owner, c.archive, all...)
+	saveMap(t, c.o, authorMap{Chronicle: c.chronID(), DiscordServer: "1000", Authors: []authorMapEntry{
+		{Index: 0, Key: "id:111", Name: "ada"}, {Index: 1, Key: "id:333", Name: "grace"}, {Index: 2, Key: "id:222", Name: "linus"}}})
+	c.o.ensureLinkIDs("g1")
+	c.spread(t)
+	confirm(t, c, c.a, 2, "")
+	if err := c.o.ChronicleCustodyHold("g1", []int{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.o.ChronicleCustodyMode("g1", custodyHanded); err != nil {
+		t.Fatal(err)
+	}
+	bad := c.hostile(t, func(n *linkTable) {
+		n.Custody = json.RawMessage(`{"mode":"later","entries":[{"pid":"zz","base":"x"}],"extra":[1,2]}`)
+	})
+	var ops [][]byte
+	for _, o := range c.o.appliedLinkOps("g1") {
+		if o.Type == opPersonaHold || o.Type == opPersonaMode {
+			raw, _ := json.Marshal(o)
+			ops = append(ops, raw)
+		}
+	}
+	if len(ops) != 3 {
+		t.Fatalf("%d audit lines", len(ops))
+	}
+	for name, b := range map[string][]byte{
+		"archive.json": c.archive, "table-custody.json": tableRaw(t, c.o), "table-custody-odd.json": bad,
+		"ops-persona.json": []byte("[" + string(bytes.Join(ops, []byte(","))) + "]"),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkChroniclePeople4096 is the owner's People page on a history of
+// 4,096 names with ids, 64 links and 32 requests.
+func BenchmarkChroniclePeople4096(b *testing.B) {
+	owner := fixedID(b, 0x0a)
+	s := peopleBenchSetup(b, owner, 4096)
+	if _, err := s.ChroniclePeople("g1"); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if pv, err := s.ChroniclePeople("g1"); err != nil || len(pv.Names) != 4096 {
+			b.Fatalf("%d names: %v", len(pv.Names), err)
+		}
+	}
+}
+
+func peopleBenchSetup(b testing.TB, owner *identity.Identity, n int) *Service {
+	b.Helper()
+	st, err := store.Open(filepath.Join(b.TempDir(), "concord.db"), bytes.Repeat([]byte{5}, 32))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = st.Close() })
+	s := &Service{store: st, id: owner, guilds: map[string]*domain.Guild{"g1": {ID: "g1", OwnerID: owner.PublicKey()}},
+		govOps: map[string][]govOp{}, govState: map[string]GuildState{}, govHashes: map[string]map[string]bool{}}
+	authors := make([]chronicleAuthor, n)
+	var msgs []chronicleMessage
+	am := authorMap{DiscordServer: "1000"}
+	for i := range authors {
+		authors[i] = chronicleAuthor{Name: fmt.Sprintf("name %04d", i)}
+		msgs = append(msgs, chronicleMessage{ID: fmt.Sprintf("m%05d", i), Author: i, Nano: 1_300_000_000_000_000_000 + int64(i)*1_000_000_000, Content: "hello"})
+		am.Authors = append(am.Authors, authorMapEntry{Index: i, Key: fmt.Sprintf("id:%d", 10000+i), Name: authors[i].Name, Messages: int64(i % 97)})
+	}
+	raw, _, err := s.buildChronicle("g1", "the old guild", "", []chronicleChannel{{ID: "src-general", Name: "general", Type: "text"}},
+		authors, map[string][]chronicleMessage{"src-general": msgs}, 0, 0)
+	if err != nil {
+		b.Fatal(err)
+	}
+	members := []*identity.Identity{owner}
+	for i := 0; i < 96; i++ {
+		members = append(members, fixedID(b, byte(0x20+i)))
+	}
+	seat(s, members...)
+	if !s.ingestChronicle("g1", raw) {
+		b.Fatal("the archive did not ingest")
+	}
+	am.Chronicle = chronicleIDOf(raw)
+	mr, _ := json.Marshal(am)
+	if err := s.store.SaveLinkAuthorMap("g1", mr); err != nil {
+		b.Fatal(err)
+	}
+	if err := s.publishNextTable("g1", func(*linkTable, chronicleManifest) error { return nil }); err != nil {
+		b.Fatal(err)
+	}
+	v := s.guildLinkView("g1")
+	for i, m := range members[1:] {
+		author := i * 7
+		id := make([]byte, 16)
+		_, _ = rand.Read(id)
+		ph := portraitHash("")
+		pid := v.pid(author)
+		cl := linkClaim{V: linkVersion, Guild: "g1", ID: hex.EncodeToString(id), Key: m.PublicKey(), Name: authors[author].Name,
+			Portrait: hex.EncodeToString(ph[:]), Chronicle: am.Chronicle, Author: author, At: time.Now().Unix(), Pid: pid, Discord: pidMarker(pid)}
+		cl.Sig2 = m.Sign(consentSigningBytes("g1", pidBytes(pid), cl.Name, ph, id, cl.Key, cl.At, nil))
+		cl.Sig = m.Sign(cl.signingBytes())
+		craw, _ := json.Marshal(cl)
+		if err := s.storeCheckedClaim("g1", cl, craw); err != nil {
+			b.Fatalf("a claim was refused: %v (pids %d, table %v)", err, len(v.Pids), v.HasTable)
+		}
+		if i < 64 {
+			if err := s.ChronicleLinkConfirm("g1", m.Fingerprint(), cl.ID, basisWord, "", ""); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	return s
+}
+
+// A history of 4,096 authors gets as many ids as fit with room left, and the
+// owner can still link and hold; asking again publishes nothing new.
+func TestCustodyLargeHistoryKeepsRoom(t *testing.T) {
+	owner := fixedID(t, 0x0a)
+	s := peopleBenchSetup(t, owner, 4096)
+	v := s.guildLinkView("g1")
+	if n := len(v.Pids); n < 2000 || n >= 4096 {
+		t.Fatalf("%d ids", n)
+	}
+	if len(v.Links) != 64 {
+		t.Fatalf("%d links", len(v.Links))
+	}
+	row, _, _ := s.store.LinkTable("g1")
+	s.ensureLinkIDs("g1")
+	if again, _, _ := s.store.LinkTable("g1"); again.Seq != row.Seq {
+		t.Fatal("asking for ids again published an edition that adds none")
+	}
+	if err := s.ChronicleCustodyHold("g1", []int{0, 7, 14}); err != nil {
+		t.Fatal(err)
+	}
+	pv, err := s.ChroniclePeople("g1")
+	if err != nil || len(pv.Names) != 4096 || pv.NoIDs == 0 {
+		t.Fatalf("People: %d names, %d without ids: %v", len(pv.Names), pv.NoIDs, err)
 	}
 }

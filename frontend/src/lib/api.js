@@ -1062,6 +1062,21 @@ export const api = {
     call("ChronicleLinkConfirm", guildID, member, claimID, basis, pastedText, messageLink),
   chronicleLinkDecline: (guildID, member, claimID) => call("ChronicleLinkDecline", guildID, member, claimID),
   chronicleLinkRemove: (guildID, author) => call("ChronicleLinkRemove", guildID, author),
+  // People and the register (MIGRATION-DISCORD 2.18).
+  chroniclePeople: (guildID) => call("ChroniclePeople", guildID),
+  chroniclePortraits: (guildID, authors) => call("ChroniclePortraits", guildID, authors),
+  chronicleNameHistory: (guildID, author) => call("ChronicleNameHistory", guildID, author),
+  chronicleRegisterCheck: (guildID) => call("ChronicleRegisterCheck", guildID),
+  chronicleClosedNames: (guildID) => call("ChronicleClosedNames", guildID),
+  chronicleCustodyHold: (guildID, authors) => call("ChronicleCustodyHold", guildID, authors),
+  chronicleCustodyRelease: (guildID, authors) => call("ChronicleCustodyRelease", guildID, authors),
+  chronicleCustodyMode: (guildID, mode) => call("ChronicleCustodyMode", guildID, mode),
+  // Links one asker and declines the others, in one edition.
+  chronicleLinkPick: (guildID, member, claimID, basis, pastedText = "", messageLink = "") =>
+    call("ChronicleLinkPick", guildID, member, claimID, basis, pastedText, messageLink),
+  chronicleLinkCheckedBatch: (guildID) => call("ChronicleLinkCheckedBatch", guildID),
+  chronicleLinkSettle: (guildID) => call("ChronicleLinkSettle", guildID),
+  chronicleLinkReconsent: (guildID, author) => call("ChronicleLinkReconsent", guildID, author),
   // The mirror's authors (docs/DISCORD-BRIDGE.md 8.5, 15).
   mirrorAuthors: (guildID) => call("MirrorAuthors", guildID),
   nameClash: (guildID, fingerprint, name) => call("NameClash", guildID, fingerprint, name),

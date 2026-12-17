@@ -1,0 +1,97 @@
+// Run with: node src/lib/people.test.mjs
+import { askers, phrase, waiting, waitLine, modeSentence, sheet, historyLine, disagreeLine, forkLine, matches, windowOf, count } from "./people.js";
+import { cardState } from "./chronlink.js";
+
+let fails = 0;
+function eq(got, want, what) {
+  if (JSON.stringify(got) !== JSON.stringify(want)) {
+    fails++;
+    console.error("FAIL:", what, "\n  got ", JSON.stringify(got), "\n  want", JSON.stringify(want));
+  }
+}
+const text = (parts) => parts.map((p) => (p.name !== undefined ? p.name : p.text)).join("");
+const day = Date.UTC(2026, 11, 13, 12) / 1000;
+
+// ---- the right-hand phrase is the whole vocabulary ----
+eq(phrase({ base: "open" }), "", "an open name says nothing");
+eq(phrase({ base: "held" }), "held", "held");
+eq(phrase({ base: "held", kind: "bot" }), "bot", "a bot");
+eq(phrase({ base: "retired", kind: "memorial" }), "in memory", "in memory");
+eq(phrase({ base: "retired", kind: "closed" }), "closed", "closed");
+eq(phrase({ base: "open", asks: [{}] }), "asks", "asks");
+eq(phrase({ base: "open", asks: [{}, {}] }), "2 ask", "two ask");
+eq(phrase({ base: "held", member: "M", memberName: "Malik", seated: true }), "Malik", "linked, even if held");
+eq(phrase({ base: "open", member: "M", memberName: "Malik", seated: false }), "left", "left");
+eq(phrase({ base: "open", member: "M", you: true }), "you", "you");
+eq(phrase({ base: "open", offered: true }), "offered", "offered");
+
+// ---- who asks ----
+eq(askers([{ memberName: "Layla" }, { memberName: "Omar" }]), "Layla and Omar", "two names");
+eq(askers([{ memberName: "Layla" }, { memberName: "Omar" }, { memberName: "Sami" }, { memberName: "Noor" }]), "Layla, Omar and 2 others", "four");
+eq(waitLine({ asks: [{ memberName: "Layla" }, { memberName: "Omar" }] }), "Layla and Omar both ask", "both ask");
+eq(waitLine({ asks: [{ memberName: "Malik", checked: { at: day } }] }), "Malik asks · the mirror saw the old account post the code", "checked");
+eq(waitLine({ asks: [{ memberName: "Malik" }] }), "Malik asks", "one asks");
+eq(waitLine({ member: "M", memberName: "Malik", seated: false }), "Malik left", "left");
+const w = waiting([
+  { author: 1, name: "a", asks: [{ asked: 5 }] },
+  { author: 2, name: "b", asks: [{ asked: 9, mine: true }] },
+  { author: 3, name: "c", member: "X", seated: false },
+  { author: 4, name: "d", member: "Y", seated: true },
+]);
+eq([w.asks.map((r) => r.author), w.left.map((r) => r.author)], [[2, 1], [3]], "the owner's own first; holders who left");
+
+// ---- the mode sentence ----
+eq(modeSentence("ask").join(""), "Members may ask for their old messages.", "ask");
+eq(modeSentence("handed").join(""), "I hand out old messages myself.", "handed");
+
+// ---- a name's sheet: one sentence and the acts it allows ----
+const sh = (r) => {
+  const s = sheet(r, "en-GB");
+  return [text(s.parts), s.acts];
+};
+eq(sh({ name: "q", base: "open" }), ["Nobody has this. Members may ask.", ["hold"]], "open");
+eq(sh({ name: "q", base: "held", explicit: true }), ["You are holding this back.", ["release"]], "held");
+eq(sh({ name: "q", base: "held", explicit: false }), ["You hand this out yourself. Nobody can ask for it.", ["release"]], "handed");
+eq(sh({ name: "q", base: "held", kind: "bot", explicit: true }), ["Held back: it was a bot.", ["release"]], "a bot");
+eq(sh({ name: "q", base: "retired", kind: "closed" }), ["Closed. It cannot be linked.", []], "retired");
+eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik" }] }), ["Malik asks. No word from the old account yet.", ["linkWord", "decline", "linkPost"]], "one ask");
+eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik", checked: { at: day } }] }),
+  ["Malik asks. The mirror saw the old account post the code on 13 December.", ["link", "decline"]], "one checked ask");
+eq(sh({ name: "q", base: "open", asks: [{ memberName: "Layla" }, { memberName: "Omar" }] }),
+  ["Layla and Omar both ask. Linking one declines the other.", []], "two ask");
+eq(sh({ name: "q", base: "open", asks: [{ mine: true }] }), ["You asked for this name.", ["self"]], "his own");
+eq(sh({ name: "Malikovnikov's Rule", base: "held", member: "M", memberName: "Malik", seated: true, linked: day, basis: "bot" }),
+  ["Malikovnikov's Rule is Malik since 13 December; the mirror saw the old account post the code.", ["unlink"]], "linked");
+eq(sh({ name: "R", base: "open", member: "M", memberName: "Malik", seated: false }), ["Malik left. R shows the old name until they come back.", ["unlink"]], "left");
+
+// ---- History ----
+const at = Date.UTC(2026, 11, 13, 12);
+eq(historyLine({ type: "link_add", signerName: "Avi", targetName: "Malik", at }, "en-GB"), "Avi linked it to Malik on 13 December 2026.", "a link");
+eq(historyLine({ type: "persona_hold", signerName: "Avi", at }, "en-GB"), "Avi held it back on 13 December 2026.", "a hold");
+eq(historyLine({ type: "link_remove", signerName: "Avi", targetName: "Malik", at }, "en-GB"), "Avi unlinked Malik on 13 December 2026.", "an unlink");
+
+// ---- what the device holds against the table ----
+eq(disagreeLine([]), "", "agreement says nothing");
+eq(disagreeLine([{ author: 3, name: "deuterium" }]), "The register and the moderation log disagree about deuterium.", "one name");
+eq(disagreeLine([{ author: -1 }, { author: 3, name: "d" }]), "The register and the moderation log disagree about whether members may ask, and d.", "mode and a name");
+eq(forkLine({ forked: true, standing: true, seq: 41 }), "Two tables were signed at edition 41. Links show only where both agree until the next edition.", "a fork");
+eq(forkLine({ forked: true, standing: false }), "", "a fork no longer standing says nothing");
+
+// ---- search and the window ----
+eq(matches({ name: "Deuterium", memberName: "Layla" }, "lay"), true, "finds by member");
+eq(matches({ name: "Deuterium" }, "xyz"), false, "and not otherwise");
+eq(windowOf({ scrollTop: 0, viewport: 440, top: 0, rowH: 44, n: 4096 }), { from: 0, to: 18 }, "the first screen and a few more");
+eq(windowOf({ scrollTop: 44000, viewport: 440, top: 200, rowH: 44, n: 4096 }), { from: 987, to: 1014 }, "a middle window");
+eq(windowOf({ scrollTop: 0, viewport: 440, top: 0, rowH: 44, n: 3 }), { from: 0, to: 3 }, "a short list");
+eq(count(12345, "en-GB"), "12,345", "grouped");
+
+// ---- the card: a closed name has nothing to press ----
+eq(cardState({ authorIx: 1, links: {}, mine: [], viewer: "ME", closed: true }).canClaim, false, "closed");
+eq(cardState({ authorIx: 1, links: {}, mine: [], viewer: "ME" }).canClaim, true, "open");
+eq(cardState({ authorIx: 1, links: {}, mine: [{ author: 1, state: "other", claimId: "c" }], viewer: "ME" }).note, "other", "linked to someone else");
+
+if (fails) {
+  console.error(`people.test.mjs: ${fails} failed`);
+  process.exit(1);
+}
+console.log("people.test.mjs: all checks passed");

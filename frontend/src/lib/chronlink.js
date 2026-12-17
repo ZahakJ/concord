@@ -103,7 +103,7 @@ export function lineText(parts) {
 // cardState is which of the card's states (2.6) a persona is in for this
 // viewer. mine is the viewer's claims (ChronicleLinkMine); links the guild's
 // links by author index; queue the owner's pending claims, or null.
-export function cardState({ authorIx, links, mine, conflict = false, viewer, seated = true }) {
+export function cardState({ authorIx, links, mine, conflict = false, viewer, seated = true, closed = false }) {
   const link = links?.[authorIx] || null;
   const own = (mine || []).filter((c) => c.author === authorIx);
   const pending = own.find((c) => c.state === "pending") || null;
@@ -113,12 +113,15 @@ export function cardState({ authorIx, links, mine, conflict = false, viewer, sea
   if (pending) return { state: "pending", link: null, pending };
   // What became of the viewer's last claim on this persona, newest first in
   // the list the core returns.
-  const last = own.find((c) => c.state === "declined" || c.state === "unlinked" || c.state === "expired") || null;
+  const last = own.find((c) => c.state === "declined" || c.state === "other" || c.state === "unlinked" || c.state === "expired") || null;
   return {
     state: "unclaimed",
     link: null,
     pending: null,
-    canClaim: seated && !conflict,
+    // A name the register closes (held, a bot's, retired, offered) has
+    // nothing to press (MIGRATION-DISCORD 2.18).
+    canClaim: seated && !conflict && !closed,
+    closed,
     note: last ? last.state : "",
     // The claim the note is about: after the owner's unlink, the card offers
     // to leave it for good.

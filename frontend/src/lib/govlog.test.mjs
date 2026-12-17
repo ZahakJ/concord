@@ -241,6 +241,7 @@ const KNOWN = [
   "slow_mode", "retention", "transfer_owner", "set_heir", "claim_heir",
   "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic",
   "guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove",
+  "persona_hold", "persona_open", "persona_offer", "persona_mode",
   "channel_access", "bot_mark", "thread_bind", "thread_unbind",
 ];
 for (const t of KNOWN) {
@@ -266,3 +267,12 @@ if (failures) {
   process.exit(1);
 }
 console.log("govlog.test.mjs: all checks passed");
+
+// ---- the register (MIGRATION-DISCORD 2.18) ----
+{
+  const base = { signer: "AAAA", signerName: "Avi" };
+  eq(govSentenceText({ ...base, type: "persona_hold", name: "deuterium" }), "Avi held back the name deuterium", "a hold");
+  eq(govSentenceText({ ...base, type: "persona_open", name: "deuterium" }), "Avi released the name deuterium", "a release");
+  eq(govSentenceText({ ...base, type: "persona_mode", name: "handed" }), "Avi chose to hand out old messages", "handed");
+  eq(govSentenceText({ ...base, type: "persona_mode", name: "ask" }), "Avi let members ask for their old messages", "ask");
+}

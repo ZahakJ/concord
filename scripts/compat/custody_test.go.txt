@@ -1,0 +1,115 @@
+package app
+
+// Copied into a 0.69.22 tree's internal/app by scripts/compat-0.69.22.sh and
+// run there: what that build does with the records of slice 4 of
+// docs/MIGRATION-DISCORD.md 11.2 (the register). It reads the records a
+// current build wrote into $CONCORD_COMPAT_DIR, with the cast's keys fixedID
+// 0x0a (owner), 0x0b (Alice), 0x0c (Bob), 0x0d (Mallory).
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func custodyCompatRead(t *testing.T, name string) []byte {
+	t.Helper()
+	dir := os.Getenv("CONCORD_COMPAT_DIR")
+	if dir == "" {
+		t.Skip("CONCORD_COMPAT_DIR is not set")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// custodyRelayed checks that raw leaves s byte for byte by sync and by the
+// meta lane, through their JSON.
+func custodyRelayed(t *testing.T, what string, raw, served []byte) {
+	t.Helper()
+	if !bytes.Equal(served, raw) {
+		t.Fatalf("%s: served bytes differ from what arrived", what)
+	}
+	b, _ := json.Marshal(syncPayload{LinkTable: served})
+	var back syncPayload
+	if err := json.Unmarshal(b, &back); err != nil || !bytes.Equal(back.LinkTable, raw) {
+		t.Fatalf("%s: a sync payload changed the bytes", what)
+	}
+	mb, _ := json.Marshal(guildMeta{Type: "link_table", LinkRecord: served})
+	var gm guildMeta
+	if err := json.Unmarshal(mb, &gm); err != nil || !bytes.Equal(gm.LinkRecord, raw) {
+		t.Fatalf("%s: the meta lane changed the bytes", what)
+	}
+}
+
+func TestCompatCustodyTable(t *testing.T) {
+	archive := custodyCompatRead(t, "archive.json")
+	owner, alice, bob, mallory := fixedID(t, 0x0a), fixedID(t, 0x0b), fixedID(t, 0x0c), fixedID(t, 0x0d)
+	s := linkSvc(t, mallory, owner, archive, owner, alice, bob, mallory)
+
+	// A table with a register: taken, served byte for byte, its link drawn.
+	tc := custodyCompatRead(t, "table-custody.json")
+	if !s.ingestLinkTable("g1", tc) {
+		t.Fatal("0.69.22 refused a table with a register")
+	}
+	served, _, _, _ := s.linkRecordsForSync("g1")
+	custodyRelayed(t, "table with a register", tc, served)
+	if l, ok := s.guildLinkView("g1").Links[2]; !ok || l.KeyFpr != alice.Fingerprint() {
+		t.Fatal("0.69.22 does not draw the link a table with a register carries")
+	}
+	t.Log("custody: a table with a register is taken, relayed byte for byte, and its link drawn")
+
+	// A register a later build might write, which no build reads: the same.
+	odd := custodyCompatRead(t, "table-custody-odd.json")
+	if !s.ingestLinkTable("g1", odd) {
+		t.Fatal("0.69.22 refused a table with a register it cannot read")
+	}
+	served, _, _, _ = s.linkRecordsForSync("g1")
+	custodyRelayed(t, "table with an odd register", odd, served)
+	t.Log("custody: a register of any shape is carried under the signature, byte for byte")
+}
+
+// The owner's audit lines, of types 0.69.22 does not know: kept, verified,
+// folded to nothing, relayed with their signatures intact.
+func TestCompatCustodyAuditLines(t *testing.T) {
+	raw := custodyCompatRead(t, "ops-persona.json")
+	var ops []govOp
+	if err := json.Unmarshal(raw, &ops); err != nil || len(ops) == 0 {
+		t.Fatalf("ops: %v", err)
+	}
+	owner := fixedID(t, 0x0a)
+	s := chronicleTestService(t, owner, owner)
+	for _, o := range ops {
+		if !o.verifySig() {
+			t.Fatalf("%s: the signature does not verify here", o.Type)
+		}
+		if !s.ingestGovOp("g1", o, false) {
+			t.Fatalf("%s: 0.69.22 did not keep the op", o.Type)
+		}
+	}
+	_, verdicts := replayGuildOpsIn("g1", owner.PublicKey(), ops, true, govOp.verifySig)
+	for _, o := range ops {
+		if v := verdicts[o.hash()]; !v.Verified || v.Applied {
+			t.Fatalf("%s: verdict %+v, want verified and not applied", o.Type, v)
+		}
+	}
+	n := 0
+	for _, r := range s.govOpsFor("g1") {
+		var o govOp
+		if json.Unmarshal(r, &o) == nil && o.verifySig() {
+			for _, want := range ops {
+				if o.hash() == want.hash() {
+					n++
+				}
+			}
+		}
+	}
+	if n != len(ops) {
+		t.Fatalf("%d of %d ops relayed intact", n, len(ops))
+	}
+	t.Log("custody: persona_hold and persona_mode are kept, folded to nothing and relayed intact")
+}

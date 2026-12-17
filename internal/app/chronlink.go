@@ -62,6 +62,9 @@ const (
 	maxLinkClaimBytes  = 4 << 10
 	maxLinkUnlinkBytes = 2 << 10
 	maxLinkTableBytes  = maxChronicleManifestBytes
+	// linkTableReserve is the room ids never take, so the owner can still
+	// link, hold and decline on a history whose ids would fill the table.
+	linkTableReserve = 96 << 10
 
 	maxLinkPendingPerAccount = 4
 	maxLinkPendingPerGuild   = 256
@@ -680,8 +683,10 @@ type linkView struct {
 	// them; Personas maps a mirrored persona to one of them (15.2).
 	Authors  []chronicleAuthor
 	Personas map[string]int
-	// Pids is each author's persona id as the table names it (4.2).
-	Pids map[int]string
+	// Pids is each author's persona id as the table names it (4.2), and
+	// ByPid the same the other way.
+	Pids  map[int]string
+	ByPid map[string]int
 	// Fork: the held table's signer signed another edition at its seq, and
 	// only the links both editions hold are drawn (4.5).
 	Fork bool
@@ -770,6 +775,10 @@ func (s *Service) guildLinkView(guildID string) linkView {
 				extras, byPid := t.mirrorIndex(n)
 				m = withMirrorAuthors(m, extras)
 				v.Authors, v.Personas, v.Pids = m.Authors, byPid, t.pidIndex(n)
+				v.ByPid = make(map[string]int, len(v.Pids))
+				for a, p := range v.Pids {
+					v.ByPid[p] = a
+				}
 				pids := pidsByAuthor(byPid)
 				refuse := func(author int, fpr string) bool {
 					return s.linkBotKeyRefusal(guildID, fpr) != nil || s.botPersonaAuthor(guildID, pids, author)
@@ -1497,7 +1506,9 @@ func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l
 		Look:    s.linkDrawn(guildID, v, l),
 		Picture: linkPictureRe.MatchString(l.Entry.Picture),
 	}
-	if s.id != nil && l.KeyFpr == s.id.Fingerprint() && v.pid(l.Author) != "" && !pidBound(l) {
+	// The viewer's own link only; compared by key, which costs nothing on a
+	// page of other members' links.
+	if s.id != nil && bytes.Equal(l.Key, s.id.PublicKey()) && v.pid(l.Author) != "" && !pidBound(l) {
 		out.Unbound = true
 		if rows, err := s.store.LinkClaims(guildID); err == nil {
 			for _, r := range rows {
@@ -2429,10 +2440,31 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 		return LinkCarry{}, err
 	}
 	// Every archive author the author map can name gets its id (4.2).
+	carried := len(next.IDs)
 	s.fillIDs(guildID, &next, arch, reuse)
 	// The register, with bots and deleted accounts held (custody).
 	held := s.custodyDefaults(guildID, &next, arch, m)
 	raw, err := encodeLinkTable(next, s.id.Sign)
+	if err != nil && len(next.IDs) > carried {
+		// A history too large for every id in one table (about 2,300
+		// authors fit beside room for links): as many of the new ids as fit,
+		// in author order, with linkTableReserve left for the links, the
+		// register and the declines, and the rest wait. An edition is never
+		// refused for ids it could leave out.
+		all := next.IDs
+		lo, hi := carried, len(all)
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			next.IDs = all[:mid]
+			if b, e := encodeLinkTable(next, func([]byte) []byte { return make([]byte, 64) }); e == nil && len(b) <= maxLinkTableBytes-linkTableReserve {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		next.IDs = all[:lo]
+		raw, err = encodeLinkTable(next, s.id.Sign)
+	}
 	if err != nil {
 		return LinkCarry{}, err
 	}

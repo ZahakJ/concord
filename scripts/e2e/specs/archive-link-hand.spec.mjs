@@ -143,20 +143,20 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await shot(b, "pending claim with code dark");
   await b.closeModals();
 
-  step("Alice sees both requests in Migration › Link requests");
+  step("Alice sees both requests in People › Waiting for you");
   const a = await alice.open({ viewport: "desktop" });
   await a.openChannel("general", "Benzene");
   await waitFor(async () => (await alice.rpc("ChronicleLinkQueue", g.id))?.length === 2, { message: "two requests in the queue" });
-  const openMigration = async (app) => {
+  const openPeople = async (app) => {
     await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
-    await app.dialog().getByText("Migration", { exact: true }).first().click();
-    await app.page.getByTestId("link-request").first().waitFor({ timeout: 15000 });
+    await app.dialog().locator("button.r-item", { hasText: /^\s*People\s*$/ }).first().click();
+    await app.page.getByTestId("people-mode").waitFor({ timeout: 15000 });
   };
-  await openMigration(a);
-  const reqs = a.page.getByTestId("link-request");
+  await openPeople(a);
+  const reqs = a.page.getByTestId("people-wait-row");
   await waitFor(async () => (await reqs.count()) === 2, { message: "both rows drawn" });
-  const bashirRow = reqs.filter({ hasText: "Bashir" });
-  assert.ok((await bashirRow.innerText()).includes("u2"), "the export's account id for Grace is shown");
+  const bashirRow = reqs.filter({ hasText: "Grace" });
+  assert.ok(/Bashir asks/.test(await bashirRow.innerText()), "Grace's row says who asks");
   assert.ok(!/typed/.test(await bashirRow.innerText()), "no typed username on the request");
   await shot(a, "link requests dark desktop");
   await a.prefs({ theme: "light" });
@@ -164,12 +164,13 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await shot(a, "link requests light desktop");
 
   step("a wrong code and another server are refused before and by the core");
-  await bashirRow.getByRole("button", { name: "Confirm…" }).click();
-  const sheet = a.page.getByTestId("confirm-sheet");
+  await bashirRow.click();
+  const sheet = a.page.getByTestId("people-sheet");
   await sheet.waitFor();
-  await sheet.getByRole("textbox", { name: "The text of the Discord message" }).fill("CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA");
-  await sheet.getByText("A different code").waitFor();
-  assert.ok(await a.page.getByTestId("confirm-link").isDisabled(), "Confirm is off for a wrong code");
+  assert.ok((await sheet.innerText()).includes("u2"), "the export's account id for Grace is shown");
+  await sheet.getByRole("textbox").first().fill("CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA");
+  await sheet.getByText("That is another request's code.").waitFor();
+  assert.equal(await sheet.getByTestId("people-link-post").count(), 0, "no link from a wrong code");
   let refused = false;
   try {
     const other = (await alice.rpc("ChronicleLinkQueue", g.id)).find((q) => !q.mine);
@@ -179,20 +180,22 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   }
   assert.ok(refused, "the core refuses a post with another code");
 
-  step("Alice confirms Bashir from his post");
-  await sheet.getByRole("textbox", { name: "The text of the Discord message" }).fill(`hey, it's me\n${line}`);
-  await sheet.getByText("The code matches.").waitFor();
-  await sheet.getByRole("checkbox").check();
+  step("Alice links Bashir from his post");
+  await sheet.getByRole("textbox").first().fill(`hey, it's me\n${line}`);
+  await sheet.getByTestId("people-link-post").waitFor();
   // The fixture's server id is not a Discord snowflake, so the post Bashir
   // made is a direct message to Alice: it records no link.
-  await sheet.getByRole("textbox", { name: "The Discord message link" }).fill("https://discord.com/channels/@me/1150000000000000000/1160000000000000000");
+  await sheet.getByRole("textbox", { name: "The message link" }).fill("https://discord.com/channels/@me/1150000000000000000/1160000000000000000");
   await shot(a, "confirm sheet light desktop");
-  await a.page.getByTestId("confirm-link").click();
-  await sheet.waitFor({ state: "detached" });
+  await sheet.getByTestId("people-link-post").click();
+  await waitFor(async () => /is Bashir since/.test(await sheet.getByTestId("people-state").innerText()), { message: "Grace is Bashir's" });
 
   step("and herself, as the one who made the export");
-  await a.page.getByTestId("link-request").filter({ hasText: "your own" }).getByTestId("confirm-self").click();
-  await waitFor(async () => (await a.page.getByTestId("link-row").count()) === 2, { message: "two links listed" });
+  await sheet.locator("button.back").click();
+  await reqs.filter({ hasText: "Ada" }).click();
+  await sheet.getByTestId("people-self").click();
+  await waitFor(async () => /This is you/.test(await sheet.getByTestId("people-state").innerText()), { message: "Ada is Alice's" });
+  await sheet.locator("button.back").click();
   await shot(a, "migration with links light desktop");
 
   const links = await waitFor(async () => {
@@ -361,9 +364,8 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   assert.equal(await c.page.locator("[data-testid=arc-look], [data-testid=arc-live]").count(), 0, "no look or live switch anywhere");
   await c.page.keyboard.press("Escape");
   await a.closeModals();
-  await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
-  await a.dialog().getByText("Migration", { exact: true }).first().click();
-  await a.page.getByTestId("link-row").first().waitFor({ timeout: 15000 });
+  await openPeople(a);
+  await a.page.getByTestId("people-row").first().waitFor({ timeout: 15000 });
   assert.equal(await a.page.getByTestId("look-policy").count(), 0, "no guild-wide look switch");
   await shot(a, "migration without look switch light desktop");
   await a.closeModals();
@@ -441,6 +443,6 @@ async function openMigrationPhone(app) {
   // The phone's hub is the drill-down sheet off the guild list.
   await app.phoneHome();
   await app.page.getByRole("button", { name: "Guild settings" }).first().click();
-  await app.page.locator(".dialog").last().getByText("Migration", { exact: true }).first().click();
-  await app.page.getByTestId("link-request").first().waitFor({ timeout: 15000 });
+  await app.page.locator(".dialog").last().locator("button.row", { hasText: /^\s*People\s*$/ }).first().click();
+  await app.page.getByTestId("people-wait-row").first().waitFor({ timeout: 15000 });
 }

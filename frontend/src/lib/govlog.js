@@ -47,7 +47,11 @@ export const GOV_FILTERS = [
       "thread_unbind",
     ],
   },
-  { id: "guild", label: "Guild", types: ["guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove"] },
+  {
+    id: "guild",
+    label: "Guild",
+    types: ["guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove", "persona_hold", "persona_open", "persona_offer", "persona_mode"],
+  },
   { id: "ownership", label: "Ownership", types: ["transfer_owner", "set_heir", "claim_heir"] },
 ];
 
@@ -212,6 +216,17 @@ function baseSentence(e) {
       return [who, text(" linked "), whom(), text(` to the archived author ${e.name || "an author"}`)];
     case "link_remove":
       return [who, text(" unlinked "), whom(), text(` from the archived author ${e.name || "an author"}`)];
+    // The register (MIGRATION-DISCORD 2.18): who may ask for which name.
+    case "persona_hold":
+      return [who, text(` held back the name ${e.name || "a name"}`)];
+    case "persona_open":
+      return [who, text(` released the name ${e.name || "a name"}`)];
+    case "persona_offer":
+      return [who, text(` reserved the name ${e.name || "a name"}`)];
+    case "persona_mode":
+      return e.name === "handed"
+        ? [who, text(" chose to hand out old messages")]
+        : [who, text(" let members ask for their old messages")];
     // Channel access (app/chanaccess.go). The record arrives already in words,
     // with role and member names resolved by the node.
     case "channel_access":

@@ -207,6 +207,7 @@
     chronicle: () => import("./modals/ModalChronicle.svelte"),
     chronicleImport: () => import("./modals/ModalChronicleImport.svelte"),
     migration: () => import("./modals/ModalMigration.svelte"),
+    people: () => import("./modals/ModalPeople.svelte"),
     chronLink: () => import("./modals/ModalChronLink.svelte"),
     chronLook: () => import("./modals/ModalLinkLook.svelte"),
     personalInvite: () => import("./modals/ModalPersonalInvite.svelte"),
@@ -3143,6 +3144,8 @@
     {:else if modalLoadedKind === "chronicleImport"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "migration"}
+      <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "people"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "chronLink"}
       <ModalView onClose={() => (S.modal = null)} />

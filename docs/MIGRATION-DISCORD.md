@@ -272,6 +272,7 @@ in 2.4.
 ### 2.3 What the owner sees
 
 Guild settings, **Migration**, **Link requests**: one row per pending claim.
+(Since 2.18 the requests are under **People**, each on its name's sheet.)
 
 | Shown | From |
 |---|---|
@@ -1046,11 +1047,9 @@ itself, which ends the fork's hold on drawing.
 
 **Upgrading.** Nothing signed before this build is re-signed or invalidated.
 A link with v1 evidence keeps drawing everywhere. Finding (a) is closed for
-links made from v2 claims, among builds that know v2. Open: a link made
-before, including one on a twin made with no pid, still draws and stays
-exposed until its member consents again; it is not taken off rows until the
-re-consent (*Let everyone check this link*, slice 4), which signs v2 for the
-existing link and needs nothing from the owner but his next edition. Also
+links made from v2 claims, among builds that know v2. A link made before,
+including one on a twin made with no pid, still draws and stays exposed
+until its member consents again (*Let everyone check this link*, 2.18). Also
 open: a personal invite's acceptance (PERSONAL-INVITES 1.5) is still the v1
 string, which binds the Discord account and the author's name and picture
 but no pid; consent v2 replaces it in slice 5. An older build relays every
@@ -1072,6 +1071,149 @@ its key. With 200 links (`BenchmarkLinkView*`): a cached read 59 µs in
 0.69.21, 26 µs now; an archive page's links 118 µs, 81 µs; rebuilding the
 view after a change 8.8 ms, unchanged for v1 links and 9.7 ms for v2 links
 with ids, one signature check per piece as before.
+
+### 2.18 The register and People **[security review]**
+
+Added 16 December 2026, slice 4 of the design that replaces this document
+(its 4.6, 8.2, 8.3 and 11.2). The owner keeps, inside his signed table, which
+names of the history a member may ask for, and his page for all of it is
+**People**.
+
+**The register.** The table gains `custody`, kept as the bytes it arrived
+as:
+
+```json
+"custody": { "mode": "ask",
+  "entries": [ { "pid": "…", "base": "held", "kind": "bot", "since": 1797120000 } ] }
+```
+
+A name's base is `open` (a seated member may ask), `held` (nobody may ask)
+or `retired` (nobody, ever; written by a later build). `mode` says what a
+name with no entry is: `ask` (open) or `handed` (held). `kind` comes from a
+fixed list (held: none or `bot`; retired: `closed` or `memorial`), so the
+owner publishes no words about a person. `offer`, `roles` and `keeps` are
+carried for later builds; an entry with an offer reads as closed to everyone
+until a build can tell its addressee. Entries are keyed by pid, so a name
+with no pid follows the mode and cannot be held on its own.
+
+Every client reads it the same way, and every rule is a refusal:
+
+- a request on a name that is not open is **not stored**, at claim ingest,
+  on the member's own client before it signs, and in the pending set when
+  the register closed the name after the request arrived; the owner's
+  client never confirms one. The owner's own consent and the re-consent of
+  a link's own member are not requests and pass;
+- a pid named twice, or by a malformed entry, reads as **held**; a
+  register that cannot be read, or names more than 2,048 entries or 64
+  offers, holds **every** name, and costs the table nothing else: its links
+  are taken and drawn as before;
+- **holding does not void a link.** The register is read only where a
+  request is; only the member's withdrawal or the owner's Unlink ends a
+  link.
+
+**The owner's acts.** **Hold back** and **Release** write an explicit entry,
+so a name the owner chose keeps its state when he changes the mode. Holding
+declines, in the same edition, the requests waiting on the name; going to
+`handed` declines the requests on every name it closes. Each change writes
+an audit-only line to the moderation log, with the pid in `RoleID` and the
+name in `Name`, fields every build relays: `persona_hold`, `persona_open`,
+`persona_mode` (and `persona_offer`, reserved). Only the owner's line is
+valid. `link_add` and `link_remove` now carry the pid in `RoleID` too.
+
+**Defaults.** The owner's device gives a table with no register one with
+mode `ask`, and holds every name its author map or the mirror marks as a
+bot (`kind: "bot"`) and every deleted account ("Deleted User") that the
+register does not name yet, with a line each. Which mode a guild starts in
+is the owner's decision D5; both are built behind the one field.
+
+**A request from an older build.** 0.69.22 shows *This was me* on a held
+name and stores the request; its member waits. The owner's device, finding
+such a request (at ingest or in its pending set), declines it in its next
+edition, within the declined list's 256. Nothing else is needed: the
+decline spends the request on every build.
+
+**The ban that holds.** When a ban arrives, from the owner or a moderator,
+the owner's device publishes an edition without the banned account's
+entries and with their names held, and writes `link_remove` and
+`persona_hold`. The ban dialog says so before it is signed: *Their name comes
+off the messages written as …, and that name is held back.*
+
+**Link one, decline the other.** Two members ask for one name: **Link** on
+one (`ChronicleLinkPick`) declines every other request on it in the same
+edition. The declined member reads *Avicenna linked this name to someone
+else.* A plain confirm still refuses while another asks.
+
+**The batch link.** *Link the 12 the mirror checked* links, in one edition,
+every request the mirror checked (2.14) whose name nobody else asks for,
+that nothing stands against, on an open name, the owner's own excepted. It
+is his act, once for the lot; nothing links by itself. The design's wording
+(*the old accounts confirmed*) waits for Discord's own signature (slice 6);
+until then the line says who checked.
+
+**History and the log.** A name's **History** is the log's lines for it, in
+sentences, oldest first: by pid, and, for lines written before pids were,
+by name unless another name reads the same. It is on the name's sheet and
+at the foot of its card, for every member. Declines are not in it: a
+request is drawn only for its member and the owner, and a public line would
+publish who asked. Every client compares the register with the log: an
+explicit entry with no line, a line the register contradicts, or a mode
+with no matching line, standing for two minutes (an edition and its line
+travel apart), is said on People and above the moderation log: *The register
+and the moderation log disagree about deuterium.*
+
+**People.** Guild settings, **People**, the owner's only:
+
+- the mode as one sentence, its bold words the control: *Members **may
+  ask** for their old messages.* / *I **hand out** old messages myself.*;
+- **Waiting for you**: requests (his own first), holders who left, the batch
+  link, a fork of his tables (*Two tables were signed at edition 41…*, with
+  **Publish the next edition**), editions this device refused for their ids,
+  and a register that disagrees with the log;
+- **Everyone**: every name, with its count and one right-hand word (a
+  member's name, *you*, *held*, *asks*, *left*, *bot*, *closed*, *in memory*,
+  *offered*, or nothing), searchable, **Select** for **Hold back** and
+  **Release** on several. Only the rows on screen are drawn, and portraits
+  are fetched for them alone;
+- a **name's sheet**: one sentence of state and the acts it allows (*Nobody
+  has this. Members may ask.* · **Hold back**; *You are holding this back.* ·
+  **Release**; ***Malik** asks. No word from the old account yet.* · **Link
+  on my word** · **Decline**, or the pasted post, after which the button
+  reads **Link: I saw that account post this**; ***Layla** and **Omar** both
+  ask.*, each with **Link**; ***Malikovnikov's Rule** is **Malik** since 13
+  December; …* · **Unlink**), then **History**.
+
+Link requests and the links in force left **Migration**, which keeps the
+export and the mirror's authors. **Give to…**, **Move**, roles and
+**Retire…** are later slices.
+
+**Let everyone check this link.** A member whose link rests on a consent
+with no pid, while the name now has one, is offered this on their own card.
+It signs consent v2 for the link. The owner's device adds it to the entry
+in its next edition by itself, on the basis the link was made on (his
+decision was the link; the new signature only binds it), and keeps it out
+of his queue. Once the link rests on the bound consent, the member's device
+withdraws the unbound one with the member's own unlink, which every build
+honours. From then the owner cannot move that consent to a twin, on any
+build: the unbound piece is dead everywhere, and the bound one names its
+pid. Old builds draw the link from the new v1 signature, as for any v2
+claim.
+
+**Ids on a large history.** A table holds 384 KiB. An edition gives as many
+new ids as fit with 96 KiB left for links, the register and the declines,
+in author order, and the rest wait: about 2,300 authors get ids, and People
+says how many names have none (they follow the mode and cannot be held one
+by one). Before this, an archive with more than about 3,000 authors could
+publish no edition at all once the author map was located.
+
+**Older builds** (`scripts/compat-0.69.22.sh`). 0.69.22 takes a table with
+a register, serves it by sync and the meta lane byte for byte, and draws its
+links; so for a register of any shape. The audit lines are kept, verified,
+folded to nothing and relayed with their signatures intact.
+
+**Cost.** People on 4,096 names with 64 links and 32 requests: 24 ms in the
+core (`BenchmarkChroniclePeople4096`); in the browser, from the call to the
+first rows drawn, about 95 ms, with 22 rows in the page whatever the count.
+The link view an archive page reads is unchanged (84 µs for 200 links).
 
 ## 3. Onboarding
 

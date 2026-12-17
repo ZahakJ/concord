@@ -20,6 +20,7 @@
   import { S, activeGuild, faceFor, flash, memberByFpr, openProfilePopover, refreshChronLinks, tintFor } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { cardState, claimOffer, linkLine, linkSelf, lineText, nextLine, postURL } from "./lib/chronlink.js";
+  import { historyLine } from "./lib/people.js";
 
   let { authorIx = -1, name = "", avatar = "", roles = [], nameColor = "", onClose = null, onClaim = null, framed = true } = $props();
   let el = $state(null);
@@ -51,7 +52,7 @@
   const ownerName = $derived(g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner");
   const seated = $derived(!!g);
   const cs = $derived(
-    cardState({ authorIx, links: S.chronLinks, mine: S.chronMine, viewer, seated: seated && authorIx >= 0 }),
+    cardState({ authorIx, links: S.chronLinks, mine: S.chronMine, viewer, seated: seated && authorIx >= 0, closed: !!S.chronClosed?.[authorIx] }),
   );
   const member = $derived(cs.link ? faceFor(cs.link.member) : null);
   const memberGuard = $derived(cs.link ? memberByFpr(cs.link.member)?.guard || null : null);
@@ -141,8 +142,19 @@
     };
   }
 
-  function confirmAsk(q) {
-    S.modal = { kind: "migration", guildId: S.activeGuildId, confirm: { member: q.member, claimId: q.claimId } };
+  // The owner's acts on a name are on its sheet in People.
+  function manage() {
+    S.modal = { kind: "people", guildId: S.activeGuildId, author: authorIx };
+  }
+
+  // History: the log's lines for this name, in sentences.
+  let history = $state(null);
+  async function toggleHistory() {
+    if (history) {
+      history = null;
+      return;
+    }
+    history = (await api.chronicleNameHistory(S.activeGuildId, authorIx).catch(() => [])) || [];
   }
 
   // 2.9: Use this name and picture, confirmed in its own sheet.
@@ -224,7 +236,9 @@
     {#if cs.note === "expired"}
       <p class="note warn" data-testid="arc-expired"><Icon name="info" size={12} /> Not answered in 90 days. Ask again.</p>
     {:else if cs.note === "declined"}
-      <p class="note warn"><Icon name="info" size={12} /> Not confirmed by {ownerName}</p>
+      <p class="note warn" data-testid="arc-declined"><Icon name="info" size={12} /> {ownerName} did not link this name to you.</p>
+    {:else if cs.note === "other"}
+      <p class="note warn" data-testid="arc-other"><Icon name="info" size={12} /> {ownerName} linked this name to someone else.</p>
     {:else if cs.note === "unlinked"}
       <!-- The owner's unlink lasts until he restores it (2.8). Leaving makes
            it final, whatever any later edition carries. -->
@@ -257,10 +271,22 @@
         <div class="ask">
           <Avatar name={f.name} image={f.image} color={f.color} size={24} />
           <span class="ask-name">{q.mine ? "You" : f.name}</span>
-          <button type="button" class="quiet sm" onclick={() => confirmAsk(q)}>Confirm…</button>
+          <button type="button" class="quiet sm" onclick={manage}>Answer…</button>
         </div>
       {/each}
     </div>
+  {/if}
+
+  <div class="foot">
+    {#if isOwner && authorIx >= 0}<button type="button" class="link" onclick={manage} data-testid="arc-manage">Manage</button>{/if}
+    {#if authorIx >= 0}<button type="button" class="link" onclick={toggleHistory} aria-expanded={!!history} data-testid="arc-history">History</button>{/if}
+  </div>
+  {#if history}
+    {#if history.length}
+      <ol class="history">{#each history as l, i (i)}<li>{historyLine(l)}</li>{/each}</ol>
+    {:else}
+      <p class="hint">Nothing in the log yet.</p>
+    {/if}
   {/if}
 
   {#if roles.length}
@@ -274,6 +300,21 @@
 </div>
 
 <style>
+  .foot {
+    display: flex;
+    gap: var(--sp-3);
+    font-size: var(--fs-small);
+  }
+  .history {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
   .arc-card {
     display: flex;
     flex-direction: column;

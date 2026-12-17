@@ -92,7 +92,7 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 	}
 	s.ensureLinkIDs(guildID)
 	s.ensureCustody(guildID)
-	s.foldReconsents(guildID)
+	s.foldReconsentsFrom(guildID, s.pendingClaims(guildID))
 	m, chronID, ok := s.linkChronicle(guildID)
 	if !ok {
 		return out, nil
@@ -195,7 +195,7 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 		r.Asks = asks[i]
 		out.Names = append(out.Names, r)
 	}
-	out.Checked = len(s.checkedBatch(guildID, v, pend))
+	out.Checked = len(s.checkedBatch(guildID, v, pend, amap))
 	if f, err := s.ChronicleLinkFork(guildID); err == nil && (f.Forked || f.Refused != nil) {
 		out.Fork = &f
 	}
@@ -248,7 +248,7 @@ func (s *Service) ChronicleClosedNames(guildID string) ([]int, error) {
 // checkedBatch is every request the batch link takes: the mirror checked it,
 // nobody else asks for the name, nothing stands against it, the name is
 // open, and it is not the owner's own (his own is This is me).
-func (s *Service) checkedBatch(guildID string, v linkView, pend []pendingClaim) []pendingClaim {
+func (s *Service) checkedBatch(guildID string, v linkView, pend []pendingClaim, amap *authorMap) []pendingClaim {
 	per := map[int]int{}
 	for _, p := range pend {
 		if !s.isReconsent(v, p.Claim) {
@@ -256,7 +256,6 @@ func (s *Service) checkedBatch(guildID string, v linkView, pend []pendingClaim) 
 		}
 	}
 	self := s.id.Fingerprint()
-	amap, _ := s.loadAuthorMap(guildID)
 	var out []pendingClaim
 	for _, p := range pend {
 		fpr := identity.FingerprintOf(p.Claim.Key)
@@ -285,7 +284,8 @@ func (s *Service) ChronicleLinkCheckedBatch(guildID string) (int, error) {
 		return 0, err
 	}
 	v := s.guildLinkView(guildID)
-	batch := s.checkedBatch(guildID, v, s.pendingClaims(guildID))
+	amap, _ := s.loadAuthorMap(guildID)
+	batch := s.checkedBatch(guildID, v, s.pendingClaims(guildID), amap)
 	if len(batch) == 0 {
 		return 0, nil
 	}
@@ -298,7 +298,6 @@ func (s *Service) ChronicleLinkCheckedBatch(guildID string) (int, error) {
 		pid    string
 		member string
 	}
-	amap, _ := s.loadAuthorMap(guildID)
 	var list []made
 	now := time.Now().Unix()
 	for _, p := range batch {
@@ -443,6 +442,12 @@ func (s *Service) ChronicleLinkReconsent(guildID string, author int) error {
 // decision was the link, and the member's new signature only binds it to
 // its pid. A link already holding four pieces gives up an unbound one.
 func (s *Service) foldReconsents(guildID string) {
+	s.foldReconsentsFrom(guildID, nil)
+}
+
+// foldReconsentsFrom is foldReconsents over pend, the pending set its
+// caller already read, or, when nil, the pending set read here.
+func (s *Service) foldReconsentsFrom(guildID string, pend []pendingClaim) {
 	if s.id == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return
 	}
@@ -457,7 +462,10 @@ func (s *Service) foldReconsents(guildID string) {
 	}
 	var todo []fold
 	now := time.Now().Unix()
-	for _, p := range s.pendingClaims(guildID) {
+	if pend == nil {
+		pend = s.pendingClaims(guildID)
+	}
+	for _, p := range pend {
 		if !s.isReconsent(v, p.Claim) || p.Claim.Chronicle != v.Chronicle {
 			continue
 		}
