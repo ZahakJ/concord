@@ -1773,6 +1773,12 @@ func (s *Service) adoptSyncedGuildName(guildID, served string) {
 // loggedGuildName is the name the guild's governance log last gave it: the
 // newest guild_rename, in the log's canonical order, whose signer held manage-
 // guild at that point. "" when the log holds no rename.
+//
+// A log whose every rename was refused still has an answer, and it is not
+// "": that sent adoptSyncedGuildName to the served name, so a member could
+// sign a rename nobody honours and then serve the name in a snapshot. The
+// guild keeps the name it has here, which is the one it was created or
+// joined under, or the last one an authorized member gave it.
 func (s *Service) loggedGuildName(guildID string) string {
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
@@ -1782,6 +1788,7 @@ func (s *Service) loggedGuildName(guildID string) string {
 	}
 	ops := append([]govOp(nil), s.govOps[guildID]...)
 	owner := s.foldAnchorLocked(g)
+	kept := g.Name
 	s.mu.RUnlock()
 
 	renamed := false
@@ -1795,7 +1802,7 @@ func (s *Service) loggedGuildName(guildID string) string {
 		return ""
 	}
 	_, verdicts := replayGuildOpsIn(guildID, owner, ops, true, s.govSigs.verify)
-	name := ""
+	name := kept
 	for _, o := range canonicalOps(ops) {
 		if o.Type == "guild_rename" && o.Name != "" && verdicts[o.hash()].Applied {
 			name = o.Name

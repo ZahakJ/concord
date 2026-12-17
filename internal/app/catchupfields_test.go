@@ -329,3 +329,31 @@ func TestKickedCuratorRenamesNoGuild(t *testing.T) {
 		t.Fatal("the guild took the kicked moderator's name")
 	}
 }
+
+// A log whose only rename was refused keeps the guild's own name: before, it
+// read as a log with no rename and the served name was taken.
+func TestRefusedRenameKeepsGenesisName(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping networked integration test in -short mode")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	owner, gid, _, forge := kickedCurator(t, ctx, PermManageGuild)
+	owner.mu.RLock()
+	genesis := owner.guilds[gid].Name
+	owner.mu.RUnlock()
+	if genesis == "" || genesis == "hijacked" {
+		t.Fatalf("unexpected starting name %q", genesis)
+	}
+	forge(govOp{Type: "guild_rename", Name: "hijacked"})
+	if got := owner.loggedGuildName(gid); got != genesis {
+		t.Fatalf("loggedGuildName = %q, want the genesis name %q", got, genesis)
+	}
+	owner.adoptSyncedGuildName(gid, "hijacked")
+	owner.mu.RLock()
+	name := owner.guilds[gid].Name
+	owner.mu.RUnlock()
+	if name != genesis {
+		t.Fatalf("the guild took the served name: %q", name)
+	}
+}
