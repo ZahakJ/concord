@@ -311,9 +311,9 @@ func TestCustodyLinkOneDeclinesTheOther(t *testing.T) {
 // Every client compares the register with the log: an edition that holds a
 // name with no log line is reported, and the owner's own acts are not.
 func TestCustodyRegisterAndLogComparison(t *testing.T) {
-	old := custodyLogGrace
-	custodyLogGrace = 0
-	t.Cleanup(func() { custodyLogGrace = old })
+	old := custodyLogGrace.get()
+	custodyLogGrace.set(0)
+	t.Cleanup(func() { custodyLogGrace.set(old) })
 	c := custodyCast(t)
 	if err := c.o.ChronicleCustodyHold("g1", []int{1}); err != nil {
 		t.Fatal(err)

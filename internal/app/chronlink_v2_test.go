@@ -590,7 +590,9 @@ func TestNoUnboundConsentOnATwin(t *testing.T) {
 	if !d.ingestLinkTable("g1", shared) {
 		t.Fatal("refused on a fresh client")
 	}
-	if _, err := d.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimSharedID) {
+	// Sharing a pid leaves the twins none, so the deleted-account rule
+	// holds them as well (slice 4 review, 11); either refusal will do.
+	if _, err := d.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimSharedID) && !errors.Is(err, errClaimHeld) {
 		t.Fatalf("an author with a shared pid claimed: %v", err)
 	}
 }
