@@ -45,6 +45,16 @@ export function broughtOver(m) {
   return isMirrored(m) ? "mirror" : "";
 }
 
+// offersReactions says whether a row offers the reader a reaction of their
+// own (MIGRATION-DISCORD 2.18, the design's 6.2 item 6). A brought-over row
+// does not: its words were written elsewhere, and a reaction under them
+// would be put beside someone who was never asked. The counts it carries
+// from the old guild, and any members' reactions an older build allowed,
+// are still drawn. Reply and quoting stay.
+export function offersReactions(m) {
+  return !!m && !isMirrored(m);
+}
+
 // authorName is the name a row is shown under anywhere a row names its author:
 // the feed, a reply quote, a notification, a forward.
 export function authorName(m, nameFor) {

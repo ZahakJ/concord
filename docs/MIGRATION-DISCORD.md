@@ -1365,6 +1365,15 @@ signed and mirrored messages alternate, that is what makes the mark
 dependable. Archived runs also break between two authors who share a name
 (`archiveRunStarts` compares the author index).
 
+**No reaction of its own.** A brought-over row offers the reader no
+reaction (the design's 6.2 item 6, decided by the owner on 16 December
+2026): the toolbar, the menu and the phone's long-press sheet leave out the
+quick reactions and the picker, and the pills it carries (the old guild's
+counts, and members' reactions an older build allowed) are read, not
+pressed. Reply and quoting stay. This is the client's offer
+(`offersReactions` in `lib/mirror.js`); the core still takes a reaction a
+modified client sends, as it takes any member's.
+
 **The seam** is one line, *Moved here on 12 December 2026* (the archive's
 `created`), with the owner's archive label and its span in the tooltip.
 **Inside the archive** the control that returns to the present reads *From

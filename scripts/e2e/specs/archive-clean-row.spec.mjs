@@ -105,6 +105,15 @@ test("every brought-over head line carries the dotted time; groups break on prov
   assert.equal(await rowOf("signed one").getByTestId("prov-time").count(), 0, "a signed row has a plain time");
   assert.equal(await rowOf("signed two").getByTestId("prov-time").count(), 0);
 
+  step("a brought-over row offers no reaction of its own; Reply stays");
+  await rowOf("mirrored one").locator(".body").hover();
+  const tools = rowOf("mirrored one").locator(".msg-actions");
+  await tools.getByRole("button", { name: "Reply" }).waitFor();
+  assert.equal(await tools.locator('[aria-label^="React "], [aria-label="Add reaction"]').count(), 0, "no reaction on a mirrored row");
+  await rowOf("signed two").locator(".body").hover();
+  assert.ok((await rowOf("signed two").locator('.msg-actions [aria-label="Add reaction"]').count()) === 1, "a signed row keeps them");
+  await c.page.mouse.move(2, 2);
+
   step("the mark is on every head line of every brought-over row, and the old name is in its label");
   const audit = async (label) => {
     const out = await c.page.evaluate(() => {
