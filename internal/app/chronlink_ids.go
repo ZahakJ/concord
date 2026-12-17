@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -303,6 +304,21 @@ func (s *Service) fillIDs(guildID string, next *linkTable, m chronicleManifest, 
 		count[x.Pid]++
 		adds = append(adds, made{x, user})
 	}
+	// Bots, deleted accounts and twins first: when a large history gets
+	// only as many new ids as fit, these are the names whose consent most
+	// needs a pid, and the ones the register holds by default (review 11).
+	looks := map[string]int{}
+	for i := 0; i < n; i++ {
+		h := portraitHash(m.Authors[i].Avatar)
+		looks[m.Authors[i].Name+"\x00"+string(h[:])]++
+	}
+	first := func(i int) bool {
+		a := m.Authors[i]
+		h := portraitHash(a.Avatar)
+		e, _ := amap.author(i)
+		return e.Bot || deletedUserRe.MatchString(a.Name) || looks[a.Name+"\x00"+string(h[:])] > 1
+	}
+	sort.SliceStable(adds, func(x, y int) bool { return first(adds[x].id.Author) && !first(adds[y].id.Author) })
 	for _, a := range adds {
 		if count[a.id.Pid] != 1 || taken[a.id.Pid] {
 			continue

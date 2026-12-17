@@ -564,7 +564,9 @@ func TestNoUnboundConsentOnATwin(t *testing.T) {
 	if !c.a.ingestLinkTable("g1", noIDs) {
 		t.Fatal("refused")
 	}
-	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimTwinNoID) {
+	// A deleted account with no pid is held on every client (slice 4
+	// review, 11); either refusal keeps the unbound consent from being made.
+	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimTwinNoID) && !errors.Is(err, errClaimHeld) {
 		t.Fatalf("a twin claimed without ids: %v", err)
 	}
 	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 0, ""); err != nil {
@@ -573,9 +575,15 @@ func TestNoUnboundConsentOnATwin(t *testing.T) {
 	// Both twins given one pid, on a fresh client that never saw the ids.
 	d := linkSvc(t, c.bob, c.owner, c.archive, c.owner, c.alice, c.bob)
 	shared := c.hostile(t, func(n *linkTable) {
+		var one linkID
+		for _, x := range n.IDs {
+			if x.Author == 1 {
+				one = x
+			}
+		}
 		for i := range n.IDs {
 			if n.IDs[i].Author == 2 {
-				n.IDs[i].Pid, n.IDs[i].C = n.IDs[1].Pid, n.IDs[1].C
+				n.IDs[i].Pid, n.IDs[i].C = one.Pid, one.C
 			}
 		}
 	})

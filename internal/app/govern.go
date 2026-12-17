@@ -331,9 +331,19 @@ func (s *Service) ingestGovOps(guildID string, ops []govOp, live bool) int {
 	// (chronlink_custody.go). Outside the lock and the ingest.
 	for _, a := range added {
 		if a.o.Type == "ban" && s.id != nil && s.effectiveOwner(guildID) == s.id.Fingerprint() {
-			go s.custodyAfterBan(guildID)
+			s.kickCustodyJob(guildID, "ban", s.custodyAfterBan)
 			break
 		}
+	}
+	// A name's line: the register check counts from its arrival.
+	for _, a := range added {
+		switch a.o.Type {
+		case "link_add", "link_remove", "persona_hold", "persona_open", "persona_offer", "persona_mode":
+			s.kickCustodyJob(guildID, "regcheck", s.noteRegisterCheck)
+		default:
+			continue
+		}
+		break
 	}
 	for _, a := range added {
 		if isChannelLayoutOp(a.o.Type) {

@@ -555,7 +555,7 @@ func BenchmarkChroniclePeople4096(b *testing.B) {
 	}
 }
 
-func peopleBenchSetup(b testing.TB, owner *identity.Identity, n int) *Service {
+func peopleBenchSetup(b testing.TB, owner *identity.Identity, n int, rename ...map[int]string) *Service {
 	b.Helper()
 	st, err := store.Open(filepath.Join(b.TempDir(), "concord.db"), bytes.Repeat([]byte{5}, 32))
 	if err != nil {
@@ -569,6 +569,11 @@ func peopleBenchSetup(b testing.TB, owner *identity.Identity, n int) *Service {
 	am := authorMap{DiscordServer: "1000"}
 	for i := range authors {
 		authors[i] = chronicleAuthor{Name: fmt.Sprintf("name %04d", i)}
+		if len(rename) > 0 {
+			if nm, ok := rename[0][i]; ok {
+				authors[i].Name = nm
+			}
+		}
 		msgs = append(msgs, chronicleMessage{ID: fmt.Sprintf("m%05d", i), Author: i, Nano: 1_300_000_000_000_000_000 + int64(i)*1_000_000_000, Content: "hello"})
 		am.Authors = append(am.Authors, authorMapEntry{Index: i, Key: fmt.Sprintf("id:%d", 10000+i), Name: authors[i].Name, Messages: int64(i % 97)})
 	}

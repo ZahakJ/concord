@@ -885,6 +885,11 @@ func inviteEvidence(row pinvRow) linkEvidence {
 // one persona are then shown unlinked until the owner decides (rule 2).
 // Nothing here picks a winner.
 func (s *Service) publishInviteLink(row pinvRow) error {
+	// The register: an invite links no name it closes, whenever the invite
+	// was minted (review of slice 4, 4).
+	if v := s.guildLinkView(row.Guild); s.custodyClosed(row.Guild, v, row.Author, v.pid(row.Author), identity.FingerprintOf(row.RedeemedBy)) {
+		return errClaimHeld
+	}
 	gone := s.supersededIIDs(row)
 	return s.publishNextTable(row.Guild, func(t *linkTable, m chronicleManifest) error {
 		if t.DiscordServer != row.DiscordServer {
