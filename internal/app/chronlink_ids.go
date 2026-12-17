@@ -337,6 +337,9 @@ func reuseIDs(cur linkTable, prevMap *authorMap, prev chronicleManifest) map[str
 	return out
 }
 
+// linkIDRoom is about what one more id costs a table.
+const linkIDRoom = 160
+
 // ensureLinkIDs publishes an edition when this device is the owner's, holds
 // the author map and the table lacks ids it could give. Run in the
 // background from the owner's own views and after an import or a locate.
@@ -351,6 +354,11 @@ func (s *Service) ensureLinkIDs(guildID string) {
 	}
 	v := s.guildLinkView(guildID)
 	if v.HasTable && v.Table.Chronicle == chronID {
+		// A table already as full of ids as an edition makes it has no room
+		// for one more: another edition would add nothing.
+		if row, ok, _ := s.store.LinkTable(guildID); ok && len(row.Raw)+linkIDRoom > maxLinkTableBytes-linkTableReserve {
+			return
+		}
 		trial := linkTable{Chronicle: chronID, IDs: append([]linkID(nil), v.Table.IDs...)}
 		s.fillIDs(guildID, &trial, m, nil)
 		if len(trial.IDs) == len(v.Table.IDs) {
@@ -473,6 +481,12 @@ func (v linkView) pid(author int) string { return v.Pids[author] }
 
 // pidAuthor is the author the view gives pid, or -1.
 func (v linkView) pidAuthor(pid string) int {
+	if v.ByPid != nil {
+		if a, ok := v.ByPid[pid]; ok {
+			return a
+		}
+		return -1
+	}
 	for a, p := range v.Pids {
 		if p == pid {
 			return a

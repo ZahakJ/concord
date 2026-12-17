@@ -63,6 +63,24 @@
     };
   }
 
+  // Let everyone check this link (MIGRATION-DISCORD 2.18): a link made
+  // before persona ids rests on a consent that names the old name and
+  // picture only. Signing again binds it to this name alone; the owner's
+  // device adds it without asking him, and this device then withdraws the
+  // older consent.
+  async function recheck() {
+    busy = true;
+    try {
+      await api.chronicleLinkReconsent(S.activeGuildId, link.author);
+      await refreshChronLinks();
+      flash(`Sent. It shows once ${ownerName}'s device has been online.`, "success");
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   function unlink() {
     const name = link.name;
     const author = link.author;
@@ -107,10 +125,16 @@
         <button type="button" class="plink quiet" onclick={() => dismissNotice()} data-testid="persona-notice-dismiss">Dismiss</button>
       </p>
     {/if}
+    {#if mine && link.unbound && link.recheck}
+      <p class="pn" data-testid="persona-rechecking">Sent. It shows once {ownerName}'s device has been online.</p>
+    {/if}
     {#if mine || isOwner}
       <div class="pa">
         {#if mine}
           <button type="button" class="plink" disabled={busy} onclick={useLook} data-testid="persona-use-look">Use this name and picture</button>
+          {#if link.unbound && !link.recheck}
+            <button type="button" class="plink" disabled={busy} onclick={recheck} data-testid="persona-recheck">Let everyone check this link</button>
+          {/if}
           <button type="button" class="plink danger" disabled={busy} onclick={leave} data-testid="persona-leave">Leave this persona</button>
         {/if}
         {#if isOwner}

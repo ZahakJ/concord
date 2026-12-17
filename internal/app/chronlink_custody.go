@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -353,6 +355,18 @@ type custodyState struct {
 	// jobs is which background job runs for which guild, so an ingest
 	// starts at most one, and one more after it when asked meanwhile.
 	jobs map[string]int
+	// ensured is the state ensureCustody last found needing nothing.
+	ensured map[string]string
+}
+
+// authorMapToken changes when the owner's author map does.
+func (s *Service) authorMapToken(guildID string) string {
+	raw, ok, err := s.store.LinkAuthorMap(guildID)
+	if err != nil || !ok {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
 }
 
 // kickCustodyJob runs job for guildID in the background, once at a time:
@@ -735,11 +749,27 @@ func (s *Service) ensureCustody(guildID string) {
 	if v.HasTable && v.Table.Chronicle != chronID {
 		return // the carry to a new archive is the import's
 	}
+	// Asked once per edition, author map and persona generation: People
+	// asks on every open.
+	key := v.TableID + "|" + s.authorMapToken(guildID) + "|" + s.linkBotToken(guildID)
+	cs := &s.custody
+	cs.mu.Lock()
+	done := cs.ensured[guildID] == key
+	cs.mu.Unlock()
+	if done {
+		return
+	}
 	if v.HasTable {
 		trial := v.Table
 		trial.Custody = append(json.RawMessage(nil), v.Table.Custody...)
 		lm, _, _ := s.linkChronicle(guildID)
 		if acts := s.custodyDefaults(guildID, &trial, m, lm); len(acts) == 0 && v.Reg.Has {
+			cs.mu.Lock()
+			if cs.ensured == nil {
+				cs.ensured = map[string]string{}
+			}
+			cs.ensured[guildID] = key
+			cs.mu.Unlock()
 			return
 		}
 	}

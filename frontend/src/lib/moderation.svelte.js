@@ -116,10 +116,16 @@ export function confirmKick(mem, after) {
 export function confirmBan(mem, after) {
   const fpr = mem.fingerprint;
   const name = mem.name || "this member";
+  // A ban also ends their links to the history and holds those names
+  // (MIGRATION-DISCORD 2.18): said as a consequence, before it happens.
+  const held = Object.values(S.chronLinks || {}).filter((l) => l.member === fpr).map((l) => l.name);
+  const names = held.length > 2 ? `${held.slice(0, 2).join(", ")} and ${held.length - 2} more` : held.join(" and ");
   S.modal = {
     kind: "confirm",
     title: `Ban ${name}?`,
-    body: "They're removed now and can't rejoin, even with a new invite.",
+    body:
+      "They're removed now and can't rejoin, even with a new invite." +
+      (held.length ? ` Their name comes off the messages written as ${names}, and ${held.length === 1 ? "that name is" : "those names are"} held back.` : ""),
     confirmLabel: "Ban",
     reasonLabel: "Reason",
     reasonPlaceholder: "For the moderation log and the ban list",

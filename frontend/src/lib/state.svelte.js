@@ -298,6 +298,9 @@ export const S = $state({
   chronLinks: {},
   chronMine: [],
   chronQueue: [],
+  // Names the register closes to this account's request (MIGRATION-DISCORD
+  // 2.18), by author index: their cards have nothing to press.
+  chronClosed: {},
   chronExpired: [],
   // The one-time line for members linked before links drew the live
   // profile (chronlink.js liveNoticeSeed): the account's note on this device.
@@ -2295,15 +2298,18 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
     S.chronMine = [];
     S.chronQueue = [];
     S.chronExpired = [];
+    S.chronClosed = {};
     return;
   }
   const isOwner = !!S.guilds.find((g) => g.id === guildID)?.isOwner;
-  const [links, mine, queue] = await Promise.all([
+  const [links, mine, queue, closed] = await Promise.all([
     api.chronicleLinks(guildID).catch(() => null),
     api.chronicleLinkMine(guildID).catch(() => []),
     isOwner ? api.chronicleLinkQueue(guildID).catch(() => []) : Promise.resolve([]),
+    api.chronicleClosedNames(guildID).catch(() => []),
   ]);
   if (S.activeGuildId !== guildID) return;
+  S.chronClosed = Object.fromEntries((closed || []).map((a) => [a, true]));
   const byAuthor = {};
   for (const l of links || []) byAuthor[l.author] = l;
   S.chronLinks = byAuthor;

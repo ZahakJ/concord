@@ -1,49 +1,26 @@
 <script>
   import InfoDot from "./InfoDot.svelte";
-  // Migration (docs/MIGRATION-DISCORD.md 2.3, 2.4, 2.11): the owner's side of
-  // linking archived authors to members.
+  // Migration (docs/MIGRATION-DISCORD.md 2.11, 2.14): the owner's chores on
+  // the history. Requests, links and the register moved to People (2.18).
   //
-  //   Link requests   one row per pending claim, Confirm… and Decline, and
-  //                   nothing automatic. Confirm asks on what he bases the
-  //                   link and records it, for every member to see.
-  //   Linked          the links in force, each with Unlink.
-  //   Locate export   the export the archive was made from, read again for
-  //                   the Discord ids it recorded. Kept on this device only.
-  //
-  // Every refusal that matters (a wrong code, another server, a conflict, a
-  // withdrawn claim) is the core's; the sheet only says early what the core
-  // would say late.
+  //   Mirrored authors  the mirror's match of Discord authors, waiting for
+  //                     Apply, and rooms the mirror made twice.
+  //   Locate export     the export the archive was made from, read again for
+  //                     the Discord ids it recorded. Kept on this device only.
   import RailShell from "./RailShell.svelte";
-  import Avatar from "../Avatar.svelte";
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
-  import Segmented from "../Segmented.svelte";
-  import { S, activeGuild, faceFor, flash, refreshChronLinks, refreshChronicle, tintFor, appLocale } from "../lib/state.svelte.js";
+  import { S, flash, refreshChronLinks, refreshChronicle } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
-  import { codeMatch, confirmReady, lineText, linkLine, linkDate, linkSelf, parseMessageLink, postURL } from "../lib/chronlink.js";
   import { plural } from "../lib/plural.js";
 
   let { onClose } = $props();
 
-  const g = $derived(activeGuild());
-  const me = $derived(S.identity?.fingerprint || "");
   let located = $state(null);
   let dir = $state("");
   let locating = $state(false);
   let locateErr = $state("");
   let canBrowse = $state(false);
-  let authors = $state({}); // index -> ChronicleAuthorView, for the Linked list
-
-  // The request being confirmed, and the sheet's answers.
-  // The request being confirmed, by member and claim id together: two
-  // accounts may hold claims with one id.
-  let confirming = $state(S.modal?.confirm?.claimId ? S.modal.confirm : null);
-  let basis = $state("post");
-  let pasted = $state("");
-  let msgLink = $state("");
-  let sameAccount = $state(false);
-  let sending = $state(false);
-  let sheetErr = $state("");
 
   $effect(() => {
     if (!S.chronicle) refreshChronicle(S.activeGuildId);
@@ -93,129 +70,6 @@
       applying = false;
     }
   }
-  // One tap on a request the mirror checked.
-  async function confirmChecked(q) {
-    try {
-      await api.chronicleLinkConfirm(S.activeGuildId, q.member, q.claimId, "bot", "", "");
-      await refreshChronLinks();
-      flash(`${q.memberName || "The member"} is linked to ${q.name}`, "success");
-    } catch (e) {
-      flash(e);
-    }
-  }
-
-  // His own request: one tap, confirmed as his own (2.5).
-  async function confirmSelf(q) {
-    try {
-      await linkSelf(api, { guild: S.activeGuildId, chronicle: S.chronicle?.id || "", author: q.author, me, pending: q.claimId });
-      await refreshChronLinks();
-      flash(`You are linked to ${q.name}`, "success");
-    } catch (e) {
-      flash(e);
-    }
-  }
-
-  // Persona faces for the Linked list (the link view carries names only).
-  $effect(() => {
-    const want = Object.keys(S.chronLinks || {}).length;
-    if (!want) return;
-    api.chronicleAuthors(S.activeGuildId, "", 500).then((list) => {
-      const by = {};
-      for (const a of list || []) by[a.index] = a;
-      authors = by;
-    }).catch(() => {});
-  });
-
-  const queue = $derived(S.chronQueue || []);
-  const expired = $derived(S.chronExpired || []);
-  const links = $derived(Object.values(S.chronLinks || {}));
-  const noPicture = $derived(links.filter((l) => !l.picture).length);
-  let attaching = $state(false);
-  async function attachPictures() {
-    attaching = true;
-    try {
-      const n = await api.chronicleLinkAttachPictures(S.activeGuildId);
-      await refreshChronLinks();
-      flash(n ? `Attached ${plural(n, "full-size picture")}` : "The export holds no picture for the links left", n ? "success" : "info");
-    } catch (e) {
-      flash(e);
-    } finally {
-      attaching = false;
-    }
-  }
-  const req = $derived(confirming ? queue.find((q) => q.claimId === confirming.claimId && q.member === confirming.member) || null : null);
-  const ready = $derived(
-    req
-      ? confirmReady({ basis: req.mine ? "self" : basis, mine: req.mine, code: req.code, pasted, link: msgLink, mapServer: located?.discordServer || req.mapDiscordServer || "", checked: !!req.checked })
-      : { ok: false },
-  );
-  const pasteState = $derived(req && !req.mine && basis === "post" && pasted.trim() ? codeMatch(pasted, req.code) : "");
-  const linkState = $derived(msgLink.trim() ? parseMessageLink(msgLink) : null);
-
-  function openConfirm(q) {
-    confirming = { member: q.member, claimId: q.claimId };
-    basis = q.mine ? "self" : q.checked ? "bot" : "post";
-    pasted = "";
-    msgLink = "";
-    sameAccount = false;
-    sheetErr = "";
-  }
-
-  async function doConfirm() {
-    if (!req || sending || !ready.ok || (!req.mine && basis === "post" && !sameAccount)) return;
-    sending = true;
-    sheetErr = "";
-    try {
-      await api.chronicleLinkConfirm(S.activeGuildId, req.member, req.claimId, req.mine ? "self" : basis, pasted, msgLink);
-      await refreshChronLinks();
-      flash(req.mine ? `You are linked to ${req.name}` : `${req.memberName || "The member"} is linked to ${req.name}`, "success");
-      confirming = null;
-    } catch (e) {
-      sheetErr = e?.message || String(e);
-    } finally {
-      sending = false;
-    }
-  }
-
-  function decline(q) {
-    S.modal = {
-      kind: "confirm",
-      title: `Decline ${q.mine ? "your" : `${q.memberName || "this member"}'s`} request?`,
-      body: `${q.name} stays unlinked. ${q.mine ? "You" : q.memberName || "They"} will see it was not confirmed, and may ask again.`,
-      confirmLabel: "Decline",
-      onConfirm: async () => {
-        S.modal = { kind: "migration", guildId: S.activeGuildId };
-        try {
-          await api.chronicleLinkDecline(S.activeGuildId, q.member, q.claimId);
-          await refreshChronLinks();
-          flash("Request declined", "success");
-        } catch (e) {
-          flash(e);
-        }
-      },
-    };
-  }
-
-  function unlink(l) {
-    const persona = authors[l.author]?.name || l.name;
-    S.modal = {
-      kind: "confirm",
-      title: `Unlink ${persona}?`,
-      body: `${persona}'s messages go back to the archive's name and picture, and ${faceFor(l.member).name} is no longer shown on them. Their profile is not touched.`,
-      confirmLabel: "Unlink",
-      onConfirm: async () => {
-        S.modal = { kind: "migration", guildId: S.activeGuildId };
-        try {
-          await api.chronicleLinkRemove(S.activeGuildId, l.author);
-          await refreshChronLinks();
-          flash(`${persona} is unlinked`, "success");
-        } catch (e) {
-          flash(e);
-        }
-      },
-    };
-  }
-
   async function browse() {
     try {
       const chosen = await api.chooseFolder("Choose the export this archive was made from");
@@ -241,9 +95,6 @@
     }
   }
 
-  const since = (unix) => (unix ? new Date(unix * 1000).toLocaleDateString(appLocale(), { month: "short", year: "numeric" }) : "");
-  const short = (f) => (f ? f.replace(/\s+/g, "").slice(0, 12).replace(/(.{4})/g, "$1 ").trim() : "");
-  const ownerName = $derived(g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "you");
 </script>
 
 <RailShell title="Migration" wide {onClose}>
@@ -251,182 +102,10 @@
     <div class="empty-wrap">
       <EmptyState icon="members" headline="No archive to link" sub="Import an archive first." />
     </div>
-  {:else if req}
-    <!-- The confirm sheet. -->
-    <div class="sheet" data-testid="confirm-sheet">
-      <button type="button" class="back link" onclick={() => (confirming = null)}><Icon name="back" size={12} /> Link requests</button>
-      <div class="pair">
-        <div class="side">
-          <Avatar name={req.memberName || "?"} image={req.memberAvatar || ""} color={tintFor(req.memberName || "?")} size={44} />
-          <span class="nm">{req.mine ? "You" : req.memberName}</span>
-          <span class="sm-faint mono">{short(req.member)}</span>
-        </div>
-        <span class="arrow" aria-hidden="true"><Icon name="link" size={16} /></span>
-        <div class="side">
-          <Avatar name={req.name} image={req.avatar || ""} color={tintFor(req.name)} size={44} />
-          <span class="nm">{req.name}</span>
-          <span class="sm-faint">in the archive</span>
-        </div>
-      </div>
-
-      {#if req.mine}
-        <p class="body">
-          This is your own persona. You made the export, so a post from your Discord account would show
-          members nothing they are not already taking on your word. The link is shown as
-          <em>{lineText(linkLine({ basis: "self", confirmed: Date.now() / 1000, seated: true }, ownerName, ownerName))}</em>
-        </p>
-        <p class="body faint">Your name, picture and profile stay exactly as they are.</p>
-      {:else}
-        <Segmented label="On what do you base the link?" value={basis} onChange={(v) => (basis = v)}
-          options={[
-            ...(req.checked ? [{ value: "bot", label: "Checked by the mirror" }] : []),
-            { value: "post", label: "I saw their Discord post" },
-            { value: "word", label: "I know it another way" },
-          ]} />
-        {#if basis === "bot"}
-          <p class="body">
-            The mirror saw this request's code posted on {linkDate(req.checked.at)} from the Discord account that wrote {req.name}'s
-            messages, by Discord's own record of who posted it. Webhooks and bots never count.
-            {#if postURL(req.checked.post)}<a href={postURL(req.checked.post)} target="_blank" rel="noopener noreferrer">See the post</a>{/if}
-          </p>
-          <p class="body faint">Members will see that the mirror checked it and that you confirmed it.</p>
-        {:else if basis === "post"}
-          <ol class="checks">
-            <li>
-              <span class="ck-head">The post carries this request's code.</span>
-              <span class="ck-sub">Paste the text of the Discord message. The code must be exactly <code>{req.code}</code>.</span>
-              <textarea rows="2" placeholder="CONCORD-LINK …" bind:value={pasted} aria-label="The text of the Discord message"></textarea>
-              {#if pasteState === "ok"}<span class="ok"><Icon name="check" size={12} /> The code matches.</span>
-              {:else if pasteState === "other"}<span class="bad"><Icon name="alert" size={12} /> A different code. This is not this request's post.</span>
-              {:else if pasteState === "none"}<span class="bad"><Icon name="alert" size={12} /> No CONCORD-LINK code in that text.</span>{/if}
-            </li>
-            <li>
-              <span class="ck-head">The account that posted it is the account that wrote {req.name}'s messages.</span>
-              <span class="ck-sub">
-                Not the same display name: the same account. In Discord, open the poster's profile from the post and from one
-                of {req.name}'s old messages, or use Copy User ID and compare.
-                {#if req.mapDiscordId}The export recorded <strong class="mono">{req.mapDiscordId}</strong>{req.mapDiscordName ? ` (${req.mapDiscordName})` : ""}.{/if}
-              </span>
-              <label class="tick"><input type="checkbox" bind:checked={sameAccount} /> I checked: it is the same account</label>
-            </li>
-            <li>
-              <span class="ck-head">The message link.</span>
-              <span class="ck-sub">Copy Message Link in Discord. A direct message has no server, and no link is recorded for it.</span>
-              <input type="text" placeholder="https://discord.com/channels/…" bind:value={msgLink} aria-label="The Discord message link" />
-              {#if linkState && !linkState.ok}<span class="bad"><Icon name="alert" size={12} /> That is not a Discord message link.</span>{/if}
-            </li>
-          </ol>
-        {:else}
-          <p class="body">
-            A call, a meeting, years of knowing who is who, or {req.memberName || "the member"} lost the Discord account.
-            No code is needed. Every member will see that you confirmed it on your own word.
-          </p>
-        {/if}
-      {/if}
-
-      {#if req.warnings?.length}
-        <div class="warns">{#each req.warnings as w (w)}<p><Icon name="alert" size={12} /> {w}</p>{/each}</div>
-      {/if}
-      {#if !ready.ok && ready.why && (req.mine || basis === "word" || basis === "bot" || (pasteState === "ok" && linkState?.ok))}<p class="why">{ready.why}</p>{/if}
-      {#if sheetErr}<p class="bad" role="alert">{sheetErr}</p>{/if}
-      <div class="actions">
-        <button type="button" class="ghost" onclick={() => (confirming = null)}>Cancel</button>
-        <button type="button" class="primary" data-testid="confirm-link"
-          disabled={sending || !ready.ok || !!req.warnings?.length || (!req.mine && basis === "post" && !sameAccount)} onclick={doConfirm}>
-          {sending ? "Confirming…" : req.mine ? "Link me" : "Confirm link"}
-        </button>
-      </div>
-    </div>
   {:else}
-    <section>
-      <div class="sec-head"><h4>Link requests</h4>{#if queue.length}<span class="count">{queue.length}</span>{/if}</div>
-      {#if !queue.length}
-        <p class="faint-box">No one is waiting. Members ask from an archived author's card, or from <em>Link my Discord history</em> in the guild menu.</p>
-      {:else}
-        <div class="reqs">
-          {#each queue as q (q.member + q.claimId)}
-            <div class="req" data-testid="link-request">
-              <div class="req-who">
-                <Avatar name={q.memberName || "?"} image={q.memberAvatar || ""} color={tintFor(q.memberName || "?")} size={36} />
-                <div class="col">
-                  <span class="nm">{q.mine ? "You" : q.memberName}{#if q.mine}<span class="tag">your own</span>{/if}</span>
-                  <span class="sm-faint mono">{short(q.member)}</span>
-                </div>
-              </div>
-              <span class="arrow" aria-hidden="true"><Icon name="link" size={14} /></span>
-              <div class="req-who">
-                <Avatar name={q.name} image={q.avatar || ""} color={tintFor(q.name)} size={36} />
-                <div class="col">
-                  <span class="nm">{q.name}</span>
-                  <span class="sm-faint">
-                    {#if q.mapMessages}{plural(q.mapMessages, "message")}{q.mapFirst ? ` since ${since(q.mapFirst)}` : ""}{:else}in the archive{/if}
-                  </span>
-                </div>
-              </div>
-              <div class="req-facts">
-                {#if q.mapDiscordId}<span class="fact"><span class="k">export</span> <span class="mono">{q.mapDiscordId}</span>{q.mapDiscordName ? ` · ${q.mapDiscordName}` : ""}</span>{/if}
-                {#if !q.mine}<span class="fact"><span class="k">code</span> <span class="mono">{q.code}</span></span>{/if}
-              </div>
-              {#if q.warnings?.length}<div class="warns">{#each q.warnings as w (w)}<p><Icon name="alert" size={12} /> {w}</p>{/each}</div>{/if}
-              {#if q.checked}
-                <p class="checked" data-testid="link-checked"><Icon name="check" size={12} />
-                  <span>Checked by the mirror: the code was posted from this author's Discord account, {linkDate(q.checked.at)}.
-                    {#if postURL(q.checked.post)}<a href={postURL(q.checked.post)} target="_blank" rel="noopener noreferrer">See the post</a>{/if}</span>
-                </p>
-              {/if}
-              <div class="req-acts">
-                <button type="button" class="ghost" onclick={() => decline(q)}>Decline</button>
-                {#if q.mine && !q.warnings?.length}
-                  <button type="button" class="primary" data-testid="confirm-self" onclick={() => confirmSelf(q)}>This is me</button>
-                {:else if q.checked && !q.warnings?.length}
-                  <button type="button" class="quiet" onclick={() => openConfirm(q)}>Other basis…</button>
-                  <button type="button" class="primary" data-testid="confirm-checked" onclick={() => confirmChecked(q)}>Confirm</button>
-                {:else}
-                  <button type="button" class="primary" onclick={() => openConfirm(q)}>Confirm…</button>
-                {/if}
-              </div>
-            </div>
-          {/each}
-        </div>
-      {/if}
-      {#if expired.length}
-        <!-- Shown a few days after the 90 days ran out; the member can ask again. -->
-        <div class="expired" data-testid="link-expired">
-          {#each expired as q (q.member + q.claimId)}
-            <p class="sm-faint"><Icon name="info" size={12} /> {q.mine ? "Your" : `${q.memberName}'s`} request for {q.name} expired unanswered after 90 days.</p>
-          {/each}
-        </div>
-      {/if}
-    </section>
-
-    {#if links.length}
-      <section>
-        <div class="sec-head"><h4>Linked</h4><span class="count">{links.length}</span></div>
-        <div class="tbl">
-          {#each links as l (l.author)}
-            {@const f = faceFor(l.member)}
-            {@const a = authors[l.author]}
-            <div class="trow" data-testid="link-row">
-              <Avatar name={a?.name || l.name} image={a?.avatar || ""} color={tintFor(a?.name || l.name)} size={26} />
-              <span class="nm">{a?.name || l.name}</span>
-              <Icon name="link" size={12} />
-              <Avatar name={f.name} image={f.image} color={f.color} size={26} />
-              <span class="nm">{l.member === me ? "You" : f.name}</span>
-              <span class="basis">{l.basis === "self" ? "your own" : l.basis === "post" ? "from a post" : l.basis === "bot" ? "checked by the mirror" : "on your word"}</span>
-              <button type="button" class="ghost danger sm" onclick={() => unlink(l)}>Unlink</button>
-            </div>
-          {/each}
-        </div>
-        {#if located && noPicture}
-          <div class="pic-row">
-            <span class="sm-faint">{plural(noPicture, "link")} without the full-size picture. Members may use it as their profile picture if they choose.</span>
-            <button type="button" class="quiet sm" disabled={attaching} onclick={attachPictures} data-testid="attach-pictures">
-              {attaching ? "Attaching…" : "Attach full-size pictures"}
-            </button>
-          </div>
-        {/if}
-      </section>
-    {/if}
+    <p class="body faint">
+      Requests, links and who may ask for which name are under <button type="button" class="link" onclick={() => (S.modal = { kind: "people", guildId: S.activeGuildId })}>People</button>.
+    </p>
 
     {#if mirrorAuthors}
       <section data-testid="mirror-authors">
@@ -496,17 +175,6 @@
     padding-left: var(--sp-4);
     font-size: var(--fs-small);
   }
-  .checked {
-    display: flex;
-    gap: var(--sp-2);
-    align-items: flex-start;
-    margin: var(--sp-2) 0 0;
-    font-size: var(--fs-small);
-    color: var(--ok, var(--text-2));
-  }
-  .checked a {
-    margin-left: var(--sp-1);
-  }
   .empty-wrap {
     flex: 1;
     display: grid;
@@ -529,145 +197,7 @@
     font-weight: 600;
     color: var(--text-faint);
   }
-  .count {
-    margin-top: var(--sp-2);
-    padding: 0 7px;
-    border-radius: var(--radius-pill);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-    font-size: var(--fs-micro, 11px);
-    font-weight: 700;
-    line-height: 18px;
-  }
-  .faint-box {
-    margin: 0;
-    padding: var(--sp-3);
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-md);
-    font-size: var(--fs-small);
-    color: var(--text-faint);
-  }
-  .reqs {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
-  .expired {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    margin-top: var(--sp-2);
-  }
-  .req {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    gap: var(--sp-2) var(--sp-3);
-    align-items: center;
-    padding: var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
-  }
-  .req-who {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-  .col {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .nm {
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-  }
-  .tag {
-    margin-left: 6px;
-    padding: 0 6px;
-    border-radius: var(--radius-pill);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-    font-size: var(--fs-micro, 11px);
-    font-weight: 600;
-  }
-  .arrow {
-    display: grid;
-    place-items: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    background: var(--bg-3);
-    color: var(--text-muted);
-  }
-  .req-facts,
-  .req-acts,
-  .req .warns {
-    grid-column: 1 / -1;
-  }
-  .req-facts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1) var(--sp-2);
-  }
-  .fact {
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-3);
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-  }
-  .k {
-    color: var(--text-faint);
-    margin-right: var(--sp-1);
-  }
-  .mono {
-    font-family: var(--font-mono, ui-monospace, monospace);
-    letter-spacing: 0.02em;
-  }
-  .req-acts {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-  }
-  .warns p {
-    margin: 0;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    font-size: var(--fs-small);
-    color: var(--warn-text);
-  }
   .sm-faint {
-    font-size: var(--fs-small);
-    color: var(--text-faint);
-  }
-  .tbl {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    overflow: hidden;
-    flex: none;
-    background: var(--bg-2);
-  }
-  .trow {
-    display: grid;
-    grid-template-columns: 26px minmax(0, 1fr) 14px 26px minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 7px var(--sp-3);
-    border-bottom: 1px solid var(--hairline, var(--border));
-    font-size: var(--fs-compact, 14px);
-  }
-  .trow:last-child {
-    border-bottom: none;
-  }
-  .basis {
     font-size: var(--fs-small);
     color: var(--text-faint);
   }
@@ -716,8 +246,7 @@
     color: var(--text-faint);
     font-size: var(--fs-small);
   }
-  .bad,
-  .why {
+  .bad {
     margin: 0;
     display: inline-flex;
     align-items: center;
@@ -725,102 +254,7 @@
     font-size: var(--fs-small);
     color: var(--danger-text);
   }
-  .why {
-    color: var(--text-muted);
-  }
-  .ok {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: var(--fs-small);
-    color: var(--accent-hover);
-  }
-  .sheet {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-  }
-  .back {
-    align-self: flex-start;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    font-size: var(--fs-small);
-  }
-  .pair {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-4);
-    padding: var(--sp-3);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-  }
-  .side {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--sp-1);
-    min-width: 0;
-    max-width: 40%;
-    text-align: center;
-  }
-  .checks {
-    margin: 0;
-    padding-left: 1.4em;
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-  }
-  .checks li {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .checks li::marker {
-    font-weight: 700;
-    color: var(--accent-hover);
-  }
-  .ck-head {
-    font-weight: 600;
-  }
-  .ck-sub {
-    font-size: var(--fs-small);
-    line-height: 1.5;
-    color: var(--text-muted);
-  }
-  .checks textarea {
-    resize: vertical;
-    font-family: var(--font-mono, ui-monospace, monospace);
-  }
-  .tick {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    font-size: var(--fs-small);
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-  }
   @media (max-width: 620px) {
-    .req {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .req .arrow {
-      display: none;
-    }
-    .trow {
-      grid-template-columns: 26px minmax(0, 1fr) 12px 26px minmax(0, 1fr) auto;
-      padding: 7px var(--sp-2);
-    }
-    .trow > .basis {
-      display: none;
-    }
     .pathrow {
       flex-wrap: wrap;
     }

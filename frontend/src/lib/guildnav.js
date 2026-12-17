@@ -193,16 +193,24 @@ export const GUILD_GROUPS = [
         gate: (g) => !!g?.isOwner,
       },
       {
-        // Linking archived authors to members (MIGRATION-DISCORD 2.3): the
-        // owner's queue of link requests, the links in force, and Locate the
-        // export. Offered once there is an archive to link.
+        // People (MIGRATION-DISCORD 2.18): every name in the history, who
+        // may ask for which, the requests waiting and the links in force.
+        kind: "people",
+        title: "People",
+        icon: "members",
+        sub: (g, S) => {
+          const n = S?.chronQueue?.length || 0;
+          return n ? `${plural(n, "request")} waiting` : "Who wrote the old messages, and who may have them";
+        },
+        gate: (g, S) => !!g?.isOwner && !!S?.chronicle,
+      },
+      {
+        // The export the archive was made from, the mirror's authors, and
+        // rooms the mirror made twice: the owner's chores on the history.
         kind: "migration",
         title: "Migration",
         icon: "link",
-        sub: (g, S) => {
-          const n = S?.chronQueue?.length || 0;
-          return n ? `${plural(n, "link request")} waiting` : "Link members to the authors of the imported archive";
-        },
+        sub: "The export, and the mirror's authors",
         gate: (g) => !!g?.isOwner,
       },
       {

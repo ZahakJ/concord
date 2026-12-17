@@ -19,6 +19,7 @@
   import { S, flash, activeGuild, nameInk, faceFor, appLocale } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { tooltip } from "../lib/tooltip.js";
+  import { disagreeLine } from "../lib/people.js";
   import { plural } from "../lib/plural.js";
   import {
     GOV_FILTERS,
@@ -96,6 +97,11 @@
         })
       : "";
 
+  // The owner's register of names compared with this log (MIGRATION-DISCORD
+  // 2.18): a change of it with no line here is said above the lines.
+  let disagree = $state("");
+  api.chronicleRegisterCheck(S.activeGuildId).then((d) => (disagree = disagreeLine(d))).catch(() => {});
+
   load();
   loadRemoved();
 </script>
@@ -111,6 +117,7 @@
     />
   </div>
 
+  {#if disagree}<p class="note" data-testid="modlog-disagree">{disagree}</p>{/if}
   {#if loading}
     <p class="note">Reading the log…</p>
   {:else if entries.length === 0}
