@@ -84,7 +84,6 @@ var humanOnly = map[string]string{
 	// the person's consent, never a bot's.
 	"ChronicleLinkClaim":     whyConsent,
 	"ChronicleLinkConfirm":   whyConsent,
-	"ChronicleLinkUseLook":   whyConsent,
 	"ChronicleLinkReconsent": whyConsent,
 	// The register and the owner's links in People: who may ask for which
 	// name, and who is linked to it (MIGRATION-DISCORD 2.18).

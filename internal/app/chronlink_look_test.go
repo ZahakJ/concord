@@ -526,76 +526,6 @@ func TestChronLinkHostilePicture(t *testing.T) {
 	}
 }
 
-func TestChronLinkUseLookIsAnOrdinaryProfileChange(t *testing.T) {
-	c, _ := pictureCast(t)
-	_ = c.a.setOwnNameAvatar(ptr("Alice"), nil)
-	_ = c.a.store.SetSetting("bio", "chemistry")
-	before := c.a.SelfProfile()
-	m, _, _ := c.a.guildChronicle("g1")
-	persona := m.Authors[0].Name
-
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "profile", true, pvHash(t, c.a)); err != nil {
-		t.Fatal(err)
-	}
-	after := c.a.SelfProfile()
-	if after.Name != persona || !strings.HasPrefix(after.Avatar, "data:image/jpeg") {
-		t.Fatalf("applied: %q", after.Name)
-	}
-	if after.UpdatedAt <= before.UpdatedAt {
-		t.Fatal("not stamped as a profile edit")
-	}
-	// Nothing else changed.
-	a, b := before, after
-	a.Name, a.Avatar, a.UpdatedAt = "", "", 0
-	b.Name, b.Avatar, b.UpdatedAt = "", "", 0
-	ja, _ := json.Marshal(a)
-	jb, _ := json.Marshal(b)
-	if !bytes.Equal(ja, jb) {
-		t.Fatalf("other fields changed:\n%s\n%s", ja, jb)
-	}
-	if c.a.NickOf("g1", c.alice.Fingerprint()) != "" {
-		t.Fatal("a nickname was set")
-	}
-	// Unlinking does not undo it.
-	if err := c.o.ChronicleLinkRemove("g1", 0); err != nil {
-		t.Fatal(err)
-	}
-	relayTable(t, c)
-	if c.a.SelfProfile().Name != persona {
-		t.Fatal("the unlink followed into the profile")
-	}
-	// No Undo: the picture it replaced is in Alice's past pictures, on her
-	// device alone.
-	_ = before
-}
-
-func TestChronLinkUseLookNicknameOnly(t *testing.T) {
-	c, _ := pictureCast(t)
-	_ = c.a.setOwnNameAvatar(ptr("Alice"), nil)
-	before, _ := json.Marshal(c.a.SelfProfile())
-	m, _, _ := c.a.guildChronicle("g1")
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "guild", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := json.Marshal(c.a.SelfProfile())
-	if !bytes.Equal(before, after) {
-		t.Fatal("a nickname-only apply touched the profile")
-	}
-	if c.a.NickOf("g1", c.alice.Fingerprint()) != m.Authors[0].Name {
-		t.Fatal("the nickname was not set")
-	}
-	// Refusals: not linked, nothing chosen, no picture.
-	if err := c.b.ChronicleLinkUseLook("g1", 0, "profile", false, ""); err == nil {
-		t.Fatal("another member took Alice's persona")
-	}
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "", false, ""); err == nil {
-		t.Fatal("nothing chosen")
-	}
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "elsewhere", false, ""); err == nil {
-		t.Fatal("a bad place")
-	}
-}
-
 func ptr(s string) *string { return &s }
 
 func FuzzDecodeLinkLook(f *testing.F) {
@@ -659,57 +589,6 @@ func TestChronLinkWebPOriginalFallsBackToTheArchivePortrait(t *testing.T) {
 	}
 	if n, err := c.o.ChronicleLinkAttachPictures("g1"); err != nil || n != 0 {
 		t.Fatalf("attach: %d %v", n, err)
-	}
-}
-
-// pvHash is the preview's picture hash, as the page sends it back.
-func pvHash(t *testing.T, s *Service) string {
-	t.Helper()
-	pv, err := s.ChronicleLinkLookPreview("g1", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pv.PictureHash
-}
-
-// Apply refuses a picture whose hash is not the preview's.
-func TestChronLinkUseLookNeedsThePreviewedPicture(t *testing.T) {
-	c, _ := pictureCast(t)
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, ""); err == nil {
-		t.Fatal("Apply took a picture with no preview hash")
-	}
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, strings.Repeat("0", 64)); err == nil {
-		t.Fatal("Apply took a picture with another hash")
-	}
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, pvHash(t, c.a)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The picture Use this name and picture replaces goes into the member's past
-// pictures, and going back to it is one call.
-func TestChronLinkUseLookKeepsThePastPicture(t *testing.T) {
-	c, _ := pictureCast(t)
-	old := tinyPNG()
-	if err := c.a.setOwnNameAvatar(ptr("Alice"), &old); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, pvHash(t, c.a)); err != nil {
-		t.Fatal(err)
-	}
-	past := c.a.PastPictures()
-	if len(past) != 1 || past[0].Image != old {
-		t.Fatalf("past pictures: %d", len(past))
-	}
-	applied := c.a.selfProfileFields().Avatar
-	if err := c.a.UsePastPicture(past[0].ID); err != nil {
-		t.Fatal(err)
-	}
-	if c.a.selfProfileFields().Avatar != old {
-		t.Fatal("going back did not restore the picture")
-	}
-	if p := c.a.PastPictures(); len(p) != 1 || p[0].Image != applied {
-		t.Fatal("the persona's picture did not take the old one's place in the history")
 	}
 }
 

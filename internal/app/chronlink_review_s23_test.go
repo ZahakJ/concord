@@ -1,11 +1,6 @@
 package app
 
 import (
-	"bytes"
-	"fmt"
-	goimage "image"
-	"image/color"
-	"image/png"
 	"testing"
 )
 
@@ -34,47 +29,6 @@ func TestReview19RemovedLinksKeepTheirLooks(t *testing.T) {
 				t.Fatalf("round %d: %s still holds %d look records for a removed link", i, name, len(rows))
 			}
 		}
-	}
-}
-
-// L2. The owner swaps the attached picture between the preview and Apply;
-// Apply takes whatever the table names then.
-func TestReview19ThePictureAppliedIsNotThePicturePreviewed(t *testing.T) {
-	c, _ := pictureCast(t)
-	seen, err := c.a.ChronicleLinkLookPreview("g1", 0)
-	if err != nil || seen.Source != "owner" {
-		t.Fatalf("preview: %v %q", err, seen.Source)
-	}
-	img := goimage.NewRGBA(goimage.Rect(0, 0, 300, 300))
-	for i := range img.Pix {
-		img.Pix[i] = 255
-	}
-	img.Set(3, 3, color.RGBA{200, 0, 0, 255})
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	pic, err := redrawLinkPicture(buf.Bytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	blobID, keys, err := c.o.sealImportedBlob("g1", pic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.o.publishNextTable("g1", func(tb *linkTable, _ chronicleManifest) error {
-		tb.Links[0].Picture = fmt.Sprintf("concord://attach/v1/%s/%s/jpeg/256x256", blobID, keys)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ct, _, _ := c.o.store.GetAttachment(blobID)
-	_ = c.a.store.SaveAttachment(blobID, ct)
-	relayTable(t, c)
-	before := c.a.selfProfileFields().Avatar
-	if err := c.a.ChronicleLinkUseLook("g1", 0, "", true, seen.PictureHash); err == nil {
-		t.Fatal("Apply took a picture other than the one previewed")
-	}
-	if got := c.a.selfProfileFields().Avatar; got != before {
-		t.Fatalf("a refused Apply changed the picture (%d bytes, was %d)", len(got), len(before))
 	}
 }
 

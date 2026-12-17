@@ -129,7 +129,6 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `MirrorRehome` | `call` |
 | `NameClash` | `call` |
 | `ProfileNameClash` | `call` |
-| `ChronicleLinkUseLook` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkWithdraw` | `call` |
 | `ChronicleLocatedExport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `ChronicleLocateExport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |

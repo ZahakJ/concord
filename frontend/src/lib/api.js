@@ -1091,8 +1091,6 @@ export const api = {
   chronicleLinkAttachPictures: (guildID) => call("ChronicleLinkAttachPictures", guildID),
   chronicleLinkLookPreview: (guildID, author) => call("ChronicleLinkLookPreview", guildID, author),
   // pictureHash is the preview's: the core refuses a picture other than the one shown.
-  chronicleLinkUseLook: (guildID, author, where, picture, pictureHash) =>
-    call("ChronicleLinkUseLook", guildID, author, where, picture, pictureHash || ""),
   // This device's past profile pictures; they never leave it.
   pastPictures: () => call("PastPictures"),
   usePastPicture: (id) => call("UsePastPicture", id),

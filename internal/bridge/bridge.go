@@ -3604,15 +3604,6 @@ func (b *Bridge) ChronicleLinkLookPreview(guildID string, author int) (appsvc.Li
 	return svc.ChronicleLinkLookPreview(guildID, author)
 }
 
-// ChronicleLinkUseLook applies the persona's name and/or picture.
-func (b *Bridge) ChronicleLinkUseLook(guildID string, author int, where string, picture bool, pictureHash string) error {
-	svc, err := b.service()
-	if err != nil {
-		return err
-	}
-	return svc.ChronicleLinkUseLook(guildID, author, where, picture, pictureHash)
-}
-
 // PastPictures lists this device's past profile pictures, newest first.
 // They never leave this device (app/pichistory.go).
 func (b *Bridge) PastPictures() ([]appsvc.PastPicture, error) {
@@ -5977,8 +5968,6 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleLinkAttachPictures(argStr(args, 0))
 	case "ChronicleLinkLookPreview":
 		return b.ChronicleLinkLookPreview(argStr(args, 0), argInt(args, 1))
-	case "ChronicleLinkUseLook":
-		return nil, b.ChronicleLinkUseLook(argStr(args, 0), argInt(args, 1), argStr(args, 2), argBool(args, 3), argStr(args, 4))
 	case "PastPictures":
 		return b.PastPictures()
 	case "UsePastPicture":

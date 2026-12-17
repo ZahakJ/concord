@@ -317,54 +317,6 @@ func linkPictureURI(plain []byte) (string, error) {
 	return uri, nil
 }
 
-// ChronicleLinkUseLook applies the persona's name and/or picture. where is
-// "profile" (the name everywhere), "guild" (the name only in this guild, as
-// a nickname) or "" (keep the name); picture takes the preview's picture as
-// the account's profile picture.
-//
-// pictureHash is the hash the preview gave for the picture shown; with
-// picture, Apply refuses when the picture it reads now is another.
-func (s *Service) ChronicleLinkUseLook(guildID string, author int, where string, picture bool, pictureHash string) error {
-	if where != "" && where != "profile" && where != "guild" {
-		return fmt.Errorf("app: choose where the name goes")
-	}
-	if where == "" && !picture {
-		return fmt.Errorf("app: choose the name, the picture, or both")
-	}
-	pv, err := s.ChronicleLinkLookPreview(guildID, author)
-	if err != nil {
-		return err
-	}
-	if picture && pv.Picture == "" {
-		return fmt.Errorf("app: this persona has no picture to use")
-	}
-	if picture && pv.PictureHash != pictureHash {
-		return fmt.Errorf("app: the picture has changed since you saw it; open the preview again")
-	}
-	prevNick := s.NickOf(guildID, s.id.Fingerprint())
-	if where == "guild" {
-		if err := s.SetNickname(guildID, pv.Name); err != nil {
-			return err
-		}
-	}
-	var name, avatar *string
-	if where == "profile" {
-		name = &pv.Name
-	}
-	if picture {
-		avatar = &pv.Picture
-	}
-	if name != nil || avatar != nil {
-		if err := s.setOwnNameAvatar(name, avatar); err != nil {
-			if where == "guild" {
-				_ = s.SetNickname(guildID, prevNick)
-			}
-			return err
-		}
-	}
-	return nil
-}
-
 // setOwnNameAvatar is SetProfile for the name and the picture alone: the
 // same checks, the same cleaning, the same stamp and announcement, and no
 // other field read or written.
