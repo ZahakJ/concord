@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -623,6 +625,14 @@ const maxShowPixels = 50_000_000
 // errAttachTooLarge is a picture not shown inline; the UI offers it as a file.
 var errAttachTooLarge = errors.New("app: picture too large to show")
 
+// errAttachUnreadable is a picture whose header gives no size: it is not
+// handed to a renderer either, and is offered as a file.
+var errAttachUnreadable = errors.New("app: picture's header cannot be read")
+
+// sizeErrLogged: a header that will not parse is logged once a process,
+// with the parser's reason and nothing of the picture.
+var sizeErrLogged sync.Once
+
 // showable says whether a picture may be handed to a renderer inline. A few
 // kilobytes can claim a picture that takes gigabytes to decode, so the header's
 // size is read first; a picture refused here is offered as a file to save
@@ -631,7 +641,14 @@ func showable(plain []byte) error {
 	if len(plain) > maxAttachmentPlain {
 		return errAttachTooLarge
 	}
-	if w, h, err := imgmeta.Size(plain); err != nil || int64(w)*int64(h) > maxShowPixels {
+	w, h, err := imgmeta.Size(plain)
+	if err != nil {
+		sizeErrLogged.Do(func() {
+			log.Printf("attachment: a picture's size could not be read (%s, %v)", imgmeta.Format(plain), err)
+		})
+		return errAttachUnreadable
+	}
+	if int64(w)*int64(h) > maxShowPixels {
 		return errAttachTooLarge
 	}
 	return nil

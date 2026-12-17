@@ -34,10 +34,11 @@ const PASS_OLD = "interop-old-passphrase";
 const PASS_NEW = "interop-new-passphrase";
 const PASS_THIRD = "interop-third-passphrase";
 
-// A 1x1 red PNG — small enough to inline, real enough that an image decoder
-// on the far side accepts it.
+// A 1x1 red PNG, small enough to inline and valid to the last checksum: the
+// copy here until 0.69.22 had a bad IHDR CRC, which every peer's size check
+// refused (lanes L4a, L4c, L9a).
 const PNG_1PX =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAABzenr0AAAAEUlEQVR4nGP8z8DAxMDAwAAABiIBUJMSSXAAAAAASUVORK5CYII=";
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAEUlEQVR4nAAEAPv/Av8AAAMAAwkBAvk/Y+MAAAAASUVORK5CYII=";
 // A tiny real GIF (1x1, single frame) for the guild GIF pack lane.
 const GIF_1PX =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";

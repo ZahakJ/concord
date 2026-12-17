@@ -13,9 +13,17 @@ import (
 // Size reads a picture's width and height from its header alone, without
 // decoding any pixels: PNG, JPEG and GIF through the standard decoders' configs,
 // WebP from its first chunk (simple lossy, lossless, or extended).
+//
+// A PNG's size is read from its IHDR chunk directly. The standard decoder
+// also checks the chunk's CRC, and refused a picture whose header is sound
+// but whose checksum is not, which renderers draw anyway; the size is what
+// bounds the cost of decoding, so it is all that is read here.
 func Size(b []byte) (w, h int, err error) {
-	if Format(b) == "webp" {
+	switch Format(b) {
+	case "webp":
 		return webpSize(b)
+	case "png":
+		return pngSize(b)
 	}
 	c, _, err := image.DecodeConfig(bytes.NewReader(b))
 	if err != nil {
@@ -24,7 +32,23 @@ func Size(b []byte) (w, h int, err error) {
 	return c.Width, c.Height, nil
 }
 
-var errWebPHeader = errors.New("imgmeta: bad webp header")
+var (
+	errWebPHeader = errors.New("imgmeta: bad webp header")
+	errPNGHeader  = errors.New("imgmeta: bad png header")
+)
+
+// pngSize reads the width and height of a PNG's IHDR, which must be its first
+// chunk and 13 bytes long. A dimension of 0 or past 2^31-1 is malformed.
+func pngSize(b []byte) (int, int, error) {
+	if len(b) < 24 || binary.BigEndian.Uint32(b[8:12]) != 13 || string(b[12:16]) != "IHDR" {
+		return 0, 0, errPNGHeader
+	}
+	w, h := binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24])
+	if w == 0 || h == 0 || w > 1<<31-1 || h > 1<<31-1 {
+		return 0, 0, errPNGHeader
+	}
+	return int(w), int(h), nil
+}
 
 func webpSize(b []byte) (int, int, error) {
 	if len(b) < 30 {

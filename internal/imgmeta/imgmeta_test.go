@@ -2,6 +2,7 @@ package imgmeta
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
@@ -378,5 +379,24 @@ func TestShortVP8XLeavesTheNextChunkAlone(t *testing.T) {
 	}
 	if !bytes.Equal(out, in) {
 		t.Fatalf("a picture with nothing to remove changed:\n in  %q\n out %q", in, out)
+	}
+}
+
+// A PNG whose IHDR checksum is wrong still has a readable size: the size is
+// what bounds decoding, and renderers draw such pictures.
+func TestPNGSizeIgnoresTheChecksum(t *testing.T) {
+	b, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAABzenr0AAAAEUlEQVR4nGP8z8DAxMDAwAAABiIBUJMSSXAAAAAASUVORK5CYII=")
+	if w, h, err := Size(b); err != nil || w != 1 || h != 1 {
+		t.Fatalf("size %dx%d, %v", w, h, err)
+	}
+	bad := append([]byte(nil), b...)
+	copy(bad[12:16], "IHDX")
+	if _, _, err := Size(bad); err == nil {
+		t.Fatal("a PNG without IHDR first has a size")
+	}
+	zero := append([]byte(nil), b...)
+	copy(zero[16:20], []byte{0, 0, 0, 0})
+	if _, _, err := Size(zero); err == nil {
+		t.Fatal("a PNG of width 0 has a size")
 	}
 }

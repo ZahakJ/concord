@@ -331,7 +331,7 @@ func TestShowableBoundsPixelsAndBytes(t *testing.T) {
 	if err := showable(vp8x); !errors.Is(err, errAttachTooLarge) {
 		t.Fatalf("an extended WebP claiming 2^48 pixels: %v", err)
 	}
-	if err := showable([]byte("not a picture")); !errors.Is(err, errAttachTooLarge) {
+	if err := showable([]byte("not a picture")); !errors.Is(err, errAttachUnreadable) {
 		t.Fatalf("bytes with no header: %v", err)
 	}
 	big := append(gif(100, 100), make([]byte, maxAttachmentPlain)...)

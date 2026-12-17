@@ -253,7 +253,7 @@
   const note = $derived(unavailableNote(errMsg, who));
   // A picture the core will not hand a renderer (over 50 MP, or no header it
   // can read) is still the sender's file: it is offered to save, not shown.
-  const asFile = $derived(state === "error" && /too large to show/.test(errMsg));
+  const asFile = $derived(state === "error" && /too large to show|header cannot be read/.test(errMsg));
   const fileTok = $derived({
     blobId: tok.blobId,
     keys: tok.keys,
