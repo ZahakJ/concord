@@ -1272,6 +1272,13 @@ core (`BenchmarkChroniclePeople4096`); in the browser, from the call to the
 first rows drawn, about 95 ms, with 22 rows in the page whatever the count.
 The link view an archive page reads is unchanged (84 µs for 200 links).
 
+**Open.** On a new owner's device, opening People or Link requests runs
+the id check, which publishes an edition, and a new owner's edition carries
+the register and the ids but none of the former owner's links: those links
+end until each is confirmed again. This predates the register. A later
+slice fixes it: the new owner's first edition carries the former owner's
+confirmed links.
+
 ## 3. Onboarding
 
 Benzene's final export and import are done, and no claim window was run
