@@ -2075,6 +2075,7 @@
     {:else if it.row.m.kind === "linknote"}
       <div class="system-msg link-note" data-testid="link-note">
         <span>
+          <Icon name="spark" size={11} />
           {#each linkNoteParts(it.row.m.notes, (f) => nameFor(f)) as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
         </span>
       </div>
