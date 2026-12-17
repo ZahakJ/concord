@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -5453,8 +5454,34 @@ func (b *Bridge) Dispatch(method string, args []json.RawMessage) (any, error) {
 			return nil, ErrAppLocked
 		}
 	}
+	if err != nil && plumbingError(err) {
+		// The page shows "Something went wrong on this device" for an
+		// error like this one (frontend lib/errors.js looksRaw); the core's
+		// log keeps what it was, so a report can be read back.
+		log.Printf("bridge: %s failed: %q", method, plumbingHead(err))
+	}
 	return v, err
 }
+
+// plumbingError: an error that reads as a chain of package clauses ("app:
+// encrypt: mls: …"), the shape the page never shows a person.
+func plumbingError(err error) bool {
+	return plumbingRe.MatchString(err.Error())
+}
+
+var plumbingRe = regexp.MustCompile(`^[a-z][a-z0-9_ ]*: [a-z][a-z0-9_ ]*: `)
+
+// plumbingHead is the part of such an error that is safe in a log: the
+// leading run of lowercase words and colons, cut at the first character
+// outside it. A URL, a path, a quoted value or anything a peer put in the
+// error (and its newlines) never reaches the file. "app: encrypt: mls:
+// encrypt: sending message: cannot send application data while proposals
+// are pending" survives whole.
+func plumbingHead(err error) string {
+	return plumbingHeadRe.FindString(err.Error())
+}
+
+var plumbingHeadRe = regexp.MustCompile(`^[a-z0-9_ :]+`)
 
 // gateShutsAt reports whether the gate refuses method, with the count of
 // sessions started so far. The gate is read under b.mu: a call that arrives

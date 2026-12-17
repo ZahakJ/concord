@@ -192,3 +192,21 @@ func tinyPNG(t *testing.T) string {
 	}
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
 }
+
+// An error the page shows as "something went wrong" is the plumbing shape;
+// a sentence for a person is not.
+func TestPlumbingErrorShape(t *testing.T) {
+	if !plumbingError(errors.New("app: encrypt: mls: encrypt: sending message: cannot send")) {
+		t.Fatal("a package chain is plumbing")
+	}
+	if plumbingError(errors.New("they're already in this guild")) {
+		t.Fatal("a sentence is not")
+	}
+	// What is logged stops before anything that is not plumbing.
+	if h := plumbingHead(errors.New(`app: card fetch: Get "https://example.invalid/x?token=secret": refused`)); h != "app: card fetch: " {
+		t.Fatalf("the log head carried more than plumbing: %q", h)
+	}
+	if h := plumbingHead(errors.New("app: join: refused\nforged: line")); h != "app: join: refused" {
+		t.Fatalf("a newline survived into the log: %q", h)
+	}
+}

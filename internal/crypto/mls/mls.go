@@ -843,7 +843,25 @@ func (e *mlsEngine) Remove(ctx context.Context, gid GroupID, memberCredential []
 }
 
 func (e *mlsEngine) Encrypt(ctx context.Context, gid GroupID, plaintext []byte) ([]byte, error) {
+	// Under commitMu, so a send never lands inside an add's staged window.
+	// AddMembers stages its adds and commits them under this lock; a send
+	// that slipped in between saw the staged adds and was refused with
+	// "cannot send application data while proposals are pending". That is
+	// what a new member's first direct message hit: the conversation was
+	// created, its add was being committed, and the message went in the
+	// middle (walkthrough, dm-first-after-invite). Waiting for the commit
+	// sends the message on the epoch the peer joins at.
+	e.commitMu.Lock()
+	defer e.commitMu.Unlock()
 	ct, err := e.c.SendMessage(ctx, gid, plaintext)
+	if err != nil && upstream.IsPendingProposals(err) {
+		// Under the lock nothing is mid-batch: anything still staged is an
+		// orphan a crash left behind (discardOrphanProposals), and it would
+		// refuse every send to this group until the next commit.
+		if derr := e.discardOrphanProposals(ctx, gid); derr == nil {
+			ct, err = e.c.SendMessage(ctx, gid, plaintext)
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("mls: encrypt: %w", err)
 	}
