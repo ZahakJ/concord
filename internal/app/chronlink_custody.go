@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/identity"
@@ -77,7 +78,19 @@ const (
 
 // strayDelay is how long the owner's device gathers requests on closed
 // names before it declines them in one edition.
-var strayDelay = 1500 * time.Millisecond
+var strayDelay = newDurationKnob(1500 * time.Millisecond)
+
+// durationKnob is a duration tests may change while background jobs of
+// other tests read it.
+type durationKnob struct{ v atomic.Int64 }
+
+func newDurationKnob(d time.Duration) *durationKnob {
+	k := &durationKnob{}
+	k.v.Store(int64(d))
+	return k
+}
+func (k *durationKnob) get() time.Duration  { return time.Duration(k.v.Load()) }
+func (k *durationKnob) set(d time.Duration) { k.v.Store(int64(d)) }
 
 // makeDeclineRoom drops expired declines from t and, for an act of the
 // owner's, the oldest fresh ones until n more fit. A dropped decline is
@@ -539,7 +552,7 @@ func (s *Service) flushStrays(guildID string) {
 	cs := &s.custody
 	for {
 		// Gathered first, so a burst is one edition.
-		time.Sleep(strayDelay)
+		time.Sleep(strayDelay.get())
 		cs.mu.Lock()
 		batch := cs.strays[guildID]
 		delete(cs.strays, guildID)
@@ -1197,7 +1210,7 @@ type CustodyDisagreement struct {
 // reported: the edition and the log line travel separately. It is counted
 // from when this device first saw it, which it records on every ingest of
 // a table or a name's log line and keeps across restarts.
-var custodyLogGrace = 2 * time.Minute
+var custodyLogGrace = newDurationKnob(2 * time.Minute)
 
 // custodyDisagreements compares the register with the log's last line for
 // each name, and the mode with the last mode line. An explicit entry with no
@@ -1331,7 +1344,7 @@ func (s *Service) settleDisagreements(guildID string, now []CustodyDisagreement)
 			first = t
 		}
 		next[k] = first
-		if time.Duration(t-first) >= custodyLogGrace {
+		if time.Duration(t-first) >= custodyLogGrace.get() {
 			out = append(out, d)
 		}
 	}

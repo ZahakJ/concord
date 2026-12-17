@@ -85,9 +85,9 @@ func TestReviewS4StolenInvitePlusReconsentStaysUnconfirmed(t *testing.T) {
 // and never past the room kept for the owner's own acts; the owner's
 // Decline, Pick and Hold work on a full list.
 func TestReviewS4DeclinedListCannotBeFlooded(t *testing.T) {
-	old := strayDelay
-	strayDelay = 0
-	t.Cleanup(func() { strayDelay = old })
+	old := strayDelay.get()
+	strayDelay.set(0)
+	t.Cleanup(func() { strayDelay.set(old) })
 	c := custodyCast(t)
 	if err := c.o.ChronicleCustodyHold("g1", []int{1}); err != nil {
 		t.Fatal(err)
@@ -275,9 +275,9 @@ func TestReviewS4InvitesRespectTheRegister(t *testing.T) {
 // 5. The register and the log are compared from the data's arrival, kept
 // across a restart, and on every kind of entry.
 func TestReviewS4RegisterCheckFromArrival(t *testing.T) {
-	old := custodyLogGrace
-	custodyLogGrace = 150 * time.Millisecond
-	t.Cleanup(func() { custodyLogGrace = old })
+	old := custodyLogGrace.get()
+	custodyLogGrace.set(150 * time.Millisecond)
+	t.Cleanup(func() { custodyLogGrace.set(old) })
 	c := custodyCast(t)
 	pid2 := c.o.guildLinkView("g1").pid(2)
 	silent := c.hostile(t, func(n *linkTable) {
@@ -299,7 +299,7 @@ func TestReviewS4RegisterCheckFromArrival(t *testing.T) {
 	if d, _ := fresh.ChronicleRegisterCheck("g1"); len(d) != 1 || d[0].Author != 2 {
 		t.Fatalf("after a restart: %+v", d)
 	}
-	custodyLogGrace = 0
+	custodyLogGrace.set(0)
 	pid0, pid1 := c.o.guildLinkView("g1").pid(0), c.o.guildLinkView("g1").pid(1)
 	odd := c.hostile(t, func(n *linkTable) {
 		n.Custody = json.RawMessage(`{"mode":"ask","entries":[` +
