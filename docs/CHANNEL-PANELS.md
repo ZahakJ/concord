@@ -1420,3 +1420,121 @@ The owner reversed the phase 1 bot rule (§7). What changed, by place:
 No test runs beside a 0.69.16 build. The §10 behaviour of older builds is by
 reading their code: `panelAnchor`, `panelMayRemove` and `panelTargetGuarded`
 as they stood in 0.69.16, and the card's fallback in `Message.svelte`.
+
+## As built (phase 2: data widgets and the volatile lane)
+
+Code: `internal/panel/widget.go` (the `w` field, the data bodies, binding
+at render), `internal/store/panelvolatile.go` (coalesced disk writes),
+`internal/app/panelpush.go` (`PanelPush`, the floor, the budget),
+`frontend/src/WidgetTile.svelte`, `SeriesChart.svelte`, `WidgetGrid.svelte`,
+`lib/widgets.js`, and the grid in `DashboardView.svelte`.
+
+- **The `w` field** is a later field of the frozen v1 config, decoded on its
+  own (`ParseWidgets`): a value that is not a list, or a list of more than
+  24, is no widgets and the config stands. Each entry is read on its own.
+  `id` (1 to 24 of `a-z0-9-_`), `t` (kind-shaped) and, for a data widget,
+  `src` are required; an entry without them is dropped, and so is a repeated
+  id. Every other field is advisory and read as absent when it fails its
+  check: `title` (40), `unit` (12), `dec` (0 to 6), `min` and `max` (finite,
+  dropped together unless min < max), `th`, `span` (3, 4, 6 or 12, else 3 for
+  num and gauge and 6 for the rest), `iv`, `cols` (6 of 24), `group`. A null
+  is absent. A widget type this build does not know keeps its place and is
+  drawn as "Needs a newer Concord". `TestConfigWidgetsGolden` holds the
+  accepted and refused shapes.
+- **`src` is `[writer, slot]`**: writer 0 is the panel's owner, k the
+  config's k-th allow entry, slot 16 or above. A list takes no `src` (every
+  item), `[writer]` or `[writer, lo, hi]`.
+- **Thresholds are `th: [warn, bad]`**; the direction is their order: warn ≤
+  bad means higher is worse, otherwise lower is worse. A series is judged by
+  its last point.
+- **`iv`** is how often a value is expected, in seconds; a value older than
+  three of them is stale (§14.3). Without it a series uses its own `dt` and
+  anything else 15 s, the interval §11 suggests.
+- **Data bodies** are parsed strictly (`ParseData`): one JSON object, no
+  trailing data, numbers finite. `num` and `gauge` need a number `v`; `s` is
+  cleaned to 24 characters. A `series` needs an integer `t0` ≥ 0, an integer
+  `dt` from 1 to 86,400 and at most 240 points, each a number or null (a
+  gap). A `table` has at most 20 rows of at most 6 cells, each a string, a
+  number or a boolean, drawn as cleaned text of 40 characters. Unknown fields
+  are ignored and kept, as for items.
+- **Rendering binds a widget to its register** under the same authority as
+  an item: a register that is unlisted, past its quota, banned or removed is
+  "empty"; a cell of another kind than the widget is "kind"; a body that
+  does not parse is "bad". Data cells no widget names are not placeholders.
+- **Feeds (§12.2) are drawn only while the panel's owner holds Manage
+  Channels** (the guild's owner does), on every device, at render: an allow
+  entry with `feed: true` that is not the owner's own key is hidden
+  otherwise. **The feed protocol itself is not built**: no `concord feed`,
+  no ticket, no `/concord/feed/1.0.0`, no carrying. A data source today is a
+  member (the owner's own device, or a listed bot), phase 3 option A.
+- **The volatile lane.** A frame never mixes data cells with others
+  (`nextPanelFrame`), and a frame of data cells only is not deposited in any
+  mailbox (`panelFrameIsData`, in `sendCoreWith`). Data cells are not held
+  for an anchor that has not arrived. They keep no versions. On disk a data
+  register is written at most once every 30 s (`PanelDataWriteGap`): the
+  first write of a register goes to disk at once, later ones are held in
+  memory and every read of the panel (`PanelCell`, `PanelCells`,
+  `PanelTriples`, and so the view, sync and the digest) sees the held cell
+  in place of the row. A pass every 5 s writes those due, and `Close` writes
+  all. Every write of a register goes through `PutPanelCell` one at a time,
+  so the held cell and the row never race; a held cell whose row has gone
+  (the anchor deleted, the register pruned) is neither read nor written.
+- **The sender's floor** is per register: a push goes to the queue at once
+  when the register last left 5 s ago or more; otherwise it waits, replacing
+  any push already waiting, and leaves when the 5 s have passed. It is stored
+  and drawn here at once either way. **The budget** is 240 KiB of data bodies
+  a minute per panel, counted when the push is accepted; past it the push is
+  an error and nothing is written.
+- **`PanelPush(channelID, panelID, slot, kind, dataJSON)`**, open to bots and
+  to the page's own `/rpc`, so the owner's device can push to its own panels
+  as a listed bot does to its registers. `{"append": [t, v]}` with an
+  optional `"dt"` (default 15) keeps the window in this core: the point goes
+  to step round((t − t0) / dt); a later step fills the steps skipped with
+  gaps; an earlier step within the window replaces that point; a point
+  before the window is an error; a silence longer than the window starts a
+  new one at t; a new `dt` starts a new window; past 240 points the oldest
+  go and `t0` moves on.
+- **`PanelConfigure` takes `widgets`**, checked as receivers will read them
+  (a widget they would drop is an error here), and keeps the held list when
+  the field is absent, as it keeps `ord`, so the settings sheet does not wipe
+  a dashboard. An empty list makes the panel a status list again. Settings
+  over 4 KiB are an error that says so.
+- **`Panel` and `DashboardPanels` return `widgets`**, each with its config,
+  state, the register's author, its time (never past now), its threshold
+  level and its parsed data; a list widget carries its items.
+
+**The grid, as built (§14.3), with the app's design rules.** The range labels of a series are `--fs-micro` (11 px), the floor the app sets, not 10 px. Labels are
+sentence case at `--fs-small`, weight 600 (the panel's in `--text`, a
+tile's in `--text-muted`), as slice 7 did. A panel of widgets is no box: its
+title is a label over its tiles, and the panel spans the sum of its widgets'
+spans, at most 12, with its tiles on the page's own columns through
+`subgrid`, so the tiles of panels side by side line up; panels pack densely.
+A status-list panel in the same grid is its card, as before. **Rows are
+112 px, not 88**: a 32 px value with its status line under it and the tile's
+top line does not fit in 88 at the app's type sizes. A number or gauge is
+one row even beside a taller table or list; a series is two. Narrower than
+640 px, and on a phone, the grid is two columns at 104 px: num and gauge
+take one, everything else both. A gauge's stroke stays 6 px at any size. A
+series' new push slides the line by the steps it moved; reduced motion
+(`:root[data-motion="reduced"]`) removes it, as it removes the panels' own
+movement. A list shows ten items and says how many more. The age ticks once
+a second while the page is visible. One `panel` event reloads that panel
+only, not the wall. A pinned or inline card of a panel with widgets draws
+them (`WidgetGrid`) in place of its rows, on its own width.
+
+**Tests.** `internal/panel`: `TestConfigWidgetsGolden`,
+`TestWidgetAdvisoryFields`, `TestWidgetLevel`, `TestDataBodies` (malformed,
+oversize, hostile), `TestRenderWidgets` (binding, authority, feeds), and the
+data kinds in `TestEnvelopeGolden`. `internal/store`:
+`TestPanelDataIsVolatile` (a thousand pushes, one row, no version, one disk
+write, the newest read back and kept across a restart),
+`TestPanelDataFlushAndCascade`. `internal/app`: `TestPanelPushVolatile`
+(three nodes and a late joiner: refusals, the floor, no mailbox deposit,
+nothing in `applied_actions`, sync to a member who was not there),
+`TestPanelPushAppend`, `TestPanelFramesKeepTheirLane`. Frontend:
+`lib/widgets.test.mjs`. End to end: `dashboard-widgets.spec.mjs` (six
+panels, nineteen widgets, a listed writer, a live push, stale dimming, the
+shots) and `perf-dashboard-widgets.spec.mjs`. Not done: the CSP test that the
+widget code makes no request (§15 slice 9); the e2e asserts no charting
+script is loaded, and the widget code has no fetch, but no CSP report is
+read.

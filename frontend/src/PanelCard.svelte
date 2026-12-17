@@ -31,6 +31,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import BottomSheet from "./BottomSheet.svelte";
+  import WidgetGrid from "./WidgetGrid.svelte";
 
   // `tile` draws the card as one tile of a dashboard channel's grid
   // (DashboardView): on a desktop it is the inline card, expanded and without
@@ -569,7 +570,7 @@
     {@render strip()}
     {#if open && !(S.isMobile && !inline)}
       <div class="body">
-        {#if settings}{@render settingsForm()}{:else}{@render rows(S.isMobile)}{/if}
+        {#if settings}{@render settingsForm()}{:else if info?.widgets?.length}<WidgetGrid widgets={info.widgets} gid={panelId} />{:else}{@render rows(S.isMobile)}{/if}
       </div>
     {/if}
   </div>
@@ -584,6 +585,8 @@
           <button class="pact link-btn" onclick={() => (detail = null)}><Icon name="back" size={12} /> All items</button>
           {@render detailBody(detailRow)}
         </div>
+      {:else if info?.widgets?.length}
+        <WidgetGrid widgets={info.widgets} gid="{panelId}-s" />
       {:else}
         {@render rows(true)}
       {/if}

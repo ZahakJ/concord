@@ -17,6 +17,8 @@
   import { setTimeline } from "./lib/dashview.svelte.js";
   import { mirrorOnlyNote } from "./lib/bridgechip.js";
   import PanelCard from "./PanelCard.svelte";
+  import WidgetTile from "./WidgetTile.svelte";
+  import { spanOf, rowsOf, phoneSpanOf, panelSpan } from "./lib/widgets.js";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
 
@@ -93,10 +95,44 @@
     if (fresh && !overlay) untrack(() => setTimeline(channelId, true));
   });
 
+  // One panel changed: read that one again, rather than the whole wall. A
+  // dashboard fed by a dozen series hears from each every few seconds.
+  const pending = new Set();
+  let oneTimer = 0;
+  function refreshOne(id) {
+    pending.add(id);
+    if (oneTimer) return;
+    oneTimer = setTimeout(async () => {
+      oneTimer = 0;
+      const ids = [...pending];
+      pending.clear();
+      const ch = channelId;
+      for (const pid of ids) {
+        try {
+          const next = await api.panel(ch, pid);
+          if (ch !== channelId) return;
+          const i = panels.findIndex((x) => x.id === pid);
+          if (i >= 0) panels[i] = { ...next, channelId: next.channelId || ch };
+        } catch {
+          soon();
+        }
+      }
+    }, 60);
+  }
+
+  // Ages tick once a second; a stale value is judged against this clock.
+  let now = $state(Date.now());
+  let clock = 0;
+
   let offPanel, offGuild;
   onMount(() => {
+    clock = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) now = Date.now();
+    }, 1000);
     offPanel = on("panel", (e) => {
-      if (e && e.channelId === channelId) soon();
+      if (!e || e.channelId !== channelId) return;
+      if (panels.some((x) => x.id === e.panelId)) refreshOne(e.panelId);
+      else soon();
     });
     // Roles moved: whose panels the grid holds is read from the roster now.
     offGuild = on("guild-updated", soon);
@@ -105,6 +141,8 @@
     offPanel?.();
     offGuild?.();
     clearTimeout(timer);
+    clearTimeout(oneTimer);
+    clearInterval(clock);
   });
 
   const g = $derived(activeGuild());
@@ -170,30 +208,50 @@
   {:else}
     <div class="grid">
       {#each panels as p (p.id)}
-        <div class="cell" animate:flip={{ duration: reduced ? 0 : 180 }}>
-          <PanelCard tile channelId={p.channelId || channelId} panelId={p.id} onMissing={soon} />
-          {#if S.isMobile}
-            <!-- The phone's row says how far along; this says what is moving,
-                 so the wall can be read without opening every sheet. A tap
-                 opens the row's sheet, as the row does. -->
-            {@const rows = glance(p.items, 3)}
-            {@const moving = glance(p.items, 999).length}
-            <button class="glance" onclick={(e) => e.currentTarget.parentElement.querySelector(".h-main")?.click()} aria-label="Open {p.title || 'panel'}">
-              {#if !(p.items || []).some((r) => !r.item?.x)}
-                <span class="g-quiet">Nothing tracked yet</span>
-              {:else if !rows.length}
-                <span class="g-quiet">Everything shipped</span>
-              {:else}
-                {#each rows as r (r.key)}
-                  <span class="g-row">
-                    <i class="g-dot st-{r.st}"></i>
-                    <span class="g-t">{r.t}</span>
-                    {#if r.eta.text}<span class="g-eta" class:late={r.eta.late}>{r.eta.text}</span>{/if}
-                  </span>
-                {/each}
-                {#if moving > rows.length}<span class="g-more">{moving - rows.length} more in motion</span>{/if}
-              {/if}
-            </button>
+        {@const wide = !!p.widgets?.length}
+        <!-- A panel of widgets: its title as a label, its tiles on the page's
+             own 12 columns (subgrid), so tiles of panels side by side line
+             up. Any other panel is its card. -->
+        <div
+          class={wide ? "pw" : "cell"}
+          style:--pspan={wide ? panelSpan(p.widgets) : null}
+          animate:flip={{ duration: reduced ? 0 : 180 }}
+          role={wide ? "group" : undefined}
+          aria-label={wide ? p.title || "Panel" : undefined}
+          data-testid={wide ? "widget-panel" : undefined}
+        >
+          {#if wide}
+            <h3 class="pw-t">{p.title || "Untitled panel"}</h3>
+            {#each p.widgets as w, i (w.w.id)}
+              <div class="wcell r{rowsOf(w)}" style:--wspan={spanOf(w)} style:--pspan2={phoneSpanOf(w)}>
+                <WidgetTile {w} {now} gid="{p.id}-{i}" />
+              </div>
+            {/each}
+          {:else}
+            <PanelCard tile channelId={p.channelId || channelId} panelId={p.id} onMissing={soon} />
+            {#if S.isMobile}
+              <!-- The phone's row says how far along; this says what is moving,
+                   so the wall can be read without opening every sheet. A tap
+                   opens the row's sheet, as the row does. -->
+              {@const rows = glance(p.items, 3)}
+              {@const moving = glance(p.items, 999).length}
+              <button class="glance" onclick={(e) => e.currentTarget.parentElement.querySelector(".h-main")?.click()} aria-label="Open {p.title || 'panel'}">
+                {#if !(p.items || []).some((r) => !r.item?.x)}
+                  <span class="g-quiet">Nothing tracked yet</span>
+                {:else if !rows.length}
+                  <span class="g-quiet">Everything shipped</span>
+                {:else}
+                  {#each rows as r (r.key)}
+                    <span class="g-row">
+                      <i class="g-dot st-{r.st}"></i>
+                      <span class="g-t">{r.t}</span>
+                      {#if r.eta.text}<span class="g-eta" class:late={r.eta.late}>{r.eta.text}</span>{/if}
+                    </span>
+                  {/each}
+                  {#if moving > rows.length}<span class="g-more">{moving - rows.length} more in motion</span>{/if}
+                {/if}
+              </button>
+            {/if}
           {/if}
         </div>
       {/each}
@@ -253,6 +311,82 @@
     .tile {
       grid-column: span 4;
     }
+  }
+  /* A panel of widgets (§14.3): no box, a label over tiles on the page's
+     columns. Spans come from the core's whitelist (3, 4, 6 or 12). */
+  .grid {
+    grid-auto-flow: row dense;
+  }
+  .pw {
+    grid-column: span var(--pspan, 12);
+    display: grid;
+    grid-template-columns: subgrid;
+    /* The label's row is its own height; every row after it is a tile's
+       112 px, or a table's or list's content where that is taller. §14.3
+       says 88 px; a value of 32 px with its status line under it and the
+       tile's top line does not fit in 88 at the app's type sizes. */
+    grid-template-rows: auto;
+    grid-auto-rows: minmax(112px, auto);
+    grid-auto-flow: row dense;
+    gap: var(--sp-3);
+    align-content: start;
+    min-width: 0;
+  }
+  .pw-t {
+    grid-column: 1 / -1;
+    align-self: end;
+    margin: 6px 0 -4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text);
+    line-height: 16px;
+  }
+  .wcell {
+    grid-column: span var(--wspan, 3);
+    min-width: 0;
+    min-height: 0;
+  }
+  /* A number or gauge is one row high even beside a taller table. */
+  .wcell.r1 {
+    align-self: start;
+    height: 112px;
+  }
+  .wcell.r2 {
+    grid-row: span 2;
+  }
+  @container (max-width: 1099px) {
+    .pw {
+      grid-column: span 12;
+    }
+  }
+  /* Narrow, and on a phone: two columns; a number or gauge takes one,
+     everything else both. */
+  @container (max-width: 640px) {
+    .pw {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-rows: minmax(104px, auto);
+    }
+    .wcell.r1 {
+      height: 104px;
+    }
+    .wcell {
+      grid-column: span var(--pspan2, 2);
+    }
+  }
+  .phone .pw {
+    grid-column: span 12;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(104px, auto);
+    gap: var(--sp-2);
+  }
+  .phone .wcell.r1 {
+    height: 104px;
+  }
+  .phone .wcell {
+    grid-column: span var(--pspan2, 2);
   }
   .none {
     margin: 0;

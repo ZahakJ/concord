@@ -1035,6 +1035,7 @@ export const api = {
   panelConfigure: (channelID, panelID, settings) => call("PanelConfigure", channelID, panelID, JSON.stringify(settings)),
   panelAddItem: (channelID, panelID, item) => call("PanelAddItem", channelID, panelID, JSON.stringify(item)),
   panelUpdateItem: (channelID, panelID, slot, item) => call("PanelUpdateItem", channelID, panelID, slot, JSON.stringify(item)),
+  panelPush: (channelID, panelID, slot, kind, data) => call("PanelPush", channelID, panelID, slot, kind, JSON.stringify(data)),
   panelRemoveItem: (channelID, panelID, author, slot) => call("PanelRemoveItem", channelID, panelID, author, slot),
   panelItemVersions: (channelID, panelID, author, slot) => call("PanelItemVersions", channelID, panelID, author, slot),
   searchMessages: (query, from = "", inChannel = "") =>
