@@ -199,7 +199,7 @@ func init() {
 		"BlockedUsers", "BlockUser", "BookingSettings", "BookmarkMessage", "BootID",
 		"AdoptBridgeRoom", "ArchiveCursors", "BridgePolicy", "BridgeStatus", "CancelBooking", "CancelPendingMember",
 		"CancelScheduledSend", "ChannelAccess", "ChannelMembers", "ChatPrefs",
-		"CheckFile", "ChronicleAuthors", "ChronicleImportStatus", "ChronicleInfo",
+		"CheckFile", "ChronicleAuthors", "ChronicleAuthorStats", "ChronicleImportStatus", "ChronicleInfo",
 		"ChronicleLinkAttachPictures",
 		"ChronicleLinkDecline",
 		"ChronicleLinkLookPreview",

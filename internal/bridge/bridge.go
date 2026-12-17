@@ -3471,6 +3471,16 @@ func (b *Bridge) ChronicleAuthors(guildID, query string, limit int) ([]appsvc.Ch
 	return svc.ChronicleAuthors(guildID, query, limit)
 }
 
+// ChronicleAuthorStats is each archived author's message count and span,
+// over the pages this device holds (the old name's card).
+func (b *Bridge) ChronicleAuthorStats(guildID string) (appsvc.ChronicleStatsView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.ChronicleStatsView{}, err
+	}
+	return svc.ChronicleAuthorStats(guildID)
+}
+
 // ChronicleLinks is every valid archive link in the guild.
 func (b *Bridge) ChronicleLinks(guildID string) ([]appsvc.ChronicleLinkView, error) {
 	svc, err := b.service()
@@ -5824,6 +5834,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.ChronicleAuthors(argStr(args, 0), argStr(args, 1), argInt(args, 2))
 	case "ChronicleLinks":
 		return b.ChronicleLinks(argStr(args, 0))
+	case "ChronicleAuthorStats":
+		return b.ChronicleAuthorStats(argStr(args, 0))
 	case "ChronicleLinkClaim":
 		return b.ChronicleLinkClaim(argStr(args, 0), argStr(args, 1), argInt(args, 2), argStr(args, 3))
 	case "ChronicleLinkMine":

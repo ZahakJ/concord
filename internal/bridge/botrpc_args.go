@@ -38,6 +38,7 @@ var botRPCArgs = map[string][]RPCArg{
 	"ChronicleLinkRemove":         {{"guildID", "string"}, {"author", "int"}},
 	"ChronicleLinkWithdraw":       {{"guildID", "string"}, {"claimID", "string"}},
 	"ChronicleLinks":              {{"guildID", "string"}},
+	"ChronicleAuthorStats":        {{"guildID", "string"}},
 	"ChronicleMessages":           {{"guildID", "string"}, {"channelID", "string"}, {"beforeNano", "int64"}, {"limit", "int"}, {"allowMetered", "bool"}},
 	"ChronicleMessagesAfter":      {{"guildID", "string"}, {"channelID", "string"}, {"afterNano", "int64"}, {"limit", "int"}, {"allowMetered", "bool"}},
 	"ChroniclePins":               {{"guildID", "string"}, {"channelID", "string"}},

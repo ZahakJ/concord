@@ -48,6 +48,9 @@ type Service struct {
 	releaseProfile func()
 	// pinIx caches which archive pages hold pins (ChroniclePins).
 	pinIx chroniclePinIndex
+	// statIx counts each archived author's messages for the cards
+	// (chronstats.go).
+	statIx chronicleStatsIndex
 	// chunkIx is which archive pages each guild's manifests name
 	// (guildNamesChunk).
 	chunkIx chronicleChunkIndex
