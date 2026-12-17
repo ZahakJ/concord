@@ -289,9 +289,15 @@ func TestCustodyLinkOneDeclinesTheOther(t *testing.T) {
 	if len(mine) != 1 || mine[0].State != "other" {
 		t.Fatalf("Bob's view of his request: %+v", mine)
 	}
+	// History has the link, and Bob's request declined by it: a decline is
+	// written to the name's History (the walkthrough's item 15).
 	h, _ := c.o.ChronicleNameHistory("g1", 1)
-	if len(h) != 1 || h[0].Type != "link_add" || h[0].Target != c.alice.Fingerprint() {
+	logged := withoutDeclines(h)
+	if len(logged) != 1 || logged[0].Type != "link_add" || logged[0].Target != c.alice.Fingerprint() {
 		t.Fatalf("History: %+v", h)
+	}
+	if len(h) != 2 || !hasDecline(h, c.bob.Fingerprint()) {
+		t.Fatalf("History has no decline for Bob: %+v", h)
 	}
 	if err := c.o.ChronicleCustodyHold("g1", []int{1}); err != nil {
 		t.Fatal(err)
@@ -300,12 +306,32 @@ func TestCustodyLinkOneDeclinesTheOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, _ = c.o.ChronicleNameHistory("g1", 1)
+	h = withoutDeclines(h)
 	if len(h) != 3 || h[1].Type != opPersonaHold || h[2].Type != "link_remove" {
 		t.Fatalf("History after hold and unlink: %+v", h)
 	}
 	if h2, _ := c.o.ChronicleNameHistory("g1", 2); len(h2) != 0 {
 		t.Fatalf("linus has grace's history: %+v", h2)
 	}
+}
+
+func withoutDeclines(h []NameHistoryLine) []NameHistoryLine {
+	var out []NameHistoryLine
+	for _, l := range h {
+		if l.Type != "link_decline" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func hasDecline(h []NameHistoryLine, member string) bool {
+	for _, l := range h {
+		if l.Type == "link_decline" && l.Target == member && l.SignerName != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Every client compares the register with the log: an edition that holds a

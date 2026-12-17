@@ -1448,7 +1448,7 @@ type NameHistoryLine struct {
 // links and unlinks written before pids were, which name it by its name.
 func (s *Service) ChronicleNameHistory(guildID string, author int) ([]NameHistoryLine, error) {
 	out := []NameHistoryLine{}
-	m, _, ok := s.linkChronicle(guildID)
+	m, chronID, ok := s.linkChronicle(guildID)
 	if !ok || author < 0 || author >= len(m.Authors) {
 		return out, nil
 	}
@@ -1480,7 +1480,107 @@ func (s *Service) ChronicleNameHistory(guildID string, author int) ([]NameHistor
 		}
 		out = append(out, l)
 	}
+	// The owner's declines of requests for this name: no log op, so they
+	// come from the notes this device kept when it spent them (noteDeclines).
+	if notes := s.declineNotes(guildID); len(notes) > 0 {
+		for _, n := range notes {
+			if n.Author != author || n.Chronicle != chronID {
+				continue
+			}
+			signer := n.Signer
+			if signer == "" {
+				signer = s.effectiveOwner(guildID)
+			}
+			out = append(out, NameHistoryLine{
+				Type: "link_decline", At: n.At * 1000, Signer: signer, SignerName: s.govActorName(guildID, signer),
+				Target: n.Member, TargetName: s.govActorName(guildID, n.Member),
+			})
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].At < out[j].At })
+	}
 	return out, nil
+}
+
+// declineNote is what a device remembers of a declined request once its
+// claim is spent and its row gone: whose, for which name, made when. Kept on
+// this device only, for the name's History; the table's list of declines
+// carries no author.
+type declineNote struct {
+	Member    string `json:"m"`
+	ID        string `json:"id"`
+	Author    int    `json:"a"`
+	Chronicle string `json:"c"`
+	At        int64  `json:"at"`
+	// Signer is the account whose table declined it: the owner then, who
+	// need not be the owner now.
+	Signer string `json:"s,omitempty"`
+}
+
+const maxDeclineNotes = 512
+
+// declineMu orders the read-modify-write of the notes.
+var declineMu sync.Mutex
+
+func declineNotesKey(guildID string) string { return "chronDeclines:" + guildID }
+
+func (s *Service) declineNotes(guildID string) []declineNote {
+	raw, err := s.store.GetSetting(declineNotesKey(guildID))
+	if err != nil || raw == "" {
+		return nil
+	}
+	var out []declineNote
+	if json.Unmarshal([]byte(raw), &out) != nil {
+		return nil
+	}
+	return out
+}
+
+// noteDeclines keeps a note of each declined claim this device still holds
+// the row of, before the row is dropped. Called as a table is taken; only the
+// owner's own device keeps notes (People is his page), and they go when the
+// guild does.
+func (s *Service) noteDeclines(guildID, signer string, declined []linkDecline) {
+	if s.id == nil || signer != s.id.Fingerprint() {
+		return
+	}
+	rows, err := s.store.LinkClaims(guildID)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	byKey := make(map[string][]byte, len(rows))
+	for _, r := range rows {
+		byKey[r.KeyFpr+"|"+r.ClaimID] = r.Raw
+	}
+	declineMu.Lock()
+	defer declineMu.Unlock()
+	notes := s.declineNotes(guildID)
+	seen := make(map[string]bool, len(notes))
+	for _, n := range notes {
+		seen[n.Member+"|"+n.ID] = true
+	}
+	added := false
+	for _, d := range declined {
+		raw, ok := byKey[d.key()]
+		if !ok || seen[d.key()] {
+			continue
+		}
+		c, err := decodeLinkClaim(raw)
+		if err != nil || c.ID != d.ID || identity.FingerprintOf(c.Key) != d.Member {
+			continue
+		}
+		seen[d.key()] = true
+		notes = append(notes, declineNote{Member: d.Member, ID: d.ID, Author: c.Author, Chronicle: c.Chronicle, At: d.At, Signer: signer})
+		added = true
+	}
+	if !added {
+		return
+	}
+	if len(notes) > maxDeclineNotes {
+		notes = notes[len(notes)-maxDeclineNotes:]
+	}
+	if b, err := json.Marshal(notes); err == nil {
+		_ = s.store.SetSetting(declineNotesKey(guildID), string(b))
+	}
 }
 
 // pidNames is each name's pid in the history the guild shows, to its name.

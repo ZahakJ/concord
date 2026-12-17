@@ -712,8 +712,16 @@ func TestChronLinkConfirmRefusals(t *testing.T) {
 	if err := c.o.ChronicleLinkConfirm("g1", c.holder(ra.ClaimID), ra.ClaimID, basisPost, "it's me", "https://discord.com/channels/1/2/3"); err == nil {
 		t.Fatal("confirmed from a post carrying no code")
 	}
-	if err := c.o.ChronicleLinkDecline("g1", c.holder(rb.ClaimID), rb.ClaimID); err != nil {
+	declined := c.holder(rb.ClaimID)
+	if err := c.o.ChronicleLinkDecline("g1", declined, rb.ClaimID); err != nil {
 		t.Fatal(err)
+	}
+	// The decline is in the name's History, and in no other name's.
+	if h, _ := c.o.ChronicleNameHistory("g1", 1); !hasDecline(h, declined) {
+		t.Fatalf("History has no decline: %+v", h)
+	}
+	if h, _ := c.o.ChronicleNameHistory("g1", 0); len(h) != 0 {
+		t.Fatalf("ada's History has grace's decline: %+v", h)
 	}
 	// With an author map, a link from another server is refused.
 	amap := authorMap{Chronicle: c.chronID(), DiscordServer: "555", Authors: []authorMapEntry{

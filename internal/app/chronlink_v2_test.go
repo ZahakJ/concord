@@ -536,6 +536,15 @@ func TestHostedMapWaitsForApply(t *testing.T) {
 	if err != nil || !mv.Hosted || mv.Pending != 2 {
 		t.Fatalf("pending %+v, %v", mv, err)
 	}
+	// Apply names what it would do: two matches, each with its archive name.
+	if len(mv.Changes) != 2 {
+		t.Fatalf("changes %+v", mv.Changes)
+	}
+	for _, ch := range mv.Changes {
+		if ch.Kind != "match" || ch.Author == "" {
+			t.Fatalf("a change without its name: %+v", ch)
+		}
+	}
 	if n, err := c.o.MirrorAuthorsApply(mpGuild); err != nil || n != 2 {
 		t.Fatalf("Apply: %d, %v", n, err)
 	}

@@ -330,7 +330,25 @@ type MirrorAuthorsView struct {
 	Matched       int `json:"matched"`
 	MirrorAuthors int `json:"mirrorAuthors"`
 	Pending       int `json:"pending"`
+	// Changes names what Apply would do, one line each, so the owner is
+	// not asked to sign "3 changes" blind. At most maxNamedChanges; Pending
+	// is the whole count.
+	Changes []MirrorChange `json:"changes,omitempty"`
 }
+
+// MirrorChange is one change the mirror proposes. Kind: "match" (an
+// archive author is matched to a Discord account, or matched anew),
+// "unmatch" (a match the proposal no longer has) or "new" (someone who
+// joined Discord after the export, added as an author of their own).
+// Author is the archive's name for the author, Name the account's name on
+// Discord as the bridge published it; either may be empty when unknown.
+type MirrorChange struct {
+	Kind   string `json:"kind"`
+	Author string `json:"author,omitempty"`
+	Name   string `json:"name,omitempty"`
+}
+
+const maxNamedChanges = 50
 
 // MirrorAuthors is the owner's view of the correspondence.
 func (s *Service) MirrorAuthors(guildID string) (MirrorAuthorsView, error) {
@@ -346,8 +364,96 @@ func (s *Service) MirrorAuthors(guildID string) (MirrorAuthorsView, error) {
 	}
 	_, n := s.mirrorAdoption(guildID, v, true)
 	out.Pending = n
+	if n > 0 {
+		out.Changes = s.mirrorChangeList(guildID, v)
+	}
 	s.ensureLinkIDs(guildID)
 	return out, nil
+}
+
+// mirrorChangeList names the changes mirrorAdoption counts with its map,
+// in the same order: matches, then matches dropped, then new authors.
+func (s *Service) mirrorChangeList(guildID string, v linkView) []MirrorChange {
+	p, ok := s.heldPersonaMap(guildID)
+	m, chronID, hasArchive := s.guildChronicle(guildID)
+	if !ok || !hasArchive || p.Chronicle != chronID {
+		return nil
+	}
+	pol := s.bridgePolicy(guildID, p.Net)
+	if pol == nil {
+		return nil
+	}
+	var cur linkTable
+	if v.HasTable && v.Table.Chronicle == chronID {
+		cur = v.Table
+	}
+	// The bridge's personas by pid, for their names.
+	names := map[string]string{}
+	if rows, err := s.store.BridgePersonas(guildID, maxPersonas); err == nil {
+		for _, r := range rows {
+			if r.Net != p.Net || !bytes.Equal(r.Signer, pol.Bridge) {
+				continue
+			}
+			if per, by, err := decodePersona(guildID, r.Raw); err == nil && bytes.Equal(by, pol.Bridge) {
+				names[r.PID] = chronimport.SanitizeName(per.Name)
+			}
+		}
+	}
+	author := func(i int) string {
+		if i >= 0 && i < len(m.Authors) {
+			return m.Authors[i].Name
+		}
+		return ""
+	}
+	var out []MirrorChange
+	add := func(c MirrorChange) {
+		if len(out) < maxNamedChanges {
+			out = append(out, c)
+		}
+	}
+	have := map[string]int{}
+	for _, e := range cur.Personas {
+		have[e.Pid] = e.Author
+	}
+	inMap := map[string]bool{}
+	for _, e := range p.Map {
+		inMap[e.Pid] = true
+		if a, ok := have[e.Pid]; !ok || a != e.Author {
+			add(MirrorChange{Kind: "match", Author: author(e.Author), Name: names[e.Pid]})
+		}
+	}
+	for _, e := range cur.Personas {
+		if !inMap[e.Pid] {
+			add(MirrorChange{Kind: "unmatch", Author: author(e.Author), Name: names[e.Pid]})
+		}
+	}
+	if p.Complete {
+		known := map[string]bool{}
+		for _, a := range cur.MirrorAuthors {
+			known[a.Pid] = true
+		}
+		rows, err := s.store.BridgePersonas(guildID, maxPersonas)
+		if err == nil {
+			n := 0
+			for _, r := range rows {
+				if r.Net != p.Net || !bytes.Equal(r.Signer, pol.Bridge) || inMap[r.PID] || known[r.PID] {
+					continue
+				}
+				per, by, err := decodePersona(guildID, r.Raw)
+				if err != nil || !bytes.Equal(by, pol.Bridge) || per.Gone {
+					continue
+				}
+				name := chronimport.SanitizeName(per.Name)
+				if !validMirrorName(name) || len(cur.MirrorAuthors)+n >= maxMirrorAuthors {
+					continue
+				}
+				known[r.PID] = true
+				n++
+				add(MirrorChange{Kind: "new", Name: name})
+			}
+		}
+	}
+	return out
 }
 
 // MirrorAuthorsApply is the owner's Apply for the bridge's proposal.
@@ -386,8 +492,16 @@ func (s *Service) mirrorAdoption(guildID string, v linkView, withMap bool) (next
 				changes++
 			}
 		}
-		if len(cur.Personas) > len(p.Map) {
-			changes += len(cur.Personas) - len(p.Map)
+		// Every match the proposal no longer has, by pid: the same lines
+		// mirrorChangeList names, so the count and the list agree.
+		inMap := make(map[string]bool, len(p.Map))
+		for _, e := range p.Map {
+			inMap[e.Pid] = true
+		}
+		for _, e := range cur.Personas {
+			if !inMap[e.Pid] {
+				changes++
+			}
 		}
 	}
 	var adds []mirrorAuthor

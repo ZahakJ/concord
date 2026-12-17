@@ -989,6 +989,9 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	// signs tables, so this is his decision to make.
 	// A decline spends that key's claim only, and durably: the mark outlives
 	// the entry's place on the table's list.
+	if len(t.Declined) > 0 {
+		s.noteDeclines(guildID, t.Signer, t.Declined)
+	}
 	for _, d := range t.Declined {
 		_ = s.spendClaim(guildID, d.Member, d.ID, "declined")
 	}

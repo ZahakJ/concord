@@ -691,6 +691,8 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	// later rejoin at the FIRST arrival, and everything said between the two
 	// would come back on the rejoin's catch-up as unread news.
 	s.forgetGuildArrival(guildID)
+	// The owner's notes of declined requests go with the guild too.
+	_ = s.store.SetSetting(declineNotesKey(guildID), "")
 	s.emitGuildUpdate()
 	return nil
 }
