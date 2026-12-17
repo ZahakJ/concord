@@ -131,7 +131,7 @@
       </button>
     {:else}
       <div class="muted none">
-        {loaded ? "No contacts yet — invite someone by link below." : "Loading…"}
+        {loaded ? "No contacts yet. Share your contact link, or paste someone's above." : "Loading…"}
       </div>
     {/each}
   </div>

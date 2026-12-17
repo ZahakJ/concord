@@ -80,14 +80,14 @@
       <label class="lbl" for="contact-note">Note <span class="muted">(optional)</span></label>
       <textarea id="contact-note" bind:value={note} maxlength="280" rows="3" placeholder="Where you know them from"
       ></textarea>
-      <p class="host" class:warn={!p.knownHost}>
-        {#if p.knownHost}
-          Sent through {p.hosts.join(", ")}, a rendezvous you already use.
-        {:else}
-          Sent through {p.hosts.join(", ")}. You don't use it yourself, so sending tells it your
+      {#if !p.knownHost}
+        <!-- Only worth saying when it costs something: a rendezvous they chose
+             and this device does not use learns where the request came from. -->
+        <p class="host warn">
+          This goes through {p.hosts.join(", ")}, which you don't use. It will see your network
           address.
-        {/if}
-      </p>
+        </p>
+      {/if}
       <div class="acts">
         <button class="link" onclick={onClose}>Not now</button>
         <button class="primary" disabled={busy} onclick={send}>{busy ? "Sending…" : "Send request"}</button>

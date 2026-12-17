@@ -146,10 +146,7 @@
           {/if}
           <button class="link danger" disabled={busy === main.id} onclick={() => revoke(main)}>Revoke</button>
         </div>
-        <p class="note">
-          It shows your safety number and your rendezvous, never your address. Revoking it stops new
-          requests and leaves everyone else alone.
-        </p>
+        <p class="note">It shows your safety number, never your address.</p>
       </div>
     </section>
   {:else}
@@ -164,9 +161,8 @@
   {#if loaded}
     <div class="more">
       <button class="link" disabled={!!busy} onclick={() => make(true)}>
-        {busy === "once" ? "Making…" : "New one-time link"}
+        {busy === "once" ? "Making…" : "Make a one-time link for one person"}
       </button>
-      <span class="muted small">for one person; it ends when you accept them, or in a week.</span>
     </div>
   {/if}
 
@@ -268,9 +264,6 @@
     align-items: baseline;
     flex-wrap: wrap;
     gap: var(--sp-2);
-  }
-  .small {
-    font-size: var(--fs-small);
   }
   .h {
     margin: var(--sp-6) 0 var(--sp-2);

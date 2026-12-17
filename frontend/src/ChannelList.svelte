@@ -1855,7 +1855,6 @@
       {/if}
       {#if !dms.some((d) => isPersonDM(d))}
         <div class="empty-block">
-          <span class="empty-ic"><Icon name="smile" size={18} /></span>
           <p class="muted">
             It's quiet in here. Start a conversation — every DM is end-to-end encrypted, just
             between you two.
@@ -3402,15 +3401,6 @@
     }
     .empty-block p {
       margin: 0;
-    }
-    .empty-ic {
-      display: grid;
-      place-items: center;
-      width: var(--sp-6);
-      height: var(--sp-6);
-      border-radius: var(--radius-md);
-      background: var(--bg-3);
-      color: var(--text-muted);
     }
     .channel {
       min-height: var(--tap-min);

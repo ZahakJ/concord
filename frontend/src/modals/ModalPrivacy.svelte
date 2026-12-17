@@ -527,8 +527,8 @@
       icon="members"
       title="Message requests"
       info="A DM from someone you don't share a guild with, haven't verified and never messaged first waits here. Concord holds their invitation without opening it, so until you accept they can't see your profile, your presence, or that you're even there."
-      sub={S.requests.length
-        ? `${S.requests.length} waiting`
+      sub={S.requests.length + S.contactRequests.length
+        ? `${S.requests.length + S.contactRequests.length} waiting`
         : "DMs from people you don't know yet"}
       to="requests"
       from="privacy"

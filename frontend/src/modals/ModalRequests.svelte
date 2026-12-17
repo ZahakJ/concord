@@ -80,23 +80,32 @@
       <h4 class="ch">Through your contact link</h4>
       {#each S.contactRequests as r (r.nonce)}
         <div class="crow" data-testid="contact-request">
-          <div class="cwho">
-            <span class="cname">{r.name || "No name given"}</span>
-            <span class="cself">their own name{r.nameClash ? " — the same as someone you know" : ""}</span>
+          <Avatar
+            name={r.name || r.from}
+            image={face(r)?.avatar || ""}
+            emoji={face(r)?.emoji || ""}
+            color={face(r)?.color || ""}
+            size={40}
+          />
+          <div class="cbody">
+            <div class="cwho">
+              <span class="cname">{r.name || "No name given"}</span>
+              <span class="cself">the name they gave themselves{r.nameClash ? ", and the same as someone you know" : ""}</span>
+            </div>
             <span class="cfpr" title="Safety number">{r.from}</span>
-            <span class="cvia">via {r.label || "your link"}</span>
-          </div>
-          {#if r.note}
-            {#if openNote === r.nonce}
-              <p class="cnote">{r.note}</p>
-            {:else}
-              <button class="link cshow" onclick={() => (openNote = r.nonce)}>Show their note</button>
+            {#if r.label}<span class="cvia">{r.label}</span>{/if}
+            {#if r.note}
+              {#if openNote === r.nonce}
+                <p class="cnote">{r.note}</p>
+              {:else}
+                <button class="link cshow" onclick={() => (openNote = r.nonce)}>Show their note</button>
+              {/if}
             {/if}
-          {/if}
-          <div class="cacts">
-            <button class="link" disabled={busy === r.nonce} onclick={() => declineC(r, false)}>Delete</button>
-            <button class="link danger" disabled={busy === r.nonce} onclick={() => declineC(r, true)}>Block</button>
-            <button class="primary" disabled={busy === r.nonce} onclick={() => acceptC(r)}>Accept</button>
+            <div class="cacts">
+              <button class="link neutral" disabled={busy === r.nonce} onclick={() => declineC(r, false)}>Delete</button>
+              <button class="link danger" disabled={busy === r.nonce} onclick={() => declineC(r, true)}>Block</button>
+              <button class="primary" disabled={busy === r.nonce} onclick={() => acceptC(r)}>Accept</button>
+            </div>
           </div>
         </div>
       {/each}
@@ -159,17 +168,24 @@
     margin-bottom: var(--sp-5);
   }
   .ch {
-    margin: 0 0 var(--sp-2);
+    margin: 0 0 var(--sp-1);
     font-size: var(--fs-compact);
     font-weight: 600;
     color: var(--text-muted);
   }
   .crow {
     display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    padding: var(--sp-3) 0;
+    align-items: flex-start;
+    gap: var(--sp-3);
+    padding: var(--sp-4) 0;
     border-top: 1px solid var(--border);
+  }
+  .cbody {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
   .cwho {
     display: flex;
@@ -190,13 +206,13 @@
     font-style: italic;
   }
   .cfpr {
-    flex-basis: 100%;
     font-family: var(--mono-font);
     font-size: var(--fs-small);
     color: var(--text-muted);
+    overflow-wrap: anywhere;
   }
   .cnote {
-    margin: 0;
+    margin: 2px 0 0;
     font-size: var(--fs-ui);
     line-height: 1.5;
     white-space: pre-wrap;
@@ -210,7 +226,14 @@
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    gap: var(--sp-4);
+    gap: var(--sp-5);
+    margin-top: var(--sp-2);
+  }
+  .cacts .neutral {
+    color: var(--text-muted);
+  }
+  .cacts .neutral:hover {
+    color: var(--text);
   }
   .cacts .danger {
     color: var(--danger);
