@@ -53,6 +53,7 @@ const (
 	whyConsent  = "signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet"
 	whyPictures = "this device's past profile pictures, which stay with the person at it and are never sent anywhere"
 	whyBots     = "decides which channels bots read, or lets a bot in; that is a person's decision, and a bot on the owner's own account must not be talked into it by a message"
+	whyCustody  = "decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account"
 )
 
 // humanOnly are the methods a bot may not call, with the reason.
@@ -81,9 +82,18 @@ var humanOnly = map[string]string{
 	// A confirmed claim draws the member's live name and picture on every
 	// archived row: the claim, its confirmation and the profile write are
 	// the person's consent, never a bot's.
-	"ChronicleLinkClaim":        whyConsent,
-	"ChronicleLinkConfirm":      whyConsent,
-	"ChronicleLinkUseLook":      whyConsent,
+	"ChronicleLinkClaim":     whyConsent,
+	"ChronicleLinkConfirm":   whyConsent,
+	"ChronicleLinkUseLook":   whyConsent,
+	"ChronicleLinkReconsent": whyConsent,
+	// The register and the owner's links in People: who may ask for which
+	// name, and who is linked to it (MIGRATION-DISCORD 2.18).
+	"ChronicleCustodyHold":      whyCustody,
+	"ChronicleCustodyRelease":   whyCustody,
+	"ChronicleCustodyMode":      whyCustody,
+	"ChronicleLinkPick":         whyCustody,
+	"ChronicleLinkCheckedBatch": whyCustody,
+	"ChronicleLinkSettle":       whyCustody,
 	"SweepUnstampedAttachments": whyHouse,
 	"SetGifSearchEnabled":       whySetting,
 	"SetGameSearchEnabled":      whySetting,
@@ -204,7 +214,7 @@ func init() {
 		"ChronicleLinkDecline",
 		"ChronicleLinkLookPreview",
 		"ChronicleLinkMine", "ChronicleLinkQueue", "ChronicleLinkRemove",
-		"ChronicleLinks",
+		"ChronicleLinks", "ChronicleClosedNames", "ChroniclePeople", "ChroniclePortraits", "ChronicleNameHistory", "ChronicleRegisterCheck",
 		"MirrorAuthors", "MirrorAuthorsApply", "MirrorRehome", "NameClash", "ProfileNameClash",
 		"ChronicleLinkWithdraw", "ChronicleMessages",
 		"ChronicleMessagesAfter", "ChroniclePins", "ClaimOwnership", "ClearHeir",
@@ -421,6 +431,21 @@ func jsonKind(raw json.RawMessage, typ string) bool {
 					return false
 				}
 			} else if _, ok := e.(map[string]any); !ok {
+				return false
+			}
+		}
+		return true
+	case "[]int":
+		l, ok := v.([]any)
+		if !ok {
+			return false
+		}
+		for _, e := range l {
+			n, ok := e.(json.Number)
+			if !ok {
+				return false
+			}
+			if _, err := n.Int64(); err != nil {
 				return false
 			}
 		}

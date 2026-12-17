@@ -394,10 +394,14 @@ type linkTable struct {
 	// IDs is each archive author's pid and commitment (4.2); Prev is the
 	// content id of the signer's previous edition (4.5). Both are carried
 	// untouched by builds before them, under the signature.
-	IDs       []linkID `json:"ids,omitempty"`
-	Prev      string   `json:"prev,omitempty"`
-	Signer    string   `json:"signer"`
-	SignerKey []byte   `json:"signerKey"`
+	IDs  []linkID `json:"ids,omitempty"`
+	Prev string   `json:"prev,omitempty"`
+	// Custody is the register (chronlink_custody.go), kept as its bytes so
+	// that one that cannot be read costs the table nothing: it holds every
+	// name instead.
+	Custody   json.RawMessage `json:"custody,omitempty"`
+	Signer    string          `json:"signer"`
+	SignerKey []byte          `json:"signerKey"`
 }
 
 // linkDecline is one claim the owner turned down: the claimant's account
@@ -681,6 +685,8 @@ type linkView struct {
 	// Fork: the held table's signer signed another edition at its seq, and
 	// only the links both editions hold are drawn (4.5).
 	Fork bool
+	// Reg is the register the table carries (chronlink_custody.go).
+	Reg custodyReg
 }
 
 // linkViewCache keeps the last view per guild: checking every entry's
@@ -748,6 +754,7 @@ func (s *Service) guildLinkView(guildID string) linkView {
 	if ok && hasArchive {
 		if t, err := decodeLinkTable(row.Raw); err == nil && t.Guild == guildID && t.Signer == owner {
 			v.TableID, v.Table, v.HasTable = row.TableID, t, true
+			v.Reg = parseCustody(t.Custody)
 			for _, d := range t.Declined {
 				v.Declined[d.key()] = true
 			}
@@ -974,6 +981,11 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	}
 	// Look records live only as long as their evidence is in the table.
 	s.pruneLinkLooks(guildID)
+	// The member's device withdraws an older, unbound consent once the link
+	// rests on one bound to its pid (chronlink_people.go).
+	if s.hasUnboundToRetire(guildID) {
+		s.kickCustodyJob(guildID, "retire", s.retireUnbound)
+	}
 	return true
 }
 
@@ -1049,6 +1061,15 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 	if _, ok, _ := s.store.LinkClaim(guildID, fpr, c.ID); ok {
 		return nil // already held
 	}
+	// The register: a request on a name that is not open is not stored. On
+	// the owner's device it is declined in the next edition, for the member
+	// whose older build stored it and waits (chronlink_custody.go).
+	if v := s.guildLinkView(guildID); v.HasTable {
+		if author, pid := claimPersona(v, c); s.custodyClosed(guildID, v, author, pid, fpr) {
+			s.noteStray(guildID, c)
+			return errClaimHeld
+		}
+	}
 	if s.store.CountLinkUnlinks(guildID, fpr) >= maxLinkUnlinksPerAccount {
 		return errClaimUnlinkedCap
 	}
@@ -1078,6 +1099,13 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 		return errClaimSpent
 	}
 	_ = s.store.NoteLinkKey(guildID, fpr)
+	// A holder's re-consent: the owner's device folds it into the link by
+	// itself (chronlink_people.go).
+	if s.id != nil && s.effectiveOwner(guildID) == s.id.Fingerprint() {
+		if v := s.guildLinkView(guildID); s.isReconsent(v, c) {
+			s.kickCustodyJob(guildID, "fold", s.foldReconsents)
+		}
+	}
 	return nil
 }
 
@@ -1214,6 +1242,14 @@ func (s *Service) claimSets(guildID string) (pend, expired []pendingClaim) {
 				continue
 			}
 			c = moved
+		}
+		// Stored before the register closed its name: no longer a request
+		// anyone answers but the owner's device, which declines it.
+		if author, pid := claimPersona(v, c); s.custodyClosed(guildID, v, author, pid, r.KeyFpr) {
+			if claimFresh(c.At, now) {
+				s.noteStray(guildID, c)
+			}
+			continue
 		}
 		p := pendingClaim{Claim: c, Raw: r.Raw, Created: r.Created}
 		switch {
@@ -1400,6 +1436,9 @@ type ChronicleAuthorView struct {
 	Link *ChronicleLinkView `json:"link,omitempty"`
 	// Conflict: the table names this persona twice, and it is shown unlinked.
 	Conflict bool `json:"conflict,omitempty"`
+	// Closed: the register closes the name to this viewer's request (held,
+	// retired, or offered): the card has nothing to press.
+	Closed bool `json:"closed,omitempty"`
 }
 
 // ChronicleLinkView is one persona's link as every member is shown it.
@@ -1433,6 +1472,12 @@ type ChronicleLinkView struct {
 	// ConfirmedBy is "discord" (the bot saw That's me) or "owner" (by hand)
 	// for an invite; "owner" for hand evidence.
 	ConfirmedBy string `json:"confirmedBy,omitempty"`
+	// Unbound: the link rests on no consent bound to the name's pid, while
+	// the name has one, so its member may sign again (Let everyone check
+	// this link). Recheck: the member has, and the owner's device has not
+	// folded it in yet. Both are for the member's own card.
+	Unbound bool `json:"unbound,omitempty"`
+	Recheck bool `json:"recheck,omitempty"`
 }
 
 func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l resolvedLink) *ChronicleLinkView {
@@ -1452,6 +1497,19 @@ func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l
 		Look:    s.linkDrawn(guildID, v, l),
 		Picture: linkPictureRe.MatchString(l.Entry.Picture),
 	}
+	if s.id != nil && l.KeyFpr == s.id.Fingerprint() && v.pid(l.Author) != "" && !pidBound(l) {
+		out.Unbound = true
+		if rows, err := s.store.LinkClaims(guildID); err == nil {
+			for _, r := range rows {
+				if r.KeyFpr != l.KeyFpr {
+					continue
+				}
+				if c, err := decodeLinkClaim(r.Raw); err == nil && s.isReconsent(v, c) && claimFresh(c.At, time.Now().Unix()) {
+					out.Recheck = true
+				}
+			}
+		}
+	}
 	return out
 }
 
@@ -1468,6 +1526,7 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	v := s.guildLinkView(guildID)
+	self := s.id.Fingerprint()
 	idx := make([]int, 0, len(m.Authors))
 	for i, a := range m.Authors {
 		if q == "" || strings.Contains(strings.ToLower(a.Name), q) {
@@ -1483,6 +1542,7 @@ func (s *Service) ChronicleAuthors(guildID, query string, limit int) ([]Chronicl
 		}
 		a := m.Authors[i]
 		av := ChronicleAuthorView{Index: i, Name: a.Name, Avatar: a.Avatar, Conflict: v.Conflicts[i]}
+		av.Closed = s.custodyClosed(guildID, v, i, v.pid(i), self)
 		if l, ok := v.Links[i]; ok {
 			av.Link = s.linkViewFor(guildID, m, v, l)
 		}
@@ -1541,6 +1601,9 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 	if l, ok := v.Links[author]; ok && l.KeyFpr == self {
 		return LinkClaimResult{}, fmt.Errorf("app: you are already linked to that author")
 	}
+	if v.HasTable && v.Table.Chronicle == curID && s.custodyClosed(guildID, v, author, v.pid(author), self) {
+		return LinkClaimResult{}, errClaimHeld
+	}
 	for _, p := range s.pendingClaims(guildID) {
 		if identity.FingerprintOf(p.Claim.Key) == self && p.Claim.Author == author {
 			return LinkClaimResult{}, fmt.Errorf("app: you have already asked to be linked to that author")
@@ -1596,7 +1659,8 @@ type MyLinkClaim struct {
 	Author  int    `json:"author"`
 	Name    string `json:"name"`
 	Avatar  string `json:"avatar,omitempty"`
-	// State: pending, linked, declined, unlinked (by the owner), withdrawn,
+	// State: pending, linked, declined, other (declined, and the owner
+	// linked the name to someone else), unlinked (by the owner), withdrawn,
 	// or expired (not answered in 90 days).
 	State   string `json:"state"`
 	Code    string `json:"code,omitempty"`
@@ -1614,8 +1678,19 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 	self := s.id.Fingerprint()
 	v := s.guildLinkView(guildID)
 	seen := map[string]bool{}
+	// Every piece a link of ours rests on is that link, whichever piece its
+	// card shows: a re-consent folded in is not a claim of its own.
+	for _, l := range v.Links {
+		if l.KeyFpr == self {
+			for _, ev := range l.Living {
+				if ev.Kind != evInvite && ev.ID != l.Evidence.ID {
+					seen[ev.ID] = true
+				}
+			}
+		}
+	}
 	for _, p := range s.pendingClaims(guildID) {
-		if identity.FingerprintOf(p.Claim.Key) != self {
+		if identity.FingerprintOf(p.Claim.Key) != self || s.isReconsent(v, p.Claim) {
 			continue
 		}
 		seen[p.Claim.ID] = true
@@ -1641,6 +1716,11 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 		if seen[mine.ID] || mine.Chronicle != curID || mine.Author >= len(m.Authors) {
 			continue
 		}
+		if l, ok := v.Links[mine.Author]; ok && l.KeyFpr == self && (mine.Pid != "" || s.store.HasLinkUnlink(guildID, self, evHand, mine.ID)) {
+			// An earlier consent of a link we hold now: the older one we
+			// withdrew when the link was bound to its pid, or a re-consent.
+			continue
+		}
 		seen[mine.ID] = true
 		state := ""
 		switch {
@@ -1656,6 +1736,11 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 			state = "expired" // not answered in 90 days
 		default:
 			continue
+		}
+		if state == "declined" {
+			if l, ok := v.Links[mine.Author]; ok && l.KeyFpr != self {
+				state = "other" // the owner linked this name to someone else
+			}
 		}
 		out = append(out, MyLinkClaim{ClaimID: mine.ID, Author: mine.Author, Name: m.Authors[mine.Author].Name, Avatar: m.Authors[mine.Author].Avatar, State: state, Discord: typedName(mine.Discord)})
 	}
@@ -1881,6 +1966,15 @@ func (s *Service) ChronicleLinkQueue(guildID string) ([]LinkRequestView, error) 
 	amap, _ := s.loadAuthorMap(guildID)
 	pend, expired := s.claimSets(guildID)
 	self := s.id.Fingerprint()
+	qv := s.guildLinkView(guildID)
+	var asks []pendingClaim
+	for _, p := range pend {
+		// A holder's re-consent asks for nothing: it is folded in by itself.
+		if !s.isReconsent(qv, p.Claim) {
+			asks = append(asks, p)
+		}
+	}
+	pend = asks
 	all := append(append([]pendingClaim(nil), pend...), expired...)
 	for i, p := range all {
 		fpr := identity.FingerprintOf(p.Claim.Key)
@@ -1957,7 +2051,7 @@ func (s *Service) confirmConflicts(guildID string, c linkClaim, pend []pendingCl
 		// Another member's request: a member's own second request (a claim
 		// made again, say after a re-import) is no conflict with itself.
 		if !bytes.Equal(p.Claim.Key, c.Key) && p.Claim.Author == c.Author {
-			w = append(w, "Another member has also asked for this archived author.")
+			w = append(w, errOtherAsker)
 			break
 		}
 	}
@@ -2000,6 +2094,21 @@ func parseDiscordMessageLink(link string) (server, post string, err error) {
 // named by its member's fingerprint and its id together: two keys may hold
 // claims with one id, and only one of them is the one he looked at.
 func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedText, messageLink string) error {
+	return s.confirmClaim(guildID, member, claimID, basis, pastedText, messageLink, false)
+}
+
+// ChronicleLinkPick links one asker of a name and declines every other
+// request on it, in one edition: the name's sheet in People, where linking
+// one of two askers declines the other.
+func (s *Service) ChronicleLinkPick(guildID, member, claimID, basis, pastedText, messageLink string) error {
+	return s.confirmClaim(guildID, member, claimID, basis, pastedText, messageLink, true)
+}
+
+// errOtherAsker is the warning confirmConflicts gives for another member's
+// request on the same name, which a pick declines.
+const errOtherAsker = "Another member has also asked for this archived author."
+
+func (s *Service) confirmClaim(guildID, member, claimID, basis, pastedText, messageLink string, pick bool) error {
 	if err := s.requireOwner(guildID); err != nil {
 		return err
 	}
@@ -2008,8 +2117,12 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 	if c == nil {
 		return fmt.Errorf("app: that claim is not pending (withdrawn, declined, or already confirmed)")
 	}
-	if err := s.linkRefusal(guildID, s.guildLinkView(guildID), c.Claim.Author, identity.FingerprintOf(c.Claim.Key)); err != nil {
+	cv := s.guildLinkView(guildID)
+	if err := s.linkRefusal(guildID, cv, c.Claim.Author, identity.FingerprintOf(c.Claim.Key)); err != nil {
 		return err
+	}
+	if s.custodyClosed(guildID, cv, c.Claim.Author, cv.pid(c.Claim.Author), identity.FingerprintOf(c.Claim.Key)) {
+		return fmt.Errorf("app: you are holding this name back; release it first")
 	}
 	selfClaim := bytes.Equal(c.Claim.Key, s.id.PublicKey())
 	amap, _ := s.loadAuthorMap(guildID)
@@ -2039,9 +2152,16 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 				return fmt.Errorf("app: the pasted text carries a different code from this claim's")
 			}
 		}
-		server, p, err := parseDiscordMessageLink(messageLink)
-		if err != nil {
-			return err
+		// The message link is what lets members follow the post; the sheet
+		// may leave it out, and then none is recorded, as for a direct
+		// message.
+		server, p := "", ""
+		if strings.TrimSpace(messageLink) != "" || !pick {
+			var err error
+			server, p, err = parseDiscordMessageLink(messageLink)
+			if err != nil {
+				return err
+			}
 		}
 		if amap != nil && amap.DiscordServer != "" && server != "" && server != amap.DiscordServer {
 			return fmt.Errorf("app: that message is in another Discord server than the export's")
@@ -2050,8 +2170,19 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 	default:
 		return fmt.Errorf("app: choose what you base the link on")
 	}
-	if w := s.confirmConflicts(guildID, c.Claim, pend, amap); len(w) > 0 {
-		return fmt.Errorf("app: %s", strings.TrimSuffix(w[0], "."))
+	for _, w := range s.confirmConflicts(guildID, c.Claim, pend, amap) {
+		if pick && w == errOtherAsker {
+			continue
+		}
+		return fmt.Errorf("app: %s", strings.TrimSuffix(w, "."))
+	}
+	var others []linkDecline
+	if pick {
+		for _, p := range pend {
+			if p.Claim.Author == c.Claim.Author && !bytes.Equal(p.Claim.Key, c.Claim.Key) {
+				others = append(others, linkDecline{Member: identity.FingerprintOf(p.Claim.Key), ID: p.Claim.ID, At: p.Claim.At})
+			}
+		}
 	}
 	if s.store.HasLinkUnlink(guildID, identity.FingerprintOf(c.Claim.Key), evHand, c.Claim.ID) {
 		return errClaimSpent
@@ -2069,6 +2200,13 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 	// (2.9 source 1). Made only here, for the persona being linked.
 	picture := s.ownerLinkPicture(guildID, amap, c.Claim.Author)
 	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
+		if len(others) > 0 {
+			pruneDeclined(t, time.Now().Unix())
+			if len(t.Declined)+len(others) > maxLinkDeclined {
+				return fmt.Errorf("app: the link table already lists %d requests declined in the last 90 days, the most it holds", len(t.Declined))
+			}
+			t.Declined = append(t.Declined, others...)
+		}
 		for i := range t.Links {
 			e := &t.Links[i]
 			if e.Author == c.Claim.Author && bytes.Equal(e.Key, c.Claim.Key) {
@@ -2097,7 +2235,7 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 	if err != nil {
 		return err
 	}
-	s.logLinkOp(guildID, "link_add", member, c.Claim.Name)
+	s.logLinkOpPid(guildID, "link_add", member, c.Claim.Name, cv.pid(c.Claim.Author))
 	return nil
 }
 
@@ -2153,8 +2291,9 @@ func (s *Service) ChronicleLinkRemove(guildID string, author int) error {
 		return err
 	}
 	var members []string
-	persona := ""
+	persona, pid := "", ""
 	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
+		pid = t.pidIndex(len(m.Authors) - len(t.MirrorAuthors))[author]
 		kept := t.Links[:0]
 		for _, e := range t.Links {
 			if e.Author == author {
@@ -2178,7 +2317,7 @@ func (s *Service) ChronicleLinkRemove(guildID string, author int) error {
 		return err
 	}
 	for _, fpr := range members {
-		s.logLinkOp(guildID, "link_remove", fpr, persona)
+		s.logLinkOpPid(guildID, "link_remove", fpr, persona, pid)
 	}
 	return nil
 }
@@ -2221,6 +2360,10 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 		if cur, err := decodeLinkTable(row.Raw); err == nil && cur.Guild == guildID {
 			next.Declined = append([]linkDecline(nil), cur.Declined...)
 			next.Look = cur.Look
+			// The register is keyed by pid, and pids outlive an archive and
+			// an owner: it passes on as it stands, to a new owner's edition
+			// and across a re-import.
+			next.Custody = append(json.RawMessage(nil), cur.Custody...)
 			if cur.Signer == next.Signer {
 				next.Prev = row.TableID // the chain (4.5)
 			}
@@ -2287,6 +2430,8 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 	}
 	// Every archive author the author map can name gets its id (4.2).
 	s.fillIDs(guildID, &next, arch, reuse)
+	// The register, with bots and deleted accounts held (custody).
+	held := s.custodyDefaults(guildID, &next, arch, m)
 	raw, err := encodeLinkTable(next, s.id.Sign)
 	if err != nil {
 		return LinkCarry{}, err
@@ -2295,6 +2440,9 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 		return LinkCarry{}, fmt.Errorf("app: the new link table did not verify")
 	}
 	s.publishLinkRecord(guildID, "link_table", raw)
+	for _, h := range held {
+		s.logPersonaOp(guildID, opPersonaHold, h.Pid, h.Name)
+	}
 	s.emitGuildUpdate()
 	return carry, nil
 }

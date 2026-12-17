@@ -1,0 +1,566 @@
+package app
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sort"
+	"time"
+
+	"github.com/ZahakJ/concord/internal/identity"
+)
+
+// People: the owner's page of every name in the history (docs/
+// MIGRATION-DISCORD.md 2.18; the design's 8.2 and 8.3), the batch link, the
+// owner's screen for forks and refused editions, and the member's
+// re-consent that binds an older link to its persona id.
+
+// PersonRow is one name of the history as the owner's People page lists it.
+// Portraits are fetched apart, for the rows on screen (ChroniclePortraits):
+// four thousand data URIs in one answer would be most of a second.
+type PersonRow struct {
+	Author   int    `json:"author"`
+	Name     string `json:"name"`
+	Messages int64  `json:"messages,omitempty"`
+	First    int64  `json:"first,omitempty"`
+	// HasID: the name has a pid, so the register can name it.
+	HasID bool `json:"hasId,omitempty"`
+	// Base is open, held or retired; Kind is bot (held), closed or memorial
+	// (retired). Explicit: the register names it, rather than the mode.
+	Base     string `json:"base"`
+	Kind     string `json:"kind,omitempty"`
+	Explicit bool   `json:"explicit,omitempty"`
+	Offered  bool   `json:"offered,omitempty"`
+	// Bot: the export or the mirror says this name was a bot.
+	Bot bool `json:"bot,omitempty"`
+	// Mirror: a name that writes in the old guild and was not in the export.
+	Mirror bool `json:"mirror,omitempty"`
+	// Twin: another name has its name and portrait.
+	Twin bool `json:"twin,omitempty"`
+	// The link, when the name has one.
+	Member     string `json:"member,omitempty"`
+	MemberName string `json:"memberName,omitempty"`
+	Seated     bool   `json:"seated,omitempty"`
+	You        bool   `json:"you,omitempty"`
+	Basis      string `json:"basis,omitempty"`
+	Linked     int64  `json:"linked,omitempty"`
+	Post       string `json:"post,omitempty"`
+	// Asks is every request waiting on the name.
+	Asks []AskView `json:"asks,omitempty"`
+}
+
+// AskView is one request waiting on a name.
+type AskView struct {
+	ClaimID    string `json:"claimId"`
+	Member     string `json:"member"`
+	MemberName string `json:"memberName"`
+	Mine       bool   `json:"mine,omitempty"`
+	Code       string `json:"code"`
+	Asked      int64  `json:"asked"`
+	// Checked: the mirror saw the code posted from the old account.
+	Checked *LinkCheckView `json:"checked,omitempty"`
+	// Warnings that stop a link, other than another asker, which linking
+	// this one declines.
+	Warnings []string `json:"warnings,omitempty"`
+	// MapDiscordID is the account the export recorded, for the owner to
+	// compare by hand.
+	MapDiscordID string `json:"mapDiscordId,omitempty"`
+}
+
+// PeopleView is the whole page.
+type PeopleView struct {
+	Mode  string      `json:"mode"`
+	Names []PersonRow `json:"names"`
+	// Checked is how many requests the batch link would link.
+	Checked int `json:"checked"`
+	// NoIDs: names the table gives no id, which cannot be held back.
+	NoIDs int `json:"noIds,omitempty"`
+	// Fork and Refused are what this device holds against the table.
+	Fork     *LinkForkView         `json:"fork,omitempty"`
+	Disagree []CustodyDisagreement `json:"disagree,omitempty"`
+}
+
+// ChroniclePeople is the owner's People page.
+func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
+	out := PeopleView{Mode: custodyAsk, Names: []PersonRow{}}
+	if err := s.requireOwner(guildID); err != nil {
+		return out, err
+	}
+	s.ensureLinkIDs(guildID)
+	s.ensureCustody(guildID)
+	s.foldReconsents(guildID)
+	m, chronID, ok := s.linkChronicle(guildID)
+	if !ok {
+		return out, nil
+	}
+	arch, _, _ := s.guildChronicle(guildID)
+	n := len(arch.Authors)
+	v := s.guildLinkView(guildID)
+	if v.HasTable {
+		out.Mode = v.Reg.Mode
+	}
+	amap, _ := s.loadAuthorMap(guildID)
+	self := s.id.Fingerprint()
+	names := map[string]string{}
+	nameOf := func(fpr string) string {
+		if nm, ok := names[fpr]; ok {
+			return nm
+		}
+		nm := s.ProfileOf(fpr).Name
+		if nick := s.NickOf(guildID, fpr); nick != "" {
+			nm = nick
+		}
+		if fpr == self {
+			nm = s.selfStoredProfile().Name
+		}
+		names[fpr] = nm
+		return nm
+	}
+	// Requests, by name; a holder's re-consent is not a request.
+	pend := s.pendingClaims(guildID)
+	asks := map[int][]AskView{}
+	for _, p := range pend {
+		if p.Claim.Chronicle != chronID || p.Claim.Author >= len(m.Authors) || s.isReconsent(v, p.Claim) {
+			continue
+		}
+		fpr := identity.FingerprintOf(p.Claim.Key)
+		a := AskView{ClaimID: p.Claim.ID, Member: fpr, MemberName: nameOf(fpr), Mine: fpr == self, Code: p.Claim.code(), Asked: p.Created,
+			Checked: s.checkFor(guildID, p.Claim.ID)}
+		for _, w := range s.confirmConflicts(guildID, p.Claim, pend, amap) {
+			if w != errOtherAsker {
+				a.Warnings = append(a.Warnings, w)
+			}
+		}
+		if ma, ok := amap.author(p.Claim.Author); ok {
+			a.MapDiscordID = ma.discordID()
+		}
+		asks[p.Claim.Author] = append(asks[p.Claim.Author], a)
+	}
+	_, byPid := v.Table.mirrorIndex(n)
+	aliases := pidsByAuthor(byPid)
+	// Twins: one name and one portrait.
+	byName := map[string][]int{}
+	for i, a := range m.Authors {
+		byName[a.Name] = append(byName[a.Name], i)
+	}
+	twin := map[int]bool{}
+	for _, ix := range byName {
+		if len(ix) < 2 {
+			continue
+		}
+		seen := map[[32]byte][]int{}
+		for _, i := range ix {
+			h := portraitHash(m.Authors[i].Avatar)
+			seen[h] = append(seen[h], i)
+		}
+		for _, same := range seen {
+			if len(same) > 1 {
+				for _, i := range same {
+					twin[i] = true
+				}
+			}
+		}
+	}
+	for i, a := range m.Authors {
+		pid := v.pid(i)
+		r := PersonRow{Author: i, Name: a.Name, HasID: pid != "", Mirror: i >= n, Twin: twin[i]}
+		r.Base, r.Kind, r.Explicit = v.Reg.base(pid)
+		if !v.HasTable {
+			r.Base, r.Kind, r.Explicit = baseOpen, "", false
+		}
+		if e, ok := v.Reg.ByPid[pid]; ok && e.hasOffer() {
+			r.Offered = true
+		}
+		if pid == "" {
+			out.NoIDs++
+		}
+		if e, ok := amap.author(i); ok && i < n {
+			r.Messages, r.First, r.Bot = e.Messages, e.First, e.Bot
+		}
+		if !r.Bot && len(aliases[i]) > 0 && s.botPersonaAuthor(guildID, aliases, i) {
+			r.Bot = true
+		}
+		if l, ok := v.Links[i]; ok {
+			r.Member, r.MemberName, r.You = l.KeyFpr, nameOf(l.KeyFpr), l.KeyFpr == self
+			r.Seated = s.linkSeated(guildID, l.KeyFpr)
+			r.Basis, r.Linked, r.Post = l.Evidence.Basis, l.Evidence.Confirmed, l.Evidence.Post
+			if l.Evidence.Kind == evInvite {
+				r.Basis = evInvite
+			}
+		}
+		r.Asks = asks[i]
+		out.Names = append(out.Names, r)
+	}
+	out.Checked = len(s.checkedBatch(guildID, v, pend))
+	if f, err := s.ChronicleLinkFork(guildID); err == nil && (f.Forked || f.Refused != nil) {
+		out.Fork = &f
+	}
+	out.Disagree = s.custodyDisagreements(guildID, v, m, s.appliedLinkOps(guildID))
+	return out, nil
+}
+
+// ChroniclePortraits is the portraits of the named authors, for the rows a
+// list has on screen.
+func (s *Service) ChroniclePortraits(guildID string, authors []int) (map[int]string, error) {
+	out := map[int]string{}
+	m, _, ok := s.linkChronicle(guildID)
+	if !ok {
+		return out, nil
+	}
+	if len(authors) > 256 {
+		authors = authors[:256]
+	}
+	for _, a := range authors {
+		if a >= 0 && a < len(m.Authors) && m.Authors[a].Avatar != "" {
+			out[a] = m.Authors[a].Avatar
+		}
+	}
+	return out, nil
+}
+
+// ChronicleClosedNames is the names the register closes to the viewer's
+// request, by index: their cards have nothing to press.
+func (s *Service) ChronicleClosedNames(guildID string) ([]int, error) {
+	out := []int{}
+	m, _, ok := s.linkChronicle(guildID)
+	if !ok {
+		return out, nil
+	}
+	v := s.guildLinkView(guildID)
+	if !v.HasTable || v.Table.Chronicle != v.Chronicle {
+		return out, nil
+	}
+	self := s.id.Fingerprint()
+	for i := range m.Authors {
+		if s.custodyClosed(guildID, v, i, v.pid(i), self) {
+			out = append(out, i)
+		}
+	}
+	return out, nil
+}
+
+// ---- the batch link ----
+
+// checkedBatch is every request the batch link takes: the mirror checked it,
+// nobody else asks for the name, nothing stands against it, the name is
+// open, and it is not the owner's own (his own is This is me).
+func (s *Service) checkedBatch(guildID string, v linkView, pend []pendingClaim) []pendingClaim {
+	per := map[int]int{}
+	for _, p := range pend {
+		if !s.isReconsent(v, p.Claim) {
+			per[p.Claim.Author]++
+		}
+	}
+	self := s.id.Fingerprint()
+	amap, _ := s.loadAuthorMap(guildID)
+	var out []pendingClaim
+	for _, p := range pend {
+		fpr := identity.FingerprintOf(p.Claim.Key)
+		if fpr == self || per[p.Claim.Author] != 1 || s.isReconsent(v, p.Claim) || p.Claim.Chronicle != v.Chronicle {
+			continue
+		}
+		if _, err := s.botEvidencePost(guildID, p.Claim); err != nil {
+			continue
+		}
+		if len(s.confirmConflicts(guildID, p.Claim, pend, amap)) > 0 {
+			continue
+		}
+		if s.linkRefusal(guildID, v, p.Claim.Author, fpr) != nil || s.custodyClosed(guildID, v, p.Claim.Author, v.pid(p.Claim.Author), fpr) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// ChronicleLinkCheckedBatch links, in one edition, every request the mirror
+// checked that the owner could link with one tap: "Link the 12 the mirror
+// checked". It is his act, made once for the lot; nothing links by itself.
+func (s *Service) ChronicleLinkCheckedBatch(guildID string) (int, error) {
+	if err := s.requireOwner(guildID); err != nil {
+		return 0, err
+	}
+	v := s.guildLinkView(guildID)
+	batch := s.checkedBatch(guildID, v, s.pendingClaims(guildID))
+	if len(batch) == 0 {
+		return 0, nil
+	}
+	type made struct {
+		ev     linkEvidence
+		claim  linkClaim
+		pic    string
+		dID    string
+		dName  string
+		pid    string
+		member string
+	}
+	amap, _ := s.loadAuthorMap(guildID)
+	var list []made
+	now := time.Now().Unix()
+	for _, p := range batch {
+		post, err := s.botEvidencePost(guildID, p.Claim)
+		if err != nil {
+			continue
+		}
+		ev := linkEvidence{Kind: evHand, ID: p.Claim.ID, Accept: p.Claim.Sig, DiscordTyped: p.Claim.Discord,
+			At: p.Claim.At, Confirmed: now, ConfirmedBy: "owner", Basis: basisBot, Post: post}
+		if p.Claim.Pid != "" {
+			ev.Accept2, ev.Name, ev.Portrait = p.Claim.Sig2, p.Claim.Name, p.Claim.Portrait
+		}
+		mk := made{ev: ev, claim: p.Claim, pic: s.ownerLinkPicture(guildID, amap, p.Claim.Author), pid: v.pid(p.Claim.Author), member: identity.FingerprintOf(p.Claim.Key)}
+		if ma, ok := amap.author(p.Claim.Author); ok && ma.discordID() != "" {
+			mk.dID = ma.discordID()
+			if d, err := cleanDiscordName(ma.Name); err == nil {
+				mk.dName = d
+			}
+		}
+		list = append(list, mk)
+	}
+	err := s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
+		for _, mk := range list {
+			for _, e := range t.Links {
+				if e.Author == mk.claim.Author {
+					return fmt.Errorf("app: %s was linked in the meantime; open People again", mk.claim.Name)
+				}
+			}
+			t.Links = append(t.Links, linkEntry{Author: mk.claim.Author, Key: mk.claim.Key, Evidence: []linkEvidence{mk.ev},
+				Picture: mk.pic, DiscordID: mk.dID, Discord: mk.dName})
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, mk := range list {
+		s.logLinkOpPid(guildID, "link_add", mk.member, mk.claim.Name, mk.pid)
+	}
+	return len(list), nil
+}
+
+// ChronicleLinkSettle publishes the next edition, with nothing changed:
+// what ends a fork's hold on drawing.
+func (s *Service) ChronicleLinkSettle(guildID string) error {
+	if err := s.requireOwner(guildID); err != nil {
+		return err
+	}
+	return s.publishNextTable(guildID, func(*linkTable, chronicleManifest) error { return nil })
+}
+
+// ---- re-consent: Let everyone check this link ----
+
+// isReconsent: the claim is by the key the view links to its persona, and
+// names the persona's pid. It asks for nothing new; the owner's device
+// folds it into the link by itself.
+func (s *Service) isReconsent(v linkView, c linkClaim) bool {
+	if c.Pid == "" {
+		return false
+	}
+	author, pid := claimPersona(v, c)
+	if author < 0 || pid != c.Pid {
+		return false
+	}
+	l, ok := v.Links[author]
+	return ok && bytes.Equal(l.Key, c.Key)
+}
+
+// pidBound: a living piece of the link binds its pid.
+func pidBound(l resolvedLink) bool {
+	for _, ev := range l.Living {
+		if ev.Kind == evConsent || (ev.Kind == evHand && markerPid(ev.DiscordTyped) != "") {
+			return true
+		}
+	}
+	return false
+}
+
+// ChronicleLinkReconsent signs consent v2 for a link of the viewer's that
+// rests on a consent with no persona id (a link made before 0.69.22, such
+// as one on a "Deleted User" twin). The owner's device adds it to the link
+// in its next edition without asking him; once it is there, the viewer's
+// device withdraws the older consent, so the owner can no longer move it to
+// another name that looks the same.
+func (s *Service) ChronicleLinkReconsent(guildID string, author int) error {
+	if err := s.mintBarred(guildID); err != nil {
+		return err
+	}
+	m, curID, ok := s.linkChronicle(guildID)
+	if !ok || author < 0 || author >= len(m.Authors) {
+		return fmt.Errorf("app: no such name")
+	}
+	self := s.id.Fingerprint()
+	v := s.guildLinkView(guildID)
+	l, ok := v.Links[author]
+	if !ok || l.KeyFpr != self {
+		return fmt.Errorf("app: you are not linked to that name")
+	}
+	pid := ""
+	if v.HasTable && v.Table.Chronicle == curID {
+		pid = v.pid(author)
+	}
+	if pid == "" {
+		return fmt.Errorf("app: the owner has not given this name an id yet, so there is nothing to bind it to")
+	}
+	if pidBound(l) {
+		return fmt.Errorf("app: everyone can check this link already")
+	}
+	for _, p := range s.pendingClaims(guildID) {
+		if bytes.Equal(p.Claim.Key, s.id.PublicKey()) && s.isReconsent(v, p.Claim) {
+			return nil // sent, waiting for the owner's device
+		}
+	}
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return err
+	}
+	a := m.Authors[author]
+	ph := portraitHash(a.Avatar)
+	c := linkClaim{
+		V: linkVersion, Guild: guildID, ID: hex.EncodeToString(id), Key: s.id.PublicKey(),
+		Name: a.Name, Portrait: hex.EncodeToString(ph[:]), Chronicle: curID, Author: author, At: time.Now().Unix(),
+		Pid: pid, Discord: pidMarker(pid),
+	}
+	c.Sig2 = s.id.Sign(consentSigningBytes(guildID, pidBytes(pid), c.Name, ph, id, c.Key, c.At, nil))
+	c.Sig = s.id.Sign(c.signingBytes())
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	if err := s.storeCheckedClaim(guildID, c, raw); err != nil {
+		return err
+	}
+	_ = s.store.KeepOwnLinkClaim(guildID, c.ID, raw, time.Now().Unix())
+	s.publishLinkRecord(guildID, "link_claim", raw)
+	s.emitGuildUpdate()
+	return nil
+}
+
+// foldReconsents adds, on the owner's device, every holder's re-consent to
+// the link it is for, on the basis the link was made on: the owner's
+// decision was the link, and the member's new signature only binds it to
+// its pid. A link already holding four pieces gives up an unbound one.
+func (s *Service) foldReconsents(guildID string) {
+	if s.id == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		return
+	}
+	v := s.guildLinkView(guildID)
+	if !v.HasTable || v.Table.Chronicle != v.Chronicle {
+		return
+	}
+	type fold struct {
+		author int
+		key    []byte
+		ev     linkEvidence
+	}
+	var todo []fold
+	now := time.Now().Unix()
+	for _, p := range s.pendingClaims(guildID) {
+		if !s.isReconsent(v, p.Claim) || p.Claim.Chronicle != v.Chronicle {
+			continue
+		}
+		l := v.Links[p.Claim.Author]
+		basis, post := l.Evidence.Basis, l.Evidence.Post
+		switch {
+		case bytes.Equal(l.Key, v.Table.SignerKey):
+			basis, post = basisSelf, ""
+		case l.Evidence.Kind == evInvite, basis == basisSelf, basis == "":
+			basis, post = basisWord, ""
+		case basis == basisBot && post == "":
+			basis = basisWord
+		case basis == basisWord:
+			post = ""
+		}
+		ev := linkEvidence{Kind: evHand, ID: p.Claim.ID, Accept: p.Claim.Sig, DiscordTyped: p.Claim.Discord, At: p.Claim.At,
+			Confirmed: now, ConfirmedBy: "owner", Basis: basis, Post: post,
+			Accept2: p.Claim.Sig2, Name: p.Claim.Name, Portrait: p.Claim.Portrait}
+		todo = append(todo, fold{p.Claim.Author, p.Claim.Key, ev})
+	}
+	if len(todo) == 0 {
+		return
+	}
+	err := s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
+		added := 0
+		for _, f := range todo {
+			for i := range t.Links {
+				e := &t.Links[i]
+				if e.Author != f.author || !bytes.Equal(e.Key, f.key) {
+					continue
+				}
+				if len(e.Evidence) >= maxLinkEvidence {
+					for j, ev := range e.Evidence {
+						if ev.Kind == evHand && markerPid(ev.DiscordTyped) == "" {
+							e.Evidence = append(e.Evidence[:j:j], e.Evidence[j+1:]...)
+							break
+						}
+					}
+				}
+				if len(e.Evidence) < maxLinkEvidence {
+					e.Evidence = append(e.Evidence, f.ev)
+					added++
+				}
+			}
+		}
+		if added == 0 {
+			return errNoEdition
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errNoEdition) {
+		log.Printf("link table: adding re-consents: %v", err)
+	}
+}
+
+// retireUnbound withdraws, on the member's device, the consents of the
+// member's own links that bind no pid, once the link also rests on one that
+// does: the member's own act, by the member's own signature, which every
+// build honours. It is what ends the exposure of an older twin link.
+func (s *Service) retireUnbound(guildID string) {
+	if s.id == nil {
+		return
+	}
+	self := s.id.Fingerprint()
+	v := s.guildLinkView(guildID)
+	var ids []string
+	for _, l := range v.Links {
+		if l.KeyFpr != self || v.Conflicts[l.Author] || !pidBound(l) {
+			continue
+		}
+		for _, ev := range l.Living {
+			if ev.Kind == evHand && markerPid(ev.DiscordTyped) == "" {
+				ids = append(ids, ev.ID)
+			}
+		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if s.store.HasLinkUnlink(guildID, self, evHand, id) {
+			continue
+		}
+		if err := s.signLinkUnlink(guildID, evHand, id, ""); err != nil {
+			log.Printf("link table: withdrawing an unbound consent: %v", err)
+		}
+	}
+}
+
+// hasUnboundToRetire: retireUnbound would sign something.
+func (s *Service) hasUnboundToRetire(guildID string) bool {
+	if s.id == nil {
+		return false
+	}
+	self := s.id.Fingerprint()
+	v := s.guildLinkView(guildID)
+	for _, l := range v.Links {
+		if l.KeyFpr != self || v.Conflicts[l.Author] || !pidBound(l) {
+			continue
+		}
+		for _, ev := range l.Living {
+			if ev.Kind == evHand && markerPid(ev.DiscordTyped) == "" && !s.store.HasLinkUnlink(guildID, self, evHand, ev.ID) {
+				return true
+			}
+		}
+	}
+	return false
+}

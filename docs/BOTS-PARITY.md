@@ -105,15 +105,23 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChooseImportPath` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `ChronicleAuthors` | `call` |
 | `ChronicleImportStatus` | `call` |
+| `ChronicleClosedNames` | `call` |
 | `ChronicleInfo` | `call` |
+| `ChronicleCustodyHold` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
+| `ChronicleCustodyMode` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
+| `ChronicleCustodyRelease` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkAttachPictures` | `call` |
+| `ChronicleLinkCheckedBatch` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkClaim` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkConfirm` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkDecline` | `call` |
 | `ChronicleLinkLookPreview` | `call` |
 | `ChronicleLinkMine` | `call` |
+| `ChronicleLinkPick` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
+| `ChronicleLinkReconsent` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkQueue` | `call` |
 | `ChronicleLinkRemove` | `call` |
+| `ChronicleLinkSettle` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinks` | `call` |
 | `MirrorAuthors` | `call` |
 | `MirrorAuthorsApply` | `call` |
@@ -126,7 +134,11 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleLocateExport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `ChronicleMessages` | `call` |
 | `ChronicleMessagesAfter` | `call` |
+| `ChronicleNameHistory` | `call` |
+| `ChroniclePeople` | `call` |
 | `ChroniclePins` | `call` |
+| `ChroniclePortraits` | `call` |
+| `ChronicleRegisterCheck` | `call` |
 | `ClaimOwnership` | `call` |
 | `ClaimSends` | human only: the app page's own storage and keys |
 | `ClearCallLog` | human only: erases data stored on this device; the operator's housekeeping |

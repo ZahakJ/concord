@@ -71,7 +71,7 @@ func dispatchMethods(t *testing.T) (names []string, schema map[string][]RPCArg) 
 		t.Fatal("dispatch has no switch")
 	}
 	types := map[string]string{
-		"argStr": "string", "argStrs": "[]string", "argInt": "int", "argInt64": "int64",
+		"argStr": "string", "argStrs": "[]string", "argInt": "int", "argInts": "[]int", "argInt64": "int64",
 		"argBool": "bool", "argStrMap": "{string: string}", "argImportPolicy": "object",
 		"argBookingConfig": "object", "argForumTags": "[]object",
 	}
