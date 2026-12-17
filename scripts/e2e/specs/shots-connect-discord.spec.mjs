@@ -168,12 +168,13 @@ test("shots: connect Discord", async ({ world, assert, step, shot, waitFor }) =>
   await waitFor(async () => /Mirrored from Discord/.test(await dlg.locator(".titleline").innerText()), { timeout: 30000, message: "the page to read live (Mirrored from Discord)" });
   await save(a, "status", "Status page: live state, where it runs, Pause, channels, new Discord channels, token.");
 
-  step("a member sees the page read-only once there is a mirror");
+  step("a member is not shown the mirror once it runs live");
+  // Since MIGRATION-DISCORD 2.18 (D1, D8) the mirror's page is the owner's: a
+  // member's channel list has no mirror line, and the member's gear opens
+  // Guild options, not the settings hub the page lives in.
   await b.reload();
   await b.openChannel("organic", "Benzene", { readOnly: true });
-  // Members reach it from the guild's mirror line in the channel list.
-  await b.page.locator(".bridge-row").first().click();
-  await b.dialog().locator(".titleline").waitFor();
-  assert.equal(await b.dialog().getByRole("button", { name: /Pause/ }).count(), 0, "a member was offered Pause");
-  await save(b, "status-member", "Status page as a member sees it: state and channels, no controls.");
+  await b.page.locator("[data-place-head]").getByRole("button", { name: "Guild options" }).first().waitFor();
+  assert.equal(await b.page.locator(".bridge-row").count(), 0, "a member was shown the mirror's line");
+  assert.equal(await b.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).count(), 0, "a member was offered guild settings");
 });
