@@ -65,6 +65,36 @@ const (
 
 var errClaimHeld = errors.New("app: the guild's owner is holding this name back, so nobody can ask for it")
 
+const (
+	// declineReserve is the room on the declined list that declines the
+	// owner's device makes by itself (requests on closed names) never take:
+	// the owner's own Decline, Pick and Hold keep it.
+	declineReserve = 64
+	// maxStraysPerAccount is how many of one account's requests on closed
+	// names the owner's device holds for decline at once.
+	maxStraysPerAccount = maxLinkPendingPerAccount
+)
+
+// strayDelay is how long the owner's device gathers requests on closed
+// names before it declines them in one edition.
+var strayDelay = 1500 * time.Millisecond
+
+// makeDeclineRoom drops expired declines from t and, for an act of the
+// owner's, the oldest fresh ones until n more fit. A dropped decline is
+// spent durably on every device that took it, the owner's among them.
+func makeDeclineRoom(t *linkTable, n int, now int64) {
+	pruneDeclined(t, now)
+	over := len(t.Declined) + n - maxLinkDeclined
+	if over <= 0 {
+		return
+	}
+	sort.SliceStable(t.Declined, func(i, j int) bool { return t.Declined[i].At < t.Declined[j].At })
+	if over > len(t.Declined) {
+		over = len(t.Declined)
+	}
+	t.Declined = append([]linkDecline(nil), t.Declined[over:]...)
+}
+
 // errNoEdition is an edit with nothing to change: no edition is signed.
 var errNoEdition = errors.New("app: nothing to change")
 
@@ -142,6 +172,20 @@ type custodyReg struct {
 	ByPid map[string]custodyEntry
 	// Void is every pid named twice or by a malformed entry: held.
 	Void map[string]bool
+	// Alt is the register of the other edition of a fork standing against
+	// the held table: a name is closed if either edition closes it.
+	Alt []custodyReg
+}
+
+// baseRank orders bases from open to retired, for the stricter of two.
+func baseRank(b string) int {
+	switch b {
+	case baseOpen:
+		return 0
+	case baseHeld:
+		return 1
+	}
+	return 2
 }
 
 func parseCustody(raw json.RawMessage) custodyReg {
@@ -216,16 +260,40 @@ func (r custodyReg) base(pid string) (base, kind string, explicit bool) {
 	return baseOpen, "", false
 }
 
+// state is pid's base, kind, whether an entry names it, and whether an
+// offer stands on it: the stricter of this register and any fork's.
+func (r custodyReg) state(pid string) (base, kind string, explicit, offer bool) {
+	base, kind, explicit = r.base(pid)
+	if e, ok := r.ByPid[pid]; ok && e.hasOffer() && !r.Bad {
+		offer = true
+	}
+	for _, a := range r.Alt {
+		ab, ak, ae, ao := a.state(pid)
+		if baseRank(ab) > baseRank(base) {
+			base, kind = ab, ak
+		}
+		explicit = explicit || ae
+		offer = offer || ao
+	}
+	return base, kind, explicit, offer
+}
+
 // closed: nobody may ask for pid. An offer in force closes it to everyone
 // until this build can tell its addressee.
 func (r custodyReg) closed(pid string) bool {
-	if b, _, _ := r.base(pid); b != baseOpen {
-		return true
+	b, _, _, offer := r.state(pid)
+	return b != baseOpen || offer
+}
+
+// stateOf is the state of the view's author: the register's for its pid,
+// and, for a name with no pid, held when it is a deleted account's, as the
+// owner's device would hold it if it could name it (review 11).
+func (v linkView) stateOf(author int, pid string) (base, kind string, explicit, offer bool) {
+	base, kind, explicit, offer = v.Reg.state(pid)
+	if pid == "" && base == baseOpen && author >= 0 && author < len(v.Authors) && deletedUserRe.MatchString(v.Authors[author].Name) {
+		base = baseHeld
 	}
-	if e, ok := r.ByPid[pid]; ok && e.hasOffer() {
-		return true
-	}
-	return false
+	return
 }
 
 // custodyDoc is the register to edit: the valid entries as they are, every
@@ -315,19 +383,39 @@ func (d linkCustody) raw() json.RawMessage {
 // owner's own consent is not a request to anyone, and the holder of a link
 // signing again for it (Let everyone check this link) is not a new request:
 // holding a name does not void a link.
+//
+// Only a held name is open to its owner: a retired or offered one is closed
+// to him too (D6). With no table yet from the guild's present owner, while
+// one from a former owner is held, every name reads closed until the new
+// owner's first edition (review 13).
 func (s *Service) custodyClosed(guildID string, v linkView, author int, pid, fpr string) bool {
-	if !v.HasTable || !v.Reg.closed(pid) {
+	owner := s.effectiveOwner(guildID)
+	if !v.HasTable {
+		return v.StaleOwner && (fpr == "" || fpr != owner)
+	}
+	base, _, _, offer := v.stateOf(author, pid)
+	if base == baseOpen && !offer {
 		return false
 	}
-	if fpr != "" && fpr == s.effectiveOwner(guildID) {
+	if fpr != "" && fpr == owner && base == baseHeld && !offer {
 		return false
 	}
-	if author >= 0 {
+	if author >= 0 && base != baseRetired {
 		if l, ok := v.Links[author]; ok && l.KeyFpr == fpr {
 			return false
 		}
 	}
 	return true
+}
+
+// custodyClosedToAll: the register closes the name to everyone, the owner
+// included; what an invite for it is refused by.
+func (s *Service) custodyClosedToAll(v linkView, author int) bool {
+	if !v.HasTable {
+		return v.StaleOwner
+	}
+	base, _, _, offer := v.stateOf(author, v.pid(author))
+	return base != baseOpen || offer
 }
 
 // claimPersona is the current archive's author and pid a claim names, as far
@@ -349,14 +437,13 @@ type custodyState struct {
 	mu     sync.Mutex
 	strays map[string]map[string]linkDecline
 	busy   map[string]bool
-	// seen is when each disagreement between the register and the log was
-	// first seen, so one that a sync is about to settle is not reported.
-	seen map[string]map[string]int64
 	// jobs is which background job runs for which guild, so an ingest
 	// starts at most one, and one more after it when asked meanwhile.
 	jobs map[string]int
 	// ensured is the state ensureCustody last found needing nothing.
 	ensured map[string]string
+	// ops is appliedLinkOps' answer per guild and governance generation.
+	ops map[string]appliedOpsCache
 }
 
 // authorMapToken changes when the owner's author map does.
@@ -409,9 +496,24 @@ func (s *Service) noteStray(guildID string, c linkClaim) {
 		return
 	}
 	fpr := identity.FingerprintOf(c.Key)
+	// An account already declined its share, or with its share queued, is
+	// refused without another decline (review 2).
+	if s.freshDeclines(guildID, fpr) >= maxLinkDeclinesPerAccount {
+		return
+	}
 	d := linkDecline{Member: fpr, ID: c.ID, At: c.At}
 	cs := &s.custody
 	cs.mu.Lock()
+	queued := 0
+	for _, q := range cs.strays[guildID] {
+		if q.Member == fpr {
+			queued++
+		}
+	}
+	if queued >= maxStraysPerAccount {
+		cs.mu.Unlock()
+		return
+	}
 	if cs.strays == nil {
 		cs.strays, cs.busy = map[string]map[string]linkDecline{}, map[string]bool{}
 	}
@@ -436,6 +538,8 @@ func (s *Service) noteStray(guildID string, c linkClaim) {
 func (s *Service) flushStrays(guildID string) {
 	cs := &s.custody
 	for {
+		// Gathered first, so a burst is one edition.
+		time.Sleep(strayDelay)
 		cs.mu.Lock()
 		batch := cs.strays[guildID]
 		delete(cs.strays, guildID)
@@ -474,7 +578,7 @@ func (s *Service) declineStrays(guildID string, batch map[string]linkDecline) er
 			todo++
 		}
 	}
-	if todo == 0 || fresh >= maxLinkDeclined {
+	if todo == 0 || fresh >= maxLinkDeclined-declineReserve {
 		return errNoEdition
 	}
 	return s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
@@ -491,7 +595,7 @@ func (s *Service) declineStrays(guildID string, batch map[string]linkDecline) er
 		added := 0
 		for _, k := range keys {
 			d := batch[k]
-			if have[k] || !claimFresh(d.At, now) || len(t.Declined) >= maxLinkDeclined {
+			if have[k] || !claimFresh(d.At, now) || len(t.Declined) >= maxLinkDeclined-declineReserve {
 				continue
 			}
 			t.Declined = append(t.Declined, d)
@@ -526,6 +630,7 @@ func (s *Service) declineOn(guildID string, t *linkTable, pend []pendingClaim, a
 	for _, d := range t.Declined {
 		have[d.key()] = true
 	}
+	var add []linkDecline
 	for _, p := range pend {
 		if !authors[p.Claim.Author] {
 			continue
@@ -535,12 +640,18 @@ func (s *Service) declineOn(guildID string, t *linkTable, pend []pendingClaim, a
 			continue
 		}
 		d := linkDecline{Member: fpr, ID: p.Claim.ID, At: p.Claim.At}
-		if have[d.key()] || len(t.Declined) >= maxLinkDeclined {
+		if have[d.key()] {
 			continue
 		}
 		have[d.key()] = true
-		t.Declined = append(t.Declined, d)
+		add = append(add, d)
 	}
+	// The owner's act: room is made, never a request skipped (review 2).
+	if len(add) > maxLinkDeclined {
+		add = add[:maxLinkDeclined]
+	}
+	makeDeclineRoom(t, len(add), now)
+	t.Declined = append(t.Declined, add...)
 }
 
 // ---- the owner's acts ----
@@ -632,8 +743,13 @@ func (s *Service) custodySetBase(guildID string, authors []int, base string) err
 	if base == baseHeld {
 		typ = opPersonaHold
 	}
+	pids := map[string]bool{}
 	for _, a := range acts {
 		s.logPersonaOp(guildID, typ, a.Pid, a.Name)
+		pids[a.Pid] = true
+	}
+	if base == baseHeld {
+		s.revokeInvitesFor(guildID, pids)
 	}
 	return nil
 }
@@ -759,6 +875,11 @@ func (s *Service) ensureCustody(guildID string) {
 	if s.id == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() {
 		return
 	}
+	// A ban whose edition never came (the device was off, or it failed)
+	// is swept here too (review 9).
+	if s.bannedLinked(guildID) {
+		s.custodyAfterBan(guildID)
+	}
 	m, chronID, ok := s.guildChronicle(guildID)
 	if !ok {
 		return
@@ -862,15 +983,157 @@ func (s *Service) custodyAfterBan(guildID string) {
 	for _, d := range dropped {
 		s.logLinkOpPid(guildID, "link_remove", d.fpr, d.name, d.pid)
 	}
+	pids := map[string]bool{}
 	for _, h := range held {
 		s.logPersonaOp(guildID, opPersonaHold, h.Pid, h.Name)
+		pids[h.Pid] = true
 	}
+	s.revokeInvitesFor(guildID, pids)
+}
+
+// bannedLinked: the held table links an account the guild has banned.
+func (s *Service) bannedLinked(guildID string) bool {
+	v := s.guildLinkView(guildID)
+	if !v.HasTable {
+		return false
+	}
+	for _, e := range v.Table.Links {
+		if len(e.Key) == 32 && s.isBanned(guildID, identity.FingerprintOf(e.Key)) {
+			return true
+		}
+	}
+	return false
+}
+
+// revokeInvitesFor cancels, on the owner's device, every personal invite
+// still out for a name the register now holds: an invite minted before the
+// hold would otherwise give it away (review 4).
+func (s *Service) revokeInvitesFor(guildID string, pids map[string]bool) {
+	if len(pids) == 0 || s.id == nil || s.effectiveOwner(guildID) != s.id.Fingerprint() {
+		return
+	}
+	amap, _ := s.loadAuthorMap(guildID)
+	if amap == nil {
+		return
+	}
+	v := s.guildLinkView(guildID)
+	keys := map[string]bool{}
+	for pid := range pids {
+		if a := v.pidAuthor(pid); a >= 0 {
+			if e, ok := amap.author(a); ok && e.Key != "" {
+				keys[e.Key] = true
+			}
+		}
+	}
+	for _, r := range s.pinvRows(guildID) {
+		if r.State != pinvIssued || !keys[r.AuthorKey] {
+			continue
+		}
+		_, _ = s.pinvUpdate(r.IID, func(r *pinvRow) error {
+			if r.State == pinvIssued {
+				r.State = pinvRevoked
+			}
+			return nil
+		})
+	}
+}
+
+// ---- the register across editions ----
+
+func lastCustodySetting(guildID string) string { return "chronlink.custody." + guildID }
+
+// lastCustody is the last register this device took in an edition of the
+// guild's table, and its signer.
+type lastCustody struct {
+	Signer string          `json:"signer"`
+	Seq    uint64          `json:"seq"`
+	Raw    json.RawMessage `json:"raw"`
+}
+
+// noteCustody runs after an edition is taken. It keeps the last register it
+// carried; and when an edition of the owner's own account came without one
+// that the edition before it had (a device of his on a build before the
+// register), his device publishes the register again, the stricter of the
+// two, and People says so (review 13c).
+func (s *Service) noteCustody(guildID string, t linkTable) {
+	var last lastCustody
+	if raw, err := s.store.GetSetting(lastCustodySetting(guildID)); err == nil && raw != "" {
+		_ = json.Unmarshal([]byte(raw), &last)
+	}
+	if len(t.Custody) > 0 && string(t.Custody) != "null" {
+		if b, err := json.Marshal(lastCustody{Signer: t.Signer, Seq: t.Seq, Raw: t.Custody}); err == nil {
+			_ = s.store.SetSetting(lastCustodySetting(guildID), string(b))
+		}
+		return
+	}
+	if len(last.Raw) == 0 || last.Signer != t.Signer || t.Seq <= last.Seq {
+		return
+	}
+	if s.id == nil || t.Signer != s.id.Fingerprint() || s.effectiveOwner(guildID) != t.Signer {
+		return
+	}
+	_ = s.store.SetSetting(custodyDroppedSetting(guildID), fmt.Sprint(t.Seq))
+	s.kickCustodyJob(guildID, "restore", func(g string) {
+		err := s.publishNextTable(g, func(n *linkTable, _ chronicleManifest) error {
+			if len(n.Custody) > 0 && string(n.Custody) != "null" {
+				n.Custody = mergeCustody(custodyDoc(n.Custody), custodyDoc(last.Raw)).raw()
+			} else {
+				n.Custody = custodyDoc(last.Raw).raw()
+			}
+			return nil
+		})
+		if err != nil {
+			log.Printf("link table: putting the register back: %v", err)
+		}
+	})
+}
+
+func custodyDroppedSetting(guildID string) string { return "chronlink.custody.dropped." + guildID }
+
+// mergeCustody is the stricter of two registers, name by name: handed if
+// either is, and each name at the stricter of its two states, explicit.
+// Used when a fork is settled and when a register is put back.
+func mergeCustody(a, b linkCustody) linkCustody {
+	out := linkCustody{Mode: a.Mode, Entries: []custodyEntry{}}
+	if b.Mode == custodyHanded {
+		out.Mode = custodyHanded
+	}
+	var pids []string
+	seen := map[string]bool{}
+	for _, d := range []linkCustody{a, b} {
+		for _, e := range d.Entries {
+			if !seen[e.Pid] {
+				seen[e.Pid] = true
+				pids = append(pids, e.Pid)
+			}
+		}
+	}
+	for _, pid := range pids {
+		var pick custodyEntry
+		have := false
+		for _, d := range []*linkCustody{&a, &b} {
+			if i := d.find(pid); i >= 0 {
+				e := d.Entries[i]
+				if !have || baseRank(e.Base) > baseRank(pick.Base) || (baseRank(e.Base) == baseRank(pick.Base) && e.hasOffer() && !pick.hasOffer()) {
+					pick, have = e, true
+				}
+			} else if base, _ := d.baseOf(pid); !have || baseRank(base) > baseRank(pick.Base) {
+				pick, have = custodyEntry{Pid: pid, Base: base}, true
+			}
+		}
+		if len(out.Entries) < maxCustodyEntries {
+			out.Entries = append(out.Entries, pick)
+		}
+	}
+	return out
 }
 
 // ---- the log ----
 
 // appliedLinkOps is the guild's governance ops that the fold applied, in
-// canonical order, of the types that speak of names.
+// canonical order, of the types that speak of names. The fold's verdicts
+// use the service's signature cache, and the answer is kept per governance
+// generation: People, History and the register check each ask for it.
 func (s *Service) appliedLinkOps(guildID string) []govOp {
 	s.mu.RLock()
 	g, ok := s.guilds[guildID]
@@ -878,10 +1141,19 @@ func (s *Service) appliedLinkOps(guildID string) []govOp {
 		s.mu.RUnlock()
 		return nil
 	}
+	gen := s.govGen[guildID]
+	cs := &s.custody
+	cs.mu.Lock()
+	if c, hit := cs.ops[guildID]; hit && c.gen == gen && c.n == len(s.govOps[guildID]) {
+		cs.mu.Unlock()
+		s.mu.RUnlock()
+		return c.ops
+	}
+	cs.mu.Unlock()
 	ops := append([]govOp(nil), s.govOps[guildID]...)
 	anchor := s.foldAnchorLocked(g)
 	s.mu.RUnlock()
-	_, verdicts := replayGuildFold(guildID, accessFoldable(g), anchor, ops, true, govOp.verifySig)
+	_, verdicts := replayGuildFold(guildID, accessFoldable(g), anchor, ops, true, s.govSigs.verify)
 	var out []govOp
 	for _, o := range canonicalOps(ops) {
 		switch o.Type {
@@ -893,13 +1165,27 @@ func (s *Service) appliedLinkOps(guildID string) []govOp {
 			out = append(out, o)
 		}
 	}
+	cs.mu.Lock()
+	if cs.ops == nil {
+		cs.ops = map[string]appliedOpsCache{}
+	}
+	cs.ops[guildID] = appliedOpsCache{gen: gen, n: len(ops), ops: out}
+	cs.mu.Unlock()
 	return out
+}
+
+type appliedOpsCache struct {
+	gen uint64
+	n   int
+	ops []govOp
 }
 
 // CustodyDisagreement is one name, or the mode, on which the register and
 // the moderation log say different things.
 type CustodyDisagreement struct {
-	// Author is -1 for the mode.
+	// Author is the name's index; -1 for the mode, -2 for a register that
+	// cannot be read, -3 for an entry naming a pid no name of the history
+	// has.
 	Author   int    `json:"author"`
 	Name     string `json:"name"`
 	Register string `json:"register"`
@@ -908,17 +1194,25 @@ type CustodyDisagreement struct {
 }
 
 // custodyLogGrace is how long a disagreement must stand before it is
-// reported: the edition and the log line travel separately.
+// reported: the edition and the log line travel separately. It is counted
+// from when this device first saw it, which it records on every ingest of
+// a table or a name's log line and keeps across restarts.
 var custodyLogGrace = 2 * time.Minute
 
 // custodyDisagreements compares the register with the log's last line for
 // each name, and the mode with the last mode line. An explicit entry with no
 // line, or one the last line contradicts, is a register change with no
-// matching log line.
+// matching log line; so is a retired name with no retirement in the log, an
+// offer with no line reserving it, an entry for a pid no name has, and a
+// register that cannot be read.
 func (s *Service) custodyDisagreements(guildID string, v linkView, m chronicleManifest, ops []govOp) []CustodyDisagreement {
+	return s.settleDisagreements(guildID, s.registerDisagreements(v, m, ops))
+}
+
+func (s *Service) registerDisagreements(v linkView, m chronicleManifest, ops []govOp) []CustodyDisagreement {
 	var out []CustodyDisagreement
 	if !v.HasTable || v.Table.Chronicle != v.Chronicle {
-		return s.settleDisagreements(guildID, out)
+		return out
 	}
 	last := map[string]string{}
 	mode := ""
@@ -928,11 +1222,16 @@ func (s *Service) custodyDisagreements(guildID string, v linkView, m chronicleMa
 			last[o.RoleID] = baseHeld
 		case opPersonaOpen:
 			last[o.RoleID] = baseOpen
+		case opPersonaOffer:
+			last[o.RoleID] = "offered"
 		case opPersonaMode:
 			mode = o.Name
 		}
 	}
-	if v.Reg.Has {
+	if v.Reg.Bad {
+		out = append(out, CustodyDisagreement{Author: -2, Register: "unreadable"})
+	}
+	if v.Reg.Has && !v.Reg.Bad {
 		want := mode
 		if want == "" {
 			want = custodyAsk
@@ -946,38 +1245,87 @@ func (s *Service) custodyDisagreements(guildID string, v linkView, m chronicleMa
 		authors = append(authors, a)
 	}
 	sort.Ints(authors)
+	nameOf := func(a int) string {
+		if a >= 0 && a < len(m.Authors) {
+			return m.Authors[a].Name
+		}
+		return ""
+	}
 	for _, a := range authors {
 		pid := v.Pids[a]
 		b, _, explicit := v.Reg.base(pid)
-		if b == baseRetired {
-			continue // retirement is its own enforcing op, in a later build
-		}
+		e, hasEntry := v.Reg.ByPid[pid]
 		lb, has := last[pid]
-		if (explicit && (!has || lb != b)) || (!explicit && has && lb != b) {
-			name := ""
-			if a < len(m.Authors) {
-				name = m.Authors[a].Name
+		switch {
+		case b == baseRetired:
+			// Retirement is an enforcing op of its own (persona_retire, a
+			// later build); a register that says so with none is flagged.
+			out = append(out, CustodyDisagreement{Author: a, Name: nameOf(a), Register: baseRetired, Log: lb})
+		case hasEntry && e.hasOffer():
+			if lb != "offered" {
+				out = append(out, CustodyDisagreement{Author: a, Name: nameOf(a), Register: "offered", Log: lb})
 			}
-			out = append(out, CustodyDisagreement{Author: a, Name: name, Register: b, Log: lb})
+		case lb == "offered":
+			// The log reserved it; the register no longer offers it. A
+			// take-back writes a line of its own, so that line is the last.
+			if b != baseHeld || !explicit {
+				out = append(out, CustodyDisagreement{Author: a, Name: nameOf(a), Register: b, Log: lb})
+			}
+		case (explicit && (!has || lb != b)) || (!explicit && has && lb != b):
+			out = append(out, CustodyDisagreement{Author: a, Name: nameOf(a), Register: b, Log: lb})
 		}
 	}
-	return s.settleDisagreements(guildID, out)
+	// Entries for a pid no name of this history has: the register names
+	// someone the history does not.
+	if !v.Reg.Bad {
+		var orphans []string
+		for pid := range v.Reg.ByPid {
+			if _, ok := v.ByPid[pid]; !ok {
+				orphans = append(orphans, pid)
+			}
+		}
+		for pid := range v.Reg.Void {
+			if _, ok := v.ByPid[pid]; !ok {
+				orphans = append(orphans, pid)
+			}
+		}
+		sort.Strings(orphans)
+		for _, pid := range orphans {
+			b, _, _ := v.Reg.base(pid)
+			out = append(out, CustodyDisagreement{Author: -3, Register: b, Log: last[pid], Name: pid})
+		}
+	}
+	return out
 }
 
-// settleDisagreements keeps only what has stood for custodyLogGrace.
+func regCheckSetting(guildID string) string { return "chronlink.regcheck." + guildID }
+
+// noteRegisterCheck records, on ingest, when each disagreement was first
+// seen, so the grace is counted from the data's arrival and not from the
+// first time anyone opened a page.
+func (s *Service) noteRegisterCheck(guildID string) {
+	m, _, ok := s.linkChronicle(guildID)
+	if !ok {
+		return
+	}
+	_ = s.settleDisagreements(guildID, s.registerDisagreements(s.guildLinkView(guildID), m, s.appliedLinkOps(guildID)))
+}
+
+// settleDisagreements keeps only what has stood for custodyLogGrace, by the
+// first-seen times this device keeps.
 func (s *Service) settleDisagreements(guildID string, now []CustodyDisagreement) []CustodyDisagreement {
 	cs := &s.custody
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	if cs.seen == nil {
-		cs.seen = map[string]map[string]int64{}
+	prev := map[string]int64{}
+	if raw, err := s.store.GetSetting(regCheckSetting(guildID)); err == nil && raw != "" {
+		_ = json.Unmarshal([]byte(raw), &prev)
 	}
-	prev := cs.seen[guildID]
 	next := map[string]int64{}
 	t := time.Now().UnixNano()
 	var out []CustodyDisagreement
 	for _, d := range now {
-		k := fmt.Sprintf("%d|%s|%s", d.Author, d.Register, d.Log)
+		k := fmt.Sprintf("%d|%s|%s|%s", d.Author, d.Register, d.Log, d.Name)
 		first, ok := prev[k]
 		if !ok {
 			first = t
@@ -987,7 +1335,18 @@ func (s *Service) settleDisagreements(guildID string, now []CustodyDisagreement)
 			out = append(out, d)
 		}
 	}
-	cs.seen[guildID] = next
+	if len(next) != len(prev) || func() bool {
+		for k, v := range next {
+			if prev[k] != v {
+				return true
+			}
+		}
+		return false
+	}() {
+		if b, err := json.Marshal(next); err == nil {
+			_ = s.store.SetSetting(regCheckSetting(guildID), string(b))
+		}
+	}
 	return out
 }
 
@@ -1054,4 +1413,20 @@ func (s *Service) ChronicleNameHistory(guildID string, author int) ([]NameHistor
 		out = append(out, l)
 	}
 	return out, nil
+}
+
+// pidNames is each name's pid in the history the guild shows, to its name.
+func (s *Service) pidNames(guildID string) map[string]string {
+	out := map[string]string{}
+	m, _, ok := s.linkChronicle(guildID)
+	if !ok {
+		return out
+	}
+	v := s.guildLinkView(guildID)
+	for a, p := range v.Pids {
+		if a < len(m.Authors) {
+			out[p] = m.Authors[a].Name
+		}
+	}
+	return out
 }

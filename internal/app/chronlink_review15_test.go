@@ -235,8 +235,9 @@ func TestChronLinkDeclinedStaysDeclined(t *testing.T) {
 		}
 	}
 
-	// The list: full of fresh entries refuses another decline; expired
-	// entries are dropped to make room.
+	// The list: full of fresh entries, the oldest makes room, so the owner's
+	// Decline always works (review of slice 4, 2); expired entries are
+	// dropped first.
 	r2 := c.claim(t, c.a, 1, "")
 	full := declined
 	full.Seq = 50
@@ -248,13 +249,19 @@ func TestChronLinkDeclinedStaysDeclined(t *testing.T) {
 	if !c.o.ingestLinkTable("g1", fraw) {
 		t.Fatal("ingest full")
 	}
-	if err := c.o.ChronicleLinkDecline("g1", c.alice.Fingerprint(), r2.ClaimID); err == nil {
-		t.Fatal("declined past a list full of fresh entries")
+	if err := c.o.ChronicleLinkDecline("g1", c.alice.Fingerprint(), r2.ClaimID); err != nil {
+		t.Fatalf("a full list refused the owner's decline: %v", err)
 	}
+	if tbl, _ := decodeLinkTable(tableRaw(t, c.o)); len(tbl.Declined) != maxLinkDeclined || tbl.Declined[len(tbl.Declined)-1].ID != r2.ClaimID {
+		t.Fatalf("the decline did not take the oldest one's place: %d", len(tbl.Declined))
+	}
+	c.a.ingestLinkTable("g1", tableRaw(t, c.o))
+	r2 = c.claim(t, c.a, 1, "")
+	full.Declined = full.Declined[:maxLinkDeclined]
 	for i := range full.Declined {
 		full.Declined[i].At = now - maxLinkClaimAge - 60
 	}
-	full.Seq = 51
+	full.Seq = 60
 	fraw, _ = encodeLinkTable(full, c.owner.Sign)
 	if !c.o.ingestLinkTable("g1", fraw) {
 		t.Fatal("ingest expired")
@@ -329,10 +336,14 @@ func TestChronLinkDeclinesPerAccountCapped(t *testing.T) {
 	if !c.o.ingestLinkTable("g1", fraw) {
 		t.Fatal("ingest full")
 	}
+	// The owner's Decline is never refused for a full list (review of slice
+	// 4, 2): the oldest decline makes room.
 	r := c.claim(t, c.a, 0, "")
-	err := c.o.ChronicleLinkDecline("g1", c.alice.Fingerprint(), r.ClaimID)
-	if err == nil || !strings.Contains(err.Error(), "remove the member") {
-		t.Fatalf("full list error: %v", err)
+	if err := c.o.ChronicleLinkDecline("g1", c.alice.Fingerprint(), r.ClaimID); err != nil {
+		t.Fatalf("full list: %v", err)
+	}
+	if tbl, _ := decodeLinkTable(tableRaw(t, c.o)); len(tbl.Declined) != maxLinkDeclined {
+		t.Fatalf("declined list holds %d", len(tbl.Declined))
 	}
 }
 

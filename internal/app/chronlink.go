@@ -361,6 +361,9 @@ type linkEvidence struct {
 	Accept2  []byte `json:"accept2,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Portrait string `json:"portrait,omitempty"`
+	// Of is, on a re-consent the owner's device folded in, the claim id of
+	// the piece the owner confirmed, whose code a recorded post carries.
+	Of string `json:"of,omitempty"`
 }
 
 type linkEntry struct {
@@ -565,6 +568,9 @@ func handShapeOK(ev linkEvidence, selfLink bool) bool {
 	if !hex32Re.MatchString(ev.ID) || len(ev.Accept) != 64 || !validDiscordName(ev.DiscordTyped) {
 		return false
 	}
+	if ev.Of != "" && !hex32Re.MatchString(ev.Of) {
+		return false
+	}
 	if ev.ConfirmedBy != "owner" || ev.Confirmed <= 0 || ev.At <= 0 {
 		return false
 	}
@@ -692,6 +698,9 @@ type linkView struct {
 	Fork bool
 	// Reg is the register the table carries (chronlink_custody.go).
 	Reg custodyReg
+	// StaleOwner: a table is held, but it is a former owner's; the
+	// register reads every name closed until the present owner's edition.
+	StaleOwner bool
 }
 
 // linkViewCache keeps the last view per guild: checking every entry's
@@ -757,7 +766,11 @@ func (s *Service) guildLinkView(guildID string) linkView {
 
 	v := linkView{Chronicle: chronID, Links: map[int]resolvedLink{}, Conflicts: map[int]bool{}, Named: map[string]bool{}, Declined: map[string]bool{}}
 	if ok && hasArchive {
-		if t, err := decodeLinkTable(row.Raw); err == nil && t.Guild == guildID && t.Signer == owner {
+		t, err := decodeLinkTable(row.Raw)
+		if err == nil && t.Guild == guildID && t.Signer != owner {
+			v.StaleOwner = true
+		}
+		if err == nil && t.Guild == guildID && t.Signer == owner {
 			v.TableID, v.Table, v.HasTable = row.TableID, t, true
 			v.Reg = parseCustody(t.Custody)
 			for _, d := range t.Declined {
@@ -787,6 +800,9 @@ func (s *Service) guildLinkView(guildID string) linkView {
 				resolveLinks(&v, guildID, t, m, unlinked, refuse)
 				if eds, _ := s.forkEditions(guildID, t); eds != nil {
 					v.Fork = true
+					for _, ed := range eds {
+						v.Reg.Alt = append(v.Reg.Alt, parseCustody(ed.Custody))
+					}
 					intersectFork(&v, guildID, eds, arch, unlinked, refuse)
 				}
 			}
@@ -995,6 +1011,14 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	if s.hasUnboundToRetire(guildID) {
 		s.kickCustodyJob(guildID, "retire", s.retireUnbound)
 	}
+	// The register: kept for an edition that comes without it, compared
+	// with the log from now, and, on the owner's device, a ban this table
+	// does not yet reflect swept (chronlink_custody.go).
+	s.noteCustody(guildID, t)
+	s.kickCustodyJob(guildID, "regcheck", s.noteRegisterCheck)
+	if s.id != nil && s.effectiveOwner(guildID) == s.id.Fingerprint() && s.bannedLinked(guildID) {
+		s.kickCustodyJob(guildID, "ban", s.custodyAfterBan)
+	}
 	return true
 }
 
@@ -1070,20 +1094,23 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 	if _, ok, _ := s.store.LinkClaim(guildID, fpr, c.ID); ok {
 		return nil // already held
 	}
+	if s.store.CountLinkUnlinks(guildID, fpr) >= maxLinkUnlinksPerAccount {
+		return errClaimUnlinkedCap
+	}
+	// Before the register: an account already declined its share is refused
+	// without another decline, so no account can fill the list (review 2).
+	if s.freshDeclines(guildID, fpr) >= maxLinkDeclinesPerAccount {
+		return errClaimDeclined
+	}
 	// The register: a request on a name that is not open is not stored. On
 	// the owner's device it is declined in the next edition, for the member
 	// whose older build stored it and waits (chronlink_custody.go).
-	if v := s.guildLinkView(guildID); v.HasTable {
+	{
+		v := s.guildLinkView(guildID)
 		if author, pid := claimPersona(v, c); s.custodyClosed(guildID, v, author, pid, fpr) {
 			s.noteStray(guildID, c)
 			return errClaimHeld
 		}
-	}
-	if s.store.CountLinkUnlinks(guildID, fpr) >= maxLinkUnlinksPerAccount {
-		return errClaimUnlinkedCap
-	}
-	if s.freshDeclines(guildID, fpr) >= maxLinkDeclinesPerAccount {
-		return errClaimDeclined
 	}
 	// Stale rows of this account leave first (not a mark: the claim is
 	// refused again from its own date wherever it comes back), so asking
@@ -1508,7 +1535,7 @@ func (s *Service) linkViewFor(guildID string, m chronicleManifest, v linkView, l
 	}
 	// The viewer's own link only; compared by key, which costs nothing on a
 	// page of other members' links.
-	if s.id != nil && bytes.Equal(l.Key, s.id.PublicKey()) && v.pid(l.Author) != "" && !pidBound(l) {
+	if s.id != nil && !l.Unconfirmed && bytes.Equal(l.Key, s.id.PublicKey()) && v.pid(l.Author) != "" && !pidBound(l) {
 		out.Unbound = true
 		if rows, err := s.store.LinkClaims(guildID); err == nil {
 			for _, r := range rows {
@@ -2212,10 +2239,9 @@ func (s *Service) confirmClaim(guildID, member, claimID, basis, pastedText, mess
 	picture := s.ownerLinkPicture(guildID, amap, c.Claim.Author)
 	err := s.publishNextTable(guildID, func(t *linkTable, m chronicleManifest) error {
 		if len(others) > 0 {
-			pruneDeclined(t, time.Now().Unix())
-			if len(t.Declined)+len(others) > maxLinkDeclined {
-				return fmt.Errorf("app: the link table already lists %d requests declined in the last 90 days, the most it holds", len(t.Declined))
-			}
+			// The owner's act is never refused for a full list: the oldest
+			// declines make room (custody's makeDeclineRoom).
+			makeDeclineRoom(t, len(others), time.Now().Unix())
 			t.Declined = append(t.Declined, others...)
 		}
 		for i := range t.Links {
@@ -2278,18 +2304,11 @@ func (s *Service) ChronicleLinkDecline(guildID, member, claimID string) error {
 	}
 	d := linkDecline{Member: member, ID: claimID, At: c.Claim.At}
 	return s.publishNextTable(guildID, func(t *linkTable, _ chronicleManifest) error {
-		now := time.Now().Unix()
-		kept := t.Declined[:0]
-		for _, x := range t.Declined {
-			if claimFresh(x.At, now) {
-				kept = append(kept, x)
-			}
-		}
-		t.Declined = kept
-		if len(t.Declined) >= maxLinkDeclined {
-			return fmt.Errorf("app: the link table already lists %d claims declined in the last 90 days, the most it holds; "+
-				"to clear this request now, remove the member from the guild (that drops their requests), or let it expire", maxLinkDeclined)
-		}
+		// Expired declines leave; on a list still full of fresh ones the
+		// oldest make room, so the owner's Decline always works. A shed
+		// decline stays spent on every device that saw it, the owner's
+		// included, so its request cannot come back to him.
+		makeDeclineRoom(t, 1, time.Now().Unix())
 		t.Declined = append(t.Declined, d)
 		return nil
 	})
@@ -2375,6 +2394,17 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 			// an owner: it passes on as it stands, to a new owner's edition
 			// and across a re-import.
 			next.Custody = append(json.RawMessage(nil), cur.Custody...)
+			// Settling a fork keeps the stricter register of its two
+			// editions (review 10).
+			if eds, _ := s.forkEditions(guildID, cur); eds != nil {
+				doc := custodyDoc(next.Custody)
+				for _, ed := range eds {
+					if len(ed.Custody) > 0 {
+						doc = mergeCustody(doc, custodyDoc(ed.Custody))
+					}
+				}
+				next.Custody = doc.raw()
+			}
 			if cur.Signer == next.Signer {
 				next.Prev = row.TableID // the chain (4.5)
 			}
@@ -2445,7 +2475,11 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 	// The register, with bots and deleted accounts held (custody).
 	held := s.custodyDefaults(guildID, &next, arch, m)
 	raw, err := encodeLinkTable(next, s.id.Sign)
-	if err != nil && len(next.IDs) > carried {
+	// Ids never take the room kept for links, the register and declines:
+	// trimmed whenever they would, not only when the edition would not fit
+	// at all, so a later link, hold or ban is never refused for size
+	// (review 6).
+	if (err != nil || len(raw) > maxLinkTableBytes-linkTableReserve) && len(next.IDs) > carried {
 		// A history too large for every id in one table (about 2,300
 		// authors fit beside room for links): as many of the new ids as fit,
 		// in author order, with linkTableReserve left for the links, the

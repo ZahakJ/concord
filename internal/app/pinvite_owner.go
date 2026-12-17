@@ -152,9 +152,13 @@ func (s *Service) mintOne(guildID string, sp InviteMintSpec, life time.Duration,
 		return InviteOutboxLine{}, errors.New("app: locate the export first")
 	}
 	key := "id:" + sp.DiscordUser
-	_, entry, ok := amap.byKey(key)
+	ix, entry, ok := amap.byKey(key)
 	if !ok {
 		return InviteOutboxLine{}, errors.New("app: no archived author has that Discord id")
+	}
+	// The register: no invite for a name it closes (MIGRATION-DISCORD 2.18).
+	if v := s.guildLinkView(guildID); s.custodyClosedToAll(v, ix) {
+		return InviteOutboxLine{}, errClaimHeld
 	}
 	if entry.Bot {
 		return InviteOutboxLine{}, errors.New("app: that author is a bot")

@@ -82,6 +82,10 @@ type PeopleView struct {
 	// Fork and Refused are what this device holds against the table.
 	Fork     *LinkForkView         `json:"fork,omitempty"`
 	Disagree []CustodyDisagreement `json:"disagree,omitempty"`
+	// Restored: an edition of the owner's own account (a device on a
+	// build before the register) came without it at this seq, and this
+	// device put it back.
+	Restored uint64 `json:"restored,omitempty"`
 }
 
 // ChroniclePeople is the owner's People page.
@@ -168,12 +172,9 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 	for i, a := range m.Authors {
 		pid := v.pid(i)
 		r := PersonRow{Author: i, Name: a.Name, HasID: pid != "", Mirror: i >= n, Twin: twin[i]}
-		r.Base, r.Kind, r.Explicit = v.Reg.base(pid)
+		r.Base, r.Kind, r.Explicit, r.Offered = v.stateOf(i, pid)
 		if !v.HasTable {
-			r.Base, r.Kind, r.Explicit = baseOpen, "", false
-		}
-		if e, ok := v.Reg.ByPid[pid]; ok && e.hasOffer() {
-			r.Offered = true
+			r.Base, r.Kind, r.Explicit, r.Offered = baseOpen, "", false, false
 		}
 		if pid == "" {
 			out.NoIDs++
@@ -200,6 +201,9 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 		out.Fork = &f
 	}
 	out.Disagree = s.custodyDisagreements(guildID, v, m, s.appliedLinkOps(guildID))
+	if raw, err := s.store.GetSetting(custodyDroppedSetting(guildID)); err == nil && raw != "" {
+		_, _ = fmt.Sscan(raw, &out.Restored)
+	}
 	return out, nil
 }
 
@@ -231,10 +235,20 @@ func (s *Service) ChronicleClosedNames(guildID string) ([]int, error) {
 		return out, nil
 	}
 	v := s.guildLinkView(guildID)
-	if !v.HasTable || v.Table.Chronicle != v.Chronicle {
+	self := s.id.Fingerprint()
+	if !v.HasTable {
+		// A former owner's table and none yet from the present one: every
+		// name is closed until he publishes (review 13d).
+		if v.StaleOwner && self != s.effectiveOwner(guildID) {
+			for i := range m.Authors {
+				out = append(out, i)
+			}
+		}
 		return out, nil
 	}
-	self := s.id.Fingerprint()
+	if v.Table.Chronicle != v.Chronicle {
+		return out, nil
+	}
 	for i := range m.Authors {
 		if s.custodyClosed(guildID, v, i, v.pid(i), self) {
 			out = append(out, i)
@@ -363,7 +377,9 @@ func (s *Service) isReconsent(v linkView, c linkClaim) bool {
 		return false
 	}
 	l, ok := v.Links[author]
-	return ok && bytes.Equal(l.Key, c.Key)
+	// A link resting only on an invite nobody has confirmed is no link the
+	// owner decided: a re-consent on it is an ordinary request (review 1).
+	return ok && !l.Unconfirmed && bytes.Equal(l.Key, c.Key)
 }
 
 // pidBound: a living piece of the link binds its pid.
@@ -395,6 +411,9 @@ func (s *Service) ChronicleLinkReconsent(guildID string, author int) error {
 	l, ok := v.Links[author]
 	if !ok || l.KeyFpr != self {
 		return fmt.Errorf("app: you are not linked to that name")
+	}
+	if l.Unconfirmed {
+		return fmt.Errorf("app: this link is not confirmed yet; it can be checked once the owner has confirmed it")
 	}
 	pid := ""
 	if v.HasTable && v.Table.Chronicle == curID {
@@ -481,8 +500,21 @@ func (s *Service) foldReconsentsFrom(guildID string, pend []pendingClaim) {
 		case basis == basisWord:
 			post = ""
 		}
+		// The owner's confirmation is the one he made: its date, and the
+		// claim it was made on (Of), whose code the recorded post carries.
+		confirmed := l.Evidence.Confirmed
+		if confirmed <= 0 {
+			confirmed = now
+		}
+		of := ""
+		if isClaimEvidence(l.Evidence.Kind) && hex32Re.MatchString(l.Evidence.ID) {
+			of = l.Evidence.ID
+		}
+		if of == "" && post != "" {
+			basis, post = basisWord, ""
+		}
 		ev := linkEvidence{Kind: evHand, ID: p.Claim.ID, Accept: p.Claim.Sig, DiscordTyped: p.Claim.Discord, At: p.Claim.At,
-			Confirmed: now, ConfirmedBy: "owner", Basis: basis, Post: post,
+			Confirmed: confirmed, ConfirmedBy: "owner", Basis: basis, Post: post, Of: of,
 			Accept2: p.Claim.Sig2, Name: p.Claim.Name, Portrait: p.Claim.Portrait}
 		todo = append(todo, fold{p.Claim.Author, p.Claim.Key, ev})
 	}
@@ -497,14 +529,9 @@ func (s *Service) foldReconsentsFrom(guildID string, pend []pendingClaim) {
 				if e.Author != f.author || !bytes.Equal(e.Key, f.key) {
 					continue
 				}
-				if len(e.Evidence) >= maxLinkEvidence {
-					for j, ev := range e.Evidence {
-						if ev.Kind == evHand && markerPid(ev.DiscordTyped) == "" {
-							e.Evidence = append(e.Evidence[:j:j], e.Evidence[j+1:]...)
-							break
-						}
-					}
-				}
+				// Never by dropping a piece: an unbound consent leaves only by
+				// its member's own withdrawal (review 3). A full entry waits
+				// until one of its pieces is withdrawn.
 				if len(e.Evidence) < maxLinkEvidence {
 					e.Evidence = append(e.Evidence, f.ev)
 					added++
@@ -521,30 +548,22 @@ func (s *Service) foldReconsentsFrom(guildID string, pend []pendingClaim) {
 	}
 }
 
-// retireUnbound withdraws, on the member's device, the consents of the
-// member's own links that bind no pid, once the link also rests on one that
-// does: the member's own act, by the member's own signature, which every
-// build honours. It is what ends the exposure of an older twin link.
+// retireUnbound withdraws, on the member's device, every consent of the
+// member's that binds no pid and fits a name the member now holds by a bound
+// one: the unbound pieces the table carries, and every pid-less claim of
+// that name and portrait in the member's own claim log, whether or not any
+// table carries it (an owner could keep one back and publish it later, on
+// a twin). The member's own act, by the member's own signature, which every
+// build honours.
 func (s *Service) retireUnbound(guildID string) {
-	if s.id == nil {
-		return
-	}
+	ids := s.unboundToRetire(guildID)
 	self := s.id.Fingerprint()
-	v := s.guildLinkView(guildID)
-	var ids []string
-	for _, l := range v.Links {
-		if l.KeyFpr != self || v.Conflicts[l.Author] || !pidBound(l) {
-			continue
-		}
-		for _, ev := range l.Living {
-			if ev.Kind == evHand && markerPid(ev.DiscordTyped) == "" {
-				ids = append(ids, ev.ID)
-			}
-		}
-	}
-	sort.Strings(ids)
 	for _, id := range ids {
 		if s.store.HasLinkUnlink(guildID, self, evHand, id) {
+			continue
+		}
+		if !s.unlinkNamesHeld(guildID, self, evHand, id) && s.store.CountLinkUnlinks(guildID, self) >= maxLinkUnlinksPerAccount {
+			log.Printf("link table: an unbound consent cannot be withdrawn: the unlink cap is reached")
 			continue
 		}
 		if err := s.signLinkUnlink(guildID, evHand, id, ""); err != nil {
@@ -555,20 +574,49 @@ func (s *Service) retireUnbound(guildID string) {
 
 // hasUnboundToRetire: retireUnbound would sign something.
 func (s *Service) hasUnboundToRetire(guildID string) bool {
+	return len(s.unboundToRetire(guildID)) > 0
+}
+
+// unboundToRetire is the ids retireUnbound withdraws, not yet withdrawn.
+func (s *Service) unboundToRetire(guildID string) []string {
 	if s.id == nil {
-		return false
+		return nil
 	}
 	self := s.id.Fingerprint()
 	v := s.guildLinkView(guildID)
+	type look struct {
+		name     string
+		portrait [32]byte
+	}
+	bound := map[look]bool{}
+	seen := map[string]bool{}
+	var ids []string
+	add := func(id string) {
+		if !seen[id] && !s.store.HasLinkUnlink(guildID, self, evHand, id) {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
 	for _, l := range v.Links {
-		if l.KeyFpr != self || v.Conflicts[l.Author] || !pidBound(l) {
+		if l.KeyFpr != self || v.Conflicts[l.Author] || l.Unconfirmed || !pidBound(l) || l.Author >= len(v.Authors) {
 			continue
 		}
+		a := v.Authors[l.Author]
+		bound[look{a.Name, portraitHash(a.Avatar)}] = true
 		for _, ev := range l.Living {
-			if ev.Kind == evHand && markerPid(ev.DiscordTyped) == "" && !s.store.HasLinkUnlink(guildID, self, evHand, ev.ID) {
-				return true
+			if ev.Kind == evHand && markerPid(ev.DiscordTyped) == "" {
+				add(ev.ID)
 			}
 		}
 	}
-	return false
+	if len(bound) == 0 {
+		return nil
+	}
+	for _, c := range s.ownClaimLog(guildID) {
+		if c.Pid == "" && markerPid(c.Discord) == "" && bound[look{c.Name, c.portraitBytes()}] {
+			add(c.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
 }

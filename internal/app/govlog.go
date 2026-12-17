@@ -182,6 +182,15 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 		}
 	}
 
+	// Each name's pid, read once and only if a line needs it.
+	var pidNameMap map[string]string
+	pidNames := func() map[string]string {
+		if pidNameMap == nil {
+			pidNameMap = s.pidNames(guildID)
+		}
+		return pidNameMap
+	}
+
 	// Newest first, which is the reverse of the fold order.
 	out := make([]GovLogEntry, 0, limit)
 	for i := len(ordered) - 1; i >= 0; i-- {
@@ -233,7 +242,13 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 			e.Name = o.Name
 			e.PrevName = prevNames[e.Hash]
 		case "link_add", "link_remove", "persona_hold", "persona_open", "persona_offer":
-			e.Name = o.Name // the archived author's name; RoleID is its pid
+			// The name the history gives the line's pid now, where it has
+			// one: a line's own Name is the signer's word, and a renamed or
+			// twin name must not read as another (review 13b).
+			e.Name = o.Name
+			if n, ok := pidNames()[o.RoleID]; ok && o.RoleID != "" {
+				e.Name = n
+			}
 			e.RoleName = ""
 		case "persona_mode":
 			e.Name = o.Name // ask or handed
