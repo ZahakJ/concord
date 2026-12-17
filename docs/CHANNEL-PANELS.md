@@ -1548,11 +1548,12 @@ read.
   flush writes everything due in one transaction. Readers copy the held
   cells of their panel before they open a query, so none holds a pooled
   connection while it waits. `TestPanelDataLockOrder`.
-- **An append never jams.** An appended value is cut to six significant
-  digits, and a window that would pass the 4 KiB a cell holds drops its
-  oldest points, moving `t0` on, until it fits; points pushed earlier as a
-  whole window may carry more digits. A point more than a day ahead of the
-  device's clock is refused.
+- **An append never jams.** A window that would pass the 4 KiB a cell
+  holds drops its oldest points, moving `t0` on, until it fits; 240 points
+  at full precision are past it. Appended values are kept exact, so a
+  counter reads as it was sent (the review's fix first cut them to six
+  significant digits, which turned 1234567 into 1234570). A point more than
+  a day ahead of the device's clock is refused.
 - **A data cell's revision is at least the time in milliseconds.** Data
   cells reach disk at most every 30 s, so after an unclean exit (a crash, a
   killed process, power) a device holds an older revision of its own
@@ -1579,8 +1580,9 @@ read.
   `feed: true`: the flag is advisory, and binding an outside key is the
   administrator's decision either way.
 - **A slot is an item's or a widget's.** `PanelAddItem` skips the slots the
-  config's widgets read for the caller, and `PanelPush` refuses a slot that
-  holds one of the caller's items.
+  config's widgets read for the caller, `PanelPush` refuses a slot that
+  holds one of the caller's items, and `PanelUpdateItem` a slot that holds
+  the caller's data.
 - **A queued write is replaced only by a newer one,** so a push released
   from the floor cannot overtake a fresher push already queued.
 - **The budget counts what leaves.** Pushes replaced inside the floor cost

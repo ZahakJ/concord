@@ -312,7 +312,7 @@ func TestPanelPushReviewFixes(t *testing.T) {
 	}
 	c, _, _ := s.store.PanelCell(id, s.PublicKey(), 16)
 	w, ok := panel.ParseSeries(c.Body)
-	if !ok || len(c.Body) > panel.MaxOtherBody || len(w.V) < 200 || *w.V[len(w.V)-1] != -403.454 {
+	if !ok || len(c.Body) > panel.MaxOtherBody || len(w.V) < 100 || *w.V[len(w.V)-1] != -123456.789012345/306 {
 		t.Fatalf("window of %d bytes, %d points, last %v", len(c.Body), len(w.V), *w.V[len(w.V)-1])
 	}
 	// A whole window at full precision, then appends: the oldest go.
@@ -332,6 +332,23 @@ func TestPanelPushReviewFixes(t *testing.T) {
 	c, _, _ = s.store.PanelCell(id, s.PublicKey(), 16)
 	if w, ok := panel.ParseSeries(c.Body); !ok || len(c.Body) > panel.MaxOtherBody || len(w.V) >= 240 {
 		t.Fatalf("a long window took appends to %d bytes, %d points", len(c.Body), len(w.V))
+	}
+	// Appended values are exact: a large counter reads as it was sent.
+	if err := s.PanelPush(ch, id, 21, "series", raw(fmt.Sprintf(`{"append":[%d,1234567]}`, now))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PanelPush(ch, id, 21, "series", raw(fmt.Sprintf(`{"append":[%d,98765432109.25]}`, now+15))); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s.store.PanelCell(id, s.PublicKey(), 21); true {
+		w, _ := panel.ParseSeries(c.Body)
+		if len(w.V) != 2 || *w.V[0] != 1234567 || *w.V[1] != 98765432109.25 {
+			t.Fatalf("appended values changed: %s", c.Body)
+		}
+	}
+	// An item does not go over a data register.
+	if err := s.PanelUpdateItem(ch, id, 21, panel.Item{T: "over data", St: "asked"}); !errors.Is(err, errPanelSlotData) {
+		t.Fatalf("an item over a series: %v", err)
 	}
 	// L4: a data cell's revision is at least the clock in milliseconds, so
 	// revisions lost in memory at an unclean exit are passed at once.

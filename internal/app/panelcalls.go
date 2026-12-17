@@ -529,6 +529,13 @@ func (s *Service) PanelUpdateItem(channelID, panelID string, slot int, it panel.
 		}
 		body = b
 	}
+	// An item does not write over a register this account pushes data to,
+	// as a push does not write over an item (PanelPush).
+	if held, ok, err := s.store.PanelCell(panelID, s.PublicKey(), uint16(slot)); err != nil {
+		return err
+	} else if ok && panel.IsData(held.Kind) {
+		return errPanelSlotData
+	}
 	_, err := s.writeOwnCell(channelID, panelID, uint16(slot), panel.KindItem, body)
 	return err
 }

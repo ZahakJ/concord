@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"sync"
 	"time"
 
@@ -40,6 +39,7 @@ var (
 	errPanelAppend     = errors.New("app: an append is {\"append\":[t, v]}, t in unix seconds and v a number or null, and only to a series")
 	errPanelAppendPast = errors.New("app: that point is older than the window held")
 	errPanelSlotItem   = errors.New("app: that slot holds one of your items; push data to another slot")
+	errPanelSlotData   = errors.New("app: that slot holds your data; put the item in another slot")
 )
 
 // panelData is the sender's floor and budget.
@@ -237,9 +237,8 @@ func (s *Service) appendSeries(panelID string, slot uint16, data json.RawMessage
 		if json.Unmarshal(req.Append[1], &f) != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, errPanelAppend
 		}
-		// Six significant digits: 240 points at full precision are past
-		// the 4 KiB a cell may hold.
-		f, _ = strconv.ParseFloat(strconv.FormatFloat(f, 'g', 6, 64), 64)
+		// Kept exact: a counter must read as it was sent. A window too
+		// long for a cell drops its oldest points instead (below).
 		v = &f
 	}
 	if req.Dt < 0 || req.Dt > 86400 {
