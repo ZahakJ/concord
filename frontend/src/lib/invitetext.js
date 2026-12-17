@@ -10,7 +10,10 @@
 // Join takes the whole message as well as the bare code (inviteCodeIn), so
 // pasting what a friend sent just works.
 
-export const JOIN_HINT = 'To join: in Concord, tap + by your guilds, choose "Join with an invite code" and paste this whole message.';
+// Where to get Concord, named but not linked: the invitation carries no web
+// address of any kind (invitetext.test), so a pasted invite never turns into
+// a link preview or a lure.
+export const JOIN_HINT = 'To join: in Concord, tap + by your guilds, choose "Join with an invite code" and paste this whole message. No Concord yet? It is free on GitHub, as ZahakJ/concord.';
 
 export function inviteText(guildName, code) {
   const name = String(guildName || "").replace(/\s+/g, " ").trim() || "my guild";

@@ -533,6 +533,9 @@
   // its history (DISCORD-BRIDGE 14.1): no seam and no link lines. Each
   // brought-over row keeps its dotted time.
   const ended = $derived(mirrorEnded(S.bridge?.policy));
+  const endedBridges = $derived(
+    ended ? new Set([S.bridge?.policy?.bridge, ...(S.bridge?.policy?.former || []).map((f) => f.bridge)].filter(Boolean)) : new Set(),
+  );
   const feedMessages = $derived(
     noteChannel && noteChannel === S.activeChannelId && S.chronicle && !ended
       ? mergeLinkNotes(S.messages, linkNotes(S.chronLinks), { reachedStart: S.feedReachedStart })
@@ -562,6 +565,11 @@
       // why a move did nothing. Filtered here rather than rendered empty, so
       // the window arithmetic never allocates a row with no height.
       if (foldedGame(m)) continue;
+      // Once the mirror ended the bridge has left, quietly: its "has
+      // joined" line would stand forever with no leave to match, and a
+      // member who joined later never knew its name. The guild reads as a
+      // plain guild (DISCORD-BRIDGE 14.1), so the line goes, for everyone.
+      if (m.kind === "system" && endedBridges.has(m.sender)) continue;
       const day = new Date(m.sent).toDateString();
       const newDay = !prev || new Date(prev.sent).toDateString() !== day;
       const selfEmote = isEmote(m.content, m.senderName);
@@ -623,6 +631,7 @@
 
   const items = $derived.by(() => {
     const out = [];
+    let seamDay = "";
     if (showArchive) {
       for (const row of arcRows) {
         if (row.newDay) out.push({ k: `ad:${row.key}`, t: "arcday", day: row.day });
@@ -633,12 +642,21 @@
       if (S.archiveNewerGap) out.push({ k: "arcgap", t: "arcgap" });
       // The seam marks a move under way, never a plain import (provenance.js
       // showSeam), and is gone once the mirror ended.
-      if (showSeam(S.bridge?.policy)) out.push({ k: "seam", t: "seam" });
+      if (showSeam(S.bridge?.policy)) {
+        out.push({ k: "seam", t: "seam" });
+        const sec = startedAt(S.bridge?.policy) || S.chronicle?.created || 0;
+        seamDay = sec ? new Date(sec * 1000).toDateString() : "";
+      }
     }
     let lastM = null;
+    let first = true;
     for (const row of rows) {
       const m = row.m;
-      if (row.newDay) out.push({ k: `d:${m.id}`, t: "day", day: row.day });
+      // The seam already names its day: a "Today" rule straight under "The
+      // move began on 17 December" was two rules for one day (walkthrough
+      // 023). The first live day is drawn only when it is another day.
+      if (row.newDay && !(first && seamDay && row.day === seamDay)) out.push({ k: `d:${m.id}`, t: "day", day: row.day });
+      first = false;
       if (m.id === newLineId) out.push({ k: "new", t: "new" });
       // A join/create notice in a DM draws nothing at all (noise in a 1:1), and
       // an item that draws nothing has no element to pair with.
@@ -2928,14 +2946,17 @@
     align-items: center;
     gap: 6px;
     height: 30px;
-    padding: 0 4px;
+    padding: 0 6px;
     border: 0;
     border-radius: var(--radius-sm);
-    background: transparent;
+    /* The feed's own ground under the words, feathered out: no visible
+       plate, but a message passing beneath never shows through the type
+       (phone, walkthrough 082). */
+    background: var(--bg);
+    box-shadow: 0 0 10px 8px var(--bg);
     color: var(--accent-hover);
     font-size: var(--fs-compact);
     font-weight: 600;
-    text-shadow: 0 0 6px var(--bg), 0 0 2px var(--bg);
     z-index: 15;
     animation: float-in var(--dur-quick) var(--ease-spring);
   }

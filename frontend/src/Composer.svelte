@@ -155,6 +155,14 @@
 
   // A composer placeholder that reads like the conversation you're in — never
   // the internal "#dm" channel name.
+  // What a screen reader hears: the whole sentence, channel included, where
+  // a phone's placeholder has room only for "Not sent to Discord".
+  const composerLabel = $derived.by(() => {
+    const g = activeGuild();
+    const c = activeChannel();
+    const full = S.bridge && c ? ownerMirrorNote(S.bridge.policy, c.id, c.name, !!g?.isOwner) : "";
+    return (slowLeft <= 0 && full) || composerPlaceholder;
+  });
   const composerPlaceholder = $derived.by(() => {
     if (!ch) return "Select a channel";
     // While the wait is running, the box says so. Nothing warned before Enter:
@@ -2411,7 +2419,7 @@
     style={draftDirection ? "unicode-bidi:isolate" : null}
     rows="1"
     placeholder={composerPlaceholder}
-    aria-label={composerPlaceholder}
+    aria-label={composerLabel}
     bind:value={draft}
     disabled={!ch}
     oninput={onInput}

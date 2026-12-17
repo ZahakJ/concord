@@ -44,6 +44,7 @@
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
   });
+  const waitingAsks = $derived(g?.isOwner ? (S.chronQueue || []).filter((q) => !q.mine).length : 0);
 </script>
 
 <nav class="rail" aria-label="Guild sections" data-nav-rail>
@@ -89,6 +90,10 @@
           <span class="mark" aria-hidden="true"></span>
           <Icon name={guildField(it.icon, g, S)} size={16} />
           <span class="r-title">{label}</span>
+          <!-- Requests waiting on the owner: a number in the accent's ink,
+               so a name request is seen without opening People. Drawn by
+               CSS from the attribute, so the row's own text stays "People". -->
+          {#if it.kind === "people" && waitingAsks > 0}<span class="r-count" data-count={waitingAsks} title="{waitingAsks} waiting"></span>{/if}
         </button>
       {/each}
     </div>
@@ -177,6 +182,16 @@
     font-size: var(--fs-small);
     font-weight: 600;
     color: var(--text-muted);
+  }
+  .r-count::after {
+    content: attr(data-count);
+  }
+  .r-count {
+    margin-left: auto;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--accent-hover);
+    font-variant-numeric: tabular-nums;
   }
   .r-item {
     position: relative;

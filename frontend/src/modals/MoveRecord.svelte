@@ -152,15 +152,15 @@
           <li>
             <button class="face" disabled={n.author < 0} onclick={() => openCard(n)} title={n.author < 0 ? "Not in the table yet" : `Open ${n.name}'s card`}>
               <span class="grey"><Avatar name={n.name} image={n.avatar || ""} color={tintFor(n.name)} size={24} /></span>
-              <span class="fn">{n.name}{#if n.now}<span class="fc">{` now ${n.now}`}</span>{/if}</span>
-              {#if n.messages}<span class="fc">· {count(n.messages, "message")} mirrored</span>{/if}
+              <span class="fn">{n.name}{#if n.now}<span class="fc">{`, later ${n.now}`}</span>{/if}</span>
+              <span class="fc fcount">{n.messages ? `${count(n.messages, "message")} mirrored` : ""}</span>
             </button>
           </li>
         {/each}
       </ul>
       {#if more || guild?.isOwner}
         <p class="note">
-          {#if more}And {more.toLocaleString("en-US")} more.{" "}{/if}{#if guild?.isOwner}<button class="link" onclick={() => (S.modal = { kind: "people" })}>Every name, in People</button>{/if}
+          {#if more}And {more.toLocaleString("en-US")} more.{" "}{/if}{#if guild?.isOwner}<button class="link" onclick={() => (S.modal = { kind: "people" })}>See every name in People</button>{/if}
         </p>
       {/if}
     {/if}
@@ -463,18 +463,33 @@
   }
 
   /* Not linked: the names greyed, as quiet ink draws a name nobody holds. */
+  /* Not linked: a list, one name to a line, the count in its own column,
+     like Who is who above it. Wrapped discs left stray fragments. */
   .faces {
     list-style: none;
     margin: 0;
     padding: 0;
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2) var(--sp-4);
+    flex-direction: column;
+    gap: 2px;
   }
   button.face {
-    gap: var(--sp-2);
+    width: 100%;
+    gap: var(--sp-3);
+    padding: 3px 0;
     font-size: var(--fs-compact);
     color: var(--text-muted);
+  }
+  .fn {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fcount {
+    flex: none;
+    text-align: end;
   }
   button.face:disabled {
     cursor: default;

@@ -1179,6 +1179,11 @@
     overscroll-behavior: contain;
     /* The scrollbar would otherwise sit on top of the radio cards' right edge. */
     padding-right: 2px;
+    /* The list runs under a soft edge rather than stopping mid-checkbox, and
+       its last row can scroll clear of it (walkthrough 005). */
+    padding-bottom: var(--sp-5);
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
   }
   .dates {
     display: flex;

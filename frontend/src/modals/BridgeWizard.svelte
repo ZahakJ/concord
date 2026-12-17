@@ -671,6 +671,18 @@
     color: var(--accent);
     box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
   }
+  /* Not done yet: a plain bullet, which reads as a list item rather than an
+     empty checkbox to tick (walkthrough 014). */
+  .num:empty {
+    box-shadow: none;
+  }
+  .num:empty::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-faint);
+  }
   .cards li.ok .num {
     color: var(--ok);
     box-shadow: none;

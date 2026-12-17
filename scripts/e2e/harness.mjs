@@ -723,7 +723,10 @@ export class App {
     await waitFor(
       async () =>
         (await dash.first().isVisible().catch(() => false)) ||
-        (await this.composer().getAttribute("placeholder", { timeout: 500 }).catch(() => ""))?.includes(name),
+        (await this.composer().getAttribute("placeholder", { timeout: 500 }).catch(() => ""))?.includes(name) ||
+        // A phone's short placeholder ("Not sent to Discord") leaves the
+        // channel's name to the box's label.
+        (await this.composer().getAttribute("aria-label", { timeout: 500 }).catch(() => ""))?.includes(`#${name}`),
       { timeout: 15000, message: `the composer to target #${name}` },
     );
     return this;

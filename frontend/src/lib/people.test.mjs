@@ -14,18 +14,19 @@ const day = Date.UTC(2026, 11, 13, 12) / 1000;
 
 // ---- the right-hand phrase is the whole vocabulary ----
 eq(phrase({ base: "open" }), "", "an open name says nothing");
-eq(phrase({ base: "held" }), "held", "held");
+eq(phrase({ base: "held" }), "held back", "held back");
+eq(phrase({ base: "held", deleted: true }), "", "a deleted account is not called held");
 eq(phrase({ base: "held", kind: "bot" }), "bot", "a bot");
 eq(phrase({ base: "retired", kind: "memorial" }), "in memory", "in memory");
 eq(phrase({ base: "retired", kind: "closed" }), "closed", "closed");
-eq(phrase({ base: "open", asks: [{}] }), "asks", "asks");
-eq(phrase({ base: "open", asks: [{}, {}] }), "2 ask", "two ask");
+eq(phrase({ base: "open", asks: [{}] }), "1 asking", "one asking");
+eq(phrase({ base: "open", asks: [{}, {}] }), "2 asking", "two asking");
 eq(phrase({ base: "held", member: "M", memberName: "Malik", seated: true }), "Malik", "linked, even if held");
 // Two columns: who a name is, and what can happen to it.
 eq(linkedTo({ base: "held", member: "M", memberName: "Malik", seated: true }), "Malik", "the link column names the member");
 eq(stateWord({ base: "held", member: "M", memberName: "Malik", seated: true }), "", "and the state column is quiet");
 eq(linkedTo({ base: "held" }), "", "a held name is linked to nobody");
-eq(stateWord({ base: "held" }), "held", "and says held");
+eq(stateWord({ base: "held" }), "held back", "and says held back");
 eq(/release/.test(phraseTip({ base: "held" })), true, "held says how it ends");
 eq(/ask/.test(phraseTip({ base: "open", asks: [{}] })), true, "asks says what it is");
 eq(phrase({ base: "open", member: "M", memberName: "Malik", seated: false }), "left", "left");
@@ -61,7 +62,12 @@ eq(sh({ name: "q", base: "held", explicit: true }), ["You are holding this back.
 eq(sh({ name: "q", base: "held", explicit: false }), ["You hand this out yourself. Nobody can ask for it.", ["release"]], "handed");
 eq(sh({ name: "q", base: "held", kind: "bot", explicit: true }), ["Held back: it was a bot.", ["release"]], "a bot");
 eq(sh({ name: "q", base: "retired", kind: "closed" }), ["Closed. It cannot be linked.", []], "retired");
-eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik" }] }), ["Malik asks. No word from the old account yet.", ["linkWord", "decline", "linkPost"]], "one ask");
+eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik" }] }), ["Malik asks. Their code comes to you in a Concord direct message, which you can link on their word, or as a post in the old Discord guild, which you can paste below. Neither is here yet.", ["linkWord", "decline", "linkPost"]], "one ask");
+{
+  const s2 = sheet({ name: "q", base: "open", asks: [{ memberName: "Malik" }] }, "en-GB", { ended: true });
+  eq(s2.acts, ["linkWord", "decline"], "after the end: no post to paste");
+  eq(/direct message/.test(s2.parts.map((p) => p.text ?? p.name).join("")), true, "after the end the code comes by direct message");
+}
 eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik", checked: { at: day } }] }),
   ["Malik asks. The mirror saw the old account post the code on 13 December 2026.", ["link", "decline"]], "one checked ask");
 eq(sh({ name: "q", base: "open", asks: [{ memberName: "Layla" }, { memberName: "Omar" }] }),

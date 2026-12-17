@@ -78,7 +78,10 @@
       ending = false;
       await refreshBridge(guild.id);
       flash(
-        r?.erased ? "Mirror ended. The bot token is erased from this computer." : "Mirror ended. The bot's token is deleted the next time the bridge runs.",
+        // The same step the confirm promised (EndBridgeMirror): a bridge on
+        // this computer has stopped and deleted the token by the time this
+        // answers; one elsewhere, or offline, does it once it connects.
+        r?.erased ? "Mirror ended. The bridge stopped and deleted the bot's token." : "Mirror ended. The bridge stops and deletes the bot's token once it reads the change.",
         "success",
       );
     } catch (e) {
@@ -319,7 +322,7 @@
             and the old names stay open to claim. Anything not copied yet stays on Discord.
           </p>
           <p class="say">
-            The bridge stops and deletes the bot's token. Nothing changes on Discord; remove the bot there when you like.
+            The bridge stops and deletes the bot's token once it reads the change. Nothing changes on Discord; remove the bot there when you like.
             Mirroring again later means connecting from the start.
           </p>
           <div class="go">

@@ -153,7 +153,7 @@ assert.equal(stateLine(policy({ state: "off", offAt: 1 }), status(0), now), null
   assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c1", "general", true), "Message #general · not sent to Discord");
   assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c1", "general", false), "");
   assert.equal(pausedOwnerNote(policy(), "c1", "general", true), "Message #general · not sent to Discord", "live too: the same composer, the same words");
-  assert.equal(pausedOwnerNote(policy(), "c1", "general", true, { short: true }), "#general · stays here", "a phone's short form fits");
+  assert.equal(pausedOwnerNote(policy(), "c1", "general", true, { short: true }), "Not sent to Discord", "a phone's short form fits");
   assert.equal(pausedOwnerNote(policy({ state: "off" }), "c1", "general", true), "", "an ended mirror is an ordinary channel");
   assert.equal(pausedOwnerNote(policy({ state: "paused" }), "c2", "general", true), "", "two-way says its own");
 }

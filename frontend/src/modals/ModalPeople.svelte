@@ -82,7 +82,7 @@
   const fork = $derived(P.forkLine(view?.fork));
   const restored = $derived(view?.restored ? `An edition from an older Concord on one of your devices came without the register, at edition ${view.restored}. This device put it back.` : "");
   const row = $derived(open >= 0 ? byAuthor[open] || null : null);
-  const sh = $derived(row ? P.sheet(row, locale) : null);
+  const sh = $derived(row ? P.sheet(row, locale, { ended: S.bridge?.policy?.state === "off" }) : null);
   const nPicked = $derived(Object.values(picked).filter(Boolean).length);
 
   // ---- the window of rows ----
@@ -302,7 +302,7 @@
         {#if sh.acts.includes("linkPost")}
           <div class="paste">
             <label for="people-paste" class="faint">
-              Or paste the message {a.memberName} posted. It carries <span class="mono">CONCORD-LINK {a.code}</span>{#if a.mapDiscordId}, and must come from the
+              Or paste the post {a.memberName} made in the old Discord guild. It carries <span class="mono">CONCORD-LINK {a.code}</span>{#if a.mapDiscordId}, and must come from the
                 account the export recorded for {row.name}: the same account, not the same name{/if}.
             </label>
             <textarea id="people-paste" rows="2" bind:value={pasted} placeholder="CONCORD-LINK …"></textarea>
@@ -339,7 +339,7 @@
   {:else}
     {@const m = P.modeSentence(view.mode)}
     <p class="mode" data-testid="people-mode">
-      {m[0]}<button type="button" class="word" onclick={() => (modeAsk = !modeAsk)} aria-expanded={modeAsk}>{m[1]}</button>{m[2]}
+      {m[0]}{m[1]}{m[2]}
       <button type="button" class="text" onclick={() => (modeAsk = !modeAsk)} aria-expanded={modeAsk} data-testid="people-mode-change">Change</button>
     </p>
     <p class="quiet-line">

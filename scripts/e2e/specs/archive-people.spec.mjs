@@ -54,7 +54,8 @@ test("the owner holds a name and links one of two askers; the register refuses w
   assert.equal((await a.page.getByTestId("people-mode").innerText()).trim(), "Members may ask for their old messages. Change", "the mode as a sentence, and the word that changes it");
   const rowOf = (name) => a.page.getByTestId("people-row").filter({ has: a.page.locator(".nm", { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });
   await waitFor(async () => (await rowOf("Binary").locator(".st").innerText()).trim() === "bot", { message: "Binary reads as a bot" });
-  assert.equal((await rowOf("Deleted User").first().locator(".st").innerText()).trim(), "held", "a deleted account is held");
+  assert.equal((await rowOf("Deleted User").first().locator(".st").innerText()).trim(), "", "a deleted account is not called held");
+  assert.match(await rowOf("Deleted User").first().locator(".st").getAttribute("title"), /deleted account/, "it says why nobody can have it");
   await shot(a, "people dark desktop");
 
   step("Amina holds Malikovnikov's Rule back on its sheet");

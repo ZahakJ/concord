@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ZahakJ/concord/internal/identity"
@@ -39,6 +40,9 @@ type PersonRow struct {
 	Bot bool `json:"bot,omitempty"`
 	// Mirror: a name that writes in the old guild and was not in the export.
 	Mirror bool `json:"mirror,omitempty"`
+	// Deleted: Discord's "Deleted User", held because no account is left
+	// behind it to link. People shows it as gone rather than as "held".
+	Deleted bool `json:"deleted,omitempty"`
 	// Twin: another name has its name and portrait.
 	Twin bool `json:"twin,omitempty"`
 	// The link, when the name has one.
@@ -180,6 +184,7 @@ func (s *Service) ChroniclePeople(guildID string) (PeopleView, error) {
 		pid := v.pid(i)
 		r := PersonRow{Author: i, Name: a.Name, HasID: pid != "", Mirror: i >= n, Twin: twin[i]}
 		r.Base, r.Kind, r.Explicit, r.Offered = v.stateOf(i, pid)
+		r.Deleted = r.Base == baseHeld && r.Kind != custodyKindBot && deletedUserRe.MatchString(strings.TrimSpace(a.Name))
 		if !v.HasTable {
 			r.Base, r.Kind, r.Explicit, r.Offered = baseOpen, "", false, false
 		}

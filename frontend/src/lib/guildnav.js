@@ -195,7 +195,7 @@ export const GUILD_GROUPS = [
         title: "People",
         icon: "members",
         sub: (g, S) => {
-          const n = S?.chronQueue?.length || 0;
+          const n = (S?.chronQueue || []).filter((q) => !q.mine).length;
           return n ? `${plural(n, "request")} waiting` : "Who wrote the old messages, and who may have them";
         },
         gate: (g, S) => !!g?.isOwner && !!S?.chronicle,

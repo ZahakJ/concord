@@ -1453,6 +1453,9 @@
     const w = String(l || "").replace(/^Mirror\s+/i, "");
     return w.charAt(0).toUpperCase() + w.slice(1);
   };
+  // A name request waiting on the owner: a dot on the settings gear, and
+  // the count beside People inside.
+  const asksWaiting = $derived(activeGuild()?.isOwner ? (S.chronQueue || []).filter((q) => !q.mine).length : 0);
   const showBridge = $derived(!!bridgeLine && !!activeGuild()?.isOwner && bridgeLine.kind !== "live" && bridgeLine.kind !== "bridged");
   $effect(() => {
     if (!bridgeLine) return;
@@ -1514,9 +1517,9 @@
                opens who can be reached. -->
           {#if !S.isMobile}
             {#if reachable === 0}
-              <span class="reach-w">Nobody reachable</span>
+              <span class="reach-w">Nobody online</span>
             {:else}
-              <span class="reach-n">{reachable}<span class="reach-w">&nbsp;reachable</span></span>
+              <span class="reach-n">{reachable}<span class="reach-w">&nbsp;online now</span></span>
             {/if}
           {/if}
         </button>
@@ -1541,8 +1544,10 @@
              change the guild gets its settings; anyone else gets the few
              things that are theirs to change about it. -->
         {#if canManageGuild}
-          <button class="iconbtn ph-gear" aria-label="Guild settings" use:tooltip onclick={() => openGuildHub()}>
+          <button class="iconbtn ph-gear" aria-label={asksWaiting ? `Guild settings — ${asksWaiting} name ${asksWaiting === 1 ? "request" : "requests"} waiting` : "Guild settings"}
+            use:tooltip onclick={() => openGuildHub()}>
             <Icon name="gear" size={16} />
+            {#if asksWaiting}<span class="gear-dot" aria-hidden="true"></span>{/if}
           </button>
         {:else}
           <button class="iconbtn ph-gear" aria-label="Guild options" aria-haspopup="menu" use:tooltip onclick={memberGuildMenu}>
@@ -3693,6 +3698,19 @@
     display: grid;
     color: var(--text-faint);
     rotate: 90deg;
+  }
+  .ph-gear {
+    position: relative;
+  }
+  .gear-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 2px var(--bg-1);
   }
   .ph-sub {
     grid-column: 1;

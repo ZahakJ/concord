@@ -213,12 +213,12 @@ export function nextLine({ offer, owner, guild, bridgeOn, ended = false }) {
   if (offer === "self") return "Your old messages show the link at once. Your name and picture stay as they are.";
   // Once the mirror has ended there is nowhere checked to post it: the code
   // goes to the owner (walkthrough 077).
-  if (ended) return `Next you get a short code. Send it to ${owner}, who then confirms.`;
+  if (ended) return `Next you get a short code. Send it to ${owner} in a Concord direct message; ${owner} then confirms.`;
   const where = guild ? `${guild} on Discord` : "the old Discord guild";
   if (bridgeOn) {
     return `Next you get a short code. Post it in ${where} from the account that wrote these messages: the mirror checks who posted it, and ${owner} confirms.`;
   }
-  return `Next you get a short code. Post it in ${where}, or send it to ${owner}, from the account that wrote these messages. ${owner} then confirms.`;
+  return `Next you get a short code. Send it to ${owner} in a Concord direct message, or post it in ${where} from the account that wrote these messages. ${owner} then confirms.`;
 }
 
 // linkSelf is the owner's one tap: his own claim on the persona, made now

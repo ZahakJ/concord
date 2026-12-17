@@ -37,9 +37,11 @@ export function phrase(r) {
   }
   if (r.base === "retired") return r.kind === "memorial" ? "in memory" : "closed";
   if (r.offered) return "offered";
-  if (r.asks?.length) return r.asks.length === 1 ? "asks" : `${r.asks.length} ask`;
+  if (r.asks?.length) return r.asks.length === 1 ? "1 asking" : `${r.asks.length} asking`;
   if (r.kind === "bot" || (r.bot && r.base === "held")) return "bot";
-  if (r.base === "held") return "held";
+  // A deleted account has nobody behind it: "held" said a choice was made.
+  if (r.deleted) return "";
+  if (r.base === "held") return "held back";
   return "";
 }
 
@@ -70,10 +72,10 @@ export function phraseTip(r) {
       return "You offered this name to a member; it waits for them to accept.";
     case "bot":
       return "A bot in the old guild: held back, so no member can be linked to it.";
-    case "held":
+    case "held back":
       return "Held back: nobody can ask for this name until you release it.";
     case "":
-      return "Not linked to anyone yet.";
+      return r.deleted ? "A deleted account: nobody can be linked to it." : "Not linked to anyone yet.";
   }
   return r.asks?.length === 1 ? "A member asks to be linked to this name. Open it to answer." : "Members ask to be linked to this name. Open it to answer.";
 }
@@ -128,7 +130,7 @@ export function basisClause(r) {
 // {name}), and the acts it allows.
 //
 //   acts: hold, release, link, linkWord, linkPost, decline, self, unlink
-export function sheet(r, locale) {
+export function sheet(r, locale, { ended = false } = {}) {
   const S = (...parts) => parts.map((p) => (typeof p === "string" ? { text: p } : p));
   if (r.base === "retired") {
     return { parts: S(r.kind === "memorial" ? "In memory. It cannot be linked." : "Closed. It cannot be linked."), acts: [] };
@@ -158,13 +160,27 @@ export function sheet(r, locale) {
         acts: ["link", "decline"],
       };
     }
-    return { parts: S({ name: a.memberName || "Someone" }, " asks. No word from the old account yet."), acts: ["linkWord", "decline", "linkPost"] };
+    // Where the member's code goes is said on both sides alike (the card's
+    // "Send this code to …"): a direct message, or, while the mirror runs, a
+    // post in the old Discord guild. After the end nothing can check the old
+    // account, so the link rests on the owner's word.
+    if (ended) {
+      return {
+        parts: S({ name: a.memberName || "Someone" }, " asks. Their code comes to you in a Concord direct message; with the mirror ended, nothing checks the old account, so linking rests on your word."),
+        acts: ["linkWord", "decline"],
+      };
+    }
+    return {
+      parts: S({ name: a.memberName || "Someone" }, " asks. Their code comes to you in a Concord direct message, which you can link on their word, or as a post in the old Discord guild, which you can paste below. Neither is here yet."),
+      acts: ["linkWord", "decline", "linkPost"],
+    };
   }
   if (asks.length > 1) {
     return { parts: S(...joinNames(asks), asks.length === 2 ? " both ask. Linking one declines the other." : " ask. Linking one declines the others."), acts: [] };
   }
   if (r.base === "held") {
     if (r.kind === "bot" || r.bot) return { parts: S("Held back: it was a bot."), acts: ["release"] };
+    if (r.deleted) return { parts: S("A deleted account: nobody is behind it, so nobody can be linked to it."), acts: [] };
     if (!r.explicit) return { parts: S("You hand this out yourself. Nobody can ask for it."), acts: ["release"] };
     return { parts: S("You are holding this back."), acts: ["release"] };
   }

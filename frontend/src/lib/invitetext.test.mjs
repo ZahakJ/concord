@@ -8,6 +8,7 @@ const code = "CI1" + "AQhMYW50ZXJuX01ha2Vyc19ndWlsZF9pZF9oZXJlX19fX19fX18".repea
 const t = inviteText("Lantern Makers", code);
 assert.equal(t, `Join Lantern Makers on Concord: ${code}\n${JOIN_HINT}`);
 assert.match(JOIN_HINT, /Join with an invite code/);
+assert.match(JOIN_HINT, /GitHub, as ZahakJ\/concord/, "says where to get Concord");
 // Nothing beyond what the code carries: no link, no web address of any kind.
 assert.doesNotMatch(t, /https?:|www\.|\.com|\.app|concord:\/\//i);
 // A name with odd whitespace stays on one line; no name still reads.

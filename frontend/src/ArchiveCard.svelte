@@ -180,14 +180,25 @@
     S.modal = { kind: "people", guildId: S.activeGuildId, author: authorIx };
   }
 
-  // History: the log's lines for this name, in sentences.
+  // History: the log's lines for this name, in sentences. Read when the
+  // card opens, so "History" is offered only when there is some: a bare
+  // word with nothing behind it read as a stray label (walkthrough 075).
+  let logLines = $state([]);
   let history = $state(null);
-  async function toggleHistory() {
-    if (history) {
-      history = null;
-      return;
-    }
-    history = (await api.chronicleNameHistory(S.activeGuildId, authorIx).catch(() => [])) || [];
+  $effect(() => {
+    const ix = authorIx;
+    const gid = S.activeGuildId;
+    void cs.state;
+    if (ix < 0 || !gid) return;
+    let live = true;
+    api
+      .chronicleNameHistory(gid, ix)
+      .then((h) => live && (logLines = h || []))
+      .catch(() => {});
+    return () => (live = false);
+  });
+  function toggleHistory() {
+    history = history ? null : logLines;
   }
 
   function openMember(e) {
@@ -245,9 +256,9 @@
     <div class="pending" data-testid="arc-pending">
       <p class="say">
         {#if mirrorOver}
-          Send this code to {ownerName}:
+          Send this code to {ownerName} in a Concord direct message. With the mirror ended, {ownerName} links on your word:
         {:else}
-          Post this code in the old Discord guild from the account that wrote these messages, or send it to {ownerName}:
+          Send this code to {ownerName} in a Concord direct message, or post it in the old Discord guild from the account that wrote these messages:
         {/if}
       </p>
       <p class="code-line"><code class="code" data-testid="arc-code">CONCORD-LINK {cs.pending.code}</code></p>
@@ -300,18 +311,18 @@
 
   <!-- The owner's way to the name's sheet in People, and the log's lines
        for this name in sentences (slice 4). -->
-  {#if authorIx >= 0}
+  {#if authorIx >= 0 && (isOwner || logLines.length)}
     <div class="foot">
       {#if isOwner}<button type="button" class="plink" onclick={manage} data-testid="arc-manage">Manage</button>{/if}
-      <button type="button" class="plink" onclick={toggleHistory} aria-expanded={!!history} data-testid="arc-history">History</button>
+      {#if logLines.length}
+        <button type="button" class="plink" onclick={toggleHistory} aria-expanded={!!history} data-testid="arc-history">
+          {history ? "Hide history" : "Show history"}
+        </button>
+      {/if}
     </div>
   {/if}
-  {#if history}
-    {#if history.length}
-      <ol class="history">{#each history as l, i (i)}<li>{historyLine(l)}</li>{/each}</ol>
-    {:else}
-      <p class="say">Nothing in the log yet.</p>
-    {/if}
+  {#if history?.length}
+    <ol class="history">{#each history as l, i (i)}<li>{historyLine(l)}</li>{/each}</ol>
   {/if}
 </div>
 

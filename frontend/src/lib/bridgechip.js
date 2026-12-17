@@ -195,7 +195,7 @@ export function mirrorOnlyNote(policy, channelId, isOwner = false) {
 export function ownerMirrorNote(policy, channelId, channelName, isOwner, { short = false } = {}) {
   const room = roomOf(policy, channelId);
   if (!isOwner || !room || room.mode !== "mirror" || room.local || policy.state === "off") return "";
-  return short ? `#${channelName} · stays here` : `Message #${channelName} · not sent to Discord`;
+  return short ? "Not sent to Discord" : `Message #${channelName} · not sent to Discord`;
 }
 // pausedOwnerNote is the old name of ownerMirrorNote.
 export const pausedOwnerNote = ownerMirrorNote;

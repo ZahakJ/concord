@@ -555,7 +555,9 @@ export function diskLine(est) {
   if (!(est.diskFree >= 0)) return `Needs about ${fmtBytes(est.diskNeeded)} on this device.`;
   if (diskShort(est))
     return `Needs about ${fmtBytes(est.diskNeeded)} on this device and only ${fmtBytes(est.diskFree)} is free. Free some space, or lower the size limit.`;
-  return `Needs about ${fmtBytes(est.diskNeeded)} on this device; ${fmtBytes(est.diskFree)} free.`;
+  // The size is already the line above ("about 5 KB of history"): here
+  // only what this device has free, so it is not said twice.
+  return `${fmtBytes(est.diskFree)} free on this device.`;
 }
 
 // archiveEndsEarly: the archive rows the feed holds stop short of the
