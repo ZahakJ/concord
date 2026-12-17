@@ -1527,6 +1527,55 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.22 --------------------------------------------------------------
+  {
+    version: "0.69.22",
+    name: "mirror-apply",
+    async run(k) {
+      // Maya imported the book club's history and runs its mirror elsewhere.
+      // The mirror proposes which Discord account wrote as two of its
+      // authors; Migration shows the proposal waiting for her Apply.
+      const [maya] = await k.cast(["maya"]);
+      const [bridge] = await k.world.peers(1, { names: ["Night Owls Bridge"] });
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, bridge] });
+      const dir = path.join(k.world.dir, "export");
+      writeExport(dir);
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { includeReactions: true, includeEmoji: true, includeImages: true });
+      await k.waitFor(async () => {
+        const s = await maya.rpc("ChronicleImportStatus", job);
+        if (s.error) throw Object.assign(new Error(s.error), { fatal: true });
+        return !s.running && s.phase !== "scanning";
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      await k.waitFor(async () => (await bridge.rpc("ChronicleInfo", g.id))?.id, { timeout: 60000, message: "the bridge to have the archive" });
+      const chron = await maya.rpc("ChronicleInfo", g.id);
+      const general = chron.channels.find((c) => c.name === "general" && c.mapped);
+      await maya.rpc(
+        "SetBridgePolicy",
+        g.id,
+        JSON.stringify({
+          bridge: bridge.fingerprint, net: "discord", space: "1301234567890123456", spaceName: "Night Owls", state: "on", auto: "ask",
+          rooms: [{ channel: general.mapped, remote: general.id, mode: "mirror", local: false, since: Math.floor(Date.now() / 1000) - 3600 }],
+        }),
+      );
+      await k.waitFor(async () => (await bridge.rpc("BridgePolicy", g.id, "discord"))?.seq >= 1, { timeout: 60000, message: "the bridge to hold the policy" });
+      const authors = await maya.rpc("ChronicleAuthors", g.id, "", 50);
+      const map = ["Inés", "Kofi"].map((name, i) => ({ author: authors.find((a) => a.name === name).index, pid: ["a1", "b2"][i].repeat(16) }));
+      await bridge.rpc("E2EPublishPersonaMap", g.id, JSON.stringify({ net: "discord", chronicle: chron.id, seq: 1, complete: true, map }));
+      await k.waitFor(async () => (await maya.rpc("MirrorAuthors", g.id))?.pending, { timeout: 60000, message: "the proposal to reach Maya" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls", { readOnly: true });
+        await m.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
+        await m.dialog().getByText("Migration", { exact: true }).first().click();
+        const sec = m.page.getByTestId("mirror-authors");
+        await sec.getByTestId("apply-mirror-authors").waitFor();
+        await sec.scrollIntoViewIfNeeded();
+        const b = await sec.boundingBox();
+        await k.capture(m, "mirror-apply", { x: b.x - 16, y: b.y - 12, width: b.width + 32, height: b.height + 24 }, { settle: 600 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
