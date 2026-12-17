@@ -223,3 +223,74 @@ export function cellState(text) {
 
 /** The visible text of a widget's level, for its accessible name. */
 export const levelWord = (level) => (level === "bad" ? "critical" : level === "warn" ? "warning" : "");
+
+/** How a table widget draws (§11.1): "bar" or "share" when the config asks
+ *  and the core read every row as a [label, value] pair; else "table". */
+export function vizOf(w) {
+  const v = w?.w?.viz;
+  return w?.w?.t === "table" && (v === "bar" || v === "share") && Array.isArray(w.pairs) && w.pairs.length ? v : "table";
+}
+
+/** Bars drawn before "n more". */
+export const BAR_MAX = 12;
+
+/** The bars of a pair list: at most BAR_MAX, each with its length as a
+ *  fraction of the largest value (or of max, when larger). A value above 0
+ *  is at least minFrac long, so it never vanishes. */
+export function barRows(pairs, max, minFrac = 0) {
+  const ps = (pairs || []).filter((p) => p && typeof p.v === "number" && Number.isFinite(p.v) && p.v >= 0);
+  let top = 0;
+  for (const p of ps) if (p.v > top) top = p.v;
+  if (Number.isFinite(max) && max > top) top = max;
+  const rows = ps.slice(0, BAR_MAX).map((p, i) => {
+    let f = top > 0 ? p.v / top : 0;
+    if (p.v > 0) f = Math.max(f, minFrac);
+    return { i, l: p.l, v: p.v, f: Math.min(1, f) };
+  });
+  return { rows, more: Math.max(0, ps.length - BAR_MAX) };
+}
+
+/** A share's parts: up to four rows as they are; past four, the first three
+ *  and the rest summed as "Other". Each with its fraction of the whole, its
+ *  percentage as words ("<1%" for a sliver), and its colour slot 1 to 4 (4
+ *  is the neutral). total 0 means nothing is counted yet. */
+export function shareParts(pairs) {
+  const ps = (pairs || []).filter((p) => p && typeof p.v === "number" && Number.isFinite(p.v) && p.v >= 0);
+  let parts = ps;
+  if (ps.length > 4) {
+    let rest = 0;
+    for (const p of ps.slice(3)) rest += p.v;
+    parts = [...ps.slice(0, 3), { l: "Other", v: rest, other: true }];
+  }
+  let total = 0;
+  for (const p of parts) total += p.v;
+  return {
+    total,
+    parts: parts.map((p, i) => {
+      const f = total > 0 ? p.v / total : 0;
+      const pct = p.v <= 0 ? "0%" : f < 0.01 ? "<1%" : `${Math.round(f * 100)}%`;
+      return { i, l: p.l, v: p.v, f, pct, slot: p.other ? 4 : i + 1 };
+    }),
+  };
+}
+
+/** The drawn segments of a share across width w with a gap between them:
+ *  parts of 0 take no segment and no gap; a part above 0 is at least minW
+ *  wide. Returns [{ i, slot, x, w }]. */
+export function shareSegments(parts, w, gap = 2, minW = 2) {
+  const live = (parts || []).filter((p) => p.v > 0 && p.f > 0);
+  if (!live.length) return [];
+  const room = Math.max(0, w - gap * (live.length - 1));
+  // Give every sliver its floor, then share what is left by value.
+  const floor = live.map((p) => Math.max(minW, p.f * room));
+  const over = floor.reduce((a, b) => a + b, 0) - room;
+  const big = live.reduce((a, p, k) => a + (floor[k] > minW ? p.f : 0), 0);
+  let x = 0;
+  return live.map((p, k) => {
+    let ww = floor[k];
+    if (over > 0 && ww > minW && big > 0) ww = Math.max(minW, ww - (over * p.f) / big);
+    const seg = { i: p.i, slot: p.slot, x, w: ww };
+    x += ww + gap;
+    return seg;
+  });
+}

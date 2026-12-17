@@ -2028,6 +2028,11 @@ func (s *Service) sendCoreWith(channelID, content, kind, replyTo, guestName, dir
 			return domain.Message{}, fmt.Errorf("app: only moderators can post in an announcement channel")
 		}
 	}
+	// A dashboard channel takes panels only, send side (dashlock.go). The
+	// owner is not exempt: the rule is what the channel is.
+	if s.dashboardLocked(channelID, kind, content, replyTo) {
+		return domain.Message{}, ErrDashboardPost
+	}
 	// A room mirrored from Discord, send side (mirrorOnlyRefuses).
 	if posted && s.mirrorOnlyRefuses(guildID, channelID, s.id.Fingerprint(), time.Now()) {
 		return domain.Message{}, ErrMirrorOnly
@@ -5172,6 +5177,12 @@ func (s *Service) deliverMessageAs(carrierGuild string, m domain.Message, sender
 		if !isMessageAction(m.Kind) && !s.canSendChannel(guildID, m.ChannelID, senderFpr) {
 			return
 		}
+	}
+	// A dashboard channel takes panels only, receive side (dashlock.go): a
+	// plain row, or an edit that would leave one, from any sender, the
+	// owner's own devices included.
+	if guildID != "" && s.dashboardLocked(m.ChannelID, m.Kind, m.Content, m.ReplyTo) {
+		return
 	}
 	if isMessageAction(m.Kind) {
 		target, held, err := s.store.MessageByID(m.ReplyTo)

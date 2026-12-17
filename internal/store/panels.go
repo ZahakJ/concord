@@ -377,6 +377,36 @@ func (s *Store) PanelsWithCells(channelID string, limit int) ([]string, error) {
 	return out, rows.Err()
 }
 
+// PanelsWithCellsPerAuthor is PanelsWithCells with at most perAuthor anchors
+// of each sender, newest first within a sender, so that one author's many
+// panels cannot push everyone else's out of the limit (a dashboard's grid,
+// app/dashboard.go). The limit takes every author's newest before anyone's
+// second newest, and so on: no number of authors with newer anchors pushes
+// another author's newest out. Pinned anchors are not preferred: a
+// dashboard's are not pinned, and this order is only what is read.
+func (s *Store) PanelsWithCellsPerAuthor(channelID string, perAuthor, limit int) ([]string, error) {
+	rows, err := s.rd().Query(`SELECT id FROM (
+		SELECT m.id AS id, m.sent AS sent,
+			ROW_NUMBER() OVER (PARTITION BY m.sender ORDER BY m.sent DESC, m.id DESC) AS k
+		FROM (SELECT DISTINCT panel_id FROM panel_cells) p
+		CROSS JOIN messages m ON m.id = p.panel_id
+		WHERE m.channel_id = ? AND m.deleted = 0)
+		WHERE k <= ? ORDER BY k ASC, sent DESC, id DESC LIMIT ?`, channelID, perAuthor, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // DropPanelRegisters removes the named registers of a panel, cells and kept
 // versions, in one transaction. It is for cells whose author has lost its
 // standing (app.prunePanel): nothing shows them and nothing serves them, so

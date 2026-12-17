@@ -725,7 +725,7 @@ func eventAnnounceText(title, chName, chType string) string {
 // channel without the right, a mute, or a closed post.
 func (s *Service) eventPostRefused(guildID, channelID string) bool {
 	self := s.id.Fingerprint()
-	if s.isMuted(guildID, self) || s.postIsLocked(channelID) || s.mirrorOnlyRefuses(guildID, channelID, self, time.Now()) {
+	if s.isMuted(guildID, self) || s.postIsLocked(channelID) || s.mirrorOnlyRefuses(guildID, channelID, self, time.Now()) || s.dashboardLocked(channelID, "system", "", "") {
 		return true
 	}
 	return s.channelIsAnnouncement(channelID) &&

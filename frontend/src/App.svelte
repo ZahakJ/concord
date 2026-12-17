@@ -125,6 +125,7 @@
   import MessageList from "./MessageList.svelte";
   import DashboardView from "./DashboardView.svelte";
   import { gridShown } from "./lib/dashview.svelte.js";
+  import { showsComposer } from "./lib/dashboard.js";
   import Composer from "./Composer.svelte";
   import TransfersStrip from "./TransfersStrip.svelte";
   import Inspector from "./Inspector.svelte";
@@ -2709,8 +2710,9 @@
               {#if dashObj}
                 <!-- A dashboard channel draws its panels' grid in place of the
                      feed, until this device asks for the timeline (header
-                     toggle). The composer stays: posting follows the
-                     channel's own rule, whichever view is up. -->
+                     toggle). A dashboard takes panels only (the core
+                     refuses messages there), so neither view has a
+                     composer (lib/dashboard.js showsComposer). -->
                 <DashboardView channel={dashObj} />
               {:else}
                 <MessageList onJoinVoice={joinVoice} onDropFiles={(files) => files.forEach((f) => composer?.attachFile(f))} />
@@ -2723,7 +2725,11 @@
                   <button class="ring-btn accept" onclick={() => joinVoice(dmRejoin.ch)}>Join call</button>
                 </div>
               {/if}
-              <Composer bind:this={composer} />
+              {#if showsComposer(activeChannelObj)}
+                <Composer bind:this={composer} />
+              {:else if !dashObj}
+                <p class="dash-readonly" data-testid="dash-readonly">Panels only. Messages are off in a dashboard channel.</p>
+              {/if}
             </div>
           {/if}
           </div>
@@ -4605,5 +4611,14 @@
       flex: 1;
       min-height: 44px;
     }
+  }
+  /* A dashboard's timeline: read only, said once in place of the composer. */
+  .dash-readonly {
+    margin: 0;
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    text-align: center;
   }
 </style>

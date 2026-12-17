@@ -18,17 +18,21 @@ export const isDashboard = (ch) => !!ch && ch.view === DASHBOARD && (ch.type || 
  *  not switched it to the timeline. */
 export const showsGrid = (ch, timeline) => isDashboard(ch) && !timeline;
 
+/** Whether the composer is drawn under a channel. A dashboard channel takes
+ *  panels only (the core refuses a message there, from anyone), so neither
+ *  its grid nor its timeline has one. */
+export const showsComposer = (ch) => !isDashboard(ch);
+
 /** The account value that remembers the timeline toggle for a channel. */
 export const timelineKey = (channelId) => `dash-timeline:${channelId}`;
 
 /** Whether this account manages the guild's channels. */
 export const managesChannels = (guild) => !!guild && (!!guild.isOwner || !!((guild.myPerms || 0) & MANAGE_CHANNELS));
 
-/** Whether "New panel" is offered from the grid itself: where a panel may be
- *  made at all, and by someone whose panel the grid will show. A member
- *  without Manage Channels still makes panels from the composer; theirs sit
- *  in the timeline. */
-export const mayAddToGrid = (args = {}) => mayCreatePanel(args) && managesChannels(args.guild);
+/** Whether "New panel" is offered from the grid itself: wherever a panel
+ *  may be made at all. Every member's panels are on the grid (§11.2), and a
+ *  dashboard has no composer, so the grid is where they are made. */
+export const mayAddToGrid = (args = {}) => mayCreatePanel(args);
 
 /** The layout setting's two choices, in the order shown. */
 export const LAYOUTS = [

@@ -1,6 +1,6 @@
 // dashboard.test.mjs — the dashboard channel's pure half.
 import assert from "node:assert/strict";
-import { isDashboard, showsGrid, timelineKey, managesChannels, mayAddToGrid, hiddenCount, glance, LAYOUTS, DASHBOARD } from "./dashboard.js";
+import { isDashboard, showsGrid, showsComposer, timelineKey, managesChannels, mayAddToGrid, hiddenCount, glance, LAYOUTS, DASHBOARD } from "./dashboard.js";
 
 // Only a text channel draws as a dashboard.
 assert.equal(isDashboard({ id: "c", view: "dashboard" }), true);
@@ -22,6 +22,13 @@ for (const ch of [
 assert.equal(showsGrid({ view: "dashboard" }, false), true);
 assert.equal(showsGrid({ view: "dashboard" }, true), false);
 assert.equal(showsGrid({ view: "" }, false), false);
+// A dashboard channel has no composer, grid or timeline; others do.
+assert.equal(showsComposer({ view: "dashboard" }), false);
+assert.equal(showsComposer({ type: "text", view: "dashboard" }), false);
+assert.equal(showsComposer({ view: "" }), true);
+assert.equal(showsComposer(null), true);
+assert.equal(showsComposer({ type: "voice", view: "dashboard" }), true);
+assert.equal(showsComposer({ type: "thread", parent: "f", view: "dashboard" }), true);
 assert.equal(timelineKey("abc"), "dash-timeline:abc");
 
 // Who is offered a panel from the grid: those whose panels the grid shows.
@@ -31,7 +38,7 @@ assert.equal(managesChannels({ myPerms: 1 << 2 }), true);
 assert.equal(managesChannels({ myPerms: 1 << 1 }), false);
 assert.equal(mayAddToGrid({ guild: { isOwner: true }, channel: ch }), true);
 assert.equal(mayAddToGrid({ guild: { myPerms: 1 << 2 }, channel: ch }), true);
-assert.equal(mayAddToGrid({ guild: { myPerms: 0 }, channel: ch }), false);
+assert.equal(mayAddToGrid({ guild: { myPerms: 0 }, channel: ch }), true);
 assert.equal(mayAddToGrid({ guild: { isOwner: true }, channel: ch, bot: true }), false);
 assert.equal(mayAddToGrid({ guild: { isOwner: true, evicted: true }, channel: ch }), false);
 assert.equal(mayAddToGrid({ guild: { isOwner: true }, channel: { ...ch, readOnly: true } }), false);

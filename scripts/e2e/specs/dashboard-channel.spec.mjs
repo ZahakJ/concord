@@ -24,7 +24,7 @@ async function addFirstItem(page, scope, text) {
   await scope.getByRole("button", { name: text }).waitFor();
 }
 
-test("dashboard: set in Channel settings, panels in the grid, a member's panel only in the timeline, seen by a second member", async ({ world, assert, step, waitFor }) => {
+test("dashboard: set in Channel settings, panels in the grid, a member's panel too, messages refused, seen by a second member", async ({ world, assert, step, waitFor }) => {
   const [maya, brook, atlas] = await world.peers(3, { names: ["Maya", "Brook", "Atlas"] });
   const g = await world.guild({ name: "Workshop", members: [maya, brook, atlas], channels: ["status"] });
   const ch = g.channels.status;
@@ -73,48 +73,41 @@ test("dashboard: set in Channel settings, panels in the grid, a member's panel o
   const anchors = await maya.rpc("ChannelPanels", ch);
   assert.equal(anchors.filter((p) => p.pinned).length, 0, "a panel made on a dashboard was pinned");
 
-  step("a member without Manage Channels makes a panel: timeline only");
+  step("a member without Manage Channels makes a panel: it joins the grid, after the curated two (§11.2)");
   const wish = await brook.rpc("PanelCreate", ch, "Brook wishlist");
   await waitFor(async () => (await maya.rpc("ChannelPanels", ch)).some((p) => p.id === wish), { message: "Brook's panel never arrived" });
-  await sleep(800);
-  assert.equal(await card(dash, "Brook wishlist").count(), 0, "a member's panel is in the grid");
-  assert.equal((await maya.rpc("DashboardPanels", ch)).length, 2, "the core's grid holds more than the two");
+  await card(dash, "Brook wishlist").waitFor();
+  const grid = await maya.rpc("DashboardPanels", ch);
+  assert.equal(grid.length, 3, "the core's grid");
+  assert.equal(grid[2].id, wish, "a member's panel is not after the curated ones");
   await dash.getByRole("button", { name: /in the timeline/ }).waitFor();
 
-  step("the header toggle shows the timeline, with the member's panel inline");
+  step("the header toggle shows the timeline: read only, the older message kept");
   await page.getByRole("radio", { name: "Timeline" }).click();
   await dash.waitFor({ state: "detached" });
   await card(page.locator(".feedwrap"), "Brook wishlist").waitFor();
   await page.locator(".feedwrap").getByText("Where do we track 0.70?").waitFor();
+  await page.getByTestId("dash-readonly").waitFor();
+  assert.equal(await page.locator("form.composer").count(), 0, "a composer under a dashboard's timeline");
   await page.getByRole("radio", { name: "Dashboard" }).click();
   await page.getByTestId("dashboard").waitFor();
 
-  step("a message that lands under the grid is unread until the timeline shows it");
-  await brook.send(ch, "Anyone seen the build?");
-  let late;
-  await waitFor(async () => (late = (await maya.messages(ch)).find((m) => m.content.includes("seen the build"))), { message: "Brook's message never arrived" });
-  await sleep(1200);
-  assert.ok(((await maya.rpc("ReadState"))[ch] || 0) < Date.parse(late.sent), "a message the grid does not draw was marked read");
-  await page.getByRole("radio", { name: "Timeline" }).click();
-  await page.locator(".feedwrap").getByText("Anyone seen the build?").waitFor();
-  await waitFor(async () => ((await maya.rpc("ReadState"))[ch] || 0) >= Date.parse(late.sent), { message: "showing the timeline never marked the channel read" });
-  await page.getByRole("radio", { name: "Dashboard" }).click();
-  await page.getByTestId("dashboard").waitFor();
+  step("a message is refused in a dashboard channel, the owner's too");
+  for (const who of [brook, maya]) {
+    let refused = "";
+    await who.rpc("SendMessage", ch, "Anyone seen the build?", "", "").catch((e) => (refused = String(e?.message || e)));
+    assert.ok(/dashboard channel/.test(refused), `a message was taken: ${refused}`);
+  }
 
-  step("a second member sees the grid");
+  step("a second member sees the grid, everyone's panels, and may add one");
   const b = await atlas.open({ viewport: { width: 1440, height: 900 } });
   await b.openChannel("status", "Workshop");
   const bd = b.page.getByTestId("dashboard");
   await card(bd, "Projects").getByRole("button", { name: "Dashboard channels" }).waitFor();
   await card(bd, "Release 0.70").getByRole("button", { name: "Signed builds" }).waitFor();
-  assert.equal(await card(bd, "Brook wishlist").count(), 0, "the member's panel is in the second member's grid");
-  assert.equal(await bd.getByRole("button", { name: "New panel" }).count(), 0, "a member without Manage Channels is offered New panel in the grid");
-
-  step("what the second member sends shows: the view moves to the timeline");
-  await b.send("Looks good");
-  await bd.waitFor({ state: "detached" });
-  await b.page.locator(".feedwrap").getByText("Looks good").waitFor();
-  assert.equal(await b.page.getByRole("radio", { name: "Timeline" }).getAttribute("aria-checked"), "true");
+  await card(bd, "Brook wishlist").waitFor();
+  assert.ok((await bd.getByRole("button", { name: "New panel" }).count()) > 0, "a member is not offered New panel in the grid");
+  assert.equal(await b.page.locator("form.composer").count(), 0, "a composer under the grid");
 });
 
 test("dashboard: on a phone, one column of panel rows that open their sheets", async ({ world, assert, step, waitFor }) => {

@@ -32,6 +32,9 @@ func TestConfigWidgetsGolden(t *testing.T) {
 		{`{"w":[{"id":"a","t":"num","src":[0,15]},{"id":"b","t":"num","src":[33,16]},{"id":"c","t":"num","src":[-1,16]},{"id":"d","t":"num","src":[0,65536]},{"id":"e","t":"num","src":[0,16,17]},{"id":"f","t":"num","src":[32,65535]}]}`, "f"},
 		// The type must be kind-shaped.
 		{`{"w":[{"id":"a","t":"Num","src":[0,16]},{"id":"b","t":"","src":[0,16]}]}`, ""},
+		// viz is advisory: kept on a table as bar or share, read as absent
+		// anywhere else; the widget stands either way.
+		{`{"w":[{"id":"a","t":"table","src":[0,16],"viz":"bar"},{"id":"b","t":"table","src":[0,17],"viz":"pie"},{"id":"c","t":"num","src":[0,18],"viz":"bar"},{"id":"d","t":"table","src":[0,19],"viz":7}]}`, "a,b,c,d"},
 		// An allow list beside it is read as before.
 		{`{"allow":[{"a":"` + k1 + `","n":8,"feed":true}],"w":[{"id":"a","t":"gauge","src":[1,16]}]}`, "a"},
 	}
@@ -251,5 +254,81 @@ func TestRenderWidgets(t *testing.T) {
 	v = Render(tPanel, env, cells[2:])
 	if len(v.Widgets) != 0 || len(v.Unknown) != 0 {
 		t.Errorf("without a config: %d widgets, %d unknown", len(v.Widgets), len(v.Unknown))
+	}
+}
+
+// viz (§11.1): what is kept, and a table cell read as [label, value] rows.
+func TestPairs(t *testing.T) {
+	c, err := ParseConfig([]byte(`{"w":[{"id":"a","t":"table","src":[0,16],"viz":"bar"},{"id":"b","t":"table","src":[0,17],"viz":"share"},{"id":"c","t":"table","src":[0,18],"viz":"pie"},{"id":"d","t":"num","src":[0,19],"viz":"bar"},{"id":"e","t":"table","src":[0,20],"viz":null}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var viz []string
+	for _, w := range c.W {
+		viz = append(viz, w.Viz)
+	}
+	if got := strings.Join(viz, ","); got != "bar,share,,," {
+		t.Fatalf("viz %q", got)
+	}
+	rows := func(n int) string {
+		var r []string
+		for i := 0; i < n; i++ {
+			r = append(r, fmt.Sprintf(`["r%d",%d]`, i, i))
+		}
+		return `{"rows":[` + strings.Join(r, ",") + `]}`
+	}
+	good := map[string][]Pair{
+		`{"rows":[["v0.9.1",12],["v0.9.2",7.5]]}`:                 {{"v0.9.1", 12}, {"v0.9.2", 7.5}},
+		`{"rows":[[2026,0],["no word",1e15]],"extra":{"x":1}}`:    {{"2026", 0}, {"no word", 1e15}},
+		`{"rows":[["a",1],["a",2]]}`:                              {{"a", 1}, {"a", 2}},
+		`{"rows":[["<b>` + strings.Repeat("x", 40) + `</b>",3]]}`: {{"<b>" + strings.Repeat("x", 21), 3}},
+	}
+	for body, want := range good {
+		got, ok := ParsePairs([]byte(body))
+		if !ok || len(got) != len(want) {
+			t.Errorf("%s: %v %v", body, got, ok)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s: row %d %+v, want %+v", body, i, got[i], want[i])
+			}
+		}
+	}
+	if p, ok := ParsePairs([]byte(rows(20))); !ok || len(p) != 20 {
+		t.Errorf("20 rows: %d %v", len(p), ok)
+	}
+	for _, body := range []string{
+		``, `null`, `[]`, `{}`, `{"rows":[]}`, `{"rows":{}}`, rows(21),
+		`{"rows":[["a"]]}`, `{"rows":[["a",1,2]]}`, `{"rows":[[null,1]]}`, `{"rows":[[true,1]]}`,
+		`{"rows":[["",1]]}`, `{"rows":[["\u200b",1]]}`, `{"rows":[["a",-1]]}`, `{"rows":[["a",1.0000001e15]]}`,
+		`{"rows":[["a",1e999]]}`, `{"rows":[["a",null]]}`, `{"rows":[["a","1"]]}`, `{"rows":[["a",1]]} {}`,
+		`{"rows":[["a",1]]}` + strings.Repeat(" ", MaxOtherBody),
+	} {
+		if p, ok := ParsePairs([]byte(body)); ok {
+			t.Errorf("%.60s: read as %v", body, p)
+		}
+	}
+
+	// Rendering: pairs ride beside the table when the widget asks for them
+	// and every row is one; otherwise the widget is the table it is.
+	owner := keyFrom(95)
+	cells := []Cell{
+		signed(owner, 0, 1, KindConfig, `{"title":"Taste","w":[{"id":"bar","t":"table","src":[0,16],"viz":"bar"},{"id":"plain","t":"table","src":[0,16]},{"id":"mixed","t":"table","src":[0,17],"viz":"share"}]}`),
+		signed(owner, 16, 1, KindTable, `{"rows":[["liked",14],["hated",2]]}`),
+		signed(owner, 17, 1, KindTable, `{"rows":[["api","ok","12 ms"]]}`),
+	}
+	v := Render(tPanel, ViewEnv{Owner: pub(owner)}, cells)
+	if len(v.Widgets) != 3 {
+		t.Fatalf("%d widgets", len(v.Widgets))
+	}
+	if w := v.Widgets[0]; w.State != "ok" || len(w.Pairs) != 2 || w.Pairs[0] != (Pair{"liked", 14}) || w.Table == nil {
+		t.Errorf("bar %+v", w)
+	}
+	if w := v.Widgets[1]; w.State != "ok" || w.Pairs != nil {
+		t.Errorf("a plain table read pairs: %+v", w)
+	}
+	if w := v.Widgets[2]; w.State != "ok" || w.Pairs != nil || len(w.Table.Rows) != 1 {
+		t.Errorf("a share over a body of other rows is its table: %+v", w)
 	}
 }

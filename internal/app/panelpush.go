@@ -345,6 +345,7 @@ type PanelWidgetInfo struct {
 	Gauge     *panel.Gauge    `json:"gauge,omitempty"`
 	Series    *panel.Series   `json:"series,omitempty"`
 	Table     *panel.Table    `json:"table,omitempty"`
+	Pairs     []panel.Pair    `json:"pairs,omitempty"` // a table drawn as bars or a share (§11.1)
 	Items     []PanelItemInfo `json:"items,omitempty"`
 }
 
@@ -352,7 +353,7 @@ func widgetInfos(ws []panel.WidgetView, self []byte, now int64, item func(panel.
 	out := make([]PanelWidgetInfo, 0, len(ws))
 	for _, w := range ws {
 		wi := PanelWidgetInfo{W: w.W, State: w.State, Slot: int(w.Slot), Level: w.Level,
-			Num: w.Num, Gauge: w.Gauge, Series: w.Series, Table: w.Table}
+			Num: w.Num, Gauge: w.Gauge, Series: w.Series, Table: w.Table, Pairs: w.Pairs}
 		if len(w.Author) > 0 {
 			wi.Author = base64.StdEncoding.EncodeToString(w.Author)
 			wi.AuthorFpr = identity.FingerprintOf(w.Author)

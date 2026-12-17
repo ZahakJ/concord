@@ -151,17 +151,20 @@ type View struct {
 //	"bad"    the body does not parse as the widget's kind
 //	"new"    a widget type this build does not draw
 type WidgetView struct {
-	W      Widget     `json:"w"`
-	Author []byte     `json:"author,omitempty"`
-	Slot   uint16     `json:"slot,omitempty"`
-	State  string     `json:"state"`
-	At     int64      `json:"at,omitempty"`
-	Level  string     `json:"level,omitempty"`
-	Num    *Num       `json:"num,omitempty"`
-	Gauge  *Gauge     `json:"gauge,omitempty"`
-	Series *Series    `json:"series,omitempty"`
-	Table  *Table     `json:"table,omitempty"`
-	Items  []ItemView `json:"items,omitempty"`
+	W      Widget  `json:"w"`
+	Author []byte  `json:"author,omitempty"`
+	Slot   uint16  `json:"slot,omitempty"`
+	State  string  `json:"state"`
+	At     int64   `json:"at,omitempty"`
+	Level  string  `json:"level,omitempty"`
+	Num    *Num    `json:"num,omitempty"`
+	Gauge  *Gauge  `json:"gauge,omitempty"`
+	Series *Series `json:"series,omitempty"`
+	Table  *Table  `json:"table,omitempty"`
+	// Pairs is a table widget's cell read as [label, value] rows, when the
+	// widget draws as bars or a share and every row is one (§11.1).
+	Pairs []Pair     `json:"pairs,omitempty"`
+	Items []ItemView `json:"items,omitempty"`
 }
 
 // Writer is one listed author, as the config names it.
@@ -383,6 +386,11 @@ func widgetView(w Widget, cfg *Config, owner []byte, items []ItemView, held func
 		}
 	case Table:
 		wv.Table = &d
+		if w.Viz != "" {
+			if p, ok := ParsePairs(c.Body); ok {
+				wv.Pairs = p
+			}
+		}
 	}
 	return wv
 }

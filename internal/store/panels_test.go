@@ -348,3 +348,58 @@ func TestPanelsWithCellsDoesNotScanMessages(t *testing.T) {
 		t.Fatalf("the query reads the messages table through:\n%s", plan)
 	}
 }
+
+// PanelsWithCellsPerAuthor keeps at most perAuthor anchors of each sender,
+// takes every author's newest before anyone's second within the limit, and
+// skips deleted anchors.
+func TestPanelsWithCellsPerAuthor(t *testing.T) {
+	s, _ := openTestStore(t)
+	base := time.Now().Add(-time.Hour)
+	mk := func(sender string, at time.Duration) string {
+		m, _ := domain.NewMessage(pChan, []byte(sender), "x panel — update Concord to see it live.\n"+panel.Marker)
+		m.Sent = base.Add(at)
+		if _, err := s.SaveMessage(m); err != nil {
+			t.Fatal(err)
+		}
+		c := pCell(pKey(1), m.ID, 16, 1, `{"t":"x"}`)
+		if ok, err := s.PutPanelCell(c, nil, beatsIn(c)); err != nil || !ok {
+			t.Fatalf("put: %v %v", ok, err)
+		}
+		return m.ID
+	}
+	curator := mk("curator", 0) // the oldest anchor of all
+	var flood []string
+	for i := 0; i < 5; i++ {
+		flood = append(flood, mk("flooder", time.Duration(i+1)*time.Minute))
+	}
+	other := mk("other", 30*time.Minute)
+	ids, err := s.PanelsWithCellsPerAuthor(pChan, 3, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, id := range ids {
+		got[id] = true
+	}
+	if len(ids) != 5 || !got[curator] || !got[other] || got[flood[0]] || got[flood[1]] || !got[flood[4]] {
+		t.Fatalf("per author: %v", ids)
+	}
+	// A limit of 3 holds each author's newest, the oldest curator's too.
+	ids, _ = s.PanelsWithCellsPerAuthor(pChan, 3, 3)
+	got = map[string]bool{}
+	for _, id := range ids {
+		got[id] = true
+	}
+	if len(ids) != 3 || !got[curator] || !got[other] || !got[flood[4]] {
+		t.Fatalf("limit 3: %v", ids)
+	}
+	if _, _, err := s.MarkDeleted(other, []byte("other"), false); err != nil {
+		t.Fatal(err)
+	}
+	ids, _ = s.PanelsWithCellsPerAuthor(pChan, 3, 64)
+	for _, id := range ids {
+		if id == other {
+			t.Fatal("a deleted anchor was read")
+		}
+	}
+}

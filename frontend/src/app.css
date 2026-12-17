@@ -60,6 +60,13 @@
      white dot, then a black one in light. Its own token so --ok stays ink.
      Clears 3:1 on bg-0 to bg-3 in every pack (themepacks.test.mjs). */
   --presence-on: #3FB46A;
+  /* Chart hues for a share's parts and a bar (CHANNEL-PANELS.md §11.1):
+     fixed per ground, checked for colour-vision deficiency on every pair,
+     not the accent (which users and packs change). The fourth part is
+     --text-muted. Text never wears them. */
+  --chart-1: #19b3a3;
+  --chart-2: #8a6cf6;
+  --chart-3: #c48a2a;
   --warn: #FFB23F; /* kit: Dark.signal */
   --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
   /* --accent-fg's contract, applied to the status fills: the ink that survives
@@ -504,6 +511,9 @@
    still wins over it as before. themepacks.test.mjs measures every field in
    every pack under both themes. */
 :root[data-theme="light"]:where([data-ground="light"]) {
+  --chart-1: #00897b;
+  --chart-2: #6a4fd0;
+  --chart-3: #b86e0a;
   --bg-0: #ECE9E2; /* kit: Light.sunk */
   --bg-1: #F5F3EE; /* kit: Light.bg */
   --bg-2: #FFFFFF; /* kit: Light.raised */

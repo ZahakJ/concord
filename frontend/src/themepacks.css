@@ -97,6 +97,7 @@
 /* More curated palettes — flat/opaque (zero runtime cost), each a cohesive
    color story that flows through every surface via the --bg/--text tokens. */
 :root[data-theme-pack="nord"] {
+  --chart-2: #a496f8; /* the violet clears 3:1 on Nord's raised ground (§11.1) */
   --bg-0: #22272f;
   --bg-1: #2e3440;
   --bg-2: #3b4252;
@@ -284,6 +285,9 @@
      theme — it doubles as name/link text and needs the contrast. */
   --accent-hover: color-mix(in srgb, var(--accent) 78%, black);
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --chart-1: #00897b; /* the light ground's chart hues (app.css, §11.1) */
+  --chart-2: #6a4fd0;
+  --chart-3: #b86e0a;
   --danger: #c93a41;
   --ok: #2b8446;
   --presence-on: #1E7A3F; /* the online dot: --ok is a shade too light on bg-0 */

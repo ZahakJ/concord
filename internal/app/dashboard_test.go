@@ -77,38 +77,45 @@ func TestSanitizeChannelView(t *testing.T) {
 // The grid rule: only panels whose author holds Manage Channels, by ord,
 // then Sent, then id.
 func TestDashboardSelect(t *testing.T) {
-	admins := map[string]bool{"owner": true, "mod": true}
-	manages := func(f string) bool { return admins[f] }
-	cand := func(id, owner string, ord, sent int64) dashCandidate {
-		return dashCandidate{info: PanelInfo{ID: id, Sent: sent}, owner: owner, ord: ord}
+	cur := func(id, owner string, ord, sent int64) dashCandidate {
+		return dashCandidate{id: id, owner: owner, ord: ord, sent: sent, curate: true}
 	}
+	mem := func(id, owner string, ord, sent int64) dashCandidate {
+		return dashCandidate{id: id, owner: owner, ord: ord, sent: sent}
+	}
+	join := func(ids []string) string { return strings.Join(ids, ",") }
 	got := dashboardSelect([]dashCandidate{
-		cand("incidents", "owner", 0, 300),
-		cand("member-wish", "member", -5, 100),
-		cand("release", "mod", 0, 200),
-		cand("projects", "owner", 0, 100),
-		cand("pinned-first", "owner", -1, 900),
-		cand("tie-b", "owner", 7, 50),
-		cand("tie-a", "mod", 7, 50),
-	}, manages)
-	var ids []string
-	for _, p := range got {
-		ids = append(ids, p.ID)
+		cur("incidents", "owner", 0, 300),
+		mem("wish", "zed", -5, 100),
+		cur("release", "mod", 0, 200),
+		cur("projects", "owner", 0, 100),
+		cur("first", "owner", -1, 900),
+		cur("tie-b", "owner", 7, 50),
+		cur("tie-a", "mod", 7, 50),
+	}, 64)
+	// The curated block by ord, Sent, id; a member's ord of -5 does not
+	// put their panel ahead of it.
+	if want := "first,projects,release,incidents,tie-a,tie-b,wish"; join(got) != want {
+		t.Fatalf("grid %v, want %s", got, want)
 	}
-	want := "pinned-first,projects,release,incidents,tie-a,tie-b"
-	if strings.Join(ids, ",") != want {
-		t.Fatalf("grid %v, want %s", ids, want)
+
+	// Members: their newest three, one of each author per round, authors by
+	// fingerprint; a backdated panel orders only its own author's.
+	got = dashboardSelect([]dashCandidate{
+		mem("b1", "bob", 0, 10), mem("b2", "bob", 0, 20), mem("b3", "bob", 0, 30), mem("b4", "bob", 0, 40), mem("b5", "bob", 0, -1e18),
+		mem("a1", "amy", 0, 1e18),
+		mem("c1", "cat", 0, 5), mem("c2", "cat", 0, 6),
+		cur("top", "owner", 0, 1e18),
+	}, 64)
+	if want := "top,a1,b2,c1,b3,c2,b4"; join(got) != want {
+		t.Fatalf("members' block %v, want %s", got, want)
 	}
-	// Losing the right takes a panel out; nothing else moves.
-	delete(admins, "mod")
-	ids = nil
-	for _, p := range dashboardSelect([]dashCandidate{cand("a", "owner", 0, 1), cand("b", "mod", 0, 2), cand("c", "owner", 0, 3)}, manages) {
-		ids = append(ids, p.ID)
+	// The cap cuts the members' block, never the curated one.
+	got = dashboardSelect([]dashCandidate{mem("m1", "amy", 0, 1), mem("m2", "bob", 0, 1), cur("c1", "owner", 0, 9), cur("c2", "owner", 0, 10)}, 3)
+	if want := "c1,c2,m1"; join(got) != want {
+		t.Fatalf("capped %v, want %s", got, want)
 	}
-	if strings.Join(ids, ",") != "a,c" {
-		t.Fatalf("after the role went: %v", ids)
-	}
-	if out := dashboardSelect(nil, manages); len(out) != 0 {
+	if out := dashboardSelect(nil, 64); len(out) != 0 {
 		t.Fatalf("no panels: %v", out)
 	}
 }
@@ -188,13 +195,14 @@ func TestDashboardChannel(t *testing.T) {
 	}
 	all := func(s *Service) int { ps, _ := s.ChannelPanels(ch); return len(ps) }
 	want := projects + "," + release
+	// Every member's panel is on the grid (§11.2), after the curated block.
 	for _, s := range svcs {
 		s := s
-		waitUntil(t, 30*time.Second, func() bool { return all(s) == 3 && ids(s) == want }, "the grid never settled on the owner's two panels")
+		waitUntil(t, 30*time.Second, func() bool { return all(s) == 3 && ids(s) == want+","+wish }, "the grid never settled on the owner's two panels and the member's")
 	}
 
-	// Given Manage Channels, the member's panel joins the grid, after the
-	// owner's, by Sent.
+	// Given Manage Channels, the member's panel joins the curated block,
+	// after the owner's, by Sent.
 	role, err := owner.UpsertRole(gid, "", "Curator", "#3366cc", PermManageChannels, 3)
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +215,12 @@ func TestDashboardChannel(t *testing.T) {
 	if err := owner.AssignRole(gid, a.id.Fingerprint(), role, false); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 30*time.Second, func() bool { return ids(b) == want }, "the panel stayed after its author lost the role")
+	waitUntil(t, 30*time.Second, func() bool { return ids(b) == want+","+wish }, "the panel did not go back to the members' block when its author lost the role")
+	// A muted member's panels leave the grid.
+	if err := owner.MuteMember(gid, a.id.Fingerprint(), 10, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 30*time.Second, func() bool { return ids(b) == want }, "a muted member's panel stayed on the grid")
 
 	// Back to the timeline, for everyone.
 	if err := owner.SetChannelView(gid, ch, ""); err != nil {
@@ -297,8 +310,9 @@ func TestDashboardHoldsAgainstMembers(t *testing.T) {
 			t.Fatal("the capped list still holds the owner's panel: the test proves nothing")
 		}
 	}
-	if got := ids(a); got != projects {
-		t.Fatalf("a member's panels pushed the owner's out of the grid: %q", got)
+	// The owner's panel leads, and the member has their newest three.
+	if got := ids(a); !strings.HasPrefix(got, projects+",") || strings.Count(got, ",") != dashboardPerMember {
+		t.Fatalf("a member's panels pushed the owner's out of the grid, or past their three: %q", got)
 	}
 
 	// A sync answer from the member names a channel the owner has not seen,

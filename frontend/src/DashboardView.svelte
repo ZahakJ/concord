@@ -13,7 +13,7 @@
   import { api, on } from "./lib/api.js";
   import { S, activeGuild, memberByFpr } from "./lib/state.svelte.js";
   import { isPanelAnchor } from "./lib/panels.js";
-  import { mayAddToGrid, managesChannels, hiddenCount, glance } from "./lib/dashboard.js";
+  import { mayAddToGrid, hiddenCount, glance } from "./lib/dashboard.js";
   import { setTimeline } from "./lib/dashview.svelte.js";
   import { mirrorOnlyNote } from "./lib/bridgechip.js";
   import PanelCard from "./PanelCard.svelte";
@@ -155,7 +155,6 @@
   });
 
   const g = $derived(activeGuild());
-  const manager = $derived(managesChannels(g));
   const canAdd = $derived(
     mayAddToGrid({
       guild: g,
@@ -190,10 +189,10 @@
     <div class="empty-wrap">
       <EmptyState
         icon="dashboard"
-        headline={manager ? `Start the #${channel?.name} dashboard` : "Nothing on this dashboard yet"}
-        sub={manager
+        headline={canAdd ? `Start the #${channel?.name} dashboard` : "Nothing on this dashboard yet"}
+        sub={canAdd
           ? "Add a panel for each project, release or incident. They sit here side by side, and every change shows for everyone as it is made."
-          : "Panels from people who manage this channel appear here. Messages and other panels are in the timeline."}
+          : "Panels people add to this channel appear here."}
       >
         {#snippet actions()}
           {#if canAdd}

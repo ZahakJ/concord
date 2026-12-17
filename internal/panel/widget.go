@@ -56,6 +56,8 @@ const (
 	maxNumStatus    = 24
 	maxDecimals     = 6
 	maxInterval     = 86400 // seconds
+	maxPairLabel    = 24
+	MaxPairValue    = 1e15
 )
 
 // Widget is one entry of the config's "w" list, as this build reads it.
@@ -89,7 +91,16 @@ type Widget struct {
 	Iv    int       `json:"iv,omitempty"`
 	Cols  []string  `json:"cols,omitempty"`
 	Group string    `json:"group,omitempty"`
+	// Viz draws a table of [label, value] rows as bars or as a share of a
+	// whole (§11.1). Advisory: an older build reads the widget as a table.
+	Viz string `json:"viz,omitempty"`
 }
+
+// Ways of drawing a table widget (§11.1).
+const (
+	VizBar   = "bar"
+	VizShare = "share"
+)
 
 // Known reports whether this build draws the widget's type.
 func (w Widget) Known() bool {
@@ -230,6 +241,10 @@ func parseWidget(e json.RawMessage) (Widget, bool) {
 	}
 	if get("group", &group) && (group == "status" || group == "release") {
 		w.Group = group
+	}
+	var viz string
+	if w.T == WidgetTable && get("viz", &viz) && (viz == VizBar || viz == VizShare) {
+		w.Viz = viz
 	}
 	return w, true
 }
@@ -408,6 +423,54 @@ func ParseTable(body []byte) (Table, bool) {
 		t.Rows = append(t.Rows, row)
 	}
 	return t, true
+}
+
+// Pair is one row of a table drawn as bars or a share (§11.1): a label and a
+// value from 0 to 1e15.
+type Pair struct {
+	L string  `json:"l"`
+	V float64 `json:"v"`
+}
+
+// ParsePairs reads a table body as [label, value] rows: each row exactly two
+// cells, the label a string or a number that cleans to text of at most 24
+// characters, the value a finite number from 0 to 1e15; at least one row and
+// at most the table's 20. False when the body is not that; the same body may
+// still be a table.
+func ParsePairs(body []byte) ([]Pair, bool) {
+	raw, ok := strictObject(body)
+	if !ok {
+		return nil, false
+	}
+	var rows [][]json.RawMessage
+	if x, ok := raw["rows"]; !ok || json.Unmarshal(x, &rows) != nil || len(rows) == 0 || len(rows) > MaxTableRows {
+		return nil, false
+	}
+	out := make([]Pair, 0, len(rows))
+	for _, r := range rows {
+		if len(r) != 2 {
+			return nil, false
+		}
+		var label string
+		var lf float64
+		switch {
+		case json.Unmarshal(r[0], &label) == nil:
+		case string(r[0]) != "null" && json.Unmarshal(r[0], &lf) == nil && finite(lf):
+			label = strconv.FormatFloat(lf, 'g', -1, 64)
+		default:
+			return nil, false
+		}
+		label = Clean(label, maxPairLabel)
+		if label == "" {
+			return nil, false
+		}
+		var v float64
+		if string(r[1]) == "null" || json.Unmarshal(r[1], &v) != nil || !finite(v) || v < 0 || v > MaxPairValue {
+			return nil, false
+		}
+		out = append(out, Pair{L: label, V: v})
+	}
+	return out, true
 }
 
 // ParseData reads a data cell's body by its kind: a Num, Gauge, Series or

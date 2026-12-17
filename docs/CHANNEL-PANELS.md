@@ -756,6 +756,164 @@ The bot-facing `PanelPush` accepts either a whole window or
 `{"append": [t, v]}`; in the second form the bot's own core keeps the window
 and sends the whole of it, so receivers never splice.
 
+### 11.1 Addendum: `bar` and `share` (revised after two critiques)
+
+**Problem.** The owner's dashboard holds counts by name, not by time: ships
+per release, and how he took the last changes (liked, hated, redone, no
+word). Today those go in a table, which gives the numbers but not their
+proportion, and "how much of the whole" is the question he asks of it.
+
+**A way of drawing a table, not a new type.** A `table` widget takes an
+advisory field `viz`, `"bar"` or `"share"`, and reads its `table` cell as
+usual: `{"rows": [["v0.9.1", 12], ["v0.9.2", 7]]}`. When every row is a
+label and a value, it is drawn as bars or as a share; otherwise it is drawn
+as the table it is. An older build reads `viz` as an advisory field it does
+not know, which it ignores (As built, phase 2), and draws the same cell as a
+table of labels and numbers. No cell kind, no binding and no lane changes.
+
+```json
+{"id":"ships","t":"table","viz":"bar","title":"Ships per release","src":[0,20]}
+{"id":"taste","t":"table","viz":"share","title":"How changes landed","src":[0,21]}
+```
+
+*The body.* A row is exactly two cells. The label is a string or a number
+(drawn as text), cleaned and cut to 24 characters, as a table cell is cut to
+40; a label that cleans to nothing is not a label. The value is a finite
+number from 0 to 1e15. Up to the table's 20 rows. A body that does not meet
+this still parses as a table and is drawn as one; a body that is not a table
+is "bad", as today. Every body is first bounded by the 4 KiB `MaxOtherBody`;
+labels sent as `\u` escapes can pass it, and the push is refused as bad
+data. Rows are drawn by index, so two equal labels are two rows.
+
+*Drawing.* `bar`: one horizontal bar per row in the order sent, the label
+on the left and the value as text on the right; its length is the value
+over the largest (or over `max`, when larger). A value above 0 draws at
+least 2 px; 0 draws none. At most 12 bars, then "n more", as the list
+widget does; rows are 22 px, so the tile is at most about 290 px tall, and
+its height is its content's, like a table. `share`: one stacked bar across
+the tile, parts in the order sent, a 2 px gap between drawn parts, and a
+legend of every part: swatch, label, value and percentage. Up to four rows
+are four parts; past four, the first three are drawn and the rest are
+summed into "Other". A part above 0 draws at least 2 px and reads "<1%"
+under one percent; a part of 0 keeps its legend line and draws nothing.
+When every value is 0 the bar is an empty track that says "Nothing counted
+yet". Both are SVG rects and text, at most 12 rects, redrawn only on a push,
+with no animation: lighter than the 240-point series a phone already draws.
+
+*Colour.* New tokens `--chart-1` to `--chart-3`, fixed per ground and not
+taken from `--accent` (which the user and every pack change) or the stage's
+aurora tokens: dark `#19b3a3`, `#8a6cf6`, `#c48a2a`; light `#00897b`,
+`#6a4fd0`, `#b86e0a`. The fourth part and "Other" are `--text-muted`, which
+every pack tunes to read on its own ground. Checked with an OKLab
+colour-vision validator on every pair: worst ΔE 14.2 dark and 11.5 light;
+every hue clears 3:1 on the `--bg-2` of the default theme and of every pack
+(lowest: 3.36 on Nord, 3.60 on Paper), except the violet on Nord (2.66),
+which Nord overrides with `#a496f8` (3.98). A fifth colour could not be kept
+apart, hence three hues and a neutral. The gold is near the light packs'
+`--warn`; a share has no thresholds, so no warn mark is ever drawn in the
+same tile, and every part is named beside its number. A bar is `--chart-1`.
+
+*Not building it.* A series is indexed by evenly spaced time: categories
+would need invented timestamps and lose their names. A table already shows
+the numbers; `bar` is the smaller gain over it (lengths beside the numbers),
+`share` the larger (proportion at a glance). Both together are one parser
+and one advisory field, and an older build loses nothing.
+
+*Prior art and threat.* Grafana's bar gauge and pie and Datadog's top list
+draw these shapes; we take the horizontal bar and a stacked bar over a pie,
+whose angles read worse than lengths. A hostile writer of the register
+sends what a table cell already allows, drawn as text and lengths. It
+cannot pick colours or reach the network. Nothing is fetched.
+
+**As built (§11.1).** `Widget.Viz` (kept only on a table, as `bar` or
+`share`), `panel.ParsePairs`, `WidgetView.Pairs` and `PanelWidgetInfo.pairs`;
+the drawing in `WidgetTile.svelte` with `vizOf`, `barRows`, `shareParts` and
+`shareSegments` in `lib/widgets.js`; `--chart-1..3` in `app.css` (light in
+both light blocks) and Nord's `--chart-2`. Tests: `TestConfigWidgetsGolden`
+(the viz cases), `TestPairs`, `lib/widgets.test.mjs`, and
+`dash-charts.spec.mjs` end to end.
+
+### 11.2 Addendum: every member's panels on the grid (revised after its critique)
+
+**Problem.** The owner wants to open a dashboard and see the stats everyone
+adds. Until now the grid showed only panels whose author holds Manage
+Channels; a member's panel sat in the timeline, which nobody reads on a
+dashboard.
+
+**Rule.** A dashboard channel takes panels only: plain messages are refused
+on send and dropped on receive, live and by sync, for everyone (the
+post-lock, a fix shipped with this). Every row in it is a panel anchor of
+the shape `PanelCreate` writes, and
+the grid shows the panels of every author who may post there now: a member
+of the guild, not banned, removed or muted, with the channel's send right.
+It is drawn in two blocks:
+
+- *Curated:* the panels of authors who hold Manage Channels now, by the
+  config's `ord`, then time, then id, as before.
+- *Members:* each other author's 3 newest panels, dealt round-robin: one
+  panel of each author per round, authors in fingerprint order, an author's
+  panels oldest first. A member's `ord` is not read, and the time, which the
+  sender chooses, orders only that author's own panels, so backdating gains
+  nothing over anyone else. Twenty members take the first twenty places of
+  the block one each before anyone has a second.
+
+The grid's cap (`MaxPanelsSync`, 64) is applied after this order, so
+members cannot push the curated block out. What is read is bounded per
+author too: the newest 64 anchors of each author, at most 1024 in all, so a
+flood from one account cannot crowd anyone else's anchors out of the scan.
+The selection is made from the anchors before any panel is folded, so a
+draw folds at most 64. Panel sync in a dashboard channel exchanges the
+grid's selection, not the channel's newest 64, so members' panels cannot
+starve the curated ones of their cells; a member's fourth panel has no
+cells on devices that did not see it written, and it is not drawn.
+
+**Removal.** As for any message: the author deletes their anchor, a
+moderator with Manage Messages deletes anyone's, and the panel and its
+cells go everywhere (§2). The owner's words were "moderators can still
+remove panels"; a separate "off the grid" hide for Manage Channels is not
+built. An author who loses the right to post, or is muted, leaves the grid
+at the next draw.
+
+**Threat and limits.** A member shows at most three panels of their own
+words and numbers, each drawn as text under its own title, and the caps and
+push budget of §8 bound their cost. Sockpuppets need guild membership, which
+the guild's own invite rules bound; a marked bot is an author of its own,
+not counted against the member who runs it, since the core does not record
+who that is. An older build still shows only the curated block in its grid,
+a difference of display, not of data.
+
+**Not building it.** Members' panels would stay behind a read-only timeline
+toggle, and the owner's request would not be met.
+
+**As built (§11.2 and the post-lock).** `internal/app/dashlock.go`
+(`dashboardRefuses`, `channelIsDashboard`, checked in `sendCoreWith`,
+`deliverMessageAs`, the history lane and `eventPostRefused`);
+`dashboardSelect` and `dashboardIDs` in `dashboard.go`;
+`Store.PanelsWithCellsPerAuthor`; `panelSyncIDs`. After the review: a
+posted row in a dashboard must be an anchor of exactly the shape
+`PanelCreate` writes (a one-line title of at most 60 characters with no @,
+then the fixed tail and the marker, no reply), not merely text ending in the
+marker, and an edit must leave one; the history lane no longer lets a held
+row be overwritten by a body the live lane refuses; the scan's limit takes
+every author's newest before anyone's second, so no crowd of newer authors
+pushes a curator's anchor out; panel sync in a dashboard sends the grid's
+selection and then fills to 64 with the newest others, so a bot's fourth
+panel still syncs while there is room, and pruning walks the same set; a
+scheduled message for a channel that became a dashboard is dropped, not
+retried. Left as known limits: the members' block orders authors by
+fingerprint, so a ground key prefix sorts first and, past 64 panels in all,
+the highest fingerprints are cut (no roster order is signed to use instead);
+and the grid's selection reads each candidate anchor from the store, up to
+1,024, on every draw and sync pass of a dashboard channel. The page has no composer
+in a dashboard channel (`showsComposer`), its timeline says it is read only,
+and "New panel" is offered to every member who may post. Tests:
+`TestDashboardRefuses`, `TestDashboardPostLock` (send refused for the owner
+and a member, a forgetful peer's message dropped by every receiver, an
+anchor turned to text refused, panels and pushes through, an older row
+kept), `TestDashboardSelect`, `TestDashboardChannel`,
+`TestDashboardHoldsAgainstMembers`, `lib/dashboard.test.mjs`, and
+`dash-charts.spec.mjs`.
+
 ---
 
 ## 12. Feeds and the dashboard channel (phase 3)
@@ -845,10 +1003,12 @@ and ignorable. It is not a new channel type, because older builds do not accept
 a type they do not know; with a field, they see a text channel holding one
 readable line per panel.
 
-In dashboard view the channel's body is a grid of every panel anchor in it
-whose author holds Manage Channels now, ordered by the config's `ord`, then
-`Sent`. Other messages are not drawn in the grid; a toggle shows the plain
-timeline. Who may post there is the channel's existing send rule.
+In dashboard view the channel's body is a grid of its panels: the curated
+block of authors who hold Manage Channels, then every other member's newest
+three (§11.2, which replaced the managers-only rule). A dashboard channel
+takes panels only: messages are refused on send and dropped on receive, for
+everyone, and a toggle shows the timeline read-only, with no composer. Who
+may make a panel there is the channel's existing send rule.
 
 The view is set under Manage Channels on its own guild-meta type,
 `channel_view`, carrying the value in `chView`, and logged as a signed
@@ -860,18 +1020,16 @@ carries a view; on any other the field is dropped where records arrive
 own and 0 when malformed; no control writes it yet.
 
 The toggle between grid and timeline is the device's, remembered per
-channel. A jump to a message in the channel, and a message sent from the
-grid, switch it to the timeline, so nothing sent or sought is hidden. On a
+channel. A jump to a message in the channel switches it to the timeline, so
+nothing sought is hidden. On a
 phone the grid is one column; each panel's row opens its sheet and lists the
 items in motion beneath it.
 
 A channel's view arrives only by the live frame or the signed log. History
 sync clears the field on a channel it serves, so a member who may not manage
-the channel cannot hand a newcomer a dashboard. The grid's author rule runs
-over up to 1,024 of the channel's panels before the 64-panel cap, so members
-cannot push the managers' panels out by posting many of their own. Panel sync
-still serves the newest 64 panels per channel, so a device offline through
-such a flood can miss the managers' cells until it next syncs them.
+the channel cannot hand a newcomer a dashboard. The grid reads up to 1,024
+of the channel's panels, at most 64 of one author, before the 64-panel cap,
+and panel sync in a dashboard exchanges the grid's own selection (§11.2).
 
 ---
 

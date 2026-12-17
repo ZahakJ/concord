@@ -717,10 +717,15 @@ export class App {
       await this.page.locator(".locked-strip").first().waitFor({ timeout: 15000 });
       return this;
     }
-    await waitFor(async () => (await this.composer().getAttribute("placeholder"))?.includes(name), {
-      timeout: 15000,
-      message: `the composer to target #${name}`,
-    });
+    // A dashboard channel has no composer (it takes panels only): its grid,
+    // or its read-only timeline, is what says it opened.
+    const dash = this.page.locator('[data-testid="dashboard"], [data-testid="dash-readonly"]');
+    await waitFor(
+      async () =>
+        (await dash.first().isVisible().catch(() => false)) ||
+        (await this.composer().getAttribute("placeholder", { timeout: 500 }).catch(() => ""))?.includes(name),
+      { timeout: 15000, message: `the composer to target #${name}` },
+    );
     return this;
   }
 

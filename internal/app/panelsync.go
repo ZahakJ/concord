@@ -241,7 +241,7 @@ func (s *Service) panelServable(guildID, ch, panelID string, owner []byte) ([]pa
 // It first drops, in every channel, the cells that have lost their standing.
 func (s *Service) panelSyncHave(guild domain.Guild, p peer.ID) (map[string]panelHave, []string) {
 	for _, ch := range guild.Channels {
-		ids, err := s.store.PanelsWithCells(ch.ID, panel.MaxPanelsSync)
+		ids, err := s.panelSyncIDs(guild.ID, ch.ID)
 		if err != nil {
 			continue
 		}
@@ -253,7 +253,7 @@ func (s *Service) panelSyncHave(guild domain.Guild, p peer.ID) (map[string]panel
 	}
 	have := map[string]panelHave{}
 	for _, ch := range s.panelSyncChannels(guild, s.presence(p).Fingerprint) {
-		ids, err := s.store.PanelsWithCells(ch.id, panel.MaxPanelsSync)
+		ids, err := s.panelSyncIDs(guild.ID, ch.id)
 		if err != nil {
 			continue
 		}
@@ -269,6 +269,35 @@ func (s *Service) panelSyncHave(guild domain.Guild, p peer.ID) (map[string]panel
 	}
 	skip := s.panelMissing.list(p, s.panelAnchorHeld)
 	return have, skip
+}
+
+// panelSyncIDs are the panels of a channel that sync exchanges: the newest
+// panel.MaxPanelsSync, or in a dashboard channel the grid's own selection
+// (dashboardIDs) first, so that members' panels, which a dashboard invites,
+// cannot starve the curated ones of their cells, then the newest others up
+// to the same cap (a bot's fourth panel still syncs while there is room).
+func (s *Service) panelSyncIDs(guildID, channelID string) ([]string, error) {
+	newest, err := s.store.PanelsWithCells(channelID, panel.MaxPanelsSync)
+	if err != nil || !s.channelIsDashboard(channelID) {
+		return newest, err
+	}
+	ids, err := s.dashboardIDs(guildID, channelID)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		have[id] = true
+	}
+	for _, id := range newest {
+		if len(ids) >= panel.MaxPanelsSync {
+			break
+		}
+		if !have[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func parseOrderKey(k string) ([]byte, uint16, bool) {
@@ -314,7 +343,7 @@ func (s *Service) servePanelCells(guild domain.Guild, reqFpr string, have map[st
 		skipped[id] = true
 	}
 	for _, ch := range s.panelSyncChannels(guild, reqFpr) {
-		ids, err := s.store.PanelsWithCells(ch.id, panel.MaxPanelsSync)
+		ids, err := s.panelSyncIDs(guild.ID, ch.id)
 		if err != nil {
 			continue
 		}

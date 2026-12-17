@@ -2,6 +2,11 @@
 import assert from "node:assert/strict";
 import {
   spanOf,
+  vizOf,
+  barRows,
+  BAR_MAX,
+  shareParts,
+  shareSegments,
   rowsOf,
   phoneSpanOf,
   panelSpan,
@@ -112,5 +117,53 @@ assert.ok(!/NaN|Infinity/.test(huge.line + huge.area), huge.line);
 assert.equal(huge.points.length, 4);
 assert.ok(Number.isFinite(gaugeFraction(0, -1e308, 1e308)));
 assert.equal(gaugeFraction(0, -1e308, 1e308), 0.5);
+
+// Bars and shares (§11.1).
+{
+  const bw = (pairs, viz = "bar") => ({ w: { t: "table", viz }, pairs });
+  assert.equal(vizOf(bw([{ l: "a", v: 1 }])), "bar");
+  assert.equal(vizOf(bw([{ l: "a", v: 1 }], "share")), "share");
+  assert.equal(vizOf(bw([])), "table", "no pairs: the table it is");
+  assert.equal(vizOf(bw(undefined)), "table");
+  assert.equal(vizOf({ w: { t: "num", viz: "bar" }, pairs: [{ l: "a", v: 1 }] }), "table");
+  assert.equal(vizOf(bw([{ l: "a", v: 1 }], "pie")), "table");
+
+  const b = barRows([{ l: "a", v: 10 }, { l: "b", v: 5 }, { l: "c", v: 0 }, { l: "d", v: 0.0001 }], undefined, 0.01);
+  assert.deepEqual(b.rows.map((r) => r.f), [1, 0.5, 0, 0.01]);
+  assert.equal(barRows([{ l: "a", v: 10 }], 40).rows[0].f, 0.25, "max widens the scale");
+  assert.equal(barRows([{ l: "a", v: 10 }], 5).rows[0].f, 1, "a smaller max does not clip");
+  assert.deepEqual(barRows([{ l: "z", v: 0 }]).rows[0].f, 0, "all zero draws nothing, not NaN");
+  const many = barRows(Array.from({ length: 20 }, (_, i) => ({ l: `r${i}`, v: i })));
+  assert.equal(many.rows.length, BAR_MAX);
+  assert.equal(many.more, 8);
+
+  const s = shareParts([{ l: "liked", v: 14 }, { l: "hated", v: 2 }, { l: "redone", v: 3 }, { l: "no word", v: 1 }]);
+  assert.equal(s.total, 20);
+  assert.deepEqual(s.parts.map((p) => p.pct), ["70%", "10%", "15%", "5%"]);
+  assert.deepEqual(s.parts.map((p) => p.slot), [1, 2, 3, 4]);
+  const o = shareParts([1, 2, 3, 4, 5, 6].map((v) => ({ l: `p${v}`, v })));
+  assert.deepEqual(o.parts.map((p) => p.l), ["p1", "p2", "p3", "Other"]);
+  assert.equal(o.parts[3].v, 15);
+  assert.equal(o.parts[3].slot, 4);
+  const sliver = shareParts([{ l: "a", v: 1e6 }, { l: "b", v: 1 }, { l: "c", v: 0 }]);
+  assert.deepEqual(sliver.parts.map((p) => p.pct), ["100%", "<1%", "0%"]);
+  const zero = shareParts([{ l: "a", v: 0 }, { l: "b", v: 0 }]);
+  assert.equal(zero.total, 0);
+  assert.ok(zero.parts.every((p) => p.f === 0 && p.pct === "0%"));
+  assert.deepEqual(shareSegments(zero.parts, 300), []);
+  const big = shareParts([1e15, 1e15, 1e15, 1e15, 1e15].map((v, i) => ({ l: `${i}`, v })));
+  assert.ok(Number.isFinite(big.total) && big.parts.every((p) => Number.isFinite(p.f)));
+
+  // Segments: gaps only between drawn parts, a sliver keeps 2 px, the
+  // whole fits the width.
+  const seg = shareSegments(sliver.parts, 300);
+  assert.equal(seg.length, 2);
+  assert.equal(seg[1].w, 2);
+  assert.ok(Math.abs(seg[1].x + seg[1].w - 300) < 1e-6, JSON.stringify(seg));
+  const seg4 = shareSegments(s.parts, 300);
+  assert.equal(seg4.length, 4);
+  assert.ok(Math.abs(seg4[3].x + seg4[3].w - 300) < 1e-6);
+  assert.equal(seg4[1].x - (seg4[0].x + seg4[0].w), 2);
+}
 
 console.log("widgets.test.mjs: ok");

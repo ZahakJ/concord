@@ -9,7 +9,7 @@
   import PanelStatus from "./PanelStatus.svelte";
   import SeriesChart from "./SeriesChart.svelte";
   import { formatEta } from "./lib/panels.js";
-  import { formatValue, ageText, isStale, emptyText, gaugeFraction, arcPath, lastValue, cellState, levelWord } from "./lib/widgets.js";
+  import { formatValue, ageText, isStale, emptyText, gaugeFraction, arcPath, lastValue, cellState, levelWord, vizOf, barRows, shareParts, shareSegments } from "./lib/widgets.js";
 
   let { w, now = Date.now(), gid = "" } = $props();
 
@@ -30,6 +30,13 @@
   const rows = $derived(w.table?.rows || []);
   const LIST_MAX = 10;
   const items = $derived((w.items || []).filter((r) => r.item?.t && !r.item.x));
+  // A table drawn as bars or a share (§11.1); "table" when the rows are not
+  // all [label, value] pairs.
+  const viz = $derived(ok ? vizOf(w) : "table");
+  const bars = $derived(viz === "bar" ? barRows(w.pairs, w.w.max, 0.01) : null);
+  const share = $derived(viz === "share" ? shareParts(w.pairs) : null);
+  let shareW = $state(0);
+  const segs = $derived(share && shareW > 0 ? shareSegments(share.parts, shareW) : []);
   const label = $derived([title, ok && num ? `${formatValue(num.v, dec)} ${unit}` : "", levelWord(level), stale ? "stale" : ""].filter(Boolean).join(", "));
 </script>
 
@@ -60,6 +67,45 @@
   {:else if t === "series"}
     <div class="body series">
       <SeriesChart series={w.series} min={w.w.min} max={w.w.max} {dec} {unit} {level} {gid} />
+    </div>
+  {:else if viz === "bar"}
+    <div class="body bars" role="list" aria-label={title || "Bars"}>
+      {#each bars.rows as r (r.i)}
+        <div class="br" role="listitem" aria-label={`${r.l}: ${formatValue(r.v, dec)}${unit ? ` ${unit}` : ""}`}>
+          <span class="bl">{r.l}</span>
+          <svg class="bt" aria-hidden="true" preserveAspectRatio="none">
+            {#if r.f > 0}<rect class="bf" x="0" y="0" height="100%" width="{(r.f * 100).toFixed(3)}%" rx="2" />{/if}
+          </svg>
+          <span class="bv">{formatValue(r.v, dec)}{#if unit}<small>{unit}</small>{/if}</span>
+        </div>
+      {/each}
+      {#if bars.more}<p class="more">{bars.more} more</p>{/if}
+    </div>
+  {:else if viz === "share"}
+    <div class="body share">
+      <div class="sbar" bind:clientWidth={shareW}>
+        <svg width="100%" height="10" aria-hidden="true">
+          {#if share.total > 0}
+            {#each segs as g (g.i)}<rect class="c{g.slot}" x={g.x} y="0" width={g.w} height="10" rx="2" />{/each}
+          {:else}
+            <rect class="track" x="0" y="0" width="100%" height="10" rx="2" />
+          {/if}
+        </svg>
+      </div>
+      {#if share.total > 0}
+        <ul class="legend" aria-label={title || "Share"}>
+          {#each share.parts as p (p.i)}
+            <li>
+              <svg class="sw" width="8" height="8" aria-hidden="true"><rect class="c{p.slot}" width="8" height="8" rx="2" /></svg>
+              <span class="ll">{p.l}</span>
+              <span class="lv">{formatValue(p.v, dec)}{#if unit}<small>{unit}</small>{/if}</span>
+              <span class="lp">{p.pct}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="none">Nothing counted yet</p>
+      {/if}
     </div>
   {:else if t === "table"}
     <div class="body table" role="table" aria-label={title || "Table"}>
@@ -391,5 +437,106 @@
     margin: 4px 0 0 22px;
     font-size: var(--fs-small);
     color: var(--text-muted);
+  }
+
+  /* Bars (§11.1): label, a thin bar on the tile's own ground, the value as
+     text. No track, no box: the length is the only mark. */
+  .bars {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .br {
+    display: grid;
+    grid-template-columns: minmax(0, 9em) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 22px;
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+  }
+  .bl {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+  }
+  .bt {
+    width: 100%;
+    height: 8px;
+    overflow: visible;
+  }
+  .bf {
+    fill: var(--chart-1);
+  }
+  .bv,
+  .lv {
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .bv small,
+  .lv small {
+    margin-inline-start: 2px;
+    font-size: var(--fs-micro);
+    color: var(--text-faint);
+  }
+
+  /* Share: one stacked bar, then every part named beside its number. */
+  .share {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-top: var(--sp-1);
+  }
+  .sbar {
+    width: 100%;
+    height: 10px;
+  }
+  .sbar svg {
+    display: block;
+  }
+  .c1 {
+    fill: var(--chart-1);
+  }
+  .c2 {
+    fill: var(--chart-2);
+  }
+  .c3 {
+    fill: var(--chart-3);
+  }
+  .c4 {
+    fill: var(--text-muted);
+  }
+  .share .track {
+    fill: var(--bg-3);
+  }
+  .legend {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .legend li {
+    display: grid;
+    grid-template-columns: 8px minmax(0, 1fr) auto 3.2em;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 22px;
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+  }
+  .ll {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+  }
+  .lp {
+    text-align: end;
+    color: var(--text-faint);
   }
 </style>

@@ -1510,6 +1510,13 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 					continue
 				}
 			}
+			// A dashboard channel takes panels only, by this lane as by the
+			// live one (dashlock.go). A row already held keeps its place, but
+			// is not overwritten by a body the live lane would refuse (an
+			// anchor turned to text); a tombstone still goes through.
+			if !m.Deleted && s.dashboardLocked(chID, m.Kind, m.Content, m.ReplyTo) {
+				continue
+			}
 			// An origin is kept from a relay only when it proves itself.
 			s.screenOrigin(guildID, &m, false)
 			m.Unprotected = false // live-lane knowledge only (domain.Message)
