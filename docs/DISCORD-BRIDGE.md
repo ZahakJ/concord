@@ -2441,6 +2441,19 @@ in plain lines:
   stamps the name it reads at fetch time, so a catch-up row carries
   today's name on an old date.
 
+**How it looks** (the owner, 17 December 2026: clean, with the people's
+pictures and roles). The dates are a timeline strip: one hairline, the span
+that ran in the chart hue, a dot and a date at the start, the pause and the
+end. Each channel is a row with a panel's thin bar (`widgets.js`,
+`--chart-1`) and its count. A link is a row: the old name's picture and name,
+then the member's picture, name in role colour and roles as a coloured dot
+and the name, as the member list draws them. The old name carries no roles:
+an archived name draws none (MIGRATION-DISCORD 2.18), and the mirror sends
+none. Names not linked are greyed pictures with their names; a name change
+is one row with its picture. The pictures are the archive's, else the
+mirror's persona picture, both already on the device; `MoveRecord` carries
+them, at most 2 MB in one answer, and rows past that draw initials.
+
 **Who sees it.** The owner and members with Manage guild, checked in the
 core (`hasPerm`). After the end such a member keeps the Discord entry in the
 guild menu (*The move from Benzene*) and the page shows only the record:

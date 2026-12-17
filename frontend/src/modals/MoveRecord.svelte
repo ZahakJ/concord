@@ -2,12 +2,20 @@
   // The move record (docs/DISCORD-BRIDGE.md 14.2): for the owner and members
   // with Manage guild, what the mirror brought over and who is who, while it
   // runs and after it ends. Read-only; the core counts it on this device
-  // (MoveRecord). A name in the history opens its card; the owner's acts on
-  // names stay on People.
-  import { S } from "../lib/state.svelte.js";
+  // (MoveRecord) and hands over the old names' pictures from the archive and
+  // the mirror. Roles are the member's here: an old name draws none
+  // (MIGRATION-DISCORD 2.18). A name in the history opens its card;
+  // the owner's acts on names stay on People.
+  //
+  // Drawn as the People page draws names: portraits, plain rows on the
+  // ground, roles as a coloured dot and the name. No pills, no boxes.
+  import Avatar from "../Avatar.svelte";
+  import Icon from "../Icon.svelte";
+  import { S, faceFor, memberByFpr, nameColorFor, tintFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { humanError } from "../lib/errors.js";
-  import { datesLine, spanLine, renameSteps, moreUnclaimed, count, day } from "../lib/moverecord.js";
+  import { barRows } from "../lib/widgets.js";
+  import { spanLine, renameSteps, moreUnclaimed, count, day, timeline, memberRoles } from "../lib/moverecord.js";
 
   let { guild } = $props();
 
@@ -29,13 +37,30 @@
   const channelName = (id) => guild?.channels?.find((c) => c.id === id)?.name || "removed channel";
   const openCard = (n) => {
     if (n.author < 0) return;
-    S.modal = { kind: "chronLink", guildId: guild.id, author: n.author, name: n.name };
+    S.modal = { kind: "chronLink", guildId: guild.id, author: n.author, name: n.name, avatar: n.avatar || "" };
   };
   const more = $derived(rec ? moreUnclaimed(rec) : 0);
+  const line = $derived(rec ? timeline(rec) : null);
+  // Each channel's bar against the largest (widgets.js, as a panel's bars).
+  const top = $derived(Math.max(0, ...(rec?.channels || []).map((c) => c.messages || 0)));
+  const frac = (n) => barRows([{ l: "", v: n || 0 }], top, 0.01).rows[0]?.f || 0;
+  const total = $derived((rec?.channels || []).reduce((n, c) => n + (c.messages || 0), 0));
+  const rolesOf = (fpr) => memberRoles(memberByFpr(fpr)?.roleIds, S.roles).slice(0, 3);
 </script>
 
+{#snippet roleList(roles)}
+  {#if roles?.length}
+    <span class="roles">
+      {#each roles.slice(0, 3) as r, i (i)}<span class="role"><span class="rdot" style:--role={r.color || null} aria-hidden="true"></span>{r.name}</span>{/each}
+    </span>
+  {/if}
+{/snippet}
+
 <section class="record" data-move-record aria-labelledby="move-record-title">
-  <h3 id="move-record-title">Move record</h3>
+  <div class="title">
+    <h3 id="move-record-title">Move record</h3>
+    {#if rec?.space}<span class="from">from {rec.space}</span>{/if}
+  </div>
   {#if err}
     <p class="note">Couldn't count it: {err}</p>
   {:else if !rec}
@@ -43,52 +68,98 @@
   {:else if !rec.mirror}
     <p class="note">This guild has not mirrored Discord.</p>
   {:else}
-    <p class="lede">{datesLine(rec)}</p>
-
-    {#if rec.channels.length}
-      <h4>Brought over</h4>
-      <ul class="lines">
-        {#each rec.channels as c (c.channel)}
-          <li class="ch">
-            <span class="name"><span class="hash" aria-hidden="true">#</span>{channelName(c.channel)}</span>
-            <span class="num">{count(c.messages, "message")}</span>
-            <span class="span">{spanLine(c)}</span>
-          </li>
+    {#if line}
+      <div class="tl" data-timeline role="list" aria-label="When the mirror ran">
+        <div class="track" aria-hidden="true"><span class="ran" style:width="{line.ran * 100}%"></span></div>
+        {#each line.pts as p (p.key)}
+          <div class="pt {p.key}" class:open={p.open} class:edge-l={p.x === 0} class:edge-r={p.x === 1} style:left="{p.x * 100}%" role="listitem">
+            <span class="pdot" aria-hidden="true"></span>
+            <span class="pw">{p.word}</span>
+            <span class="pd">{p.date}</span>
+          </div>
         {/each}
-      </ul>
-      <p class="note">Counted on this device.</p>
+      </div>
     {/if}
 
-    <h4>Who is who</h4>
+    {#if rec.channels.length}
+      <div class="head"><h4>Brought over</h4><span class="sum">{count(total, "message")}, counted on this device</span></div>
+      <div class="chans" role="list">
+        {#each rec.channels as c (c.channel)}
+          <div class="ch" role="listitem" aria-label={`#${channelName(c.channel)}: ${count(c.messages, "message")}`}>
+            <span class="name"><span class="hash" aria-hidden="true">#</span>{channelName(c.channel)}</span>
+            <svg class="bt" aria-hidden="true" preserveAspectRatio="none">
+              {#if c.messages}<rect class="bf" x="0" y="0" height="100%" width="{(frac(c.messages) * 100).toFixed(3)}%" rx="2" />{/if}
+            </svg>
+            <span class="num">{(c.messages || 0).toLocaleString("en-US")}</span>
+            <span class="span">{spanLine(c)}</span>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <div class="head"><h4>Who is who</h4>{#if rec.claims.length}<span class="sum">{count(rec.claims.length, "name")} linked</span>{/if}</div>
     {#if rec.claims.length}
-      <ul class="lines">
+      <ul class="rows">
         {#each rec.claims as c (c.author)}
-          <li>
-            <button class="nm" onclick={() => openCard(c)}>{c.name}</button> is <b>{c.memberName || "a member"}</b>{#if c.linked}<span class="when">{" · "}{day(c.linked)}</span>{/if}
+          {@const f = faceFor(c.member, c.memberName)}
+          <li class="claim" data-claim>
+            <button class="side old" onclick={() => openCard(c)} title="Open {c.name}'s card">
+              <Avatar name={c.name} image={c.avatar || ""} color={tintFor(c.name)} size={32} />
+              <span class="who">
+                <span class="nm">{c.name}</span>
+                <span class="sub">before the move</span>
+              </span>
+            </button>
+            <span class="to" aria-label="is"><Icon name="chevron" size={12} /></span>
+            <span class="side">
+              <Avatar name={f.name} image={f.image} emoji={f.emoji} color={f.color} size={32} />
+              <span class="who">
+                <span class="nm" style:color={nameColorFor(c.member) || null}>{c.memberName || f.name}</span>
+                {@render roleList(rolesOf(c.member))}
+              </span>
+            </span>
+            {#if c.linked}<span class="when">{day(c.linked)}</span>{/if}
           </li>
         {/each}
       </ul>
     {:else}
       <p class="note">No name is linked to a member yet.</p>
     {/if}
+
     {#if rec.unclaimed}
-      <p class="prose" data-unclaimed>
-        <span class="lead">{count(rec.unclaimed, "name")} not linked to a member</span>{#if rec.unclaimedTop.length}:
-          {#each rec.unclaimedTop as n, i (i)}{#if n.author >= 0}<button class="nm" onclick={() => openCard(n)}>{n.name}</button>{:else}<span class="nm plain" title="Not in the table yet">{n.name}</span>{/if}{#if n.messages}<span class="when">{` (${n.messages.toLocaleString("en-US")})`}</span>{/if}{i < rec.unclaimedTop.length - 1 ? ", " : ""}{/each}{#if more}, and {more.toLocaleString("en-US")} more{/if}.
-        {/if}
-      </p>
-      {#if guild?.isOwner}
-        <button class="link" onclick={() => (S.modal = { kind: "people" })}>Every name, in People</button>
+      <div class="head"><h4>Not linked</h4><span class="sum">{count(rec.unclaimed, "name")}</span></div>
+      <ul class="faces" data-unclaimed>
+        {#each rec.unclaimedTop as n, i (i)}
+          <li>
+            <button class="face" disabled={n.author < 0} onclick={() => openCard(n)} title={n.author < 0 ? "Not in the table yet" : `Open ${n.name}'s card`}>
+              <span class="grey"><Avatar name={n.name} image={n.avatar || ""} color={tintFor(n.name)} size={24} /></span>
+              <span class="fn">{n.name}</span>
+              {#if n.messages}<span class="fc">{n.messages.toLocaleString("en-US")}</span>{/if}
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#if more || guild?.isOwner}
+        <p class="note">
+          {#if more}And {more.toLocaleString("en-US")} more.{" "}{/if}{#if guild?.isOwner}<button class="link" onclick={() => (S.modal = { kind: "people" })}>Every name, in People</button>{/if}
+        </p>
       {/if}
     {/if}
 
     {#if rec.renames.length}
-      <h4>Name changes</h4>
-      <ul class="lines">
+      <div class="head"><h4>Name changes</h4></div>
+      <ul class="rows">
         {#each rec.renames as r, i (i)}
-          <li data-rename>
-            {#each renameSteps(r) as s, j (j)}{#if !s.first}<span class="arrow">{", then "}</span>{/if}<span class="nm plain">{s.name}</span>{#if s.at}<span class="when">{` ${day(s.at)}`}</span>{/if}{#if s.afterLink}<span class="when">{", after "}<b>{r.memberName}</b>{" was linked"}</span>{/if}{/each}
-            {#if r.member && !renameSteps(r).some((s) => s.afterLink)}<span class="when">{" · linked to "}<b>{r.memberName}</b></span>{/if}
+          {@const last = r.names[r.names.length - 1]}
+          <li class="rename" data-rename>
+            <Avatar name={last.name} image={r.avatar || ""} color={tintFor(last.name)} size={24} />
+            <span class="seq">
+              {#each renameSteps(r) as s, j (j)}{#if !s.first}<span class="to-inline" aria-label="then"><Icon name="chevron" size={10} /></span>{/if}<span class="nm" class:was={s.first}>{s.name}</span>{#if s.at}<span class="when">{` ${day(s.at)}`}</span>{/if}{#if s.afterLink}<span class="when">{", after the link"}</span>{/if}{/each}
+            </span>
+            {#if r.member}
+              {@const f = faceFor(r.member, r.memberName)}
+              <span class="linked"><Avatar name={f.name} image={f.image} emoji={f.emoji} color={f.color} size={20} /><span style:color={nameColorFor(r.member) || null}>{r.memberName || f.name}</span></span>
+            {/if}
           </li>
         {/each}
       </ul>
@@ -100,48 +171,130 @@
 <style>
   .record {
     margin-top: var(--sp-5, 24px);
-    padding-block: var(--sp-3);
+    padding-block: var(--sp-4) var(--sp-3);
     border-top: 1px solid var(--hairline);
+  }
+  .title {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
   }
   h3 {
     font-size: var(--fs-ui);
     font-weight: 600;
     color: var(--text);
-    margin: 0 0 2px;
+    margin: 0;
+  }
+  .from {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+  .head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    margin: var(--sp-5, 24px) 0 var(--sp-2);
   }
   h4 {
+    margin: 0;
     font-size: var(--fs-small);
     font-weight: 600;
     color: var(--text-muted);
-    margin: var(--sp-4) 0 var(--sp-1);
   }
-  .lede {
-    margin: 0;
-    font-size: var(--fs-compact);
-    color: var(--text-muted);
+  .sum {
+    font-size: var(--fs-small);
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
   }
   .note {
-    margin: var(--sp-1) 0 0;
+    margin: var(--sp-2) 0 0;
     font-size: var(--fs-small);
     color: var(--text-faint);
   }
-  .lines {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    font-size: var(--fs-compact);
-    line-height: 1.6;
+
+  /* The timeline: one hairline, the part that ran in the chart hue, a dot
+     at each event with its word and date under it. */
+  .tl {
+    position: relative;
+    height: 58px;
+    margin: var(--sp-4) 6px 0;
   }
-  .lines li {
-    padding-block: 2px;
+  .track {
+    position: absolute;
+    inset-inline: 0;
+    top: 5px;
+    height: 2px;
+    background: var(--hairline);
+    border-radius: 1px;
   }
-  /* A channel: its name, its count and its span, aligned as a table without
-     drawing one. */
+  .ran {
+    display: block;
+    height: 100%;
+    background: var(--chart-1);
+    border-radius: 1px;
+  }
+  .pt {
+    position: absolute;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+  .pt.edge-l {
+    transform: translateX(-6px);
+    align-items: flex-start;
+  }
+  .pt.edge-r {
+    transform: translateX(calc(-100% + 6px));
+    align-items: flex-end;
+  }
+  .pdot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--chart-1);
+    box-shadow: 0 0 0 3px var(--bg-1, var(--bg));
+  }
+  .pt.paused .pdot {
+    background: var(--warn);
+  }
+  .pt.ended .pdot {
+    background: var(--text-muted);
+  }
+  .pt.open .pdot {
+    background: var(--bg-1, var(--bg));
+    box-shadow:
+      inset 0 0 0 2px var(--chart-1),
+      0 0 0 3px var(--bg-1, var(--bg));
+  }
+  .pw {
+    margin-top: 6px;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    color: var(--text);
+  }
+  .pd {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Brought over: a panel's bars (WidgetTile): label, a thin bar on the
+     ground, the number as text. No track, no box. */
+  .chans {
+    display: flex;
+    flex-direction: column;
+  }
   .ch {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 14em);
+    grid-template-columns: minmax(0, 10em) minmax(0, 1fr) auto minmax(0, 13em);
+    align-items: center;
     gap: var(--sp-3);
-    align-items: baseline;
+    min-height: 28px;
+    font-size: var(--fs-compact);
+    font-variant-numeric: tabular-nums;
   }
   .name {
     font-weight: 500;
@@ -150,65 +303,198 @@
     white-space: nowrap;
   }
   .hash {
-    margin-inline-end: 6px;
+    margin-inline-end: 5px;
     color: var(--text-faint);
     font-weight: 400;
   }
+  .bt {
+    width: 100%;
+    height: 8px;
+    overflow: visible;
+  }
+  .bf {
+    fill: var(--chart-1);
+  }
   .num {
-    font-variant-numeric: tabular-nums;
     text-align: end;
+    color: var(--text);
   }
   .span,
   .when {
     color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .span {
     font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
-  .prose {
-    margin: var(--sp-2) 0 0;
-    font-size: var(--fs-compact);
-    line-height: 1.6;
-    color: var(--text);
+
+  /* Who is who: the old name and its picture, then the member. */
+  .rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
-  .prose .lead {
-    color: var(--text-muted);
+  .claim {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 52px;
+    padding-inline: var(--sp-2);
+    border-radius: var(--radius-sm);
   }
-  /* A name: plain words that open the name's card. No chip. */
-  .nm {
+  .claim:hover {
+    background: var(--hover, color-mix(in srgb, var(--text) 5%, transparent));
+  }
+  .side {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+  button.side,
+  button.face {
     all: unset;
-    font-weight: 500;
-    color: var(--text);
+    box-sizing: border-box;
     cursor: pointer;
-    text-decoration: underline;
-    text-decoration-color: var(--hairline-strong, var(--text-faint));
-    text-underline-offset: 3px;
+    display: flex;
+    align-items: center;
+    min-width: 0;
   }
-  .nm:hover {
-    text-decoration-color: currentColor;
+  button.side {
+    gap: var(--sp-3);
   }
-  .nm:focus-visible {
+  button.side:focus-visible,
+  button.face:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
-    border-radius: 2px;
+    border-radius: 4px;
   }
-  .nm.plain {
-    cursor: default;
-    text-decoration: none;
+  .who {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
   }
-  .arrow {
+  .nm {
+    font-weight: 500;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .old .nm {
+    color: var(--text-muted);
+  }
+  .sub {
+    font-size: var(--fs-small);
     color: var(--text-faint);
   }
+  .to,
+  .to-inline {
+    color: var(--text-faint);
+    display: inline-flex;
+  }
+  .to-inline {
+    margin-inline: 6px;
+    vertical-align: -1px;
+  }
+  /* A role: a dot in its colour and its name, as the member list draws it. */
+  .roles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px var(--sp-3);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    min-width: 0;
+  }
+  .role {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .rdot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--role, var(--text-faint));
+    flex: none;
+  }
+
+  /* Not linked: the names greyed, as quiet ink draws a name nobody holds. */
+  .faces {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-4);
+  }
+  button.face {
+    gap: var(--sp-2);
+    font-size: var(--fs-compact);
+    color: var(--text-muted);
+  }
+  button.face:disabled {
+    cursor: default;
+  }
+  button.face:not(:disabled):hover .fn {
+    color: var(--text);
+  }
+  .grey {
+    display: inline-flex;
+    filter: grayscale(1);
+    opacity: 0.6;
+  }
+  .fc {
+    color: var(--text-faint);
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+  }
   button.link {
-    margin-top: var(--sp-1);
     font-size: var(--fs-compact);
     font-weight: 600;
   }
+
+  /* Name changes: the names in order, the latest in full ink. */
+  .rename {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 36px;
+    padding-inline: var(--sp-2);
+    font-size: var(--fs-compact);
+  }
+  .seq {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .seq .nm.was {
+    color: var(--text-muted);
+    font-weight: 400;
+  }
+  .linked {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-small);
+    font-weight: 500;
+    flex: none;
+  }
+
   :global(:root[data-phone]) .ch {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 7em) minmax(0, 1fr) auto;
   }
   :global(:root[data-phone]) .ch .span {
-    grid-column: 1 / -1;
+    display: none;
+  }
+  :global(:root[data-phone]) .claim {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+  :global(:root[data-phone]) .claim .when {
+    display: none;
   }
 </style>

@@ -47,3 +47,22 @@ assert.equal(count(12345, "message"), "12,345 messages");
 assert.equal(count(2, "name", "names"), "2 names");
 
 console.log("moverecord: ok");
+
+// The timeline: started at the left, ended at the right, a pause between.
+{
+  const { timeline, memberRoles } = await import("./moverecord.js");
+  const a = sec(2026, 12, 13);
+  const t = timeline({ started: a, paused: a + 86400, ended: a + 4 * 86400 });
+  assert.deepEqual(t.pts.map((p) => p.key), ["started", "paused", "ended"]);
+  assert.equal(t.pts[1].x, 0.25);
+  assert.equal(t.ran, 1, "an ended mirror ran its whole span");
+  const live = timeline({ started: a }, a + 100);
+  assert.deepEqual(live.pts.map((p) => [p.key, p.x]), [["started", 0], ["now", 1]]);
+  const held = timeline({ started: a, paused: a + 50 }, a + 100);
+  assert.equal(held.ran, 0.5, "a paused mirror ran up to the pause");
+  assert.equal(held.pts[2].word, "Still paused");
+  assert.equal(timeline({}), null);
+  assert.deepEqual(memberRoles(["b"], [{ id: "a", name: "Owner", color: "#f00" }, { id: "b", name: "Stewards", color: "" }]), [{ name: "Stewards", color: "" }]);
+  assert.deepEqual(memberRoles([], [{ id: "a" }]), []);
+  console.log("moverecord timeline: ok");
+}

@@ -24,6 +24,10 @@ import (
 // moveRecordTop is how many unclaimed names the record names.
 const moveRecordTop = 20
 
+// moveRecordPictures bounds the portraits one answer carries: past it, rows
+// go without, and are drawn with initials.
+const moveRecordPictures = 2 << 20
+
 var errMoveRecordAdmin = errors.New("app: only the owner and members with Manage guild see the move record")
 
 // MoveRecordView is the whole section.
@@ -63,8 +67,11 @@ type MoveChannel struct {
 
 // MoveClaim is one name drawn as a member.
 type MoveClaim struct {
-	Author     int    `json:"author"`
-	Name       string `json:"name"`
+	Author int    `json:"author"`
+	Name   string `json:"name"`
+	// Avatar is the old name's picture: the archive's, else the mirror's.
+	// No old roles: an archived name draws none (MIGRATION-DISCORD 2.18).
+	Avatar     string `json:"avatar,omitempty"`
 	Member     string `json:"member"`
 	MemberName string `json:"memberName"`
 	Linked     int64  `json:"linked,omitempty"` // unix seconds
@@ -76,6 +83,7 @@ type MoveName struct {
 	Author   int    `json:"author"`
 	Name     string `json:"name"`
 	Messages int    `json:"messages"`
+	Avatar   string `json:"avatar,omitempty"`
 }
 
 // MoveRename is one persona's names in order. Author and the member are set
@@ -83,6 +91,7 @@ type MoveName struct {
 // drawn.
 type MoveRename struct {
 	Author     int          `json:"author"`
+	Avatar     string       `json:"avatar,omitempty"`
 	Names      []MoveNameAt `json:"names"`
 	Member     string       `json:"member,omitempty"`
 	MemberName string       `json:"memberName,omitempty"`
@@ -237,8 +246,9 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 
 	// The personas as the bridge in force signed them: current name, bot.
 	type per struct {
-		name string
-		bot  bool
+		name   string
+		bot    bool
+		avatar string
 	}
 	personas := map[string]per{}
 	if prs, err := s.store.BridgePersonas(guildID, 0); err == nil {
@@ -247,7 +257,7 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 				continue
 			}
 			if pp, by, err := decodePersona(guildID, r.Raw); err == nil && bytes.Equal(by, p.Bridge) && pp.Pid == r.PID {
-				personas[pp.Pid] = per{name: pp.Name, bot: pp.Bot}
+				personas[pp.Pid] = per{name: pp.Name, bot: pp.Bot, avatar: pp.Avatar}
 			}
 		}
 	}
@@ -279,6 +289,37 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 		names[fpr] = nm
 		return nm
 	}
+	// Pictures: the archive's portrait of an author, else the mirror's of
+	// the persona the table maps to it, within moveRecordPictures.
+	// A picture sent once is charged once.
+	budget := moveRecordPictures
+	charged := map[string]bool{}
+	picture := func(uri string) string {
+		if uri == "" || charged[uri] {
+			return uri
+		}
+		if len(uri) > budget {
+			return ""
+		}
+		budget -= len(uri)
+		charged[uri] = true
+		return uri
+	}
+	pidsOfAuthor := pidsByAuthor(v.Personas)
+	for _, ps := range pidsOfAuthor {
+		sort.Strings(ps)
+	}
+	authorPicture := func(ix int) string {
+		if ix >= 0 && ix < len(authors) && authors[ix].Avatar != "" {
+			return picture(authors[ix].Avatar)
+		}
+		for _, pid := range pidsOfAuthor[ix] {
+			if pr, ok := personas[pid]; ok && pr.avatar != "" {
+				return picture(pr.avatar)
+			}
+		}
+		return ""
+	}
 	for ix, l := range drawn {
 		out.Claims = append(out.Claims, MoveClaim{Author: ix, Name: authors[ix].Name, Member: l.KeyFpr,
 			MemberName: nameOf(l.KeyFpr), Linked: l.Evidence.Confirmed})
@@ -290,6 +331,9 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 		}
 		return a.Author < b.Author
 	})
+	for i := range out.Claims {
+		out.Claims[i].Avatar = authorPicture(out.Claims[i].Author)
+	}
 
 	// The author each persona is drawn as, by the table (15.2).
 	authorOf := func(pid string) int {
@@ -327,7 +371,7 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 		if ix := authorOf(pid); ix >= 0 {
 			byAuthor[ix] += n
 		} else if pr, ok := personas[pid]; ok && !pr.bot && pr.name != "" {
-			un = append(un, MoveName{Author: -1, Name: pr.name, Messages: n})
+			un = append(un, MoveName{Author: -1, Name: pr.name, Messages: n, Avatar: pr.avatar})
 		}
 	}
 	for ix, a := range authors {
@@ -348,6 +392,13 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 	out.Unclaimed = len(un)
 	if len(un) > moveRecordTop {
 		un = un[:moveRecordTop]
+	}
+	for i := range un {
+		if un[i].Author >= 0 {
+			un[i].Avatar = authorPicture(un[i].Author)
+		} else {
+			un[i].Avatar = picture(un[i].Avatar)
+		}
 	}
 	out.UnclaimedTop = append(out.UnclaimedTop, un...)
 
@@ -400,6 +451,13 @@ func (s *Service) MoveRecord(guildID string) (MoveRecordView, error) {
 			seq = append(seq[:1:1], seq[len(seq)-31:]...)
 		}
 		rn := MoveRename{Author: ix, Names: seq}
+		// The same picture the name's other rows draw: the author's first.
+		if ix >= 0 {
+			rn.Avatar = authorPicture(ix)
+		}
+		if pr, ok := personas[pid]; ok && rn.Avatar == "" && pr.avatar != "" {
+			rn.Avatar = picture(pr.avatar)
+		}
 		if l, ok := drawn[ix]; ok && ix >= 0 {
 			rn.Member, rn.MemberName, rn.Linked = l.KeyFpr, nameOf(l.KeyFpr), l.Evidence.Confirmed
 		}

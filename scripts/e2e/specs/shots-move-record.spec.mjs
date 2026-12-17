@@ -92,6 +92,8 @@ test("move record: what the mirror brought over, for the guild's admins", async 
       const ch = r.channels.find((c) => c.channel === general);
       assert.equal(ch?.messages, 3, `the count on ${p === alice ? "the owner's" : "Malik's"} device`);
       assert.ok(r.claims.some((c) => c.author === grace.index && c.member === bashir.fingerprint), "Grace is Malik");
+      const gc = r.claims.find((c) => c.author === grace.index);
+      assert.ok(!gc.avatar || gc.avatar.startsWith("data:image/"), "a picture is a data URI or none");
       assert.ok(r.unclaimedTop.some((n) => n.name === "Sara Haddad" && n.messages === 2), "Sara is not linked");
       const rn = r.renames.find((x) => x.author === grace.index);
       assert.deepEqual(rn?.names.map((n) => n.name), ["Grace", "grace_on_discord"], "Grace's names");
@@ -105,21 +107,31 @@ test("move record: what the mirror brought over, for the guild's admins", async 
     await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
   };
 
-  step("the owner's Discord page once ended");
-  const a = await alice.open({ scale: 2 });
-  await a.openChannel("general", "Benzene");
-  await openSettings(a);
-  await a.dialog().getByText("Discord", { exact: true }).first().click();
-  const rec = a.dialog().locator("[data-move-record]");
-  if (after) {
-    await rec.locator("[data-rename]").first().waitFor();
-    await rec.scrollIntoViewIfNeeded();
+  step("the owner's Discord page once ended: the record, desktop and phone, dark and light");
+  const views = [
+    ["desktop", { viewport: { width: 1280, height: 1500 } }],
+    ["phone", { viewport: { width: 390, height: 1700 }, mobile: true }],
+  ];
+  for (const theme of ["dark", "light"]) {
+    for (const [kind, o] of views) {
+      const a = await alice.open({ scale: 2, colorScheme: theme, prefs: { theme }, ...o });
+      if (kind === "phone") await a.openGuild("Benzene");
+      else await a.openChannel("general", "Benzene");
+      await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
+      await a.dialog().getByText("Discord", { exact: true }).first().click();
+      const rec = a.dialog().locator("[data-move-record]");
+      await rec.locator("[data-rename]").first().waitFor();
+      if (after && theme === "dark" && kind === "desktop") {
+        await rec.locator("[data-timeline]").waitFor();
+        await rec.locator("[data-claim] .rdot").first().waitFor(); // Malik's Stewards role
+      }
+      await rec.scrollIntoViewIfNeeded();
+      await a.page.mouse.move(2, 2);
+      await a.page.waitForTimeout(800);
+      await pair(a, `record-${kind}-${theme}`, `The move record on the owner's Discord page, ${kind}, ${theme}. Before: plain lines. After: a timeline, bars per channel, portraits and roles.`, rec, rec);
+      await a.close();
+    }
   }
-  await a.page.mouse.move(2, 2);
-  await a.page.waitForTimeout(800);
-  await pair(a, "owner-discord-page", "The owner's Discord page once the mirror has ended: before, only the wizard; after, the move record under it (scrolled to).",
-    after ? [rec, a.dialog().getByRole("button", { name: "Get started" })] : a.dialog(), after ? rec : a.dialog());
-  await a.close();
 
   step("Malik, with Manage guild: the guild menu, and the page");
   const b = await bashir.open({ scale: 2 });
@@ -128,12 +140,9 @@ test("move record: what the mirror brought over, for the guild's admins", async 
   const dlg = b.dialog();
   const entry = dlg.getByText("Discord", { exact: true });
   const history = dlg.getByText("Discord history", { exact: true });
-  const row = (l) => l.locator("xpath=ancestor::button[1]");
   await history.scrollIntoViewIfNeeded();
   await b.page.mouse.move(2, 2);
   await b.page.waitForTimeout(600);
-  await pair(b, "admin-guild-menu", "Malik holds Manage guild. His guild menu once the mirror ended: before, no Discord entry; after, The move from Benzene.",
-    [row(history), row(dlg.getByText("Message history", { exact: true }))], after ? row(entry) : [row(history), row(dlg.getByText("Message history", { exact: true }))]);
   if (after) {
     await entry.click();
     await b.dialog().locator("[data-move-record] [data-unclaimed]").waitFor();

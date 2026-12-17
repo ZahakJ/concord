@@ -60,3 +60,26 @@ export function renameSteps(r) {
 export function moreUnclaimed(r) {
   return Math.max(0, (r?.unclaimed || 0) - (r?.unclaimedTop?.length || 0));
 }
+
+// The timeline strip: the mirror's start, its pause and its end placed along
+// one line, from the start to the end (or to now while it runs). Each point
+// has its place x in 0..1, a word and a date. `live` is the part that ran.
+export function timeline(r, now = Date.now() / 1000) {
+  if (!r?.started) return null;
+  const a = r.started;
+  const b = Math.max(a + 1, r.ended || now);
+  const at = (t) => Math.min(1, Math.max(0, (t - a) / (b - a)));
+  const pts = [{ key: "started", word: "Started", date: day(a, 1), x: 0 }];
+  if (r.paused) pts.push({ key: "paused", word: "Paused", date: day(r.paused, a), x: at(r.paused) });
+  if (r.ended) pts.push({ key: "ended", word: "Ended", date: day(r.ended, a), x: 1 });
+  else pts.push({ key: "now", word: r.paused ? "Still paused" : "Live", date: "now", x: 1, open: true });
+  return { pts, ran: r.paused && !r.ended ? at(r.paused) : 1 };
+}
+
+// Roles as the member list draws them: highest first, each a name and the
+// colour its dot takes ("" for none). From a member's role ids and the
+// guild's roles (highest first already).
+export function memberRoles(roleIds, roles) {
+  if (!roleIds?.length || !roles?.length) return [];
+  return roles.filter((r) => roleIds.includes(r.id)).map((r) => ({ name: r.name, color: r.color || "" }));
+}

@@ -79,12 +79,15 @@ func TestMoveRecord(t *testing.T) {
 	if len(r.Claims) != 1 || r.Claims[0].Author != 0 || r.Claims[0].Member != c.alice.Fingerprint() || r.Claims[0].Linked == 0 {
 		t.Fatalf("the claims: %+v", r.Claims)
 	}
+	if !strings.HasPrefix(r.Claims[0].Avatar, "data:image/png;base64,AAAA") {
+		t.Fatalf("the claim's picture is not the archive's: %.40q", r.Claims[0].Avatar)
+	}
 	var newcomer, bob bool
 	for _, n := range r.UnclaimedTop {
 		if n.Author == 0 {
 			t.Fatal("a claimed name is listed as unclaimed")
 		}
-		newcomer = newcomer || (n.Name == "Newcomer" && n.Messages == 3)
+		newcomer = newcomer || (n.Name == "Newcomer" && n.Messages == 3 && strings.HasPrefix(n.Avatar, "data:image/jpeg"))
 		bob = bob || (n.Name == "Bob" && n.Author == 1)
 	}
 	if !newcomer || !bob || r.Unclaimed != len(r.UnclaimedTop) {
