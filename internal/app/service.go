@@ -220,6 +220,7 @@ type Service struct {
 	contactDrained  map[string]time.Time
 	contactAnswered map[string]time.Time
 	contactHostMu   sync.Mutex
+	contactDirty    bool // under contactMu: the book changed in a drain
 
 	// requests holds message requests from strangers (fingerprint -> the invite
 	// we are deliberately NOT redeeming yet; see request.go). Its own mutex: the

@@ -709,12 +709,16 @@ func (s *Service) migrateDMDoor() {
 	s.mu.RUnlock()
 	self := s.id.Fingerprint()
 	open, link := map[string]bool{}, map[string]bool{}
+	unresolved := false
 	for _, c := range cands {
 		if len(c.groupID) == 0 {
 			continue
 		}
 		others, ok := s.dmOtherAccounts(c.groupID)
 		if !ok {
+			// Unreadable now: the carry-over runs again on the next start
+			// rather than leave this one closed for good.
+			unresolved = true
 			continue
 		}
 		s.dmInviteMu.Lock()
@@ -757,7 +761,9 @@ func (s *Service) migrateDMDoor() {
 			s.linkDMs[id] = ""
 		}
 	}
-	s.dmDoor = dmDoorVersion
+	if !unresolved {
+		s.dmDoor = dmDoorVersion
+	}
 	s.dmInviteMu.Unlock()
 	s.persistDMState()
 }
@@ -1204,8 +1210,26 @@ func (s *Service) handleDMInvite(_ context.Context, from peer.ID, request []byte
 			s.store.GuildIsLeft(ic.GuildID) {
 			return
 		}
-		g, err := s.JoinViaInvite(req.Code)
+		// A guild this device already holds is never undone below: the code
+		// named it, and deleting it would let anyone who knows a shared guild's
+		// code wipe it from our device.
+		heldBefore := s.holdsCodeGuild(req.Code)
+		code := req.Code
+		// Asked for by a contact request (contactout.go): nothing from the
+		// other side becomes our bootstrap.
+		if s.weSentContactRequestTo(senderFpr) {
+			code = stripCodeBootstrap(code)
+		}
+		g, err := s.JoinViaInvite(code)
 		if err != nil {
+			return
+		}
+		if heldBefore {
+			if s.isLegitDMWith(g.ID, senderFpr) {
+				s.recordDMPeer(g.ID, senderFpr)
+				s.unhideDM(g.ID)
+				s.emitGuildUpdate()
+			}
 			return
 		}
 		// Auto-accept guards against a peer pushing an arbitrary invite code to

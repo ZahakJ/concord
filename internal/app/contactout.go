@@ -46,19 +46,10 @@ func (s *Service) PreviewContactLink(text string) (ContactPreview, error) {
 	}
 	fpr := identity.FingerprintOf(c.Account)
 	p := ContactPreview{Fingerprint: fpr, Hint: c.Hint, Self: fpr == s.id.Fingerprint()}
-	mine := map[string]bool{}
-	for _, pi := range s.bootstrapPeers() {
-		mine[pi.ID.String()] = true
-	}
-	for _, n := range c.Nodes {
-		ai, err := peer.AddrInfoFromString(n)
-		if err != nil {
-			continue
-		}
+	nodes, known := s.contactDialNodes(c.Nodes)
+	p.KnownHost = known
+	for _, n := range nodes {
 		p.Hosts = append(p.Hosts, nodeHost(n))
-		if mine[ai.ID.String()] {
-			p.KnownHost = true
-		}
 	}
 	p.Alias = s.ContactAliases()[fpr]
 	p.Known = s.ProfileName(fpr)
@@ -73,6 +64,32 @@ func (s *Service) PreviewContactLink(text string) (ContactPreview, error) {
 	}
 	s.contactMu.Unlock()
 	return p, nil
+}
+
+// contactDialNodes is where a link's rendezvous are dialled: a node whose
+// peer id is one of ours is dialled at our own configured address, never the
+// one the link gives, so a link cannot borrow a known node's id to look
+// familiar while sending us elsewhere. known: at least one of them is ours.
+func (s *Service) contactDialNodes(nodes []string) (out []string, known bool) {
+	mine := map[string]string{}
+	for _, pi := range s.bootstrapPeers() {
+		for _, a := range pi.Addrs {
+			mine[pi.ID.String()] = a.String() + "/p2p/" + pi.ID.String()
+			break
+		}
+	}
+	for _, n := range nodes {
+		ai, err := peer.AddrInfoFromString(n)
+		if err != nil {
+			continue
+		}
+		if own, ok := mine[ai.ID.String()]; ok {
+			out, known = append(out, own), true
+			continue
+		}
+		out = append(out, n)
+	}
+	return out, known
 }
 
 // nodeHost is the host part of a multiaddr, for showing.
@@ -101,7 +118,11 @@ func (s *Service) SendContactRequest(text, note string) (delivered bool, err err
 	if s.IsBlocked(owner) {
 		return false, fmt.Errorf("app: you have blocked them — unblock them first")
 	}
-	note = clip(strings.TrimSpace(note), contactMaxNote)
+	note = clip(cleanContactText(strings.TrimSpace(note)), contactMaxNote)
+	dialNodes, _ := s.contactDialNodes(c.Nodes)
+	if len(dialNodes) == 0 {
+		return false, errBadContactCode
+	}
 	now := time.Now()
 	s.contactMu.Lock()
 	open := 0
@@ -156,7 +177,7 @@ func (s *Service) SendContactRequest(text, note string) (delivered bool, err err
 	}
 	o := &contactOut{
 		Nonce: hex.EncodeToString(nonce), Owner: owner, OwnerKey: c.Account, Hint: c.Hint,
-		Tag: c.Tag, Seal: c.Seal, Nodes: c.Nodes, ReplyNodes: replyAt, Signed: signed, Sent: now.UnixMilli(),
+		Tag: c.Tag, Seal: c.Seal, Nodes: dialNodes, ReplyNodes: replyAt, Signed: signed, Sent: now.UnixMilli(),
 	}
 	delivered = s.depositContactRequest(o)
 	s.contactMu.Lock()
@@ -198,7 +219,7 @@ func (s *Service) weSentContactRequestTo(fingerprint string) bool {
 		return false
 	}
 	for _, o := range s.contacts.Out {
-		if o.Owner == fingerprint {
+		if o.Owner == fingerprint && !o.Joined {
 			return true
 		}
 	}
@@ -294,7 +315,9 @@ func (s *Service) drainContactReply(o contactOut) {
 				// One conversation per request: the first DM named is the one;
 				// a later reply for it refreshes the code (a fresh address, or
 				// another of their devices).
-				if live.DM == "" || live.DM == rep.DM {
+				// Of two of their devices' answers, the lower DM id is the
+				// one their devices keep (contactsync.go), so it wins here too.
+				if live.DM == "" || live.DM == rep.DM || rep.DM < live.DM {
 					live.DM, live.Code = rep.DM, rep.Code
 				}
 				s.persistContactsLocked()
@@ -306,7 +329,11 @@ func (s *Service) drainContactReply(o contactOut) {
 }
 
 // redeemContactReply joins the conversation an answer names, once it is
-// known to be a one-to-one with the account we asked.
+// known to be a one-to-one with the account we asked. Nothing from the
+// answer becomes a bootstrap, a guild the user left stays left, and a guild
+// this device held before the answer is never touched: an answer naming one
+// just ends the request. Only a guild this call joined is undone, and a
+// membership that cannot be read yet is tried again, not undone.
 func (s *Service) redeemContactReply(nonce string) {
 	s.contactMu.Lock()
 	o := s.contacts.Out[nonce]
@@ -324,23 +351,43 @@ func (s *Service) redeemContactReply(nonce string) {
 		s.persistContactsLocked()
 		s.contactMu.Unlock()
 	}
-	if s.IsBlocked(owner) {
+	if s.IsBlocked(owner) || s.store.GuildIsLeft(dm) {
 		done()
 		return
 	}
-	s.mu.RLock()
-	_, held := s.guilds[dm]
-	s.mu.RUnlock()
-	if !held {
-		if _, err := s.JoinViaInvite(code); err != nil {
+	heldBefore := s.holdsCodeGuild(code)
+	if !heldBefore {
+		if _, err := s.JoinViaInvite(stripCodeBootstrap(code)); err != nil {
+			if strings.Contains(err.Error(), "unknown guild") {
+				// That conversation is gone (another of their devices'
+				// accept won); a later answer names the one to take.
+				s.contactMu.Lock()
+				if live := s.contacts.Out[nonce]; live != nil && live.DM == dm {
+					live.DM, live.Code = "", ""
+				}
+				s.persistContactsLocked()
+				s.contactMu.Unlock()
+			}
 			return // their device is away; the next sweep tries again
 		}
 	}
 	oneToOne, isDM := s.dmSenderRole(dm, owner)
 	if !isDM || !oneToOne {
-		_ = s.deleteGuildLocal(dm)
+		s.mu.RLock()
+		g, ok := s.guilds[dm]
+		var groupID []byte
+		if ok {
+			groupID = g.GroupID
+		}
+		s.mu.RUnlock()
+		if _, resolved := s.dmOtherAccounts(groupID); ok && !resolved {
+			return // not readable yet: try again
+		}
+		if !heldBefore {
+			_ = s.deleteGuildLocal(dm)
+			s.emitGuildUpdate()
+		}
 		done()
-		s.emitGuildUpdate()
 		return
 	}
 	s.recordDMPeer(dm, owner)

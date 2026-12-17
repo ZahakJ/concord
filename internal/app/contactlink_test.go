@@ -15,6 +15,7 @@ import (
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
+	ma "github.com/multiformats/go-multiaddr"
 
 	"github.com/ZahakJ/concord/internal/identity"
 	"github.com/ZahakJ/concord/internal/mailbox"
@@ -467,5 +468,150 @@ func TestContactLinkTwoDevices(t *testing.T) {
 	}, "the requester was never seated")
 	if oneToOne, isDM := req.dmSenderRole(dm.ID, desk.Fingerprint()); !oneToOne || !isDM {
 		t.Fatal("the requester's DM is not a one-to-one with the owner")
+	}
+}
+
+// Review finding 1 and 10: an answer, or a pushed or requested code, that
+// names a guild this device already holds never deletes it.
+func TestContactReplyNeverDeletesAHeldGuild(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping networked integration test in -short mode")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	boot := testRendezvousMailbox(t, ctx)
+	victim := startServiceOn(t, ctx, t.TempDir(), boot)
+	g, err := victim.CreateGuild("kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := victim.InviteCode(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attacker := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	victim.contactMu.Lock()
+	victim.contacts.Out["n1"] = &contactOut{Nonce: "n1", Owner: attacker, DM: g.ID, Code: code, Sent: time.Now().UnixMilli()}
+	victim.contactMu.Unlock()
+	victim.redeemContactReply("n1")
+	if !tracked(victim, g.ID) {
+		t.Fatal("an answer naming a held guild deleted it")
+	}
+	victim.contactMu.Lock()
+	joined := victim.contacts.Out["n1"].Joined
+	victim.contactMu.Unlock()
+	if !joined {
+		t.Fatal("the request was not ended")
+	}
+
+	victim.reqMu.Lock()
+	victim.requests[attacker] = MessageRequest{From: attacker, Code: code, At: time.Now().UnixMilli()}
+	victim.reqMu.Unlock()
+	_, _ = victim.AcceptMessageRequest(attacker)
+	if !tracked(victim, g.ID) {
+		t.Fatal("accepting a message request whose code names a held guild deleted it")
+	}
+}
+
+func TestContactNodeAddressForms(t *testing.T) {
+	contactNodesAnyAddr.Store(false)
+	defer contactNodesAnyAddr.Store(true)
+	const id = "/p2p/12D3KooWGzBkr3aYMxJm6qjG6oWfBHnKa4zUuhRK2v4C6GsrCbJQ"
+	for _, a := range []string{
+		"/ip4/100.100.1.1/tcp/1",
+		"/ip4/0.1.2.3/tcp/1",
+		"/ip6/64:ff9b::a00:1/tcp/1",
+		"/ip6/2002:c0a8:101::1/tcp/1",
+		"/ip6/::ffff:10.0.0.1/tcp/1",
+		"/ip6/::a00:1/tcp/1",
+		"/dnsaddr/example.org",
+	} {
+		if _, err := contactNodeInfo(context.Background(), a+id); err == nil {
+			t.Errorf("%s was accepted", a)
+		}
+	}
+	var g contactGater
+	for _, a := range []string{"/ip4/192.168.1.1/tcp/1", "/ip4/127.0.0.1/tcp/1", "/ip4/100.64.0.1/tcp/1"} {
+		m, _ := ma.NewMultiaddr(a)
+		if g.InterceptAddrDial("", m) {
+			t.Errorf("the dial gate let %s through", a)
+		}
+	}
+	m, _ := ma.NewMultiaddr("/ip4/8.8.8.8/tcp/1")
+	if !g.InterceptAddrDial("", m) {
+		t.Error("the dial gate refused a public address")
+	}
+}
+
+// Review finding 3: intake bounds. An oversized reply hint is refused; one
+// person cannot churn the tray with replacements; a request turned away over
+// a limit is judged afresh when it comes again.
+func TestContactIntakeBounds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping networked integration test in -short mode")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	boot := testRendezvousMailbox(t, ctx)
+	owner := startServiceOn(t, ctx, t.TempDir(), boot)
+	waitUntil(t, 30*time.Second, func() bool { return len(owner.contactNodesForLink()) > 0 }, "no rendezvous")
+	link, err := owner.MintContactLink(false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := linkKeys(t, owner, link.ID)
+	c, _ := decodeContactCode(link.Code)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	for !identity.UsableAccountKey(pub) {
+		pub, priv, _ = ed25519.GenerateKey(rand.Reader)
+	}
+	build := func(nodes []string, name string) []byte {
+		nonce := make([]byte, contactIDLen)
+		_, _ = rand.Read(nonce)
+		rk := make([]byte, 32)
+		rk[0] = 9
+		body, _ := json.Marshal(contactRequest{
+			Link: c.LinkID, Owner: c.Account, From: pub, Name: name, Nonce: nonce, At: time.Now().UnixMilli(),
+			ReplyTag: make([]byte, contactTagLen), ReplyKey: rk, ReplyNodes: nodes,
+		})
+		plain, _ := json.Marshal(contactEnvelope{K: "creq", R: body, S: ed25519.Sign(priv, contactSigned(contactRequestLabel, body))})
+		env, _ := sealContact(c.Seal, plain)
+		return env
+	}
+	if _, keep := owner.takeContactEnvelope(link.ID, keys, build([]string{strings.Repeat("<", 1500)}, "x")); keep {
+		t.Fatal("an oversized reply hint was taken")
+	}
+	if _, keep := owner.takeContactEnvelope(link.ID, keys, build(c.Nodes, "first‮name")); !keep {
+		t.Fatal("a good request was not taken")
+	}
+	if r := owner.ContactRequests(); len(r) != 1 || r[0].Name != "firstname" {
+		t.Fatalf("tray: %+v (bidi control kept?)", r)
+	}
+	if _, keep := owner.takeContactEnvelope(link.ID, keys, build(c.Nodes, "second")); keep {
+		t.Fatal("a replacement within a day was taken")
+	}
+	if r := owner.ContactRequests(); len(r) != 1 || r[0].Name != "firstname" {
+		t.Fatalf("the replacement changed the tray: %+v", r)
+	}
+
+	// Over the hourly limit: not remembered, so taken later.
+	owner.contactMu.Lock()
+	for i := 0; i < contactLinkHourly; i++ {
+		owner.contacts.hourly[link.ID] = append(owner.contacts.hourly[link.ID], time.Now().UnixMilli())
+	}
+	owner.contactMu.Unlock()
+	pub, priv, _ = ed25519.GenerateKey(rand.Reader)
+	for !identity.UsableAccountKey(pub) {
+		pub, priv, _ = ed25519.GenerateKey(rand.Reader)
+	}
+	env := build(c.Nodes, "late")
+	if _, keep := owner.takeContactEnvelope(link.ID, keys, env); keep {
+		t.Fatal("taken over the hourly limit")
+	}
+	owner.contactMu.Lock()
+	owner.contacts.hourly[link.ID] = nil
+	owner.contactMu.Unlock()
+	if _, keep := owner.takeContactEnvelope(link.ID, keys, env); !keep {
+		t.Fatal("a request turned away by the hourly limit stayed turned away")
 	}
 }

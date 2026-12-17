@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"golang.org/x/crypto/nacl/box"
 
 	"github.com/ZahakJ/concord/internal/identity"
@@ -313,20 +315,53 @@ func (s *Service) sweepContactLinks(force bool) {
 			}
 			s.contactAck(n, j.keys.Identity, ack)
 		}
+		s.flushContactsAfterDrain()
 	}
 	s.answerAcceptedRequests(false)
+}
+
+// contactMaxSigned bounds a request's signed body: the fields above with
+// two rendezvous addresses and a full note come to well under it.
+const contactMaxSigned = 2048
+
+// contactMaxSeen bounds the nonce memory.
+const contactMaxSeen = 5000
+
+// cleanContactText drops control and format characters (bidi overrides,
+// zero-width marks among them) from a name or a note a stranger wrote.
+func cleanContactText(t string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' {
+			return r
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, t)
+}
+
+// validContactNode: a rendezvous address of bounded length that parses and
+// ends in its peer id.
+func validContactNode(a string) bool {
+	if len(a) > contactMaxNodeAddr || !strings.Contains(a, "/p2p/") {
+		return false
+	}
+	_, err := peer.AddrInfoFromString(a)
+	return err == nil
 }
 
 // takeContactEnvelope judges one envelope from a link's box. keep is true
 // while the request it carries is pending: it stays at the node, so the
 // account's other devices see it there too. Everything else is acked.
+// Nothing is written to disk here; the drain persists once (contactDirty).
 func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byte) (nonce string, keep bool) {
 	plain, ok := openContact(keys.Seal, env)
 	if !ok {
 		return "", false
 	}
 	var ce contactEnvelope
-	if json.Unmarshal(plain, &ce) != nil || ce.K != "creq" {
+	if json.Unmarshal(plain, &ce) != nil || ce.K != "creq" || len(ce.R) > contactMaxSigned {
 		return "", false
 	}
 	var req contactRequest
@@ -341,6 +376,11 @@ func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byt
 		!ed25519.Verify(req.From, contactSigned(contactRequestLabel, ce.R), ce.S) {
 		return "", false
 	}
+	for _, n := range req.ReplyNodes {
+		if !validContactNode(n) {
+			return "", false
+		}
+	}
 	nonce = hex.EncodeToString(req.Nonce)
 	from := identity.FingerprintOf(req.From)
 	now := time.Now()
@@ -348,6 +388,14 @@ func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byt
 	if at.Before(now.Add(-contactRequestMaxAge-contactSkew)) || at.After(now.Add(contactSkew)) {
 		return nonce, false
 	}
+	// Who is asking, outside the book's lock: blocked, or already in a
+	// conversation with us.
+	blocked := s.IsBlocked(from)
+	inDM := false
+	if g := s.findPeerDM(from); g != nil && s.guildHasMember(g.ID, from) {
+		inDM = true
+	}
+
 	s.contactMu.Lock()
 	defer s.contactMu.Unlock()
 	b := s.contacts
@@ -357,41 +405,24 @@ func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byt
 	if _, seen := b.Seen[nonce]; seen {
 		return nonce, false
 	}
-	b.Seen[nonce] = now.UnixMilli()
+	// A final answer: the nonce is remembered, so a replay is not judged
+	// again. An answer that may change (a limit) is not remembered, so the
+	// requester's later deposits of the same request are judged afresh.
+	final := func() (string, bool) {
+		s.rememberNonceLocked(nonce, now)
+		s.contactDirty = true
+		return nonce, false
+	}
 	link := b.Links[linkID]
-	drop := func() (string, bool) {
-		if link != nil {
-			link.Dropped++
-			link.At = b.stamp()
-		}
-		s.persistContactsLocked()
-		go s.pushContactChanges()
-		return nonce, false
-	}
-	if link == nil || !link.live(now) || from == s.id.Fingerprint() {
-		s.persistContactsLocked()
-		return nonce, false
-	}
-	// Who is asking. Blocked, declined within a month, or already in a
-	// conversation with us: nothing to show.
-	s.contactMu.Unlock()
-	blocked := s.IsBlocked(from)
-	inDM := false
-	if g := s.findPeerDM(from); g != nil && s.guildHasMember(g.ID, from) {
-		inDM = true
-	}
-	s.contactMu.Lock()
-	if blocked || inDM {
-		s.persistContactsLocked()
-		return nonce, false
+	if link == nil || !link.live(now) || from == s.id.Fingerprint() || blocked || inDM {
+		return final()
 	}
 	pendingHere, pendingAll := 0, 0
 	var older *contactReqRec
 	for _, r := range b.Reqs {
 		if r.From == from {
 			if r.State == contactDeclined && now.UnixMilli()-r.At < contactDeclineMemory.Milliseconds() {
-				s.persistContactsLocked()
-				return nonce, false
+				return final()
 			}
 			if r.State == contactPending {
 				older = r
@@ -404,6 +435,17 @@ func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byt
 			}
 		}
 	}
+	over := func() (string, bool) {
+		link.Dropped++
+		link.At = b.stamp()
+		s.contactDirty = true
+		return nonce, false
+	}
+	// One request per person a day: a newer one replaces the waiting one,
+	// but not sooner, so one key cannot churn the tray.
+	if older != nil && now.UnixMilli()-older.Sent < contactOutEvery.Milliseconds() {
+		return final()
+	}
 	limit := contactLinkPending
 	if link.Once {
 		limit = contactOncePending
@@ -415,8 +457,8 @@ func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byt
 		}
 	}
 	b.hourly[linkID] = hour
-	if older == nil && (pendingHere >= limit || pendingAll >= contactTrayMax || len(hour) >= contactLinkHourly) {
-		return drop()
+	if len(hour) >= contactLinkHourly || (older == nil && (pendingHere >= limit || pendingAll >= contactTrayMax)) {
+		return over()
 	}
 	arrived := now.UnixMilli()
 	if older != nil {
@@ -424,21 +466,54 @@ func (s *Service) takeContactEnvelope(linkID string, keys contactKeys, env []byt
 		older.State, older.At = contactSuperseded, b.stamp()
 	}
 	b.hourly[linkID] = append(b.hourly[linkID], now.UnixMilli())
+	s.rememberNonceLocked(nonce, now)
 	b.Reqs[nonce] = &contactReqRec{
 		Nonce: nonce, Link: linkID, From: from, FromKey: append([]byte(nil), req.From...),
-		Name: clip(req.Name, contactMaxName), Note: clip(req.Note, contactMaxNote),
+		Name: clip(cleanContactText(req.Name), contactMaxName), Note: clip(cleanContactText(req.Note), contactMaxNote),
 		Sent: req.At, Arrived: arrived,
 		ReplyTag: req.ReplyTag, ReplyKey: req.ReplyKey, ReplyNodes: req.ReplyNodes,
 		State: contactPending, At: b.stamp(),
 	}
 	link.LastReq = now.UnixMilli()
 	link.At = b.stamp()
-	s.persistContactsLocked()
-	go func() {
+	s.contactDirty = true
+	return nonce, true
+}
+
+// rememberNonceLocked records a nonce as judged, dropping the oldest past
+// contactMaxSeen. contactMu is held.
+func (s *Service) rememberNonceLocked(nonce string, now time.Time) {
+	b := s.contacts
+	b.Seen[nonce] = now.UnixMilli()
+	if len(b.Seen) <= contactMaxSeen {
+		return
+	}
+	oldest, at := "", int64(0)
+	for n, t := range b.Seen {
+		if _, kept := b.Reqs[n]; kept {
+			continue
+		}
+		if oldest == "" || t < at {
+			oldest, at = n, t
+		}
+	}
+	delete(b.Seen, oldest)
+}
+
+// flushContactsAfterDrain writes the book and tells the account's other
+// devices, once per drain, if anything changed.
+func (s *Service) flushContactsAfterDrain() {
+	s.contactMu.Lock()
+	dirty := s.contactDirty
+	s.contactDirty = false
+	if dirty {
+		s.persistContactsLocked()
+	}
+	s.contactMu.Unlock()
+	if dirty {
 		s.pushContactChanges()
 		s.emitGuildUpdate()
-	}()
-	return nonce, true
+	}
 }
 
 // AcceptContactRequest opens the conversation a request asked for and tells
@@ -464,6 +539,15 @@ func (s *Service) AcceptContactRequest(nonce string) error {
 	if r == nil {
 		s.contactMu.Unlock()
 		return fmt.Errorf("app: that request is no longer waiting")
+	}
+	if r.State == contactAccepted && r.DM != "" && r.DM != g.ID {
+		// Another of our devices accepted it while this one was opening the
+		// conversation: the lower DM id wins, as in mergeContactReq.
+		if r.DM < g.ID {
+			s.contactMu.Unlock()
+			s.dropLosingContactDM(g.ID, from)
+			return nil
+		}
 	}
 	r.State, r.DM, r.At = contactAccepted, g.ID, s.contacts.stamp()
 	if l := s.contacts.Links[r.Link]; l != nil && l.Once && l.Spent == "" {

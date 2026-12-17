@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/control"
 	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 
 	"github.com/ZahakJ/concord/internal/mailbox"
 )
@@ -33,10 +36,57 @@ var contactNodesAnyAddr atomic.Bool
 
 var errContactNodeAddr = errors.New("app: that rendezvous is on a private or local address")
 
-// contactNodeInfo parses a rendezvous address from a contact link and refuses
-// one that is, or resolves to, a loopback, private, link-local or unspecified
-// address: a link must not make the requester's app dial into its own network.
+// contactPublicIP reports whether ip is an address a contact link's rendezvous
+// may be dialled at: not loopback, private, link-local, CGNAT, unspecified,
+// multicast or broadcast, nor any of those wrapped in an IPv6 form (mapped,
+// IPv4-compatible, NAT64, 6to4).
+func contactPublicIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if ip.Is6() {
+		b := ip.As16()
+		switch {
+		case netip.MustParsePrefix("64:ff9b::/96").Contains(ip),
+			netip.MustParsePrefix("::/96").Contains(ip):
+			v4 := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+			if !contactPublicIP(v4) {
+				return false
+			}
+		case netip.MustParsePrefix("2002::/16").Contains(ip):
+			v4 := netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})
+			if !contactPublicIP(v4) {
+				return false
+			}
+		}
+	}
+	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() ||
+		ip.IsMulticast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	for _, p := range contactBlockedPrefixes {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+var contactBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+}
+
+// contactNodeInfo parses a rendezvous address from a contact link. A
+// /dnsaddr address is refused (it names other addresses nobody checked); the
+// rest are checked again at dial time by contactGater, which is what holds
+// against a name that resolves one way here and another way there.
 func contactNodeInfo(ctx context.Context, addr string) (*peer.AddrInfo, error) {
+	if len(addr) > contactMaxNodeAddr {
+		return nil, fmt.Errorf("app: bad rendezvous address in the link")
+	}
 	ai, err := peer.AddrInfoFromString(addr)
 	if err != nil || len(ai.Addrs) == 0 {
 		return nil, fmt.Errorf("app: bad rendezvous address in the link")
@@ -46,33 +96,35 @@ func contactNodeInfo(ctx context.Context, addr string) (*peer.AddrInfo, error) {
 	}
 	for _, a := range ai.Addrs {
 		var host string
+		var bad bool
 		ma.ForEach(a, func(c ma.Component) bool {
 			switch c.Protocol().Code {
-			case ma.P_IP4, ma.P_IP6, ma.P_DNS, ma.P_DNS4, ma.P_DNS6, ma.P_DNSADDR:
+			case ma.P_DNSADDR:
+				bad = true
+				return false
+			case ma.P_IP4, ma.P_IP6, ma.P_DNS, ma.P_DNS4, ma.P_DNS6:
 				host = c.Value()
 				return false
 			}
 			return true
 		})
-		if host == "" {
+		if bad || host == "" {
 			return nil, errContactNodeAddr
 		}
-		ips := []netip.Addr{}
 		if ip, err := netip.ParseAddr(host); err == nil {
-			ips = append(ips, ip)
-		} else {
-			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			found, err := net.DefaultResolver.LookupNetIP(rctx, "ip", host)
-			cancel()
-			if err != nil || len(found) == 0 {
-				return nil, fmt.Errorf("app: could not find the rendezvous %s", host)
+			if !contactPublicIP(ip) {
+				return nil, errContactNodeAddr
 			}
-			ips = append(ips, found...)
+			continue
 		}
-		for _, ip := range ips {
-			ip = ip.Unmap()
-			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() ||
-				ip.IsMulticast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		found, err := net.DefaultResolver.LookupNetIP(rctx, "ip", host)
+		cancel()
+		if err != nil || len(found) == 0 {
+			return nil, fmt.Errorf("app: could not find the rendezvous %s", host)
+		}
+		for _, ip := range found {
+			if !contactPublicIP(ip) {
 				return nil, errContactNodeAddr
 			}
 		}
@@ -80,14 +132,45 @@ func contactNodeInfo(ctx context.Context, addr string) (*peer.AddrInfo, error) {
 	return ai, nil
 }
 
+// contactMaxNodeAddr bounds one rendezvous address in a link or a request.
+const contactMaxNodeAddr = 256
+
+// contactGater refuses, at dial time, every address that is not public: the
+// resolution libp2p does itself is the one that counts.
+type contactGater struct{}
+
+func (contactGater) InterceptPeerDial(peer.ID) bool { return true }
+func (contactGater) InterceptAddrDial(_ peer.ID, a ma.Multiaddr) bool {
+	if contactNodesAnyAddr.Load() {
+		return true
+	}
+	ip, err := manet.ToIP(a)
+	if err != nil {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	return ok && contactPublicIP(addr)
+}
+func (contactGater) InterceptAccept(network.ConnMultiaddrs) bool { return false }
+func (contactGater) InterceptSecured(network.Direction, peer.ID, network.ConnMultiaddrs) bool {
+	return true
+}
+func (contactGater) InterceptUpgraded(network.Conn) (bool, control.DisconnectReason) { return true, 0 }
+
+// contactNodeTimeout bounds one whole exchange with a rendezvous, so a node
+// that takes a stream and never answers costs at most this.
+const contactNodeTimeout = 20 * time.Second
+
 // contactAtNode runs mailbox requests at one rendezvous, in order, from a
 // throwaway host whose identity is ident (a fresh key when nil). It returns
 // one response per request; it stops at the first transport error. Calls are
-// serialised: one throwaway host at a time.
+// serialised, one throwaway host at a time, and each is bounded by
+// contactNodeTimeout: the host is closed when it runs out, which ends any
+// read a silent node left hanging.
 func (s *Service) contactAtNode(addr string, ident ed25519.PrivateKey, reqs ...mailbox.Request) ([]mailbox.Response, error) {
 	s.contactHostMu.Lock()
 	defer s.contactHostMu.Unlock()
-	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, contactNodeTimeout)
 	defer cancel()
 	ai, err := contactNodeInfo(ctx, addr)
 	if err != nil {
@@ -108,11 +191,14 @@ func (s *Service) contactAtNode(addr string, ident ed25519.PrivateKey, reqs ...m
 		libp2p.Security(noise.ID, noise.New),
 		libp2p.DisableRelay(),
 		libp2p.Ping(false),
+		libp2p.ConnectionGater(contactGater{}),
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer h.Close()
+	stop := context.AfterFunc(ctx, func() { _ = h.Close() })
+	defer stop()
 	if err := h.Connect(ctx, *ai); err != nil {
 		return nil, fmt.Errorf("app: could not reach the rendezvous: %w", err)
 	}

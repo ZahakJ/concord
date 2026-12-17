@@ -70,6 +70,12 @@ func (s *Service) contactPageAfter(since int64) *contactSync {
 		default:
 			n, _ = json.Marshal(it.al)
 		}
+		if len(n) > contactPageBytes/2 {
+			// Never sent: no record from intake comes near this, and one that
+			// did must not hold the cursor back for everything after it.
+			page.Next = it.at
+			continue
+		}
 		if size+len(n) > contactPageBytes && i > 0 {
 			page.More = true
 			break
@@ -178,7 +184,15 @@ func (s *Service) mergeContactPage(page *contactSync) {
 		}
 	}
 	for _, in := range page.Reqs {
-		if in.Nonce == "" || in.From == "" || in.State < contactPending || in.State > contactAccepted {
+		if in.Nonce == "" || in.From == "" || in.State < contactPending || in.State > contactAccepted ||
+			len(in.ReplyNodes) > contactMaxNodes {
+			continue
+		}
+		validNodes := true
+		for _, n := range in.ReplyNodes {
+			validNodes = validNodes && validContactNode(n)
+		}
+		if !validNodes {
 			continue
 		}
 		mine := b.Reqs[in.Nonce]
@@ -187,7 +201,8 @@ func (s *Service) mergeContactPage(page *contactSync) {
 				continue
 			}
 			cp := in
-			cp.Name, cp.Note = clip(cp.Name, contactMaxName), clip(cp.Note, contactMaxNote)
+			cp.Name = clip(cleanContactText(cp.Name), contactMaxName)
+			cp.Note = clip(cleanContactText(cp.Note), contactMaxNote)
 			cp.At = b.stamp()
 			b.Reqs[in.Nonce] = &cp
 			if _, ok := b.Seen[in.Nonce]; !ok {
@@ -253,7 +268,7 @@ func (s *Service) dropLosingContactDM(dm, from string) {
 		groupID = g.GroupID
 	}
 	s.mu.RUnlock()
-	if !held {
+	if !held || g.Kind != "dm" || s.IsNotesGroup(dm) {
 		return
 	}
 	if others, ok := s.dmOtherAccounts(groupID); !ok || len(others) > 0 {
