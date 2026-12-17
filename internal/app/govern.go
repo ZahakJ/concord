@@ -617,11 +617,7 @@ func (s *Service) stripKickedRoles(guildID string, kick govOp) {
 	if s.id == nil || kick.Target == "" || kick.signerFpr() == s.id.Fingerprint() {
 		return
 	}
-	kicker := kick.signerFpr()
-	if s.outOfGuild(guildID, kicker) || !s.outranks(guildID, kicker, kick.Target) {
-		return
-	}
-	if !s.kickedHoldsRoles(guildID, kick.Target) {
+	if !s.kickStillWarrantsStrip(guildID, kick) {
 		return
 	}
 	key := guildID + "|" + kick.Target
@@ -642,7 +638,7 @@ func (s *Service) stripKickedRoles(guildID string, kick govOp) {
 			s.botMarkMu.Unlock()
 		}()
 		time.Sleep(stripJitter())
-		if !s.kickedHoldsRoles(guildID, kick.Target) {
+		if !s.kickStillWarrantsStrip(guildID, kick) {
 			return
 		}
 		if s.GuildHeir(guildID) == kick.Target {
@@ -652,6 +648,34 @@ func (s *Service) stripKickedRoles(guildID string, kick govOp) {
 		}
 		_ = s.stripRoles(guildID, kick.Target)
 	}()
+}
+
+// kickStillWarrantsStrip asks, of the fold as it stands, whether the owner
+// should sign the removals for this kick: the kick itself folded (not merely
+// some kick of the same member), its signer is not out and outranks the
+// member, and the member is still out holding a role or the designation.
+// Asked before the wait and again after it, since the kicker may have been
+// demoted or put out meanwhile.
+func (s *Service) kickStillWarrantsStrip(guildID string, kick govOp) bool {
+	kicker := kick.signerFpr()
+	if s.outOfGuild(guildID, kicker) || !s.outranks(guildID, kicker, kick.Target) ||
+		!s.kickedHoldsRoles(guildID, kick.Target) {
+		return false
+	}
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	var ops []govOp
+	var anchor []byte
+	if ok {
+		ops = append([]govOp(nil), s.govOps[guildID]...)
+		anchor = s.foldAnchorLocked(g)
+	}
+	s.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	_, verdicts := replayGuildOpsIn(guildID, anchor, ops, true, s.govSigs.verify)
+	return verdicts[kick.hash()].Applied
 }
 
 // stripJitter spreads the owner's devices apart, so the second sees the

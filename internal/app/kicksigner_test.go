@@ -194,3 +194,32 @@ func TestOwnerRevokesAKickedHeir(t *testing.T) {
 	waitUntil(t, 30*time.Second, func() bool { return mod.GuildHeir(gid) == "" },
 		"the revocation never reached the moderator")
 }
+
+// The fold has no rank check, so a patched client can kick a senior member.
+// The owner's device must not then strip the senior with its own signature.
+func TestOwnerDoesNotStripForAJuniorsKick(t *testing.T) {
+	if testing.Short() {
+		t.Skip("network integration test")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svcs, gid, _ := guildOf(t, ctx, 3)
+	owner, junior, admin := svcs[0], svcs[1], svcs[2]
+	jFpr, aFpr := junior.id.Fingerprint(), admin.id.Fingerprint()
+	low, _ := owner.UpsertRole(gid, "", "Doorman", "#5865f2", PermManageMembers, 3)
+	high, _ := owner.UpsertRole(gid, "", "Admin", "#e91e63", PermManageMembers|PermManageRoles, 6)
+	if err := owner.AssignRole(gid, jFpr, low, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.AssignRole(gid, aFpr, high, true); err != nil {
+		t.Fatal(err)
+	}
+	forgeAs(junior, owner, gid, govOp{Type: "remove_member", Target: aFpr, Color: guildBinding(gid)})
+	if !owner.isRemoved(gid, aFpr) {
+		t.Fatal("the forged kick did not fold; the test proves nothing")
+	}
+	time.Sleep(3 * time.Second)
+	if len(owner.MemberRoleIDs(gid, aFpr)) != 1 {
+		t.Fatal("the owner's device stripped a senior member on a junior's kick")
+	}
+}
