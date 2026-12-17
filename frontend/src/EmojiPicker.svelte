@@ -215,7 +215,9 @@
   {#if !docked}
   <div class="row">
     <!-- Not on touch: focusing would pop the keyboard over the grid the moment
-         the picker opens. Everywhere else the caret belongs here — the search
+         the picker opens; `release` drops the composer's caret too, or the
+         keyboard stays up and keeps typing into the draft behind the
+         picker. Everywhere else the caret belongs here — the search
          field is what the picker is FOR, and while `autofocus` sat here doing
          nothing (it is a parse-time attribute on an element inserted long
          after parse) typing "cat" to filter typed "cat" into the message
@@ -228,7 +230,7 @@
       bind:this={inputEl}
       bind:value={ownQuery}
       onkeydown={onInputKey}
-      use:focusOnMount={{ skip: S.isMobile }}
+      use:focusOnMount={{ skip: S.isMobile, release: true }}
     />
     <div class="tones">
       <button

@@ -73,6 +73,35 @@ a.update({});
 await settle();
 assert(doc.activeElement === field, "update without skip did not focus");
 
+// skip + release: the composer under a phone picker lets go of the caret,
+// including after a context menu's teardown restored it there.
+function blurrable(tagName, type) {
+  const n = el(tagName, type);
+  n.blur = () => {
+    if (doc.activeElement === n) doc.activeElement = body;
+  };
+  return n;
+}
+const draft = blurrable("TEXTAREA");
+doc.activeElement = draft;
+field = el("INPUT", "text");
+focusOnMount(field, { skip: true, release: true });
+assert(doc.activeElement === body, "release left the composer focused at mount");
+doc.activeElement = draft; // the menu's restore, after the mount
+await settle();
+assert(doc.activeElement === body, "release did not undo a focus restore to the composer");
+
+// skip alone leaves the composer alone; release never blurs a button.
+doc.activeElement = draft;
+focusOnMount(el("INPUT", "text"), { skip: true });
+await settle();
+assert(doc.activeElement === draft, "skip without release blurred the composer");
+const btn = blurrable("BUTTON");
+doc.activeElement = btn;
+focusOnMount(el("INPUT", "text"), { skip: true, release: true });
+await settle();
+assert(doc.activeElement === btn, "release blurred a non-text element");
+
 if (failures) {
   console.error(`${failures} failure(s)`);
   process.exit(1);
