@@ -1101,8 +1101,15 @@ Every client reads it the same way, and every rule is a refusal:
 - a request on a name that is not open is **not stored**, at claim ingest,
   on the member's own client before it signs, and in the pending set when
   the register closed the name after the request arrived; the owner's
-  client never confirms one. The owner's own consent and the re-consent of
-  a link's own member are not requests and pass;
+  client never confirms one, and no personal invite is minted for or links
+  such a name. The owner's own consent passes on a held name only: a
+  retired or offered one is closed to him too. The re-consent of a link's
+  own member passes on any name but a retired one;
+- under a standing fork a name is closed if either edition closes it, and
+  the edition that settles the fork keeps the stricter register;
+- a deleted account the table gives no pid reads held on every client;
+- while the guild's owner has changed and the new one has published no
+  table, every name reads closed;
 - a pid named twice, or by a malformed entry, reads as **held**; a
   register that cannot be read, or names more than 2,048 entries or 64
   offers, holds **every** name, and costs the table nothing else: its links
@@ -1129,13 +1136,24 @@ is the owner's decision D5; both are built behind the one field.
 **A request from an older build.** 0.69.22 shows *This was me* on a held
 name and stores the request; its member waits. The owner's device, finding
 such a request (at ingest or in its pending set), declines it in its next
-edition, within the declined list's 256. Nothing else is needed: the
-decline spends the request on every build.
+edition, gathered for a moment so a burst is one edition. Nothing else is
+needed: the decline spends the request on every build. It cannot be used to
+fill the declined list: an account with its eight fresh declines is refused
+before the register is read, and gets no further one; at most four of one
+account's requests wait in the queue; and these declines never take the
+last 64 places, which are kept for the owner's acts. The owner's own
+**Decline**, **Link** of one of several askers, and **Hold back** are never
+refused for a full list: the oldest declines make room. A decline that
+leaves the list stays spent on every device that saw it, the owner's among
+them, so its request cannot come back to him.
 
 **The ban that holds.** When a ban arrives, from the owner or a moderator,
 the owner's device publishes an edition without the banned account's
 entries and with their names held, and writes `link_remove` and
-`persona_hold`. The ban dialog says so before it is signed: *Their name comes
+`persona_hold`. A ban whose edition never came (the device was off, or the
+publish failed) is swept the next time a table arrives on the owner's
+device or People opens. Holding a name, by hand or by a ban, also cancels
+the personal invites still out for it. The ban dialog says so before it is signed: *Their name comes
 off the messages written as …, and that name is held back.*
 
 **Link one, decline the other.** Two members ask for one name: **Link** on
@@ -1150,7 +1168,8 @@ is his act, once for the lot; nothing links by itself. The design's wording
 (*the old accounts confirmed*) waits for Discord's own signature (slice 6);
 until then the line says who checked.
 
-**History and the log.** A name's **History** is the log's lines for it, in
+**History and the log.** A line in the moderation log names the name its
+pid has in the history, not the name the line carries. A name's **History** is the log's lines for it, in
 sentences, oldest first: by pid, and, for lines written before pids were,
 by name unless another name reads the same. It is on the name's sheet and
 at the foot of its card, for every member. Declines are not in it: a
@@ -1159,7 +1178,13 @@ publish who asked. Every client compares the register with the log: an
 explicit entry with no line, a line the register contradicts, or a mode
 with no matching line, standing for two minutes (an edition and its line
 travel apart), is said on People and above the moderation log: *The register
-and the moderation log disagree about deuterium.*
+and the moderation log disagree about deuterium.* The two minutes count
+from when the device first saw the disagreement, which it records whenever
+a table or a name's line arrives and keeps across restarts. Also flagged: a
+retired name with no retirement in the log, an offer with no line reserving
+it, an entry for a pid no name of the history has, and a register that
+cannot be read (every name is then held, and People offers to publish it
+again).
 
 **People.** Guild settings, **People**, the owner's only:
 
@@ -1188,29 +1213,49 @@ export and the mirror's authors. **Give to…**, **Move**, roles and
 
 **Let everyone check this link.** A member whose link rests on a consent
 with no pid, while the name now has one, is offered this on their own card.
-It signs consent v2 for the link. The owner's device adds it to the entry
-in its next edition by itself, on the basis the link was made on (his
-decision was the link; the new signature only binds it), and keeps it out
-of his queue. Once the link rests on the bound consent, the member's device
-withdraws the unbound one with the member's own unlink, which every build
-honours. From then the owner cannot move that consent to a twin, on any
+It is not offered, and not folded in, on a link that rests only on an
+invite nobody has confirmed: there the owner decided nothing, and a
+re-consent is an ordinary request. It signs consent v2 for the link. The
+owner's device adds it to the entry in its next edition by itself, keeps it
+out of his queue, and records it as his confirmation was: its date, its
+basis and post, and in `of` the claim id that confirmation was made on,
+whose code the post carries. It never drops a piece to make room; an entry
+of four waits for one of its pieces to be withdrawn. Once the link rests on
+the bound consent, the member's device withdraws, with the member's own
+unlinks, which every build honours, every pid-less consent of that name and
+portrait it ever signed: the pieces the table carries and the claims in its
+own log that the table does not. From then the owner cannot move that consent to a twin, on any
 build: the unbound piece is dead everywhere, and the bound one names its
 pid. Old builds draw the link from the new v1 signature, as for any v2
 claim.
 
 **Ids on a large history.** A table holds 384 KiB. An edition gives as many
 new ids as fit with 96 KiB left for links, the register and the declines,
-in author order, and the rest wait: about 2,300 authors get ids, and People
+whenever they would take that room, not only when the edition would not fit
+at all; bots, deleted accounts and twins get theirs first, then the rest in
+author order, and the rest wait: about 2,300 authors get ids, and People
 says how many names have none (they follow the mode and cannot be held one
 by one). Before this, an archive with more than about 3,000 authors could
 publish no edition at all once the author map was located.
+
+**A device of the owner's on an older build** signs editions with no
+register. His current device, taking such an edition of his own account
+after one that had a register, publishes the register again (the stricter
+of the two, if the older device's edition somehow had one) and People says
+so.
+
+**Bots.** Every owner act on the register and the links is closed to bots,
+**Decline** and **Unlink** included.
 
 **Older builds** (`scripts/compat-0.69.22.sh`). 0.69.22 takes a table with
 a register, serves it by sync and the meta lane byte for byte, and draws its
 links; so for a register of any shape. The audit lines are kept, verified,
 folded to nothing and relayed with their signatures intact.
 
-**Cost.** People on 4,096 names with 64 links and 32 requests: 24 ms in the
+**Cost.** The log's lines for names are read through the service's
+signature cache and kept per governance generation: 18 ms cold on a log of
+5,000 lines (217 ms when every signature was checked again), under a
+microsecond warm. People on 4,096 names with 64 links and 32 requests: 22 ms in the
 core (`BenchmarkChroniclePeople4096`); in the browser, from the call to the
 first rows drawn, about 95 ms, with 22 rows in the page whatever the count.
 The link view an archive page reads is unchanged (84 µs for 200 links).

@@ -64,7 +64,7 @@ export const GUILD_GROUPS = [
     ],
   },
   {
-    label: "People",
+    label: "Membership",
     items: [
       {
         kind: "members",

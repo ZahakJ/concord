@@ -174,10 +174,14 @@ export function historyLine(l, locale) {
 // disagreeLine says where the register and the log disagree.
 export function disagreeLine(list) {
   const names = (list || []).filter((d) => d.author >= 0).map((d) => d.name);
-  const mode = (list || []).some((d) => d.author < 0);
-  if (!names.length && !mode) return "";
+  const mode = (list || []).some((d) => d.author === -1);
+  const unreadable = (list || []).some((d) => d.author === -2);
+  const strays = (list || []).filter((d) => d.author === -3).length;
+  if (unreadable) return "The register cannot be read, so every name is held back. Publish it again from this device.";
+  if (!names.length && !mode && !strays) return "";
   const parts = [];
   if (mode) parts.push("whether members may ask");
+  if (strays) parts.push(plural(strays, "name") + " the history does not have");
   if (names.length) parts.push(names.length <= 3 ? names.join(", ") : `${names.slice(0, 3).join(", ")} and ${plural(names.length - 3, "other name")}`);
   return `The register and the moderation log disagree about ${parts.join(", and ")}.`;
 }
