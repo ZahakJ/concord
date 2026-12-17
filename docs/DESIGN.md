@@ -1272,6 +1272,49 @@ escalation-prevention invariants are enforced during replay on every peer:
   the replay rather than in the UI that issues it, so a hand-crafted op folds to
   the same state on every peer.
 
+**Open question: what a kicked member's signature still does.** A kick
+(`remove_member`) and a ban leave the member's roles in place, and the replay
+of the state-changing ops (`role_*`, `ban`/`unban`, `remove_member`/`readmit`,
+`mute`, `slow_mode`, `retention`) asks only whether the
+signer holds the permission (`Can`), not whether the log has put them out. So a
+kicked holder of manage-members can sign `readmit` naming themselves, and every
+peer folds it: they are back in, and their other ops count again. The
+audit-only ops that settle state (the channel, category, guild-name, forum and
+post ops) already refuse a removed or banned signer, and so does the meta lane
+(`memberHasPerm`); the enforcing ops do not. Fixing it changes the fold, and
+builds that fold the same log differently split the guild's state between
+them, which is why it is written down here and not changed in passing. The
+options:
+
+1. Refuse a removed or banned signer in every arm the owner does not sign,
+   from a point in the log the owner marks with a signed op, so every build
+   that knows the mark folds the same way and an older one is told to update.
+   The simplest rule; it needs the mark.
+2. Make a kick or ban strip the target's roles in the replay itself. This
+   closes the hole for every arm at once, but a readmitted member comes back
+   with no roles, and older builds fold the old way until they update.
+3. Leave the fold alone and refuse at ingest: a new build does not store or
+   relay an op from a signer its state has removed. Cheap, with no mark, but
+   ingest order differs between devices, so the fold would depend on arrival,
+   which the canonical order exists to rule out.
+4. Leave the protocol alone and have the kicking client also issue
+   `role_assign` removals for the target's roles. No fold change, but a
+   moderator cannot remove a role ranked above their own, so the hole stays
+   for those.
+
+Option 1 is the real fix; option 4 is a stopgap worth having either way.
+
+Two neighbours of this question bear on the ops that settle channel state on
+catch-up (topic, type, place, links, forum tags and banner, a post's tags and
+marks). An op does not commit to the log's head, and its sequence number is
+the signer's to choose, so a moderator who was demoted can sign one numbered
+before the demotion and have it folded as authorized; for a post's lock that
+silences people. And a build from before these ops changes the fields by frame
+alone, which the next settle on a newer build undoes, so a post an older
+client unlocked is locked again on newer ones. The first wants ops that name
+the head they were signed against; the second goes away once older builds are
+past.
+
 **Then the two halves are joined.** When a commit arrives on the control topic,
 every receiver reads the committer's identity out of the commit's *signed public
 framing*, no group secrets required, maps the leaf index to an account, and
