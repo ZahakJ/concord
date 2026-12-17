@@ -518,6 +518,8 @@ export function archiveRunStarts(prev, m, windowMs) {
   if (!prev) return true;
   if (new Date(msOf(m.nano)).toDateString() !== new Date(msOf(prev.nano)).toDateString()) return true;
   if (prev.author !== m.author || !!prev.bot !== !!m.bot) return true;
+  // Two authors with one name are two runs.
+  if (Number.isInteger(prev.authorIx) && Number.isInteger(m.authorIx) && prev.authorIx !== m.authorIx) return true;
   if (m.replyTo) return true;
   return m.nano - prev.nano > windowMs * 1e6;
 }

@@ -23,4 +23,15 @@ assert.equal(continuesGroup(g1, { ...a2, kind: "guest", senderName: "Ola" }), fa
 assert.equal(continuesGroup(g1, { ...a2, kind: "guest", senderName: "Sam" }), true);
 assert.equal(continuesGroup(null, a2), false);
 
+// Groups break on provenance: a member's signed row and a mirrored row drawn
+// as that same member never share a head line, in either order, and two
+// mirrored rows of one old name still group.
+const mir = (id, s, pid = "p1") => ({ id, sender: "BRIDGE", kind: "", sent: later(s), mirror: { net: "discord", pid, name: "Malikovnikov's Rule", author: 3, link: { member: "A", look: true } } });
+assert.equal(continuesGroup(a1, mir("m1", 10)), false, "a mirrored row never groups under a signed one");
+assert.equal(continuesGroup(mir("m1", 10), { ...a2, sent: later(20) }), false, "a signed row never groups under a mirrored one");
+assert.equal(continuesGroup(mir("m1", 10), mir("m2", 20)), true, "one old name's mirrored rows group");
+assert.equal(continuesGroup(mir("m1", 10), mir("m2", 20, "p2")), false, "two old names do not");
+// Even if a mirrored row were ever sent under the member's own key.
+assert.equal(continuesGroup(a1, { ...mir("m3", 10), sender: "A" }), false, "provenance, not the key, decides");
+
 console.log("grouping: ok");

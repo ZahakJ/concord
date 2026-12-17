@@ -53,7 +53,7 @@
   import { tooltip } from "./lib/tooltip.js";
   import { fitText } from "./lib/fittext.js";
   import { insp, dmMedia } from "./lib/inspector.svelte.js";
-  import { chipFor, mirrorOnlyNote } from "./lib/bridgechip.js";
+  import { headerLine, mirrorOnlyNote } from "./lib/bridgechip.js";
   import { mayCreatePanel } from "./lib/panels.js";
 
   let { onJoinVoice, onLeaveVoice } = $props();
@@ -227,15 +227,15 @@
   // clock: once a half minute, and only while there is a chip to keep true.
   let bridgeNow = $state(Date.now());
   const bridgeOwner = $derived.by(() => {
-    if (activeGuild()?.isOwner) return "You";
+    if (activeGuild()?.isOwner) return "you";
     const fp = S.bridge?.policy?.signer;
     return (fp && memberByFpr(fp)?.name) || "The owner";
   });
   const bridgeChip = $derived(
-    ch && S.bridge ? chipFor(S.bridge.policy, S.bridge.status, ch.id, bridgeNow, bridgeOwner) : null,
+    ch && S.bridge ? headerLine(S.bridge.policy, S.bridge.status, ch.id, bridgeNow, bridgeOwner) : "",
   );
   $effect(() => {
-    if (!bridgeChip) return;
+    if (!ch || !S.bridge) return;
     const t = setInterval(() => (bridgeNow = Date.now()), 30_000);
     return () => clearInterval(t);
   });
@@ -339,15 +339,8 @@
         </button>
       {/if}
       {#if bridgeChip}
-        <button
-          class="bridge-chip {bridgeChip.kind}"
-          use:tooltip={bridgeChip.tip}
-          aria-label={`${bridgeChip.label}. ${bridgeChip.tip}`}
-          onclick={() => (S.modal = { kind: "bridge" })}
-        >
-          <span class="bridge-dot" aria-hidden="true"></span>
-          {bridgeChip.label}
-        </button>
+        <span class="topic-sep"></span>
+        <span class="bridge-line" data-testid="bridge-line">{bridgeChip}</span>
       {/if}
       {#if ch.topic}
         <span class="topic-sep"></span>
@@ -855,54 +848,16 @@
     color: var(--warn-text);
     background: color-mix(in srgb, var(--warn) 16%, transparent);
   }
-  /* The live chip: fixed content like the slow pill, its dot the state. */
-  .bridge-chip {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 1px 9px 1px 7px;
-    border: 0;
-    border-radius: 999px;
-    font: inherit;
-    font-size: var(--fs-small);
-    font-weight: 600;
-    white-space: nowrap;
-    cursor: pointer;
+  /* The mirror's state, only when something is wrong (MIGRATION-DISCORD
+     2.18): a plain sentence in the topic's ink, no chip, no dot. */
+  .bridge-line {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: var(--fs-compact);
     color: var(--text-muted);
-    background: color-mix(in srgb, var(--text-muted) 12%, transparent);
-  }
-  .bridge-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: currentColor;
-  }
-  .bridge-chip.live,
-  .bridge-chip.bridged {
-    color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 14%, transparent);
-  }
-  .bridge-chip.catching .bridge-dot {
-    background: linear-gradient(90deg, currentColor 50%, transparent 50%);
-    box-shadow: inset 0 0 0 1.5px currentColor;
-  }
-  .bridge-chip.waiting,
-  .bridge-chip.problem {
-    color: var(--warn-text);
-    background: color-mix(in srgb, var(--warn) 16%, transparent);
-  }
-  .bridge-chip.paused .bridge-dot {
-    width: 6px;
-    border-radius: 0;
-    background: linear-gradient(90deg, currentColor 33%, transparent 33% 66%, currentColor 66%);
-  }
-  .bridge-chip.offline .bridge-dot {
-    background: transparent;
-    box-shadow: inset 0 0 0 1.5px currentColor;
-  }
-  .bridge-chip.ended .bridge-dot {
-    border-radius: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .topic-sep {
     width: 1px;

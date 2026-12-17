@@ -16,8 +16,11 @@
     setPref,
     archiveFace,
     appLocale,
+    nameFor,
   } from "./lib/state.svelte.js";
   import { removeChip, closeSearch, insertFilter, FILTERS } from "./lib/search.js";
+  import { drawnName, isMirrored } from "./lib/mirror.js";
+  import { BYLINE_ARCHIVE, BYLINE_MIRROR } from "./lib/provenance.js";
   import { plainSnippet } from "./lib/snippet.js";
   import { termsRegex } from "./lib/arfold.js";
   import { syncLayer } from "./lib/navstack.svelte.js";
@@ -251,10 +254,10 @@
         {#each groups as grp (grp.channelId)}
           <div class="sp-group"><Icon name={grp.where.icon} size={13} /><span>{grp.where.label}</span></div>
           {#each grp.hits as m (m.id)}
-          {@const mem = memberByFpr(m.sender)}
+          {@const mem = isMirrored(m) ? null : memberByFpr(m.sender)}
           <button class="sp-hit" onclick={() => openResult(m)} title="Jump to message">
             <Avatar
-              name={m.senderName || m.sender.slice(0, 2)}
+              name={isMirrored(m) ? m.mirror.name : m.senderName || m.sender.slice(0, 2)}
               emoji={mem?.emoji}
               color={mem?.color}
               image={mem?.avatar}
@@ -262,7 +265,12 @@
             />
             <span class="sp-body">
               <span class="sp-meta">
-                <strong>{m.senderName || m.sender.slice(0, 9)}</strong>
+                {#if isMirrored(m)}
+                  <strong>{drawnName(m, nameFor)}</strong>
+                  <span class="sp-where" data-testid="byline">· {BYLINE_MIRROR}</span>
+                {:else}
+                  <strong>{m.senderName || m.sender.slice(0, 9)}</strong>
+                {/if}
                 <span class="sp-time">{fmtTime(m.sent)}</span>
               </span>
               <span class="sp-text">
@@ -316,8 +324,8 @@
               <span class="sp-body">
                 <span class="sp-meta">
                   <strong>{hf.name || "Unknown"}</strong>
-                  {#if hf.importedAs}<span class="sp-where">imported as {hf.importedAs}</span>{/if}
-                  <span class="sp-where"><Icon name="clock" size={10} />{h.channelName || "archive"}</span>
+                  <span class="sp-where" data-testid="byline">· {BYLINE_ARCHIVE}</span>
+                  <span class="sp-where">#{h.channelName || "archive"}</span>
                   <span class="sp-time">{fmtNano(h.nano)}</span>
                 </span>
                 <span class="sp-text">

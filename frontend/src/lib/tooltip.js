@@ -75,7 +75,9 @@ function ensureTip() {
 function show(node, opts) {
   // Read at show time, not mount time: rail labels are live ("N message
   // requests waiting") and must not fossilise.
-  const text = opts.text || node.getAttribute("aria-label") || "";
+  // A function is read only when the tip shows: a row's long sentence is
+  // composed for the one row hovered, not for every row drawn.
+  const text = (typeof opts.text === "function" ? opts.text() : opts.text) || node.getAttribute("aria-label") || "";
   if (!text) return;
   const el = ensureTip();
   el.textContent = text;
@@ -128,7 +130,9 @@ function hide() {
 const normalize = (params) =>
   typeof params === "string"
     ? { text: params, side: "bottom", delay: 500 }
-    : { text: params?.text || "", side: params?.side || "bottom", delay: params?.delay ?? 500 };
+    : typeof params === "function"
+      ? { text: params, side: "bottom", delay: 500 }
+      : { text: params?.text || "", side: params?.side || "bottom", delay: params?.delay ?? 500 };
 
 export function tooltip(node, params = {}) {
   if (coarse) return {};

@@ -15,7 +15,7 @@
   import { applyFormat as formatField, chordFor, isFormatBarChord, replaceRange } from "./lib/mdformat.js";
   import { uneditableReason } from "./lib/tokenbody.js";
   import { setPostLocked } from "./lib/postactions.svelte.js";
-  import { mirrorOnlyNote } from "./lib/bridgechip.js";
+  import { mirrorOnlyNote, twoWayNote } from "./lib/bridgechip.js";
   import { mayCreatePanel } from "./lib/panels.js";
   import { sendText as outSendText, sendAttachment as outSendAttachment, sendAlbum as outSendAlbum } from "./lib/outbox.svelte.js";
   import { ALBUM_MAX } from "./lib/album.js";
@@ -173,7 +173,10 @@
       const parent = (g?.channels || []).find((c) => c.id === ch.parent);
       return parent?.type === "forum" ? "Reply to this post" : "Reply in this thread";
     }
-    return `Message #${ch.name}`;
+    // Words written here also go to the old guild, outside encryption: the
+    // box says so for as long as it is true (MIGRATION-DISCORD 2.18).
+    const twoWay = S.bridge ? twoWayNote(S.bridge.policy, ch.id, ch.name) : "";
+    return twoWay || `Message #${ch.name}`;
   });
 
   const ch = $derived(activeChannel());

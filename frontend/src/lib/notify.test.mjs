@@ -49,6 +49,26 @@ test("desktop: deleting an earlier message leaves the notification showing a lat
   assert.equal(posted[1].closed, 1);
 });
 
+test("a notification of a mirrored row carries the full byline (MIGRATION-DISCORD 2.18)", () => {
+  posted.length = 0;
+  const mirrored = (link) => ({
+    ...msg(`mm${posted.length}`, "c9", "@Malik look"),
+    sender: "BRIDGE",
+    mirror: { net: "discord", pid: "p", name: "Malikovnikov's Rule", t: Date.now(), ...(link ? { author: 3, link } : {}) },
+  });
+  notify(mirrored(null), { selfFpr: "me", direct: true, mention: true });
+  assert.match(posted.at(-1).title, /Malikovnikov's Rule · via the mirror/);
+  notify(mirrored({ member: "MALIK", look: true }), { selfFpr: "me", direct: true, mention: true, nameOf: (f) => (f === "MALIK" ? "Malik" : f) });
+  assert.match(posted.at(-1).title, /Malik · via the mirror/);
+  assert.doesNotMatch(posted.at(-1).title, /Rule/, "drawn as the member, named as the member");
+  // A link the core does not draw names the old name.
+  notify(mirrored({ member: "MALIK", look: false, unconfirmed: true }), { selfFpr: "me", direct: true, mention: true, nameOf: () => "Malik" });
+  assert.match(posted.at(-1).title, /Malikovnikov's Rule · via the mirror/);
+  // A signed row is its author's name alone.
+  notify(msg("s1", "c9"), { selfFpr: "me", direct: true });
+  assert.doesNotMatch(posted.at(-1).title, /via the mirror|from the archive/);
+});
+
 test("android: retract hands the message to the native tray", async () => {
   const calls = [];
   globalThis.window.Capacitor = {

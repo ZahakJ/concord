@@ -1591,7 +1591,10 @@
     {/if}
   </div>
 
-  {#if bridgeLine}
+  <!-- The mirror's state is the owner's to look after: his row to its page,
+       and only while something needs him. Members read a moved channel as a
+       channel (MIGRATION-DISCORD 2.18). -->
+  {#if bridgeLine && g?.isOwner && bridgeLine.kind !== "live" && bridgeLine.kind !== "bridged"}
     <button class="bridge-row {bridgeLine.kind}" use:tooltip={bridgeLine.tip} onclick={() => (S.modal = { kind: "bridge" })}>
       <span class="bridge-dot" aria-hidden="true"></span>
       <span class="bridge-lbl">{bridgeLine.label}</span>

@@ -103,7 +103,7 @@
         <span class="digits">{inv.sas}</span>
         <span class="sas-hint"
           >Your Discord account has been sent a message with this code. Until you press <strong>That's me</strong> there,
-          members see your link as unconfirmed.</span
+          your old messages keep their old name.</span
         >
       </div>
       <div class="actions">
@@ -143,8 +143,8 @@
 
       <p class="note">
         <span class="note-ic" aria-hidden="true"><Icon name="info" size={15} /></span>
-        <span>Until someone confirms it in Discord, your name carries an <em>unconfirmed</em> mark. Your profile is not
-          changed. You can leave the persona later; leaving is for good.</span>
+        <span>Until it is confirmed, your old messages keep their old name. Your profile is not changed. You can take
+          yourself off later; that is for good.</span>
       </p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
       <div class="actions">

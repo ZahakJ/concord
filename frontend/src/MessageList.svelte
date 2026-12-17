@@ -18,6 +18,7 @@
   import Avatar from "./Avatar.svelte";
   import BottomSheet from "./BottomSheet.svelte";
   import { haptic } from "./lib/touch.js";
+  import { tooltip } from "./lib/tooltip.js";
   import { isEmote } from "./lib/emote.js";
   import {
     S,
@@ -64,7 +65,8 @@
   import { deviceNote, DEVICE_VERIFY, DEVICE_VERIFIED } from "./lib/devicenote.js";
   import { gameAt, isGameToken } from "./lib/games.js";
   import { msOf, rangeLabel, archiveRunStarts } from "./lib/chronicle.js";
-  import { seamLabel, authorName } from "./lib/mirror.js";
+  import { authorName } from "./lib/mirror.js";
+  import { archiveSpot, linkNoteParts, linkNotes, mergeLinkNotes, seamText } from "./lib/provenance.js";
   import { threadsBySource } from "./lib/threadlinks.js";
   import { entriesFor } from "./lib/outbox.svelte.js";
   import { untrack, tick } from "svelte";
@@ -519,10 +521,23 @@
   const foldedGame = (m) =>
     !m.deleted && isGameToken(m.content) && gameAt(S.messages, m)?.kind === "folded";
 
+  // The line a link draws where join lines go (MIGRATION-DISCORD 2.18): in
+  // the guild's first channel, at the time the owner confirmed it, for a link
+  // the core draws. Nothing is sent; it is read from the signed table.
+  const noteChannel = $derived.by(() => {
+    const g = activeGuild();
+    return g && g.kind !== "dm" ? g.channels?.[0]?.id || "" : "";
+  });
+  const feedMessages = $derived(
+    noteChannel && noteChannel === S.activeChannelId && S.chronicle
+      ? mergeLinkNotes(S.messages, linkNotes(S.chronLinks), { reachedStart: S.feedReachedStart })
+      : S.messages,
+  );
+
   const rows = $derived.by(() => {
     const out = [];
     let prev = null;
-    for (const m of S.messages) {
+    for (const m of feedMessages) {
       // A deleted message is gone unless you opt in via Settings › "Show deleted
       // messages" — and that toggle is absolute: OFF hides them for EVERYONE,
       // moderators included. (A guild mod who turns it ON also gets a "Show
@@ -726,6 +741,21 @@
     c[0] = 0;
     for (let i = 0; i < n; i++) c[i + 1] = c[i] + hOf(items[i]);
     cum = c;
+  }
+
+  // Where the reader is inside the archive, for the way back: the month of
+  // the archived row at the top of the feed, or "" outside the archive. One
+  // binary search per scroll event.
+  let arcSpot = $state("");
+  function checkArcSpot() {
+    if (!showArchive || !feedEl || !cum.length) {
+      if (arcSpot) arcSpot = "";
+      return;
+    }
+    const it = items[indexAt(Math.max(0, feedEl.scrollTop - headerH))];
+    const nano = it?.t === "arc" ? it.row.m.nano : it?.t === "arcday" ? Date.parse(it.day) * 1e6 : 0;
+    const next = nano ? archiveSpot(new Date(nano / 1e6), appLocale()) : "";
+    if (next !== arcSpot) arcSpot = next;
   }
 
   // Largest index whose top is at or before y.
@@ -1848,6 +1878,7 @@
     }
     if (S.newBelow && atBottom) S.newBelow = false;
     checkLastRow();
+    checkArcSpot();
     scheduleWindow();
     // Back at the bottom with a long afternoon of paged-in history above us:
     // let it go. Everything dropped is far off the top of the screen and the
@@ -2017,8 +2048,10 @@
     {:else if it.t === "seam"}
       <!-- The seam itself. Everything above it was imported; everything below
            was said here. -->
-      <div class="arc-divider">
-        <span><Icon name="clock" size={10} /> {seamLabel(rows[0]?.m, arcRange)}</span>
+      <div class="arc-divider" data-testid="arc-seam">
+        <span use:tooltip={S.chronicle?.source ? `${S.chronicle.source}${arcRange ? ` · ${arcRange}` : ""}` : arcRange}
+          >{seamText(S.chronicle?.created, appLocale())}</span
+        >
       </div>
     {:else if it.t === "day"}
       <div class="day-divider"><span>{fmtDay(it.day)}</span></div>
@@ -2038,6 +2071,12 @@
             Mark as read
           </button>
         {/if}
+      </div>
+    {:else if it.row.m.kind === "linknote"}
+      <div class="system-msg link-note" data-testid="link-note">
+        <span>
+          {#each linkNoteParts(it.row.m.notes, (f) => nameFor(f)) as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
+        </span>
       </div>
     {:else if it.row.m.kind === "system"}
       {@const note = systemNote(it.row.m, { nameOf: (f) => nameFor(f), guildName: activeGuild()?.name || "", channel: activeChannel() })}
@@ -2221,6 +2260,11 @@
       New messages <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
     </button>
     <span class="sr-only" role="status" aria-live="polite">New messages below</span>
+  {:else if !atBottom && !lastRowSeen && arcSpot}
+    <!-- Inside the archive, the way back says where you are (2.18). -->
+    <button class="older-bar" data-testid="archive-spot" aria-label="{arcSpot} — jump to latest" onclick={scrollSoon}>
+      <span class="ob-cta">{arcSpot}</span> <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>
+    </button>
   {:else if !atBottom && !lastRowSeen}
     <button class="older-bar" aria-label="Viewing older messages — jump to latest" onclick={scrollSoon}>
       <span class="ob-cta">Jump to latest</span> <span class="arrow" aria-hidden="true"><Icon name="down" size={12} /></span>

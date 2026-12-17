@@ -1,6 +1,6 @@
 // grouping.js — whether a feed row tucks under the one above it (no avatar,
 // no name) or starts a new group with its author's header.
-import { authorKey } from "./mirror.js";
+import { authorKey, isMirrored } from "./mirror.js";
 
 // continuesGroup(prev, m, ctx): ctx carries what only the list knows —
 // newDay (a day divider sits between them), emote (either row is an emote),
@@ -20,6 +20,12 @@ export function continuesGroup(prev, m, ctx = {}) {
     (m.kind !== "guest" || prev.senderName === m.senderName) &&
     authorKey(prev) === authorKey(m);
   if (!sameAuthor) return false;
+  // Groups break on provenance (MIGRATION-DISCORD 2.18): a brought-over row
+  // never tucks under a signed one, nor a signed one under it, so the head
+  // line and its dotted time are drawn again. Implied by authorKey today
+  // (the bridge sends every mirrored row), and said here so it stays true
+  // whoever a mirrored row is drawn as.
+  if (isMirrored(prev) !== isMirrored(m)) return false;
   if (m.kind !== "" && m.kind !== "guest") return false;
   // An emote never groups. Its whole grammar is "this person is doing
   // something", and a row with no name header cannot say who — which is

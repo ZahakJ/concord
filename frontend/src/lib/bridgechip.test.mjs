@@ -2,7 +2,7 @@
 // TestChipStatesFromStatusAge and TestMirrorOnlyComposerReadOnly
 // (docs/DISCORD-BRIDGE.md 13, S5).
 import assert from "node:assert/strict";
-import { chipFor, mirrorOnlyNote, stateLine, OFFLINE_AFTER_MS, rowStateText, mirrorSummary } from "./bridgechip.js";
+import { chipFor, headerLine, mirrorOnlyNote, stateLine, twoWayNote, OFFLINE_AFTER_MS, rowStateText, mirrorSummary } from "./bridgechip.js";
 
 const now = Date.UTC(2026, 11, 14, 12, 0, 0);
 const sec = (ms) => Math.floor(ms / 1000);
@@ -76,8 +76,22 @@ assert.match(c.label, /^Mirror ended /);
 assert.equal(chipFor(policy({ state: "off", offAt: sec(now) }), status(0), "c1", now).kind, "ended");
 
 // TestMirrorOnlyComposerReadOnly
-assert.match(mirrorOnlyNote(policy(), "c1"), /mirrored from Discord/);
-assert.match(mirrorOnlyNote(policy({ state: "paused" }), "c1"), /mirrored from Discord/, "paused is still read-only");
+assert.equal(mirrorOnlyNote(policy(), "c1"), "The conversation is still on Discord. This is a live copy.");
+assert.equal(mirrorOnlyNote(policy({ state: "paused" }), "c1"), mirrorOnlyNote(policy(), "c1"), "paused is still read-only");
+assert.equal(twoWayNote(policy(), "c2", "general"), "Message #general · also sent to Discord, outside encryption");
+assert.equal(twoWayNote(policy(), "c1", "general"), "", "a read-only copy takes no posts");
+assert.equal(twoWayNote(policy({ state: "off" }), "c2", "general"), "");
+
+// The header: nothing while the copy is healthy, else one plain sentence
+// that names no other service (MIGRATION-DISCORD 2.18).
+assert.equal(headerLine(policy(), status(60_000), "c1", now), "", "a live copy says nothing");
+assert.equal(headerLine(policy(), status(2 * 3600_000), "c1", now), "The copy is 2 hours behind.");
+assert.equal(headerLine(policy({ state: "paused", pausedAt: sec(Date.UTC(2026, 11, 14, 9)) }), status(0), "c1", now, "Avicenna"), "Paused by Avicenna on 14 December.");
+assert.equal(headerLine(policy({ state: "off", offAt: sec(Date.UTC(2027, 0, 2, 9)) }), status(0), "c1", now), "Ended on 2 January 2027.");
+assert.equal(headerLine(policy(), status(0), "other", now), "", "an unmirrored channel");
+for (const st of [null, status(0, { state: "problem" }), status(0, { state: "waiting" }), status(9 * 3600_000)]) {
+  assert.doesNotMatch(headerLine(policy(), st, "c1", now), /discord|mirror/i);
+}
 assert.equal(mirrorOnlyNote(policy(), "c2"), "", "two-way channels take posts");
 assert.equal(mirrorOnlyNote(policy(), "c3"), "", "an ended mirror is an ordinary channel");
 assert.equal(mirrorOnlyNote(policy(), "c4"), "", "the owner opened it to posting here");

@@ -166,7 +166,59 @@ function line(policy, room, status, channelId, nowMs, ownerName) {
 export function mirrorOnlyNote(policy, channelId) {
   const room = roomOf(policy, channelId);
   if (!room || room.mode !== "mirror" || room.local || policy.state === "off") return "";
-  return "This channel is mirrored from Discord. The conversation is there for now.";
+  return "The conversation is still on Discord. This is a live copy.";
+}
+
+// twoWayNote is the composer's placeholder in a channel whose posts are also
+// sent to Discord (MIGRATION-DISCORD 2.18), or "". One of the places a member
+// must be told where their words go, so it names it (D8).
+export function twoWayNote(policy, channelId, channelName) {
+  const room = roomOf(policy, channelId);
+  if (!room || room.mode !== "twoway" || policy.state === "off") return "";
+  return `Message #${channelName} · also sent to Discord, outside encryption`;
+}
+
+function longAgo(ms) {
+  const m = Math.max(1, Math.round(ms / 60000));
+  if (m < 60) return `${m} minute${m === 1 ? "" : "s"}`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} hour${h === 1 ? "" : "s"}`;
+  const d = Math.round(h / 24);
+  return `${d} day${d === 1 ? "" : "s"}`;
+}
+
+function longDay(unixSec, withYear) {
+  return new Date(unixSec * 1000).toLocaleDateString("en-GB", withYear ? { day: "numeric", month: "long", year: "numeric" } : { day: "numeric", month: "long" });
+}
+
+// headerLine is the one plain line under a mirrored channel's title
+// (MIGRATION-DISCORD 2.18): nothing while the copy is healthy, otherwise
+// what is wrong, in a sentence. It names no other service: a member reading
+// the channel need not act there.
+export function headerLine(policy, status, channelId, nowMs, ownerName = "The owner") {
+  const c = chipFor(policy, status, channelId, nowMs, ownerName);
+  if (!c) return "";
+  const room = roomOf(policy, channelId);
+  switch (c.kind) {
+    case "live":
+    case "bridged":
+      return "";
+    case "ended": {
+      const at = room?.mode === "ended" ? room.until || 0 : policy.offAt || 0;
+      return at ? `Ended on ${longDay(at, true)}.` : "The copy has ended.";
+    }
+    case "paused":
+      return policy.pausedAt ? `Paused by ${ownerName} on ${longDay(policy.pausedAt, false)}.` : `Paused by ${ownerName}.`;
+    case "offline":
+      return status ? `The copy is ${longAgo(nowMs - status.at * 1000)} behind.` : "The copy has not started yet.";
+    case "catching":
+      return "The copy is catching up.";
+    case "waiting":
+      return "The copy is waiting for the old guild to answer.";
+    case "problem":
+      return "The copy has stopped until the owner fixes it.";
+  }
+  return "";
 }
 
 // What a channel's row says on the status page, after its state dot. A live

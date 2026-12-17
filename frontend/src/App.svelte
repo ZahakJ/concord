@@ -209,7 +209,6 @@
     migration: () => import("./modals/ModalMigration.svelte"),
     people: () => import("./modals/ModalPeople.svelte"),
     chronLink: () => import("./modals/ModalChronLink.svelte"),
-    chronLook: () => import("./modals/ModalLinkLook.svelte"),
     personalInvite: () => import("./modals/ModalPersonalInvite.svelte"),
     inviteUsed: () => import("./modals/ModalInviteUsed.svelte"),
     nameAsk: () => import("./modals/ModalNameAsk.svelte"),
@@ -3148,8 +3147,6 @@
     {:else if modalLoadedKind === "people"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "chronLink"}
-      <ModalView onClose={() => (S.modal = null)} />
-    {:else if modalLoadedKind === "chronLook"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "personalInvite"}
       <ModalView onClose={() => (S.modal = null)} />

@@ -3568,3 +3568,43 @@ textarea {
   -webkit-user-select: none;
   user-select: none;
 }
+
+/* The one mark of a brought-over row (docs/MIGRATION-DISCORD.md 2.18): its
+   time, underlined in dots, on every head line of an archived or a mirrored
+   row. Global and important on purpose: no theme pack, density or option may
+   take it off. The time is a button; hover says the sentence, a tap opens it
+   under the head line. */
+.prov-time {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--fs-tiny);
+  color: var(--text-faint);
+  cursor: help;
+  text-decoration-line: underline !important;
+  text-decoration-style: dotted !important;
+  text-decoration-color: currentColor !important;
+  text-decoration-thickness: 1px !important;
+  text-underline-offset: 3px;
+}
+.prov-time:hover {
+  color: var(--text-muted);
+}
+.prov-time:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+/* The sentence, opened by a tap: a quiet line under the head line. */
+.prov-line {
+  margin: 2px 0 2px;
+  max-width: var(--measure, 92ch);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.prov-line strong {
+  font-weight: 600;
+  color: var(--text);
+}

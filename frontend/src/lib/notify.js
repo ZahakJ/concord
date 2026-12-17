@@ -11,7 +11,7 @@
 // we stay silent — the unread badges still light up.
 
 import { plainSnippet } from "./snippet.js";
-import { authorName } from "./mirror.js";
+import { fullByline } from "./mirror.js";
 import { shouldNotify, notificationTitle } from "./notifs.js";
 import { redactNotification, getNotifyMode, trackNotification, retractNotification } from "./notifprivacy.js";
 
@@ -146,7 +146,7 @@ export async function openSystemSettings() {
 // decided deserves one (wantsAlert). `direct` is "aimed at you" — a mention or
 // any DM message — and `where` names the place ({ kind, place, channel }, see
 // notificationTitle). When it fires is shouldNotify's rule (lib/notifs.js).
-export function notify(m, { selfFpr, direct = false, mention = false, where = {}, mobile = false, onClick }) {
+export function notify(m, { selfFpr, direct = false, mention = false, where = {}, mobile = false, onClick, nameOf = null }) {
   if (m.kind !== "" || m.deleted || m.sender === selfFpr) return;
 
   // (When the mobile app is backgrounded the WebView reports document.hidden,
@@ -154,7 +154,7 @@ export function notify(m, { selfFpr, direct = false, mention = false, where = {}
   if (!shouldNotify({ hidden: document.hidden, focused: document.hasFocus(), mobile, direct })) return;
 
   const full = {
-    title: notificationTitle({ sender: authorName(m) || m.sender.slice(0, 9), mention, ...where }),
+    title: notificationTitle({ sender: fullByline(m, nameOf) || m.sender.slice(0, 9), mention, ...where }),
     // plainSnippet, not previewText: this string is read out by the OS and
     // there is no second chance to render it.
     body: plainSnippet(m.content, 120),

@@ -28,6 +28,7 @@
   import BotBadge from "./BotBadge.svelte";
   import NameMark from "./NameMark.svelte";
   import Icon from "./Icon.svelte";
+  import { tooltip } from "./lib/tooltip.js";
   import Attachment from "./Attachment.svelte";
   import FileAttachment from "./FileAttachment.svelte";
   import VideoAttachment from "./VideoAttachment.svelte";
@@ -38,8 +39,8 @@
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
   import { splitPlaceholders, archiveToken } from "./lib/chronicle.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { S, customEmojiMap, openContextMenu, flash, clockOpts, tintFor, faceFor, activeGuild, archiveFace, appLocale, openProfilePopover, memberByFpr } from "./lib/state.svelte.js";
-  import { linkLine, lineText } from "./lib/chronlink.js";
+  import { S, customEmojiMap, openContextMenu, flash, clockOpts, faceFor, archiveFace, appLocale, openProfilePopover, memberByFpr, nameColorFor } from "./lib/state.svelte.js";
+  import { rowSentence, sentenceText, timeLabel, whenText } from "./lib/provenance.js";
   import { reactionImage } from "./lib/customemoji.js";
   import { longpress } from "./lib/touch.js";
 
@@ -77,20 +78,7 @@
   // one of two thousand rows. The divider carries the day; the row carries the
   // moment, exactly as a live row does.
   //
-  // The full reading stays on the hover title and in the context menu's header,
-  // because "when exactly" is the whole point of scrolling this far.
-  const stampFull = $derived.by(() => {
-    const d = new Date((Number(m.nano) || 0) / 1e6);
-    if (isNaN(d)) return "";
-    return d.toLocaleString(appLocale(), {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      ...clockOpts(),
-    });
-  });
+  // The full reading is the sentence behind the dotted time.
   const stamp = $derived.by(() => {
     const d = new Date((Number(m.nano) || 0) / 1e6);
     if (isNaN(d)) return "";
@@ -120,23 +108,20 @@
     setTimeout(() => el.classList.remove("arc-flash"), 1600);
   }
 
-  // The author's roles in the source, resolved by the core against this
-  // guild's roles: the name takes the colour of the highest coloured one, as it
-  // did there. Display only: an archived author is not a member and holds
-  // nothing here. Colours are checked as #rrggbb before they reach a style.
-  const hex = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : "");
-  const nameColor = $derived(hex(m.roleColor));
-  const roles = $derived((m.roles || []).slice(0, 32));
+  // No old role colour on the name (MIGRATION-DISCORD 2.18): a colour would
+  // say "has a role here". A name that is not a member is drawn in quiet ink;
+  // a name drawn as a member takes the member's ink, as on live rows.
   let card = $state(false);
 
   // The persona's link, read live by author index so a link confirmed or
   // withdrawn anywhere redraws the row. Once the link draws (link.look), the
   // row shows the member's live name, picture and colour (2.10).
   const link = $derived(m.authorIx >= 0 ? S.chronLinks?.[m.authorIx] || null : null);
-  const linkMine = $derived(!!link && link.member === S.identity?.fingerprint);
-  // The face the row draws: the archive's, or the member's current look when
-  // they chose it (2.10). importedAs keeps the archive's name on the row.
+  // The face the row draws: the archive's, or the member's live name and
+  // picture when the core draws the link (link.look, 2.10).
   const face = $derived(archiveFace(m.authorIx ?? -1, m.author, m.avatar));
+  const drawnAs = $derived(link?.look ? link.member : "");
+  const ink = $derived(drawnAs && S.prefs.roleNameColors ? nameColorFor(drawnAs) : "");
   // A persona drawn as its member (2.10) opens the member's own profile card,
   // where "Imported as …" holds the link and its controls (2.6). The archive
   // card is for a persona no member is drawn as.
@@ -144,12 +129,23 @@
     if (link?.look) openProfilePopover(link.member, e.currentTarget);
     else card = !card;
   }
-  const linkTitle = $derived.by(() => {
-    if (!link) return "";
-    const g = activeGuild();
-    const owner = g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner";
-    return lineText(linkLine(link, faceFor(link.member).name, owner));
-  });
+
+  // The dotted time and the sentence behind it (2.18): who wrote this, under
+  // which old name, and who brought it here. Only a link the core draws is
+  // named; any other state of a link is the member's and the owner's alone.
+  const when = $derived(new Date((Number(m.nano) || 0) / 1e6));
+  const sentence = $derived(
+    rowSentence({
+      kind: "archive",
+      oldName: m.author,
+      when: whenText(when, { locale: appLocale(), clock: (d) => d.toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() }) }),
+      by: S.chronicle?.signer ? faceFor(S.chronicle.signer).name : "",
+      member: drawnAs ? face.name : "",
+    }),
+  );
+  const said = $derived(sentenceText(sentence));
+  const label = $derived(timeLabel({ kind: "archive", oldName: m.author, time: stamp, member: drawnAs ? face.name : "" }));
+  let why = $state(false);
 
   function rowMenu(e) {
     if (!plain) return;
@@ -165,7 +161,9 @@
           },
         },
       ],
-      { title: `${m.author} · ${stampFull}` },
+      // On a phone this is the long-press sheet, and the sentence is its
+      // first line.
+      { title: said },
     );
   }
 </script>
@@ -182,7 +180,7 @@
            somebody's history read as one anonymous voice. -->
       <!-- The face opens the same card as the name: it is where a click on
            a person goes everywhere else in the app. -->
-      <button type="button" class="arc-face" aria-label="{m.author || 'unknown'} in the imported archive"
+      <button type="button" class="arc-face" aria-label={drawnAs ? `${face.name}'s profile` : `${face.name || "unknown"}, before the move`}
         aria-expanded={card} onclick={openFace}>
         <Avatar
           name={face.name || "?"}
@@ -199,36 +197,25 @@
   <div class="msg-main">
     {#if first}
       <div class="msg-head">
-        <button type="button" class="sender arc-sender" style:color={nameColor || null}
+        <!-- Quiet ink for a name that is not a member; the member's own ink
+             for a name drawn as one. Nothing else beside it: the old name is
+             one tap away, in the time's sentence and on the card. -->
+        <button type="button" class="sender arc-sender" class:quiet={!drawnAs} style:color={ink || null}
           aria-expanded={card} onclick={openFace}>{face.name}</button>
-        {#if face.importedAs}
-          <!-- The archive's name, always on the row, in plain text (2.10). -->
-          <span class="imported-as" data-testid="arc-imported-as">· imported as {face.importedAs}</span>
-        {/if}
-        {#if m.bot}<BotBadge title="A bot or webhook in the source community" />{/if}
-        {#if link}
-          <!-- The link mark: the persona is linked to a member. Its title is
-               the link line, basis and all; the card says the rest. -->
-          <button type="button" class="arc-linkmark" class:mine={linkMine} title={linkTitle}
-            aria-label={linkMine ? "Linked to you. " + linkTitle : linkTitle} onclick={openFace}>
-            <Icon name="link" size={11} />{#if linkMine}<span>you</span>{/if}
-          </button>
-          {#if link.look && memberByFpr(link.member)?.guard}<NameMark guard={memberByFpr(link.member).guard} />{/if}
-        {/if}
-        <!-- No per-row ARCHIVE chip. The import produces one divider that says
-             the whole thing once — "imported archive · Jan 2019 – Dec 2021" —
-             and the day dividers under it carry pre-2022 dates, so repeating
-             the word on all 1,981 rows, between the name and the time where
-             the eye lands first, told the reader nothing they had not already
-             been told and pushed the time out of its column. -->
-        <span class="time" title={stampFull}>{stamp}</span>
-        <!-- After the time, never between name and time: a quiet word that
-             says this "Ada" is a name out of an imported history, not the
-             member called Ada who might be in the list beside the feed. -->
-        <span class="imported" title="From an imported archive. This name is not a member here.">imported</span>
+        {#if m.bot}<BotBadge title="A bot or webhook before the move" />{/if}
+        {#if drawnAs && memberByFpr(drawnAs)?.guard}<NameMark guard={memberByFpr(drawnAs).guard} />{/if}
+        <!-- The mark (2.18): the time, underlined in dots, on every head line
+             of a brought-over row. No theme, density or setting removes it. -->
+        <button type="button" class="time prov-time" data-testid="prov-time" aria-label={label} aria-expanded={why}
+          use:tooltip={{ text: () => said }} onclick={() => (why = !why)}>{stamp}</button>
       </div>
+      {#if why}
+        <p class="prov-line" data-testid="prov-line">
+          {#each sentence as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
+        </p>
+      {/if}
       {#if card}
-        <ArchiveCard authorIx={m.authorIx ?? -1} name={m.author} avatar={m.avatar} {roles} {nameColor} onClose={() => (card = false)} />
+        <ArchiveCard authorIx={m.authorIx ?? -1} name={m.author} avatar={m.avatar} bot={!!m.bot} onClose={() => (card = false)} />
       {/if}
     {/if}
 
@@ -311,19 +298,12 @@
   .msg:not(.compact) {
     margin-top: var(--msg-gap, 16px);
   }
-  /* A word, not a pill: the seam above already says the whole history was
-     imported, so this only has to tell "Ada" apart from a member called Ada. */
-  .imported {
-    font-size: var(--fs-micro);
-    color: var(--text-faint);
-  }
   :global(:root[data-density="compact"]) .av-slot,
   :global(:root[data-density="compact"]) .gutter {
     display: none;
   }
   .av-slot {
     flex-shrink: 0;
-    opacity: 0.75;
   }
   .arc-face {
     display: block;
@@ -355,7 +335,7 @@
     min-width: 0;
     flex-wrap: wrap;
   }
-  /* Muted unless a source role colours it; the button opens the archive card. */
+  /* The button opens the card: the member's, or the old name's. */
   .arc-sender {
     background: none;
     border: 0;
@@ -366,48 +346,25 @@
   .arc-sender:hover {
     text-decoration: underline;
   }
-  /* The link mark (MIGRATION-DISCORD 2.6): a small chain after the name,
-     beside "imported". The viewer's own personas say "you". */
-  .imported-as {
-    font-size: var(--fs-small);
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-  .arc-linkmark {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    align-self: center;
-    padding: 1px 6px;
-    border: 0;
-    border-radius: var(--radius-pill, 999px);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-    font-size: var(--fs-micro);
-    font-weight: 600;
-    line-height: 15px;
-    cursor: pointer;
-  }
-  .arc-linkmark:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
+  /* A live row's name, in the member's ink or, for a name that is not a
+     member, the quiet ink of someone who is not here. */
   .sender {
     font-weight: 600;
+    color: var(--text);
+    font-size: var(--fs-body);
+  }
+  .sender.quiet {
     color: var(--text-muted);
-    font-size: var(--fs-ui);
   }
   .time {
     color: var(--text-faint);
     font-size: var(--fs-tiny);
+    font-variant-numeric: tabular-nums;
   }
-  /* Same metrics as a live body (Message.svelte), one shade quieter. */
+  /* The same metrics and ink as a live body (Message.svelte): the archive is
+     the guild's history, not a quieter kind of text. */
   .body {
     margin-top: 2px;
-    color: var(--text-muted);
     line-height: 1.5;
     white-space: pre-wrap;
     word-break: break-word;

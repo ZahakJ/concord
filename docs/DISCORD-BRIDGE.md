@@ -317,8 +317,10 @@ The rules every client applies:
    the field unseen, because it is outside the message's signature, and the
    row would otherwise read as the bridge's own words. A later version of the
    message signature can cover a flag saying the message has an origin.
-3. A mirrored row always carries the Discord mark. No setting and no link
-   removes it. The row is not editable or deletable by anyone but the bridge
+3. A mirrored row always carries the mark. No setting and no link removes
+   it. Since MIGRATION-DISCORD 2.18 (decision D1) the mark is the row's time,
+   underlined in dots, with the sentence that says where it came from; the
+   Discord glyph is gone. The row is not editable or deletable by anyone but the bridge
    and those who may manage messages, as for any member's message.
 4. A mirrored row can be replied to and reacted to, because it is a live
    message. That is the visible difference from an archived row.
@@ -1459,6 +1461,13 @@ Below it:
 
 ### 9.4 What members see
 
+*Since MIGRATION-DISCORD 2.18 (decisions D1 and D8): no mark in the channel
+list, no chip in the header (one plain sentence only when the copy is not
+healthy), the dotted time in place of the glyph on a mirrored row, and the
+three-line card in place of the persona card. The composer of a two-way
+channel says the words go to Discord, outside encryption. What follows is
+the 0.69.22 behaviour.*
+
 **In the channel list**, a mirrored channel has a small Discord mark after
 its name. A two-way channel has a two-arrows mark. Both have a tooltip:
 *Mirrored from Discord* and *Bridged with Discord: messages here are also
@@ -2376,9 +2385,10 @@ link mark and everything else of MIGRATION-DISCORD 2.6. A mirror author's
 portrait is the persona's current picture (3.2), since the archive has none.
 Rows of one author group across the seam between archive and mirror.
 
-The provenance cue is quiet and always there: a small Discord glyph after
+The provenance cue is quiet and always there (since MIGRATION-DISCORD 2.18,
+the dotted time and its sentence; before it, a small Discord glyph after
 the time, muted, with the tooltip *"Mirrored from Discord · written 16 Dec
-2026, 14:02"*. It replaces the badge on every mirrored row, matched or not.
+2026, 14:02"*). It replaces the badge on every mirrored row, matched or not.
 Unmatched personas keep their persona card.
 
 **A link on a live row is the same link** (8.5). Once the member's claim is

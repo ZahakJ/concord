@@ -302,6 +302,10 @@ export const S = $state({
   // 2.18), by author index: their cards have nothing to press.
   chronClosed: {},
   chronExpired: [],
+  // Each archived author's message count and span, for the old name's card
+  // (loadChronStats): { archive, complete, authors: { [index]: { messages,
+  // first, last } } }, or null before the first card opens.
+  chronStats: null,
   // The one-time line for members linked before links drew the live
   // profile (chronlink.js liveNoticeSeed): the account's note on this device.
   chronLiveNotice: "",
@@ -1613,7 +1617,7 @@ export function guildMenuItems(g) {
     // MIGRATION-DISCORD 2.2: a member finds the name they wrote under in the
     // imported archive and asks to be linked to it. Only where there is one.
     S.chronicle && S.activeGuildId === g.id && {
-      label: "Link my Discord history",
+      label: "My old messages",
       icon: "link",
       onClick: () => (S.modal = { kind: "chronLink", guildId: g.id }),
     },
@@ -2329,6 +2333,26 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   if (S.messages.some((m) => m.mirror)) catchUpChannel();
 }
 
+
+// loadChronStats reads the archive's per-author counts once a card wants
+// them. Counted by the core over the pages this device holds; while that is
+// not all of them it is read again on the next card, since pages arrive as
+// the archive is read.
+let chronStatsBusy = false;
+export async function loadChronStats(guildID = S.activeGuildId) {
+  if (!guildID || !S.chronicle || chronStatsBusy) return;
+  const have = S.chronStats;
+  if (have && have.archive === S.chronicle.id && have.complete) return;
+  chronStatsBusy = true;
+  try {
+    const v = await api.chronicleAuthorStats(guildID);
+    if (S.activeGuildId === guildID && v) S.chronStats = v;
+  } catch {
+    // The card simply says less.
+  } finally {
+    chronStatsBusy = false;
+  }
+}
 
 // archiveFace is the face an archived row draws for its author (2.10): the
 // archive's own, or, when the persona is linked and every client rule holds
@@ -5280,6 +5304,7 @@ function initEvents() {
         mention: isMention,
         where,
         mobile: !!S.isMobile,
+        nameOf: (f) => nameFor(f),
         onClick: () => jumpToChannel(m.channelId),
       });
       // ...and if that notification went nowhere because the OS grant was never
