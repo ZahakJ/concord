@@ -111,7 +111,7 @@
     <!-- Not autofocused on a phone: the soft keyboard would open while the
          sheet is still sliding up and make the panel jump (see ModalCreate). -->
     <textarea
-      rows="4"
+      rows="5"
       aria-label="Invite code"
       aria-invalid={failure?.field ? "true" : undefined}
       aria-describedby={failure ? "join-error" : undefined}
@@ -120,14 +120,16 @@
       autofocus={!S.isMobile}
       onkeydown={(e) => e.key === "Enter" && !e.shiftKey && (e.preventDefault(), join())}
     ></textarea>
-    <button class="paste" title="Paste from clipboard" aria-label="Paste from clipboard" onclick={paste}>
-      <Icon name="download" size={13} /> Paste
-    </button>
   </div>
 
   {#if failure}<div class="error shake" id="join-error" role="alert"><Icon name="close" size={12} /> {failure.detail}</div>{/if}
 
   <div class="actions">
+    <!-- Beside the buttons, not over the text: inside the field it covered
+         the code it was pasting. -->
+    <button class="ghost paste" title="Paste from clipboard" aria-label="Paste from clipboard" onclick={paste}>
+      <Icon name="download" size={13} /> Paste
+    </button>
     <button class="ghost cancel" onclick={onClose}>Cancel</button>
     <!-- The decoder is a preview, not a gate: an undecodable code can still be
          submitted and judged by the server, so a peek bug can't lock anyone out. -->
@@ -223,22 +225,17 @@
       transform: translateY(3px);
     }
   }
+  /* The field is the textarea's own fill (app.css: a fill, not a box). The
+     well used to draw a border round it as well, so a focused code had two
+     edges, and its fixed 80px cut the invitation's second line in half. */
   .input-well {
     position: relative;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-0);
-    overflow: hidden;
-    transition: border-color var(--dur-calm) ease;
   }
-  .input-well:focus-within {
-    border-color: var(--accent);
+  .input-well.err textarea {
+    box-shadow: inset 0 0 0 1.5px var(--danger);
   }
-  .input-well.err {
-    border-color: var(--danger);
-  }
-  .input-well.ok {
-    border-color: color-mix(in srgb, var(--ok) 60%, transparent);
+  .input-well.ok textarea {
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ok) 60%, transparent);
   }
   /* A quick left-right shudder when a join fails — reads as "nope" without a
      modal-on-modal. */
@@ -263,32 +260,22 @@
     }
   }
   textarea {
-    border: none;
-    background: transparent;
+    display: block;
+    box-sizing: border-box;
     resize: vertical;
     font-family: var(--mono-font);
     font-size: var(--fs-compact);
-    min-height: 80px;
-  }
-  textarea:focus {
-    border: none;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    min-height: calc(5lh + 22px);
+    max-height: 40vh;
+    field-sizing: content;
   }
   .paste {
-    position: absolute;
-    top: 8px;
-    right: 8px;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: var(--fs-compact);
-    padding: 4px 10px;
-    background: var(--bg-3);
-    color: var(--text-muted);
-  }
-  .paste:hover,
-  .paste:active {
-    background: var(--border);
-    color: var(--text);
+    margin-inline-end: auto;
   }
   .error {
     display: flex;

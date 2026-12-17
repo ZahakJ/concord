@@ -101,9 +101,10 @@ const est = {
 };
 ok(historyBytes(est) === 312000, "history is index plus pages");
 const line = estimateLine(est);
-ok(line.startsWith("Will import ~1,880 messages"), `estimate line counts messages: ${line}`);
+ok(line.startsWith("Will import 1,880 messages: about "), `estimate line counts messages exactly: ${line}`);
+ok(!line.includes("~"), "no tilde on an exact count");
 ok(line.includes("history") && line.includes("attachments"), "estimate line names both halves");
-ok(estimateLine({ messages: 1, chunkBytes: 10, manifestBytes: 0 }).includes("1 message,"), "one message is singular");
+ok(estimateLine({ messages: 1, chunkBytes: 10, manifestBytes: 0 }).includes("1 message:"), "one message is singular");
 ok(!estimateLine({ messages: 5, chunkBytes: 10 }).includes("attachments"), "no attachments, no attachment clause");
 ok(estimateLine({ messages: 0 }) === "Nothing to import under this policy", "an empty policy says so plainly");
 ok(estimateLine(null) === "", "no estimate yet renders nothing");
@@ -230,6 +231,7 @@ ok(lines.some((l) => l.includes("2 channels matched") && l.includes("2 created")
 ok(!lines.some((l) => l.includes("custom emoji")), "a zero is not printed as a line");
 ok(lines.some((l) => l.includes("left out by the policy")), "what the policy dropped is reported");
 ok(resultLines(null).length === 0, "no result, no lines");
+ok(resultLines({ imported: 3, chunks: 1, chunkBytes: 10, manifestBytes: 0 }).some((l) => l.startsWith("1 page ·")), "one page is singular");
 ok(
   resultLines({ imported: 300, skippedDuplicates: 100, chunks: 1 }).some((l) => l.startsWith("100 repeated in more than one file")),
   "duplicates folded together are reported",

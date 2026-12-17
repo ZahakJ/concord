@@ -16,7 +16,8 @@
   import Avatar from "../Avatar.svelte";
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
-  import { S, appLocale, flash, refreshChronLinks, refreshChronicle, tintFor } from "../lib/state.svelte.js";
+  import PeopleMirror from "./PeopleMirror.svelte";
+  import { S, appLocale, dismissToast, flashSlot, refreshChronLinks, refreshChronicle, tintFor } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { codeMatch, parseMessageLink } from "../lib/chronlink.js";
   import * as P from "../lib/people.js";
@@ -142,11 +143,25 @@
       .then((h) => (history = h || []))
       .catch(() => (history = []));
   });
+  // A sheet's acts answer in one toast slot, and the answer goes when the
+  // sheet does: "deuterium is Bashir" used to sit over quinoline's sheet,
+  // and then over the decline under it. The sheet itself says the outcome
+  // (its sentence, and its History).
+  let toast = 0;
+  function said(msg) {
+    toast = flashSlot("people", msg, "success");
+  }
+  function quiet() {
+    if (toast) dismissToast(toast);
+    toast = 0;
+  }
+  $effect(() => () => quiet());
   function openName(a) {
     if (selecting) {
       picked = { ...picked, [a]: !picked[a] };
       return;
     }
+    quiet();
     open = a;
     pasted = "";
     msgLink = "";
@@ -154,6 +169,7 @@
     unlinking = false;
   }
   function back() {
+    quiet();
     open = -1;
     actErr = "";
   }
@@ -166,7 +182,7 @@
       await fn();
       await load();
       refreshChronLinks(gid).catch(() => {});
-      if (done) flash(done, "success");
+      if (done) said(done);
       if (open >= 0) history = (await api.chronicleNameHistory(gid, open).catch(() => history)) || [];
     } catch (e) {
       actErr = e?.message || String(e);
@@ -191,7 +207,7 @@
   async function batch() {
     await act(async () => {
       const n = await api.chronicleLinkCheckedBatch(gid);
-      flash(`Linked ${plural(n, "name")}`, "success");
+      said(`Linked ${plural(n, "name")}`);
     });
   }
   const settle = () => act(() => api.chronicleLinkSettle(gid), "Published the next edition");
@@ -282,7 +298,7 @@
           <div class="paste">
             <label for="people-paste" class="faint">
               Or paste the message {a.memberName} posted. It carries <span class="mono">CONCORD-LINK {a.code}</span>{#if a.mapDiscordId}, and must come from the
-                account the export recorded, <span class="mono">{a.mapDiscordId}</span>: the same account, not the same name{/if}.
+                account the export recorded for {row.name}: the same account, not the same name{/if}.
             </label>
             <textarea id="people-paste" rows="2" bind:value={pasted} placeholder="CONCORD-LINK …"></textarea>
             {#if pasteState === "other"}<span class="faint">That is another request's code.</span>
@@ -334,6 +350,8 @@
     {/if}
     {#if actErr}<p class="err" role="alert">{actErr}</p>{/if}
 
+    <PeopleMirror part="matches" onApplied={load} />
+
     {#if wait.asks.length || wait.left.length || view.checked || disagree || fork || restored}
       <h4>Waiting for you</h4>
       <ul class="rows" data-testid="people-waiting">
@@ -372,6 +390,11 @@
     {#if view.noIds}
       <p class="faint">{plural(view.noIds, "name")} {view.noIds === 1 ? "has" : "have"} no id yet, so {view.noIds === 1 ? "it" : "they"} cannot be held back or released.</p>
     {/if}
+    <div class="cols" aria-hidden="true">
+      <span class="c-name">Name</span>
+      <span class="n">Messages</span>
+      <span class="ph"></span>
+    </div>
     <div class="list" bind:this={listEl} style:height="{shown.length * ROW}px" data-testid="people-list">
       {#each drawn as r, k (r.author)}
         <button type="button" class="row abs" class:sel={selecting && picked[r.author]} style:transform="translateY({(win.from + k) * ROW}px)"
@@ -385,6 +408,7 @@
       {/each}
     </div>
     {#if !shown.length}<p class="faint">No name holds “{q}”.</p>{/if}
+    <PeopleMirror part="export" />
     {#if selecting && nPicked}
       <div class="bar" data-testid="people-bar">
         <span>{plural(nPicked, "name")}</span>
@@ -527,11 +551,26 @@
   .n {
     font-variant-numeric: tabular-nums;
     flex: none;
+    min-width: 5.5em;
+    text-align: end;
   }
   .ph {
     flex: none;
     min-width: 5.5em;
     text-align: end;
+  }
+  /* The column's name over its numbers, on every width. */
+  .cols {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-2) 0;
+    font-size: var(--fs-tiny, 11px);
+    color: var(--text-faint);
+  }
+  .cols .c-name {
+    flex: 1;
+    padding-left: calc(28px + var(--sp-3));
   }
   .tick {
     width: 16px;
@@ -664,7 +703,10 @@
   }
   @media (max-width: 620px) {
     .n {
-      display: none;
+      min-width: 4.5em;
+    }
+    .ph {
+      min-width: 4em;
     }
     .find {
       width: 40%;

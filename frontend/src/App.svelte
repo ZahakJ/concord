@@ -207,7 +207,6 @@
     stats: () => import("./modals/ModalStats.svelte"),
     chronicle: () => import("./modals/ModalChronicle.svelte"),
     chronicleImport: () => import("./modals/ModalChronicleImport.svelte"),
-    migration: () => import("./modals/ModalMigration.svelte"),
     people: () => import("./modals/ModalPeople.svelte"),
     chronLink: () => import("./modals/ModalChronLink.svelte"),
     personalInvite: () => import("./modals/ModalPersonalInvite.svelte"),
@@ -2313,6 +2312,11 @@
     const made = await scaffoldTemplate(api, g.id, template, flash);
     await refreshGuilds();
     armGuildSetup(g.id);
+    // The record is in the account store, which nothing watches: say it
+    // changed, or a card already drawn for this guild (the core may have
+    // made it active before this line) stays unarmed until something else
+    // moves, and the first screen after Create offers nothing.
+    S.setupRev++;
     await selectGuild(g.id);
     flash(made ? `${name.trim()} is ready — ${made}` : `${name.trim()} created`, "success");
   }
@@ -3156,8 +3160,6 @@
     {:else if modalLoadedKind === "chronicle"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "chronicleImport"}
-      <ModalView onClose={() => (S.modal = null)} />
-    {:else if modalLoadedKind === "migration"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "people"}
       <ModalView onClose={() => (S.modal = null)} />

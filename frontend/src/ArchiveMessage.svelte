@@ -39,7 +39,7 @@
   import { parseAttachTokens, parseFileTokens, stripAttachTokens } from "./lib/attachments.js";
   import { splitPlaceholders, archiveToken } from "./lib/chronicle.js";
   import { stripLinkEmbed } from "./lib/linkembed.js";
-  import { S, customEmojiMap, openContextMenu, flash, clockOpts, faceFor, archiveFace, appLocale, openProfilePopover, memberByFpr, nameColorFor } from "./lib/state.svelte.js";
+  import { S, customEmojiMap, openContextMenu, flash, clockOpts, fmtClock, faceFor, archiveFace, appLocale, openProfilePopover, memberByFpr, nameColorFor } from "./lib/state.svelte.js";
   import { rowSentence, sentenceText, timeLabel, whenText } from "./lib/provenance.js";
   import { reactionImage } from "./lib/customemoji.js";
   import { longpress } from "./lib/touch.js";
@@ -82,7 +82,8 @@
   const stamp = $derived.by(() => {
     const d = new Date((Number(m.nano) || 0) / 1e6);
     if (isNaN(d)) return "";
-    return d.toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() });
+    // The live rows' own clock: "7:58 AM", not "07:58 AM" over "7:58 AM".
+    return fmtClock(d.toISOString());
   });
 
   const plain = $derived(bodyText || missing.map((f) => f.name).join(", "));
@@ -138,7 +139,7 @@
     rowSentence({
       kind: "archive",
       oldName: m.author,
-      when: whenText(when, { locale: appLocale(), clock: (d) => d.toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() }) }),
+      when: whenText(when, { locale: appLocale(), clock: (d) => fmtClock(d.toISOString()) }),
       by: S.chronicle?.signer ? faceFor(S.chronicle.signer).name : "",
       member: drawnAs ? face.name : "",
     }),
@@ -214,9 +215,6 @@
           {#each sentence as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
         </p>
       {/if}
-      {#if card}
-        <ArchiveCard authorIx={m.authorIx ?? -1} name={m.author} avatar={m.avatar} bot={!!m.bot} onClose={() => (card = false)} />
-      {/if}
     {/if}
 
     {#if m.replyTo}
@@ -278,6 +276,11 @@
           </span>
         {/each}
       </div>
+    {/if}
+    <!-- The card under the whole message, never between its name and its
+         words. -->
+    {#if card && first}
+      <ArchiveCard authorIx={m.authorIx ?? -1} name={m.author} avatar={m.avatar} bot={!!m.bot} onClose={() => (card = false)} />
     {/if}
   </div>
 </div>

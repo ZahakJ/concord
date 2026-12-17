@@ -8,8 +8,9 @@
 
 import { plural } from "./plural.js";
 
-const fmtDay = (unix, locale) =>
-  unix ? new Date(unix * 1000).toLocaleDateString(locale || "en-GB", { day: "numeric", month: "long" }) : "";
+// One way to write a day on this page, sheet and History alike: day, month
+// and year. The page used to say "since 13 December" two lines above "on 13
+// December 2026".
 const fmtDate = (unix, locale) =>
   unix ? new Date(unix * 1000).toLocaleDateString(locale || "en-GB", { day: "numeric", month: "long", year: "numeric" }) : "";
 
@@ -98,7 +99,7 @@ export function sheet(r, locale) {
     return { parts: S(r.kind === "memorial" ? "In memory. It cannot be linked." : "Closed. It cannot be linked."), acts: [] };
   }
   if (r.member) {
-    const since = fmtDay(r.linked, locale);
+    const since = fmtDate(r.linked, locale);
     if (r.you) return { parts: S("This is you", since ? ` since ${since}.` : "."), acts: ["unlink"] };
     if (!r.seated) {
       return {
@@ -118,7 +119,7 @@ export function sheet(r, locale) {
     const a = asks[0];
     if (a.checked) {
       return {
-        parts: S({ name: a.memberName || "Someone" }, ` asks. The mirror saw the old account post the code on ${fmtDay(a.checked.at, locale)}.`),
+        parts: S({ name: a.memberName || "Someone" }, ` asks. The mirror saw the old account post the code on ${fmtDate(a.checked.at, locale)}.`),
         acts: ["link", "decline"],
       };
     }
@@ -146,8 +147,28 @@ function joinNames(asks) {
 
 // askLine is one asker's line on a sheet with several.
 export function askLine(a, locale) {
-  if (a.checked) return `the mirror saw the old account post the code on ${fmtDay(a.checked.at, locale)}`;
+  if (a.checked) return `the mirror saw the old account post the code on ${fmtDate(a.checked.at, locale)}`;
   return "no word from the old account yet";
+}
+
+// changeLine is one change the mirror proposes (MirrorAuthors' changes), as
+// sentence parts: { name } is bold, { text } plain. No ids: an account is
+// its name on Discord.
+export function changeLine(c) {
+  const author = c?.author || "";
+  const acct = c?.name || "";
+  switch (c?.kind) {
+    case "match":
+      if (author && acct && acct !== author) return [{ name: author }, { text: " is " }, { name: acct }, { text: " on Discord" }];
+      if (author) return [{ name: author }, { text: " is matched to their Discord account" }];
+      return [{ text: "A name is matched to its Discord account" }];
+    case "unmatch":
+      return author ? [{ name: author }, { text: " is no longer matched" }] : [{ text: "A match is dropped" }];
+    case "new":
+      return acct ? [{ name: acct }, { text: " joins the history: wrote on Discord after the export" }] : [{ text: "Someone who wrote on Discord after the export joins the history" }];
+    default:
+      return [{ text: "A change this version has no words for" }];
+  }
 }
 
 // historyLine is one line of a name's History, in a sentence.
@@ -166,6 +187,9 @@ export function historyLine(l, locale) {
       return `${who} released it on ${on}.`;
     case "persona_offer":
       return `${who} reserved it on ${on}.`;
+    case "link_decline":
+      // The decline is kept with the request's own date, not its answer's.
+      return `${who} declined ${l.targetName ? `${l.targetName}'s` : "a member's"} request of ${on}.`;
     default:
       return `${who} did something this version has no words for, on ${on}.`;
   }

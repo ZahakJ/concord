@@ -1490,7 +1490,8 @@
         {#if ownsPlace(g)}<OwnerMark size={12} label={ownerLabel(g)} />{/if}
         {#if strip}<span class="ph-chev" aria-hidden="true"><Icon name="chevron" size={14} /></span>{/if}
       </button>
-      {#if !g.evicted}
+      <!-- A guild of one has nobody to reach: no line saying so. -->
+      {#if !g.evicted && (others.length > 0 || S.membersFor !== g.id)}
         <button
           class="ph-reach"
           aria-label={reachLabel}

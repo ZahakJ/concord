@@ -144,7 +144,7 @@ test("move record: what the mirror brought over, for the guild's admins", async 
   await openSettings(b);
   const dlg = b.dialog();
   const entry = dlg.getByText("Discord", { exact: true });
-  const history = dlg.getByText("Discord history", { exact: true });
+  const history = dlg.getByText("Imported history", { exact: true });
   await history.scrollIntoViewIfNeeded();
   await b.page.mouse.move(2, 2);
   await b.page.waitForTimeout(600);

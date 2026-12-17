@@ -52,7 +52,7 @@ import { micReason } from "./devices.js";
 import { PERM, has } from "./perms.js";
 import { plur } from "./plural.js";
 import { fmtCount } from "./chronicle.js";
-import { linkedFace, liveNoticeSeed, LIVE_NOTICE_KEY } from "./chronlink.js";
+import { confirmedForMe, linkedFace, liveNoticeSeed, LIVE_NOTICE_KEY } from "./chronlink.js";
 import { hash32 } from "./hash32.js";
 import { raisedFor } from "./syncflag.js";
 import { keepStable } from "./stable.js";
@@ -789,7 +789,10 @@ export function faceFor(fpr, frozenName = "") {
     name,
     emoji: mem?.emoji || con?.emoji || "",
     image: mem?.avatar || con?.avatar || "",
-    color: mem?.color || con?.color || tintFor(name),
+    // A member's face is the one the member list draws: their own colour,
+    // or none (Avatar's own plate). Tinting a member by their name drew
+    // Bashir green on his old messages and teal beside them in the list.
+    color: mem ? mem.color || "" : con?.color || tintFor(name),
   };
 }
 
@@ -2304,6 +2307,11 @@ export async function refreshBridge(guildID = S.activeGuildId) {
 // (docs/MIGRATION-DISCORD.md 2.6), and the owner's queue. The rows and the
 // card read these by author index, so a link confirmed, withdrawn or
 // unlinked anywhere redraws every row without reloading a page.
+// The guild S.chronMine was last read for: a confirmation is news only
+// against a list read for the same guild.
+let chronMineFor = "";
+const chronAnnounced = new Set();
+
 export async function refreshChronLinks(guildID = S.activeGuildId) {
   if (!guildID || !S.chronicle) {
     S.chronLinks = {};
@@ -2324,6 +2332,26 @@ export async function refreshChronLinks(guildID = S.activeGuildId) {
   S.chronClosed = Object.fromEntries((closed || []).map((a) => [a, true]));
   const byAuthor = {};
   for (const l of links || []) byAuthor[l.author] = l;
+  // A request of mine that the owner just confirmed: say so, once, where I
+  // am. Nothing on screen changed for the member before: her rows turned
+  // into her name somewhere up the feed, and only the owner was told.
+  const me = S.identity?.fingerprint || "";
+  if (me && chronMineFor === guildID) {
+    for (const a of confirmedForMe(S.chronMine, links, me)) {
+      // Once: the claim is spent a moment after the table lands, so a
+      // refresh between the two still lists it as pending.
+      const k = `${guildID}|${a.author}`;
+      if (chronAnnounced.has(k)) continue;
+      chronAnnounced.add(k);
+      const g = S.guilds.find((x) => x.id === guildID);
+      const owner = g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "The owner";
+      flash(`${owner} linked ${a.name || "your old name"} to you. Those messages now show your name.`, "success", {
+        label: "Show",
+        run: () => (S.modal = { kind: "chronLink", guildId: guildID, author: a.author, name: a.name || "", avatar: "" }),
+      });
+    }
+  }
+  chronMineFor = guildID;
   S.chronLinks = byAuthor;
   if (acct.ready) {
     const seeded = liveNoticeSeed(acct.getItem(LIVE_NOTICE_KEY), guildID, links, S.identity?.fingerprint || "");
@@ -5376,10 +5404,13 @@ function initEvents() {
     else if (st?.result)
       // fmtCount, not plural(): a seven-digit import reads as gibberish
       // without the thousands separators.
-      flash(
-        `Archive imported — ${fmtCount(st.result.imported)} message${plur(st.result.imported)}`,
-        "success",
-      );
+      // Not over the wizard: it says the same thing on its own last step,
+      // and a toast there sat on top of its Done button.
+      if (!(S.modal?.kind === "chronicleImport" && (p.guildId || S.activeGuildId) === S.activeGuildId))
+        flash(
+          `Archive imported — ${fmtCount(st.result.imported)} message${plur(st.result.imported)}`,
+          "success",
+        );
     // An import creates channels and attaches the archive, so both the sidebar
     // and the index above the feed are stale the moment it finishes.
     await refreshGuilds();

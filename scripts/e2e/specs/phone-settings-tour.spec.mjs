@@ -7,7 +7,7 @@ import path from "node:path";
 import { test, sleep } from "../harness.mjs";
 
 const USER = ["Account", "Your profile", "Appearance", "Notifications & sounds", "Voice & video", "Privacy & safety", "Bookings", "Connection", "Your devices"];
-const GUILD = ["Overview", "Channels", "Members", "Roles", "Banned members", "Invite people", "Who can come in", "Moderation log", "Guild emoji", "Events & calendar", "Insights", "Discord history", "Migration", "Message history", "Export history", "Ownership & heir"];
+const GUILD = ["Overview", "Channels", "Members", "Roles", "Banned members", "Invite people", "Who can come in", "Moderation log", "Guild emoji", "Events & calendar", "Insights", "Imported history", "Retention", "Export a copy", "Ownership & heir"];
 const slug = (s) => s.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 test("settings inventory", async ({ world, step, log }) => {

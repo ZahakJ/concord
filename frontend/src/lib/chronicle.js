@@ -208,9 +208,11 @@ export function estimateLine(est) {
   if (!est) return "";
   const msgs = est.messages || 0;
   if (msgs === 0) return "Nothing to import under this policy";
-  const parts = [`~${fmtBytes(historyBytes(est))} history`];
-  if (est.attachmentBytes > 0) parts.push(`${fmtBytes(est.attachmentBytes)} attachments`);
-  return `Will import ~${fmtCount(msgs)} ${msgs === 1 ? "message" : "messages"}, ${parts.join(" + ")}`;
+  // The count is exact (the scan counted them); only the sizes are
+  // estimated, so only they say "about".
+  const parts = [`${fmtBytes(historyBytes(est))} of history`];
+  if (est.attachmentBytes > 0) parts.push(`${fmtBytes(est.attachmentBytes)} of attachments`);
+  return `Will import ${fmtCount(msgs)} ${msgs === 1 ? "message" : "messages"}: about ${parts.join(" and ")}`;
 }
 
 // leftBehind measures the policy against the whole export: what it is choosing
@@ -469,7 +471,7 @@ export function resultLines(res) {
     if (c.art > 0) out.push("the guild's icon, banner and description");
     for (const n of c.notes || []) out.push(n);
   }
-  out.push(`${fmtCount(res.chunks)} pages · ${fmtBytes(res.chunkBytes + res.manifestBytes)} on every member's device`);
+  out.push(`${plural(res.chunks || 0, "page")} · ${fmtBytes(res.chunkBytes + res.manifestBytes)} on every member's device`);
   return out;
 }
 

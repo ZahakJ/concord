@@ -39,7 +39,9 @@ async function openWizard(app) {
   } else {
     await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
   }
-  await app.dialog().getByText("Import a chat archive").first().click();
+  // Import is the history page's own action (guild settings › Imported history).
+  await app.dialog().getByText("Imported history", { exact: true }).first().click();
+  await app.dialog().getByRole("button", { name: "Import a chat archive" }).click();
 }
 
 async function save(app, shot, name) {
@@ -125,7 +127,7 @@ test("the import picker: browse, badge, keyboard, containment, a single file, re
   await app.page.locator('[data-testid="clone-plan"]').waitFor({ timeout: 30000 });
 
   step("Backspace from the browser goes up; back at pick, Recent has the export");
-  await d.getByRole("button", { name: "Back", exact: true }).first().click();
+  await d.locator(".actions").getByRole("button", { name: "Back", exact: true }).click();
   await list.waitFor();
   await d.getByRole("navigation", { name: "Places" }).getByRole("button", { name: "benzene-export" }).waitFor();
   await d.locator(".crumb.last", { hasText: "benzene-export" }).waitFor();
@@ -139,7 +141,7 @@ test("the import picker: browse, badge, keyboard, containment, a single file, re
   await app.page.locator("#chron-dir").fill(path.join(exp, one));
   await save(app, shot, "picker typed path desktop dark");
   await d.getByRole("button", { name: "Read", exact: true }).click();
-  await waitFor(async () => (await d.locator(".tot").count()) > 0, { timeout: 30000, message: "the bill for one file" });
+  await waitFor(async () => (await d.getByTestId("import-facts").count()) > 0, { timeout: 30000, message: "the bill for one file" });
   const stats = await alice.rpc("ScanChatExport", path.join(exp, one));
   assert.equal(stats.channels.length, 1, "one file is one channel");
   assert.ok(!stats.clone, "the sidecar is not read for one file");

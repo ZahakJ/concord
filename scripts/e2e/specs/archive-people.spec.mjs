@@ -130,9 +130,10 @@ test("the owner holds a name and links one of two askers; the register refuses w
   await a.page.getByTestId("people-sheet").locator("button.back").click();
   await rowOf("deuterium").click();
   await sheet.waitFor();
-  await waitFor(async () => (await sheet.getByTestId("people-history").locator("li").count()) === 2, { timeout: 30000, message: "two lines of History" });
+  // Three: Dalia's request declined by the link, the link, the hold.
+  await waitFor(async () => (await sheet.getByTestId("people-history").locator("li").count()) === 3, { timeout: 30000, message: "three lines of History" });
   const hist = await sheet.getByTestId("people-history").innerText();
-  assert.ok(/linked it to Chen/.test(hist) && /held it back/.test(hist), `History: ${hist}`);
+  assert.ok(/linked it to Chen/.test(hist) && /held it back/.test(hist) && /declined Dalia's request/.test(hist), `History: ${hist}`);
   assert.ok(/is Chen since/.test(await sheet.getByTestId("people-state").innerText()), "still linked");
   assert.equal((await chen.rpc("ChronicleLinks", g.id)).find((x) => x.name === "deuterium")?.member, chen.fingerprint, "Chen keeps the link");
   await shot(a, "linked and held sheet dark desktop");

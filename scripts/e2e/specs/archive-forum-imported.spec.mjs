@@ -24,7 +24,9 @@ test("an imported forum's posts render from the archive", async ({ world, assert
   let app = await alice.open({ viewport: "desktop" });
   await app.openChannel(g.allChannels[0].name || "general", "Benzene");
   await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
-  await app.dialog().getByText("Import a chat archive").first().click();
+  // Import is the history page's own action (guild settings › Imported history).
+  await app.dialog().getByText("Imported history", { exact: true }).first().click();
+  await app.dialog().getByRole("button", { name: "Import a chat archive" }).click();
   await app.dialog().getByRole("button", { name: "Enter a path" }).click();
   await app.page.locator("#chron-dir").fill(dir);
   await app.page.getByRole("button", { name: "Read", exact: true }).click();

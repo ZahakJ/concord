@@ -18,7 +18,7 @@
   import { slide } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import Icon from "./Icon.svelte";
-  import { S, activeGuild, flash, openGuildHub, openGuildPage, refreshGuilds } from "./lib/state.svelte.js";
+  import { S, activeGuild, flash, openGuildHub, openGuildPage, openPanel, refreshGuilds } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { reducedMotion } from "./lib/motion.js";
   import { GUILD_TEMPLATES, EMPTY_TEMPLATE, scaffoldTemplate, templateChannelCount } from "./lib/guildtemplates.js";
@@ -55,6 +55,9 @@
   });
   let open = $state(true);
   $effect(() => {
+    // Read again once the record exists: a card drawn before Create armed
+    // it read "folded" from no record, and hid its steps, Import among them.
+    void S.setupRev;
     if (g?.id) open = setupOpen(g.id);
   });
 
@@ -130,7 +133,12 @@
     else if (id === "channels") S.modal = { kind: "channel" };
     else if (id === "roles") openGuildPage("roles");
     else if (id === "invite") invite();
-    else if (id === "import") openGuildPage("chronicleImport");
+    else if (id === "import") {
+      // The wizard, drilled into from the history page it belongs to, so
+      // the rail lights that page and Back lands on it.
+      openGuildPage("chronicle");
+      openPanel("chronicleImport", "chronicle");
+    }
   }
 
   // ---- channels from a template ----
@@ -509,22 +517,21 @@
   .next .go {
     opacity: 1;
   }
+  /* A word, not a pill: the card is the only container here. */
   .tpl-tg {
     flex-shrink: 0;
-    margin-right: var(--sp-1);
-    padding: 2px var(--sp-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-pill);
-    background: var(--bg-2);
+    margin-right: var(--sp-2);
+    padding: 2px 0;
+    border: 0;
+    background: none;
     color: var(--text-muted);
-    font-size: var(--fs-tiny);
-    font-weight: 600;
+    font-size: var(--fs-small);
     cursor: pointer;
   }
   .tpl-tg.on,
   .tpl-tg:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+    color: var(--text);
+    text-decoration: underline;
   }
   .divider {
     display: flex;

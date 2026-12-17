@@ -1105,7 +1105,7 @@
     return rowSentence({
       kind: "mirror",
       oldName: m.mirror.name,
-      when: whenText(originalTime(m), { locale: appLocale(), clock: (d) => d.toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() }) }),
+      when: whenText(originalTime(m), { locale: appLocale(), clock: (d) => fmtTime(d.toISOString()) }),
       member: mirrorAs ? mirrorFace.name : "",
       owner: g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "",
     });

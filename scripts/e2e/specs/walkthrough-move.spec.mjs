@@ -153,9 +153,10 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
     if (await imp.waitFor({ timeout: 8000 }).then(() => true, () => false)) {
       await imp.click();
     } else {
-      note("a: the setup card's Import from Discord was not on screen; went through Guild settings › Import a chat archive");
+      note("a: the setup card's Import from Discord was not on screen; went through Guild settings › Imported history › Import");
       await D.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).first().click();
-      await D.dialog().getByText("Import a chat archive").first().click();
+      await D.dialog().getByText("Imported history", { exact: true }).first().click();
+      await D.dialog().getByRole("button", { name: "Import a chat archive" }).click();
     }
     await D.page.waitForTimeout(600);
     await snap(D, "a2 import pick desktop dark");
@@ -169,7 +170,8 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
     await D.page.waitForTimeout(400);
     await snap(D, "a5 import policy desktop dark");
     await D.page.getByRole("button", { name: /^Import/ }).last().click();
-    await D.page.waitForTimeout(1500);
+    // The running state stays on screen a moment however fast the import is.
+    await D.page.getByTestId("import-running").waitFor({ timeout: 5000 });
     await snap(D, "a6 import running desktop dark");
     await D.page.getByText(/messages? imported/).first().waitFor({ timeout: 120000 });
     await snap(D, "a7 import done desktop dark");
@@ -312,8 +314,8 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
   }, owners);
 
   // ------------------------------------------------------------ c. people
-  await attempt("c. Migration: apply the mirror's author matches", async () => {
-    await page(D, "Migration");
+  await attempt("c. People: apply the mirror's author matches", async () => {
+    await page(D, "People");
     await snap(D, "c1 migration proposal desktop dark");
     const apply = D.page.getByTestId("apply-mirror-authors");
     await apply.waitFor({ timeout: 20000 });
@@ -483,10 +485,27 @@ test("walkthrough: the Discord move, import to invite", async ({ world, assert, 
   }, [D]);
 
   await attempt("h. Dana reads the brought-over history as herself", async () => {
-    await views("h9 dana general after link", async (a) => {
+    // Her old rows, scrolled to, not the bottom of the feed: Noor's rows
+    // now carry her name, and her card names Noor.
+    const toNoorRows = async (a) => {
       await a.closeModals();
       await a.openChannel("general", "Benzene");
-    }, [DD, DP], dana);
+      const row = a.page.locator(".arc-sender", { hasText: "Dana" }).first();
+      await waitFor(async () => {
+        if (await row.isVisible().catch(() => false)) return true;
+        await a.page.locator(".feed, .messages, [data-feed]").first().hover().catch(() => {});
+        await a.page.mouse.wheel(0, -1500);
+        return false;
+      }, { timeout: 60000, message: "a row of Noor's drawn as Dana" });
+      await row.scrollIntoViewIfNeeded();
+    };
+    await views("h9 dana general after link", toNoorRows, [DD, DP], dana);
+    await toNoorRows(DD);
+    await DD.page.locator(".arc-sender", { hasText: "Dana" }).first().click();
+    // A row drawn as a member opens that member's own card, which names the
+    // old name as hers.
+    await DD.page.getByText("Also wrote as").first().waitFor({ timeout: 20000 });
+    await snap(DD, "h10 dana's card names noor desktop dark");
   }, [DD, DP]);
 
   // ------------------------------------------------------------ the end

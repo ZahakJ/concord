@@ -24,7 +24,9 @@ test("a server export with guild.json imports as the server", async ({ world, as
 
   step("the wizard reads the folder and dry-runs the server");
   await app.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
-  await app.dialog().getByText("Import a chat archive").first().click();
+  // Import is the history page's own action (guild settings › Imported history).
+  await app.dialog().getByText("Imported history", { exact: true }).first().click();
+  await app.dialog().getByRole("button", { name: "Import a chat archive" }).click();
   await app.dialog().getByRole("button", { name: "Enter a path" }).click();
   await app.page.locator("#chron-dir").fill(dir);
   await app.page.getByRole("button", { name: "Read", exact: true }).click();

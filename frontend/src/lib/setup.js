@@ -114,7 +114,7 @@ export function setupSteps(g, facts = {}) {
     {
       id: "import",
       label: "Import from Discord",
-      sub: "Bring a server's history with you",
+      sub: "Bring a Discord guild's history with you",
       icon: "download",
       done: !!facts.imported,
       optional: true,

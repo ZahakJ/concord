@@ -145,7 +145,7 @@ test("a newcomer who takes an archive name is drawn with the mark on every peer"
     rooms: [{ channel: generalArc.mapped, remote: generalArc.id, mode: "mirror", local: false, since: Math.floor(Date.now() / 1000) - 3600 }],
   }));
   await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
-  await a.dialog().getByText("Migration", { exact: true }).first().click();
+  await a.dialog().getByText("People", { exact: true }).first().click();
   const sec = a.page.getByTestId("mirror-authors");
   await sec.waitFor({ timeout: 15000 });
   await sec.scrollIntoViewIfNeeded();

@@ -170,33 +170,27 @@ export const GUILD_GROUPS = [
         sub: "Activity & diagnostics for this guild",
       },
       {
-        // "Discord history", not "Archive": Archive guild, by the guild's
+        // The imported history, and the way to import one: one entry. It was
+        // three ("Discord history", "Import a chat archive", "Migration")
+        // beside "Message history" and "Export history", five look-alikes in
+        // one group. Import is this page's own action, drilled into from it.
+        // "Imported history", not "Archive": Archive guild, by the guild's
         // name, hides a guild from the rail, and one word for two things in
         // one page is a clash.
         kind: "chronicle",
-        title: "Discord history",
+        title: "Imported history",
         icon: "clock",
         sub: (g, S) =>
           S?.chronicle
             ? `${S.chronicle.source || "Imported history"} — ${plural(S.chronicle.messages, "message")}`
-            : "Older history imported into this guild",
-      },
-      {
-        // Offered whether or not one is already attached: a second import
-        // supersedes the first, which is how a policy anyone regrets gets
-        // corrected.
-        kind: "chronicleImport",
-        title: "Import a chat archive",
-        icon: "folder",
-        sub: (g, S) =>
-          S?.chronicle
-            ? "Import again to replace the archive this guild carries"
-            : "Bring a community's exported history in, and see what it costs first",
-        gate: (g) => !!g?.isOwner,
+            : g?.isOwner
+              ? "Bring a community's exported history in"
+              : "Older history imported into this guild",
       },
       {
         // People (MIGRATION-DISCORD 2.18): every name in the history, who
-        // may ask for which, the requests waiting and the links in force.
+        // may ask for which, the requests waiting and the links in force,
+        // and the mirror's matches (once Migration's) at the top.
         kind: "people",
         title: "People",
         icon: "members",
@@ -207,16 +201,7 @@ export const GUILD_GROUPS = [
         gate: (g, S) => !!g?.isOwner && !!S?.chronicle,
       },
       {
-        // The export the archive was made from, the mirror's authors, and
-        // rooms the mirror made twice: the owner's chores on the history.
-        kind: "migration",
-        title: "Migration",
-        icon: "link",
-        sub: "The export, and the mirror's authors",
-        gate: (g) => !!g?.isOwner,
-      },
-      {
-        // Mirroring a Discord server (DISCORD-BRIDGE 9.1): the owner's way in
+        // Mirroring a Discord guild (DISCORD-BRIDGE 9.1): the owner's way in
         // to the wizard, and afterwards the mirror's page. Members see the
         // page only once there is a mirror to read about.
         kind: "bridge",
@@ -231,7 +216,7 @@ export const GUILD_GROUPS = [
             ? `Mirroring ${S.bridge.policy.spaceName}`
             : S?.bridge?.policy && moveRecordAdmin(g)
               ? `The move from ${S.bridge.policy.spaceName}`
-              : "Mirror your Discord server here",
+              : "Mirror your Discord guild here",
         gate: (g, S) => !!g?.isOwner || (!!S?.bridge?.policy && (!mirrorEnded(S.bridge.policy) || moveRecordAdmin(g))),
       },
       {
@@ -240,7 +225,7 @@ export const GUILD_GROUPS = [
         // their own device on a timer nobody watches, so the people it acts on
         // are exactly the people who need to be told it exists.
         kind: "retention",
-        title: "Message history",
+        title: "Retention",
         icon: "clock",
         sub: (g) =>
           g?.canManage
@@ -253,7 +238,7 @@ export const GUILD_GROUPS = [
         // chevron identical in shape to the ten rows that merely open a panel,
         // two rows under the retention promise it undoes.
         kind: "exportGuild",
-        title: "Export history",
+        title: "Export a copy",
         icon: "download",
         sub: "Every channel, as one plain Markdown file on this disk",
       },
@@ -321,7 +306,7 @@ export function inGuildHub(kind) {
 // only a panel reached through the hub wears the hub's furniture. The trail
 // says which: `hub` is stamped on the modal when the hub is opened, carried
 // sideways by switchPanel, and left on the stack entry when a page drills into
-// a sub-panel of its own (Discord history → Import). A stamped entry that is not itself
+// a sub-panel of its own (Imported history → Import). A stamped entry that is not itself
 // a rail page lights nothing, exactly as a settings sub-panel does.
 export function guildRailFor(modal, stack = []) {
   if (modal?.hub) return inGuildHub(modal.kind) ? modal.kind : "";

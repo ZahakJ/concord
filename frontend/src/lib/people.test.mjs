@@ -1,5 +1,5 @@
 // Run with: node src/lib/people.test.mjs
-import { askers, phrase, waiting, waitLine, modeSentence, sheet, historyLine, disagreeLine, forkLine, matches, windowOf, count } from "./people.js";
+import { askers, phrase, waiting, waitLine, modeSentence, sheet, historyLine, changeLine, disagreeLine, forkLine, matches, windowOf, count } from "./people.js";
 import { cardState } from "./chronlink.js";
 
 let fails = 0;
@@ -56,12 +56,12 @@ eq(sh({ name: "q", base: "held", kind: "bot", explicit: true }), ["Held back: it
 eq(sh({ name: "q", base: "retired", kind: "closed" }), ["Closed. It cannot be linked.", []], "retired");
 eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik" }] }), ["Malik asks. No word from the old account yet.", ["linkWord", "decline", "linkPost"]], "one ask");
 eq(sh({ name: "q", base: "open", asks: [{ memberName: "Malik", checked: { at: day } }] }),
-  ["Malik asks. The mirror saw the old account post the code on 13 December.", ["link", "decline"]], "one checked ask");
+  ["Malik asks. The mirror saw the old account post the code on 13 December 2026.", ["link", "decline"]], "one checked ask");
 eq(sh({ name: "q", base: "open", asks: [{ memberName: "Layla" }, { memberName: "Omar" }] }),
   ["Layla and Omar both ask. Linking one declines the other.", []], "two ask");
 eq(sh({ name: "q", base: "open", asks: [{ mine: true }] }), ["You asked for this name.", ["self"]], "his own");
 eq(sh({ name: "Malikovnikov's Rule", base: "held", member: "M", memberName: "Malik", seated: true, linked: day, basis: "bot" }),
-  ["Malikovnikov's Rule is Malik since 13 December; the mirror saw the old account post the code.", ["unlink"]], "linked");
+  ["Malikovnikov's Rule is Malik since 13 December 2026; the mirror saw the old account post the code.", ["unlink"]], "linked");
 eq(sh({ name: "R", base: "open", member: "M", memberName: "Malik", seated: false }), ["Malik left. R shows the old name until they come back.", ["unlink"]], "left");
 
 // ---- History ----
@@ -69,6 +69,16 @@ const at = Date.UTC(2026, 11, 13, 12);
 eq(historyLine({ type: "link_add", signerName: "Avi", targetName: "Malik", at }, "en-GB"), "Avi linked it to Malik on 13 December 2026.", "a link");
 eq(historyLine({ type: "persona_hold", signerName: "Avi", at }, "en-GB"), "Avi held it back on 13 December 2026.", "a hold");
 eq(historyLine({ type: "link_remove", signerName: "Avi", targetName: "Malik", at }, "en-GB"), "Avi unlinked Malik on 13 December 2026.", "an unlink");
+
+eq(historyLine({ type: "link_decline", signerName: "Avi", targetName: "Chen", at }, "en-GB"), "Avi declined Chen's request of 13 December 2026.", "a decline");
+
+// ---- the mirror's changes, named ----
+const said = (parts) => parts.map((p) => p.name ?? p.text).join("");
+eq(said(changeLine({ kind: "match", author: "Amina", name: "amina.k" })), "Amina is amina.k on Discord", "a match with another name");
+eq(said(changeLine({ kind: "match", author: "deuterium", name: "deuterium" })), "deuterium is matched to their Discord account", "a match by the same name");
+eq(said(changeLine({ kind: "new", name: "Sara Haddad" })), "Sara Haddad joins the history: wrote on Discord after the export", "a new author");
+eq(said(changeLine({ kind: "unmatch", author: "Noor" })), "Noor is no longer matched", "a dropped match");
+eq(/\d{6,}/.test(said(changeLine({ kind: "match", author: "a", name: "b" }))), false, "no ids");
 
 // ---- what the device holds against the table ----
 eq(disagreeLine([]), "", "agreement says nothing");

@@ -147,7 +147,7 @@
         <button type="button" class="row" onclick={() => open(a)}>
           <Avatar name={a.name || "?"} image={a.avatar || ""} color={tintFor(a.name || "?")} size={32} />
           <span class="nm">{a.name}</span>
-          {#if st}<span class="pill {st.tone}">{st.label}</span>{/if}
+          {#if st}<span class="state" class:mine={st.tone === "accent"}>{st.label}</span>{/if}
           <Icon name="chevron" size={12} />
         </button>
       {:else}
@@ -162,11 +162,8 @@
   {:else if step === "claim" && picked && isOwner}
     <div class="sheet">
       <div class="persona">
-        <Avatar name={picked.name || "?"} image={picked.avatar || ""} color={tintFor(picked.name || "?")} size={56} />
-        <div class="pw">
-          <strong>{picked.name}</strong>
-          <span class="kicker"><Icon name="clock" size={11} /> As the archive has them</span>
-        </div>
+        <Avatar name={picked.name || "?"} image={picked.avatar || ""} color={tintFor(picked.name || "?")} size={40} />
+        <strong>{picked.name}</strong>
       </div>
       <p class="consent" data-testid="claim-consent">
         You made the export, so no code is needed. Members will see that you linked
@@ -182,31 +179,23 @@
       </div>
     </div>
   {:else if step === "claim" && picked}
+    <!-- Three sentences: what is asked, what everyone will see, what comes
+         next. It was five paragraphs and a boxed warning. -->
     <div class="sheet">
       <div class="persona">
-        <Avatar name={picked.name || "?"} image={picked.avatar || ""} color={tintFor(picked.name || "?")} size={56} />
-        <div class="pw">
-          <strong>{picked.name}</strong>
-          <span class="kicker"><Icon name="clock" size={11} /> As the archive has them</span>
-        </div>
+        <Avatar name={picked.name || "?"} image={picked.avatar || ""} color={tintFor(picked.name || "?")} size={40} />
+        <strong>{picked.name}</strong>
       </div>
       <p class="consent" data-testid="claim-consent">
-        You are asking <strong>{ownerName}</strong> to link you to the messages
-        <strong>{picked.name}</strong> wrote in {g?.name || "this guild"} before the move.
-        Members will see the link and that {ownerName} confirmed it.
-        Your profile does not change. You can withdraw at any time.
+        Ask <strong>{ownerName}</strong> to link you to the messages <strong>{picked.name}</strong> wrote in
+        {g?.name || "this guild"} before the move. Once confirmed, they{bridgeOn ? ", and what this Discord account posts from now on," : ""}
+        show your name and picture, with the old name one tap away. Members will see the link and that {ownerName} confirmed it.
+        Your profile does not change, and you can withdraw at any time.
       </p>
       <p class="published" data-testid="claim-published">
-        <Icon name="info" size={12} />
-        <span>If you are linked, every member of {g?.name || "this guild"} can see the Discord username and user id
-          the export recorded for {picked.name}.
-          {ownerName} may also attach the full-size picture the export holds for {picked.name}, which you could then
-          choose to use as your own; your profile never changes unless you do.</span>
-      </p>
-      <p class="shown" data-testid="claim-shown">
-        Once {ownerName} confirms, these messages{bridgeOn ? ", and what this Discord account posts from now on," : ""}
-        show your current name and picture, and follow your profile when it changes. The old name stays one tap
-        away on each of them. You can take yourself off at any time.
+        Once linked, every member will see the Discord username and user id the export recorded for {picked.name}. {ownerName} may also
+        attach the full-size picture the export holds for {picked.name}, which you could then choose to use as your own; your
+        profile never changes unless you do.
       </p>
       <p class="hint" data-testid="claim-next">{nextLine({ offer: "code", owner: ownerName, guild: g?.name || "", bridgeOn })}</p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}
@@ -223,12 +212,6 @@
 </Modal>
 
 <style>
-  .shown {
-    margin: var(--sp-2) 0;
-    font-size: var(--fs-small);
-    line-height: 1.5;
-    color: var(--text-muted);
-  }
   .lead {
     margin: 0 0 var(--sp-3);
     font-size: var(--fs-ui);
@@ -291,22 +274,14 @@
     white-space: nowrap;
     font-weight: 500;
   }
-  .pill {
+  /* A row's state is a word at its end, not a pill. */
+  .state {
     flex-shrink: 0;
-    padding: 2px 8px;
-    border-radius: var(--radius-pill);
-    font-size: var(--fs-micro, 11px);
-    font-weight: 600;
-    background: var(--bg-3);
-    color: var(--text-muted);
+    font-size: var(--fs-small);
+    color: var(--text-faint);
   }
-  .pill.accent {
-    background: var(--accent-soft);
+  .state.mine {
     color: var(--accent-hover);
-  }
-  .pill.warn {
-    background: var(--warn-soft);
-    color: var(--warn-text);
   }
   .empty {
     padding: var(--sp-4) var(--sp-2);
@@ -331,46 +306,20 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    padding: var(--sp-3);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
-    border: 1px solid var(--border);
-  }
-  .pw {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
     min-width: 0;
   }
-  .pw strong {
+  .persona strong {
     font-size: var(--fs-title, 17px);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .kicker {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    font-size: var(--fs-small);
-    color: var(--text-faint);
-  }
+  /* What becomes public: body ink, not a hint's. */
   .published {
     margin: 0;
-    display: flex;
-    gap: var(--sp-2);
-    align-items: flex-start;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--radius-md);
-    background: var(--warn-soft);
-    color: var(--text);
     font-size: var(--fs-small);
     line-height: 1.5;
-  }
-  .published :global(svg) {
-    flex-shrink: 0;
-    margin-top: 3px;
-    color: var(--warn-text);
+    color: var(--text);
   }
   .consent {
     margin: var(--sp-1) 0;

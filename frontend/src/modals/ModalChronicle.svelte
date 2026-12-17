@@ -8,7 +8,7 @@
   import RailShell from "./RailShell.svelte";
   import Icon from "../Icon.svelte";
   import EmptyState from "../EmptyState.svelte";
-  import { S, activeGuild, flash, openPanel, refreshChronicle } from "../lib/state.svelte.js";
+  import { S, activeGuild, faceFor, flash, openPanel, refreshChronicle } from "../lib/state.svelte.js";
   import { api } from "../lib/api.js";
   import { plural } from "../lib/plural.js";
   import { fmtBytes, fmtCount, rangeLabel, dayLabel } from "../lib/chronicle.js";
@@ -69,7 +69,7 @@
     /voice/i.test(type || "") ? "speaker" : /forum|thread/i.test(type || "") ? "forum" : "hash";
 </script>
 
-<RailShell title="Discord history" wide {onClose}>
+<RailShell title="Imported history" wide {onClose}>
   {#if !c}
     <!-- EmptyState centres its own contents, not the block. In the hub's
          1000×660 pane that left a 400px card stuck in the top-left of a
@@ -96,7 +96,7 @@
         <strong>{c.source || "Imported history"}</strong>
         <span class="muted small">
           {imported ? `Imported ${imported}` : "Imported"} · signed by
-          {c.signer === S.identity.fingerprint ? "you" : `${c.signer.slice(0, 12)}…`}
+          {c.signer === S.identity.fingerprint ? "you" : faceFor(c.signer).name}
         </span>
       </span>
     </div>
@@ -177,10 +177,27 @@
       </p>
     {/if}
 
+    {#if g?.isOwner}
+      <!-- Import lives here, not as a rail entry of its own: a second import
+           replaces this one, which is how a policy anyone regrets is
+           corrected, and the wizard asks before it replaces anything. -->
+      <div class="again">
+        <button class="quiet" onclick={() => openPanel("chronicleImport", "chronicle")} data-testid="chronicle-import-again">Import again…</button>
+        <span class="hint">A newer export of the same guild updates this archive; another one replaces it.</span>
+      </div>
+    {/if}
+
   {/if}
 </RailShell>
 
 <style>
+  .again {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    flex-wrap: wrap;
+    margin-top: var(--sp-2);
+  }
   .empty-wrap {
     flex: 1;
     display: flex;

@@ -283,3 +283,20 @@ export function liveNoticeDismiss(raw, guildID, author) {
   v[guildID] = v[guildID].filter((x) => x !== author);
   return JSON.stringify(v);
 }
+
+// confirmedForMe is the member's requests the owner has just confirmed:
+// the authors her previous list held as pending that the links now give her.
+// Each comes back once, as { author, name }: the next list no longer holds
+// it as pending.
+export function confirmedForMe(prevMine, links, me) {
+  if (!me) return [];
+  const pending = new Map((prevMine || []).filter((c) => c && c.state === "pending").map((c) => [c.author, c]));
+  const out = [];
+  for (const l of links || []) {
+    if (l && l.member === me && pending.has(l.author)) {
+      out.push({ author: l.author, name: l.name || pending.get(l.author)?.name || "" });
+      pending.delete(l.author);
+    }
+  }
+  return out;
+}

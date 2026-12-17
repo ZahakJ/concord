@@ -176,7 +176,10 @@ test("members link themselves to archived authors by hand, and everyone sees on 
   await bashirRow.click();
   const sheet = a.page.getByTestId("people-sheet");
   await sheet.waitFor();
-  assert.ok((await sheet.innerText()).includes("u2"), "the export's account id for Grace is shown");
+  // The account the export recorded is named as such, never by its raw id.
+  const sheetText = await sheet.innerText();
+  assert.ok(/account the export recorded for Grace/.test(sheetText), "the sheet says the post must come from the export's account");
+  assert.ok(!sheetText.includes("u2"), "no raw account id on screen");
   await sheet.getByRole("textbox").first().fill("CONCORD-LINK AAAAA-AAAAA-AAAAA-AAAAA");
   await sheet.getByText("That is another request's code.").waitFor();
   assert.equal(await sheet.getByTestId("people-link-post").count(), 0, "no link from a wrong code");

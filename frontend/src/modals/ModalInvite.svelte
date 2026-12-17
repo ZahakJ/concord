@@ -61,16 +61,30 @@
 
   // Copy invite sends a sentence a person can read (lib/invitetext.js): the
   // guild, the code, where to paste it. No link: nothing the code does not
-  // already carry.
+  // already carry. The button is the one confirmation: it turns into
+  // "Copied", and no toast says it again (App's onCopy flashes one).
   const message = $derived(shown ? inviteText(guild?.name, shown) : "");
   let copied = $state("");
-  function copy(what) {
+  let copyTimer = 0;
+  async function copy(what) {
     if (!shown) return;
-    onCopy(message);
+    try {
+      await navigator.clipboard.writeText(message);
+    } catch {
+      onCopy(message); // the app's own path, with its toast, when this one is refused
+      return;
+    }
     haptic("light");
     copied = what;
-    setTimeout(() => (copied = ""), 1600);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => (copied = ""), 1600);
   }
+  // An invite code carries no expiry: it works until the guild changes who
+  // may come in (Who can come in). Revoking one code is for the contact
+  // links work; when it lands, its control goes in `.terms` below.
+  const terms = $derived(
+    guild?.door === "invited" ? "Does not expire. Only people this guild invited can use it." : "Does not expire. Anyone with it can join.",
+  );
 
   // On a phone the whole point of this screen is to get the code into whatever
   // messaging app the other person is already in. Copy-then-switch-apps-then-
@@ -116,11 +130,10 @@
     <h3 class="gname">{guild?.name || "This guild"}</h3>
   </GuildHead>
 
-  <!-- The code, twice: as a QR on its own white card (a dark quiet zone is
-       one a camera will not lock onto) and as one line of text (selectable,
-       for anyone who wants the bare code). The one button under them copies
-       the whole invitation. -->
-  <section class="invite-card" aria-label="Invite code">
+  <!-- The invitation as it will be read: what Copy puts on the clipboard,
+       a sentence and the code, not a bare 300-character string cut off
+       mid-way. The QR is the same code for a camera in the room. -->
+  <section class="invite" aria-label="Invitation">
     {#if qr}
       <figure class="qr">
         <img src={qr} alt="This invite code, as a QR code" />
@@ -128,11 +141,15 @@
       </figure>
     {/if}
     <div class="code-side">
-      <span class="lbl">Invite code</span>
-      <div class="code-row">
-        <code class="code-line">{shown || "Fetching this guild's code…"}</code>
-      </div>
-      <p class="trust"><Icon name="shield" size={13} /> Anyone with this code can join.</p>
+      {#if shown}
+        <!-- No code on screen: three hundred characters cut off mid-way said
+             nothing. The QR carries it, and Copy invite copies it whole. -->
+        <p class="said" data-testid="invite-said" title={shown}>Join <strong>{guild?.name || "this guild"}</strong> on Concord</p>
+        <p class="terms">Copy invite puts the whole invitation, code included, on the clipboard.</p>
+      {:else}
+        <p class="said faint">Fetching this guild's code…</p>
+      {/if}
+      <p class="terms" data-testid="invite-terms">{terms}</p>
       <div class="go">
         <button class="primary" class:ok={copied === "invite"} disabled={!shown} onclick={() => copy("invite")}>
           <Icon name={copied === "invite" ? "check" : "copy"} size={14} />
@@ -159,7 +176,6 @@
             />
             <span class="who">
               <strong>{nameFor(c.fingerprint)}</strong>
-              <span class="tiny muted mono">{c.fingerprint.slice(0, 9)}</span>
             </span>
             {#if added.has(c.fingerprint)}
               <span class="done tiny"><Icon name="check" size={12} /> Invited</span>
@@ -191,14 +207,11 @@
     line-height: 1.45;
     color: var(--text-muted);
   }
-  .invite-card {
+  /* No card: the QR's own white plate is the one object here. */
+  .invite {
     display: flex;
     align-items: center;
     gap: var(--sp-5);
-    padding: var(--sp-4);
-    border-radius: var(--radius-lg);
-    background: var(--bg-2);
-    box-shadow: inset 0 0 0 1px var(--border);
   }
   .qr {
     margin: 0;
@@ -232,46 +245,22 @@
     flex-direction: column;
     gap: var(--sp-2);
   }
-  .lbl {
-    font-size: var(--fs-compact);
-    font-weight: 600;
-  }
-  .code-row {
-    display: flex;
-    align-items: stretch;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-  /* One line, cut with an ellipsis: a few hundred characters of addresses is
-     not a thing anyone reads, and Copy invite takes every byte. */
-  .code-line {
-    flex: 1;
-    min-width: 0;
-    padding: var(--sp-2) var(--sp-3);
-    font-family: var(--mono-font);
-    font-size: var(--fs-small);
-    line-height: 1.4;
-    color: var(--text);
-    background: var(--bg-input);
-    box-shadow: inset 0 0 0 1px var(--border);
-    border-radius: var(--radius-md);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    user-select: all;
-  }
-  .trust {
+  .said {
     margin: 0;
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
+    font-size: var(--fs-ui);
+    color: var(--text-muted);
+  }
+  .said strong {
+    color: var(--text);
+  }
+  .terms {
+    margin: 0;
     font-size: var(--fs-small);
     line-height: 1.45;
     color: var(--text-muted);
   }
-  .trust :global(svg) {
-    flex: none;
-    margin-top: 2px;
+  .faint {
+    color: var(--text-faint);
   }
   .go {
     display: flex;
@@ -332,7 +321,7 @@
     color: var(--ok-text);
   }
   @media (max-width: 768px) {
-    .invite-card {
+    .invite {
       flex-direction: column;
       align-items: stretch;
     }

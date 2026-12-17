@@ -110,6 +110,9 @@
 
   function claim() {
     if (onClaim) return onClaim();
+    // The claim sheet takes over from here: the card in the row closes, so
+    // the same card is never drawn twice, once in the feed and once on top.
+    onClose?.();
     S.modal = { kind: "chronLink", guildId: S.activeGuildId, author: authorIx, name, avatar, step: "claim" };
   }
 

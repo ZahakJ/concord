@@ -245,6 +245,9 @@
     try {
       S.chronImportDone = null;
       S.chronImport = null;
+      held = true;
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => (held = false), RUN_HOLD_MS);
       await api.importChatExport(S.activeGuildId, dir.trim(), policyFor({ ...$state.snapshot(ui), replace: !!S.chronicle }));
       step = "run";
     } catch (err) {
@@ -254,11 +257,26 @@
     }
   }
 
-  const prog = $derived(S.chronImport);
-  const done = $derived(S.chronImportDone);
+  // A small export imports in a blink, and the screen went from Import
+  // straight to Imported with nothing between: the running state is held
+  // on screen for a moment, so a press is seen to start something.
+  const RUN_HOLD_MS = 1200;
+  let held = $state(false);
+  let holdTimer = 0;
+  $effect(() => () => clearTimeout(holdTimer));
+  const prog = $derived(held && S.chronImport?.phase === "done" ? { ...S.chronImport, phase: "attaching", done: 0, total: 0 } : S.chronImport);
+  const done = $derived(held ? null : S.chronImportDone);
   const plan = $derived(clonePlan(stats?.clone));
   const hexOr = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : "var(--text-faint)");
   const pct = $derived(progressPct(prog));
+
+  // Each step starts at its top, in the same box: a step that opened where
+  // the last one had been scrolled to read as the dialog jumping.
+  let topMark = $state(null);
+  $effect(() => {
+    void step;
+    topMark?.scrollIntoView?.({ block: "nearest" });
+  });
 
   async function finish() {
     await refreshGuilds();
@@ -268,6 +286,7 @@
 </script>
 
 <RailShell title="Import a chat archive" wide {onClose}>
+  <span class="top-mark" bind:this={topMark} aria-hidden="true"></span>
   {#if !g?.isOwner}
     <!-- The backend refuses this for anyone but the owner, twice over. Saying so
          here is kinder than letting somebody fill in three screens first. -->
@@ -385,34 +404,19 @@
     {:else}
       <!-- The transparency moment. Everything the scan found, before a single
            byte has been written. -->
-      <div class="totals">
-        <div class="tot">
-          <span class="tv">{fmtCount(stats.messages)}</span>
-          <span class="tl">messages</span>
-        </div>
-        <div class="tot">
-          <span class="tv">{rangeLabel(stats.firstNano, stats.lastNano) || "—"}</span>
-          <span class="tl">covering</span>
-        </div>
-        <div class="tot">
-          <span class="tv">{fmtCount(stats.authors)}</span>
-          <span class="tl">{stats.authors === 1 ? "author" : "authors"}</span>
-        </div>
-        <div class="tot">
-          <span class="tv">{fmtBytes(stats.localAttachmentBytes)}</span>
-          <span class="tl">media in the folder</span>
-        </div>
-        <div class="tot">
-          <span class="tv">{fmtBytes(notExported)}</span>
-          <span class="tl">
-            named but not exported
+      <!-- What is in it, as lines to read, not tiles: the numbers set in the
+           sentence's own ink, one fact per line. -->
+      <ul class="facts" data-testid="import-facts">
+        <li><strong>{fmtCount(stats.messages)}</strong> {stats.messages === 1 ? "message" : "messages"} by
+          <strong>{fmtCount(stats.authors)}</strong> {stats.authors === 1 ? "author" : "authors"}{#if rangeLabel(stats.firstNano, stats.lastNano)}, {rangeLabel(stats.firstNano, stats.lastNano)}{/if}</li>
+        <li>
+          {#if stats.localAttachmentBytes}<strong>{fmtBytes(stats.localAttachmentBytes)}</strong> of pictures and files in the folder{:else}No pictures or files in the folder{/if}{#if notExported}; <strong>{fmtBytes(notExported)}</strong> the export only linked to
             <InfoDot
               label="Why are some files missing?"
               text="The export linked to these files instead of saving them. Concord never fetches from the network, so each one becomes a line naming the file and its size."
-            />
-          </span>
-        </div>
-      </div>
+            />{/if}
+        </li>
+      </ul>
 
       {#if billNotes(stats).length}
         <p class="note">{billNotes(stats).join(" ")}</p>
@@ -682,7 +686,7 @@
         {/each}
       </ul>
       <p class="hint">
-        Scroll past the top of any of those channels and the archive continues below the
+        Scroll up past the start of any of those channels and the archive continues above the
         divider. Other members get the index automatically; the pages themselves come from
         whoever has them, only when somebody reads that far.
       </p>
@@ -690,6 +694,7 @@
         <button class="primary" onclick={finish}>Done</button>
       </div>
     {:else}
+      <div class="sec-head" data-testid="import-running"><h4>Importing{est?.messages ? ` ${fmtCount(est.messages)} ${est.messages === 1 ? "message" : "messages"}` : ""}</h4></div>
       <p class="lead">
         {phaseLabel(prog?.phase)}{prog?.channel ? ` · #${prog.channel}` : ""}
       </p>
@@ -738,6 +743,10 @@
 {/if}
 
 <style>
+  .top-mark {
+    display: block;
+    height: 0;
+  }
   .lead {
     margin: 0;
     font-size: var(--fs-ui);
@@ -788,11 +797,13 @@
     height: 9px;
     border-radius: 50%;
   }
+  /* Information, in the page's own quiet ink. Amber is kept for something
+     wrong; a merge by name or a disk that has room is not. */
   .note {
     margin: 0;
     font-size: var(--fs-small);
     line-height: 1.5;
-    color: var(--warn-text);
+    color: var(--text-muted);
   }
   .err {
     display: flex;
@@ -978,31 +989,21 @@
   }
 
   /* ---- the bill ---- */
-  .totals {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: var(--sp-2);
-  }
-  .tot {
+  .facts {
+    margin: 0;
+    padding: 0;
+    list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
-    min-width: 0;
+    gap: var(--sp-1);
+    font-size: var(--fs-ui);
+    line-height: 1.5;
+    color: var(--text-muted);
   }
-  .tv {
-    font-size: var(--fs-title);
-    font-weight: 700;
-    line-height: 1.15;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .tl {
-    font-size: var(--fs-small);
-    color: var(--text-faint);
+  .facts strong {
+    color: var(--text);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
   }
   .tbl {
     display: flex;
@@ -1097,7 +1098,7 @@
     white-space: nowrap;
   }
   .c-land.reuse {
-    color: var(--warn-text);
+    color: var(--text);
   }
   .c-media em {
     display: block;
@@ -1196,20 +1197,21 @@
     padding: 4px 10px;
     font-size: var(--fs-small);
   }
+  /* A list of choices, not a stack of cards: the control and its words. */
   .radio,
   .chk {
     display: flex;
     align-items: flex-start;
     gap: var(--sp-2);
-    padding: var(--sp-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-2);
+    padding: var(--sp-1) 0;
     cursor: pointer;
   }
-  .radio:has(input:checked) {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-    background: var(--accent-soft);
+  .radio:has(input:checked) .rt {
+    color: var(--text);
+  }
+  .radio:not(:has(input:checked)) .rt {
+    color: var(--text-muted);
+    font-weight: 500;
   }
   .radio input,
   .chk input {
@@ -1289,10 +1291,8 @@
     flex: none;
     min-height: 52px;
     margin-top: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-    border-radius: var(--radius-md);
-    background: var(--accent-soft);
+    padding: var(--sp-2) 0 0;
+    border-top: 1px solid var(--hairline, var(--border));
     transition: opacity var(--dur-standard) ease;
   }
   .est.stale {

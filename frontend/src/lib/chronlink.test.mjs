@@ -19,6 +19,7 @@ import {
   claimOffer,
   nextLine,
   linkSelf,
+  confirmedForMe,
 } from "./chronlink.js";
 
 let fails = 0;
@@ -212,6 +213,16 @@ const CODE = "ABCDE-FGHIJ-KLMNO-PQRS2";
     threw = true;
   }
   ok(threw, "no claim id, no confirm");
+}
+
+// The member is told when the owner confirms her request (walkthrough 6).
+{
+  const prev = [{ author: 7, state: "pending", claimId: "c" }, { author: 3, state: "expired" }];
+  const got = confirmedForMe(prev, [{ author: 7, member: "ME", name: "Noor" }, { author: 3, member: "ME", name: "x" }], "ME");
+  ok(got.length === 1 && got[0].author === 7 && got[0].name === "Noor", "a pending request turned link is news");
+  ok(confirmedForMe(prev, [{ author: 7, member: "OTHER" }], "ME").length === 0, "linked to someone else is not mine");
+  ok(confirmedForMe([], [{ author: 7, member: "ME" }], "ME").length === 0, "a link already known is not news");
+  ok(confirmedForMe(prev, [], "").length === 0, "no viewer, nothing");
 }
 
 console.log(fails ? `chronlink.js: ${fails} FAILED` : "chronlink.js: all tests passed");
