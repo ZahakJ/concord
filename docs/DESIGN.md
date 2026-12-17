@@ -1273,7 +1273,7 @@ escalation-prevention invariants are enforced during replay on every peer:
   the same state on every peer.
 
 **Open question: what a kicked member's signature still does.** A kick
-(`remove_member`) and a ban leave the member's roles in place, and the replay
+(`remove_member`) leaves the member's roles in place, and the replay
 of the state-changing ops (`role_*`, `ban`/`unban`, `remove_member`/`readmit`,
 `mute`, `slow_mode`, `retention`) asks only whether the
 signer holds the permission (`Can`), not whether the log has put them out. So a
@@ -1302,7 +1302,52 @@ options:
    moderator cannot remove a role ranked above their own, so the hole stays
    for those.
 
-Option 1 is the real fix; option 4 is a stopgap worth having either way.
+Option 1 was written up and put through the design gate (`docs/IDEAS.md`);
+it did not survive, and option 4 is what is built.
+
+**Option 1 as proposed.** The owner's device signs one op, `kick_rule`, bound
+to the guild in `Color` as `door` is. From the mark's place in the canonical
+order on, one check at the head of the fold refuses any op whose signer the
+state at that point records as removed or banned, unless the signer is the
+current owner. A readmit or unban from someone entitled to sign it clears the
+tombstone and the person's signatures count again from there; a self-readmit
+is a removed signer's op and is refused; a transfer clears both marks as now;
+a removed heir cannot claim. An older build folds `kick_rule` to nothing and
+relays it, so it goes on folding a removed signer's ops, and the folds
+converge when it updates, since both hold the same log. The threat is a
+kicked role-holder with a patched client who chooses Seq and Time freely, and
+whose ops sync re-serves.
+
+**Why it was not built.** It stops no attacker that option 4 done in the
+right order does not also stop. The signer picks an op's place in the order,
+and the sync path has no backdating guard, so a kicked moderator places an op
+before the kick, where the rule never looks: a ban of the moderator who kicked
+them (the fold has no rank check, and a ban strips the banner's roles, so the
+kick then folds to nothing), or a role granted to a fresh key that is never
+removed and readmits them later. Against that, the fold change splits
+mixed-build guilds without any attacker: a moderator who grants manage-members
+as they are kicked has the grant applied on older builds and refused on newer
+ones, the grantee's commits fork the epoch, and a kicked heir's claim can make
+two owners. And the mark itself can be backdated by a former owner, who was
+the owner at any point in their own reign.
+
+**What is built (option 4, in order).** A kick now revokes *before* it kicks.
+`KickMember` revokes the heir designation if it names the target and the
+kicker is the owner, signs a `role_assign` removal for each role it may take,
+and only then signs `remove_member`. Revoked after, there was a stretch of the
+order in which the member was out and still held a role, and a self-readmit
+placed there folded everywhere; revoked first, any op placed after the kick
+meets a signer with nothing to sign with. A ban needs none of this, since the
+fold strips a banned member's roles in the ban itself and a banned heir cannot
+claim. A kick by a moderator who lacks manage-roles cannot strip; the owner's
+device signs the removals (and the heir revocation) when it takes the kick in.
+That lands after the kick, so it narrows that case without closing it. All of
+these are ordinary ops every build folds alike.
+
+What remains open is backdating, and it needs ops that commit to the log's
+head they were signed against (next paragraph). That is the one fold change
+worth paying the mixed-build cost for, and when it comes it should also refuse
+a removed heir's `claim_heir`, the one case only a fold rule closes.
 
 Two neighbours of this question bear on the ops that settle channel state on
 catch-up (topic, type, place, links, forum tags and banner, a post's tags and

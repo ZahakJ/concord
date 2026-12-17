@@ -572,7 +572,14 @@ func (s *Service) stripRoles(guildID, targetFpr string) {
 // by a moderator without manage-roles leaves the member's roles in the log,
 // and a kicked holder of manage-members can then sign a readmit of
 // themselves that every build folds (docs/DESIGN.md 7.4). When the owner's
-// device takes in such a kick, it signs the removals the kicker could not.
+// device takes in such a kick, it signs the removals the kicker could not,
+// and revokes the heir designation if the kick named the heir, which only
+// the owner can do.
+//
+// This comes after the kick in the order, so a kicked member who places an
+// op between the two still gets it folded; KickMember revokes first and has
+// no such gap. It narrows the hole for kicks by moderators, it does not
+// close it.
 //
 // Only the owner's devices do it, since the owner may take any role; only
 // for a kick someone else signed, since KickMember strips its own; and only
@@ -603,14 +610,19 @@ func (s *Service) stripKickedRoles(guildID string, kick govOp) {
 			delete(s.stripping, key)
 			s.botMarkMu.Unlock()
 		}()
-		if s.kickedHoldsRoles(guildID, kick.Target) {
-			s.stripRoles(guildID, kick.Target)
+		if !s.kickedHoldsRoles(guildID, kick.Target) {
+			return
 		}
+		if s.GuildHeir(guildID) == kick.Target {
+			_ = s.ClearHeir(guildID)
+		}
+		s.stripRoles(guildID, kick.Target)
 	}()
 }
 
 // kickedHoldsRoles: this device owns the guild, and the log records fpr as
-// kicked (not banned: a ban strips in the fold) while still holding a role.
+// kicked (not banned: a ban strips roles in the fold, and a banned heir
+// cannot claim) while still holding a role or the heir designation.
 func (s *Service) kickedHoldsRoles(guildID, fpr string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -618,7 +630,7 @@ func (s *Service) kickedHoldsRoles(guildID, fpr string) bool {
 	if !ok || s.effectiveOwnerLocked(guildID) != s.id.Fingerprint() {
 		return false
 	}
-	return st.Removed[fpr] && !st.Banned[fpr] && len(st.MemberRoles[fpr]) > 0
+	return st.Removed[fpr] && !st.Banned[fpr] && (len(st.MemberRoles[fpr]) > 0 || st.heir == fpr)
 }
 
 // ---- exported accessors for the bridge ----
@@ -850,10 +862,23 @@ func (s *Service) KickMember(guildID, targetFpr, reason string) error {
 	if !s.outranks(guildID, s.id.Fingerprint(), targetFpr) {
 		return errOutranked
 	}
+	// The heir designation and the roles go BEFORE the kick. A kicked member
+	// keeps their key, and the fold asks a signer only whether they hold the
+	// permission, not whether the log has put them out (docs/DESIGN.md 7.4).
+	// Revoked after the kick, there is a stretch of the order in which they
+	// are out and still hold a role, or still the heir, and the signer picks
+	// an op's place in the order: a readmit of themselves placed there folds
+	// on every build, and so does a claim. Revoked first, any op they place
+	// after the kick meets a signer with nothing to sign with.
+	if s.GuildHeir(guildID) == targetFpr && s.IsGuildOwner(guildID, s.id.Fingerprint()) {
+		if err := s.ClearHeir(guildID); err != nil {
+			return err
+		}
+	}
+	s.stripRoles(guildID, targetFpr)
 	if err := s.issueGovOp(guildID, govOp{Type: "remove_member", Target: targetFpr, Name: sanitizeReason(reason)}); err != nil {
 		return err
 	}
-	s.stripRoles(guildID, targetFpr)
 	return s.removeMemberByFingerprint(guildID, targetFpr)
 }
 
