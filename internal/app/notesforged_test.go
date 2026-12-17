@@ -103,6 +103,10 @@ func TestJoinRefusesOurNotesFromAnotherAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	shapeAsNotesOf(t, p, g.ID, u)
+	// The inviter is hostile: its door admits anyone to the conversation it
+	// forged (an honest one would refuse at dmDoorRefusal). The refusal under
+	// test is the joiner's own.
+	p.openLinkDM(g.ID)
 	_, err = u.JoinViaInvite(code)
 	if err == nil || !strings.Contains(err.Error(), "Notes") {
 		t.Fatalf("JoinViaInvite of our Notes offered by another account: err=%v, want a refusal", err)

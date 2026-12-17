@@ -680,6 +680,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	s.dmInviteMu.Lock()
 	delete(s.pendingDMInvites, guildID)
 	delete(s.linkDMs, guildID)
+	delete(s.openDMs, guildID)
 	s.dmInviteMu.Unlock()
 	s.persistDMState()
 	_ = s.store.DeleteGuild(guildID)
@@ -1529,11 +1530,12 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 		}
 	}
 
-	// A DM made by "Invite by link" admits the first account that redeems
-	// its code and refuses the rest (dm.go linkDMRefusal). The claim is
-	// taken here, after every refusal above, and handed back if the
-	// admission below fails.
-	refusal, releaseLink := s.linkDMRefusal(req.GuildID, accountFingerprintOf(req.Credential))
+	// A DM admits a newcomer only at a device that holds a reason to (dm.go
+	// dmDoorRefusal); a DM made by "Invite by link" admits the first account
+	// that redeems its code and refuses the rest. A link claim is taken here,
+	// after every refusal above, and handed back if the admission below
+	// fails.
+	refusal, releaseLink := s.dmDoorRefusal(req.GuildID, accountFingerprintOf(req.Credential))
 	if refusal != "" {
 		return json.Marshal(inviteResponse{Error: refusal})
 	}

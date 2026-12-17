@@ -204,6 +204,13 @@ type Service struct {
 	// admits one account; see linkDMRefusal. Under dmInviteMu, persisted in
 	// dmState.
 	linkDMs map[string]string
+	// openDMs are the group DMs this device shared on purpose with a code of
+	// their own (ShareableInviteCode): their door admits whoever presents one.
+	// Under dmInviteMu, persisted in dmState.
+	openDMs map[string]bool
+	// dmDoor is the DM door version dmState was last written under
+	// (dmDoorVersion). Under dmInviteMu.
+	dmDoor int
 
 	// requests holds message requests from strangers (fingerprint -> the invite
 	// we are deliberately NOT redeeming yet; see request.go). Its own mutex: the
@@ -1628,6 +1635,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		channelToGuild:   map[string]string{},
 		pendingDMInvites: map[string]map[string]bool{},
 		linkDMs:          map[string]string{},
+		openDMs:          map[string]bool{},
 		hiddenDMs:        map[string]bool{},
 		dmPeers:          map[string]string{},
 		requests:         map[string]MessageRequest{},
@@ -1952,6 +1960,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// invites) now that the guild set is known, pruning entries for guilds that
 	// no longer exist.
 	s.loadDMState()
+	s.migrateDMDoor()
 
 	// Unlinked-device records are kept for accounts we share a guild with;
 	// the guild set is known now (peerrevoke.go).

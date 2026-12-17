@@ -34,7 +34,16 @@ type dmState struct {
 	// Links: DMs made by "Invite by link", to the account that redeemed the
 	// code ("" while unredeemed).
 	Links map[string]string `json:"links,omitempty"`
+	// Open: group DMs this device shared on purpose with a code of their own.
+	Open []string `json:"open,omitempty"`
+	// Door is the version of the DM door this state was written under; below
+	// dmDoorVersion, loadDMState carries older DMs over once (migrateDMDoor).
+	Door int `json:"door,omitempty"`
 }
+
+// dmDoorVersion is the DM door's state version: 1 since every DM refuses a
+// newcomer at a device that holds no reason to admit them (dmDoorRefusal).
+const dmDoorVersion = 1
 
 // persistDMState snapshots hiddenDMs/dmPeers/pendingDMInvites into the settings
 // table. Called after every mutation; cheap (one small JSON row).
@@ -66,6 +75,10 @@ func (s *Service) persistDMState() {
 			st.Links[id] = f
 		}
 	}
+	for id := range s.openDMs {
+		st.Open = append(st.Open, id)
+	}
+	st.Door = s.dmDoor
 	s.dmInviteMu.Unlock()
 	if raw, err := json.Marshal(st); err == nil {
 		_ = s.store.SetSetting(dmStateKey, string(raw))
@@ -119,6 +132,12 @@ func (s *Service) loadDMState() {
 			s.linkDMs[id] = f
 		}
 	}
+	for _, id := range st.Open {
+		if known[id] {
+			s.openDMs[id] = true
+		}
+	}
+	s.dmDoor = st.Door
 	s.dmInviteMu.Unlock()
 }
 
@@ -596,16 +615,151 @@ func (s *Service) linkDMRefusal(guildID, fingerprint string) (refusal string, re
 	}
 }
 
-// openLinkDM lifts the one-use rule from a DM made by "Invite by link": its
-// owner has deliberately shared it with a code of its own (a group DM's).
+// openLinkDM lifts the one-use rule from a DM made by "Invite by link", and
+// opens the door of any group DM: its owner has deliberately shared it with a
+// code of its own (a group DM's).
 func (s *Service) openLinkDM(guildID string) {
 	s.dmInviteMu.Lock()
-	_, ok := s.linkDMs[guildID]
+	_, link := s.linkDMs[guildID]
 	delete(s.linkDMs, guildID)
+	was := s.openDMs[guildID]
+	s.openDMs[guildID] = true
 	s.dmInviteMu.Unlock()
-	if ok {
+	if link || !was {
 		s.persistDMState()
 	}
+}
+
+// dmDoorRefusal is the admission rule for a direct conversation (kind "dm";
+// Notes is judged before it). Our own account and an account the group already
+// seats pass at every device. Anyone else passes only at a device that holds a
+// reason to let them in: an invite it queued for them, the conversation being
+// a one-to-one with them, a group DM it shared on purpose, or an "Invite by
+// link" record whose claim they may take (linkDMRefusal). Every honest code for
+// a DM names the device that minted it, and that is the device holding the
+// reason; a device without one refuses. Before this, a device with no record
+// admitted whoever dialled it with a code meant for a sibling device, which
+// let a second account into a link DM, or into a one-to-one, through the
+// owner's phone.
+//
+// release is linkDMRefusal's, nil when no claim was taken.
+func (s *Service) dmDoorRefusal(guildID, fingerprint string) (refusal string, release func()) {
+	s.mu.RLock()
+	g, known := s.guilds[guildID]
+	isDM := known && g.Kind == "dm"
+	notes := isDM && isNotesGuild(*g, s.PublicKey())
+	forPeer := s.dmPeers[guildID]
+	s.mu.RUnlock()
+	if !isDM || notes {
+		return "", nil
+	}
+	if fingerprint == "" {
+		fingerprint = "?"
+	}
+	if fingerprint == s.id.Fingerprint() || s.guildHasMember(guildID, fingerprint) {
+		return "", nil
+	}
+	s.dmInviteMu.Lock()
+	_, link := s.linkDMs[guildID]
+	reason := s.pendingDMInvites[guildID][fingerprint] || s.openDMs[guildID]
+	s.dmInviteMu.Unlock()
+	switch {
+	case link:
+		return s.linkDMRefusal(guildID, fingerprint)
+	case reason, forPeer == fingerprint:
+		return "", nil
+	}
+	return linkDMUsedRefusal, nil
+}
+
+// migrateDMDoor carries DMs made before dmDoorRefusal over to it, once per
+// device. A group DM that already seats two or more other people, or has
+// invitees beside them, may have had its code shared before the door needed a
+// mark for that, so it is marked open and those codes keep working. A link DM
+// from before records existed is recognised only where it cannot be anything
+// else: this device's leaf founded the group, nothing marks it for anyone, it
+// seats nobody else and nobody else has ever written in it. It becomes an
+// unclaimed link DM, so its code admits one account as a new one would. Every
+// other DM without a reason stays closed to newcomers.
+func (s *Service) migrateDMDoor() {
+	s.dmInviteMu.Lock()
+	done := s.dmDoor >= dmDoorVersion
+	s.dmInviteMu.Unlock()
+	if done {
+		return
+	}
+	type cand struct {
+		id      string
+		groupID []byte
+		chans   []string
+		forPeer bool
+	}
+	var cands []cand
+	s.mu.RLock()
+	for id, g := range s.guilds {
+		if g.Kind != "dm" || isNotesGuild(*g, s.PublicKey()) {
+			continue
+		}
+		c := cand{id: id, groupID: g.GroupID, forPeer: s.dmPeers[id] != ""}
+		for _, ch := range g.Channels {
+			c.chans = append(c.chans, ch.ID)
+		}
+		cands = append(cands, c)
+	}
+	s.mu.RUnlock()
+	self := s.id.Fingerprint()
+	open, link := map[string]bool{}, map[string]bool{}
+	for _, c := range cands {
+		if len(c.groupID) == 0 {
+			continue
+		}
+		others, ok := s.dmOtherAccounts(c.groupID)
+		if !ok {
+			continue
+		}
+		s.dmInviteMu.Lock()
+		pending := len(s.pendingDMInvites[c.id])
+		_, linked := s.linkDMs[c.id]
+		s.dmInviteMu.Unlock()
+		if s.isGroupDM(c.id) {
+			open[c.id] = true
+			continue
+		}
+		if linked || c.forPeer || pending > 0 || len(others) > 0 {
+			continue
+		}
+		if leaf, err := s.mls.OwnLeaf(s.ctx, c.groupID); err != nil || leaf != 0 {
+			continue
+		}
+		foreign := false
+		for _, ch := range c.chans {
+			counts, err := s.store.UnreadBySender(ch, 0)
+			if err != nil {
+				foreign = true
+				break
+			}
+			for _, sc := range counts {
+				if accountFingerprintOf(sc.Sender) != self {
+					foreign = true
+				}
+			}
+		}
+		if !foreign {
+			link[c.id] = true
+		}
+	}
+	s.dmInviteMu.Lock()
+	for id := range open {
+		s.openDMs[id] = true
+	}
+	for id := range link {
+		if _, ok := s.linkDMs[id]; !ok {
+			s.linkDMs[id] = ""
+		}
+	}
+	s.dmDoor = dmDoorVersion
+	s.dmInviteMu.Unlock()
+	s.persistDMState()
 }
 
 // groupDMMax bounds a group DM so it stays a small conversation, not a guild.
