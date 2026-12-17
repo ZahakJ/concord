@@ -254,13 +254,13 @@
         {#each groups as grp (grp.channelId)}
           <div class="sp-group"><Icon name={grp.where.icon} size={13} /><span>{grp.where.label}</span></div>
           {#each grp.hits as m (m.id)}
-          {@const mem = isMirrored(m) ? null : memberByFpr(m.sender)}
+          {@const mem = isMirrored(m) ? (m.mirror.link?.look ? memberByFpr(m.mirror.link.member) : null) : memberByFpr(m.sender)}
           <button class="sp-hit" onclick={() => openResult(m)} title="Jump to message">
             <Avatar
-              name={isMirrored(m) ? m.mirror.name : m.senderName || m.sender.slice(0, 2)}
+              name={isMirrored(m) ? drawnName(m, nameFor) : m.senderName || m.sender.slice(0, 2)}
               emoji={mem?.emoji}
               color={mem?.color}
-              image={mem?.avatar}
+              image={mem?.avatar || (isMirrored(m) && !mem ? m.mirror.avatar || "" : "")}
               size={30}
             />
             <span class="sp-body">

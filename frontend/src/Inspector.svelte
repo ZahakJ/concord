@@ -114,7 +114,7 @@
       <MemberPanel embedded />
     {:else if tab === "pins"}
       {#each pinned as m (m.id)}
-        {@const mem = isMirrored(m) ? null : memberByFpr(m.sender)}
+        {@const mem = isMirrored(m) ? (m.mirror.link?.look ? memberByFpr(m.mirror.link.member) : null) : memberByFpr(m.sender)}
         <div class="row">
           <button type="button" class="row-main" onclick={() => jumpToMessage(m.channelId, m.id)}>
             <Avatar name={drawnName(m, nameFor)} emoji={mem?.emoji} color={mem?.color} image={mem?.avatar || (isMirrored(m) ? m.mirror.avatar || "" : "")} size={28} />
