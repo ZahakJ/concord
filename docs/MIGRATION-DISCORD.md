@@ -410,6 +410,11 @@ not take (2.9).
 
 ### 2.6 How a link is shown
 
+*How the row and the cards look is replaced by 2.18 (decision D1): the
+"Imported as" section, the archive card's states and the link mark below
+are the 0.69.22 behaviour. Who sees a link and what it permits are
+unchanged.*
+
 **A linked persona opens its member's profile card.** On any row of a
 persona drawn as its member (2.10), archived or mirrored, the picture and the
 name open the member's ordinary profile card. Under the card's own content
@@ -505,6 +510,10 @@ After the member's unlink, the persona can be linked to that member again
 only by a new claim with a new id and a new signature.
 
 ### 2.9 Use this name and picture
+
+*Replaced by **Use my old picture** (2.18): the profile editor with the
+picture filled in. Which picture, and how it is read and cleaned, is as
+below.*
 
 Opt-in by the linked member, once, never by the owner and never as a side
 effect of linking.
@@ -623,7 +632,9 @@ question is what a false or hostile link could now do to how history reads.
   attachments of the archive are untouched and stay under the owner's
   signature over the manifest.
 - The archive's name is always on the row. A reader always sees who the
-  export said wrote it, without opening anything.
+  export said wrote it, without opening anything. *(Reversed by the owner's
+  decision D1, 2.18: the old name is one tap away, behind the dotted time,
+  made safe by the name guard of 2.16 and the line each link draws.)*
 - It applies only to links the owner confirmed, one key per persona, never to
   a persona in conflict and never to an unconfirmed link. A member who lied
   to the owner to get a link could mislead readers with the link alone; the
@@ -1072,7 +1083,34 @@ its key. With 200 links (`BenchmarkLinkView*`): a cached read 59 µs in
 view after a change 8.8 ms, unchanged for v1 links and 9.7 ms for v2 links
 with ids, one signature check per piece as before.
 
-### 2.18 The register and People **[security review]**
+### 2.18 Slices 3 and 4: the register, People, the clean row and the cards
+
+Added 16 December 2026: slices 3 and 4 of the design that replaces this
+document. Slice 4 (its 4.6, 8.2, 8.3) gives the owner a register of which
+old names may be asked for, and **People**, his page for all of it; it
+decides who may be shown as whom and took the security review. Slice 3 (its
+6, 7.3) changes how a brought-over row is drawn and what the cards say; it
+adds no record and decides nothing about who is shown as whom.
+
+**The owner's decisions, 16 December 2026.** The owner adopted every
+recommendation of the design's decision list:
+
+| | Decision | Adopted |
+|---|---|---|
+| D1 | How an old message is marked | The dotted time and nothing else. "Imported", "imported as", the link mark and the source's logo leave the row; the old name is one tap away. This reverses the condition of 2.10 that the archive's name is always on the row |
+| D2 | Run the small link service | Yes, after a one-day test of the four facts about Discord it leans on (spike S1). The privacy page gains one sentence |
+| D3 | Lost-account links and what that account posts later | Shown as the member straight away; the old account is sent a notice and can press **Not me**; the sheet warns when that account still posts |
+| D4 | The old account's **Not me** | Ends the link and the owner cannot override it; only a fresh **That's me** brings it back. A third way a link ends, beside the member's leaving and the owner's unlink |
+| D5 | May members ask | Yes: anyone seated may tap **This was me**; bots and deleted accounts are held back, and the owner may hold back any name |
+| D6 | Is "closed" or "in memory" final | Never reopened, by anyone. Ships last |
+| D7 | Links confirmed without the owner | No standing switch; one tap per request and one line for everyone the old account already confirmed |
+| D8 | Where the app says "Discord" | Only where someone must act there or agrees to something that happens there: the owner's wizard and Mirror page, the instruction to post or press, the consent about mirrored posts, the composer of a two-way channel. Everywhere else: "before the move", "the old guild", "the old account", "the mirror". No logo anywhere |
+
+Slice 3 builds D1 and D8, and slice 4 builds D5 and D7 (the register's
+`mode` and the one-tap and batch links); D2, D3, D4 and D6 are built by the
+slices that own them.
+
+#### The register and People **[security review]**
 
 Added 16 December 2026, slice 4 of the design that replaces this document
 (its 4.6, 8.2, 8.3 and 11.2). The owner keeps, inside his signed table, which
@@ -1278,6 +1316,160 @@ the register and the ids but none of the former owner's links: those links
 end until each is confirmed again. This predates the register. A later
 slice fixes it: the new owner's first edition carries the former owner's
 confirmed links.
+
+#### The clean row and the two cards
+
+Every rule of 2.10 to 2.17 and of the register stands: the row only says
+what the core decided (`link.look`).
+
+**The row.**
+
+| Row | Face and name | Name ink | Time | Else |
+|---|---|---|---|---|
+| Live, signed by a member | the member's live face and name | role colour or normal | plain | as before |
+| Live, signed by someone who has left | their name | quiet | plain | as before |
+| Brought over, drawn as a member (2.10) | the member's live face and name | the member's ink | dotted | the name guard's mark when it applies (2.16) |
+| Brought over, any other state | the old portrait and name | quiet | dotted | a bot tag where the author was a bot or webhook |
+
+*Quiet ink* is the secondary text colour, with the portrait at full
+strength: full ink is someone you can open, quiet ink is someone not here
+now. The old role colour is no longer drawn on archived rows, nor the old
+roles on any card: a colour would say "has a role here". The archive's body
+text takes the live row's ink; the dotted time is the mark, not a dimmer
+paragraph.
+
+**The dotted time.** The time of every head line of a brought-over row is a
+button underlined in dots (`.prov-time`, a global rule with `!important`, so
+no theme pack, density or setting can take it off). Hover says one sentence;
+a tap opens it as a quiet line under the head line; on a phone it is the
+first line of the long-press sheet; a screen reader hears it, shortened, as
+the time's label. The old name is in all of them, in every state.
+
+| Row | Sentence |
+|---|---|
+| Archived, quiet | *Written as **Malikovnikov's Rule** on 12 March 2021 at 14:02, before the guild moved here. Brought over by **Avicenna**. Not signed by a member.* |
+| Archived, drawn as a member | *… Brought over by **Avicenna**, who links that name to **Malik**. **Malik** accepted the link but did not sign this message.* |
+| Mirrored, quiet | *Written in the old guild as **Malikovnikov's Rule**, today at 14:02. Copied here by the mirror. Not signed by a member.* |
+| Mirrored, drawn as a member | *… Copied here by the mirror. **Avicenna** links that name to **Malik**, who did not sign this message.* |
+
+"Brought over by" names the archive's signer; "links that name" names the
+guild's owner. A link the rows do not draw (unconfirmed, conflicting, its
+member gone) is not mentioned: the row reads as quiet. The sentence is
+composed only when it is read (`lib/provenance.js`; the tooltip action takes
+a function), so drawing a row costs one short label.
+
+**Groups break on provenance.** `continuesGroup` refuses to join a mirrored
+row and a signed one in either order, whoever they are drawn as, so the head
+line and its time are drawn again; in a two-way channel, where a member's
+signed and mirrored messages alternate, that is what makes the mark
+dependable. Archived runs also break between two authors who share a name
+(`archiveRunStarts` compares the author index).
+
+**The seam** is one line, *Moved here on 12 December 2026* (the archive's
+`created`), with the owner's archive label and its span in the tooltip.
+**Inside the archive** the control that returns to the present reads *From
+the archive · March 2021 · Jump to now*, the month of the archived row at the
+top of the feed (one binary search per scroll event).
+
+**Away from the channel** the byline is written in full: a search hit and an
+archived pin read ***Malik** · from the archive*; a live search hit, a pin and
+a notification of a mirrored row read ***Malik** · via the mirror* (`fullByline`
+in `lib/mirror.js`).
+
+**The line a link draws.** Every member's client draws one system line in
+the guild's first channel, where join lines go, at the time the owner
+confirmed a link: ***Malik** wrote here as **Malikovnikov's Rule**.* Lines
+next to each other are one line (*Malik wrote here as …, Sara as …, and 3
+more.*). It is read from the owner's signed table for every link the core
+draws, so nothing is sent, nothing can be forged apart from the table, and a
+link that stops drawing takes its line with it as its rows go quiet. It is
+placed only inside what the feed holds (at or after its oldest loaded row,
+or anywhere once the channel's start is loaded).
+
+**The cards.** A name drawn as a member opens that member's ordinary profile
+card, which carries one line in small type with no rule, icon or heading:
+*Also wrote as **Malikovnikov's Rule***. Opened: *12,345 messages · 2021 to
+2026*; *Linked by **Avicenna** on 13 December 2026*, then the line for how
+(*Avicenna saw the code posted from the old account.* for `post` and `bot`;
+*Given to **Malik** by **Avicenna** on their own word.* for `word` and an
+invite the owner confirmed; *The old account confirmed this on …* for an
+invite confirmed there; *Avicenna's own.* for `self`); **See the post** where
+one was recorded. The member has **Use my old picture** and **Take me off
+these messages**; the owner, **Unlink**. A bystander sees the line only for
+links the rows draw; an unconfirmed link, or one whose member left, is shown
+to its member and the owner alone.
+
+Every other old name opens the three-line card:
+
+> [portrait] **Malikovnikov's Rule**
+> Wrote here before the move. Not a member.
+> 12,345 messages · 2021 to 2026
+
+with at most one action: **This was me** (a seated member, the name open),
+the line to post with **Copy** and **Withdraw** (the asker, until the link
+service exists), **This is me** · **Manage** (the owner), nothing for a bot.
+A name only the mirror knows reads *Writes in the old guild. Not a member.*
+(or *Wrote*, once it has left there). The count comes from a new core call,
+`ChronicleAuthorStats`, which counts each author's messages and first and
+last dates over the archive's pages this device holds, once per page; it
+is shown only when every page is held, so it is never a number that is too
+small. *Manage* (the owner) and *History*, the log's lines for that name in sentences, close the
+card (slice 4).
+
+**Use my old picture** opens the ordinary profile editor with the old
+name's picture filled in, read and cleaned by the core as before
+(`ChronicleLinkLookPreview`: the owner's full-size attachment, else the
+archive's portrait). Save is the confirmation; the replaced picture goes to
+past pictures as any replaced picture does. **Use this name and picture**,
+its preview, its ticks and its second screen (2.9) are removed, and
+with them the core's `ChronicleLinkUseLook`.
+
+**Channels.** A moved channel is a channel: the mirror's chip leaves the
+header. While the mirror is healthy nothing is said; otherwise one plain
+sentence where the chip was: *The copy is 2 hours behind.*, *Paused by
+Avicenna on 14 December.*, *Ended on 2 January 2027.*, *The copy is catching
+up.* The channel list's mirror row is the owner's, shown only while
+something needs him. A read-only copy's composer reads *The conversation is
+still on Discord. This is a live copy.*; a two-way channel's placeholder
+reads *Message #general · also sent to Discord, outside encryption*.
+
+**Words.** The member-facing words follow D8: the guild menu's item is *My
+old messages*; the claim sheet says *wrote in Benzene before the move* and
+that the old name stays one tap away; *Leave this persona* is *Take me off
+these messages*; the personal-invite sheet says the old messages keep their
+old name until the link is confirmed (the guard's mark of 2.16 is what
+marks a colliding name).
+
+**Spike S5.** Asked: can the nickname path refuse a name with a reason, and
+is a departed member's name already dimmed on live rows? The first was
+answered by slice 1: the nickname field and a moderator's rename refuse a
+colliding nickname with the reason, as typed and on save (2.16). The second
+was no: a live row of someone who had left drew their name in full ink, the
+same as a member's. This slice draws it in quiet ink, in a guild whose
+roster is loaded, so there is one rule for every row.
+
+**Spike S6: cost.** Measured with `scripts/e2e/specs/perf-scroll-archive.spec.mjs`
+on a generated archive of 40,000 messages from 63 authors in one channel,
+three of them linked, read by the owner on a phone-sized page with the CPU
+throttled (Chrome's CPU throttling, a stand-in for a slow phone). The page
+scrolls up from the seam 300 pixels a frame until it has passed 1,500
+archived rows; each line is three runs, 0.69.22 against this slice, on the
+same machine.
+
+| CPU | Build | Time to 1,500 rows | Frame p50 | Frame p95 | Frames over 50 ms | Long tasks |
+|---|---|---|---|---|---|---|
+| 4× slower | 0.69.22 | 11.14–11.23 s | 16.7 ms | 22.8–23.2 ms | 12–13 | 590–670 ms (10–11) |
+| 4× slower | slice 3 | 11.18–11.21 s | 16.7 ms | 20.4–21.1 ms | 11–13 | 220–390 ms (4–7) |
+| 6× slower | 0.69.22 | 12.10–12.52 s | 16.9–17.2 ms | 32.6–35.5 ms | 14–16 | 1.01–1.19 s (12–14) |
+| 6× slower | slice 3 | 11.94–12.23 s | 16.8 ms | 28.0–31.9 ms | 12–15 | 0.88–1.07 s (12–14) |
+
+Scrolling the archive is no slower; it is a little faster, because a row
+now draws one button with a short label where it drew a chip, a link mark
+and two words, and composes its sentence only when it is read. The time to
+1,500 rows is set by paging (a page of 100 rows per fetch), and the frames
+over 50 ms are the frames a page lands in, in both builds. Breaking groups
+on provenance costs one comparison per row. The folded name map behind the
+guard was measured with slice 1 (2.16): one lookup per drawn name.
 
 ## 3. Onboarding
 
