@@ -59,22 +59,23 @@ test("a server export with guild.json imports as the server", async ({ world, as
   assert.equal(help.forumTags?.length, 2, "the forum keeps its tags");
   await shot(app, "sidebar of the cloned server");
 
-  step("an archived author wears their top role's colour, and the card lists the roles");
+  step("an archived author is drawn in quiet ink, without the old role colour, and the card is three lines (MIGRATION-DISCORD 2.18)");
   await app.openChannel("general", "Benzene");
   const ada = app.page.locator(".arc-sender", { hasText: "Ada" }).first();
   await ada.waitFor({ timeout: 30000 });
-  const colour = await ada.evaluate((el) => getComputedStyle(el).color);
-  assert.equal(colour, "rgb(233, 30, 99)", "Ada's name is Admin pink");
+  const [colour, muted] = await ada.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).getPropertyValue("--text-muted")]);
+  assert.notEqual(colour, "rgb(233, 30, 99)", "no old role colour (Admin pink)");
+  assert.ok(await ada.evaluate((el) => el.classList.contains("quiet")), `quiet ink: ${colour} (${muted.trim()})`);
   await ada.click();
   const card = app.page.locator(".arc-card");
-  await card.locator(".arc-role", { hasText: "Admin" }).waitFor();
-  await card.locator(".arc-role", { hasText: "Member" }).waitFor();
+  await card.getByTestId("arc-card-line").waitFor();
+  assert.equal(await card.locator(".arc-role").count(), 0, "no old roles on the card");
   await shot(app, "archive profile card");
   // The face opens the same card as the name.
   await app.page.locator(".arc-card-x").click();
   await card.waitFor({ state: "detached" });
-  await app.page.getByRole("button", { name: "Ada in the imported archive" }).first().click();
-  await card.locator(".arc-role", { hasText: "Admin" }).waitFor();
+  await app.page.getByRole("button", { name: "Ada, before the move" }).first().click();
+  await card.getByTestId("arc-card-line").waitFor();
 
   step("the reaction shows the pack emoji and the sticker is a picture");
   await waitFor(async () => (await app.page.locator('.msg.arc img[alt=":pog:"], .msg.arc img[title=":pog:"], .msg.arc .reaction img').count()) > 0, {
