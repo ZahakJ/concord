@@ -2355,15 +2355,17 @@ archive author in `personas` at most once and within the manifest, names as
 an archive author's are validated. Entries that break a rule are ignored
 alone, both of a pair that collide.
 
-**Who decides.** The owner's device adopts the bridge's proposal by itself
-when the bridge in force runs as a child of this app (9.7): the same machine
-and the same person. A bridge running elsewhere is a separate machine whose
-compromise must not decide who is shown as whom, so its proposal waits for
-the owner under **Migration → Mirrored authors**, with **Apply**. The table
-records the owner's word either way. A bridge that lies can make the owner's
-device attach a Discord account to the wrong archive author; with a hosted
-bridge that is the owner's own machine lying to him, and with a remote one
-the owner applied it.
+**Who decides.** The bridge's map of archive authors waits for the owner
+under **Migration → Mirrored authors**, with **Apply**, whether the bridge
+runs as a child of this app (9.7) or elsewhere. Until 16 December 2026 a
+hosted bridge's map was adopted without asking; since every client keeps the
+first author it accepted for a pid and refuses an edition that moves it
+(MIGRATION-DISCORD 2.17), adoption fixes the match for good, and only the
+owner takes that step. New mirror authors from a hosted bridge are still
+added by themselves: they map no archive author. The table records the
+owner's word. A bridge that lies can make the owner attach a Discord account
+to the wrong archive author once; an Apply that would move a match already
+taken does not publish.
 
 ### 15.3 How a mirrored row is drawn
 

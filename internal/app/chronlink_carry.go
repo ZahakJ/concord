@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 
@@ -116,7 +115,12 @@ func (s *Service) carryLinksNow(guildID string) (LinkCarry, error) {
 // carryEntries is cur's entries (a table of this signer made for the archive
 // prev) moved to the archive m, by the rules above. It refuses
 // (errCarryUndecided) when this device has no author map of m.
-func (s *Service) carryEntries(guildID string, cur linkTable, prev, m chronicleManifest) ([]linkEntry, LinkCarry, error) {
+//
+// An entry whose persona has a pid in cur is carried to the author next
+// gives the same pid (fillIDs keeps each account's pid across the import),
+// whatever its name is now; its evidence still has to verify there, and
+// only evidence bound to the pid verifies under a changed name.
+func (s *Service) carryEntries(guildID string, cur linkTable, prev, m chronicleManifest, next linkTable) ([]linkEntry, LinkCarry, error) {
 	var res LinkCarry
 	newMap, _ := s.loadAuthorMap(guildID)
 	if newMap == nil {
@@ -137,6 +141,12 @@ func (s *Service) carryEntries(guildID string, cur linkTable, prev, m chronicleM
 		byPersona[k] = append(byPersona[k], i)
 	}
 	unlinked := s.unlinkedSet(guildID)
+	oldPids := cur.pidIndex(len(prev.Authors))
+	newPids := next.pidIndex(len(m.Authors))
+	newByPid := map[string]int{}
+	for a, p := range newPids {
+		newByPid[p] = a
+	}
 	var out []linkEntry
 	for _, e := range cur.Links {
 		if !entryShapeOK(e, len(prev.Authors)) {
@@ -144,26 +154,32 @@ func (s *Service) carryEntries(guildID string, cur linkTable, prev, m chronicleM
 			continue
 		}
 		a := prev.Authors[e.Author]
-		idx, ok := carryIndex(byPersona[personaKey{a.Name, portraitHash(a.Avatar)}], e, prevMap, newMap)
+		idx, ok := 0, false
+		if p := oldPids[e.Author]; p != "" {
+			idx, ok = newByPid[p]
+		}
+		if !ok {
+			idx, ok = carryIndex(byPersona[personaKey{a.Name, portraitHash(a.Avatar)}], e, prevMap, newMap)
+		}
 		if !ok {
 			res.Dropped++
 			continue
 		}
-		next := e
-		next.Author = idx
-		next.Evidence = nil
+		moved := e
+		moved.Author = idx
+		moved.Evidence = nil
 		fpr := identity.FingerprintOf(e.Key)
 		for _, ev := range e.Evidence {
-			if ev.Kind == evHand && unlinked[fpr+"|"+evHand+"|"+ev.ID] {
+			if isClaimEvidence(ev.Kind) && unlinked[fpr+"|"+evHand+"|"+ev.ID] {
 				continue
 			}
-			next.Evidence = append(next.Evidence, ev)
+			moved.Evidence = append(moved.Evidence, ev)
 		}
-		if !entryVerifiesFor(guildID, next, m, cur.SignerKey, unlinked) {
+		if !entryVerifiesFor(guildID, next, moved, m, unlinked, newPids) {
 			res.Dropped++
 			continue
 		}
-		out = append(out, next)
+		out = append(out, moved)
 	}
 	res.Carried = len(out)
 	return out, res, nil
@@ -205,23 +221,18 @@ func carryIndex(cands []int, e linkEntry, prevMap, newMap *authorMap) (int, bool
 	return 0, false
 }
 
-// entryVerifiesFor reports whether at least one of e's acceptances verifies,
-// under the member's key, against the author e names in m: the check every
-// client makes in resolveLinks.
-func entryVerifiesFor(guildID string, e linkEntry, m chronicleManifest, signerKey []byte, unlinked map[string]bool) bool {
+// entryVerifiesFor reports whether at least one of e's claim acceptances
+// (hand or consent) verifies, under the member's key, against the author e
+// names in m and the pid t gives it: the check every client makes in
+// resolveLinks.
+func entryVerifiesFor(guildID string, t linkTable, e linkEntry, m chronicleManifest, unlinked map[string]bool, pids map[int]string) bool {
 	if !entryShapeOK(e, len(m.Authors)) {
 		return false
 	}
 	a := m.Authors[e.Author]
-	ph := portraitHash(a.Avatar)
-	selfLink := string(e.Key) == string(signerKey)
 	fpr := identity.FingerprintOf(e.Key)
 	for _, ev := range e.Evidence {
-		if ev.Kind != evHand || !handShapeOK(ev, selfLink) || unlinked[fpr+"|"+evHand+"|"+ev.ID] {
-			continue
-		}
-		id, _ := hex.DecodeString(ev.ID)
-		if identity.Verify(e.Key, claimSigningBytes(guildID, a.Name, ph, id, e.Key, ev.DiscordTyped, ev.At), ev.Accept) {
+		if isClaimEvidence(ev.Kind) && evidenceLives(guildID, t, e, a, pids[e.Author], ev, fpr, nil, unlinked) {
 			return true
 		}
 	}
@@ -235,6 +246,14 @@ func entryVerifiesFor(guildID string, e linkEntry, m chronicleManifest, signerKe
 // owner still confirms it by hand.
 func (s *Service) carriedClaim(guildID string, c linkClaim, m chronicleManifest, curID string) (linkClaim, bool) {
 	if _, held := s.chronicleByID(guildID, c.Chronicle); !held {
+		return c, false
+	}
+	if c.Pid != "" {
+		// A v2 claim follows its pid, which the import kept.
+		if a := s.guildLinkView(guildID).pidAuthor(c.Pid); a >= 0 && a < len(m.Authors) {
+			c.Chronicle, c.Author = curID, a
+			return c, true
+		}
 		return c, false
 	}
 	found, n := 0, 0

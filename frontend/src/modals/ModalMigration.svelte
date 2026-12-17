@@ -440,9 +440,9 @@
           {/if}
           <InfoDot label="How the mirror matches authors" text="Every archived message is a Discord message. The mirror asks Discord who wrote one of each author's archived messages, and matches that account to the author. Webhooks and bots are never matched. The Discord ids stay with the mirror; members see only the match, which you sign." />
         </p>
-        {#if mirrorAuthors.pending && !mirrorAuthors.hosted}
+        {#if mirrorAuthors.pending}
           <div class="pic-row">
-            <span class="sm-faint">The mirror runs on another computer and proposes {plural(mirrorAuthors.pending, "change")}.</span>
+            <span class="sm-faint">The mirror{mirrorAuthors.hosted ? "" : " runs on another computer and"} proposes {plural(mirrorAuthors.pending, "change")}. Once applied, a match is kept for good.</span>
             <button type="button" class="quiet sm" disabled={applying} onclick={applyMirrorAuthors} data-testid="apply-mirror-authors">
               {applying ? "Applying…" : "Apply"}
             </button>

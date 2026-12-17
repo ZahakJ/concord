@@ -170,7 +170,7 @@ func (s *Service) pruneLinkLooks(guildID string) {
 // itself; an invite counts only once confirmed.
 func evidenceConfirmed(ev linkEvidence) bool {
 	switch ev.Kind {
-	case evHand:
+	case evHand, evConsent:
 		return ev.Confirmed > 0
 	case evInvite:
 		return ev.Confirmed > 0

@@ -537,6 +537,9 @@ func (s *Service) importChatExport(job *chatImportJob, policy chronimport.Policy
 		// the owner's next confirm.
 		carry, carryErr = s.carryLinksNow(guildID)
 	}
+	if carryErr == nil {
+		s.ensureLinkIDs(guildID)
+	}
 
 	// What is actually held, not what was written: every picture and file
 	// the import stored is looked up again.

@@ -192,7 +192,8 @@ each field length-prefixed, as every signed string in PERSONAL-INVITES 9.1 is.
 The chronicle id and the author index are deliberately not signed, for the
 reason given in PERSONAL-INVITES 1.5: a re-import that keeps the author's name
 and portrait keeps the link; one that renames the author, as anonymisation
-does, voids it.
+does, voids it. Since 2.17 a client also signs consent v2, which names the
+persona by its id, and a renamed author keeps a link made that way.
 
 The **claim record** is that signature with its fields and two unsigned hints:
 
@@ -786,7 +787,7 @@ change, all specified in DISCORD-BRIDGE 15 and reviewed with it:
   manifest's). Such an author is claimed, confirmed, declined, unlinked and
   drawn as the member exactly as 2.2 to 2.10 say, because all of it names an author
   index. A claim on a mirror author signs its name and the portrait hash of
-  nothing.
+  nothing, and, from 2.17, the mirror author's pid.
 - **A link reaches live rows** as it reaches archived ones (2.10). The claim
   sheet says, while a bridge is on, that what the account posts on Discord
   from now on will show as the member's too; the claim is that consent. The
@@ -916,6 +917,133 @@ and takes 0.17 ms.
 
 Pictures are not compared: a perceptual match is a guess, and one changed
 pixel defeats an exact one.
+
+### 2.17 Persona ids, consent v2 and the chained table **[security review]**
+
+Added 16 December 2026, slice 2 of the design that replaces this document
+(its 4.2, 4.3, 4.5 and 11.2). It closes a hole in 2.2 found in review: the
+claim signs a name and a portrait hash and no persona. A mirror author has
+a pid and a name and no portrait, and the check at claim ingest and on the
+table compared only name and hash, so two mirror authors with one name, or
+two archive authors with one name and portrait ("Deleted User"), were one
+consent, and an owner could move a member's acceptance from one to the
+other.
+
+**Ids.** The table gains `ids`, one `{author, pid, c}` for every archive
+author the owner's author map (2.11) names:
+
+```
+pid = HMAC-SHA256(k, "concord-bridge-persona/v1" | "discord" | server id | user)[0:16]
+r   = HMAC-SHA256(k, "concord-persona-salt/v1"   | "discord" | server id | user)[0:16]
+c   = SHA-256("concord-persona-commit/v1" | r | "discord" | server id | user)
+```
+
+every field length-prefixed. `user` is the Discord user id, or `name:` and
+the name for an author the export gave no id. `k` is derived on the owner's
+device from the account seed (HKDF-SHA256, info
+`"concord-persona-key/v1" 0x00 guild id`), so every device of the owner's
+account makes the same ids and nothing else can. `r` is never published in
+this build; a later proof from Discord publishes it, and every client then
+checks that the account opens `c`. A mirror author's pid is the bridge's,
+in `mirrorAuthors`. A pid or an author named twice gives no pid to either.
+
+The owner's device adds the ids in its next edition: after an import or a
+**Locate**, or when he opens **Link requests** or **Mirrored authors**. A
+device without the author map carries the ids the table has and adds none.
+A new owner's edition keeps the ids of the archive it is for.
+
+**First seen, kept.** Every client keeps, for each archive, the slot it
+first accepted for each pid (in `ids`, in `personas`, and in
+`mirrorAuthors`), and the first commitment for each pid. An edition that
+moves a pid to another slot, puts another pid in a held slot, changes or
+drops a held commitment, or gives one pid two commitments is not taken. An
+edition that leaves ids out is taken, and the links bound to them stop
+drawing there until ids come back: the safe direction, and what an owner's
+older build does when it signs. The owner can still lie about the mapping
+on the day he first publishes it, as he can in the archive; he cannot move
+a name to another account afterwards.
+
+**Consent v2.** A member's client signs, when the table gives the persona a
+pid,
+
+```
+"concord-persona-consent/v2"
+guild id (full) | pid (16 bytes) | author name as shown | SHA-256 of the portrait as shown (or of nothing)
+| consent id (16 bytes) | account pubkey | time (unix seconds, 8 bytes) | offer id (16 bytes, or empty)
+```
+
+beside the v1 claim string of 2.2, with the same id and time. In the v1
+string the typed Discord username, which the sheet no longer asks for, is
+replaced by `~` and the pid in hex. The claim record carries `pid` and
+`sig2`; a build before this one reads neither and verifies `sig` as it
+always did. A client stores a v2 claim only if `sig2` verifies, the v1
+string carries the same pid, and the held table gives the claimed author
+that pid.
+
+**Evidence.** The owner's device writes the confirmed claim as `hand`
+evidence, as before, with `accept2` (the v2 signature) and `name` and
+`portrait` (what the member signed) beside it. Every build reads the v1
+signature. This build honours a piece whose v1 string carries a pid only
+for an author the table gives that pid, under the name and portrait the
+member signed; it honours a piece that carries no pid (every link made
+before this build) only under the author's current name and portrait, as
+before, and never with `name`, `portrait` or `accept2` set. Stripping the
+v2 fields therefore does not free a v2 consent from its pid. The kind
+`consent` is a piece on the v2 signature alone; this build honours it, an
+older build does not know the kind and draws the persona with its old name.
+A `consent` piece is withdrawn by the `hand` unlink of its id.
+
+**Re-import.** The import keeps each account's pid and commitment (by its
+author-map user) and carries a link by pid before it tries name and
+portrait. A renamed author keeps its link if its evidence is bound to
+the pid; evidence from before this build still needs the same name and
+portrait. A pending v2 claim follows its pid into the new archive.
+
+**The chain and forks.** Each edition names the content id of its signer's
+previous one in `prev`. Two editions by one signer at one `seq` are a fork.
+A client that sees both keeps the pair as a record,
+
+```json
+{ "v": 1, "guild": "<id>", "a": <table>, "b": <table> }
+```
+
+the one with the smaller content id first, gossips it (meta type
+`link_fork`, and in sync beside the table), and while the table it holds is
+at that seq draws only the links both editions hold, for the same author and
+key. It logs that two tables were signed, and `ChronicleLinkFork` reports it;
+the owner's screen for it comes with People (slice 4). A later edition ends
+the fork's hold on drawing; the record stays.
+
+**The bridge's map waits for Apply.** Adoption now fixes something for good,
+so the map of archive authors from any bridge, the hosted one included,
+waits for **Apply** under **Migration → Mirrored authors** (DISCORD-BRIDGE
+15.2). New mirror authors from a hosted bridge are still added without
+asking.
+
+**Upgrading.** Nothing signed before this build is re-signed or invalidated.
+A link with v1 evidence keeps drawing everywhere. Finding (a) is closed for
+links made from v2 claims, among builds that know v2; a link made before
+stays exposed until its member consents again (a later slice adds *Let
+everyone check this link*, which signs v2 for the existing link and needs
+nothing from the owner but his next edition). An older build relays every
+new field byte for byte, draws a v2 client's link from its v1 signature,
+and drops an entry with only v2 evidence.
+
+**Spike S3, run against 0.69.21** (`scripts/compat-0.69.21.sh`). A table
+with `ids`, `prev` and the v2 evidence fields is taken by 0.69.21, served by
+sync and the meta lane byte for byte, and its link drawn from v1. A v2 claim
+is stored and served byte for byte. An entry with only v2 evidence is
+dropped and its table relayed byte for byte. A fork record on the meta lane
+or in a sync payload is ignored. A governance op of an unknown type with a
+pid in `RoleID` is kept, verified, folded to nothing and relayed with its
+signature intact; no build since the governance fold (0.4.0) checks the
+shape of `RoleID` or keeps a list of op types.
+
+**Cost.** The cached link view no longer reads the table's bytes to check
+its key. With 200 links (`BenchmarkLinkView*`): a cached read 59 µs in
+0.69.21, 26 µs now; an archive page's links 118 µs, 81 µs; rebuilding the
+view after a change 8.8 ms, unchanged for v1 links and 9.7 ms for v2 links
+with ids, one signature check per piece as before.
 
 ## 3. Onboarding
 

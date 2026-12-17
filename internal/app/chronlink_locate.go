@@ -226,6 +226,7 @@ func (s *Service) ChronicleLocateExport(guildID, dir string) (LocateExportResult
 			res.WithIDs++
 		}
 	}
+	s.ensureLinkIDs(guildID)
 	return res, nil
 }
 

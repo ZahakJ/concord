@@ -217,6 +217,11 @@ type linkClaim struct {
 	// At is when the claim was made, in unix seconds, under the signature.
 	At  int64  `json:"at"`
 	Sig []byte `json:"sig"`
+	// Pid and Sig2 are consent v2 (chronlink_ids.go): the persona's id and
+	// the signature over the v2 string, with the same id and time. A build
+	// before v2 reads neither and verifies Sig as it always did.
+	Pid  string `json:"pid,omitempty"`
+	Sig2 []byte `json:"sig2,omitempty"`
 }
 
 func (c linkClaim) idBytes() []byte { b, _ := hex.DecodeString(c.ID); return b }
@@ -253,6 +258,9 @@ func decodeLinkClaim(raw []byte) (linkClaim, error) {
 	}
 	if !identity.Verify(c.Key, c.signingBytes(), c.Sig) {
 		return linkClaim{}, errors.New("app: link claim signature does not verify")
+	}
+	if !c.v2OK() {
+		return linkClaim{}, errors.New("app: link claim's v2 consent does not verify")
 	}
 	return c, nil
 }
@@ -344,6 +352,12 @@ type linkEvidence struct {
 	Claim    string `json:"claim,omitempty"`
 	Post     string `json:"post,omitempty"`
 	PostedAt int64  `json:"postedAt,omitempty"`
+	// hand evidence that binds a pid, and consent: the v2 signature, and
+	// the name and portrait hash (hex) the member signed, which may differ
+	// from the author's after a re-import renamed it (chronlink_ids.go).
+	Accept2  []byte `json:"accept2,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Portrait string `json:"portrait,omitempty"`
 }
 
 type linkEntry struct {
@@ -377,8 +391,13 @@ type linkTable struct {
 	// (DISCORD-BRIDGE 15.2, chronlink_mirror.go).
 	Personas      []linkPersona  `json:"personas,omitempty"`
 	MirrorAuthors []mirrorAuthor `json:"mirrorAuthors,omitempty"`
-	Signer        string         `json:"signer"`
-	SignerKey     []byte         `json:"signerKey"`
+	// IDs is each archive author's pid and commitment (4.2); Prev is the
+	// content id of the signer's previous edition (4.5). Both are carried
+	// untouched by builds before them, under the signature.
+	IDs       []linkID `json:"ids,omitempty"`
+	Prev      string   `json:"prev,omitempty"`
+	Signer    string   `json:"signer"`
+	SignerKey []byte   `json:"signerKey"`
 }
 
 // linkDecline is one claim the owner turned down: the claimant's account
@@ -481,8 +500,13 @@ func decodeLinkTable(raw []byte) (linkTable, error) {
 		return linkTable{}, errors.New("app: link table failed validation")
 	}
 	if len(t.Links) > maxChronicleAuthors+maxMirrorAuthors || len(t.Declined) > maxLinkDeclined ||
-		len(t.Personas) > maxChronicleAuthors || len(t.MirrorAuthors) > maxMirrorAuthors {
+		len(t.Personas) > maxChronicleAuthors || len(t.MirrorAuthors) > maxMirrorAuthors || len(t.IDs) > maxChronicleAuthors {
 		return linkTable{}, errors.New("app: link table over its caps")
+	}
+	// A malformed prev is no prev: the chain is a record, and no rule here
+	// turns on it, so it costs no edition its standing.
+	if !hex64Re.MatchString(t.Prev) {
+		t.Prev = ""
 	}
 	for _, d := range t.Declined {
 		if !hex32Re.MatchString(d.ID) || !fprRe.MatchString(d.Member) || d.At <= 0 {
@@ -586,15 +610,22 @@ func inviteShapeOK(ev linkEvidence) bool {
 // (PERSONAL-INVITES 1.5), over the Discord account and the author's name
 // and portrait, so the owner can move it to no other author and no other
 // account.
-func evidenceLives(guildID string, t linkTable, e linkEntry, a chronicleAuthor, ev linkEvidence, fpr string, declined, unlinked map[string]bool) bool {
+//
+// pid is the persona's id as the table names it, or "": a piece that binds a
+// pid (a v1 claim made beside v2, or a v2 consent) lives only for that pid.
+func evidenceLives(guildID string, t linkTable, e linkEntry, a chronicleAuthor, pid string, ev linkEvidence, fpr string, declined, unlinked map[string]bool) bool {
 	ph := portraitHash(a.Avatar)
 	switch ev.Kind {
 	case evHand:
 		if !handShapeOK(ev, bytes.Equal(e.Key, t.SignerKey)) || declined[fpr+"|"+ev.ID] || unlinked[fpr+"|"+evHand+"|"+ev.ID] {
 			return false
 		}
-		id, _ := hex.DecodeString(ev.ID)
-		return identity.Verify(e.Key, claimSigningBytes(guildID, a.Name, ph, id, e.Key, ev.DiscordTyped, ev.At), ev.Accept)
+		return handLives(guildID, e.Key, pid, a, ev)
+	case evConsent:
+		if !consentShapeOK(ev, bytes.Equal(e.Key, t.SignerKey)) || declined[fpr+"|"+ev.ID] || unlinked[fpr+"|"+evHand+"|"+ev.ID] {
+			return false
+		}
+		return consentLives(guildID, e.Key, pid, ev)
 	case evInvite:
 		if !inviteShapeOK(ev) || unlinked[fpr+"|"+evInvite+"|"+ev.ID] {
 			return false
@@ -645,6 +676,11 @@ type linkView struct {
 	// them; Personas maps a mirrored persona to one of them (15.2).
 	Authors  []chronicleAuthor
 	Personas map[string]int
+	// Pids is each author's persona id as the table names it (4.2).
+	Pids map[int]string
+	// Fork: the held table's signer signed another edition at its seq, and
+	// only the links both editions hold are drawn (4.5).
+	Fork bool
 }
 
 // linkViewCache keeps the last view per guild: checking every entry's
@@ -687,18 +723,26 @@ func (s *Service) unlinkedSet(guildID string) map[string]bool {
 // is no table.
 func (s *Service) guildLinkView(guildID string) linkView {
 	m, chronID, hasArchive := s.guildChronicle(guildID)
-	row, ok, _ := s.store.LinkTable(guildID)
+	// The id alone for the cache's key: a hit never reads the table's bytes.
+	tableID, ok := s.store.LinkTableID(guildID)
 	owner := s.effectiveOwner(guildID)
 	// Taken before linkCache.mu, which stays a leaf: the token reads s.mu.
 	botToken := s.linkBotToken(guildID)
 	c := &s.linkCache
 	c.mu.Lock()
-	key := fmt.Sprintf("%d|%s|%s|%s|%v|%s", c.version, row.TableID, chronID, owner, ok, botToken)
+	// A fork arriving bumps the version, so it needs no part of its own.
+	ver := c.version
+	key := fmt.Sprintf("%d|%s|%s|%s|%v|%s", ver, tableID, chronID, owner, ok, botToken)
 	if v, hit := c.views[guildID]; hit && v.key == key {
 		c.mu.Unlock()
 		return v.view
 	}
 	c.mu.Unlock()
+	row, ok, _ := s.store.LinkTable(guildID)
+	if ok && row.TableID != tableID {
+		// Replaced in between: the view is of the table read, under its key.
+		key = fmt.Sprintf("%d|%s|%s|%s|%v|%s", ver, row.TableID, chronID, owner, ok, botToken)
+	}
 
 	v := linkView{Chronicle: chronID, Links: map[int]resolvedLink{}, Conflicts: map[int]bool{}, Named: map[string]bool{}, Declined: map[string]bool{}}
 	if ok && hasArchive {
@@ -709,20 +753,26 @@ func (s *Service) guildLinkView(guildID string) linkView {
 			}
 			for _, e := range t.Links {
 				for _, ev := range e.Evidence {
-					if ev.Kind == evHand && hex32Re.MatchString(ev.ID) {
+					if isClaimEvidence(ev.Kind) && hex32Re.MatchString(ev.ID) {
 						v.Named[ev.ID] = true
 					}
 				}
 			}
 			if t.Chronicle == chronID {
-				extras, byPid := t.mirrorIndex(len(m.Authors))
+				arch, n := m, len(m.Authors)
+				extras, byPid := t.mirrorIndex(n)
 				m = withMirrorAuthors(m, extras)
-				v.Authors, v.Personas = m.Authors, byPid
+				v.Authors, v.Personas, v.Pids = m.Authors, byPid, t.pidIndex(n)
 				pids := pidsByAuthor(byPid)
 				refuse := func(author int, fpr string) bool {
 					return s.linkBotKeyRefusal(guildID, fpr) != nil || s.botPersonaAuthor(guildID, pids, author)
 				}
-				resolveLinks(&v, guildID, t, m, s.unlinkedSet(guildID), refuse)
+				unlinked := s.unlinkedSet(guildID)
+				resolveLinks(&v, guildID, t, m, unlinked, refuse)
+				if eds, _ := s.forkEditions(guildID, t); eds != nil {
+					v.Fork = true
+					intersectFork(&v, guildID, eds, arch, unlinked, refuse)
+				}
 			}
 		}
 	}
@@ -742,6 +792,10 @@ func (s *Service) guildLinkView(guildID string) linkView {
 // (linkbots.go): an entry it refuses is dropped alone, before the conflict
 // count, as an entry with no living evidence is.
 func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest, unlinked map[string]bool, refuse func(author int, fpr string) bool) {
+	pids := v.Pids
+	if pids == nil {
+		pids = t.pidIndex(len(m.Authors) - len(t.MirrorAuthors))
+	}
 	type cand struct {
 		e     linkEntry
 		alive []linkEvidence
@@ -759,7 +813,7 @@ func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest,
 		a := m.Authors[e.Author]
 		var alive []linkEvidence
 		for _, ev := range e.Evidence {
-			if evidenceLives(guildID, t, e, a, ev, fpr, declined, unlinked) {
+			if evidenceLives(guildID, t, e, a, pids[e.Author], ev, fpr, declined, unlinked) {
 				alive = append(alive, ev)
 			}
 		}
@@ -777,15 +831,15 @@ func resolveLinks(v *linkView, guildID string, t linkTable, m chronicleManifest,
 			byDiscord[c.e.DiscordID]++
 		}
 		for _, ev := range c.e.Evidence {
-			if (ev.Kind == evHand || ev.Kind == evInvite) && ev.ID != "" {
-				byEvidence[ev.Kind+"|"+ev.ID]++
+			if (isClaimEvidence(ev.Kind) || ev.Kind == evInvite) && ev.ID != "" {
+				byEvidence[evidenceUnlinkKind(ev.Kind)+"|"+ev.ID]++
 			}
 		}
 	}
 	for _, c := range living {
 		bad := byAuthor[c.e.Author] > 1 || (c.e.DiscordID != "" && byDiscord[c.e.DiscordID] > 1)
 		for _, ev := range c.e.Evidence {
-			if (ev.Kind == evHand || ev.Kind == evInvite) && byEvidence[ev.Kind+"|"+ev.ID] > 1 {
+			if (isClaimEvidence(ev.Kind) || ev.Kind == evInvite) && byEvidence[evidenceUnlinkKind(ev.Kind)+"|"+ev.ID] > 1 {
 				bad = true
 			}
 		}
@@ -866,6 +920,9 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 		if prev.TableID == id {
 			return false
 		}
+		// Two editions of one seq by one signer: kept as a fork, whichever
+		// of them this device goes on to hold (chronlink_fork.go).
+		s.noteFork(guildID, prev, raw, t)
 		if prev.Signer == owner {
 			if t.Seq < prev.Seq || (t.Seq == prev.Seq && id > prev.TableID) {
 				return false
@@ -879,6 +936,10 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 		if t.Seq < bestSeq || (t.Seq == bestSeq && id != bestID && id > bestID) {
 			return false
 		}
+	}
+	// A pid keeps its slot and its commitment for good (4.2).
+	if !s.noteBindings(guildID, t) {
+		return false
 	}
 	ok, err := s.store.ReplaceLinkTable(store.LinkTableRow{GuildID: guildID, TableID: id, Signer: t.Signer, Seq: t.Seq, Raw: raw}, prevID)
 	if err != nil || !ok {
@@ -895,7 +956,7 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 	}
 	for _, e := range t.Links {
 		for _, ev := range e.Evidence {
-			if ev.Kind == evHand && hex32Re.MatchString(ev.ID) {
+			if isClaimEvidence(ev.Kind) && hex32Re.MatchString(ev.ID) {
 				_ = s.spendClaim(guildID, "", ev.ID, "linked")
 			}
 		}
@@ -959,6 +1020,16 @@ func (s *Service) storeCheckedClaim(guildID string, c linkClaim, raw []byte) err
 	ph := portraitHash(a.Avatar)
 	if a.Name != c.Name || hex.EncodeToString(ph[:]) != c.Portrait {
 		return errClaimAuthor
+	}
+	// A v2 consent names its persona by id: the table must give the
+	// claimed author that id. Two authors of one name and portrait are two
+	// consents (MIGRATION-DISCORD 3.3 a).
+	// (Against an archive the table no longer names, the id is checked where
+	// the claim is carried, and again by every client on the evidence.)
+	if c.Pid != "" {
+		if v := s.guildLinkView(guildID); v.HasTable && v.Table.Chronicle == c.Chronicle && v.pid(c.Author) != c.Pid {
+			return errClaimAuthor
+		}
 	}
 	if !claimFresh(c.At, time.Now().Unix()) {
 		return errClaimExpired
@@ -1070,7 +1141,7 @@ func (s *Service) unlinkNamesHeld(guildID, fpr, kind, evidence string) bool {
 			continue
 		}
 		for _, ev := range e.Evidence {
-			if ev.Kind == kind && ev.ID == evidence {
+			if evidenceUnlinkKind(ev.Kind) == kind && ev.ID == evidence {
 				return true
 			}
 		}
@@ -1198,7 +1269,7 @@ func (s *Service) linkCommitments(guildID, fpr string) int {
 				continue
 			}
 			for _, ev := range e.Evidence {
-				if (ev.Kind == evHand || ev.Kind == evInvite) && !s.store.HasLinkUnlink(guildID, fpr, ev.Kind, ev.ID) {
+				if (isClaimEvidence(ev.Kind) || ev.Kind == evInvite) && !s.store.HasLinkUnlink(guildID, fpr, evidenceUnlinkKind(ev.Kind), ev.ID) {
 					n++
 				}
 			}
@@ -1290,6 +1361,8 @@ func (s *Service) applyLinkMeta(guildID string, m guildMeta) {
 		ok = len(m.LinkRecord) > 0 && s.ingestLinkUnlink(guildID, m.LinkRecord)
 	case "link_look":
 		ok = len(m.LinkRecord) > 0 && s.ingestLinkLook(guildID, m.LinkRecord)
+	case "link_fork":
+		ok = len(m.LinkRecord) > 0 && s.ingestLinkFork(guildID, m.LinkRecord)
 	}
 	if ok {
 		s.emitGuildUpdate()
@@ -1481,6 +1554,12 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 		Name: a.Name, Portrait: hex.EncodeToString(ph[:]), Discord: discord,
 		Chronicle: curID, Author: author, At: time.Now().Unix(),
 	}
+	// Consent v2 beside v1, with one id, when the table gives the persona
+	// an id; the v1 string then binds the pid where the typed name was.
+	if pid := v.pid(author); pid != "" && v.HasTable && v.Table.Chronicle == curID {
+		c.Pid, c.Discord = pid, pidMarker(pid)
+		c.Sig2 = s.id.Sign(consentSigningBytes(guildID, pidBytes(pid), c.Name, ph, id, c.Key, c.At, nil))
+	}
 	c.Sig = s.id.Sign(c.signingBytes())
 	raw, err := json.Marshal(c)
 	if err != nil {
@@ -1524,7 +1603,7 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 			continue
 		}
 		seen[p.Claim.ID] = true
-		mc := MyLinkClaim{ClaimID: p.Claim.ID, Author: p.Claim.Author, Name: p.Claim.Name, State: "pending", Code: p.Claim.code(), Discord: p.Claim.Discord}
+		mc := MyLinkClaim{ClaimID: p.Claim.ID, Author: p.Claim.Author, Name: p.Claim.Name, State: "pending", Code: p.Claim.code(), Discord: typedName(p.Claim.Discord)}
 		if p.Claim.Author < len(m.Authors) {
 			mc.Avatar = m.Authors[p.Claim.Author].Avatar
 		}
@@ -1535,7 +1614,7 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 			continue
 		}
 		seen[l.Evidence.ID] = true
-		discord := l.Evidence.DiscordTyped
+		discord := typedName(l.Evidence.DiscordTyped)
 		if l.Evidence.Kind == evInvite {
 			discord = l.Entry.Discord
 		}
@@ -1562,7 +1641,7 @@ func (s *Service) ChronicleLinkMine(guildID string) ([]MyLinkClaim, error) {
 		default:
 			continue
 		}
-		out = append(out, MyLinkClaim{ClaimID: mine.ID, Author: mine.Author, Name: m.Authors[mine.Author].Name, Avatar: m.Authors[mine.Author].Avatar, State: state, Discord: mine.Discord})
+		out = append(out, MyLinkClaim{ClaimID: mine.ID, Author: mine.Author, Name: m.Authors[mine.Author].Name, Avatar: m.Authors[mine.Author].Avatar, State: state, Discord: typedName(mine.Discord)})
 	}
 	return out, nil
 }
@@ -1618,7 +1697,7 @@ func (s *Service) ChronicleLinkWithdraw(guildID, claimID string) error {
 				continue
 			}
 			for _, ev := range e.Evidence {
-				if ev.Kind == evHand && ev.ID == claimID {
+				if isClaimEvidence(ev.Kind) && ev.ID == claimID {
 					mine = true
 				}
 			}
@@ -1670,7 +1749,7 @@ func (s *Service) ownLivingSiblings(guildID, claimID string) []livingPiece {
 		out := make([]livingPiece, 0, len(l.Living))
 		for _, ev := range l.Living {
 			switch ev.Kind {
-			case evHand:
+			case evHand, evConsent:
 				out = append(out, livingPiece{Kind: evHand, ID: ev.ID})
 			case evInvite:
 				out = append(out, livingPiece{Kind: evInvite, ID: ev.ID, DiscordID: l.Entry.DiscordID})
@@ -1775,6 +1854,9 @@ func (s *Service) ChronicleLinkQueue(guildID string) ([]LinkRequestView, error) 
 	if err := s.requireOwner(guildID); err != nil {
 		return nil, err
 	}
+	// The ids, if this device can give some the table lacks, before members
+	// sign against it (chronlink_ids.go).
+	s.ensureLinkIDs(guildID)
 	out := []LinkRequestView{}
 	m, _, ok := s.linkChronicle(guildID)
 	if !ok {
@@ -1796,7 +1878,7 @@ func (s *Service) ChronicleLinkQueue(guildID string) ([]LinkRequestView, error) 
 		}
 		r := LinkRequestView{
 			ClaimID: p.Claim.ID, Member: fpr, MemberName: name, MemberAvatar: prof.Avatar, Mine: fpr == self,
-			Author: p.Claim.Author, Name: p.Claim.Name, DiscordTyped: p.Claim.Discord, Code: p.Claim.code(), Asked: p.Created,
+			Author: p.Claim.Author, Name: p.Claim.Name, DiscordTyped: typedName(p.Claim.Discord), Code: p.Claim.code(), Asked: p.Created,
 		}
 		if fpr == self {
 			r.MemberAvatar = s.selfStoredProfile().Avatar
@@ -1962,6 +2044,11 @@ func (s *Service) ChronicleLinkConfirm(guildID, member, claimID, basis, pastedTe
 		Kind: evHand, ID: c.Claim.ID, Accept: c.Claim.Sig, DiscordTyped: c.Claim.Discord,
 		At: c.Claim.At, Confirmed: time.Now().Unix(), ConfirmedBy: "owner", Basis: basis, Post: post,
 	}
+	if c.Claim.Pid != "" {
+		// v1 hand evidence, read by every build, with the v2 signature and
+		// what the member signed beside it for builds that bind the pid.
+		ev.Accept2, ev.Name, ev.Portrait = c.Claim.Sig2, c.Claim.Name, c.Claim.Portrait
+	}
 	// The full-size picture, when the export is located and still holds it
 	// (2.9 source 1). Made only here, for the persona being linked.
 	picture := s.ownerLinkPicture(guildID, amap, c.Claim.Author)
@@ -2100,6 +2187,8 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 	if !ok {
 		return carry, fmt.Errorf("app: this guild has no archive")
 	}
+	arch := m // the archive's own authors, without the mirror's
+	var reuse map[string]linkID
 	next := linkTable{V: linkVersion, Guild: guildID, Chronicle: chronID, Seq: 1,
 		Signer: s.id.Fingerprint(), SignerKey: s.id.PublicKey(), Links: []linkEntry{}}
 	if amap, _ := s.loadAuthorMap(guildID); amap != nil && amap.Chronicle == chronID {
@@ -2116,6 +2205,15 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 		if cur, err := decodeLinkTable(row.Raw); err == nil && cur.Guild == guildID {
 			next.Declined = append([]linkDecline(nil), cur.Declined...)
 			next.Look = cur.Look
+			if cur.Signer == next.Signer {
+				next.Prev = row.TableID // the chain (4.5)
+			}
+			if cur.Chronicle == chronID {
+				// The ids are facts about this archive, whoever signed them:
+				// every client holds each pid to its slot, so they pass on
+				// as they are, to a new owner's edition too.
+				next.IDs = append([]linkID(nil), cur.IDs...)
+			}
 			if cur.Signer == next.Signer && cur.Chronicle == chronID {
 				if next.DiscordServer == "" {
 					next.DiscordServer = cur.DiscordServer
@@ -2134,7 +2232,7 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 					fpr := identity.FingerprintOf(e.Key)
 					var keep []linkEvidence
 					for _, ev := range e.Evidence {
-						if (ev.Kind == evHand || ev.Kind == evInvite) && unlinked[fpr+"|"+ev.Kind+"|"+ev.ID] {
+						if (isClaimEvidence(ev.Kind) || ev.Kind == evInvite) && unlinked[fpr+"|"+evidenceUnlinkKind(ev.Kind)+"|"+ev.ID] {
 							continue
 						}
 						keep = append(keep, ev)
@@ -2150,7 +2248,11 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 				// edition is the first for the new one, and carries what can
 				// be carried honestly.
 				if prev, held := s.chronicleByID(guildID, cur.Chronicle); held {
-					links, c, err := s.carryEntries(guildID, cur, prev, m)
+					// Each account keeps its pid and commitment in the new
+					// archive, and its links are carried by pid.
+					reuse = reuseIDs(cur, s.prevAuthorMap(guildID, cur.Chronicle), prev)
+					s.fillIDs(guildID, &next, arch, reuse)
+					links, c, err := s.carryEntries(guildID, cur, prev, m, next)
 					if err != nil {
 						return carry, err
 					}
@@ -2163,6 +2265,8 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 	if err := edit(&next, m); err != nil {
 		return LinkCarry{}, err
 	}
+	// Every archive author the author map can name gets its id (4.2).
+	s.fillIDs(guildID, &next, arch, reuse)
 	raw, err := encodeLinkTable(next, s.id.Sign)
 	if err != nil {
 		return LinkCarry{}, err

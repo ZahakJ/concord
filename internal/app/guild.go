@@ -4758,7 +4758,7 @@ func (s *Service) receiveGuildMeta(guildID string, groupID, ct []byte) {
 		// archive reachable once the machine that imported it is gone. The owner
 		// check itself lives in ingestChronicle, shared with the sync path.
 		s.applyChronicleMeta(guildID, m)
-	case "link_table", "link_claim", "link_unlink", "link_look":
+	case "link_table", "link_claim", "link_unlink", "link_look", "link_fork":
 		// Archive links. Like a chronicle, each record carries the signature
 		// that authorizes it, so the relaying sender is not consulted; every
 		// check lives in the ingest funnels of chronlink.go, shared with sync.

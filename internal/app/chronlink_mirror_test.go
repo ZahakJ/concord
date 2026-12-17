@@ -505,7 +505,7 @@ func TestFormerBridgeMapAndCheckDoNotStand(t *testing.T) {
 	if _, ok := c.o.heldPersonaMap(mpGuild); ok {
 		t.Fatal("the former bridge's map still stands")
 	}
-	if n, err := c.o.adoptMirrorAuthors(mpGuild); err != nil || n != 0 {
+	if n, err := c.o.adoptMirrorAuthors(mpGuild, true); err != nil || n != 0 {
 		t.Fatalf("the former bridge's map was adopted: %d changes, %v", n, err)
 	}
 	if v := c.o.guildLinkView(mpGuild); v.Personas[c.pidAlice] != 0 || v.Personas[c.pidBob] != 1 {

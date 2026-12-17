@@ -288,9 +288,11 @@ func (s *Service) bridgeHostedHere(guildID string) bool {
 	return f != "" && f == fingerprintOfKey(pol.Bridge)
 }
 
-// scheduleMirrorAdopt folds the bridge's proposal and new personas into the
-// table soon, on the owner's device with the bridge hosted here. A remote
-// bridge's proposal waits for the owner (MirrorAuthorsApply).
+// scheduleMirrorAdopt folds new personas into the table as mirror authors
+// soon, on the owner's device with the bridge hosted here. The bridge's map
+// of archive authors waits for the owner's Apply from every bridge, the
+// hosted one included (MIGRATION-DISCORD 4.2): once a client has taken a
+// match it is kept for good, so the owner takes it, not the bridge.
 func (s *Service) scheduleMirrorAdopt(guildID string) {
 	if s.effectiveOwner(guildID) != s.id.Fingerprint() || !s.bridgeHostedHere(guildID) {
 		return
@@ -309,7 +311,7 @@ func (s *Service) scheduleMirrorAdopt(guildID string) {
 		h.mu.Lock()
 		delete(h.adopt, guildID)
 		h.mu.Unlock()
-		if _, err := s.adoptMirrorAuthors(guildID); err != nil {
+		if _, err := s.adoptMirrorAuthors(guildID, false); err != nil {
 			log.Printf("mirror authors: %v", err)
 		}
 	})
@@ -317,8 +319,8 @@ func (s *Service) scheduleMirrorAdopt(guildID string) {
 
 // MirrorAuthorsView is what Migration → Mirrored authors shows the owner.
 type MirrorAuthorsView struct {
-	// Hosted: the bridge runs here, and its proposals are applied without
-	// asking.
+	// Hosted: the bridge runs here. Its new authors are added without
+	// asking; its matches wait for Apply, as a remote bridge's do.
 	Hosted bool `json:"hosted"`
 	// Proposal: the bridge has sent a map; Complete, every author tried.
 	Proposal bool `json:"proposal"`
@@ -342,23 +344,25 @@ func (s *Service) MirrorAuthors(guildID string) (MirrorAuthorsView, error) {
 	if v.HasTable {
 		out.Matched, out.MirrorAuthors = len(v.Table.Personas), len(v.Table.MirrorAuthors)
 	}
-	_, n := s.mirrorAdoption(guildID, v)
+	_, n := s.mirrorAdoption(guildID, v, true)
 	out.Pending = n
+	s.ensureLinkIDs(guildID)
 	return out, nil
 }
 
-// MirrorAuthorsApply is the owner's Apply for a bridge that runs elsewhere.
+// MirrorAuthorsApply is the owner's Apply for the bridge's proposal.
 func (s *Service) MirrorAuthorsApply(guildID string) (int, error) {
 	if err := s.requireOwner(guildID); err != nil {
 		return 0, err
 	}
-	return s.adoptMirrorAuthors(guildID)
+	return s.adoptMirrorAuthors(guildID, true)
 }
 
 // mirrorAdoption works out the table's next personas and mirror authors from
 // the held proposal and the personas the guild holds, and how many changes
-// that is. ok false: nothing to adopt.
-func (s *Service) mirrorAdoption(guildID string, v linkView) (next func(*linkTable, int), changes int) {
+// that is. ok false: nothing to adopt. withMap false leaves the table's map
+// of archive authors as it is and counts only new mirror authors.
+func (s *Service) mirrorAdoption(guildID string, v linkView, withMap bool) (next func(*linkTable, int), changes int) {
 	p, ok := s.heldPersonaMap(guildID)
 	_, chronID, hasArchive := s.guildChronicle(guildID)
 	if !ok || !hasArchive || p.Chronicle != chronID {
@@ -376,13 +380,15 @@ func (s *Service) mirrorAdoption(guildID string, v linkView) (next func(*linkTab
 	for _, e := range cur.Personas {
 		have[e.Pid] = e.Author
 	}
-	for _, e := range p.Map {
-		if a, ok := have[e.Pid]; !ok || a != e.Author {
-			changes++
+	if withMap {
+		for _, e := range p.Map {
+			if a, ok := have[e.Pid]; !ok || a != e.Author {
+				changes++
+			}
 		}
-	}
-	if len(cur.Personas) > len(p.Map) {
-		changes += len(cur.Personas) - len(p.Map)
+		if len(cur.Personas) > len(p.Map) {
+			changes += len(cur.Personas) - len(p.Map)
+		}
 	}
 	var adds []mirrorAuthor
 	if p.Complete {
@@ -425,7 +431,9 @@ func (s *Service) mirrorAdoption(guildID string, v linkView) (next func(*linkTab
 		mapped = append(mapped, linkPersona{Pid: e.Pid, Author: e.Author})
 	}
 	return func(t *linkTable, _ int) {
-		t.Personas = mapped
+		if withMap {
+			t.Personas = mapped
+		}
 		// Append only: an author index keeps naming the same person.
 		known := map[string]bool{}
 		for _, a := range t.MirrorAuthors {
@@ -440,9 +448,10 @@ func (s *Service) mirrorAdoption(guildID string, v linkView) (next func(*linkTab
 	}, changes
 }
 
-// adoptMirrorAuthors signs the next table edition with the correspondence.
-func (s *Service) adoptMirrorAuthors(guildID string) (int, error) {
-	apply, n := s.mirrorAdoption(guildID, s.guildLinkView(guildID))
+// adoptMirrorAuthors signs the next table edition with the correspondence:
+// the map too only on the owner's Apply.
+func (s *Service) adoptMirrorAuthors(guildID string, withMap bool) (int, error) {
+	apply, n := s.mirrorAdoption(guildID, s.guildLinkView(guildID), withMap)
 	if apply == nil {
 		return 0, nil
 	}

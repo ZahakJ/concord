@@ -192,6 +192,9 @@ type syncPayload struct {
 	LinkTable   json.RawMessage   `json:"linkTable,omitempty"`
 	LinkClaims  []json.RawMessage `json:"linkClaims,omitempty"`
 	LinkUnlinks []json.RawMessage `json:"linkUnlinks,omitempty"`
+	// LinkFork is the held fork record of the link table (chronlink_fork.go),
+	// raw and self-proving. Older builds ignore it.
+	LinkFork json.RawMessage `json:"linkFork,omitempty"`
 	// BridgePolicies (owner-signed) and BridgePersonas (bridge-signed) are the
 	// Discord bridge's records (bridgepolicy.go, mirror.go), raw for the
 	// reason Chronicles is. Older builds ignore both.
@@ -1389,6 +1392,9 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	s.applySyncedChronicles(guildID, payload.Chronicles)
 	// Archive links after the archive they point into, for the same reason.
 	s.applySyncedLinks(guildID, payload.LinkTable, payload.LinkClaims, payload.LinkUnlinks, payload.LinkLooks)
+	if len(payload.LinkFork) > 0 && s.ingestLinkFork(guildID, payload.LinkFork) {
+		s.emitGuildUpdate()
+	}
 
 	// The bridge policy after the governance ops for the chronicle's reason
 	// (it is the effective owner's), and its personas after it, since they are

@@ -117,7 +117,9 @@ type syncDigest struct {
 	// instead: one digest for each of linkUnlinkBuckets fixed buckets, and the
 	// responder sends every unlink in a bucket that differs. The request stays
 	// the same size however many unlinks a guild holds.
-	LinkTable         string   `json:"lnkT,omitempty"`
+	LinkTable string `json:"lnkT,omitempty"`
+	// LinkFork is the held fork record's digest (chronlink_fork.go).
+	LinkFork          string   `json:"lnkF,omitempty"`
 	LinkClaims        []string `json:"lnkC,omitempty"`
 	LinkUnlinks       []string `json:"lnkU,omitempty"`
 	LinkUnlinkBuckets []string `json:"lnkUB,omitempty"`
@@ -332,6 +334,7 @@ func sourceDigest(src syncSource) *syncDigest {
 		GovOps:      digestOps(src.govOps),
 		Chronicles:  digestChronicles(src.chronicles),
 		LinkTable:   digestLinkTable(src.linkTable),
+		LinkFork:    digestLinkTable(src.linkFork),
 		LinkClaims:  digestChronicles(src.linkClaims),
 		// Same per-record digest as an archive: raw bytes, raw hash.
 		BridgePolicies: digestChronicles(src.bridgePolicies),
@@ -373,6 +376,7 @@ func (s *Service) syncSourceFor(guildID string, guild domain.Guild, nowUnix int6
 		src.events = evs
 	}
 	src.linkTable, src.linkClaims, src.linkUnlinks, src.linkLooks = s.linkRecordsForSync(guildID)
+	src.linkFork = s.linkForkForSync(guildID)
 	return src
 }
 
@@ -493,6 +497,7 @@ type syncSource struct {
 	// linkTable, linkClaims and linkUnlinks are the archive-link records,
 	// raw (chronlink.go).
 	linkTable   json.RawMessage
+	linkFork    json.RawMessage
 	linkClaims  []json.RawMessage
 	linkUnlinks []json.RawMessage
 	// bridgePolicies are owner-signed, bridgePersonas bridge-signed
@@ -635,6 +640,11 @@ func buildSyncPayload(src syncSource, have *syncDigest) (syncPayload, bool) {
 	if len(src.linkTable) > 0 && (have == nil || have.LinkTable != digestRaw(src.linkTable)) {
 		if b.take(jsonCost(src.linkTable)) {
 			out.LinkTable = src.linkTable
+		}
+	}
+	if len(src.linkFork) > 0 && (have == nil || have.LinkFork != digestRaw(src.linkFork)) {
+		if b.take(jsonCost(src.linkFork)) {
+			out.LinkFork = src.linkFork
 		}
 	}
 	var unlinkBuckets, lookBuckets, looksHave []string

@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS link_author_maps (
 )`); err != nil {
 		return fmt.Errorf("store: migrate chronlink: %w", err)
 	}
-	return nil
+	return s.migrateChronLinkIDs()
 }
 
 // LinkTableRow is a guild's stored link table.
