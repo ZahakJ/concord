@@ -114,7 +114,8 @@ test("Discord's reactions and pins on a mirrored row; a forum offered; Re-check 
   const a = await alice.open();
   await a.openChannel("lounge", "Benzene");
   await a.page.locator(".channel").filter({ hasText: /^\s*#?\s*general(\s|$)/ }).first().click();
-  await a.page.locator(".bridge-chip").click();
+  await a.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
+  await a.dialog().getByText("Discord", { exact: true }).first().click();
   const dialog = a.page.locator("[role=dialog]");
   await dialog.locator("h3", { hasText: "Channels" }).waitFor({ timeout: 20000 });
   if (!BEFORE) {

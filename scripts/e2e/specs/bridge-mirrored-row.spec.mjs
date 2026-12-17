@@ -1,7 +1,7 @@
 // The Discord bridge, slice S1 (docs/DISCORD-BRIDGE.md 3.1, 9.4): the owner
 // names a member as the guild's bridge in a signed policy; what that member
-// sends with an origin is drawn under the Discord author's name and portrait,
-// at the time it was written there, with the Discord mark. The same origin
+// sends with an origin is drawn under the old name and portrait, at the time
+// it was written there, with the dotted time (MIGRATION-DISCORD 2.18). The same origin
 // forged by an ordinary member is ignored, and the row is that member's own.
 //
 // The bridge here is a peer driven through the e2ehooks test methods
@@ -40,7 +40,7 @@ async function portrait(page, a, b, letter) {
   );
 }
 
-test("a mirrored message is drawn with the Discord mark, and a forged origin is not", async ({ world, assert, step, waitFor }) => {
+test("a mirrored message is drawn with the dotted time, and a forged origin is not", async ({ world, assert, step, waitFor }) => {
   const [alice, bridge, bashir] = await world.peers(3, { names: ["Alice", "Bridge", "Bashir"] });
   const g = await world.guild({ name: "Benzene", members: [alice, bridge, bashir], channels: ["lounge"] });
   const general = (g.allChannels.find((c) => c.name === "general") || {}).id;
@@ -147,21 +147,27 @@ test("a mirrored message is drawn with the Discord mark, and a forged origin is 
   // The first row of each persona's run wears the name and the mark.
   for (const i of [0, 2, 3]) {
     const r = rowOf(a, said[i][2]);
-    assert.equal(await r.locator(".mirror-mark").count(), 1, `no Discord mark on "${said[i][2]}"`);
+    // MIGRATION-DISCORD 2.18: the dotted time, with the old name in its label.
+    const t = r.getByTestId("prov-time");
+    assert.equal(await t.count(), 1, `no dotted time on "${said[i][2]}"`);
+    assert.equal(await t.evaluate((el) => getComputedStyle(el).textDecorationStyle), "dotted");
+    assert.ok((await t.getAttribute("aria-label")).includes(said[i][1]), "the old name is in the time's label");
+    assert.equal(await r.locator(".mirror-mark").count(), 0, "no logo");
     assert.equal((await r.locator(".sender").innerText()).trim(), said[i][1]);
   }
   // Malik's second line groups under his first, not under the bridge.
   assert.equal(await rowOf(a, said[1][2]).locator(".sender").count(), 0, "a persona's second line did not group");
   assert.equal(await rowOf(a, said[3][2]).locator(".bot-badge").count(), 1, "a Discord bot's row has no bot tag");
   const forgedRow = rowOf(a, forgedText);
-  assert.equal(await forgedRow.locator(".mirror-mark").count(), 0, "the forged row carries the Discord mark");
+  assert.equal(await forgedRow.getByTestId("prov-time").count(), 0, "the forged row carries the mark");
   assert.equal((await forgedRow.locator(".sender").innerText()).trim(), "Bashir", "the forged row is not Bashir's own");
 
   step("the persona card");
   await rowOf(a, said[0][2]).locator(".sender").click();
-  const card = a.page.locator(".persona-card");
+  const card = a.page.locator(".arc-card");
   await card.waitFor({ timeout: 10000 });
-  assert.match(await card.innerText(), /Not a member here\. This is how they appear in the Discord server Benzene\./);
+  assert.equal(await card.getByTestId("arc-card-line").innerText(), "Writes in the old guild. Not a member.");
+  assert.doesNotMatch(await card.innerText(), /discord/i, "the card names no other service");
 
   if (SHOTS) {
     fs.mkdirSync(SHOTS, { recursive: true });
@@ -170,7 +176,7 @@ test("a mirrored message is drawn with the Discord mark, and a forged origin is 
     await a.page.mouse.move(5, 5);
     await a.page.waitForTimeout(900);
     await a.page.screenshot({ path: path.join(SHOTS, "desktop-dark-card.png") });
-    await card.locator(".pc-x").click();
+    await card.locator(".arc-card-x").click();
     await a.page.mouse.move(5, 5);
     await a.page.waitForTimeout(900);
     await a.page.screenshot({ path: path.join(SHOTS, "desktop-dark.png") });
@@ -189,7 +195,7 @@ test("a mirrored message is drawn with the Discord mark, and a forged origin is 
       await v.page.screenshot({ path: path.join(SHOTS, `${label}.png`) });
       if (label === "phone-light") {
         await rowOf(v, said[2][2]).locator(".sender").click();
-        await v.page.locator(".persona-card").waitFor({ timeout: 10000 });
+        await v.page.locator(".arc-card").waitFor({ timeout: 10000 });
         await v.page.waitForTimeout(900);
         await v.page.screenshot({ path: path.join(SHOTS, "phone-light-card.png") });
       }
