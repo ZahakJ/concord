@@ -5,10 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/hkdf"
 
@@ -35,7 +38,8 @@ import (
 //
 // Every client keeps the first slot it accepted for each pid of an archive,
 // and the first commitment for each pid, and does not take an edition that
-// changes either (store.NoteLinkBindings).
+// changes either (store.ReplaceLinkTableBound). The rule is kept per
+// signer, so it follows the guild's effective owner.
 
 const (
 	consentV2Domain   = "concord-persona-consent/v2"
@@ -180,30 +184,54 @@ func tableBindings(t linkTable) ([]store.LinkBinding, []store.LinkCommit) {
 	return bs, cs
 }
 
-// noteBindings is the first-seen rule: false if the edition moves a pid,
-// fills a slot with another pid, or changes (or drops) a commitment this
-// device has accepted.
-func (s *Service) noteBindings(guildID string, t linkTable) bool {
+// boundOf is an edition's part in the first-seen rule (store.LinkBound):
+// its bindings, recorded only for an archive the guild holds, and its
+// commitments, always checked. reason is set when the edition contradicts
+// itself, giving one pid two commitments, absent included.
+func (s *Service) boundOf(guildID string, t linkTable) (b store.LinkBound, reason string) {
 	bs, cs := tableBindings(t)
-	if len(bs) == 0 && len(cs) == 0 {
-		return true
-	}
-	// One edition gives a pid one commitment, absent included.
 	seen := map[string]string{}
 	for _, c := range cs {
 		if was, ok := seen[c.Pid]; ok && was != c.C {
-			return false
+			return b, "gives one persona id two commitments"
 		}
 		seen[c.Pid] = c.C
 	}
-	ok, err := s.store.NoteLinkBindings(guildID, t.Chronicle, bs, cs)
-	if err != nil {
-		return false
+	b = store.LinkBound{Signer: t.Signer, Bindings: bs, Commits: cs}
+	if _, held := s.chronicleByID(guildID, t.Chronicle); held {
+		b.Chronicle = t.Chronicle
 	}
-	if !ok {
-		log.Printf("link table: an edition of %s by %s moves a persona id or changes a commitment; not taken", guildID, t.Signer)
+	return b, ""
+}
+
+// LinkRefusal is the last edition by the effective owner this device did
+// not take for the first-seen rule, and how many it has refused.
+type LinkRefusal struct {
+	Count  int    `json:"count"`
+	Seq    uint64 `json:"seq"`
+	Reason string `json:"reason"`
+	At     int64  `json:"at"`
+}
+
+func linkRefusalSetting(guildID string) string { return "chronlink.refused." + guildID }
+
+// noteRefusal records and logs an edition refused for its persona ids.
+func (s *Service) noteRefusal(guildID string, t linkTable, reason string) {
+	log.Printf("link table: an edition of %s by %s at seq %d %s; not taken", guildID, t.Signer, t.Seq, reason)
+	r := s.editionRefusal(guildID)
+	r.Count++
+	r.Seq, r.Reason, r.At = t.Seq, reason, time.Now().Unix()
+	if b, err := json.Marshal(r); err == nil {
+		_ = s.store.SetSetting(linkRefusalSetting(guildID), string(b))
 	}
-	return ok
+}
+
+func (s *Service) editionRefusal(guildID string) LinkRefusal {
+	var r LinkRefusal
+	if v, err := s.store.GetSetting(linkRefusalSetting(guildID)); err == nil && v != "" {
+		_ = json.Unmarshal([]byte(v), &r)
+	}
+	return r
 }
 
 // ---- the owner's side: making the ids ----
@@ -463,4 +491,35 @@ func typedName(s string) string {
 		return ""
 	}
 	return s
+}
+
+var (
+	errClaimTwinNoID = errors.New("app: another archived author has this name and picture, and this guild's link table gives them no ids yet. The owner has to publish the ids first (opening Link requests on his device does it); until then a request could be moved to the other author")
+	errClaimSharedID = errors.New("app: this guild's link table gives this author's id to another author too, so a request cannot name it. The owner has to publish a table that gives every author its own id")
+)
+
+// unboundRefusal says why a member may not sign a consent with no pid for
+// author: another persona of m has its name and picture, so a v1 consent
+// would fit both; or the table names a pid for it that is not its alone.
+// m is the archive with its mirror authors.
+func unboundRefusal(v linkView, current bool, m chronicleManifest, author int) error {
+	if v.HasTable && current {
+		n := len(m.Authors) - len(v.Table.MirrorAuthors)
+		for _, x := range v.Table.IDs {
+			if x.Author == author && validLinkID(x, n) {
+				return errClaimSharedID
+			}
+		}
+		if i := author - n; i >= 0 && i < len(v.Table.MirrorAuthors) && pidRe.MatchString(v.Table.MirrorAuthors[i].Pid) {
+			return errClaimSharedID
+		}
+	}
+	a := m.Authors[author]
+	ph := portraitHash(a.Avatar)
+	for j, b := range m.Authors {
+		if j != author && b.Name == a.Name && portraitHash(b.Avatar) == ph {
+			return errClaimTwinNoID
+		}
+	}
+	return nil
 }

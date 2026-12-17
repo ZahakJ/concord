@@ -77,6 +77,7 @@ var metaLanes = map[string]laneClass{
 	"link_claim":    lanePublic,
 	"link_unlink":   lanePublic,
 	"link_look":     lanePublic,
+	"link_fork":     lanePublic,
 	"nickname":      lanePublic,
 	"gov_op":        lanePublic, // the ACL itself is visible to the guild (design 4)
 	"chan_key":      lanePublic, // grants: only the wraps are secret

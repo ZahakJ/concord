@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ZahakJ/concord/internal/identity"
+	"github.com/ZahakJ/concord/internal/store"
 )
 
 // Persona ids, consent v2 and the chained table (docs/MIGRATION-DISCORD.md
@@ -544,5 +546,103 @@ func TestHostedMapWaitsForApply(t *testing.T) {
 	}
 	if v := c.o.guildLinkView(mpGuild); v.Personas[c.pidAlice] != 0 {
 		t.Fatal("a match moved")
+	}
+}
+
+// Review fix 1: a member's client signs no consent without a pid for a
+// persona another could pass for, whether the table gives no ids or gives
+// two authors one.
+func TestNoUnboundConsentOnATwin(t *testing.T) {
+	c := &linkCast{owner: mustID(t), alice: mustID(t), bob: mustID(t), mallory: mustID(t)}
+	c = twinCastOf(t, c)
+	noIDs := c.hostile(t, func(n *linkTable) { n.IDs = nil })
+	if !c.a.ingestLinkTable("g1", noIDs) {
+		t.Fatal("refused")
+	}
+	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimTwinNoID) {
+		t.Fatalf("a twin claimed without ids: %v", err)
+	}
+	if _, err := c.a.ChronicleLinkClaim("g1", c.chronID(), 0, ""); err != nil {
+		t.Fatalf("an author with no twin cannot be claimed without ids: %v", err)
+	}
+	// Both twins given one pid, on a fresh client that never saw the ids.
+	d := linkSvc(t, c.bob, c.owner, c.archive, c.owner, c.alice, c.bob)
+	shared := c.hostile(t, func(n *linkTable) {
+		for i := range n.IDs {
+			if n.IDs[i].Author == 2 {
+				n.IDs[i].Pid, n.IDs[i].C = n.IDs[1].Pid, n.IDs[1].C
+			}
+		}
+	})
+	if !d.ingestLinkTable("g1", shared) {
+		t.Fatal("refused on a fresh client")
+	}
+	if _, err := d.ChronicleLinkClaim("g1", c.chronID(), 1, ""); !errors.Is(err, errClaimSharedID) {
+		t.Fatalf("an author with a shared pid claimed: %v", err)
+	}
+}
+
+// Review fix 2: the first-seen rule follows the signer, and a refused
+// edition is reported, not only logged.
+func TestBindingsFollowTheSignerAndRefusalsShow(t *testing.T) {
+	c := twinCast(t)
+	raw := c.hostile(t, func(n *linkTable) { n.IDs[0].C = strings.Repeat("0", 64) })
+	if c.b.ingestLinkTable("g1", raw) {
+		t.Fatal("taken")
+	}
+	f, _ := c.b.ChronicleLinkFork("g1")
+	if f.Refused == nil || f.Refused.Count != 1 || f.Refused.Reason != store.BoundCommitDiff {
+		t.Fatalf("the refusal is not reported: %+v", f.Refused)
+	}
+	// Another signer's bindings are its own.
+	tab, _ := decodeLinkTable(tableRaw(t, c.b))
+	b, _ := c.b.boundOf("g1", tab)
+	b.Signer = c.mallory.Fingerprint()
+	for i := range b.Commits {
+		b.Commits[i].C = strings.Repeat("1", 64)
+	}
+	row, _, _ := c.b.store.LinkTable("g1")
+	ok, reason, err := c.b.store.ReplaceLinkTableBound(row, row.TableID, b)
+	if err != nil || !ok || reason != "" {
+		t.Fatalf("another signer was held to this one's commitments: %v %q %v", ok, reason, err)
+	}
+}
+
+// Review fix 7: no bindings are recorded for an archive the guild does not
+// hold.
+func TestNoBindingsForAnArchiveNotHeld(t *testing.T) {
+	c := twinCast(t)
+	tab, _ := decodeLinkTable(tableRaw(t, c.o))
+	tab.Chronicle = strings.Repeat("d", 64)
+	b, _ := c.b.boundOf("g1", tab)
+	if b.Chronicle != "" || len(b.Commits) == 0 {
+		t.Fatalf("bound %+v: want commitments checked, no archive", b)
+	}
+}
+
+// Review fix 5: when the owner's own device holds a fork of its own
+// editions, it publishes the next one.
+func TestOwnForkSettlesItself(t *testing.T) {
+	c := twinCast(t)
+	a := c.hostile(t, func(*linkTable) {})
+	b := c.hostile(t, func(n *linkTable) { n.Links = nil; n.Look = "x" })
+	fa, _ := decodeLinkTable(a)
+	if !c.o.ingestLinkTable("g1", a) {
+		t.Fatal("refused")
+	}
+	c.o.ingestLinkTable("g1", b)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		row, _, _ := c.o.store.LinkTable("g1")
+		if row.Seq > fa.Seq {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the owner's device did not settle its own fork")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if v := c.o.guildLinkView("g1"); v.Fork {
+		t.Fatal("the fork still stands after the next edition")
 	}
 }

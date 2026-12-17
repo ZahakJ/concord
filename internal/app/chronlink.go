@@ -937,11 +937,17 @@ func (s *Service) ingestLinkTable(guildID string, raw []byte) bool {
 			return false
 		}
 	}
-	// A pid keeps its slot and its commitment for good (4.2).
-	if !s.noteBindings(guildID, t) {
+	// A pid keeps its slot and its commitment for good (4.2), checked and
+	// recorded in the transaction that stores the edition.
+	bound, reason := s.boundOf(guildID, t)
+	if reason != "" {
+		s.noteRefusal(guildID, t, reason)
 		return false
 	}
-	ok, err := s.store.ReplaceLinkTable(store.LinkTableRow{GuildID: guildID, TableID: id, Signer: t.Signer, Seq: t.Seq, Raw: raw}, prevID)
+	ok, reason, err := s.store.ReplaceLinkTableBound(store.LinkTableRow{GuildID: guildID, TableID: id, Signer: t.Signer, Seq: t.Seq, Raw: raw}, prevID, bound)
+	if reason != "" {
+		s.noteRefusal(guildID, t, reason)
+	}
 	if err != nil || !ok {
 		return false
 	}
@@ -1556,7 +1562,17 @@ func (s *Service) ChronicleLinkClaim(guildID, chronicleID string, author int, di
 	}
 	// Consent v2 beside v1, with one id, when the table gives the persona
 	// an id; the v1 string then binds the pid where the typed name was.
-	if pid := v.pid(author); pid != "" && v.HasTable && v.Table.Chronicle == curID {
+	// Without an id a consent binds only a name and a picture, so none is
+	// signed for a persona another one could pass for (chronlink_ids.go).
+	pid := ""
+	if v.HasTable && v.Table.Chronicle == curID {
+		pid = v.pid(author)
+	}
+	if pid == "" {
+		if err := unboundRefusal(v, v.HasTable && v.Table.Chronicle == curID, m, author); err != nil {
+			return LinkClaimResult{}, err
+		}
+	} else {
 		c.Pid, c.Discord = pid, pidMarker(pid)
 		c.Sig2 = s.id.Sign(consentSigningBytes(guildID, pidBytes(pid), c.Name, ph, id, c.Key, c.At, nil))
 	}
@@ -2214,16 +2230,20 @@ func (s *Service) publishNextTableCarry(guildID string, edit func(*linkTable, ch
 				// as they are, to a new owner's edition too.
 				next.IDs = append([]linkID(nil), cur.IDs...)
 			}
-			if cur.Signer == next.Signer && cur.Chronicle == chronID {
-				if next.DiscordServer == "" {
-					next.DiscordServer = cur.DiscordServer
-				}
-				// The correspondence is carried as it is; mirror authors only
-				// ever grow (15.2), so every index keeps its person.
+			if cur.Chronicle == chronID {
+				// The correspondence is carried as it is, whoever signed it;
+				// mirror authors only ever grow (15.2), so every index keeps
+				// its person, and a new owner's first edition contradicts no
+				// slot a member's device holds.
 				next.Personas = append([]linkPersona(nil), cur.Personas...)
 				next.MirrorAuthors = append([]mirrorAuthor(nil), cur.MirrorAuthors...)
 				extras, _ := cur.mirrorIndex(len(m.Authors))
 				m = withMirrorAuthors(m, extras)
+			}
+			if cur.Signer == next.Signer && cur.Chronicle == chronID {
+				if next.DiscordServer == "" {
+					next.DiscordServer = cur.DiscordServer
+				}
 				unlinked := s.unlinkedSet(guildID)
 				for _, e := range cur.Links {
 					if !entryShapeOK(e, len(m.Authors)) {

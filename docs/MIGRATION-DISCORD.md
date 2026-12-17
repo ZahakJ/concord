@@ -952,16 +952,28 @@ The owner's device adds the ids in its next edition: after an import or a
 device without the author map carries the ids the table has and adds none.
 A new owner's edition keeps the ids of the archive it is for.
 
-**First seen, kept.** Every client keeps, for each archive, the slot it
-first accepted for each pid (in `ids`, in `personas`, and in
-`mirrorAuthors`), and the first commitment for each pid. An edition that
-moves a pid to another slot, puts another pid in a held slot, changes or
-drops a held commitment, or gives one pid two commitments is not taken. An
-edition that leaves ids out is taken, and the links bound to them stop
-drawing there until ids come back: the safe direction, and what an owner's
-older build does when it signs. The owner can still lie about the mapping
-on the day he first publishes it, as he can in the archive; he cannot move
-a name to another account afterwards.
+**First seen, kept.** Every client keeps, for each signer and each archive
+the guild holds, the slot it first accepted for each pid (in `ids`, in
+`personas`, and in `mirrorAuthors`), and, for each signer, the first
+commitment for each pid. An edition that moves a pid to another slot, puts
+another pid in a held slot, changes or drops a held commitment, or gives one
+pid two commitments is not taken; the check and the edition's storing are
+one transaction. The device counts such refusals and keeps the last one's
+seq and reason, which `ChronicleLinkFork` reports beside a fork. An edition
+that leaves ids out is taken, and the links bound to them stop drawing there
+until ids come back: the safe direction, and what an owner's older build
+does when it signs. Every owner's edition for the archive it holds carries
+`ids`, `personas` and `mirrorAuthors` as they are, whoever signed the last.
+
+What this holds, exactly. Within one archive, once a client has taken an
+edition, the owner cannot move a pid to another author or slot, give a slot
+another pid, or change a pid's commitment, on that client. What it does not
+hold: the owner can lie about the mapping on the day he first publishes it,
+as he can in the archive; a client that first sees the table later takes
+whatever the table says then; slots are per archive, so a re-import starts
+them afresh, and an owner who imports again may put a pid at any author of
+the new archive (the commitment stays fixed across the import); and the
+rule is per signer, so a new owner starts afresh too.
 
 **Consent v2.** A member's client signs, when the table gives the persona a
 pid,
@@ -1020,12 +1032,28 @@ waits for **Apply** under **Migration → Mirrored authors** (DISCORD-BRIDGE
 15.2). New mirror authors from a hosted bridge are still added without
 asking.
 
+**No unbound consent on a twin.** A member's client signs no claim without a
+pid for a persona another persona of the archive or the mirror could pass
+for (the same name and portrait hash), and none for an author whose pid the
+table gives to another author too: the owner can withhold ids, sign from an
+older build, or give two twins one pid, and a consent with no pid binds only
+a name and a picture. The refusal says the owner has to publish ids first.
+Links already made that way still draw (see below).
+
+**A fork of one's own.** When two devices of the owner's account sign one
+seq, the owner's device that finds the fork publishes the next edition by
+itself, which ends the fork's hold on drawing.
+
 **Upgrading.** Nothing signed before this build is re-signed or invalidated.
 A link with v1 evidence keeps drawing everywhere. Finding (a) is closed for
-links made from v2 claims, among builds that know v2; a link made before
-stays exposed until its member consents again (a later slice adds *Let
-everyone check this link*, which signs v2 for the existing link and needs
-nothing from the owner but his next edition). An older build relays every
+links made from v2 claims, among builds that know v2. Open: a link made
+before, including one on a twin made with no pid, still draws and stays
+exposed until its member consents again; it is not taken off rows until the
+re-consent (*Let everyone check this link*, slice 4), which signs v2 for the
+existing link and needs nothing from the owner but his next edition. Also
+open: a personal invite's acceptance (PERSONAL-INVITES 1.5) is still the v1
+string, which binds the Discord account and the author's name and picture
+but no pid; consent v2 replaces it in slice 5. An older build relays every
 new field byte for byte, draws a v2 client's link from its v1 signature,
 and drops an entry with only v2 evidence.
 

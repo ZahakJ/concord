@@ -247,7 +247,7 @@ func TestPropACommitmentNeverChanges(t *testing.T) {
 			}
 		}
 		for pid, f := range first {
-			if got := c.b.store.LinkCommitOf("g1", pid); got != f {
+			if got := c.b.store.LinkCommitOf("g1", c.owner.Fingerprint(), pid); got != f {
 				t.Fatalf("seq %d: the client holds %s for %s, first taken %s", seq, got, pid, f)
 			}
 		}

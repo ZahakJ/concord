@@ -98,7 +98,25 @@ func (s *Service) storeLinkFork(guildID string, raw []byte) (linkFork, bool) {
 	}
 	log.Printf("link table: the owner of %s signed two editions at seq %d", guildID, a.Seq)
 	s.bumpLinkVersion()
+	if a.Signer == s.id.Fingerprint() {
+		// Two of this account's own devices signed at once. The next
+		// edition settles it; made outside the ingest that found the fork,
+		// which may hold the lock editions are made under.
+		go s.healFork(guildID, a.Seq)
+	}
 	return f, true
+}
+
+// healFork publishes the next edition when the fork at seq still stands on
+// the table this device holds and both are this account's.
+func (s *Service) healFork(guildID string, seq uint64) {
+	row, had, err := s.store.LinkTable(guildID)
+	if err != nil || !had || row.Signer != s.id.Fingerprint() || row.Seq != seq || s.effectiveOwner(guildID) != row.Signer {
+		return
+	}
+	if err := s.publishNextTable(guildID, func(*linkTable, chronicleManifest) error { return nil }); err != nil {
+		log.Printf("link table: settling a fork of %s: %v", guildID, err)
+	}
 }
 
 // noteFork makes and keeps the record when raw and the held edition are
@@ -150,15 +168,24 @@ type LinkForkView struct {
 	// Standing: the fork is at the seq of the table held, so only the links
 	// both editions hold are drawn.
 	Standing bool `json:"standing,omitempty"`
+	// Refused is the owner's editions this device did not take because they
+	// would move a persona id or change a commitment (chronlink_ids.go), and
+	// the last one's seq and reason.
+	Refused *LinkRefusal `json:"refused,omitempty"`
 }
 
-// ChronicleLinkFork reports a fork of the guild's link table, if any is held.
+// ChronicleLinkFork reports what this device holds against the guild's link
+// table: a fork, if any, and the editions it refused for their persona ids.
 func (s *Service) ChronicleLinkFork(guildID string) (LinkForkView, error) {
+	var out LinkForkView
+	if rf := s.editionRefusal(guildID); rf.Count > 0 {
+		out.Refused = &rf
+	}
 	r, ok := s.store.LinkFork(guildID)
 	if !ok {
-		return LinkForkView{}, nil
+		return out, nil
 	}
-	out := LinkForkView{Forked: true, Seq: r.Seq, Signer: r.Signer}
+	out.Forked, out.Seq, out.Signer = true, r.Seq, r.Signer
 	if row, had, _ := s.store.LinkTable(guildID); had && row.Signer == r.Signer && row.Seq == r.Seq {
 		out.Standing = true
 	}

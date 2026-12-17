@@ -9,34 +9,44 @@ import (
 // Persona ids, commitments and forks of the link table
 // (docs/MIGRATION-DISCORD.md 4.2 and 4.5).
 //
-//	link_bindings  every (archive, kind, pid) and (archive, kind, slot) this
-//	               device has accepted from an owner's table: the first one
+//	link_bindings2 every (archive, kind, pid) and (archive, kind, slot) this
+//	               device has accepted from a signer's table: the first one
 //	               stands, and an edition that moves a pid to another slot,
 //	               or puts another pid in a slot, is not taken
-//	link_commits   the first commitment accepted for each pid in a guild
+//	link_commits2  the first commitment accepted for each pid from a signer
+//
+// Both are kept per signer: only the effective owner's editions are taken,
+// so the rule follows the owner, and a new owner starts afresh.
 //	link_forks     two editions one signer made at one seq, as the record
 //	               that proves it; the latest seq per guild
 //
 // As with every link record, the store decides nothing but the first-seen
-// order, which it keeps inside one transaction so two arrivals cannot both
-// claim a slot.
+// order, which it keeps in the transaction that stores the edition, so two
+// arrivals cannot both claim a slot and no edition is stored unchecked.
 
 func (s *Store) migrateChronLinkIDs() error {
+	// The tables of the first cut of this file, never released, had no
+	// signer; they are dropped rather than migrated.
 	if _, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS link_bindings (
+DROP INDEX IF EXISTS link_bindings_slot;
+DROP TABLE IF EXISTS link_bindings;
+DROP TABLE IF EXISTS link_commits;
+CREATE TABLE IF NOT EXISTS link_bindings2 (
   guild_id   TEXT NOT NULL,
+  signer     TEXT NOT NULL,
   chronicle  TEXT NOT NULL,
   kind       TEXT NOT NULL,
   pid        TEXT NOT NULL,
   slot       TEXT NOT NULL,
-  PRIMARY KEY (guild_id, chronicle, kind, pid)
+  PRIMARY KEY (guild_id, signer, chronicle, kind, pid)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS link_bindings_slot ON link_bindings (guild_id, chronicle, kind, slot);
-CREATE TABLE IF NOT EXISTS link_commits (
+CREATE UNIQUE INDEX IF NOT EXISTS link_bindings2_slot ON link_bindings2 (guild_id, signer, chronicle, kind, slot);
+CREATE TABLE IF NOT EXISTS link_commits2 (
   guild_id   TEXT NOT NULL,
+  signer     TEXT NOT NULL,
   pid        TEXT NOT NULL,
   c          TEXT NOT NULL,
-  PRIMARY KEY (guild_id, pid)
+  PRIMARY KEY (guild_id, signer, pid)
 );
 CREATE TABLE IF NOT EXISTS link_forks (
   guild_id   TEXT PRIMARY KEY,
@@ -60,68 +70,101 @@ type LinkCommit struct {
 	Pid, C string
 }
 
-// NoteLinkBindings checks bindings and commits against what the guild holds
-// and, if none disagrees, records the new ones, all in one transaction. It
-// reports false, recording nothing, when any pid is held in another slot,
-// any slot holds another pid, or any pid holds another commitment.
-func (s *Store) NoteLinkBindings(guildID, chronicle string, bindings []LinkBinding, commits []LinkCommit) (bool, error) {
+// LinkBound is what the first-seen check of an edition needs: its signer,
+// the archive its bindings are recorded for ("" records none and checks
+// only the commitments), and the bindings and commitments it makes.
+type LinkBound struct {
+	Signer, Chronicle string
+	Bindings          []LinkBinding
+	Commits           []LinkCommit
+}
+
+// Reasons ReplaceLinkTableBound refuses an edition for.
+const (
+	BoundPidMoved   = "moves a persona id to another slot"
+	BoundSlotTaken  = "puts another persona id in a slot"
+	BoundCommitDiff = "changes a commitment"
+)
+
+// ReplaceLinkTableBound is ReplaceLinkTable with the first-seen rule of the
+// persona ids, in one transaction: the edition is stored only if no pid it
+// names is held by its signer in another slot, no slot holds another pid,
+// and no pid another commitment; and the bindings and commitments it makes
+// are recorded with it. reason says why an edition was refused for its
+// bindings; ok false with reason "" is the table no longer being prevID.
+func (s *Store) ReplaceLinkTableBound(r LinkTableRow, prevID string, b LinkBound) (ok bool, reason string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, b := range bindings {
-		var slot string
-		err := tx.QueryRow(`SELECT slot FROM link_bindings WHERE guild_id = ? AND chronicle = ? AND kind = ? AND pid = ?`,
-			guildID, chronicle, b.Kind, b.Pid).Scan(&slot)
-		switch {
-		case err == nil && slot != b.Slot:
-			return false, nil
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return false, err
-		}
-		var pid string
-		err = tx.QueryRow(`SELECT pid FROM link_bindings WHERE guild_id = ? AND chronicle = ? AND kind = ? AND slot = ?`,
-			guildID, chronicle, b.Kind, b.Slot).Scan(&pid)
-		switch {
-		case err == nil && pid != b.Pid:
-			return false, nil
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return false, err
+	if b.Chronicle != "" {
+		for _, x := range b.Bindings {
+			var slot string
+			e := tx.QueryRow(`SELECT slot FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ? AND kind = ? AND pid = ?`,
+				r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Pid).Scan(&slot)
+			if e == nil && slot != x.Slot {
+				return false, BoundPidMoved, nil
+			} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return false, "", e
+			}
+			var pid string
+			e = tx.QueryRow(`SELECT pid FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ? AND kind = ? AND slot = ?`,
+				r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Slot).Scan(&pid)
+			if e == nil && pid != x.Pid {
+				return false, BoundSlotTaken, nil
+			} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return false, "", e
+			}
 		}
 	}
-	for _, c := range commits {
+	for _, c := range b.Commits {
 		var held string
-		err := tx.QueryRow(`SELECT c FROM link_commits WHERE guild_id = ? AND pid = ?`, guildID, c.Pid).Scan(&held)
-		switch {
-		case err == nil && held != c.C:
-			return false, nil
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return false, err
+		e := tx.QueryRow(`SELECT c FROM link_commits2 WHERE guild_id = ? AND signer = ? AND pid = ?`, r.GuildID, b.Signer, c.Pid).Scan(&held)
+		if e == nil && held != c.C {
+			return false, BoundCommitDiff, nil
+		} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return false, "", e
 		}
 	}
-	for _, b := range bindings {
-		if _, err := tx.Exec(`INSERT INTO link_bindings (guild_id, chronicle, kind, pid, slot) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-			guildID, chronicle, b.Kind, b.Pid, b.Slot); err != nil {
-			return false, err
+	var res sql.Result
+	if prevID == "" {
+		res, err = tx.Exec(`INSERT INTO link_tables (guild_id, table_id, signer, seq, raw) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(guild_id) DO NOTHING`, r.GuildID, r.TableID, r.Signer, int64(r.Seq), r.Raw)
+	} else {
+		res, err = tx.Exec(`UPDATE link_tables SET table_id = ?, signer = ?, seq = ?, raw = ? WHERE guild_id = ? AND table_id = ?`,
+			r.TableID, r.Signer, int64(r.Seq), r.Raw, r.GuildID, prevID)
+	}
+	if err != nil {
+		return false, "", fmt.Errorf("store: save link table: %w", err)
+	}
+	if n, e := res.RowsAffected(); e != nil || n == 0 {
+		return false, "", nil
+	}
+	if b.Chronicle != "" {
+		for _, x := range b.Bindings {
+			if _, err := tx.Exec(`INSERT INTO link_bindings2 (guild_id, signer, chronicle, kind, pid, slot) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+				r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Pid, x.Slot); err != nil {
+				return false, "", err
+			}
 		}
 	}
-	for _, c := range commits {
+	for _, c := range b.Commits {
 		if c.C == "" {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO link_commits (guild_id, pid, c) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
-			guildID, c.Pid, c.C); err != nil {
-			return false, err
+		if _, err := tx.Exec(`INSERT INTO link_commits2 (guild_id, signer, pid, c) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			r.GuildID, b.Signer, c.Pid, c.C); err != nil {
+			return false, "", err
 		}
 	}
-	return true, tx.Commit()
+	return true, "", tx.Commit()
 }
 
-// LinkCommitOf is the commitment held for pid, or "".
-func (s *Store) LinkCommitOf(guildID, pid string) string {
+// LinkCommitOf is the commitment held for pid from signer, or "".
+func (s *Store) LinkCommitOf(guildID, signer, pid string) string {
 	var c string
-	_ = s.rd().QueryRow(`SELECT c FROM link_commits WHERE guild_id = ? AND pid = ?`, guildID, pid).Scan(&c)
+	_ = s.rd().QueryRow(`SELECT c FROM link_commits2 WHERE guild_id = ? AND signer = ? AND pid = ?`, guildID, signer, pid).Scan(&c)
 	return c
 }
 
