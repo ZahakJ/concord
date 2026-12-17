@@ -196,6 +196,11 @@ type Service struct {
 	// lost) when it was made. Persisted in the settings table (see dmState).
 	dmInviteMu       sync.Mutex
 	pendingDMInvites map[string]map[string]bool
+	// linkDMs holds the DMs this device made for "Invite by link" (guild ID
+	// -> the account that redeemed the code, "" until someone has). The code
+	// admits one account; see linkDMRefusal. Under dmInviteMu, persisted in
+	// dmState.
+	linkDMs map[string]string
 
 	// requests holds message requests from strangers (fingerprint -> the invite
 	// we are deliberately NOT redeeming yet; see request.go). Its own mutex: the
@@ -1619,6 +1624,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		guilds:           map[string]*domain.Guild{},
 		channelToGuild:   map[string]string{},
 		pendingDMInvites: map[string]map[string]bool{},
+		linkDMs:          map[string]string{},
 		hiddenDMs:        map[string]bool{},
 		dmPeers:          map[string]string{},
 		requests:         map[string]MessageRequest{},

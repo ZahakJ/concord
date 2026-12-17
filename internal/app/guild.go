@@ -678,6 +678,7 @@ func (s *Service) deleteGuildLocal(guildID string) error {
 	s.untrackGuildTopics(groupID, chIDs)
 	s.dmInviteMu.Lock()
 	delete(s.pendingDMInvites, guildID)
+	delete(s.linkDMs, guildID)
 	s.dmInviteMu.Unlock()
 	s.persistDMState()
 	_ = s.store.DeleteGuild(guildID)
@@ -916,7 +917,13 @@ func (s *Service) ShareableInviteCode(guildID string) (string, error) {
 	if ok && gc.Kind == "dm" && (isNotesGuild(gc, s.PublicKey()) || !s.isGroupDM(guildID)) {
 		return "", fmt.Errorf("app: Notes and one-to-one conversations can't be shared with an invite code")
 	}
-	return s.InviteCode(guildID)
+	code, err := s.InviteCode(guildID)
+	if err == nil && ok && gc.Kind == "dm" {
+		// A group DM shared on purpose: a code for it is the same guild as
+		// the one-use link it may have started as, and must admit people.
+		s.openLinkDM(guildID)
+	}
+	return code, err
 }
 
 // JoinViaInvite redeems an invite code: it contacts the owner, exchanges an MLS
@@ -1521,12 +1528,24 @@ func (s *Service) handleInviteRequest(ctx context.Context, from peer.ID, request
 		}
 	}
 
+	// A DM made by "Invite by link" admits the first account that redeems
+	// its code and refuses the rest (dm.go linkDMRefusal). The claim is
+	// taken here, after every refusal above, and handed back if the
+	// admission below fails.
+	refusal, releaseLink := s.linkDMRefusal(req.GuildID, accountFingerprintOf(req.Credential))
+	if refusal != "" {
+		return json.Marshal(inviteResponse{Error: refusal})
+	}
+
 	// Queue behind whatever admission is in flight and ride its successor's
 	// commit. One joiner at an idle guild is committed immediately; a wave
 	// commits together (see admission.go, which also owns the stale-leaf retry
 	// this used to do inline).
 	welcome, refusal := s.admit(g, req, from)
 	if refusal != "" {
+		if releaseLink != nil {
+			releaseLink()
+		}
 		return json.Marshal(inviteResponse{Error: refusal})
 	}
 	return json.Marshal(inviteResponse{

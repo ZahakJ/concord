@@ -19,6 +19,14 @@ assert(!banned.field, "a ban is not the field's fault");
 const removed = joinFailure("app: invite rejected: you were removed from this guild");
 assert(/removed/.test(removed.title), "removal says removed");
 
+// A DM invite someone else already redeemed: say so, calmly, from the core's
+// string and from humanError's sentence alike. Not the field's fault.
+const used = joinFailure("app: invite rejected: this invite was already used");
+assert(used.title === "This invite was already used." && /new one/.test(used.detail), "a used DM invite says so");
+assert(!used.field, "a used invite is not the field's fault");
+assert(humanError("app: invite rejected: this invite was already used") === "This invite was already used. Ask for a new one.", "humanError maps a used invite");
+assert(joinFailure(humanError("app: invite rejected: this invite was already used")).title === used.title, "mapped used invite");
+
 const bad = joinFailure("bad invite code");
 assert(bad.field && /whole invite code/.test(bad.title), "a malformed code marks the field");
 

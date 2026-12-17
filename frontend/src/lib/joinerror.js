@@ -29,6 +29,15 @@ export function joinFailure(err) {
       field: false,
     };
   }
+  // A DM's "Invite by link" code admits one person; the inviter refuses
+  // everyone after them.
+  if (has("already used")) {
+    return {
+      title: "This invite was already used.",
+      detail: "Ask for a new one.",
+      field: false,
+    };
+  }
   if (has("does not match the guild", "doesn't match the guild it names")) {
     return {
       title: "This invite doesn't match the guild it names.",

@@ -31,6 +31,9 @@ type dmState struct {
 	Hidden  []string            `json:"hidden,omitempty"`
 	Peers   map[string]string   `json:"peers,omitempty"`
 	Pending map[string][]string `json:"pending,omitempty"`
+	// Links: DMs made by "Invite by link", to the account that redeemed the
+	// code ("" while unredeemed).
+	Links map[string]string `json:"links,omitempty"`
 }
 
 // persistDMState snapshots hiddenDMs/dmPeers/pendingDMInvites into the settings
@@ -55,6 +58,12 @@ func (s *Service) persistDMState() {
 			for f := range set {
 				st.Pending[id] = append(st.Pending[id], f)
 			}
+		}
+	}
+	if len(s.linkDMs) > 0 {
+		st.Links = make(map[string]string, len(s.linkDMs))
+		for id, f := range s.linkDMs {
+			st.Links[id] = f
 		}
 	}
 	s.dmInviteMu.Unlock()
@@ -103,6 +112,11 @@ func (s *Service) loadDMState() {
 		}
 		if len(set) > 0 {
 			s.pendingDMInvites[id] = set
+		}
+	}
+	for id, f := range st.Links {
+		if known[id] {
+			s.linkDMs[id] = f
 		}
 	}
 	s.dmInviteMu.Unlock()
@@ -484,8 +498,11 @@ type dmInvite struct {
 // NewDMInvite creates a fresh 2-person DM group owned by this peer and returns
 // a shareable invite code for it — so you can start a direct conversation with
 // someone you DON'T already share a guild with (they paste the code to join, no
-// guild required). The first person to redeem it becomes the other party; more
-// redeemers make it a group DM.
+// guild required). The code is good once: the first account to redeem it
+// becomes the other party, and this device refuses every other account that
+// presents it (linkDMRefusal). It used to add them, which quietly turned the
+// conversation into a group with whoever came across the code. People are
+// still added to a DM on purpose through AddMember or a group DM's own code.
 func (s *Service) NewDMInvite() (string, error) {
 	code, _, err := s.newDMInvite()
 	return code, err
@@ -504,8 +521,91 @@ func (s *Service) newDMInvite() (code, guildID string, err error) {
 		return "", "", err
 	}
 	s.trackGuild(&g)
+	s.dmInviteMu.Lock()
+	s.linkDMs[g.ID] = ""
+	s.dmInviteMu.Unlock()
+	s.persistDMState()
 	code, err = s.InviteCode(g.ID)
 	return code, g.ID, err
+}
+
+// linkDMUsedRefusal answers an account that presents a DM invite code someone
+// else has already redeemed.
+const linkDMUsedRefusal = "this invite was already used"
+
+// linkDMRefusal is the admission gate for a DM made by "Invite by link". The
+// first account to reach it takes the DM, under dmInviteMu so that of two
+// redeemers racing, one takes it and the other is refused; the claim is
+// persisted before the answer. Passed as well: this account's own devices,
+// the account that holds the claim (a retry, a heal, its other device), an
+// account seated already, and one this device invited on purpose
+// (pendingDMInvites, AddMember). Any other account is refused.
+//
+// release hands the claim back when the admission it was taken for fails, so
+// a redeemer whose join broke halfway does not burn the code; it is nil when
+// nothing was taken.
+func (s *Service) linkDMRefusal(guildID, fingerprint string) (refusal string, release func()) {
+	if fingerprint == "" {
+		fingerprint = "?"
+	}
+	if fingerprint == s.id.Fingerprint() {
+		return "", nil
+	}
+	seated := s.guildHasMember(guildID, fingerprint)
+	// Who the group already seats besides us. An unclaimed link DM that seats
+	// another account has been used whatever the claim says: a claim can be
+	// handed back by a failed request while the same account's other request
+	// got in, or lost to a settings write. The seat is the fact; the claim only
+	// orders the race before anyone is seated.
+	var others []string
+	s.mu.RLock()
+	g, known := s.guilds[guildID]
+	var groupID []byte
+	if known {
+		groupID = g.GroupID
+	}
+	s.mu.RUnlock()
+	if known {
+		others, _ = s.dmOtherAccounts(groupID)
+	}
+	s.dmInviteMu.Lock()
+	claim, ok := s.linkDMs[guildID]
+	switch {
+	case !ok || claim == fingerprint || seated || s.pendingDMInvites[guildID][fingerprint]:
+		s.dmInviteMu.Unlock()
+		return "", nil
+	case claim != "" || len(others) > 0:
+		s.dmInviteMu.Unlock()
+		return linkDMUsedRefusal, nil
+	}
+	s.linkDMs[guildID] = fingerprint
+	s.dmInviteMu.Unlock()
+	s.persistDMState()
+	return "", func() {
+		// The same account may be in by another request (its other device,
+		// a retry) that passed as the claimant: the claim stays theirs.
+		if s.guildHasMember(guildID, fingerprint) {
+			return
+		}
+		s.dmInviteMu.Lock()
+		if s.linkDMs[guildID] == fingerprint {
+			s.linkDMs[guildID] = ""
+		}
+		s.dmInviteMu.Unlock()
+		s.persistDMState()
+	}
+}
+
+// openLinkDM lifts the one-use rule from a DM made by "Invite by link": its
+// owner has deliberately shared it with a code of its own (a group DM's).
+func (s *Service) openLinkDM(guildID string) {
+	s.dmInviteMu.Lock()
+	_, ok := s.linkDMs[guildID]
+	delete(s.linkDMs, guildID)
+	s.dmInviteMu.Unlock()
+	if ok {
+		s.persistDMState()
+	}
 }
 
 // groupDMMax bounds a group DM so it stays a small conversation, not a guild.

@@ -112,6 +112,9 @@ const KNOWN = [
   [/identity is locked/i, "",
     "Concord restarted in the background. Enter your passphrase to carry on — nothing was lost."],
   // Joining.
+  // A DM's "Invite by link" code is good for one person.
+  [/invite rejected: this invite was already used/i, "",
+    "This invite was already used. Ask for a new one."],
   [/invite rejected: you are banned/i, "",
     "You can't join this guild. An admin has removed you from it."],
   // The committer turned the join down without saying why. On a current
