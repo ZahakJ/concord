@@ -114,13 +114,13 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `ChronicleLinkCheckedBatch` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkClaim` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkConfirm` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
-| `ChronicleLinkDecline` | `call` |
+| `ChronicleLinkDecline` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkLookPreview` | `call` |
 | `ChronicleLinkMine` | `call` |
 | `ChronicleLinkPick` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkReconsent` | human only: signs, with the account key, that this account is a person from the guild's Discord archive; a person gives that consent on the consent sheet |
 | `ChronicleLinkQueue` | `call` |
-| `ChronicleLinkRemove` | `call` |
+| `ChronicleLinkRemove` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinkSettle` | human only: decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account |
 | `ChronicleLinks` | `call` |
 | `MirrorAuthors` | `call` |

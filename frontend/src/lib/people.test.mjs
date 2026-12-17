@@ -74,6 +74,8 @@ eq(historyLine({ type: "link_remove", signerName: "Avi", targetName: "Malik", at
 eq(disagreeLine([]), "", "agreement says nothing");
 eq(disagreeLine([{ author: 3, name: "deuterium" }]), "The register and the moderation log disagree about deuterium.", "one name");
 eq(disagreeLine([{ author: -1 }, { author: 3, name: "d" }]), "The register and the moderation log disagree about whether members may ask, and d.", "mode and a name");
+eq(disagreeLine([{ author: -2 }]), "The register cannot be read, so every name is held back. Publish it again from this device.", "unreadable");
+eq(disagreeLine([{ author: -3, name: "ab" }, { author: -3, name: "cd" }]), "The register and the moderation log disagree about 2 names the history does not have.", "orphans");
 eq(forkLine({ forked: true, standing: true, seq: 41 }), "Two tables were signed at edition 41. Links show only where both agree until the next edition.", "a fork");
 eq(forkLine({ forked: true, standing: false }), "", "a fork no longer standing says nothing");
 

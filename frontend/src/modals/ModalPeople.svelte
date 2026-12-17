@@ -79,6 +79,7 @@
   const wait = $derived(P.waiting(names));
   const disagree = $derived(P.disagreeLine(view?.disagree));
   const fork = $derived(P.forkLine(view?.fork));
+  const restored = $derived(view?.restored ? `An edition from an older Concord on one of your devices came without the register, at edition ${view.restored}. This device put it back.` : "");
   const row = $derived(open >= 0 ? byAuthor[open] || null : null);
   const sh = $derived(row ? P.sheet(row, locale) : null);
   const nPicked = $derived(Object.values(picked).filter(Boolean).length);
@@ -333,7 +334,7 @@
     {/if}
     {#if actErr}<p class="err" role="alert">{actErr}</p>{/if}
 
-    {#if wait.asks.length || wait.left.length || view.checked || disagree || fork}
+    {#if wait.asks.length || wait.left.length || view.checked || disagree || fork || restored}
       <h4>Waiting for you</h4>
       <ul class="rows" data-testid="people-waiting">
         {#each [...wait.asks, ...wait.left] as r (r.author)}
@@ -348,7 +349,13 @@
       {#if view.checked}
         <button type="button" class="text strong" disabled={busy} onclick={batch} data-testid="people-batch">Link the {view.checked} the mirror checked</button>
       {/if}
-      {#if disagree}<p class="note" data-testid="people-disagree">{disagree}</p>{/if}
+      {#if disagree}
+        <p class="note" data-testid="people-disagree">
+          {disagree}
+          {#if view.disagree?.some((d) => d.author === -2)}<button type="button" class="text strong" disabled={busy} onclick={settle}>Publish it again</button>{/if}
+        </p>
+      {/if}
+      {#if restored}<p class="note" data-testid="people-restored">{restored}</p>{/if}
       {#if fork}
         <p class="note" data-testid="people-fork">
           {fork}

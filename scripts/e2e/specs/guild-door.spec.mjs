@@ -54,7 +54,7 @@ test("the door shuts only when nobody else can admit, and says when it is open i
     await hub(ad, false);
     await both(ad, "door", "desktop");
     await hub(ap, true);
-    await ap.dialog().getByText("People", { exact: true }).first().scrollIntoViewIfNeeded();
+    await ap.dialog().getByText("Membership", { exact: true }).first().scrollIntoViewIfNeeded();
     await both(ap, "door", "phone");
   } else {
     await doorPage(ad, false);
