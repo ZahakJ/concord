@@ -94,7 +94,7 @@ func runChild(env Env, in io.Reader, out io.Writer) error {
 	}
 	// The end (14.1) is watched for the life of the process, not only while
 	// a mirror runs: a child idle after a refused token holds one too.
-	go watchEnd(ctx, svc, s.ended)
+	go watchEnd(ctx, svc, s.stopRunner, s.ended)
 	tok, has, err := storedToken(svc)
 	if err != nil {
 		return err
@@ -190,7 +190,16 @@ type svcCore struct{ svc *app.Service }
 func (c svcCore) SealToken(raw []byte) error { return sealToken(c.svc, raw) }
 func (c svcCore) ForgetToken() error         { return forgetToken(c.svc.BridgeState()) }
 func (c svcCore) TokenHeld() bool            { return tokenHeld(c.svc.BridgeState()) }
+
+// Join joins with the invite, unless this account already holds a guild:
+// a bridge's home serves one guild, and the owner mints an invite on every
+// connect, since his roster may still list a bridge that left at an end.
 func (c svcCore) Join(code, name string) error {
+	for _, g := range c.svc.Guilds() {
+		if g.Kind == "" {
+			return nil
+		}
+	}
 	return joinGuild(context.Background(), c.svc, name, code)
 }
 func (c svcCore) Fingerprint() string { return c.svc.Fingerprint() }

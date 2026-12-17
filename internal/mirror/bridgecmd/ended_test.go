@@ -123,7 +123,7 @@ func TestReconnectTokenSurvivesTheOldEnd(t *testing.T) {
 	if !hasToken(t, w.st) {
 		t.Fatal("the reconnect's token was erased by the old end")
 	}
-	if erased, err := endIfEnded(&fakeWatch{st: w.st, pol: &app.BridgePolicy{State: "off", Seq: 7, OffAt: 1}}, nil); err != nil || !erased || hasToken(t, w.st) {
+	if erased, err := endIfEnded(&fakeWatch{st: w.st, pol: &app.BridgePolicy{State: "off", Seq: 7, OffAt: 1}}, nil, nil); err != nil || !erased || hasToken(t, w.st) {
 		t.Fatalf("a later end did not erase it: %v %v", erased, err)
 	}
 }
@@ -139,7 +139,7 @@ func TestWatchEndErasesEachEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ends := make(chan struct{}, 4)
-	go watchEnd(ctx, w, func() { ends <- struct{}{} })
+	go watchEnd(ctx, w, nil, func() { ends <- struct{}{} })
 	w.set(&app.BridgePolicy{State: "paused", Seq: 2})
 	time.Sleep(100 * time.Millisecond)
 	if len(ends) != 0 || !hasToken(t, w.st) {

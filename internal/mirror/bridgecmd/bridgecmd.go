@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -158,11 +159,20 @@ func runMirror(ctx context.Context, svc *app.Service, dataDir string, tok discor
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var ended atomic.Bool
+	left := make(chan struct{})
+	var leftOnce sync.Once
 	if watch {
-		go watchEnd(rctx, svc, func() { ended.Store(true); cancel() })
+		// Stopped first, then the bridge leaves the guild; the end is
+		// reported once it has, so its word goes out before this exits.
+		go watchEnd(rctx, svc, func() { ended.Store(true); cancel() }, func() { leftOnce.Do(func() { close(left) }) })
 	}
 	err = r.Run(rctx)
 	if ended.Load() {
+		select {
+		case <-left:
+		case <-ctx.Done():
+		case <-time.After(endLeaveWait):
+		}
 		// Erased under the lock that keeps a reconnect's token apart.
 		log.Printf("bridge: the owner ended the mirror; the bot token is erased")
 		return ErrMirrorEnded

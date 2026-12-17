@@ -893,14 +893,12 @@ func (b *Bridge) DiscordHostConnect(guildID, inputJSON string) (HostReply, error
 	if k == nil {
 		return HostReply{}, errHostDown
 	}
-	k.mu.Lock()
-	fpr := k.ready.Fpr
-	k.mu.Unlock()
-	invite := ""
-	if !svc.GuildHasMember(guildID, fpr) {
-		if invite, err = svc.InviteCode(guildID); err != nil {
-			return HostReply{}, err
-		}
+	// An invite on every connect: a bridge that left at an end may still
+	// be on this roster if its word did not arrive, and the child joins
+	// only when it holds no guild.
+	invite, err := svc.InviteCode(guildID)
+	if err != nil {
+		return HostReply{}, err
 	}
 	ev, err := k.ask(b.ctx, hostproto.Request{Op: "keep", Invite: invite})
 	if err != nil {

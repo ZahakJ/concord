@@ -203,3 +203,29 @@ func (s *Service) LeaveForGood(guildID string) error {
 	}
 	return s.deleteGuildLocal(guildID)
 }
+
+// LeaveGuildQuietly leaves a guild as LeaveGuild does, without the "left
+// the guild" line: for a bridge whose mirror the owner ended (DISCORD-BRIDGE
+// 14.1), so it stops being listed as a member, and the guild, now ordinary,
+// gets no line about the mirror's machinery. The member_left frame still
+// goes out, so the owner's device takes the bridge's leaf out.
+func (s *Service) LeaveGuildQuietly(guildID string) error {
+	s.mu.RLock()
+	g, ok := s.guilds[guildID]
+	var groupID []byte
+	isGuild := ok && g.Kind == ""
+	if ok {
+		groupID = g.GroupID
+	}
+	s.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("app: unknown guild %s", guildID)
+	}
+	if !isGuild {
+		return fmt.Errorf("app: %s is not a guild", guildID)
+	}
+	if s.EvictedFrom(guildID) == "" {
+		s.announceLeave(guildID, groupID, "")
+	}
+	return s.deleteGuildLocal(guildID)
+}

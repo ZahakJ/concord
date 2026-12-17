@@ -3,6 +3,7 @@ package bridgecmd
 import (
 	"context"
 	"errors"
+	"log"
 	"strconv"
 	"sync"
 	"time"
@@ -31,6 +32,25 @@ var ErrMirrorEnded = errors.New("the owner ended the mirror; the bot token is er
 
 // secretTokenEdition names the policy edition held when the token was kept.
 const secretTokenEdition = "mirror.token.edition"
+
+// secretEndedEdition names the last end this bridge obeyed. Once ended, the
+// bridge leaves the guild, so a reconnect finds it holding no policy: the
+// token it keeps then is sealed under that end, which it will read again
+// when it rejoins, before the new policy arrives.
+const secretEndedEdition = "mirror.ended.edition"
+
+// leaveFlush is how long the bridge waits after leaving for its word to go
+// out before the app, told "ended", stops this process.
+var leaveFlush = 2 * time.Second
+
+// endLeaveWait bounds how long a stopped mirror waits for the leave.
+const endLeaveWait = 30 * time.Second
+
+// leaver is what the bridge asks of its account at the end: to leave the
+// guild without a line about it.
+type leaver interface {
+	LeaveGuildQuietly(guildID string) error
+}
 
 // endPoll is how often the bridge looks for the end.
 var endPoll = 5 * time.Second
@@ -70,8 +90,15 @@ func sealToken(w policies, raw []byte) error {
 	tokenMu.Lock()
 	defer tokenMu.Unlock()
 	st := w.BridgeState()
+	ed := heldEdition(w)
+	if ed == "" {
+		// Not in the guild: it left at an end, and comes back for a reconnect.
+		if raw, ok, err := st.MirrorSecret(secretEndedEdition); err == nil && ok {
+			ed = string(raw)
+		}
+	}
 	// The edition first: a token is never kept without one.
-	if err := st.SetMirrorSecret(secretTokenEdition, []byte(heldEdition(w))); err != nil {
+	if err := st.SetMirrorSecret(secretTokenEdition, []byte(ed)); err != nil {
 		return err
 	}
 	return st.SetMirrorSecret(mirror.SecretToken, raw)
@@ -115,15 +142,36 @@ func endedForToken(st app.MirrorState, pol *app.BridgePolicy) bool {
 
 // endIfEnded erases the token when a policy naming this bridge ends it,
 // deciding, erasing and telling ended (when set) under one lock, so no
-// token is kept in between. It reports whether it erased.
-func endIfEnded(w policies, ended func()) (bool, error) {
+// token is kept in between. stop (when set) is called first, right after
+// the erase: it stops the running mirror, which would otherwise read the
+// guild gone in the next moment and take the end for a crash. Then the
+// bridge leaves the guild, so it is no longer listed among its members; the
+// rows it copied keep their authors, which the policy, not the membership,
+// decides. It reports whether it erased.
+func endIfEnded(w policies, stop, ended func()) (bool, error) {
 	tokenMu.Lock()
 	defer tokenMu.Unlock()
 	st := w.BridgeState()
 	for _, g := range w.Guilds() {
-		if endedForToken(st, w.MirrorPolicy(g.ID, "discord")) {
+		pol := w.MirrorPolicy(g.ID, "discord")
+		if endedForToken(st, pol) {
 			if err := eraseLocked(st); err != nil {
 				return false, err
+			}
+			if stop != nil {
+				stop()
+			}
+			// A reconnect's token is sealed under this end; without it on
+			// record, the end read again on rejoining would erase that
+			// token, so the bridge stays a member as before.
+			if err := st.SetMirrorSecret(secretEndedEdition, []byte(edition(pol))); err != nil {
+				log.Printf("bridge: noting the end: %v; staying in the guild", err)
+			} else if l, ok := w.(leaver); ok {
+				if err := l.LeaveGuildQuietly(g.ID); err != nil {
+					log.Printf("bridge: leaving the guild at the end: %v", err)
+				} else {
+					time.Sleep(leaveFlush)
+				}
 			}
 			if ended != nil {
 				ended()
@@ -147,7 +195,7 @@ func tokenHeld(st app.MirrorState) bool {
 // the token (a reconnect whose new policy is on its way) is waited out.
 func awaitLive(ctx context.Context, w policies, guild string, pol *app.BridgePolicy) (*app.BridgePolicy, error) {
 	for pol == nil || pol.State == "off" {
-		erased, err := endIfEnded(w, nil)
+		erased, err := endIfEnded(w, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -164,9 +212,10 @@ func awaitLive(ctx context.Context, w policies, guild string, pol *app.BridgePol
 	return pol, nil
 }
 
-// watchEnd looks for the end until ctx ends, and calls ended each time it
-// erases a token: a reconnect keeps a new one, which a later end erases.
-func watchEnd(ctx context.Context, w policies, ended func()) {
+// watchEnd looks for the end until ctx ends, and calls stop and ended each
+// time it erases a token: a reconnect keeps a new one, which a later end
+// erases.
+func watchEnd(ctx context.Context, w policies, stop, ended func()) {
 	t := time.NewTicker(endPoll)
 	defer t.Stop()
 	for {
@@ -175,6 +224,6 @@ func watchEnd(ctx context.Context, w policies, ended func()) {
 			return
 		case <-t.C:
 		}
-		_, _ = endIfEnded(w, ended)
+		_, _ = endIfEnded(w, stop, ended)
 	}
 }
