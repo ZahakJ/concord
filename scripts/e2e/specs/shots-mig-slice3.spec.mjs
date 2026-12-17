@@ -255,6 +255,28 @@ test("shots: the clean row and the two cards", async ({ world, waitFor, shot, st
           await a.page.waitForTimeout(400);
         }
 
+        // No reaction of its own on a brought-over row; Reply stays.
+        if (vp === "desktop") {
+          await row.locator(".body").first().hover();
+          await a.page.waitForTimeout(500);
+          const tools = row.locator(".msg-actions");
+          await pair(a, `reactions-${vp}-${theme}`,
+            `The tools on a mirrored row (${vp}, ${theme}): no reaction of its own, Reply and the menu stay.`,
+            [row.locator(".msg-head > *"), tools], tools, 16);
+          await a.page.mouse.move(2, 2);
+        } else {
+          await a.longPress(row.locator(".body").first());
+          await a.page.waitForTimeout(700);
+          const sheet = a.page.locator(".bs-sheet").last();
+          const top = [sheet.locator(".bs-title"), sheet.locator(".as-quick"), sheet.getByRole("menuitem").first(), sheet.locator("button").filter({ hasText: /^Reply$/ })];
+          await pair(a, `reactions-${vp}-${theme}`,
+            `The long-press sheet of a mirrored row (${vp}, ${theme}): no reaction row; Reply stays.`,
+            top, [sheet.locator(".as-quick"), sheet.locator(".bs-title")], 12);
+          await a.page.keyboard.press("Escape");
+          await a.page.mouse.click(5, 5).catch(() => {});
+          await a.page.waitForTimeout(400);
+        }
+
         await row.locator(".sender").click();
         const sec = a.page.getByTestId("persona-section").first();
         await sec.waitFor({ timeout: 15000 });

@@ -4,6 +4,7 @@ import {
   isMirrored,
   isUnattributed,
   broughtOver,
+  offersReactions,
   authorName,
   authorKey,
   originalTime,
@@ -71,5 +72,13 @@ assert.equal(card.avatar, "", "a portrait that is not a data image is dropped");
 assert.equal(personaCard(mirrored("aa", "Malik", 0, { gone: true })).sub, "Wrote in the old guild. Not a member.");
 assert.doesNotMatch(card.sub, /discord/i, "the card names no other service");
 assert.equal(personaCard(forged), null);
+
+// A brought-over row offers no reaction of its own; a signed one does, and
+// so does the bridge's own unattributed row (it is not brought over).
+assert.equal(offersReactions(malik), false, "a mirrored row offers no reaction");
+assert.equal(offersReactions(mirrored("bb", "Sara", 0, { link: { member: "M", look: true } })), false, "nor one drawn as a member");
+assert.equal(offersReactions(forged), true, "a member's own row does");
+assert.equal(offersReactions(bad), true);
+assert.equal(offersReactions(null), false);
 
 console.log("mirror: ok");

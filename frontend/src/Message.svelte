@@ -46,6 +46,7 @@
   import {
     isMirrored,
     isUnattributed,
+    offersReactions,
     personaCard,
     originalTime,
     UNATTRIBUTED_LABEL,
@@ -290,7 +291,11 @@
   // this, keyed by emoji char).
   let bounced = $state(null);
   let bounceTimer;
+  // A brought-over row offers no reaction of its own (mirror.js).
+  const reactable = $derived(offersReactions(m));
+
   function reactWithBounce(emoji, e) {
+    if (!reactable) return;
     // Reacting is a broadcast: everyone in the channel sees it. Mid-scroll on a
     // phone the 450ms bounce is easy to miss, and a reader who misses it taps
     // again and silently un-reacts. A tick of vibration confirms it landed.
@@ -1345,7 +1350,7 @@
       },
       // A phone sheet has the picker as the "+" at the end of its reaction
       // row; a row saying the same thing below it is the second way in.
-      !S.isMobile && { label: "Add reaction", icon: "smile", onClick: () => (S.pickerTarget = m) },
+      reactable && !S.isMobile && { label: "Add reaction", icon: "smile", onClick: () => (S.pickerTarget = m) },
       { sep: true },
       { label: "Copy text", icon: "copy", onClick: () => copy(copyText, "Copied text") },
       // Copy text takes all of it. On a phone a held finger opens this menu,
@@ -1440,7 +1445,7 @@
       // title that doubles as the message's timestamp (desktop's anchored
       // popover ignores these extras).
       title: menuTitle,
-      quick: { emojis: sheetEmojis, onPick: reactWithBounce, onMore: () => (S.pickerTarget = m) },
+      quick: reactable ? { emojis: sheetEmojis, onPick: reactWithBounce, onMore: () => (S.pickerTarget = m) } : null,
     });
   }
 
@@ -2009,6 +2014,8 @@
           <span class="react-wrap">
             <button
               class="reaction"
+              class:still={!reactable}
+              aria-disabled={!reactable || null}
               class:fresh={!drawnWith.has(emoji)}
               class:mine={fprs.includes(S.identity.fingerprint)}
               aria-label={reactionAria(nm.label, names, remote)}
@@ -2139,13 +2146,15 @@
          the ⋯ menu, which is where a keyboard or a menu-first reader finds
          them. Forward lives in the menu. -->
     <div class="msg-actions" role="toolbar" aria-label="Message actions">
-      {#each quickEmojis as e (e)}
-        <button class="emoji-btn" class:bounce={bounced === e} use:tooltip aria-label="React {e}" onclick={(ev) => reactWithBounce(e, ev)}>{e}</button>
-      {/each}
-      <span class="sep"></span>
-      <button use:tooltip aria-label="Add reaction" onclick={() => (S.pickerTarget = m)}>
-        <Icon name="smile" size={16} />
-      </button>
+      {#if reactable}
+        {#each quickEmojis as e (e)}
+          <button class="emoji-btn" class:bounce={bounced === e} use:tooltip aria-label="React {e}" onclick={(ev) => reactWithBounce(e, ev)}>{e}</button>
+        {/each}
+        <span class="sep"></span>
+        <button use:tooltip aria-label="Add reaction" onclick={() => (S.pickerTarget = m)}>
+          <Icon name="smile" size={16} />
+        </button>
+      {/if}
       <button use:tooltip aria-label="Reply" onclick={() => (S.replyingTo = m)}>
         <Icon name="reply" size={16} />
       </button>
@@ -3060,6 +3069,10 @@
       border-color: var(--text-faint);
       background: var(--bg-3);
     }
+  }
+  /* A brought-over row's counts: read, not pressed. */
+  .reaction.still {
+    cursor: default;
   }
   .reaction:active {
     filter: brightness(1.12);
