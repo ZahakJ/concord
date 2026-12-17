@@ -3,6 +3,7 @@ package bridge
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
 )
@@ -63,6 +64,56 @@ func (b *Bridge) SetBridgeState(guildID, state string) (*appsvc.BridgePolicyView
 		return nil, err
 	}
 	return svc.BridgePolicyFor(guildID, p.Net), nil
+}
+
+// EndView is what ending the mirror did on this computer.
+type EndView struct {
+	Policy *appsvc.BridgePolicyView `json:"policy"`
+	// Here: this computer runs the guild's bridge. Erased: it has erased
+	// its bot token and stopped. A bridge elsewhere, or one that has not
+	// answered yet, erases its token when it reads the ended policy.
+	Here   bool `json:"here"`
+	Erased bool `json:"erased"`
+}
+
+// endWait bounds how long ending waits for this computer's bridge to say
+// it erased its token: it reads the policy by sync, and looks every few
+// seconds.
+var endWait = 30 * time.Second
+
+// EndBridgeMirror ends the guild's mirror (DISCORD-BRIDGE 14.1): the policy's
+// "off" edition, after which every member's client draws the guild as an
+// ordinary one and the bridge erases its token and stops. Owner only, and a
+// person's act: not open to bots.
+func (b *Bridge) EndBridgeMirror(guildID string) (EndView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return EndView{}, err
+	}
+	p, err := svc.EndBridge(guildID, "discord")
+	if err != nil {
+		return EndView{}, err
+	}
+	v := EndView{Policy: svc.BridgePolicyFor(guildID, p.Net)}
+	k := b.host().kid(guildID)
+	if k == nil {
+		return v, nil
+	}
+	v.Here = true
+	deadline := time.Now().Add(endWait)
+wait:
+	for !k.endedHere() && time.Now().Before(deadline) {
+		select {
+		case <-b.ctx.Done():
+			break wait
+		case <-k.done:
+			// Stopped: told "ended" (and stopped for it), or gone.
+			break wait
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	v.Erased = k.endedHere()
+	return v, nil
 }
 
 // ArchiveCursors reads where the guild's archive ends in each Discord

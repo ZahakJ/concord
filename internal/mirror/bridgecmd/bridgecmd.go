@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -88,7 +89,7 @@ func Run(args []string, env Env) error {
 		return errors.New("no bot token here yet: run concord --bridge setup first")
 	}
 	fmt.Fprintf(os.Stderr, "concord bridge %s running in %s\n", svc.Fingerprint(), dataDir)
-	err = runMirror(ctx, svc, dataDir, tok, nil)
+	err = runMirror(ctx, svc, dataDir, tok, nil, true)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -114,9 +115,16 @@ var ErrTokenRefused = errors.New("Discord refused the bot token: it is wrong or 
 
 // runMirror waits for the owner's policy, then mirrors until ctx ends.
 // waiting, when set, is told once the policy is in hand.
-func runMirror(ctx context.Context, svc *app.Service, dataDir string, tok discordnet.Token, waiting func(bool)) error {
+//
+// watch: look for the owner's end here. The app's child watches at its
+// session instead (runChild), for as long as it runs.
+func runMirror(ctx context.Context, svc *app.Service, dataDir string, tok discordnet.Token, waiting func(bool), watch bool) error {
 	guild, pol, err := waitForPolicy(ctx, svc)
 	if err != nil {
+		return err
+	}
+	// Ended (14.1): the token is erased before Discord is asked anything.
+	if pol, err = awaitLive(ctx, svc, guild, pol); err != nil {
 		return err
 	}
 	if waiting != nil {
@@ -147,7 +155,19 @@ func runMirror(ctx context.Context, svc *app.Service, dataDir string, tok discor
 		return err
 	}
 	log.Printf("bridge: mirroring Discord server %s into guild %s (instance %s)", pol.Space, guild, r.Instance())
-	return r.Run(ctx)
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var ended atomic.Bool
+	if watch {
+		go watchEnd(rctx, svc, func() { ended.Store(true); cancel() })
+	}
+	err = r.Run(rctx)
+	if ended.Load() {
+		// Erased under the lock that keeps a reconnect's token apart.
+		log.Printf("bridge: the owner ended the mirror; the bot token is erased")
+		return ErrMirrorEnded
+	}
+	return err
 }
 
 // waitForPolicy waits until a guild's policy names this account as its
@@ -224,7 +244,7 @@ func setup(ctx context.Context, env Env, dataDir, pass, code string) error {
 		return err
 	}
 	defer svc.Close()
-	if err := svc.BridgeState().SetMirrorSecret(mirror.SecretToken, b); err != nil {
+	if err := sealToken(svc, b); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Stored the token of bot %q (ending %s).\n", p.Name, tok.Last4())

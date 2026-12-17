@@ -67,6 +67,7 @@
   import { msOf, rangeLabel, archiveRunStarts } from "./lib/chronicle.js";
   import { authorName } from "./lib/mirror.js";
   import { archiveSpot, linkNoteParts, linkNotes, mergeLinkNotes, seamText } from "./lib/provenance.js";
+  import { mirrorEnded } from "./lib/bridgechip.js";
   import { threadsBySource } from "./lib/threadlinks.js";
   import { entriesFor } from "./lib/outbox.svelte.js";
   import { untrack, tick } from "svelte";
@@ -528,8 +529,12 @@
     const g = activeGuild();
     return g && g.kind !== "dm" ? g.channels?.[0]?.id || "" : "";
   });
+  // Once the owner ended the mirror the guild reads as a plain guild with
+  // its history (DISCORD-BRIDGE 14.1): no seam and no link lines. Each
+  // brought-over row keeps its dotted time.
+  const ended = $derived(mirrorEnded(S.bridge?.policy));
   const feedMessages = $derived(
-    noteChannel && noteChannel === S.activeChannelId && S.chronicle
+    noteChannel && noteChannel === S.activeChannelId && S.chronicle && !ended
       ? mergeLinkNotes(S.messages, linkNotes(S.chronLinks), { reachedStart: S.feedReachedStart })
       : S.messages,
   );
@@ -626,7 +631,7 @@
       // A window opened in the middle of the archive (a jump from the Media
       // tab) has later archived messages below it, read on from here.
       if (S.archiveNewerGap) out.push({ k: "arcgap", t: "arcgap" });
-      out.push({ k: "seam", t: "seam" });
+      if (!ended) out.push({ k: "seam", t: "seam" });
     }
     let lastM = null;
     for (const row of rows) {
@@ -754,7 +759,7 @@
     }
     const it = items[indexAt(Math.max(0, feedEl.scrollTop - headerH))];
     const nano = it?.t === "arc" ? it.row.m.nano : it?.t === "arcday" ? Date.parse(it.day) * 1e6 : 0;
-    const next = nano ? archiveSpot(new Date(nano / 1e6), appLocale()) : "";
+    const next = nano ? archiveSpot(new Date(nano / 1e6), appLocale(), { plain: ended }) : "";
     if (next !== arcSpot) arcSpot = next;
   }
 

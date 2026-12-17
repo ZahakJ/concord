@@ -89,9 +89,12 @@ func runChild(env Env, in io.Reader, out io.Writer) error {
 	fatal := make(chan error, 1)
 	s.run = func(tok discordnet.Token) {
 		s.startRunner(ctx, func(rctx context.Context) error {
-			return runMirror(rctx, svc, dataDir, tok, func(bool) { s.w.send(hostproto.Event{T: "run", State: "running"}) })
+			return runMirror(rctx, svc, dataDir, tok, func(bool) { s.w.send(hostproto.Event{T: "run", State: "running"}) }, false)
 		}, fatal)
 	}
+	// The end (14.1) is watched for the life of the process, not only while
+	// a mirror runs: a child idle after a refused token holds one too.
+	go watchEnd(ctx, svc, s.ended)
 	tok, has, err := storedToken(svc)
 	if err != nil {
 		return err
@@ -177,21 +180,16 @@ func (realDiscord) Rooms(ctx context.Context, tok discordnet.Token, p discordnet
 type childCore interface {
 	SealToken(raw []byte) error
 	ForgetToken() error
+	TokenHeld() bool
 	Join(code, name string) error
 	Fingerprint() string
 }
 
 type svcCore struct{ svc *app.Service }
 
-func (c svcCore) SealToken(raw []byte) error {
-	return c.svc.BridgeState().SetMirrorSecret(mirror.SecretToken, raw)
-}
-func (c svcCore) ForgetToken() error {
-	if d, ok := c.svc.BridgeState().(interface{ DeleteMirrorSecret(string) error }); ok {
-		return d.DeleteMirrorSecret(mirror.SecretToken)
-	}
-	return errors.New("this store cannot erase the token")
-}
+func (c svcCore) SealToken(raw []byte) error { return sealToken(c.svc, raw) }
+func (c svcCore) ForgetToken() error         { return forgetToken(c.svc.BridgeState()) }
+func (c svcCore) TokenHeld() bool            { return tokenHeld(c.svc.BridgeState()) }
 func (c svcCore) Join(code, name string) error {
 	return joinGuild(context.Background(), c.svc, name, code)
 }
@@ -272,7 +270,11 @@ func (s *session) handle(ctx context.Context, req hostproto.Request) hostproto.E
 		if raw == nil && !tok.Valid() {
 			return hostproto.Event{Error: "no-token"}
 		}
-		// A token already sealed (raw nil) is kept as it is.
+		// A token already sealed (raw nil) is kept as it is, if it still is:
+		// the owner's end may have erased it since this session read it.
+		if raw == nil && !s.core.TokenHeld() {
+			return hostproto.Event{Error: "no-token"}
+		}
 		if raw != nil {
 			if err := s.core.SealToken(raw); err != nil {
 				s.note("keep", err)
@@ -330,6 +332,10 @@ func (s *session) startRunner(ctx context.Context, run func(context.Context) err
 		if rctx.Err() != nil {
 			return // replaced or stopped
 		}
+		if errors.Is(err, ErrMirrorEnded) {
+			s.ended()
+			return
+		}
 		s.w.send(hostproto.Event{T: "run", State: "stopped", Error: stopCode(err)})
 		if errors.Is(err, ErrTokenRefused) {
 			// Starting again would be refused again: stay, and wait for
@@ -341,6 +347,19 @@ func (s *session) startRunner(ctx context.Context, run func(context.Context) err
 		default:
 		}
 	}()
+}
+
+// ended: the owner ended the mirror and the token is erased. The runner
+// stops, nothing here may start it again from memory, and the app, told
+// "ended", stops this process.
+func (s *session) ended() {
+	s.stopRunner()
+	s.mu.Lock()
+	s.tok, s.probe = discordnet.Token{}, discordnet.Probe{}
+	clear(s.raw)
+	s.raw = nil
+	s.mu.Unlock()
+	s.w.send(hostproto.Event{T: "run", State: "stopped", Error: "ended"})
 }
 
 func (s *session) stopRunner() {
@@ -355,6 +374,9 @@ func (s *session) stopRunner() {
 func stopCode(err error) string {
 	if errors.Is(err, ErrTokenRefused) {
 		return "token-invalid"
+	}
+	if errors.Is(err, ErrMirrorEnded) {
+		return "ended"
 	}
 	return "unexpected"
 }

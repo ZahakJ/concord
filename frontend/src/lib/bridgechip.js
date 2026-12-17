@@ -37,9 +37,17 @@ function count(n) {
   return Number(n).toLocaleString("en-US");
 }
 
+// mirrorEnded: the owner ended the mirror (docs/DISCORD-BRIDGE.md 14.1).
+// From then on the guild is drawn as a plain guild with its history: no
+// chip, no state line, no seam, no link lines.
+export function mirrorEnded(policy) {
+  return policy?.state === "off";
+}
+
 // chipFor is the chip for a channel, or null when the channel is not
-// mirrored. kind is one of live, bridged, catching, waiting, paused,
-// offline, problem, ended. ownerName names who paused it.
+// mirrored, or no longer is: its room ended, or the whole mirror did (14.1).
+// kind is one of live, bridged, catching, waiting, paused, offline,
+// problem. ownerName names who paused it.
 export function chipFor(policy, status, channelId, nowMs, ownerName = "The owner") {
   const room = roomOf(policy, channelId);
   if (!room) return null;
@@ -52,6 +60,7 @@ export function chipFor(policy, status, channelId, nowMs, ownerName = "The owner
 export function stateLine(policy, status, nowMs, ownerName = "The owner") {
   if (!policy) return null;
   const l = line(policy, { mode: "mirror" }, status, null, nowMs, ownerName);
+  if (!l) return null;
   if (status && (l.kind === "live" || l.kind === "catching" || l.kind === "waiting")) {
     l.synced = `synced ${ago(nowMs - status.at * 1000)} ago`;
   }
@@ -72,24 +81,9 @@ export function catchingUp(status) {
 }
 
 function line(policy, room, status, channelId, nowMs, ownerName) {
-  if (room.mode === "ended") {
-    const until = room.until || 0;
-    return {
-      kind: "ended",
-      label: until ? `Mirror ended ${dayLabel(until)}` : "Mirror ended",
-      tip: until
-        ? `This channel was mirrored from Discord until ${new Date(until * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}.`
-        : "This channel was mirrored from Discord.",
-    };
-  }
-  if (policy.state === "off") {
-    const at = policy.offAt || 0;
-    return {
-      kind: "ended",
-      label: at ? `Mirror ended ${dayLabel(at)}` : "Mirror ended",
-      tip: "The mirror from Discord was stopped. History is kept.",
-    };
-  }
+  // An ended room, or a mirror the owner ended, is an ordinary channel:
+  // nothing to say about a copy that no longer runs.
+  if (room.mode === "ended" || mirrorEnded(policy)) return null;
   // The policy is the owner's word and reaches members directly, so a
   // pause shows at once, before the bridge's own status says so.
   if (policy.state === "paused") {
@@ -198,15 +192,10 @@ function longDay(unixSec, withYear) {
 export function headerLine(policy, status, channelId, nowMs, ownerName = "The owner") {
   const c = chipFor(policy, status, channelId, nowMs, ownerName);
   if (!c) return "";
-  const room = roomOf(policy, channelId);
   switch (c.kind) {
     case "live":
     case "bridged":
       return "";
-    case "ended": {
-      const at = room?.mode === "ended" ? room.until || 0 : policy.offAt || 0;
-      return at ? `Ended on ${longDay(at, true)}.` : "The copy has ended.";
-    }
     case "paused":
       return policy.pausedAt ? `Paused by ${ownerName} on ${longDay(policy.pausedAt, false)}.` : `Paused by ${ownerName}.`;
     case "offline":

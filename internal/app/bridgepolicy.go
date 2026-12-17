@@ -495,6 +495,11 @@ func (s *Service) SetBridgePolicy(guildID string, in BridgePolicyInput) (BridgeP
 		}
 	}
 	key := s.memberAccountKey(guildID, in.Bridge)
+	// The end (DISCORD-BRIDGE 14.1) names the bridge in force even when it
+	// has left the guild: ending must not depend on the bridge.
+	if cur := s.bridgePolicy(guildID, in.Net); len(key) != ed25519.PublicKeySize && in.State == "off" && cur != nil && identity.FingerprintOf(cur.Bridge) == in.Bridge {
+		key = cur.Bridge
+	}
 	if len(key) != ed25519.PublicKeySize {
 		return BridgePolicy{}, fmt.Errorf("app: the bridge must be a member of the guild")
 	}

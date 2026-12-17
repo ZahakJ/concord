@@ -127,6 +127,37 @@ func (s *Service) SetBridgeState(guildID, net, state string) (BridgePolicy, erro
 	})
 }
 
+// EndBridge ends the mirror for good (DISCORD-BRIDGE 14.1): the "off"
+// edition of the policy in force. Every origin dated at or before it stays
+// honoured, so nothing already copied changes; the bridge that reads it
+// erases its token and stops (internal/mirror/bridgecmd). Owner only. It is
+// not undone here: connecting again is the wizard from the start.
+func (s *Service) EndBridge(guildID, net string) (BridgePolicy, error) {
+	if !s.IsGuildOwner(guildID, s.id.Fingerprint()) {
+		return BridgePolicy{}, fmt.Errorf("app: only the guild's owner ends the mirror")
+	}
+	cur := s.bridgePolicy(guildID, net)
+	if cur == nil {
+		return BridgePolicy{}, fmt.Errorf("app: this guild has no bridge")
+	}
+	if cur.State == "off" {
+		return *cur, nil
+	}
+	// A room whose channel was deleted here ends now with the rest, rather
+	// than refuse the end: a mirrored room must name a channel there is.
+	now := time.Now().Unix()
+	rooms := slices.Clone(cur.Rooms)
+	for i, r := range rooms {
+		if (r.Mode == "mirror" || r.Mode == "twoway") && !s.guildHasChannel(guildID, r.Channel) {
+			rooms[i].Mode, rooms[i].Until = "ended", max(now, r.Since, 1)
+		}
+	}
+	return s.SetBridgePolicy(guildID, BridgePolicyInput{
+		Bridge: identity.FingerprintOf(cur.Bridge), Net: cur.Net, Space: cur.Space, SpaceName: cur.SpaceName,
+		State: "off", Rooms: rooms, Skip: cur.Skip, Auto: cur.Auto,
+	})
+}
+
 // SetBridgeAuto sets what happens to a channel made on Discord: "public"
 // adds every one that is not private there by itself, "ask" waits for the
 // owner, "never" offers none. Owner only.

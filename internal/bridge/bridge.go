@@ -6313,6 +6313,8 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.BridgeStatus(argStr(args, 0))
 	case "SetBridgeState":
 		return b.SetBridgeState(argStr(args, 0), argStr(args, 1))
+	case "EndBridgeMirror":
+		return b.EndBridgeMirror(argStr(args, 0))
 	case "ArchiveCursors":
 		return b.ArchiveCursors(argStr(args, 0))
 	case "SetBridgeAuto":

@@ -299,6 +299,23 @@ func (k *hostKid) stop() {
 	}()
 }
 
+// ended stops a child whose mirror the owner ended and takes away its
+// hosted marker. Its directory stays: the keys that keep a reconnect's ids
+// the same are in it, and its token is gone.
+func (k *hostKid) ended() {
+	if err := os.Remove(filepath.Join(k.home, hostedMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("bridge host: %v", err)
+	}
+	k.stop()
+}
+
+// endedHere reports whether the guild's child has said its mirror ended.
+func (k *hostKid) endedHere() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.problem == "ended"
+}
+
 // supervise runs the child, and runs it again when it dies, waiting
 // longer each time it dies young.
 func (k *hostKid) supervise() {
@@ -467,6 +484,12 @@ func (k *hostKid) read(r io.Reader) {
 			k.state = ev.State
 			if ev.State == "stopped" {
 				k.problem = ev.Error
+				if ev.Error == "ended" {
+					// The owner ended the mirror and the child erased its
+					// token (DISCORD-BRIDGE 14.1): it stops, and no unlock
+					// starts it again.
+					go k.ended()
+				}
 			}
 		case "reply":
 			if ch, ok := k.waiters[ev.ID]; ok {

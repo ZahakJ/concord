@@ -160,6 +160,38 @@ func (s *Service) tallyBridge(guildID, channelID string, sender []byte) bool {
 	return false
 }
 
+// tallyHonoured is tallyBridge for a tally received, sent at sent: one the
+// bridge sent before the mirror or its room ended is still kept, so a member
+// whose device first syncs the channel after the end (14.1) draws the same
+// counts and pins as one who was there.
+func (s *Service) tallyHonoured(guildID, channelID string, sender []byte, sent time.Time) bool {
+	if s.tallyBridge(guildID, channelID, sender) {
+		return true
+	}
+	if guildID == "" || s.bridgeExpelled(guildID, sender) {
+		return false
+	}
+	t := sent.UnixMilli()
+	for net := range bridgeNets {
+		p := s.bridgePolicy(guildID, net)
+		if p == nil {
+			continue
+		}
+		// The bridge in force, or a former one for what it sent before it
+		// was replaced, as origins are honoured (originInForce).
+		ok, until := bridgeKey(p, sender)
+		if !ok || (until > 0 && !atOrBefore(t, until)) {
+			continue
+		}
+		r := roomOf(p, channelID)
+		if r == nil || (r.Mode == "ended" && !atOrBefore(t, r.Until)) || (p.State == "off" && !atOrBefore(t, p.OffAt)) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // SendMirrorTally sends a mirrored message's state. sendID makes it safe to
 // repeat.
 func (s *Service) SendMirrorTally(channelID, targetID string, t MirrorTally, sendID string) error {
@@ -195,7 +227,7 @@ func (s *Service) applyTally(m domain.Message) error {
 		return nil
 	}
 	guildID, _ := s.channelGuild(m.ChannelID)
-	if !s.tallyBridge(guildID, m.ChannelID, m.Sender) {
+	if !s.tallyHonoured(guildID, m.ChannelID, m.Sender, m.Sent) {
 		return nil
 	}
 	target, held, err := s.store.MessageByID(m.ReplyTo)

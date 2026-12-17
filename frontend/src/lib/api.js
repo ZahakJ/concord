@@ -875,6 +875,7 @@ export const api = {
   bridgeStatus: (guildID) => call("BridgeStatus", guildID),
   setBridgePolicy: (guildID, policy) => call("SetBridgePolicy", guildID, JSON.stringify(policy)),
   setBridgeState: (guildID, state) => call("SetBridgeState", guildID, state),
+  endBridgeMirror: (guildID) => call("EndBridgeMirror", guildID),
   archiveCursors: (guildID) => call("ArchiveCursors", guildID),
   setBridgeAuto: (guildID, auto) => call("SetBridgeAuto", guildID, auto),
   recheckBridgeRoom: (guildID, channelID, days) => call("RecheckBridgeRoom", guildID, channelID, days),

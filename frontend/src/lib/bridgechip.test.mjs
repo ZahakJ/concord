@@ -2,7 +2,7 @@
 // TestChipStatesFromStatusAge and TestMirrorOnlyComposerReadOnly
 // (docs/DISCORD-BRIDGE.md 13, S5).
 import assert from "node:assert/strict";
-import { chipFor, headerLine, mirrorOnlyNote, stateLine, twoWayNote, OFFLINE_AFTER_MS, rowStateText, mirrorSummary } from "./bridgechip.js";
+import { chipFor, headerLine, mirrorEnded, mirrorOnlyNote, stateLine, twoWayNote, OFFLINE_AFTER_MS, rowStateText, mirrorSummary } from "./bridgechip.js";
 
 const now = Date.UTC(2026, 11, 14, 12, 0, 0);
 const sec = (ms) => Math.floor(ms / 1000);
@@ -70,10 +70,16 @@ assert.equal(c.kind, "paused");
 assert.equal(c.label, "Mirror paused");
 assert.match(c.tip, /^Avicenna paused the mirror on /);
 assert.equal(chipFor(policy(), status(0), "c2", now).kind, "bridged");
-c = chipFor(policy(), status(0), "c3", now);
-assert.equal(c.kind, "ended");
-assert.match(c.label, /^Mirror ended /);
-assert.equal(chipFor(policy({ state: "off", offAt: sec(now) }), status(0), "c1", now).kind, "ended");
+// Ended (DISCORD-BRIDGE 14.1): an ended room, or a mirror the owner
+// ended, is an ordinary channel and says nothing at all.
+assert.equal(chipFor(policy(), status(0), "c3", now), null, "an ended room has no chip");
+for (const ch of ["c1", "c2", "c3", "c4"]) {
+  assert.equal(chipFor(policy({ state: "off", offAt: sec(now) }), status(0), ch, now), null, `${ch} after the end`);
+  assert.equal(chipFor(policy({ state: "off", offAt: sec(now) }), null, ch, now), null, `${ch} after the end, no status`);
+}
+assert.equal(mirrorEnded(policy({ state: "off", offAt: 1 })), true);
+assert.equal(mirrorEnded(policy({ state: "paused" })), false);
+assert.equal(mirrorEnded(null), false);
 
 // TestMirrorOnlyComposerReadOnly
 assert.equal(mirrorOnlyNote(policy(), "c1"), "The conversation is still on Discord. This is a live copy.");
@@ -87,7 +93,8 @@ assert.equal(twoWayNote(policy({ state: "off" }), "c2", "general"), "");
 assert.equal(headerLine(policy(), status(60_000), "c1", now), "", "a live copy says nothing");
 assert.equal(headerLine(policy(), status(2 * 3600_000), "c1", now), "The copy is 2 hours behind.");
 assert.equal(headerLine(policy({ state: "paused", pausedAt: sec(Date.UTC(2026, 11, 14, 9)) }), status(0), "c1", now, "Avicenna"), "Paused by Avicenna on 14 December.");
-assert.equal(headerLine(policy({ state: "off", offAt: sec(Date.UTC(2027, 0, 2, 9)) }), status(0), "c1", now), "Ended on 2 January 2027.");
+assert.equal(headerLine(policy({ state: "off", offAt: sec(Date.UTC(2027, 0, 2, 9)) }), status(0), "c1", now), "", "an ended mirror's header says nothing");
+assert.equal(headerLine(policy(), status(0), "c3", now), "", "nor does an ended room's");
 assert.equal(headerLine(policy(), status(0), "other", now), "", "an unmirrored channel");
 for (const st of [null, status(0, { state: "problem" }), status(0, { state: "waiting" }), status(9 * 3600_000)]) {
   assert.doesNotMatch(headerLine(policy(), st, "c1", now), /discord|mirror/i);
@@ -117,5 +124,6 @@ assert.equal(stateLine(policy({ state: "paused" }), status(0), now).synced, unde
 assert.equal(stateLine(policy({ state: "paused" }), status(0), now).kind, "paused");
 assert.equal(stateLine(policy(), status(OFFLINE_AFTER_MS + 1000), now).kind, "offline");
 assert.equal(stateLine(null, null, now), null);
+assert.equal(stateLine(policy({ state: "off", offAt: 1 }), status(0), now), null, "the owner's line goes with the mirror");
 
 console.log("bridgechip: chip states and the read-only composer agree");

@@ -2280,6 +2280,120 @@ Each question had a recommendation. The owner accepted all eleven on
     as ended. *Decided (owner, 2026-12-13): no automatic end and no nagging;
     add a "Finish the move" flow, with a last notice for Discord, only when
     Benzene gets there.*
+    *Superseded (owner, 2026-12-17): no flow and no notice. Ending is one
+    confirm, and an ended guild looks like any other; see 14.1.*
+
+### 14.1 Ending the mirror: what disappears
+
+The owner, 17 December 2026: once the mirror is detached the guild shows no
+mirror or import interface at all, a plain Concord guild with its history,
+and this must hold before everyone has been invited. Most of this is
+deletion. A blind critique found two blockers in the first draft, a
+reconnect that dropped the old rooms and a token erasure that held on one
+computer only; the code review then found races in the erasure. All are
+fixed below.
+
+**The one action.** On the Discord page, owner only, while the mirror is on
+or paused: a last row, **End the mirror…**, which opens one confirm in its
+place:
+
+> **End the mirror from Benzene?**
+> Its channels become ordinary Concord channels that everyone here can post
+> in. Everything already copied stays, and the old names stay open to
+> claim. Anything not copied yet stays on Discord.
+> The bridge stops and erases its bot token. Nothing changes on Discord;
+> remove the bot there when you like. Mirroring again later means
+> connecting from the start.
+> **[Cancel]** **[End the mirror]**
+
+It calls `EndBridgeMirror`, which signs the policy's existing `off` edition
+(`Service.EndBridge`). It is human only (`internal/bridge/botrpc.go`), and
+`SetBridgeState` still refuses `off`, so no bot on the owner's account ends a
+mirror. The answer says whether this computer's bridge has already erased
+its token, and the page says so. Pause keeps its place and gains a plain
+tooltip: it stops copying for now, and the channels stay a read-only copy.
+
+**What disappears at `off`** (and, for the chip, in a single room whose
+mode is `ended`): the channel header's line (*Ended on…*); the owner's mirror
+line in the channel list; the Discord page's state, channels and settings
+(the owner sees the wizard) and a member's Discord entry in the guild menu;
+in the
+feed, the seam (*Moved here on…*) and the link lines (*Malik wrote here
+as…*); and "From the archive ·" in the jump-to-now control. The composer's
+*live copy* note already went at `off`.
+
+**What stays, and why.**
+
+- The dotted time on a brought-over row. It is the one mark that a row was
+  not signed by the member it is drawn under (MIGRATION-DISCORD 2.18), and
+  a claimed author's rows are drawn with that member's name and picture.
+  Without it an archive row would pass as a signed message.
+- The sentence behind it, and "· from the archive" / "· via the mirror"
+  beside such a row in search and pins, where the time is not dotted. Both
+  are read on demand and are true of the row's history.
+- The old name's card, where a member who arrives later claims the name.
+- "3 on Discord" in a reaction's hover: it says whose counts those are.
+- *Could not be attributed*: after `off` it marks a bridge row dated after
+  the end, which should stand out.
+- Join lines, the bridge's among them: the bridge account stays a member.
+- The People register and the persona-map page (`ModalMigration`): owner
+  tools in settings, not chrome in a channel. A map the bridge proposed
+  before the end is still held (`heldPersonaMap`) and can be applied.
+
+**Nothing is lost.** The core honours every origin dated at or before
+`offAt` (`internal/app/mirror.go`), so mirrored rows keep their authors. A
+tally (Discord's reaction counts and pins) sent before the end is now
+applied by a member who first syncs after it (`tallyHonoured`); before, a
+late member dropped them all. Claims by members not yet invited go on by the
+owner's word, a post, or an invite; only the `bot` basis, the bridge reading
+a code on Discord, ends with the bridge. **Connecting again** keeps every
+room of the ended mirror that is not chosen again as `ended` at `offAt`
+(`StartBridge`), so its rows keep their authors and nothing dated after the
+end is honoured there.
+
+**The token.** The bridge erases it itself, wherever it runs: the app's
+child on this computer or another, or `concord --bridge`. It looks for an
+`off` policy every five seconds for as long as it runs, idle or mirroring,
+and at start before Discord is asked anything; on one it deletes
+`mirror.token` from its sealed store, stops its runner and forgets the
+token it held in memory (`bridgecmd/ended.go`). The store zeroes the page
+(`secure_delete`) and now checkpoints the write-ahead log at once. A token
+kept *after* the end is a reconnect's, since the wizard keeps the new token
+before it signs the new policy; so the policy edition the bridge held when
+it kept the token (signer, seq and nonce) is sealed beside it, and an `off`
+edition erases the token unless it is that very edition. A store only moves
+forward, so another edition is a later one, whoever signed it (a new owner
+counts from his own seq) and whatever two computers' clocks say. Keeping,
+erasing and stopping take one lock, so an end decided against one token
+never erases another kept meanwhile, and a keep of a token the end has
+erased starts nothing. The child then says `ended`; the app stops it and removes its `hosted` marker, so no
+unlock starts it again, and the page says whether this computer's token is
+gone. A child that is down erases the token the next time it starts. The
+child's other keys (the id and persona keys of 4.2 and 3.2) and its
+passphrase are kept: they are not Discord credentials, and with them a
+reconnect derives the same ids. No webhooks exist yet (two-way is S9).
+Ending never depends on the bridge: a room whose channel was deleted ends
+with the rest, and the end names the bridge in force even if it has left
+the guild. Accepted: an app that dies between the child's erasure and its
+own unmarking starts an idle, tokenless child at each unlock until the next
+reconnect or end (a tokenless child must not say `ended`: the wizard's
+fresh child is one); and an off edition re-signed between a reconnect's
+keep and its new policy erases the new token, which fails safe.
+
+**Threat model.** Only the effective owner signs `off`, and a policy is
+taken only from him (1.3); an older edition is refused as stale. A member
+cannot end a mirror or make one look ended. After the end the disk holds no
+Discord credential. It does still hold the bridge account's key, which the
+mirror always trusted to date its own rows: whoever has that directory can
+add rows dated before `offAt` under any old name, marked only by the dotted
+time. The directory sits in the owner's own profile under a passphrase in
+his store, so that attacker already has the owner's account, which signs
+the archive anyway. An owner who distrusts the bridge names it away with
+`Forget` or removes it from the guild, as before.
+
+**Not building it** leaves the owner with pause: a read-only copy, a chip
+in every channel, and a running bot holding a token for a mirror nobody
+wants.
 
 ## 15. Mirrored authors are archive authors (S12) **[security review]**
 

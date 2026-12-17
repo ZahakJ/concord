@@ -557,10 +557,18 @@ func (s *Store) MirrorSecret(name string) ([]byte, bool, error) {
 	return v, true, nil
 }
 
-// DeleteMirrorSecret erases a secret. Absent is not an error.
+// DeleteMirrorSecret erases a secret. Absent is not an error. The page is
+// zeroed (secure_delete), and the write-ahead log, which still holds its
+// sealed copy, is written back and truncated (CheckpointDeletes).
 func (s *Store) DeleteMirrorSecret(name string) error {
-	_, err := s.db.Exec(`DELETE FROM mirror_secrets WHERE name = ?`, name)
-	return err
+	res, err := s.db.Exec(`DELETE FROM mirror_secrets WHERE name = ?`, name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.CheckpointDeletes()
+	}
+	return nil
 }
 
 // MirrorCursor is a room's cursor, "" when none is set.

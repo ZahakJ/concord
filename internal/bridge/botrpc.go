@@ -54,6 +54,7 @@ const (
 	whyPictures = "this device's past profile pictures, which stay with the person at it and are never sent anywhere"
 	whyBots     = "decides which channels bots read, or lets a bot in; that is a person's decision, and a bot on the owner's own account must not be talked into it by a message"
 	whyCustody  = "decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account"
+	whyEnd      = "ends the guild's Discord mirror for good and has its bridge erase the bot token; the owner decides that in person"
 )
 
 // humanOnly are the methods a bot may not call, with the reason.
@@ -69,6 +70,7 @@ var humanOnly = map[string]string{
 	"DiscordHostConnect":   whyDiscord,
 	"DiscordConnectLine":   whyDiscord,
 	"DiscordConnectRemote": whyDiscord,
+	"EndBridgeMirror":      whyEnd,
 	"AgentInvite":          whyAgent,
 	"AgentPending":         whyAgent,
 	"ApproveAgent":         whyAgent,

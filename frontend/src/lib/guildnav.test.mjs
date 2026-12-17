@@ -113,6 +113,11 @@ check("onGuildTrail ignores a plain Events dialog", onGuildTrail({ kind: "events
   const mirrored = { bridge: { policy: { spaceName: "Benzene" } } };
   const memberMirrored = guildGroupsFor(member, mirrored).flatMap((g) => g.items.map((i) => i.kind));
   check("a member sees the mirror's page once there is one", memberMirrored.includes("bridge"));
+  // Ended (DISCORD-BRIDGE 14.1): no mirror to read about.
+  const ended = { bridge: { policy: { spaceName: "Benzene", state: "off", offAt: 1 } } };
+  const memberEnded = guildGroupsFor(member, ended).flatMap((g) => g.items.map((i) => i.kind));
+  check("a member loses the page once the mirror ended", !memberEnded.includes("bridge"));
+  check("the owner's entry no longer says it mirrors", guildField(guildItem("bridge").sub, { isOwner: true }, ended) === "Mirror your Discord server here");
   const memberSub = guildField(guildItem("members").sub, member);
   check(
     "a plain member is not promised the authority to moderate",

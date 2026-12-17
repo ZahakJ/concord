@@ -183,6 +183,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `EditAttachment` | `call` |
 | `EditMessage` | `edit` |
 | `EmptyTrash` | human only: erases data stored on this device; the operator's housekeeping |
+| `EndBridgeMirror` | human only: ends the guild's Discord mirror for good and has its bridge erase the bot token; the owner decides that in person |
 | `EnsureMedia` | `call` |
 | `EstimateChatImport` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `EventICS` | `call` |

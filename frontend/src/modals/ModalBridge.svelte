@@ -1,8 +1,9 @@
 <script>
   // Connections → Discord (docs/DISCORD-BRIDGE.md 9.3, S5). Members read the
-  // mirror's state and channels. The owner also pauses and resumes, answers
-  // for channels made on Discord, and, before there is a bridge, starts one
-  // from the guild's archive: each channel continues after its last message.
+  // mirror's state and channels. The owner also pauses and resumes, ends the
+  // mirror (14.1), answers for channels made on Discord, and, before there is
+  // a bridge, starts one from the guild's archive: each channel continues
+  // after its last message. A mirror the owner ended is drawn as none at all.
   import Modal from "./Modal.svelte";
   import Icon from "../Icon.svelte";
   import { S, activeGuild, flash, memberByFpr, refreshBridge } from "../lib/state.svelte.js";
@@ -16,7 +17,9 @@
 
   const guild = $derived(activeGuild());
   const owner = $derived(!!guild?.isOwner);
-  const policy = $derived(S.bridge?.policy || null);
+  // An ended mirror (state "off") is no mirror here: the owner sees the
+  // wizard, as for a guild that never mirrored, and a member sees nothing.
+  const policy = $derived(S.bridge?.policy && S.bridge.policy.state !== "off" ? S.bridge.policy : null);
   const status = $derived(S.bridge?.status || null);
   let now = $state(Date.now());
   $effect(() => {
@@ -30,7 +33,9 @@
   const ownerName = $derived(owner ? "You" : (policy?.signer && memberByFpr(policy.signer)?.name) || "The owner");
   const head = $derived(policy ? stateLine(policy, status, now, ownerName) : null);
   const channelName = (id) => guild?.channels?.find((c) => c.id === id)?.name || "removed channel";
-  const rooms = $derived(policy?.rooms || []);
+  // The rooms that still mirror: one ended alone, or carried over from an
+  // ended mirror at a reconnect (14.1), is an ordinary channel.
+  const rooms = $derived((policy?.rooms || []).filter((r) => r.mode !== "ended"));
   const bridgeName = $derived(policy ? memberByFpr(policy.bridge)?.name || `····${policy.bridge.slice(-4)}` : "");
   // Made on Discord since, and not yet answered for.
   const fresh = $derived(
@@ -52,6 +57,26 @@
   }
   const setState = (state) =>
     act(() => api.setBridgeState(guild.id, state), state === "paused" ? "Mirror paused" : "Mirror resumed", "Couldn't change the mirror");
+  // End the mirror (14.1): one confirm, in place. The bridge erases its bot
+  // token when it reads the end; the answer says whether this computer's
+  // already has.
+  let ending = $state(false);
+  async function endMirror() {
+    busy = true;
+    try {
+      const r = await api.endBridgeMirror(guild.id);
+      ending = false;
+      await refreshBridge(guild.id);
+      flash(
+        r?.erased ? "Mirror ended. The bot token is erased from this computer." : "Mirror ended. The bridge erases its bot token as soon as it reads this.",
+        "success",
+      );
+    } catch (e) {
+      flash(`Couldn't end the mirror: ${humanError(e)}`, "error");
+    } finally {
+      busy = false;
+    }
+  }
   const setAuto = (auto) => act(() => api.setBridgeAuto(guild.id, auto), "", "Couldn't change it");
   // Re-check this channel (4.5): the bridge reads it again from the time
   // chosen and sets right what changed on Discord while nobody listened.
@@ -165,7 +190,7 @@
         {#if policy.state === "paused"}
           <button class="primary" disabled={busy} onclick={() => setState("on")}><Icon name="play" size={14} /> Resume</button>
         {:else}
-          <button disabled={busy} onclick={() => setState("paused")}><Icon name="pause" size={14} /> Pause</button>
+          <button disabled={busy} title="Stop copying for now. The channels stay a read-only copy until you resume." onclick={() => setState("paused")}><Icon name="pause" size={14} /> Pause</button>
         {/if}
       {/if}
     </div>
@@ -263,6 +288,31 @@
             {#if host.last4}<span class="cap">Ends in {host.last4.replace("…", "")}. Kept by the bridge on this computer.</span>{/if}
           </span>
           <button class="link" onclick={() => (replacing = true)}>Replace</button>
+        </div>
+      {/if}
+      {#if !ending}
+        <div class="setting">
+          <span class="s-text">
+            <span class="s-title">End the mirror</span>
+            <span class="cap">For when the move is over. The channels become ordinary channels here.</span>
+          </span>
+          <button class="link danger" disabled={busy} onclick={() => (ending = true)}>End the mirror…</button>
+        </div>
+      {:else}
+        <div class="ending" data-end-mirror role="group" aria-labelledby="end-mirror-title">
+          <b id="end-mirror-title">End the mirror from {policy.spaceName}?</b>
+          <p class="say">
+            Its channels become ordinary Concord channels that everyone here can post in. Everything already copied stays,
+            and the old names stay open to claim. Anything not copied yet stays on Discord.
+          </p>
+          <p class="say">
+            The bridge stops and erases its bot token. Nothing changes on Discord; remove the bot there when you like.
+            Mirroring again later means connecting from the start.
+          </p>
+          <div class="go">
+            <button disabled={busy} onclick={() => (ending = false)}>Cancel</button>
+            <button class="danger" disabled={busy} onclick={endMirror}>{busy ? "Ending…" : "End the mirror"}</button>
+          </div>
         </div>
       {/if}
     {/if}
@@ -456,6 +506,23 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+  /* Ending: one confirm in place of the row that asked for it. */
+  .ending {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--hairline);
+  }
+  .ending .say {
+    margin: 0;
+    font-size: var(--fs-compact);
+    line-height: 1.5;
+    color: var(--text-muted);
+  }
+  button.link.danger {
+    color: var(--danger, #e5484d);
   }
   /* The re-check line: what it does, which channel, how far back. */
   .recheck {

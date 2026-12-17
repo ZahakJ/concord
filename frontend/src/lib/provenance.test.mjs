@@ -81,6 +81,8 @@ test("the seam and the in-archive control", () => {
   assert.equal(seamText(0), "Moved here");
   assert.equal(archiveSpot(at), "From the archive · March 2021 · Jump to now");
   assert.equal(archiveSpot(new Date(NaN)), "From the archive · Jump to now");
+  assert.equal(archiveSpot(at, "en-GB", { plain: true }), "March 2021 · Jump to now");
+  assert.equal(archiveSpot(new Date(NaN), "en-GB", { plain: true }), "Jump to now");
 });
 
 test("a line is drawn only for a link the core draws", () => {

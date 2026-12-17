@@ -49,6 +49,7 @@ type fakeCore struct {
 
 func (c *fakeCore) SealToken(raw []byte) error   { c.sealed = append([]byte(nil), raw...); return nil }
 func (c *fakeCore) ForgetToken() error           { c.sealed = nil; return nil }
+func (c *fakeCore) TokenHeld() bool              { return c.sealed != nil }
 func (c *fakeCore) Join(code, name string) error { c.joined = code; return nil }
 func (c *fakeCore) Fingerprint() string          { return "ABCD EFGH IJKL MNOP QRST UVWX YZ23 4567" }
 

@@ -109,8 +109,11 @@ export function seamText(created, locale = "en-GB") {
 
 // archiveSpot is the control that returns to the present while the reader
 // is inside the archive: "From the archive · March 2021 · Jump to now".
-export function archiveSpot(d, locale = "en-GB") {
+// plain, once the mirror has ended (DISCORD-BRIDGE 14.1), leaves the archive
+// unnamed: "March 2021 · Jump to now".
+export function archiveSpot(d, locale = "en-GB", { plain = false } = {}) {
   const m = monthText(d, locale);
+  if (plain) return m ? `${m} · Jump to now` : "Jump to now";
   return m ? `From the archive · ${m} · Jump to now` : "From the archive · Jump to now";
 }
 

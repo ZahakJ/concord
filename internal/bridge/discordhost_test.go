@@ -70,6 +70,10 @@ func init() {
 		os.Exit(1)
 	case "refused":
 		os.Exit(hostproto.ExitTokenRefused)
+	case "ended":
+		// It read the owner's end and erased its token (14.1); it stays
+		// until the app closes its stdin.
+		send(hostproto.Event{T: "run", State: "stopped", Error: "ended"})
 	}
 	for sc.Scan() {
 		var req hostproto.Request
@@ -372,5 +376,35 @@ func TestChildExeAfterUpdate(t *testing.T) {
 	}
 	if exe, err := childExe(); err != nil || exe == "" {
 		t.Fatalf("childExe: %q %v", exe, err)
+	}
+}
+
+// A child that says the owner ended its mirror is stopped, not started
+// again, and its hosted marker goes, so no unlock starts it; its directory
+// stays.
+func TestHostStopsEndedChild(t *testing.T) {
+	h, starts := testHost(t, "ended")
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, hostedMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := h.start("g1", home, "pass", nil)
+	select {
+	case <-k.done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the ended child was not stopped")
+	}
+	if !k.endedHere() {
+		t.Fatalf("view: %+v", k.view())
+	}
+	if _, err := os.Stat(filepath.Join(home, hostedMarker)); !os.IsNotExist(err) {
+		t.Fatalf("the hosted marker outlived the end: %v", err)
+	}
+	if _, err := os.Stat(home); err != nil {
+		t.Fatalf("the bridge's directory went with the end: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if startsIn(starts) != 1 {
+		t.Fatalf("an ended bridge was started again: %d starts", startsIn(starts))
 	}
 }

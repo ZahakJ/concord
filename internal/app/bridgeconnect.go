@@ -102,5 +102,31 @@ func (s *Service) StartBridge(guildID string, in BridgeStartInput) (BridgePolicy
 		}
 		pin.Rooms = append(pin.Rooms, room)
 	}
+	// After an end (14.1), every room of the ended mirror that is not chosen
+	// again stays in the policy as ended at the end's time: a room missing
+	// from the policy honours no origin, and its copied rows would be drawn
+	// as the bridge's own.
+	if cur := s.bridgePolicy(guildID, "discord"); cur != nil && cur.State == "off" {
+		for _, r := range cur.Rooms {
+			// A channel chosen again continues where its rows are; in
+			// another channel here, the old one's rows would lose their
+			// authors.
+			if i := slices.IndexFunc(pin.Rooms, func(x BridgeRoom) bool { return x.Remote == r.Remote }); i >= 0 && pin.Rooms[i].Channel != r.Channel {
+				return BridgePolicy{}, fmt.Errorf("app: a chosen Discord channel was mirrored into another channel here before; continue it there")
+			}
+		}
+		for _, r := range cur.Rooms {
+			if slices.ContainsFunc(pin.Rooms, func(x BridgeRoom) bool { return x.Remote == r.Remote || x.Channel == r.Channel }) {
+				continue
+			}
+			if r.Mode != "ended" {
+				r.Mode, r.Until = "ended", max(cur.OffAt, r.Since, 1)
+			}
+			pin.Rooms = append(pin.Rooms, r)
+		}
+		if len(pin.Rooms) > maxBridgeRooms {
+			return BridgePolicy{}, fmt.Errorf("app: with the channels of the ended mirror that is more than %d channels", maxBridgeRooms)
+		}
+	}
 	return s.SetBridgePolicy(guildID, pin)
 }
