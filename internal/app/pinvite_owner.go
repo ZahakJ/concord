@@ -156,8 +156,9 @@ func (s *Service) mintOne(guildID string, sp InviteMintSpec, life time.Duration,
 	if !ok {
 		return InviteOutboxLine{}, errors.New("app: no archived author has that Discord id")
 	}
-	// The register: no invite for a name it closes (MIGRATION-DISCORD 2.18).
-	if v := s.guildLinkView(guildID); s.custodyClosedToAll(v, ix) {
+	// The register: no invite for a retired or offered name (MIGRATION-
+	// DISCORD 2.18). A held one is the owner's to hand out.
+	if v := s.guildLinkView(guildID); s.custodyRefusesInvite(v, ix) {
 		return InviteOutboxLine{}, errClaimHeld
 	}
 	if entry.Bot {

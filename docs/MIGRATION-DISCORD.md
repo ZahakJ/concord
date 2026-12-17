@@ -1101,15 +1101,20 @@ Every client reads it the same way, and every rule is a refusal:
 - a request on a name that is not open is **not stored**, at claim ingest,
   on the member's own client before it signs, and in the pending set when
   the register closed the name after the request arrived; the owner's
-  client never confirms one, and no personal invite is minted for or links
-  such a name. The owner's own consent passes on a held name only: a
+  client never confirms one. A personal invite is the owner handing a name
+  out, so it is refused only for a retired or offered name; holding a name
+  cancels the invites still out for it, switching the mode to `handed`
+  does not. The owner's own consent passes on a held name only: a
   retired or offered one is closed to him too. The re-consent of a link's
   own member passes on any name but a retired one;
 - under a standing fork a name is closed if either edition closes it, and
   the edition that settles the fork keeps the stricter register;
 - a deleted account the table gives no pid reads held on every client;
 - while the guild's owner has changed and the new one has published no
-  table, every name reads closed;
+  table, every name reads closed: a request is refused or hidden, and the
+  new owner's device declines nothing by itself. The window ends with his
+  first edition, which is his act, since a new owner's edition carries the
+  register and the ids but none of the former owner's links;
 - a pid named twice, or by a malformed entry, reads as **held**; a
   register that cannot be read, or names more than 2,048 entries or 64
   offers, holds **every** name, and costs the table nothing else: its links
@@ -1224,7 +1229,12 @@ of four waits for one of its pieces to be withdrawn. Once the link rests on
 the bound consent, the member's device withdraws, with the member's own
 unlinks, which every build honours, every pid-less consent of that name and
 portrait it ever signed: the pieces the table carries and the claims in its
-own log that the table does not. From then the owner cannot move that consent to a twin, on any
+own log that the table does not. One consequence is intended: a member
+linked to two names with one name and picture (two "Deleted User" twins)
+signed one kind of consent that fits both. Binding the first withdraws
+that consent everywhere, so the second twin's link, still unbound, ends
+with it; the member asks for the second name again and is bound to it by
+its own pid. From then the owner cannot move that consent to a twin, on any
 build: the unbound piece is dead everywhere, and the bound one names its
 pid. Old builds draw the link from the new v1 signature, as for any v2
 claim.
@@ -1242,7 +1252,9 @@ publish no edition at all once the author map was located.
 register. His current device, taking such an edition of his own account
 after one that had a register, publishes the register again (the stricter
 of the two, if the older device's edition somehow had one) and People says
-so.
+so. The pending restore is kept until it has run, so a restart in between
+loses nothing. A merged register that would name more than 2,048 names
+keeps the first 2,048 and switches to `handed`, so the rest read held.
 
 **Bots.** Every owner act on the register and the links is closed to bots,
 **Decline** and **Unlink** included.

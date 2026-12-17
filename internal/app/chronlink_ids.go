@@ -307,16 +307,36 @@ func (s *Service) fillIDs(guildID string, next *linkTable, m chronicleManifest, 
 	// Bots, deleted accounts and twins first: when a large history gets
 	// only as many new ids as fit, these are the names whose consent most
 	// needs a pid, and the ones the register holds by default (review 11).
-	looks := map[string]int{}
+	// Nothing new: no edition-time cost (re-review N3).
+	if len(adds) == 0 {
+		return
+	}
+	// Twins: portraits hashed only within a group of one name.
+	byName := map[string][]int{}
 	for i := 0; i < n; i++ {
-		h := portraitHash(m.Authors[i].Avatar)
-		looks[m.Authors[i].Name+"\x00"+string(h[:])]++
+		byName[m.Authors[i].Name] = append(byName[m.Authors[i].Name], i)
+	}
+	twin := map[int]bool{}
+	for _, ix := range byName {
+		if len(ix) < 2 {
+			continue
+		}
+		seen := map[[32]byte][]int{}
+		for _, i := range ix {
+			h := portraitHash(m.Authors[i].Avatar)
+			seen[h] = append(seen[h], i)
+		}
+		for _, same := range seen {
+			if len(same) > 1 {
+				for _, i := range same {
+					twin[i] = true
+				}
+			}
+		}
 	}
 	first := func(i int) bool {
-		a := m.Authors[i]
-		h := portraitHash(a.Avatar)
 		e, _ := amap.author(i)
-		return e.Bot || deletedUserRe.MatchString(a.Name) || looks[a.Name+"\x00"+string(h[:])] > 1
+		return e.Bot || deletedUserRe.MatchString(m.Authors[i].Name) || twin[i]
 	}
 	sort.SliceStable(adds, func(x, y int) bool { return first(adds[x].id.Author) && !first(adds[y].id.Author) })
 	for _, a := range adds {
