@@ -77,6 +77,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `BootID` | `call` |
 | `BridgePolicy` | `call` |
 | `BridgeStatus` | `call` |
+| `MoveRecord` | `call` |
 | `BrowseDir` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CallIceServers` | human only: issues a token or ticket for the local shell |
 | `CallRelayFor` | human only: issues a token or ticket for the local shell |

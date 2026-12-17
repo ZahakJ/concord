@@ -51,6 +51,8 @@ type Service struct {
 	// statIx counts each archived author's messages for the cards
 	// (chronstats.go).
 	statIx chronicleStatsIndex
+	// moveMemo keeps the move record's passed origin checks (moverecord.go).
+	moveMemo originMemo
 	// chunkIx is which archive pages each guild's manifests name
 	// (guildNamesChunk).
 	chunkIx chronicleChunkIndex

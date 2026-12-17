@@ -116,6 +116,17 @@ wait:
 	return v, nil
 }
 
+// MoveRecord is the mirror's record for the guild's admins (DISCORD-BRIDGE
+// 14.2): its dates, the messages it brought over per channel, who is who,
+// and name changes. The owner and members with Manage guild.
+func (b *Bridge) MoveRecord(guildID string) (appsvc.MoveRecordView, error) {
+	svc, err := b.service()
+	if err != nil {
+		return appsvc.MoveRecordView{}, err
+	}
+	return svc.MoveRecord(guildID)
+}
+
 // ArchiveCursors reads where the guild's archive ends in each Discord
 // channel, for the mirror to start after. Owner only.
 func (b *Bridge) ArchiveCursors(guildID string) ([]appsvc.ArchiveCursor, error) {

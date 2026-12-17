@@ -117,7 +117,13 @@ check("onGuildTrail ignores a plain Events dialog", onGuildTrail({ kind: "events
   const ended = { bridge: { policy: { spaceName: "Benzene", state: "off", offAt: 1 } } };
   const memberEnded = guildGroupsFor(member, ended).flatMap((g) => g.items.map((i) => i.kind));
   check("a member loses the page once the mirror ended", !memberEnded.includes("bridge"));
-  check("the owner's entry no longer says it mirrors", guildField(guildItem("bridge").sub, { isOwner: true }, ended) === "Mirror your Discord server here");
+  check("the owner's entry no longer says it mirrors", guildField(guildItem("bridge").sub, { isOwner: true }, ended) === "The move from Benzene");
+  // The move record (14.2): a Manage guild admin keeps the page after the end.
+  const admin = { ...member, myPerms: 1 << 3 };
+  const adminEnded = guildGroupsFor(admin, ended).flatMap((g) => g.items.map((i) => i.kind));
+  check("a Manage guild admin keeps the page after the end", adminEnded.includes("bridge"));
+  check("the admin's entry names the move", guildField(guildItem("bridge").sub, admin, ended) === "The move from Benzene");
+  check("an owner who never mirrored is offered the wizard", guildField(guildItem("bridge").sub, { isOwner: true }, {}) === "Mirror your Discord server here");
   const memberSub = guildField(guildItem("members").sub, member);
   check(
     "a plain member is not promised the authority to moderate",

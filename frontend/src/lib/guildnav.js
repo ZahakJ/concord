@@ -26,6 +26,7 @@
 import { PERM, has } from "./perms.js";
 import { plural } from "./plural.js";
 import { mirrorEnded } from "./bridgechip.js";
+import { moveRecordAdmin } from "./moverecord.js";
 
 const canRoles = (g) => !!g && (g.isOwner || has(g.myPerms || 0, PERM.MANAGE_ROLES));
 const canModerate = (g) =>
@@ -223,8 +224,15 @@ export const GUILD_GROUPS = [
         icon: "globe",
         // A mirror the owner ended (14.1) is no mirror: members lose the
         // entry, and the owner's reads as for a guild that never mirrored.
-        sub: (g, S) => (S?.bridge?.policy && !mirrorEnded(S.bridge.policy) ? `Mirroring ${S.bridge.policy.spaceName}` : "Mirror your Discord server here"),
-        gate: (g, S) => !!g?.isOwner || (!!S?.bridge?.policy && !mirrorEnded(S.bridge.policy)),
+        // A Manage guild admin keeps it after the end, for the move record
+        // (14.2), and the owner's says so too.
+        sub: (g, S) =>
+          S?.bridge?.policy && !mirrorEnded(S.bridge.policy)
+            ? `Mirroring ${S.bridge.policy.spaceName}`
+            : S?.bridge?.policy && moveRecordAdmin(g)
+              ? `The move from ${S.bridge.policy.spaceName}`
+              : "Mirror your Discord server here",
+        gate: (g, S) => !!g?.isOwner || (!!S?.bridge?.policy && (!mirrorEnded(S.bridge.policy) || moveRecordAdmin(g))),
       },
       {
         // Not gated, on the same reasoning as the moderation log. A retention

@@ -1523,6 +1523,9 @@ func (s *Store) DeleteGuild(guildID string) error {
 	if _, err := tx.Exec(`DELETE FROM bridge_personas WHERE guild_id = ?`, guildID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM bridge_persona_names WHERE guild_id = ?`, guildID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM bridge_policy_seqs WHERE guild_id = ?`, guildID); err != nil {
 		return err
 	}

@@ -760,6 +760,9 @@ func (s *Service) ingestPersona(guildID string, raw []byte, now time.Time) (bool
 		GuildID: guildID, Net: p.Net, PID: p.Pid, Seq: p.Seq, Signer: by,
 		Raw: raw, DG: digestRaw(raw), At: now.Unix(),
 	})
+	if ok && held && !former && bytes.Equal(cur.Signer, by) {
+		s.notePersonaRename(guildID, cur.Raw, by, p, now)
+	}
 	if ok {
 		// A persona's bot flag is part of what a link view honours
 		// (linkbots.go), and its name of what the name guard folds: both

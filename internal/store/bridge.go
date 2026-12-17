@@ -124,6 +124,15 @@ CREATE TABLE IF NOT EXISTS mirror_state (
   PRIMARY KEY (guild, net, mid)
 );
 CREATE INDEX IF NOT EXISTS idx_mirror_state_pinned ON mirror_state(guild, net, room, pinned);
+CREATE TABLE IF NOT EXISTS bridge_persona_names (
+  guild_id TEXT NOT NULL,
+  net      TEXT NOT NULL,
+  pid      TEXT NOT NULL,
+  old      TEXT NOT NULL,
+  new      TEXT NOT NULL,
+  at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bridge_persona_names ON bridge_persona_names(guild_id, at);
 CREATE TABLE IF NOT EXISTS message_tallies (
   id   TEXT PRIMARY KEY,
   t    INTEGER NOT NULL,
@@ -960,4 +969,95 @@ func (s *Store) MirrorPinnedInRoom(guild, net, room string) ([]string, error) {
 func (s *Store) PruneMirrorState(cutoff int64) error {
 	_, err := s.db.Exec(`DELETE FROM mirror_state WHERE at < ? AND pinned = 0`, cutoff)
 	return err
+}
+
+// OriginRow is one held message that carries an origin, as the move record
+// reads it (DISCORD-BRIDGE 14.2): the row's identity, which checkOrigin binds
+// the origin to, and the origin opened.
+type OriginRow struct {
+	ID, ChannelID string
+	Sender        []byte
+	Sent          int64 // unix nanoseconds
+	Origin        []byte
+}
+
+// OriginRows calls fn for every live message in channelIDs that carries an
+// origin, oldest first. A row whose origin does not open is left out. fn must
+// not use the store: the query is open while it runs.
+func (s *Store) OriginRows(channelIDs []string, fn func(OriginRow)) error {
+	for len(channelIDs) > 0 {
+		n := min(len(channelIDs), 200)
+		batch := channelIDs[:n]
+		channelIDs = channelIDs[n:]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := s.db.Query(`SELECT m.id, m.channel_id, m.sender, m.sent, o.enc
+			FROM messages m JOIN message_origins o ON o.id = m.id
+			WHERE m.deleted = 0 AND m.channel_id IN (?`+strings.Repeat(",?", len(batch)-1)+`)
+			ORDER BY m.sent, m.id`, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var r OriginRow
+			var enc []byte
+			if err := rows.Scan(&r.ID, &r.ChannelID, &r.Sender, &r.Sent, &enc); err != nil {
+				rows.Close()
+				return err
+			}
+			raw, err := s.openBlob(enc)
+			if err != nil {
+				continue
+			}
+			r.Origin = raw
+			fn(r)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PersonaRename is one rename this device saw: a persona record replaced by
+// one with another name (DISCORD-BRIDGE 14.2). Local only; never sent.
+type PersonaRename struct {
+	Net, PID, Old, New string
+	At                 int64 // unix seconds this device saw it
+}
+
+// MaxPersonaRenames bounds a guild's notes; the oldest go first.
+const MaxPersonaRenames = 4096
+
+// NotePersonaRename keeps one rename, dropping the guild's oldest beyond
+// MaxPersonaRenames.
+func (s *Store) NotePersonaRename(guildID string, r PersonaRename) error {
+	if _, err := s.db.Exec(`INSERT INTO bridge_persona_names (guild_id, net, pid, old, new, at) VALUES (?, ?, ?, ?, ?, ?)`,
+		guildID, r.Net, r.PID, r.Old, r.New, r.At); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM bridge_persona_names WHERE guild_id = ? AND rowid NOT IN
+		(SELECT rowid FROM bridge_persona_names WHERE guild_id = ? ORDER BY at DESC, rowid DESC LIMIT ?)`,
+		guildID, guildID, MaxPersonaRenames)
+	return err
+}
+
+// PersonaRenames is the guild's renames, oldest first.
+func (s *Store) PersonaRenames(guildID string) ([]PersonaRename, error) {
+	rows, err := s.db.Query(`SELECT net, pid, old, new, at FROM bridge_persona_names WHERE guild_id = ? ORDER BY at, rowid`, guildID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PersonaRename
+	for rows.Next() {
+		var r PersonaRename
+		if err := rows.Scan(&r.Net, &r.PID, &r.Old, &r.New, &r.At); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

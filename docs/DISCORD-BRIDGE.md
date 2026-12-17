@@ -2316,7 +2316,7 @@ tooltip: it stops copying for now, and the channels stay a read-only copy.
 **What disappears at `off`** (and, for the chip, in a single room whose
 mode is `ended`): the channel header's line (*Ended on…*); the owner's mirror
 line in the channel list; the Discord page's state, channels and settings
-(the owner sees the wizard) and a member's Discord entry in the guild menu;
+(the owner sees the wizard, and the move record of 14.2 under it) and a member's Discord entry in the guild menu;
 in the
 feed, the seam (*Moved here on…*) and the link lines (*Malik wrote here
 as…*); and "From the archive ·" in the jump-to-now control. The composer's
@@ -2394,6 +2394,104 @@ the archive anyway. An owner who distrusts the bridge names it away with
 **Not building it** leaves the owner with pause: a read-only copy, a chip
 in every channel, and a running bot holding a token for a mirror nobody
 wants.
+
+### 14.2 The move record
+
+The owner, 17 December 2026: after the mirror is ended the guild's admins
+should still have its history and who is who, and when names change. Today
+the end takes the Discord page away from everyone but the owner, who sees the
+wizard; People (MIGRATION-DISCORD 2.18) is his alone and is a page of acts;
+and a rename on Discord replaces the persona record, so the old name is
+gone from every row the moment the new one arrives.
+
+**Prior art.** An audit log of a chat service keeps renames and joins for
+its admins; a bridge's admin room reports what it relayed. Both live on a
+server that keeps them. Here each device keeps what it saw.
+
+**What it is.** A section at the foot of the Discord page, **Move record**,
+read-only, while the mirror is on or paused and after it ends. Four parts,
+in plain lines:
+
+- *Started 13 December 2026 · paused 14 December · ended 2 January 2027*:
+  the least `since` of every room, ended ones included (a reconnect keeps
+  an old room's), `pausedAt` while paused, `offAt`. Earlier pauses are not
+  kept by the policy and are not shown.
+- **Channels**: each room the viewer can see, ended ones included, with the
+  messages this device holds that the mirror brought over and are still
+  honoured (`checkOrigin`, `originInForce`, and the bridge not removed: the
+  rule rows are drawn by), and the first and last date. The line says *on
+  this device*.
+- **Who is who**: every link the rows draw (`linkDrawn`), in the order
+  they were confirmed: *Malikovnikov's Rule is **Malik** · 13 Dec*. Then
+  *312 names not linked to a member*: the history's names (the archive's
+  and the mirror authors of the table) and the personas with honoured rows
+  that the table has not taken in yet, that the rows do not draw as a
+  member, bots and webhooks left out; the twenty with the most mirrored
+  messages are named. A name in the table opens its existing card.
+- **Name changes**: for a persona the table maps to an archive author whose
+  export name differs from the persona's current name, *Malikovnikov's
+  Rule, now Malik R.*, which the cards already draw (`Name`, `Remote`).
+  And from this build on, every device notes, when a persona record
+  replaces one with another name, the old name, the new one and when it
+  saw the change, in its own store (`bridge_persona_names`, at most 4,096
+  per guild, oldest dropped). Both names were drawn on every row in turn;
+  the note only keeps the order. *Malik R., then Malik 18 December*, with
+  *after **Malik** was linked* when it came after the link. Bots and
+  webhooks are left out. Names the origins carry are not used: the bridge
+  stamps the name it reads at fetch time, so a catch-up row carries
+  today's name on an old date.
+
+**Who sees it.** The owner and members with Manage guild, checked in the
+core (`hasPerm`). After the end such a member keeps the Discord entry in the
+guild menu (*The move from Benzene*) and the page shows only the record:
+no wizard, no state, no token, no new channels. The owner sees the wizard
+and the record under it; his menu entry reads *The move from Benzene* too.
+`MoveRecord` is open to bots on an admin's account, as `BridgeStatus` is: it
+reads nothing a member's client does not. Every fact in it is one every member's client
+already draws on rows and cards: the policy, the origins, the personas and
+the signed link table, including how a link was made. Nothing is new to
+them, only gathered. It does not show what People keeps to the owner:
+requests and who asked, held names, the register, the author map's counts.
+The owner has **People** for those and for every act.
+
+**Computed locally.** One core read, `MoveRecord(guildID)`, over what the
+device holds; nothing is published and nothing replicates. The rows are read
+again at each call, so a deleted or expired row drops out; only a passed
+origin check is remembered in memory, by message id and the origin's bytes,
+and a failed one is checked again. The policy and the link table are
+applied at each read, so an end or a new link shows at once.
+
+**Review** (one pass, on the diff): no blocker. Taken: the memo keeps only
+net, pid and time, is rebuilt from each call's rows, and binds the row's time
+too; a thread is counted only when the viewer sees it; a rename is noted only
+when the same bridge key replaces its own record. Accepted: a former
+bridge's untabled names are counted per channel but not listed; bot-kind
+names the register holds are left out of the unclaimed list, which shows
+only an omission, as the cards already do.
+
+**Names only.** No Discord user id, no persona id, no message id leaves the
+core; a name is keyed by its archive author index, which the cards already
+use, or by nothing.
+
+**Cost.** One origin check is about 50 µs: a mirror of 50,000 rows is
+about 2.5 s on a desktop the first time the section opens in a run, and
+several times that on a phone, then only new rows. It runs off the page's
+first draw; the section says *Counting…* meanwhile. The rename note is one
+row per rename.
+
+**Alternatives.** A record the owner signs and publishes would let a new
+device show it at once, and is a new replicated record to review, kept
+in step with data members already hold: lost. Putting the parts on People
+would keep them from Manage guild admins and mix reading with acts: lost.
+Dating renames by the origins: wrong dates, as above. **Not building it**
+leaves an admin to scroll channels for counts, and renames unrecorded.
+
+**Critique** (blind, one pass): survives with changes. Taken: renames from
+the persona records a device saw instead of origin names (old names were
+never drawn from origins, and their dates are fetch dates); no cached
+failures and rows re-read each call; the page for an admin after the end;
+bots out of name changes; unclaimed defined; per-run cost; least `since`
+over all rooms; only channels the viewer sees; prior art.
 
 ## 15. Mirrored authors are archive authors (S12) **[security review]**
 

@@ -11,6 +11,8 @@
   import { humanError } from "../lib/errors.js";
   import { chipFor, stateLine, ago, rowStateText, mirrorSummary } from "../lib/bridgechip.js";
   import BridgeWizard from "./BridgeWizard.svelte";
+  import MoveRecord from "./MoveRecord.svelte";
+  import { moveRecordAdmin } from "../lib/moverecord.js";
   import Select from "../Select.svelte";
 
   let { onClose } = $props();
@@ -21,6 +23,11 @@
   // wizard, as for a guild that never mirrored, and a member sees nothing.
   const policy = $derived(S.bridge?.policy && S.bridge.policy.state !== "off" ? S.bridge.policy : null);
   const status = $derived(S.bridge?.status || null);
+  // The move record (14.2): the owner and Manage guild, under the page while
+  // the mirror runs and after it ends. An admin who is not the owner sees
+  // only the record once it has ended.
+  const admin = $derived(moveRecordAdmin(guild));
+  const mirrored = $derived(!!S.bridge?.policy);
   let now = $state(Date.now());
   $effect(() => {
     const t = setInterval(() => (now = Date.now()), 15_000);
@@ -169,7 +176,7 @@
   }
 </script>
 
-<Modal title="Discord" size={owner && !policy ? "m" : "l"} {onClose}>
+<Modal title="Discord" size={owner && !policy && !mirrored ? "m" : "l"} {onClose}>
   {#if policy}
     <div class="head">
       <span class="tile" aria-hidden="true">
@@ -316,10 +323,15 @@
         </div>
       {/if}
     {/if}
+  {:else if !owner && admin && mirrored}
+    <p class="muted small">The mirror from {S.bridge.policy.spaceName} has ended. Its channels are ordinary channels here.</p>
   {:else if !owner}
     <p class="muted small">This guild doesn't mirror a Discord server.</p>
   {:else}
     <BridgeWizard {guild} />
+  {/if}
+  {#if admin && mirrored}
+    <MoveRecord {guild} />
   {/if}
 </Modal>
 
