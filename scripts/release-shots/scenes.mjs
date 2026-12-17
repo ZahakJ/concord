@@ -1576,6 +1576,137 @@ export const SCENES = [
       }
     },
   },
+  // ---- 0.69.23 --------------------------------------------------------------
+  {
+    version: "0.69.23",
+    name: "dashboard-grid",
+    async run(k) {
+      // Northwind's render-farm channel as a dashboard: Maya's render farm reports its
+      // numbers with PanelPush, and the grid draws them as live tiles.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Northwind", members: [maya, tomas], channels: ["render-farm"] });
+      const ch = g.channels["render-farm"];
+      await maya.rpc("SetChannelView", g.id, ch, "dashboard");
+      const now = Math.floor(Date.now() / 1000);
+      const wave = (n, base, amp, seed) => Array.from({ length: n }, (_, i) => Math.round((base + amp * Math.sin((i + seed) / 5.3) + (amp / 3) * Math.sin((i * seed) / 2.1)) * 10) / 10);
+      const W = (id, t, title, src, more = {}) => ({ id, t, title, src, ...more });
+      const panel = async (title, widgets) => {
+        const pid = await maya.rpc("PanelCreate", ch, title);
+        await maya.rpc("PanelConfigure", ch, pid, JSON.stringify({ title, writers: [], widgets }));
+        return pid;
+      };
+      const push = (pid, slot, kind, data) => maya.rpc("PanelPush", ch, pid, slot, kind, JSON.stringify(data));
+      const farm = await panel("Render farm", [
+        W("frames", "num", "Frames today", [0, 16], { dec: 0 }),
+        W("queue", "num", "Jobs waiting", [0, 17], { dec: 0, th: [20, 40] }),
+        W("gpu", "gauge", "GPU", [0, 18], { unit: "%", min: 0, max: 100, th: [85, 95] }),
+        W("disk", "gauge", "Scratch disk", [0, 19], { unit: "%", min: 0, max: 100, th: [75, 90] }),
+      ]);
+      const upload = await panel("Delivery", [
+        W("rate", "series", "Upload to the lab", [0, 16], { unit: "MB/s", dec: 1, min: 0, span: 6 }),
+        W("reels", "table", "Reels", [0, 17], { cols: ["Reel", "State", "Size"], span: 6 }),
+      ]);
+      await push(farm, 16, "num", { v: 18432, s: "reel 4 since 09:10" });
+      await push(farm, 17, "num", { v: 27 });
+      await push(farm, 18, "gauge", { v: 78 });
+      await push(farm, 19, "gauge", { v: 81 });
+      await push(upload, 16, "series", { t0: now - 59 * 15, dt: 15, v: wave(60, 42, 9, 5) });
+      await push(upload, 17, "table", { rows: [["Reel 1", "ok", "212 GB"], ["Reel 2", "ok", "198 GB"], ["Reel 3", "warn", "240 GB"], ["Reel 4", "bad", "rendering"]] });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 820 }, quiet: [g.id] });
+        await m.openChannel("render-farm", "Northwind");
+        const dash = m.page.getByTestId("dashboard");
+        await dash.getByTestId("widget-panel").first().waitFor();
+        const x = m.page.getByRole("button", { name: "Close the inspector" });
+        if (await x.count()) await x.click();
+        await k.waitFor(async () => (await dash.getByTestId("widget").count()) === 6, { message: "every widget drawn" });
+        const panels = dash.getByTestId("widget-panel");
+        const a = await panels.first().boundingBox();
+        const b = await panels.last().boundingBox();
+        const left = Math.min(a.x, b.x), right = Math.max(a.x + a.width, b.x + b.width);
+        await k.capture(m, "dashboard-grid", { x: left - 16, y: a.y - 12, width: right - left + 32, height: b.y + b.height - a.y + 24 }, { settle: 900 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.23",
+    name: "people-sheet",
+    async run(k) {
+      // Maya brought the book club's history over. Tomás and Jonas both ask
+      // to be linked to Kofi; People shows the name's sheet with both
+      // requests, for her to link one and decline the other.
+      const [maya, tomas, jonas] = await k.cast(["maya", "tomas", "jonas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas, jonas] });
+      const dir = path.join(k.world.dir, "export");
+      writeExport(dir);
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { includeReactions: true, includeEmoji: true, includeImages: true });
+      await k.waitFor(async () => {
+        const s = await maya.rpc("ChronicleImportStatus", job);
+        if (s.error) throw Object.assign(new Error(s.error), { fatal: true });
+        return !s.running && s.phase !== "scanning";
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      for (const p of [tomas, jonas]) await k.waitFor(async () => (await p.rpc("ChronicleInfo", g.id))?.id, { timeout: 90000, message: "the archive" });
+      const chron = await maya.rpc("ChronicleInfo", g.id);
+      const authors = await maya.rpc("ChronicleAuthors", g.id, "", 50);
+      const kofi = authors.find((a) => a.name === "Kofi").index;
+      await tomas.rpc("ChronicleLinkClaim", g.id, chron.id, kofi, "");
+      await jonas.rpc("ChronicleLinkClaim", g.id, chron.id, kofi, "");
+      await k.waitFor(async () => ((await maya.rpc("ChronicleLinkQueue", g.id)) || []).length === 2, { timeout: 60000, message: "both requests" });
+      for (const theme of k.THEMES) {
+        const m = await k.open(maya, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        await m.page.locator("[data-place-head]").getByRole("button", { name: "Guild settings" }).click();
+        await m.dialog().locator("button.r-item", { hasText: /^\s*People\s*$/ }).first().click();
+        await m.page.getByTestId("people-wait-row").filter({ hasText: "Kofi" }).first().click();
+        const sheet = m.page.getByTestId("people-sheet");
+        await sheet.waitFor();
+        await k.capture(m, "people-sheet", sheet, { pad: 12, settle: 700 });
+        await m.close();
+      }
+    },
+  },
+  {
+    version: "0.69.23",
+    name: "clean-row",
+    async run(k) {
+      // The book club's history in Night Owls: the last old rows, Tomás's
+      // link to the name he wrote under, the seam, and the first word said
+      // here.
+      const [maya, tomas] = await k.cast(["maya", "tomas"]);
+      const g = await k.world.guild({ name: "Night Owls", members: [maya, tomas] });
+      const dir = path.join(k.world.dir, "export");
+      writeExport(dir);
+      const job = await maya.rpc("ImportChatExport", g.id, dir, { includeReactions: true, includeEmoji: true, includeImages: true });
+      await k.waitFor(async () => {
+        const s = await maya.rpc("ChronicleImportStatus", job);
+        if (s.error) throw Object.assign(new Error(s.error), { fatal: true });
+        return !s.running && s.phase !== "scanning";
+      }, { timeout: 120000, message: "the import to finish", fatal: (e) => e.fatal });
+      await k.waitFor(async () => (await tomas.rpc("ChronicleInfo", g.id))?.id, { timeout: 90000, message: "the archive" });
+      const chron = await maya.rpc("ChronicleInfo", g.id);
+      const general = chron.channels.find((c) => c.name === "general" && c.mapped).mapped;
+      const authors = await maya.rpc("ChronicleAuthors", g.id, "", 50);
+      const kofi = authors.find((a) => a.name === "Kofi").index;
+      const claim = await tomas.rpc("ChronicleLinkClaim", g.id, chron.id, kofi, "");
+      await k.waitFor(async () => ((await maya.rpc("ChronicleLinkQueue", g.id)) || []).some((q) => q.claimId === claim.claimId), { message: "Tomás's request" });
+      await maya.rpc("ChronicleLinkConfirm", g.id, tomas.fingerprint, claim.claimId, "word", "", "");
+      await k.waitFor(async () => ((await tomas.rpc("ChronicleLinks", g.id)) || []).length === 1, { timeout: 60000, message: "the link to reach Tomás" });
+      await tomas.send(general, "Moved my copy of The Left Hand of Darkness to the shelf by the door. Take it whenever.");
+      for (const theme of k.THEMES) {
+        const m = await k.open(tomas, { theme, viewport: { width: 1280, height: 900 }, quiet: [g.id] });
+        await m.openChannel("general", "Night Owls");
+        const seam = m.page.getByTestId("arc-seam");
+        await seam.waitFor();
+        await m.page.getByText("shelf by the door").waitFor();
+        const list = await m.page.locator(".arc-divider").locator("xpath=..").boundingBox();
+        const s = await seam.boundingBox();
+        const last = await m.page.getByText("shelf by the door").boundingBox();
+        await k.capture(m, "clean-row", { x: list.x, y: s.y - 266, width: list.width, height: last.y + last.height - s.y + 282 }, { settle: 700 });
+        await m.close();
+      }
+    },
+  },
 ];
 
 // ---- the Discord export for discord-import ---------------------------------
