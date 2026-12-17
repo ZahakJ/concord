@@ -329,5 +329,13 @@
       text-align: center;
       width: 100%;
     }
+    .url {
+      align-self: stretch;
+      max-width: 100%;
+    }
+    .more {
+      flex-direction: column;
+      gap: 2px;
+    }
   }
 </style>
