@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "../harness.mjs";
 import { pairClip, stitchPairs } from "../shots-pair.mjs";
+import { portraitPNG, FIXTURE_PORTRAITS } from "../fixtures/portrait.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SPACE = "1101234567890123456";
@@ -27,6 +28,8 @@ test("shots: a guild whose mirror has ended", async ({ world, waitFor, step }) =
   const dir = path.join(alice.home, "..", "benzene-export");
   fs.mkdirSync(dir, { recursive: true });
   execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: repo, stdio: "ignore" });
+  // Faces for the pictured authors, where the fixture has flat test squares.
+  for (const [f, c] of Object.entries(FIXTURE_PORTRAITS)) fs.writeFileSync(path.join(dir, "assets", f), portraitPNG(c));
   const job = await alice.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
   await waitFor(async () => {
     const st = await alice.rpc("ChronicleImportStatus", job);
@@ -69,16 +72,21 @@ test("shots: a guild whose mirror has ended", async ({ world, waitFor, step }) =
   await a.openChannel("general", "Benzene", { readOnly: true });
   await openDiscord(a);
   const dlg = a.dialog();
+  const pause = dlg.getByRole("button", { name: "Pause", exact: true });
+  await pause.waitFor();
+  // The page from its head to its last row: Pause before; End the mirror
+  // under it after. The confirm's text is left out; the row is the change.
+  const endRow = dlg.locator(".setting", { hasText: "End the mirror" });
+  const lastRow = after ? endRow : dlg.locator(".setting").last();
+  await lastRow.scrollIntoViewIfNeeded();
+  await a.page.mouse.move(2, 2);
+  await a.page.waitForTimeout(500);
+  await pair(a, "discord-page-actions", "The owner's Discord page. Before, Pause was the only way to stop the mirror; after, a last row, End the mirror, which asks once.",
+    [pause, dlg.locator(".setting")], after ? endRow : pause);
   if (after) {
     await dlg.getByRole("button", { name: "End the mirror…" }).click();
     await dlg.getByRole("button", { name: "End the mirror", exact: true }).waitFor();
-  } else {
-    await dlg.getByRole("button", { name: "Pause", exact: true }).waitFor();
   }
-  await a.page.mouse.move(2, 2);
-  await a.page.waitForTimeout(500);
-  await pair(a, "discord-page-actions", "The owner's Discord page. Before, Pause was the only way to stop the mirror; after, End the mirror asks once, here.", dlg,
-    after ? dlg.locator("[data-end-mirror]") : dlg.getByRole("button", { name: "Pause", exact: true }));
 
   step(after ? "the owner ends the mirror" : "the owner pauses, the only stop the old build offers");
   if (after) {
@@ -119,9 +127,14 @@ test("shots: a guild whose mirror has ended", async ({ world, waitFor, step }) =
   await c.page.waitForTimeout(800);
   const seam = c.page.getByTestId("arc-seam");
   const note = c.page.getByTestId("link-note");
-  const lastArc = c.page.locator(".msg.arc").last();
-  await pair(c, "feed-ended", "#general once the mirror ended. Before: the seam (Moved here on…) and the link's line stay. After: archived and mirrored rows run on, each keeping only its dotted time.",
-    [seam, note, sara, lastArc], [seam, note]);
+  // From the foot of the last archived row (its picture left out) to Sara's
+  // mirrored row: where the archive meets the mirror.
+  const arcBox = await c.page.locator(".msg.arc").last().boundingBox();
+  const from = { x: arcBox.x, y: arcBox.y + arcBox.height + 14, width: arcBox.width, height: 2 };
+  const fromLoc = { count: async () => 1, nth: () => ({ boundingBox: async () => from }) };
+  const time = sara.getByTestId("prov-time");
+  await pair(c, "feed-ended", "#general once the mirror ended, where the archive meets the mirror. Before: the seam (Moved here on…) and the link's line. After: the rows run on; Sara's mirrored row keeps only its dotted time.",
+    [fromLoc, sara], after ? time : [seam, note]);
   await c.close();
 
   const d = await alice.open({ scale: 2 });

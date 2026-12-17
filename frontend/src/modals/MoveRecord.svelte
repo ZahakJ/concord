@@ -68,7 +68,9 @@
   {:else if !rec.mirror}
     <p class="note">This guild has not mirrored Discord.</p>
   {:else}
-    {#if line}
+    {#if line?.one}
+      <p class="oneday" data-timeline>{line.one}</p>
+    {:else if line}
       <div class="tl" data-timeline role="list" aria-label="When the mirror ran">
         <div class="track" aria-hidden="true"><span class="ran" style:width="{line.ran * 100}%"></span></div>
         {#each line.pts as p (p.key)}
@@ -189,6 +191,11 @@
     font-size: var(--fs-small);
     color: var(--text-muted);
   }
+  .oneday {
+    margin: var(--sp-3) 0 0;
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
   .head {
     display: flex;
     align-items: baseline;
@@ -289,7 +296,7 @@
   }
   .ch {
     display: grid;
-    grid-template-columns: minmax(0, 10em) minmax(0, 1fr) auto minmax(0, 13em);
+    grid-template-columns: minmax(0, 10em) minmax(0, 1fr) auto auto;
     align-items: center;
     gap: var(--sp-3);
     min-height: 28px;

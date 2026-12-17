@@ -18,8 +18,8 @@ test("dashboard: panels only, everyone's panels, bars and shares; shots", async 
   const out = process.env.SHOTS_OUT || "";
   const tag = process.env.SHOTS_TAG || "after";
   const after = tag === "after";
-  const [maya, atlas] = await world.peers(2, { names: ["Maya", "Atlas"] });
-  const g = await world.guild({ name: "Workshop", members: [maya, atlas], channels: ["dashboard"] });
+  const [maya, atlas, brook] = await world.peers(3, { names: ["Maya", "Atlas", "Brook"] });
+  const g = await world.guild({ name: "Workshop", members: [maya, atlas, brook], channels: ["dashboard"] });
   const ch = g.channels.dashboard;
   await maya.rpc("SetChannelView", g.id, ch, "dashboard");
   const push = (who, pid, slot, kind, data) => who.rpc("PanelPush", ch, pid, slot, kind, JSON.stringify(data));
@@ -42,11 +42,43 @@ test("dashboard: panels only, everyone's panels, bars and shares; shots", async 
   await push(maya, rel, 20, "table", { rows: [["v0.68", 9], ["v0.69", 14], ["v0.70", 6], ["v0.71", 11], ["v0.72", 3]] });
   await push(maya, rel, 21, "table", { rows: [["liked", 14], ["hated", 2], ["redone", 3], ["no word", 5]] });
 
-  step("a member's panel");
+  step("members' panels: numbers and bars from Atlas, a table and a share from Brook");
   await waitFor(async () => (await atlas.rpc("DashboardPanels", ch)).length >= 1, { message: "the owner's panel never reached Atlas" });
   const mine = await atlas.rpc("PanelCreate", ch, "Atlas builds");
-  await atlas.rpc("PanelConfigure", ch, mine, JSON.stringify({ title: "Atlas builds", writers: [], widgets: [W("green", "num", "Green builds this week", [0, 16], { dec: 0 })] }));
+  await atlas.rpc(
+    "PanelConfigure",
+    ch,
+    mine,
+    JSON.stringify({
+      title: "Atlas builds",
+      writers: [],
+      widgets: [
+        W("green", "num", "Green builds this week", [0, 16], { dec: 0 }),
+        W("median", "num", "Median build", [0, 17], { dec: 1 }),
+        W("mins", "table", "Build minutes by platform", [0, 18], { viz: "bar", cols: ["Platform", "Minutes"], span: 6 }),
+      ],
+    }),
+  );
   await push(atlas, mine, 16, "num", { v: 42, s: "2 flaky" });
+  await push(atlas, mine, 17, "num", { v: 6.4, s: "minutes, down from 7.9" });
+  await push(atlas, mine, 18, "table", { rows: [["Linux", 118], ["Windows", 164], ["macOS", 97], ["Android", 141]] });
+  await waitFor(async () => (await brook.rpc("DashboardPanels", ch)).length >= 1, { message: "the owner's panel never reached Brook" });
+  const hers = await brook.rpc("PanelCreate", ch, "Support");
+  await brook.rpc(
+    "PanelConfigure",
+    ch,
+    hers,
+    JSON.stringify({
+      title: "Support",
+      writers: [],
+      widgets: [
+        W("oncall", "table", "On call", [0, 22], { cols: ["Week", "Who", "Pages"], span: 6 }),
+        W("areas", "table", "Tickets by area", [0, 23], { viz: "share", cols: ["Area", "Tickets"], span: 6 }),
+      ],
+    }),
+  );
+  await push(brook, hers, 22, "table", { rows: [["14 Dec", "Brook", 3], ["21 Dec", "Atlas", 0], ["28 Dec", "Maya", 1], ["4 Jan", "Brook", 2]] });
+  await push(brook, hers, 23, "table", { rows: [["calls", 11], ["sync", 7], ["install", 4], ["other", 2]] });
 
   if (after) {
     step("nobody posts a message, the owner included; panels still go through");
@@ -55,11 +87,14 @@ test("dashboard: panels only, everyone's panels, bars and shares; shots", async 
       await who.rpc("SendMessage", ch, "a comment", "", "").catch((e) => (refused = String(e?.message || e)));
       assert.ok(/dashboard channel/.test(refused), `a message was taken in a dashboard channel: ${refused}`);
     }
-    await waitFor(async () => (await maya.rpc("DashboardPanels", ch)).some((p) => p.id === mine), { message: "the member's panel never reached the owner's grid" });
+    await waitFor(async () => {
+      const ids = (await maya.rpc("DashboardPanels", ch)).map((p) => p.id);
+      return ids.includes(mine) && ids.includes(hers);
+    }, { message: "the members' panels never reached the owner's grid" });
   }
 
-  const open = async (vp, theme, scale = 2) => {
-    const b = await maya.open({ viewport: vp === "phone" ? "phone" : { width: 1280, height: 860 }, colorScheme: theme, scale });
+  const open = async (vp, theme, scale = 2, height = 860) => {
+    const b = await maya.open({ viewport: vp === "phone" ? "phone" : { width: 1280, height }, colorScheme: theme, scale });
     await b.prefs({ theme });
     await b.reload();
     if (vp === "phone") await b.phoneHome();
@@ -107,46 +142,69 @@ test("dashboard: panels only, everyone's panels, bars and shares; shots", async 
         mark: [p.locator('[data-widget="ships"]'), p.locator('[data-widget="taste"]')],
       });
       if (vp === "desktop") {
-        // The foot of the channel: the composer before, nothing after.
+        // The foot of the channel: the composer before; after, the panels run
+        // on to the bottom of the window, where the composer was.
+        // The grid from its top, in a window short enough that the panels
+        // run past its foot.
+        await p.setViewportSize({ width: 1280, height: 700 });
+        await sleep(300);
+        await p.getByTestId("dashboard").evaluate((el) => el.scrollTo(0, 0));
+        await sleep(300);
         const foot = p.locator(".feedwrap");
         const box = await foot.boundingBox();
         const vh = p.viewportSize().height;
-        const bottom = { boundingBox: async () => ({ x: box.x, y: Math.max(box.y, vh - 220), width: box.width, height: 220 }), count: async () => 1, nth: () => bottom };
+        const fake = (bx) => ({ count: async () => 1, nth: () => ({ boundingBox: async () => bx }) });
+        const bottom = fake({ x: box.x, y: Math.max(box.y, vh - 260), width: box.width, height: 260 });
         await pairClip(p, {
           dir,
           name: `foot-grid-${theme}`,
           tag,
-          caption: `The foot of the dashboard grid (${theme}): a composer before; none after, since the channel takes panels only.`,
+          caption: `The foot of the dashboard grid (${theme}): a composer before; after, no composer, and the panels run on to the bottom, since the channel takes panels only.`,
           region: bottom,
-          mark: (await p.locator("form.composer").count()) ? p.locator(".composer-wrap") : bottom,
+          // After: the panel that runs into the window's foot.
+          mark: (await p.locator("form.composer").count())
+            ? p.locator(".composer-wrap")
+            : p.locator('[data-testid="widget-panel"]').filter({ hasText: "Support" }),
         });
+        await p.setViewportSize({ width: 1280, height: 860 });
         await p.getByRole("radio", { name: "Timeline" }).click();
         await sleep(700);
+        // The last panel in the timeline and what is under it, from the
+        // panel's head down, so the panel sits at the same place in both.
+        const lastCard = p.locator(".msg[data-msg-id]").last();
+        const cb = await lastCard.boundingBox();
         const markT = (await p.getByTestId("dash-readonly").count()) ? p.getByTestId("dash-readonly") : p.locator(".composer-wrap");
         await pairClip(p, {
           dir,
           name: `foot-timeline-${theme}`,
           tag,
           caption: `The dashboard's timeline (${theme}): a composer before; after, read only, said in one line.`,
-          region: bottom,
+          region: [fake({ x: box.x, y: cb.y, width: box.width, height: 2 }), markT],
           mark: markT,
         });
         await p.getByRole("radio", { name: "Dashboard" }).click();
         await sleep(400);
-        // The whole grid, to show the member's panel on it.
-        const dash = p.getByTestId("dashboard");
+      }
+      await b.close();
+      if (vp === "desktop") {
+        // The whole grid, in a window tall enough for it.
+        const t = await open("desktop", theme, 2, 1400);
+        const q = t.page;
+        const dash = q.getByTestId("dashboard");
         await dash.evaluate((el) => el.scrollTo(0, 0));
         await sleep(300);
-        await pairClip(p, {
+        const cells = q.locator('[data-testid="widget-panel"]');
+        const footLine = q.locator(".dash .foot");
+        await pairClip(q, {
           dir,
           name: `grid-${theme}`,
           tag,
-          caption: `The grid (${theme}): before, only the owner's panel; after, the member's panel too.`,
-          region: dash,
-          mark: p.locator('[data-testid="widget-panel"]').nth(1),
+          caption: `The grid (${theme}): before, only the owner's panel, and the members' two panels hidden in the timeline ("2 messages in the timeline", with Show timeline); after, Atlas's and Brook's panels on the grid, so nothing is left in the timeline and that line goes.`,
+          region: [cells, q.locator(".cell.add"), footLine],
+          mark: (await cells.count()) > 1 ? [cells.nth(1), cells.nth(2)] : footLine,
         });
+        await t.close();
       }
-      await b.close();
     }
   }
   if (after) await stitchPairs(dir);

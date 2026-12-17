@@ -50,6 +50,11 @@ async function boxOf(target) {
 // padded and kept inside the window, and, within it, the union of the mark
 // locators (the change), recorded for stitchPairs to outline. A mark that is
 // not on screen (the side where the thing does not exist) outlines nothing.
+//
+// stitchPairs gives both sides one size, the larger of the two: each side
+// keeps its own crop at the top left and is filled out with its own bottom
+// colour, so both halves are cut alike and nothing from outside the region
+// (the feed under a dialog, say) leaks into the smaller one.
 export async function pairClip(page, { dir, name, tag, region, mark = null, pad = 12, caption = "" }) {
   const raw = path.join(dir, "raw");
   fs.mkdirSync(raw, { recursive: true });
@@ -87,15 +92,21 @@ function hasMagick() {
   }
 }
 
-function sideWithMagick(src, meta, label, out) {
+function sideWithMagick(src, meta, label, out, size = null) {
   const s = meta.scale || 1;
   const args = [src];
+  // The side's own size: an outline is kept inside it, so all four edges show.
+  const [ow, oh] = execFileSync("magick", ["identify", "-format", "%w %h", src]).toString().trim().split(" ").map(Number);
+  if (size) {
+    const bg = execFileSync("magick", [src, "-format", "%[pixel:p{w/10,h-3}]", "info:"]).toString().trim();
+    args.push("-background", bg, "-gravity", "northwest", "-extent", `${size.w}x${size.h}`);
+  }
   if (meta.rect) {
     const r = meta.rect;
     const x1 = Math.round(r.x * s);
     const y1 = Math.round(r.y * s);
     args.push("-fill", "none", "-stroke", ACCENT, "-strokewidth", String(2 * s),
-      "-draw", `rectangle ${x1},${y1} ${Math.round((r.x + r.w) * s)},${Math.round((r.y + r.h) * s)}`);
+      "-draw", `rectangle ${x1},${y1} ${Math.min(Math.round((r.x + r.w) * s), ow - s)},${Math.min(Math.round((r.y + r.h) * s), oh - s)}`);
   }
   args.push("-background", "#2b2f36", "-gravity", "north", "-splice", `0x${Math.round(30 * s)}`,
     "-stroke", "none", "-fill", "#f2f2f2", "-font", "DejaVu-Sans-Bold", "-pointsize", String(Math.round(15 * s)),
@@ -164,8 +175,10 @@ export async function stitchPairs(dir, { page = null } = {}) {
     }));
     const out = path.join(dir, `${n}.png`);
     if (magick) {
+      const dims = sides.map((x) => execFileSync("magick", ["identify", "-format", "%w %h", x.file]).toString().trim().split(" ").map(Number));
+      const size = { w: Math.max(...dims.map((d) => d[0])), h: Math.max(...dims.map((d) => d[1])) };
       const tmp = sides.map((x, i) => path.join(raw, `.${n}-${i}.png`));
-      sides.forEach((x, i) => sideWithMagick(x.file, x.meta, x.label, tmp[i]));
+      sides.forEach((x, i) => sideWithMagick(x.file, x.meta, x.label, tmp[i], size));
       const s = sides[0].meta.scale || 1;
       execFileSync("magick", [tmp[0], "-size", `${Math.round(24 * s)}x1`, "xc:#2b2f36", tmp[1], "-background", "#2b2f36", "-gravity", "north", "+append", out]);
       tmp.forEach((f) => fs.rmSync(f, { force: true }));

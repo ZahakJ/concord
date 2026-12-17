@@ -64,9 +64,15 @@ export function moreUnclaimed(r) {
 // The timeline strip: the mirror's start, its pause and its end placed along
 // one line, from the start to the end (or to now while it runs). Each point
 // has its place x in 0..1, a word and a date. `live` is the part that ran.
+// A mirror that started and ended on one day has no span to draw: `one` is
+// then its single line ("Started and ended 17 December") and pts is empty.
 export function timeline(r, now = Date.now() / 1000) {
   if (!r?.started) return null;
   const a = r.started;
+  if (r.ended && sameDay(a, r.ended)) {
+    const words = r.paused ? "Started, paused and ended" : "Started and ended";
+    return { one: `${words} ${day(a)}`, pts: [], ran: 1 };
+  }
   const b = Math.max(a + 1, r.ended || now);
   const at = (t) => Math.min(1, Math.max(0, (t - a) / (b - a)));
   const pts = [{ key: "started", word: "Started", date: day(a, 1), x: 0 }];
@@ -74,6 +80,12 @@ export function timeline(r, now = Date.now() / 1000) {
   if (r.ended) pts.push({ key: "ended", word: "Ended", date: day(r.ended, a), x: 1 });
   else pts.push({ key: "now", word: r.paused ? "Still paused" : "Live", date: "now", x: 1, open: true });
   return { pts, ran: r.paused && !r.ended ? at(r.paused) : 1 };
+}
+
+function sameDay(a, b) {
+  const x = new Date(a * 1000);
+  const y = new Date(b * 1000);
+  return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
 }
 
 // Roles as the member list draws them: highest first, each a name and the

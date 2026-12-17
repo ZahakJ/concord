@@ -62,6 +62,13 @@ console.log("moverecord: ok");
   assert.equal(held.ran, 0.5, "a paused mirror ran up to the pause");
   assert.equal(held.pts[2].word, "Still paused");
   assert.equal(timeline({}), null);
+  // One day: no strip to draw, one line instead.
+  const day1 = timeline({ started: sec(2026, 12, 17) + 3600, ended: sec(2026, 12, 17) + 7200 });
+  assert.equal(day1.one, `Started and ended ${day(sec(2026, 12, 17))}`);
+  assert.deepEqual(day1.pts, []);
+  assert.equal(timeline({ started: sec(2026, 12, 17) + 3600, paused: sec(2026, 12, 17) + 5000, ended: sec(2026, 12, 17) + 7200 }).one.startsWith("Started, paused and ended "), true);
+  assert.equal(timeline({ started: sec(2026, 12, 16) + 3600, ended: sec(2026, 12, 17) + 7200 }).one, undefined, "two days keep the strip");
+  assert.equal(timeline({ started: sec(2026, 12, 17) + 3600 }, sec(2026, 12, 17) + 7200).one, undefined, "a live mirror keeps the strip");
   assert.deepEqual(memberRoles(["b"], [{ id: "a", name: "Owner", color: "#f00" }, { id: "b", name: "Stewards", color: "" }]), [{ name: "Stewards", color: "" }]);
   assert.deepEqual(memberRoles([], [{ id: "a" }]), []);
   console.log("moverecord timeline: ok");

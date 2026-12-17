@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "../harness.mjs";
 import { pairClip, stitchPairs } from "../shots-pair.mjs";
+import { portraitPNG, FIXTURE_PORTRAITS } from "../fixtures/portrait.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SPACE = "1101234567890123456";
@@ -30,6 +31,8 @@ test("move record: what the mirror brought over, for the guild's admins", async 
   const dir = path.join(alice.home, "..", "benzene-export");
   fs.mkdirSync(dir, { recursive: true });
   execFileSync("go", ["run", "scripts/make-export-fixture.go", "-clone", dir], { cwd: repo, stdio: "ignore" });
+  // Faces for the pictured authors, where the fixture has flat test squares.
+  for (const [f, c] of Object.entries(FIXTURE_PORTRAITS)) fs.writeFileSync(path.join(dir, "assets", f), portraitPNG(c));
   const job = await alice.rpc("ImportChatExport", g.id, dir, { maxAttachmentBytes: 5 << 20, includeImages: true, includeReactions: true, includeEmoji: true });
   await waitFor(async () => {
     const st = await alice.rpc("ChronicleImportStatus", job);
@@ -51,7 +54,7 @@ test("move record: what the mirror brought over, for the guild's admins", async 
   const now = () => Math.floor(Date.now() / 1000);
   const policy = {
     bridge: bridge.fingerprint, net: "discord", space: SPACE, spaceName: "Benzene", state: "on", auto: "ask",
-    rooms: [{ channel: general, remote: generalArc.id, mode: "mirror", local: false, since: now() - 3600 }],
+    rooms: [{ channel: general, remote: generalArc.id, mode: "mirror", local: false, since: now() - 5 * 86400 }],
   };
   await alice.rpc("SetBridgePolicy", g.id, JSON.stringify(policy));
   await waitFor(async () => (await bridge.rpc("BridgePolicy", g.id, "discord"))?.seq >= 1, { timeout: 60000, message: "the policy" });
@@ -64,8 +67,10 @@ test("move record: what the mirror brought over, for the guild's admins", async 
     [saraPid, "Sara Haddad", "The ketone goes first: it is more electrophilic."],
     [saraPid, "Sara Haddad", "Protect it if you want the ester to react instead."],
   ];
+  // The mirror ran five days: the rows came over across them.
+  const ago = [4.5, 2.2, 1.1];
   for (const [i, [pid, name, said]] of lines.entries()) {
-    await bridge.rpc("E2ESendMirrored", general, said, JSON.stringify({ net: "discord", mid: `120123456789012300${i}`, pid, name, t: Date.now() - 1000 + i }), `discord-${i}`);
+    await bridge.rpc("E2ESendMirrored", general, said, JSON.stringify({ net: "discord", mid: `120123456789012300${i}`, pid, name, t: Date.now() - ago[i] * 86400000 }), `discord-${i}`);
   }
   await bridge.rpc("E2EPublishPersonaMap", g.id, JSON.stringify({ net: "discord", chronicle: chron.id, seq: 1, complete: true, map: [{ author: grace.index, pid: gracePid }] }));
   await waitFor(async () => (await alice.rpc("MirrorAuthors", g.id))?.proposal, { timeout: 60000, message: "the proposal" });
@@ -128,7 +133,7 @@ test("move record: what the mirror brought over, for the guild's admins", async 
       await rec.scrollIntoViewIfNeeded();
       await a.page.mouse.move(2, 2);
       await a.page.waitForTimeout(800);
-      await pair(a, `record-${kind}-${theme}`, `The move record on the owner's Discord page, ${kind}, ${theme}. Before: plain lines. After: a timeline, bars per channel, portraits and roles.`, rec, rec);
+      await pair(a, `record-${kind}-${theme}`, `The move record on the owner's Discord page, ${kind}, ${theme}. A mirror that ran five days. Before: plain lines. After: a timeline of the five days, a bar per channel, portraits and roles.`, rec, rec);
       await a.close();
     }
   }
