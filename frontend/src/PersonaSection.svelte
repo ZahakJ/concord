@@ -1,16 +1,18 @@
 <script>
-  // "Imported as …" on a member's profile card (docs/MIGRATION-DISCORD.md
-  // 2.6). A linked persona's rows, archived and mirrored, open the member's
-  // own card; this quiet section under it holds what the archive card held
-  // for a link: the link line, the archive's name and portrait, and the
-  // controls. The member may use the archive's name and picture (2.9) or
-  // leave the persona (2.8); the owner may unlink. The core refuses each of
-  // them to anyone else, so this file only decides what is offered.
-  import Icon from "./Icon.svelte";
-  import { S, activeGuild, faceFor, flash, refreshChronLinks, closeProfilePopover } from "./lib/state.svelte.js";
+  // One line on a member's profile card (docs/MIGRATION-DISCORD.md 2.18):
+  // "Also wrote as Malikovnikov's Rule", in small type, with no rule, icon or
+  // heading. It is a disclosure; opened, it says how much that name wrote,
+  // who linked it and how, and holds the controls: for the member, Use my
+  // old picture and Take me off these messages; for the owner, Unlink. The
+  // core refuses each of them to anyone else, so this file only decides what
+  // is offered. The caller shows a link here only where the rows draw it,
+  // or to its member and the owner (oldname.js alsoWrote).
+  import { untrack } from "svelte";
+  import { S, activeGuild, faceFor, flash, loadChronStats, refreshChronLinks, closeProfilePopover } from "./lib/state.svelte.js";
   import { api } from "./lib/api.js";
   import { acct } from "./lib/pagestore.js";
-  import { linkLine, postURL, liveNoticeShown, liveNoticeDismiss, LIVE_NOTICE_KEY } from "./lib/chronlink.js";
+  import { postURL, liveNoticeShown, liveNoticeDismiss, LIVE_NOTICE_KEY } from "./lib/chronlink.js";
+  import { countLine, linkedLine, privateLine } from "./lib/oldname.js";
 
   let { link } = $props();
 
@@ -20,9 +22,20 @@
   const isOwner = $derived(!!g?.isOwner);
   const ownerName = $derived(g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner");
   const memberName = $derived(link ? faceFor(link.member).name : "");
-  const line = $derived(link ? linkLine(link, memberName || "a member", ownerName) : []);
-  const seePost = $derived(link ? postURL(link.post) : "");
+  // A drawn link reads the same to everyone; any other state of it is said
+  // to its member and the owner alone (and only they are shown it at all).
+  const line = $derived(
+    !link ? [] : link.look ? linkedLine(link, mine ? "you" : memberName || "a member", ownerName) : privateLine({ link, viewer: me, isOwner, memberName, ownerName }),
+  );
+  const seePost = $derived(link?.look ? postURL(link.post) : "");
+  const stat = $derived(
+    link && S.chronStats?.complete && S.chronStats.archive === S.chronicle?.id ? countLine(S.chronStats.authors?.[link.author]) : "",
+  );
+  let open = $state(false);
   let busy = $state(false);
+  $effect(() => {
+    if (open) untrack(() => loadChronStats());
+  });
   // Once, for a member linked before links drew the live profile: one line
   // saying what changed, until dismissed (chronlink.js liveNoticeSeed).
   const notice = $derived(!!link && mine && !!link.look && liveNoticeShown(S.chronLiveNotice, S.activeGuildId, link.author));
@@ -33,9 +46,27 @@
     S.chronLiveNotice = acct.getItem(LIVE_NOTICE_KEY) || "";
   }
 
-  function useLook() {
-    closeProfilePopover();
-    S.modal = { kind: "chronLook", guildId: S.activeGuildId, author: link.author };
+  // Use my old picture: the ordinary profile editor with the old name's
+  // picture filled in. The core reads it (the owner's full-size attachment,
+  // else the archive's portrait), checks and cleans it; Save is the
+  // confirmation, and the picture it replaces goes to past pictures as any
+  // replaced picture does.
+  async function useOldPicture() {
+    if (busy) return;
+    busy = true;
+    try {
+      const pv = await api.chronicleLinkLookPreview(S.activeGuildId, link.author);
+      if (!pv?.picture) {
+        flash("This old name has no picture to use", "info");
+        return;
+      }
+      closeProfilePopover();
+      S.modal = { kind: "profile", avatar: pv.picture };
+    } catch (err) {
+      flash(err);
+    } finally {
+      busy = false;
+    }
   }
 
   function leave() {
@@ -46,16 +77,16 @@
     closeProfilePopover();
     S.modal = {
       kind: "confirm",
-      title: "Leave this persona?",
-      body: `Your link to ${name} ends now, for everyone, and cannot be restored. The messages stay in the archive under ${name}. You can ask again later with a new request.`,
-      confirmLabel: "Leave persona",
+      title: "Take yourself off these messages?",
+      body: `Your name and picture come off ${name}'s messages. They stay in the guild under the old name. ${ownerName} cannot undo this; to be linked again you would have to ask again.`,
+      confirmLabel: "Take me off",
       onConfirm: async () => {
         S.modal = null;
         try {
           await api.chronicleLinkWithdraw(S.activeGuildId, claimId);
           dismissNotice(guild, author);
           await refreshChronLinks();
-          flash(`You left ${name}`, "success");
+          flash(`You are off ${name}'s messages`, "success");
         } catch (err) {
           flash(err);
         }
@@ -71,7 +102,7 @@
     S.modal = {
       kind: "confirm",
       title: `Unlink ${name}?`,
-      body: `${name}'s messages go back to the archive's name and picture, and ${who} is no longer shown on them. Their profile is not touched.`,
+      body: `${name}'s messages go back to the old name and picture, and ${who} is no longer shown on them. Their profile is not touched.`,
       confirmLabel: "Unlink",
       onConfirm: async () => {
         S.modal = null;
@@ -91,30 +122,35 @@
 </script>
 
 {#if link}
-  <section class="persona" data-testid="persona-section" aria-label="Imported as {link.name}">
-    <div class="ph">
-      <Icon name="clock" size={12} />
-      <span class="pt">Imported as <strong>{link.name}</strong></span>
-    </div>
-    <p class="pl" data-testid="persona-link-line">
-      {#each line as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
-      {#if seePost}<a href={seePost} target="_blank" rel="noopener noreferrer">See the post</a>{/if}
-    </p>
-    {#if notice}
-      <p class="pn" data-testid="persona-live-notice">
-        Your current name and picture now show on these messages.
-        <button type="button" class="plink danger" disabled={busy} onclick={leave} data-testid="persona-notice-leave">Leave</button>
-        <button type="button" class="plink quiet" onclick={() => dismissNotice()} data-testid="persona-notice-dismiss">Dismiss</button>
-      </p>
-    {/if}
-    {#if mine || isOwner}
-      <div class="pa">
-        {#if mine}
-          <button type="button" class="plink" disabled={busy} onclick={useLook} data-testid="persona-use-look">Use this name and picture</button>
-          <button type="button" class="plink danger" disabled={busy} onclick={leave} data-testid="persona-leave">Leave this persona</button>
+  <section class="persona" data-testid="persona-section" aria-label="Also wrote as {link.name}">
+    <button type="button" class="aw" aria-expanded={open} onclick={() => (open = !open)} data-testid="persona-open"
+      >Also wrote as <strong>{link.name}</strong></button
+    >
+    {#if open || notice}
+      <div class="more">
+        {#if stat}<p class="pl faint" data-testid="persona-count">{stat}</p>{/if}
+        <p class="pl" data-testid="persona-link-line">
+          {#each line as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
+          {#if seePost}<a href={seePost} target="_blank" rel="noopener noreferrer">See the post</a>{/if}
+        </p>
+        {#if notice}
+          <p class="pn" data-testid="persona-live-notice">
+            Your current name and picture now show on these messages.
+            <button type="button" class="plink quiet" onclick={() => dismissNotice()} data-testid="persona-notice-dismiss">Dismiss</button>
+          </p>
         {/if}
-        {#if isOwner}
-          <button type="button" class="plink danger" disabled={busy} onclick={unlink} data-testid="persona-unlink">Unlink</button>
+        {#if mine || isOwner}
+          <div class="pa">
+            {#if mine && link.look}
+              <button type="button" class="plink" disabled={busy} onclick={useOldPicture} data-testid="persona-use-picture">Use my old picture</button>
+            {/if}
+            {#if mine}
+              <button type="button" class="plink danger" disabled={busy} onclick={leave} data-testid="persona-leave">Take me off these messages</button>
+            {/if}
+            {#if isOwner}
+              <button type="button" class="plink danger" disabled={busy} onclick={unlink} data-testid="persona-unlink">Unlink</button>
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
@@ -122,24 +158,43 @@
 {/if}
 
 <style>
-  /* Quiet by design: small type and text buttons under the card's own
-     divider. No box, no pill: a footnote to the profile, not a second card. */
+  /* Quiet by design: one line of small type, a footnote to the profile, not
+     a second card. */
   .persona {
     font-size: var(--fs-small);
     color: var(--text-muted);
   }
-  .ph {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
+  .aw {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--text-muted);
+    text-align: start;
+    cursor: pointer;
   }
-  .pt strong {
+  .aw strong {
     color: var(--text);
     font-weight: 600;
   }
+  .aw:hover strong {
+    text-decoration: underline;
+  }
+  .aw:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  .more {
+    margin-top: var(--sp-1);
+  }
   .pl {
-    margin: var(--sp-1) 0 0;
+    margin: 0 0 2px;
     line-height: 1.45;
+  }
+  .pl.faint {
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
   }
   .pl strong {
     color: var(--text);

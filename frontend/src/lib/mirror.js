@@ -10,17 +10,18 @@
 //
 // Two shapes reach the page:
 //   - m.mirror = { net, name, avatar, bot, pid, t, space, roles, gone }:
-//     drawn under the remote author's name and portrait, at the time it was
-//     written there, ALWAYS with the Discord mark;
+//     drawn under the old name and portrait (or the member's, where the core
+//     draws a link), at the time it was written there, ALWAYS with the
+//     dotted time of a brought-over row (lib/provenance.js);
 //   - m.mirror = { unattributed: true }: the bridge sent it in a mirrored
 //     room with an origin that failed a check, one dated after the room ended
 //     or the bridge was turned off, or none at all. Drawn as the bridge's own
 //     message, marked.
 
-import { numLocale } from "./numerals.js";
+import { byline } from "./provenance.js";
 
-// The mark's words. Exported so the tests can hold the row to them.
-export const MIRROR_MARK_LABEL = "Mirrored from Discord";
+// The unattributed row's words. Exported so the tests can hold the row to
+// them. (Unlike a mirrored row's, these are the bridge's own row speaking.)
 export const UNATTRIBUTED_LABEL = "Could not be attributed";
 export const UNATTRIBUTED_TIP =
   "The bridge posted this in a mirrored channel, but without a valid record of who wrote it on Discord, or dated after the owner stopped mirroring. It is shown as the bridge's own message.";
@@ -35,13 +36,13 @@ export function isUnattributed(m) {
   return !!(m && m.mirror && m.mirror.unattributed);
 }
 
-// mirrorMark says what mark a row carries, if any. There is no option that
-// removes it: a mirrored row is always marked (3.1 rule 3), whatever the
-// settings and whoever is looking.
-export function mirrorMark(m) {
-  if (isMirrored(m)) return { kind: "discord", label: MIRROR_MARK_LABEL };
-  if (isUnattributed(m)) return { kind: "unattributed", label: UNATTRIBUTED_LABEL };
-  return null;
+// broughtOver says whether a live row is one the mirror brought over:
+// "mirror", or "". There is no option that changes it: such a row always
+// carries the dotted time (MIGRATION-DISCORD 2.18), whatever the settings and
+// whoever is looking. An unattributed row is the bridge's own, not brought
+// over, and carries its own mark.
+export function broughtOver(m) {
+  return isMirrored(m) ? "mirror" : "";
 }
 
 // authorName is the name a row is shown under anywhere a row names its author:
@@ -49,6 +50,23 @@ export function mirrorMark(m) {
 export function authorName(m, nameFor) {
   if (isMirrored(m)) return m.mirror.name;
   return nameFor ? nameFor(m.sender, m.senderName) : m?.senderName || "";
+}
+
+// fullByline is how a row is named away from its channel (a search hit, a
+// pin, a notification): a mirrored row's name, the member's where the core
+// draws the link, then "· via the mirror" (MIGRATION-DISCORD 2.18). A signed
+// row is its author's name alone.
+export function fullByline(m, nameFor) {
+  if (!isMirrored(m)) return authorName(m, nameFor);
+  return byline(drawnName(m, nameFor), "mirror");
+}
+
+// drawnName is the name a mirrored row is drawn under: the member's where
+// the core draws its link, else the old name.
+export function drawnName(m, nameFor) {
+  if (!isMirrored(m)) return authorName(m, nameFor);
+  const l = m.mirror.link;
+  return l?.look && l.member && nameFor ? nameFor(l.member) : m.mirror.name;
 }
 
 // authorKey is who a row is BY, for grouping: two mirrored rows group only
@@ -69,38 +87,17 @@ export function originalTime(m) {
   return new Date(m?.sent);
 }
 
-// mirrorTip is the full line under the mark and the time: where it came from
-// and when it was written there.
-export function mirrorTip(m, fmt = (d) => d.toLocaleString(numLocale())) {
-  if (!isMirrored(m)) return "";
-  const where = m.mirror.space ? ` server ${m.mirror.space}` : "";
-  return `Mirrored from the Discord${where} · written ${fmt(originalTime(m))}`;
-}
-
-// personaCard is what the persona card says (9.4): the name, "on Discord",
-// that this is not a member here, and the display roles.
+// personaCard is what the card of an old name that only the mirror knows
+// says (MIGRATION-DISCORD 2.18): the name, the portrait, and one line. Not a
+// member, so no profile, no message, no mention, and no old roles: a role
+// would say "has a role here".
 export function personaCard(m) {
   if (!isMirrored(m)) return null;
   const v = m.mirror;
-  const space = v.space || "the Discord server";
-  const hex = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : "");
   return {
     name: v.name,
     avatar: typeof v.avatar === "string" && v.avatar.startsWith("data:image/") ? v.avatar : "",
     bot: !!v.bot,
-    sub: v.gone
-      ? `No longer in ${v.space ? `the Discord server ${v.space}` : "the Discord server"}.`
-      : `Not a member here. This is how they appear in ${v.space ? `the Discord server ${space}` : space}.`,
-    roles: (Array.isArray(v.roles) ? v.roles : [])
-      .slice(0, 32)
-      .filter((r) => r && typeof r.name === "string" && r.name)
-      .map((r) => ({ name: r.name, color: hex(r.color) })),
+    sub: v.gone ? "Wrote in the old guild. Not a member." : "Writes in the old guild. Not a member.",
   };
-}
-
-// seamLabel is the divider between an imported archive and the live channel
-// below it. When what follows the archive is the mirror, it says so (9.4).
-export function seamLabel(firstLive, range = "") {
-  if (isMirrored(firstLive)) return "Imported history above · mirrored live from here";
-  return `imported archive${range ? ` · ${range}` : ""}`;
 }

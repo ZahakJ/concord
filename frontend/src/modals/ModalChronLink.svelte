@@ -1,5 +1,5 @@
 <script>
-  // Link my Discord history (docs/MIGRATION-DISCORD.md 2.2): the archive's
+  // My old messages (docs/MIGRATION-DISCORD.md 2.2, 2.18): the archive's
   // authors with a search field, each leading to the archive card; and the
   // claim sheet, which the card's "This was me" opens too. One sheet, two
   // ways in.
@@ -123,7 +123,7 @@
     }
   }
 
-  const title = $derived(step === "claim" ? (isOwner ? "This is me" : "Joined without an invite") : step === "card" ? "Archived author" : "Link my Discord history");
+  const title = $derived(step === "claim" ? (isOwner ? "This is me" : "This was me") : step === "card" ? picked?.name || "Old name" : "My old messages");
 </script>
 
 <Modal {title} {onClose}>
@@ -192,7 +192,7 @@
       </div>
       <p class="consent" data-testid="claim-consent">
         You are asking <strong>{ownerName}</strong> to link you to the messages
-        <strong>{picked.name}</strong> wrote in {g?.name || "this guild"} on Discord.
+        <strong>{picked.name}</strong> wrote in {g?.name || "this guild"} before the move.
         Members will see the link and that {ownerName} confirmed it.
         Your profile does not change. You can withdraw at any time.
       </p>
@@ -205,8 +205,8 @@
       </p>
       <p class="shown" data-testid="claim-shown">
         Once {ownerName} confirms, these messages{bridgeOn ? ", and what this Discord account posts from now on," : ""}
-        show your current name and picture, and follow your profile when it changes. The archive's name stays beside
-        them. Leaving the persona, which you can do at any time, takes them back.
+        show your current name and picture, and follow your profile when it changes. The old name stays one tap
+        away on each of them. You can take yourself off at any time.
       </p>
       <p class="hint" data-testid="claim-next">{nextLine({ offer: "code", owner: ownerName, guild: g?.name || "", bridgeOn })}</p>
       {#if err}<p class="err" role="alert">{err}</p>{/if}

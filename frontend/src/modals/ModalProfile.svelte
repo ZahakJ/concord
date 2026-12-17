@@ -275,6 +275,11 @@
     apply(profileDraft.value);
     fromDraft = true;
   }
+  // "Use my old picture" (MIGRATION-DISCORD 2.18) opens this editor with the
+  // old name's picture in place; Save is the confirmation, as for any
+  // picture. The core read and cleaned it (ChronicleLinkLookPreview).
+  const prefill = untrack(() => (S.modal?.kind === "profile" && typeof S.modal.avatar === "string" ? S.modal.avatar : ""));
+  if (prefill.startsWith("data:image/")) avatar = prefill;
   let discarding = false;
   onDestroy(() => {
     profileDraft.value = dirty && !discarding ? snap() : null;

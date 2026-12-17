@@ -40,15 +40,12 @@
   // avatar/header, hover timestamp). The action bar is keyboard-reachable
   // (focus-within) with labelled icon buttons.
   import BotBadge from "./BotBadge.svelte";
-  import MirrorMark from "./MirrorMark.svelte";
-  import PersonaCard from "./PersonaCard.svelte";
   import ArchiveCard from "./ArchiveCard.svelte";
   import { archiveFace as archiveFaceOf } from "./lib/state.svelte.js";
-  import { lineText as linkLineText, linkLine as linkLineParts } from "./lib/chronlink.js";
+  import { rowSentence, sentenceText, timeLabel, whenText } from "./lib/provenance.js";
   import {
     isMirrored,
     isUnattributed,
-    mirrorTip,
     personaCard,
     originalTime,
     UNATTRIBUTED_LABEL,
@@ -326,6 +323,12 @@
   }
 
   const mem = $derived(memberByFpr(m.sender));
+  // Someone who has left the guild (MIGRATION-DISCORD 2.18, spike S5): their
+  // rows stay, under their name in quiet ink. Only in a guild whose roster
+  // is loaded, so a roster still on its way does not dim everybody.
+  const gone = $derived(
+    !mem && m.kind === "" && !!m.sender && !!activeGuild() && activeGuild().kind !== "dm" && S.members.length > 0 && !isMirrored(m) && !isUnattributed(m),
+  );
   const cemoji = $derived(customEmojiMap());
   // Names are ink. A role's colour is an Appearance choice ("Colour names by
   // role", off by default), and nameColorFor already mixes it toward the ink
@@ -1074,7 +1077,6 @@
   const mirror = $derived(isMirrored(m));
   const unattributed = $derived(isUnattributed(m));
   const persona = $derived(mirror ? personaCard(m) : null);
-  const mirrorStamp = $derived(mirror ? mirrorTip(m) : "");
   let personaOpen = $state(false);
   // A mirrored persona the owner's table matched to an archive author
   // (DISCORD-BRIDGE 15.3): drawn as that author's archived rows are, by
@@ -1087,13 +1089,24 @@
       ? archiveFaceOf(mirrorAuthor, m.mirror.name, m.mirror.avatar)
       : { name: m.mirror?.name || "", image: persona?.avatar || "", color: tintFor(m.mirror?.name || "?"), importedAs: "" },
   );
-  const mirrorLinkTitle = $derived.by(() => {
-    if (!mirrorLink) return "";
+  // Drawn as a member only where the core draws the link (look); the
+  // member's ink then, as on their live rows; quiet ink otherwise.
+  const mirrorAs = $derived(mirrorLink?.look ? mirrorLink.member : "");
+  // The dotted time and its sentence (MIGRATION-DISCORD 2.18). Composed only
+  // when it is read: hovered, tapped, or a menu opened.
+  const mirrorSentence = $derived.by(() => {
+    if (!mirror) return [];
     const g = activeGuild();
-    const owner = g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "the owner";
-    return linkLineText(linkLineParts(mirrorLink, faceFor(mirrorLink.member).name, owner));
+    return rowSentence({
+      kind: "mirror",
+      oldName: m.mirror.name,
+      when: whenText(originalTime(m), { locale: appLocale(), clock: (d) => d.toLocaleTimeString(appLocale(), { hour: "2-digit", minute: "2-digit", ...clockOpts() }) }),
+      member: mirrorAs ? mirrorFace.name : "",
+      owner: g?.ownerFingerprint ? faceFor(g.ownerFingerprint).name : "",
+    });
   });
-  const mirrorLinkMine = $derived(!!mirrorLink && mirrorLink.member === S.identity?.fingerprint);
+  const mirrorSaid = $derived(sentenceText(mirrorSentence));
+  let mirrorWhy = $state(false);
   function togglePersona(e) {
     // A persona drawn as its member opens the member's own profile card
     // (MIGRATION-DISCORD 2.6); the archive card is for an unlinked one.
@@ -1157,7 +1170,9 @@
   }
 
   const menuTitle = $derived(
-    `${guest ? guestName : announce ? announceGuild?.name || "Guild" : mirror ? m.mirror.name : nameFor(m.sender, m.senderName)} · ${shortWhen(Date.parse(m.sent), clockOpts())}`,
+    mirror
+      ? mirrorSaid
+      : `${guest ? guestName : announce ? announceGuild?.name || "Guild" : nameFor(m.sender, m.senderName)} · ${shortWhen(Date.parse(m.sent), clockOpts())}`,
   );
 
   // Start a thread from this message: a forum post IS a thread channel under
@@ -1522,13 +1537,13 @@
         />
       </span>
     {:else if mirror}
-      <!-- The Discord author's face, from the persona record the bridge
-           published; the colour comes from the name, as an archived author's
-           does, so two people without a picture are still two people. -->
+      <!-- The old name's face, from the persona record the bridge published,
+           or the member's when the link draws; the colour comes from the
+           name, so two people without a picture are still two people. -->
       <button
         class="av-btn"
-        use:tooltip={`${m.mirror.name} on Discord`}
-        aria-label="{m.mirror.name} on Discord"
+        use:tooltip={mirrorFace.name}
+        aria-label={mirrorAs ? `${mirrorFace.name}'s profile` : `${mirrorFace.name}, in the old guild`}
         aria-expanded={personaOpen}
         onclick={togglePersona}
       >
@@ -1571,24 +1586,22 @@
             <Icon name="megaphone" size={10} /> Announcement
           </span>
         {:else if mirror}
+          <!-- Quiet ink for a name that is not a member, the member's ink for
+               one drawn as a member; nothing else beside it (2.18). -->
           <button
             class="sender mirror-sender"
-            class:arc-author={mirrorAuthor >= 0}
+            class:quiet={!mirrorAs}
+            style={mirrorAs && inkFor(mirrorAs) ? `color:${inkFor(mirrorAs)}` : ""}
             aria-expanded={personaOpen}
             onclick={togglePersona}>{mirrorFace.name}</button
           >
-          {#if mirrorFace.importedAs}<span class="imported-as">· as {mirrorFace.importedAs}</span>{/if}
-          {#if m.mirror.bot}<BotBadge title="A bot on Discord" />{/if}
-          {#if mirrorLink}
-            <button type="button" class="arc-linkmark" class:mine={mirrorLinkMine} title={mirrorLinkTitle}
-              aria-label={mirrorLinkMine ? "Linked to you. " + mirrorLinkTitle : mirrorLinkTitle} onclick={togglePersona}
-              ><Icon name="link" size={11} />{#if mirrorLinkMine}<span>you</span>{/if}</button
-            >
-          {/if}
+          {#if m.mirror.bot}<BotBadge title="A bot in the old guild" />{/if}
+          {#if mirrorAs && memberByFpr(mirrorAs)?.guard}<NameMark guard={memberByFpr(mirrorAs).guard} />{/if}
         {:else}
           <button
             class="sender"
-            style={inkFor(m.sender) ? `color:${inkFor(m.sender)}` : ""}
+            class:quiet={gone}
+            style={!gone && inkFor(m.sender) ? `color:${inkFor(m.sender)}` : ""}
             onclick={(e) => openProfilePopover(m.sender, e.currentTarget)}
             >{nameFor(m.sender, m.senderName)}</button
           >
@@ -1611,11 +1624,23 @@
             >
           {/if}
         {/if}
-        <span
-          class="muted time"
-          use:tooltip={{ text: mirror ? mirrorStamp : new Date(m.sent).toLocaleString(appLocale()) }}>{fmtTime(mirror ? originalTime(m).toISOString() : m.sent)}</span
-        >
-        {#if mirror}<MirrorMark tip={mirrorStamp} />{/if}
+        {#if mirror}
+          <!-- The mark: the time, underlined in dots (2.18). -->
+          <button
+            type="button"
+            class="muted time prov-time"
+            data-testid="prov-time"
+            aria-expanded={mirrorWhy}
+            aria-label={timeLabel({ kind: "mirror", oldName: m.mirror.name, time: fmtTime(originalTime(m).toISOString()), member: mirrorAs ? mirrorFace.name : "" })}
+            use:tooltip={{ text: () => mirrorSaid }}
+            onclick={() => (mirrorWhy = !mirrorWhy)}>{fmtTime(originalTime(m).toISOString())}</button
+          >
+        {:else}
+          <span
+            class="muted time"
+            use:tooltip={{ text: new Date(m.sent).toLocaleString(appLocale()) }}>{fmtTime(m.sent)}</span
+          >
+        {/if}
         {#if m.pinned}<span class="pin-mark" role="img" use:tooltip={"Pinned"} aria-label="Pinned"
             ><Icon name="pin" size={11} /></span
           >{/if}
@@ -1648,11 +1673,17 @@
       >
     {/if}
 
+    {#if mirror && mirrorWhy && !compact}
+      <p class="prov-line" data-testid="prov-line">
+        {#each mirrorSentence as p, i (i)}{#if p.name !== undefined}<strong>{p.name}</strong>{:else}{p.text}{/if}{/each}
+      </p>
+    {/if}
     {#if mirror && personaOpen && mirrorAuthor >= 0}
-      <ArchiveCard authorIx={mirrorAuthor} name={m.mirror.name} avatar={m.mirror.avatar || ""} roles={persona?.roles || []}
-        nameColor="" onClose={() => (personaOpen = false)} />
+      <ArchiveCard authorIx={mirrorAuthor} name={m.mirror.name} avatar={m.mirror.avatar || ""} bot={!!m.mirror.bot} mirrored
+        onClose={() => (personaOpen = false)} />
     {:else if mirror && personaOpen && persona}
-      <PersonaCard card={persona} onclose={() => (personaOpen = false)} />
+      <ArchiveCard name={persona.name} avatar={persona.avatar} bot={persona.bot} mirrored gone={!!m.mirror.gone}
+        onClose={() => (personaOpen = false)} />
     {/if}
 
     {#if m.replyTo && !compact}
@@ -2503,37 +2534,11 @@
     font-size: var(--fs-micro);
     color: var(--warn-text, var(--text-faint));
   }
-  /* A mirrored row of a matched author reads as its archived rows do
-     (DISCORD-BRIDGE 15.3): the same link mark and "as" line. */
-  .imported-as {
-    font-size: var(--fs-small);
+  /* Quiet ink (MIGRATION-DISCORD 2.18): a name that is not a member here,
+     an old name on a mirrored row or a member who has left, is drawn in the
+     secondary text colour. Full ink is someone you can open. */
+  .sender.quiet {
     color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-  .arc-linkmark {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    align-self: center;
-    padding: 1px 6px;
-    border: 0;
-    border-radius: var(--radius-pill, 999px);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-    font-size: var(--fs-micro);
-    font-weight: 600;
-    line-height: 15px;
-    cursor: pointer;
-  }
-  .arc-linkmark:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-  .mirror-sender {
-    color: var(--text);
   }
   .unprotected-mark {
     font-size: var(--fs-tiny);

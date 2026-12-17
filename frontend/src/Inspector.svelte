@@ -32,6 +32,8 @@
   import { tooltip } from "./lib/tooltip.js";
   import { insp } from "./lib/inspector.svelte.js";
   import { isPanelAnchor } from "./lib/panels.js";
+  import { drawnName, isMirrored } from "./lib/mirror.js";
+  import { BYLINE_ARCHIVE, BYLINE_MIRROR } from "./lib/provenance.js";
 
   let { docked = true, onClose = () => {} } = $props();
 
@@ -112,12 +114,12 @@
       <MemberPanel embedded />
     {:else if tab === "pins"}
       {#each pinned as m (m.id)}
-        {@const mem = memberByFpr(m.sender)}
+        {@const mem = isMirrored(m) ? null : memberByFpr(m.sender)}
         <div class="row">
           <button type="button" class="row-main" onclick={() => jumpToMessage(m.channelId, m.id)}>
-            <Avatar name={nameFor(m.sender, m.senderName)} emoji={mem?.emoji} color={mem?.color} image={mem?.avatar} size={28} />
+            <Avatar name={drawnName(m, nameFor)} emoji={mem?.emoji} color={mem?.color} image={mem?.avatar || (isMirrored(m) ? m.mirror.avatar || "" : "")} size={28} />
             <span class="row-text">
-              <span class="row-title">{nameFor(m.sender, m.senderName)} <span class="row-meta">{fmtTime(m.sent)}</span></span>
+              <span class="row-title">{drawnName(m, nameFor)}{#if isMirrored(m)} <span class="row-meta" data-testid="byline">· {BYLINE_MIRROR}</span>{/if} <span class="row-meta">{fmtTime(m.sent)}</span></span>
               <span class="row-sub">{plainSnippet(m.content, 160) || "Attachment"}</span>
             </span>
           </button>
@@ -136,14 +138,14 @@
         {/if}
       {/each}
       {#if arcPins.length}
-        <div class="arc-pins-head">Pinned in the imported archive</div>
+        <div class="arc-pins-head">Pinned before the move</div>
         {#each arcPins as m, i (m.id || i)}
           {@const pf = archiveFace(m.authorIx ?? -1, m.author, m.avatar)}
           <div class="row arc-pin-row">
             <button type="button" class="row-main" onclick={() => jumpToArchived(m.id)}>
               <Avatar name={pf.name || "?"} image={pf.image} color={pf.color} size={28} />
               <span class="row-text">
-                <span class="row-title"><span style:color={/^#[0-9a-f]{6}$/i.test(m.roleColor || "") ? m.roleColor : null}>{pf.name}</span>{#if pf.importedAs} <span class="row-meta">imported as {pf.importedAs}</span>{/if} <span class="row-meta">{arcDate(m.nano)}</span></span>
+                <span class="row-title"><span class:quiet={!pf.live}>{pf.name}</span> <span class="row-meta" data-testid="byline">· {BYLINE_ARCHIVE}</span> <span class="row-meta">{arcDate(m.nano)}</span></span>
                 <span class="row-sub">{plainSnippet(m.content, 160) || "Attachment"}</span>
               </span>
             </button>
@@ -291,6 +293,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .row-title .quiet {
+    color: var(--text-muted);
   }
   .row-meta {
     color: var(--text-faint);

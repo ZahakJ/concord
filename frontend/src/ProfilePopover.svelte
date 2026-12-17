@@ -42,6 +42,7 @@
     openContextMenu,
   } from "./lib/state.svelte.js";
   import PersonaSection from "./PersonaSection.svelte";
+  import { alsoWrote } from "./lib/oldname.js";
   import NameMark from "./NameMark.svelte";
   import { guardSentence, nickRefusal } from "./lib/nameguard.js";
   import { api } from "./lib/api.js";
@@ -156,9 +157,13 @@
 
   // Anyone with a face anywhere, not only the open guild's roster.
   const mem = $derived(S.profilePopover ? personByFpr(S.profilePopover.fingerprint) : null);
-  // The archive personas linked to this member, in the guild on screen.
+  // The old names this member also wrote as, in the guild on screen
+  // (MIGRATION-DISCORD 2.18): every viewer sees a link the rows draw; its
+  // member and the owner also see one that does not draw yet.
   const personas = $derived(
-    mem?.fingerprint ? Object.values(S.chronLinks || {}).filter((l) => l.member === mem.fingerprint) : [],
+    mem?.fingerprint
+      ? alsoWrote(S.chronLinks, { member: mem.fingerprint, viewer: S.identity?.fingerprint || "", isOwner: !!activeGuild()?.isOwner })
+      : [],
   );
   // Clear per-person editor state when the card switches to a different person.
   $effect(() => {
@@ -796,12 +801,13 @@
         </div>
       {/if}
 
-      {#each personas as p (p.author)}
-        <!-- MIGRATION-DISCORD 2.6: an archive persona this member is linked
-             to, and what may be done about it. -->
+      {#if personas.length}
+        <!-- MIGRATION-DISCORD 2.18: one quiet line per old name. -->
         <div class="divider"></div>
-        <PersonaSection link={p} />
-      {/each}
+        {#each personas as p (p.author)}
+          <PersonaSection link={p} />
+        {/each}
+      {/if}
 
       <div class="divider"></div>
 

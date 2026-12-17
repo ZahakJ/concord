@@ -341,7 +341,7 @@
     <section>
       <div class="sec-head"><h4>Link requests</h4>{#if queue.length}<span class="count">{queue.length}</span>{/if}</div>
       {#if !queue.length}
-        <p class="faint-box">No one is waiting. Members ask from an archived author's card, or from <em>Link my Discord history</em> in the guild menu.</p>
+        <p class="faint-box">No one is waiting. Members ask from an archived author's card, or from <em>My old messages</em> in the guild menu.</p>
       {:else}
         <div class="reqs">
           {#each queue as q (q.member + q.claimId)}
