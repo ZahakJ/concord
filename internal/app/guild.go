@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/ZahakJ/concord/internal/chanseal"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -3835,11 +3836,13 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 		return fmt.Errorf("app: unknown guild %s", guildID)
 	}
 	topic = strings.TrimSpace(topic)
-	wasCategory, wasTopic, wasType := "", "", ""
+	wasCategory, wasTopic, wasType, wasPosition := "", "", "", 0
+	var links []string
 	s.mu.RLock()
 	for _, c := range g.Channels {
 		if c.ID == channelID {
-			wasCategory, wasTopic, wasType = c.Category, c.Topic, c.ChannelType()
+			wasCategory, wasTopic, wasType, wasPosition = c.Category, c.Topic, c.ChannelType(), c.Position
+			links = slices.Clone(c.Links)
 		}
 	}
 	s.mu.RUnlock()
@@ -3895,8 +3898,18 @@ func (s *Service) SetChannelMeta(guildID, channelID, ctype, category string, pos
 	if wasType != "" && (domain.Channel{Type: ctype}).ChannelType() != wasType {
 		_ = s.issueGovOp(guildID, govOp{Type: "channel_type", ChannelID: channelID, Name: ctype})
 	}
+	// The order within the category, for the same reason. It names the
+	// category it is an order in, so a place logged in a category that was
+	// later deleted does not pull the channel about (loggedChannels). The
+	// moderation log does not print these (govlog.js).
+	if wasType != "" && (position != wasPosition || category != wasCategory) {
+		_ = s.issueGovOp(guildID, govOp{Type: "channel_position", ChannelID: channelID, Position: position, Target: category})
+	}
 	s.publishMeta(groupID, guildMeta{Type: "channel_updated",
-		Channel: domain.Channel{ID: channelID, GuildID: guildID, Type: ctype, Category: category, Position: position, Topic: topic}})
+		// The links ride along: a receiver takes the frame's list as it is
+		// (receiveGuildMeta), and a frame without it cleared where an
+		// announcement channel publishes every time somebody moved it.
+		Channel: domain.Channel{ID: channelID, GuildID: guildID, Type: ctype, Category: category, Position: position, Topic: topic, Links: links}})
 	return nil
 }
 
@@ -4012,8 +4025,10 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 	}
 	s.mu.Lock()
 	var updated domain.Channel
+	var was []string
 	for i := range g.Channels {
 		if g.Channels[i].ID == channelID {
+			was = g.Channels[i].Links
 			g.Channels[i].Links = clean
 			updated = g.Channels[i]
 		}
@@ -4025,6 +4040,12 @@ func (s *Service) SetChannelLinks(guildID, channelID string, links []string) err
 	}
 	_ = s.store.SaveGuild(gc)
 	s.emitGuildUpdate()
+	// Logged as well, before the frame: the frame reaches only who is
+	// online, and catch-up adopts no field of a channel a device already
+	// has (channelname.go).
+	if !slices.Equal(was, clean) {
+		_ = s.issueGovOp(guildID, govOp{Type: "channel_links", ChannelID: channelID, Name: encodeChannelLinks(clean)})
+	}
 	s.publishMeta(groupID, guildMeta{Type: "channel_updated", Channel: updated})
 	return nil
 }

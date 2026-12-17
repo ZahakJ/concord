@@ -44,6 +44,9 @@ type syncAskFunc func(ctx context.Context, to peer.ID, request []byte) ([]byte, 
 type inviteAskFunc func(ctx context.Context, to peer.AddrInfo, request []byte) ([]byte, error)
 
 type Service struct {
+	// settleMu serializes settleChannelLayout: each settle reads the log and
+	// then writes channel by channel, and an older read must not land last.
+	settleMu sync.Mutex
 	// releaseProfile lets go of the shared profile lock (profilelock.go).
 	releaseProfile func()
 	// pinIx caches which archive pages hold pins (ChroniclePins).

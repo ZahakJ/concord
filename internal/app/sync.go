@@ -1335,7 +1335,11 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	}
 	// The name, after the log it is checked against. See adoptSyncedGuildName.
 	s.adoptSyncedGuildName(guildID, payload.Guild.Name)
-	s.settleChannelLayout(guildID)
+	s.settleMu.Lock()
+	logged := s.loggedChannels(guildID)
+	s.settleChannelLayoutFrom(guildID, logged)
+	s.adoptServedForumBanners(guildID, logged, payload.Guild.Channels)
+	s.settleMu.Unlock()
 
 	// Pack records, AFTER the governance ops, for the reason the archives below
 	// give: the op that granted somebody Manage Guild may be arriving in this very
@@ -1595,6 +1599,11 @@ func (s *Service) applySyncPayloadFrom(guildID string, groupID, ciphertext []byt
 	// same reason the live path refuses it.
 	if anyNew && !s.dmReopenBlocked(guildID) {
 		s.unhideDM(guildID)
+	}
+	// Again, now the rows are in: an author's own op on a forum post settles
+	// only once the post's opening message says who its author is.
+	if anyNew {
+		s.settleChannelLayout(guildID)
 	}
 	return true, &payload, failed
 }

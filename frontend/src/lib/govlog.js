@@ -40,6 +40,10 @@ export const GOV_FILTERS = [
       "channel_topic",
       "channel_view",
       "channel_type",
+      "channel_links",
+      "forum_tags",
+      "forum_banner",
+      "post_meta",
       "category_create",
       "category_rename",
       "category_delete",
@@ -56,7 +60,12 @@ export const GOV_FILTERS = [
   { id: "ownership", label: "Ownership", types: ["transfer_owner", "set_heir", "claim_heir"] },
 ];
 
+// Ops the log keeps for devices that were away but that are not worth a row:
+// a drag within a category logs a place for every channel it moves.
+const QUIET = new Set(["channel_position"]);
+
 export function matchesFilter(entry, filterId) {
+  if (QUIET.has(entry?.type)) return false;
   const f = GOV_FILTERS.find((x) => x.id === filterId);
   if (!f || !f.types) return true;
   return f.types.includes(entry?.type);
@@ -203,6 +212,31 @@ function baseSentence(e) {
       return [who, text(" set "), channel(e), text(e.name === "dashboard" ? " to show as a dashboard" : " to show as a timeline")];
     case "channel_type":
       return [who, text(" turned "), channel(e), text(` into ${CHANNEL_KINDS[e.name || "text"] || "another kind of"} channel`)];
+    case "channel_position":
+      return [who, text(" moved "), channel(e), text(" within its category")];
+    case "channel_links":
+      return [who, text(" changed where "), channel(e), text(" publishes")];
+    case "forum_tags":
+      return [who, text(" changed the tags of "), channel(e)];
+    case "forum_banner":
+      return e.name
+        ? [who, text(" set the banner of "), channel(e)]
+        : [who, text(" removed the banner of "), channel(e)];
+    case "post_meta":
+      switch (e.name) {
+        case "tags":
+          return [who, text(" retagged the post "), channel(e)];
+        case "pinned":
+          return [who, text(e.add ? " pinned the post " : " unpinned the post "), channel(e)];
+        case "solved":
+          return e.add
+            ? [who, text(" marked the post "), channel(e), text(" answered")]
+            : [who, text(" marked the post "), channel(e), text(" unanswered")];
+        case "locked":
+          return [who, text(e.add ? " closed the post " : " reopened the post "), channel(e)];
+        default:
+          return [who, text(" changed the post "), channel(e)];
+      }
     // A category names itself in the same field a channel does, but it is not
     // a channel and must not wear the # sigil — that sigil is the thing you
     // type to link a room.

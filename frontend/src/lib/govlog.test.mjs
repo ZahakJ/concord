@@ -96,6 +96,16 @@ eq(
   "channel converted to announcement",
 );
 eq(
+  govSentenceText(e({ type: "post_meta", channelName: "crash on start", name: "solved", add: true })),
+  "Ada marked the post #crash on start answered",
+  "post answered",
+);
+eq(
+  govSentenceText(e({ type: "forum_banner", channelName: "ideas" })),
+  "Ada removed the banner of #ideas",
+  "forum banner removed",
+);
+eq(
   govSentenceText(e({ type: "guild_rename", name: "Riverside", prevName: "Riverbank" })),
   "Ada renamed the guild from Riverbank to Riverside",
   "guild renamed with a known former name",
@@ -243,6 +253,7 @@ assert(matchesFilter({ type: "ban" }, "members"), "ban is a member action");
 assert(!matchesFilter({ type: "ban" }, "roles"), "ban is not a role action");
 assert(matchesFilter({ type: "claim_heir" }, "ownership"), "claim is an ownership action");
 assert(matchesFilter({ type: "whatever" }, "all"), "an unknown type still shows under all");
+assert(!matchesFilter({ type: "channel_position" }, "all"), "a place within a category is not a row");
 // Every op type the backend can emit belongs to exactly one group, or it is
 // unreachable behind every filter but "Everything".
 const KNOWN = [
@@ -250,7 +261,7 @@ const KNOWN = [
   "remove_member", "readmit",
   "slow_mode", "retention", "transfer_owner", "set_heir", "claim_heir",
   "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic",
-  "channel_view", "channel_type",
+  "channel_view", "channel_type", "channel_links", "forum_tags", "forum_banner", "post_meta",
   "guild_rename", "emoji_add", "emoji_remove", "link_add", "link_remove",
   "persona_hold", "persona_open", "persona_offer", "persona_mode",
   "channel_access", "bot_mark", "thread_bind", "thread_unbind",

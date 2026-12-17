@@ -255,6 +255,9 @@ func (s *Service) SetForumBanner(guildID, forumID, banner string) error {
 	if !ok {
 		return fmt.Errorf("app: unknown forum %s", forumID)
 	}
+	// Logged too, by reference (forumBannerRef): the frame reaches only who
+	// is online, and a device that was away settles from the log.
+	_ = s.issueGovOp(guildID, govOp{Type: "forum_banner", ChannelID: forumID, Name: forumBannerRef(banner)})
 	// Its own meta type for the same reason the palette has one: channel_updated
 	// publishes a bare four-field Channel, so folding the banner into it would
 	// erase it every time somebody moved the channel.
@@ -475,6 +478,8 @@ func (s *Service) SetForumTags(guildID, forumID string, tags []domain.ForumTag) 
 		c.ForumTags = clean
 		return true
 	})
+	// Logged too, for a device that was away (channelname.go).
+	_ = s.issueGovOp(guildID, govOp{Type: "forum_tags", ChannelID: forumID, Name: encodeForumTagsOp(clean)})
 	// Its own meta type, NOT channel_updated: channel_updated carries a bare
 	// Channel built from four fields, so folding the palette into it would make
 	// every ordinary "move this channel" announcement erase the tags.
@@ -549,6 +554,7 @@ func (s *Service) SetPostTags(guildID, postID string, tagIDs []string) error {
 		c.Tags = clean
 		return true
 	})
+	s.logPostMeta(guildID, postID, postMetaTagsName(clean), false, true)
 	s.publishMeta(groupID, guildMeta{Type: "post_meta", ChannelID: postID, PostTags: &clean})
 	return nil
 }
@@ -577,6 +583,7 @@ func (s *Service) SetPostPinned(guildID, postID string, pinned bool) error {
 	if !changed {
 		return nil // already in that state; publishing would be noise
 	}
+	s.logPostMeta(guildID, postID, "pinned", pinned, false)
 	s.publishMeta(groupID, guildMeta{Type: "post_meta", ChannelID: postID, PostPinned: &pinned})
 	return nil
 }
@@ -605,6 +612,7 @@ func (s *Service) SetPostSolved(guildID, postID string, solved bool) error {
 	if !changed {
 		return nil
 	}
+	s.logPostMeta(guildID, postID, "solved", solved, true)
 	s.publishMeta(groupID, guildMeta{Type: "post_meta", ChannelID: postID, PostSolved: &solved})
 	return nil
 }
@@ -643,8 +651,22 @@ func (s *Service) SetPostLocked(guildID, postID string, locked bool) error {
 	if !changed {
 		return nil
 	}
+	s.logPostMeta(guildID, postID, "locked", locked, false)
 	s.publishMeta(groupID, guildMeta{Type: "post_meta", ChannelID: postID, PostLocked: &locked})
 	return nil
+}
+
+// logPostMeta logs a change to a post's board state, before its frame: the
+// frame reaches only who is online, and a device that was away settles from
+// the log (channelname.go). A member who may do it only as the post's author
+// (authorArm: tags and the answered mark) says so by naming themselves, and
+// every peer checks that against the post.
+func (s *Service) logPostMeta(guildID, postID, name string, value, authorArm bool) {
+	o := govOp{Type: "post_meta", ChannelID: postID, Name: name, Add: value}
+	if authorArm && !s.hasPerm(guildID, PermManageMessages) {
+		o.Target = s.id.Fingerprint()
+	}
+	_ = s.issueGovOp(guildID, o)
 }
 
 // postIsLocked reports whether this channel is a forum post that has been

@@ -191,6 +191,7 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 		return pidNameMap
 	}
 
+	var postAuthors map[string]string
 	// Newest first, which is the reverse of the fold order.
 	out := make([]GovLogEntry, 0, limit)
 	for i := len(ordered) - 1; i >= 0; i-- {
@@ -203,6 +204,15 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 		}
 		o := ordered[i]
 		v := verdicts[o.hash()]
+		// An author's claim on a post counts only on the post they opened,
+		// which replay cannot see (loggedChannels); the row says what settle
+		// does with it.
+		if o.Type == "post_meta" && o.Target != "" && v.Applied {
+			if postAuthors == nil {
+				postAuthors = s.claimedPostAuthors(ordered)
+			}
+			v.Applied = postAuthors[o.ChannelID] == o.Target
+		}
 		e := GovLogEntry{
 			Hash:        o.hash(),
 			Seq:         o.Seq,
@@ -258,6 +268,11 @@ func (s *Service) GovernanceLog(guildID string, offset, limit int) ([]GovLogEntr
 			e.Name = o.Name // "dashboard", or "" for the timeline
 		case "channel_type":
 			e.Name = o.Name // the new type; "" is text
+		case "forum_banner":
+			e.Name = o.Name // "" when it was removed
+		case "post_meta":
+			field, _ := postMetaField(o.Name)
+			e.Name = field // tags, pinned, solved or locked; Add is the mark
 		case "channel_access":
 			// The record in words, names resolved here where they are known.
 			e.Name = s.describeChanACL(guildID, o.Name, roleNames)

@@ -76,7 +76,9 @@ type govOp struct {
 	//     mute | unmute | remove_member | readmit | transfer_owner | set_heir |
 	//     claim_heir | slow_mode | retention | door
 	//   AUDIT-ONLY — channel_create | channel_rename | channel_delete |
-	//     channel_move | channel_topic | channel_view | channel_type | category_create | category_rename | category_delete |
+	//     channel_move | channel_topic | channel_view | channel_type | channel_position |
+	//     channel_links | forum_tags | forum_banner | post_meta |
+	//     category_create | category_rename | category_delete |
 	//     guild_rename | emoji_add | emoji_remove | link_add | link_remove |
 	//     persona_hold | persona_open | persona_offer | persona_mode
 	// An audit-only op records that an authorized member did something whose
@@ -683,10 +685,16 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if !isOwner && !st.Can(cur, signer, PermManageChannels) {
 			return false
 		}
+		// Nor from a signer the log has kicked or banned, as the channel arm
+		// below: settle reads category_delete's verdict (channelname.go).
+		if !isOwner && (st.Removed[signer] || st.Banned[signer]) {
+			return false
+		}
 		if o.ChannelID == "" {
 			return false
 		}
-	case "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic", "channel_view", "channel_type":
+	case "channel_create", "channel_rename", "channel_delete", "channel_move", "channel_topic", "channel_view", "channel_type",
+		"channel_position", "channel_links", "forum_tags", "forum_banner":
 		// AUDIT ONLY. The channel itself is created, renamed, moved and deleted
 		// over the guild-meta lane, and that stays true — this op does not
 		// duplicate the effect, it records the decision. What replay contributes
@@ -712,7 +720,43 @@ func (st *GuildState) applyGovOp(curp *string, o govOp) bool {
 		if !isOwner && !st.Can(cur, signer, PermManageGuild) {
 			return false
 		}
+		// Nor from a signer the log has kicked or banned: the guild's name
+		// settles from guild_rename's verdict (loggedGuildName).
+		if !isOwner && (st.Removed[signer] || st.Banned[signer]) {
+			return false
+		}
 		if o.Name == "" {
+			return false
+		}
+	case "post_meta":
+		// Audit only: a forum post's tags, or its pinned, solved or locked
+		// mark (forum.go). Name says which, Add the mark's value. Pinning and
+		// locking are Manage Messages; tags and the answered mark are also
+		// the post's author's, and an author's op says so by naming the
+		// signer in Target. Replay cannot read who wrote a post (that is a
+		// message, not the log), so it checks only that the claim is the
+		// signer's own; settle checks it against the post (loggedPosts).
+		if !isOwner && (st.Removed[signer] || st.Banned[signer]) {
+			return false
+		}
+		if o.ChannelID == "" {
+			return false
+		}
+		field, _ := postMetaField(o.Name)
+		switch field {
+		case "pinned", "locked":
+			if o.Target != "" {
+				return false
+			}
+		case "tags", "solved":
+		default:
+			return false
+		}
+		if o.Target != "" {
+			if o.Target != signer {
+				return false
+			}
+		} else if !isOwner && !st.Can(cur, signer, PermManageMessages) {
 			return false
 		}
 	case "link_add", "link_remove":
