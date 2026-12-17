@@ -283,6 +283,11 @@ func (s *Service) knownContact(fingerprint string) bool {
 // queued. Their invite crossing ours in flight must not land in the tray: we
 // already made the decision the tray exists to ask about.
 func (s *Service) weReachedOutTo(fingerprint string) bool {
+	// A contact request we sent them (contactout.go): their invite is the
+	// answer. handleDMInvite still takes it only as a one-to-one with them.
+	if s.weSentContactRequestTo(fingerprint) {
+		return true
+	}
 	s.mu.RLock()
 	for _, f := range s.dmPeers {
 		if f == fingerprint {

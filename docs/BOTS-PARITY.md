@@ -42,6 +42,7 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 
 | Call | Bot |
 |---|---|
+| `AcceptContactRequest` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
 | `AcceptMessageRequest` | `call` |
 | `AddCustomEmoji` | `call` |
 | `AddGuildGif` | `call` |
@@ -53,8 +54,17 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `CancelAgentInvite` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `Agents` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `AgentJoin` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
+| `ContactAliases` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
+| `ContactLinks` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
+| `ContactRequests` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
+| `DeclineContactRequest` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
 | `ForgetPastPicture` | human only: this device's past profile pictures, which stay with the person at it and are never sent anywhere |
+| `MintContactLink` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
 | `PastPictures` | human only: this device's past profile pictures, which stay with the person at it and are never sent anywhere |
+| `PreviewContactLink` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
+| `RenameContactLink` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
+| `RevokeContactLink` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
+| `SendContactRequest` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
 | `SetAgentChannel` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `RevokeAgent` | human only: pairs, steers or revokes this account's AI agents; only the person decides what an agent of theirs may do |
 | `AppLock` | human only: unlocking, the passphrase and App Lock; a bot unlocks with CONCORD_PASSPHRASE |
@@ -88,6 +98,8 @@ vote as a reaction (`frontend/src/lib/polls.js`), and the bot's `poll` and
 | `CanChooseFolder` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CanSaveLargeFile` | human only: reads or writes local files outside the bot's files directory; `attach` and `fetch` handle files |
 | `CanSelfUpdate` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
+| `SetContactAlias` | human only: makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision |
+| `TakeContactCode` | human only: a join link the operating system opened on this device; a bot joins with the code itself |
 | `UpdateChannel` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `SetUpdateChannel` | human only: checking for, replacing and restarting the binary; the operator updates a bot |
 | `CheckBackToStable` | human only: checking for, replacing and restarting the binary; the operator updates a bot |

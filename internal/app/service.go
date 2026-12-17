@@ -212,6 +212,15 @@ type Service struct {
 	// (dmDoorVersion). Under dmInviteMu.
 	dmDoor int
 
+	// The contact book (contactbook.go): links, their requests, aliases, and
+	// the requests this device sent. contactHostMu runs one throwaway host at
+	// a time (contacthost.go).
+	contactMu       sync.Mutex
+	contacts        *contactBook
+	contactDrained  map[string]time.Time
+	contactAnswered map[string]time.Time
+	contactHostMu   sync.Mutex
+
 	// requests holds message requests from strangers (fingerprint -> the invite
 	// we are deliberately NOT redeeming yet; see request.go). Its own mutex: the
 	// tray is written from the invite handler, which already calls helpers that
@@ -1636,6 +1645,8 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 		pendingDMInvites: map[string]map[string]bool{},
 		linkDMs:          map[string]string{},
 		openDMs:          map[string]bool{},
+		contactDrained:   map[string]time.Time{},
+		contactAnswered:  map[string]time.Time{},
 		hiddenDMs:        map[string]bool{},
 		dmPeers:          map[string]string{},
 		requests:         map[string]MessageRequest{},
@@ -1961,6 +1972,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 	// no longer exist.
 	s.loadDMState()
 	s.migrateDMDoor()
+	s.loadContactBook()
 
 	// Unlinked-device records are kept for accounts we share a guild with;
 	// the guild set is known now (peerrevoke.go).
@@ -2081,6 +2093,7 @@ func Start(parent context.Context, cfg Config) (svc *Service, err error) {
 
 	// Background recovery: periodically re-attempt re-add for any stranded guild.
 	go s.runHealLoop()
+	go s.runContactLoop()
 
 	// Channel-located calendar events: post the one in-channel "it's starting"
 	// announcement when an event this account authored enters its start window.

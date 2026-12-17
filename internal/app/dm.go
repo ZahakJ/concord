@@ -666,7 +666,7 @@ func (s *Service) dmDoorRefusal(guildID, fingerprint string) (refusal string, re
 	switch {
 	case link:
 		return s.linkDMRefusal(guildID, fingerprint)
-	case reason, forPeer == fingerprint:
+	case reason, forPeer == fingerprint, s.contactDoorAdmits(guildID, fingerprint):
 		return "", nil
 	}
 	return linkDMUsedRefusal, nil

@@ -274,8 +274,14 @@ func newestMarks(rs map[string]int64, n int) map[string]int64 {
 func marshalHello(f helloFrame) ([]byte, error) {
 	for {
 		b, err := json.Marshal(f)
-		if err != nil || len(b) <= helloFrameBudget || (len(f.ReadMarks) == 0 && len(f.ChatPrefs) == 0) {
+		if err != nil || len(b) <= helloFrameBudget || (len(f.ReadMarks) == 0 && len(f.ChatPrefs) == 0 && f.Contacts == nil) {
 			return b, err
+		}
+		// Contact state goes first: its catch-up asks again on the next
+		// hello, and strangers' requests must never crowd out the rest.
+		if f.Contacts != nil {
+			f.Contacts = nil
+			continue
 		}
 		if len(f.ChatPrefs) > 0 {
 			f.ChatPrefs = newestChatPrefs(f.ChatPrefs, len(f.ChatPrefs)/2)

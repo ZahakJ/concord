@@ -54,6 +54,7 @@ const (
 	whyPictures = "this device's past profile pictures, which stay with the person at it and are never sent anywhere"
 	whyBots     = "decides which channels bots read, or lets a bot in; that is a person's decision, and a bot on the owner's own account must not be talked into it by a message"
 	whyCustody  = "decides who the guild's history may show as whom; the owner makes that decision in person, never a bot on his account"
+	whyContact  = "makes, revokes or answers this account's contact links, or asks someone to be a contact; who may reach a person is that person's decision"
 	whyEnd      = "ends the guild's Discord mirror for good and has its bridge erase the bot token; the owner decides that in person"
 )
 
@@ -134,6 +135,18 @@ var humanOnly = map[string]string{
 	"HoldLinkCode":              whyLink,
 	"TakeLinkCode":              whyLink,
 	"TakeJoinCode":              whyJoinLink,
+	"TakeContactCode":           whyJoinLink,
+	"ContactLinks":              whyContact,
+	"MintContactLink":           whyContact,
+	"RevokeContactLink":         whyContact,
+	"RenameContactLink":         whyContact,
+	"ContactRequests":           whyContact,
+	"AcceptContactRequest":      whyContact,
+	"DeclineContactRequest":     whyContact,
+	"PreviewContactLink":        whyContact,
+	"SendContactRequest":        whyContact,
+	"ContactAliases":            whyContact,
+	"SetContactAlias":           whyContact,
 	"LinkOffer":                 whyLink,
 	"CancelLinkOffer":           whyLink,
 	"LinkStatus":                whyLink,

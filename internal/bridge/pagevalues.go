@@ -9,6 +9,7 @@ package bridge
 import (
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 
 	appsvc "github.com/ZahakJ/concord/internal/app"
@@ -180,6 +181,10 @@ func (b *Bridge) TakeLinkCode() string {
 // CP1 and 40 to 2045 base64url characters; anything else is dropped. Reports
 // whether the code was kept.
 func (b *Bridge) HoldJoinCode(link string) bool {
+	// A contact link (docs/CONTACT-LINKS.md) has a slot of its own.
+	if t := strings.TrimSpace(link); len(t) > len(contactLinkPrefix) && strings.EqualFold(t[:len(contactLinkPrefix)], contactLinkPrefix) {
+		return b.holdContactCode(t[len(contactLinkPrefix):])
+	}
 	code := appsvc.PersonalCodeIn(link)
 	if !wellFormedPersonalCode(code) {
 		return false
@@ -213,5 +218,45 @@ func (b *Bridge) TakeJoinCode() string {
 		c = ""
 	}
 	b.heldJoinCode = ""
+	return c
+}
+
+const contactLinkPrefix = "concord://contact?c="
+
+// holdContactCode keeps a contact link (concord://contact?c=CC1…) the OS
+// opened, in a slot of its own so it never replaces a personal invite that
+// waits, for the page to take once. Memory only, for linkCodeTTL at most, and
+// only a well-formed CC1 code of bounded length.
+func (b *Bridge) holdContactCode(code string) bool {
+	if !wellFormedContactCode(code) {
+		return false
+	}
+	b.mu.Lock()
+	b.heldContactCode, b.heldContactAt = code, time.Now()
+	fn := b.OnJoinLink
+	b.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return true
+}
+
+// wellFormedContactCode: CC1 and 60 to 1197 base64url characters.
+func wellFormedContactCode(c string) bool {
+	n := len(c) - 3
+	return n >= 60 && n <= 1197 && contactCodeRe.MatchString(c)
+}
+
+var contactCodeRe = regexp.MustCompile(`^CC1[A-Za-z0-9_-]+$`)
+
+// TakeContactCode hands the held contact link over once, and forgets it.
+func (b *Bridge) TakeContactCode() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.heldContactCode
+	if time.Since(b.heldContactAt) > linkCodeTTL {
+		c = ""
+	}
+	b.heldContactCode = ""
 	return c
 }

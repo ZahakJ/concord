@@ -143,6 +143,11 @@ type helloFrame struct {
 	HideReq  *int64 `json:"hideReq,omitempty"`
 	HideNext int64  `json:"hideNext,omitempty"`
 	HideMore bool   `json:"hideMore,omitempty"`
+	// Contacts is a page of the account's contact-link state, and
+	// ContactReq the cursor asking for one (contactsync.go); only to and from
+	// a proven device of our own account. Older builds ignore both.
+	Contacts   *contactSync `json:"contacts,omitempty"`
+	ContactReq *int64       `json:"contactReq,omitempty"`
 	// ChatPrefs is the account's pins and archive state (chatprefs.go), under
 	// the same rule as ReadMarks: only to and from a proven device of our own
 	// account. Older builds neither send nor read it.
@@ -247,6 +252,7 @@ func (s *Service) greet(p peer.ID) {
 		ReadMarks:    s.readMarksFor(p),
 		Receipts:     s.receiptsPrefFor(p),
 		HideReq:      s.hideReqFor(p),
+		ContactReq:   s.contactReqFor(p),
 		ChatPrefs:    s.chatPrefsFor(p),
 		TypingOn:     typingOn,
 		TypingAt:     typingAt,
@@ -327,6 +333,7 @@ func (s *Service) handleHello(_ context.Context, from peer.ID, req []byte) ([]by
 	var asked helloFrame
 	if json.Unmarshal(req, &asked) == nil {
 		s.hidePageFor(from, asked.HideReq, &page)
+		s.contactPageFor(from, asked.ContactReq, &page)
 	}
 	if !s.answered.claim(from) {
 		// Except the revocation, which costs nothing to look up and must not
@@ -584,6 +591,7 @@ func (s *Service) ingestHelloFrom(from peer.ID, raw []byte, asked bool) {
 		go s.adoptOfferedReadMarks(from, f.ReadMarks)
 		go s.adoptOfferedReceiptsPref(from, f.Receipts)
 		go s.adoptOfferedHides(from, f)
+		go s.adoptOfferedContacts(from, f.Contacts)
 		go s.adoptOfferedChatPrefs(from, f.ChatPrefs)
 		s.adoptOfferedTypingPref(from, f.TypingOn, f.TypingAt)
 	}()

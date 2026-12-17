@@ -65,8 +65,10 @@ type Bridge struct {
 	heldLinkAt   time.Time
 	// heldJoinCode: a personal invite from a concord://join link the OS
 	// handed this process, waiting for the page (pagevalues.go).
-	heldJoinCode string
-	heldJoinAt   time.Time
+	heldJoinCode    string
+	heldContactCode string
+	heldContactAt   time.Time
+	heldJoinAt      time.Time
 	// OnJoinLink is told that a join link is waiting; the page then takes it.
 	OnJoinLink func()
 	// sendClaims: which open page is sending which waiting message
@@ -6265,6 +6267,30 @@ func (b *Bridge) dispatch(method string, args []json.RawMessage) (any, error) {
 		return b.BlockedUsers()
 	case "MessageRequests":
 		return b.MessageRequests()
+	case "ContactLinks":
+		return b.ContactLinks()
+	case "MintContactLink":
+		return b.MintContactLink(argBool(args, 0), argStr(args, 1))
+	case "RevokeContactLink":
+		return nil, b.RevokeContactLink(argStr(args, 0))
+	case "RenameContactLink":
+		return nil, b.RenameContactLink(argStr(args, 0), argStr(args, 1))
+	case "ContactRequests":
+		return b.ContactRequests()
+	case "AcceptContactRequest":
+		return nil, b.AcceptContactRequest(argStr(args, 0))
+	case "DeclineContactRequest":
+		return nil, b.DeclineContactRequest(argStr(args, 0), argBool(args, 1))
+	case "PreviewContactLink":
+		return b.PreviewContactLink(argStr(args, 0))
+	case "SendContactRequest":
+		return b.SendContactRequest(argStr(args, 0), argStr(args, 1))
+	case "ContactAliases":
+		return b.ContactAliases()
+	case "SetContactAlias":
+		return nil, b.SetContactAlias(argStr(args, 0), argStr(args, 1))
+	case "TakeContactCode":
+		return b.TakeContactCode(), nil
 	case "AcceptMessageRequest":
 		return b.AcceptMessageRequest(argStr(args, 0))
 	case "DeclineMessageRequest":
