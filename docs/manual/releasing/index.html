@@ -206,8 +206,8 @@ startup (<code>fly logs -a concord-rdv-zahak</code>, the <code>/dns/…/p2p/…<
 desktop build takes the same value from the <code>CONCORD_RENDEZVOUS</code> repository
 variable. The source itself names no node. The script prints the built-in rendezvous before building and again at
 the end; <code>none</code> means the release names no node.</p>
-<p>The site's download buttons name the version, because asset names carry it;
-<code>stamp-site.sh</code> rewrites them, and the publish script refuses a tag the site
+<p>The site's download buttons and the README's download links name the version,
+because asset names carry it; <code>stamp-site.sh</code> rewrites both, and the publish script refuses a tag the site
 was not stamped for.</p>
 <p>The tag has to be plain semver <code>vX.Y.Z</code>. The update check recognises no other
 shape, so a <code>-rc</code> tag reads as &quot;no update&quot;, and the script rejects it outright.</p>
