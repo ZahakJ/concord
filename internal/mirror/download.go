@@ -174,6 +174,12 @@ func (d *Downloader) Get(ctx context.Context, raw string, w io.Writer, max int64
 			n += int64(k)
 		}
 		if rerr == io.EOF {
+			// The stall watch cancels the request, and an end can still be
+			// read after that: the server, seeing the connection go, finished
+			// its response. What arrived is not the whole file.
+			if err := isStall(nil); err != nil {
+				return n, err
+			}
 			return n, nil
 		}
 		if rerr != nil {
