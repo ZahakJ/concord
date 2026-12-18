@@ -661,7 +661,7 @@
   .quiet-a {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--sp-1);
     color: var(--accent-hover);
     font-weight: 600;
     text-decoration: none;
@@ -833,7 +833,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    padding: 8px 4px;
+    padding: var(--sp-2) var(--sp-1);
     border: 0;
     border-bottom: 1px solid var(--hairline);
     border-radius: 0;
