@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"time"
@@ -85,7 +84,7 @@ const (
 )
 
 // pidRe is a persona id: 16 bytes, lowercase hex.
-var pidRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var pidRe = lowerHex(32)
 
 // Origin is the decoded field.
 type Origin struct {

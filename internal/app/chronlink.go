@@ -165,9 +165,26 @@ func unlinkSigningBytes(guildID, discordID string, key []byte, kind string, evid
 
 // ---- field checks ----
 
+// lowerHex matches exactly n lowercase hex digits, as ^[0-9a-f]{n}$ does. A
+// link table checks thousands of ids per edition, and the regexp was a
+// sizeable part of reading one.
+type lowerHex int
+
+func (n lowerHex) MatchString(s string) bool {
+	if len(s) != int(n) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 var (
-	hex32Re       = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	hex64Re       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hex32Re       = lowerHex(32)
+	hex64Re       = lowerHex(64)
 	discordIDRe   = regexp.MustCompile(`^[0-9A-Za-z_]{1,32}$`)
 	linkPostRe    = regexp.MustCompile(`^[0-9]{1,20}/[0-9]{1,20}/[0-9]{1,20}$`)
 	roleColorRe   = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)

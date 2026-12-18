@@ -98,19 +98,30 @@ func (s *Store) ReplaceLinkTableBound(r LinkTableRow, prevID string, b LinkBound
 		return false, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if b.Chronicle != "" {
+	// Each statement is prepared once for the whole loop: a table carries
+	// thousands of bindings, and parsing the same SQL for each of them was
+	// most of the cost of a publish.
+	if b.Chronicle != "" && len(b.Bindings) > 0 {
+		bySlot, err := tx.Prepare(`SELECT slot FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ? AND kind = ? AND pid = ?`)
+		if err != nil {
+			return false, "", err
+		}
+		defer bySlot.Close()
+		byPid, err := tx.Prepare(`SELECT pid FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ? AND kind = ? AND slot = ?`)
+		if err != nil {
+			return false, "", err
+		}
+		defer byPid.Close()
 		for _, x := range b.Bindings {
 			var slot string
-			e := tx.QueryRow(`SELECT slot FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ? AND kind = ? AND pid = ?`,
-				r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Pid).Scan(&slot)
+			e := bySlot.QueryRow(r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Pid).Scan(&slot)
 			if e == nil && slot != x.Slot {
 				return false, BoundPidMoved, nil
 			} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
 				return false, "", e
 			}
 			var pid string
-			e = tx.QueryRow(`SELECT pid FROM link_bindings2 WHERE guild_id = ? AND signer = ? AND chronicle = ? AND kind = ? AND slot = ?`,
-				r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Slot).Scan(&pid)
+			e = byPid.QueryRow(r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Slot).Scan(&pid)
 			if e == nil && pid != x.Pid {
 				return false, BoundSlotTaken, nil
 			} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
@@ -118,13 +129,20 @@ func (s *Store) ReplaceLinkTableBound(r LinkTableRow, prevID string, b LinkBound
 			}
 		}
 	}
-	for _, c := range b.Commits {
-		var held string
-		e := tx.QueryRow(`SELECT c FROM link_commits2 WHERE guild_id = ? AND signer = ? AND pid = ?`, r.GuildID, b.Signer, c.Pid).Scan(&held)
-		if e == nil && held != c.C {
-			return false, BoundCommitDiff, nil
-		} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
-			return false, "", e
+	if len(b.Commits) > 0 {
+		commitOf, err := tx.Prepare(`SELECT c FROM link_commits2 WHERE guild_id = ? AND signer = ? AND pid = ?`)
+		if err != nil {
+			return false, "", err
+		}
+		defer commitOf.Close()
+		for _, c := range b.Commits {
+			var held string
+			e := commitOf.QueryRow(r.GuildID, b.Signer, c.Pid).Scan(&held)
+			if e == nil && held != c.C {
+				return false, BoundCommitDiff, nil
+			} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return false, "", e
+			}
 		}
 	}
 	var res sql.Result
@@ -141,21 +159,31 @@ func (s *Store) ReplaceLinkTableBound(r LinkTableRow, prevID string, b LinkBound
 	if n, e := res.RowsAffected(); e != nil || n == 0 {
 		return false, "", nil
 	}
-	if b.Chronicle != "" {
+	if b.Chronicle != "" && len(b.Bindings) > 0 {
+		bind, err := tx.Prepare(`INSERT INTO link_bindings2 (guild_id, signer, chronicle, kind, pid, slot) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+		if err != nil {
+			return false, "", err
+		}
+		defer bind.Close()
 		for _, x := range b.Bindings {
-			if _, err := tx.Exec(`INSERT INTO link_bindings2 (guild_id, signer, chronicle, kind, pid, slot) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-				r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Pid, x.Slot); err != nil {
+			if _, err := bind.Exec(r.GuildID, b.Signer, b.Chronicle, x.Kind, x.Pid, x.Slot); err != nil {
 				return false, "", err
 			}
 		}
 	}
-	for _, c := range b.Commits {
-		if c.C == "" {
-			continue
-		}
-		if _, err := tx.Exec(`INSERT INTO link_commits2 (guild_id, signer, pid, c) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-			r.GuildID, b.Signer, c.Pid, c.C); err != nil {
+	if len(b.Commits) > 0 {
+		commit, err := tx.Prepare(`INSERT INTO link_commits2 (guild_id, signer, pid, c) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+		if err != nil {
 			return false, "", err
+		}
+		defer commit.Close()
+		for _, c := range b.Commits {
+			if c.C == "" {
+				continue
+			}
+			if _, err := commit.Exec(r.GuildID, b.Signer, c.Pid, c.C); err != nil {
+				return false, "", err
+			}
 		}
 	}
 	return true, "", tx.Commit()
