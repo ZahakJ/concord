@@ -3277,6 +3277,8 @@
       />
     {:else if modalLoadedKind === "reach"}
       <ModalView onClose={() => (S.modal = null)} />
+    {:else if modalLoadedKind === "offgrid"}
+      <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "linkDevice"}
       <ModalView onClose={() => (S.modal = null)} />
     {:else if modalLoadedKind === "agents"}

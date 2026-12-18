@@ -7,7 +7,7 @@ import { test } from "../harness.mjs";
 test("a guild message travels in a saved file", async ({ world, assert, step, waitFor, shot }) => {
   const [alice, bashir] = await world.peers(2);
   const g = await world.guild({ name: "Field site", members: [alice, bashir] });
-  const ch = g.allChannels[0];
+  const ch = g.allChannels[0].id;
 
   step("both switch the file link on");
   const a = await alice.open({ viewport: "desktop" });

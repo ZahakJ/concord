@@ -64,7 +64,7 @@
   }
 </script>
 
-<RailShell title="Off-grid links" {onClose}>
+<RailShell title="Off-grid links" here="offgrid" {onClose}>
   <SettingGroup
     label="Links"
     info="Guild channel messages and membership changes only; direct messages, attachments and invitations wait for the internet. A file holds each message sealed twice, under the guild's end-to-end encryption and under a key only members at its current membership hold, so whoever finds a lost stick can neither read it nor tell which guild it is for. Anyone who sees the file can still tell how many messages it holds and on what day they were written."
