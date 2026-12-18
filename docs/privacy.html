@@ -139,7 +139,7 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
     <p class="sub">This is the privacy policy for the Concord application on every platform it
       ships for, including the Android app. It says what data exists, where it lives, who can read
       it, and what Concord does not protect.</p>
-    <p class="stamp">Last updated 19 November 2026 · the authoritative copy is
+    <p class="stamp">Last updated 18 December 2026 · the authoritative copy is
       <a href="https://github.com/ZahakJ/concord/blob/main/docs/PRIVACY.md">PRIVACY.md</a> in the
       repository, whose commit history is this document's change log.</p>
     <div class="toc">
@@ -480,6 +480,17 @@ footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--muted);f
       wait unencrypted in the interface's own browser storage. The remembered-peer list and each
       group's MLS state, including its leaf private keys, sit beside the database in the clear. Your
       message bodies stay sealed; those do not.</li>
+    <li><b>Off-grid links show some shape.</b> When you switch on the file link (Settings → Off-grid
+      links, off by default), guild messages and membership changes can be saved to a file and
+      carried. Each is sealed again under a key only members at the guild's current membership hold,
+      so whoever finds a lost stick can neither read it nor tell which guild it is for. They can still
+      see how many messages it holds, how big each is, and the day each was written. Anyone who takes
+      a member's device can open the outer seal of every file written since the guild's last
+      membership change; the messages inside stay under the guild's end-to-end encryption, which a
+      stolen device also holds. The device also keeps, in the clear, a list of fingerprints of the
+      messages it took from files and the day of each, for ten days, so the same file read twice shows
+      each message once. Direct messages, attachments and invitations never go into such a
+      file.</li>
     <li><b>Verification matters.</b> First-contact impersonation is defeated by comparing key
       fingerprints — "safety numbers" — out of band. Actually do it.</li>
   </ul>

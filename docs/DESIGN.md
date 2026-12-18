@@ -1655,6 +1655,15 @@ Two things to underline:
   relay and the rendezvous. Noise protects each hop from anyone watching the
   wire. The rendezvous is neither a group member nor an endpoint of the peers'
   Noise session, so it holds bytes it cannot interpret in either layer.
+  On an off-grid link (a file carried on a USB stick, `internal/transport`)
+  there is no Noise layer. The second layer there is a seal under a key
+  exported from the guild's current MLS epoch, with the bundle's day and tag
+  as associated data: it keeps a finder or a listener who is not a member at
+  that epoch from reading the MLS frame's group identifier, epoch, or a
+  commit's roster, but it is derived from the same group state as MLS, so it
+  is not independent of it. A seized member device opens the outer layer of
+  everything recorded in the current epoch. The design and its limits are the
+  "Off-grid links" entry in `docs/IDEAS.md`; the leaks are listed in §13.
 - **Edits, deletes, reactions and pins ride the same channel.** They are
   ordinary messages with a `kind` and a target message identifier, equally
   encrypted and equally authenticated. Each re-emits the updated state so every
@@ -2575,7 +2584,7 @@ Security claims are meaningless without a stated adversary.
 
 | Adversary | Why they fail |
 |---|---|
-| Network eavesdropper (Wi-Fi, ISP) | Every hop is Noise- or DTLS-encrypted; payloads are independently MLS- or SRTP-encrypted. They see ciphertext twice over. |
+| Network eavesdropper (Wi-Fi, ISP) | Every hop is Noise- or DTLS-encrypted; payloads are independently MLS- or SRTP-encrypted. They see ciphertext twice over. An off-grid link has no Noise layer; what it exposes is listed below. |
 | A malicious or compromised rendezvous / relay | Never a group member, never an endpoint of the peers' own session. Its worst behaviour toward members is refusal (§6.7); browser guests are the exception below. |
 | "Hack the server" | There is no central store to breach, subpoena, or leak. |
 | Message forgery or tampering | Every message is MLS-authenticated under the group key and signed by the sender's leaf. |
@@ -2602,6 +2611,7 @@ Security claims are meaningless without a stated adversary.
 | **Relay privileges are granted but never revoked** | Removing or banning someone drops them from the guild, but nothing withdraws the tag that grants them circuit relay access, so until the process restarts they keep it and keep being re-dialled. The call media relay does not depend on that tag alone: it rechecks the roster every 30 seconds (§9.3). |
 | **Unsigned history cannot be told from stripped history** | A message that carries a signature is verified and refused if it fails, so forging one attributed to somebody else is closed. What remains is the absence: every message written before the field existed, and everything a peer on an older build holds, arrives unsigned, and a member serving catch-up could hand over an unsigned message with anyone's name on it. Such a row is stored and displayed as **unverified** rather than attributed, so the claim is qualified rather than believed — but it is kept, because refusing it would delete history instead of protecting anyone. Refusing unsigned messages outright is available only once the field is ubiquitous (§11.2). |
 | **A removed pack entry can come back through sync** | Injection is closed — pack and emoji records prove their author's manage-guild on both lanes (§12) — but the sync payload carries only additions, so a member holding an old copy can re-offer a record its author legitimately signed and later removed. Fixing that is a tombstone, not a signature. |
+| **What an off-grid link exposes** | A file or any future radio link has no Noise layer. Each bundle is sealed again under a key exported from the guild's current MLS epoch, so someone who is not a member at that epoch reads no content, group identifier, epoch or roster, and cannot recognise the guild. They do see each bundle's day and an eight-byte tag that changes every day and every epoch, so they can count one guild's bundles per day and measure their sizes, and a transmitting radio reveals that a device is there. The seal has no forward secrecy inside an epoch: a seized member device opens the outer layer of everything recorded since the last membership change, though inner MLS still protects past epochs. A member one commit behind can open nothing newer until a repeated commit reaches it, and a removed member still reads the commit that removes them. Only guild channel messages and commits travel; direct messages, attachments, Welcomes and joins do not. |
 | **A removed member watching the roster** | Commits are signed but not encrypted, and a former member still knows the group identifier, so they can keep observing membership churn. Content stays sealed (§7.6). |
 | **The `contacts` table grows and is never pruned** | One row per peer ID ever seen. Only unverified rows are ever deleted, and this is the same mechanism that lets strangers reach you at all. |
 | **Concurrent membership commits do not merge** | One branch loses and its members recover by re-admission (§7.5). |
