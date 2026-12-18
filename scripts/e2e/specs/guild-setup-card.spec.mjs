@@ -69,7 +69,8 @@ test("the setup card: progress ring, steps, template, fold, finish once, then go
   await app.page.waitForTimeout(500); // the steps fold away and the check settles
   await save(app, shot, "setup card all set desktop dark");
   await card.waitFor({ state: "detached", timeout: 10000 });
-  assert.equal(await alice.pageValue(`setup:${g.id}`), null, "the record is gone");
+  // The page flushes its store to the core a moment after the change.
+  await waitFor(async () => (await alice.pageValue(`setup:${g.id}`)) === null, { message: "the record is gone" });
   await app.close();
 
   step("both themes, desktop and phone");

@@ -3655,6 +3655,12 @@
     padding-top: 0;
     padding-bottom: var(--header-pad-b);
   }
+  /* With no second line, the actions span one row too: spanning two left an
+     empty second row that their height spilled into, and the name rode 2px
+     above the conversation's title. */
+  .place-head:not(:has(.ph-reach)) .ph-acts {
+    grid-row: 1;
+  }
   .ph-main {
     grid-column: 1;
     grid-row: 1;

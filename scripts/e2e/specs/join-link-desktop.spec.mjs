@@ -75,8 +75,15 @@ test("a join link reaches the running app, or the first-run screen", async ({ wo
     XDG_RUNTIME_DIR: p.runtimeDir(),
   });
   execFileSync(world.bin, [LINK], { env: handEnv(carol), timeout: 15000 });
+  // A filled-in dialog shows "Invitation to … pasted." in place of the code;
+  // Change brings the code's box back, and it must hold the link's code.
   const box = app.dialog().getByRole("textbox").first();
-  await waitFor(async () => (await box.inputValue().catch(() => "")) === CODE, { timeout: 15000, message: "the Join dialog to come up with the invite" });
+  const filled = async (message) => {
+    await app.dialog().getByTestId("join-pasted").waitFor({ timeout: 15000 });
+    await app.dialog().getByTestId("join-pasted").getByRole("button", { name: "Change" }).click();
+    await waitFor(async () => (await box.inputValue().catch(() => "")) === CODE, { timeout: 15000, message });
+  };
+  await filled("the Join dialog to come up with the invite");
   await app.dialog().getByText("Benzene").first().waitFor();
   await shots(app, "join-link", "after", "desktop");
 
@@ -90,7 +97,7 @@ test("a join link reaches the running app, or the first-run screen", async ({ wo
   // One Escape: the queued Join dialog opens the moment Settings closes, and
   // closeModals would close that too.
   await app.page.keyboard.press("Escape");
-  await waitFor(async () => (await box.inputValue().catch(() => "")) === CODE, { timeout: 15000, message: "the queued invite to open once the dialog closed" });
+  await filled("the queued invite to open once the dialog closed");
   await app.closeModals();
 
   step("a link with anything beside it is refused, and nothing reaches the app (review 31 L1)");

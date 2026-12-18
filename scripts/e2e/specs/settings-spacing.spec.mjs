@@ -26,6 +26,10 @@ test("settings: nothing touches an edge, overlaps or overflows", async ({ world,
       for (const title of await app.settingsSections()) {
         step(`${tag} ${title}`);
         await app.settingsSection(title);
+        // Off the page: the click that opened it leaves the pointer over
+        // whatever row lands there, and a hovered row's fill would be read
+        // as a box its own icon touches.
+        await app.page.mouse.move(0, 0);
         await sleep(400);
         // Two crossings are the design: the profile preview's avatar straddles
         // its banner, and a form's pinned Save/Cancel footer rides over the
