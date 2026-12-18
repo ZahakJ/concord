@@ -23,6 +23,18 @@ installInputMode();
 // let it lose the race harmlessly — an emoji that misses it simply stays still.
 loadAnimatedEmoji();
 
+// A Twemoji file that is missing falls back to the character itself. This was
+// an inline onerror= on each <img>, which the page's CSP blocks, so it never
+// ran and left a broken image. Error events don't bubble; capture does.
+window.addEventListener(
+  "error",
+  (e) => {
+    const t = e.target;
+    if (t instanceof HTMLImageElement && t.classList.contains("emoji") && t.alt) t.replaceWith(t.alt);
+  },
+  true,
+);
+
 // The browser build's bearer token (main_web.go). The binary never hands it
 // out directly: the URL it opens (and the one its launch socket hands out, see
 // CONTRIBUTING.md) carries a single-use launch code, ?c=, which this trades

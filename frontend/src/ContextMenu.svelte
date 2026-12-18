@@ -355,6 +355,9 @@
     width: 34px;
     height: 34px;
     object-fit: contain;
+    /* a hold on it must not raise the phone's image preview */
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
   }
   .cm-hero-text {
     display: flex;

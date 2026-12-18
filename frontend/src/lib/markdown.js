@@ -173,7 +173,7 @@ function renderInline(s, mentionNames, customEmoji, refs, opts) {
     // appear. This markup never changes.
     const anim = animatedEmojiSrc(m);
     const data = anim ? ` data-anim="${anim}"` : "";
-    return `<img class="emoji" draggable="false" src="/twemoji/${twemojiCode(m)}.svg" alt="${m}"${data} onerror="this.replaceWith(this.alt)" />`;
+    return `<img class="emoji" draggable="false" src="/twemoji/${twemojiCode(m)}.svg" alt="${m}"${data} />`;
   });
 
   // Custom guild emoji: :name: -> <img>. The image is a backend-validated

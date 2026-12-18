@@ -106,7 +106,7 @@ assert(renderMarkdown("> quoted").includes("<blockquote>quoted</blockquote>"), "
 let fwd = renderMarkdown("> ↪ Forwarded from axioms #general\nthe *point* stands");
 // The ↪ arrow is an emoji, so it renders as a Twemoji image (uniform sizing).
 assert(
-  fwd.includes('<blockquote><img class="emoji" draggable="false" src="/twemoji/21aa.svg" alt="\u21aa" onerror="this.replaceWith(this.alt)" /> Forwarded from axioms #general</blockquote>'),
+  fwd.includes('<blockquote><img class="emoji" draggable="false" src="/twemoji/21aa.svg" alt="\u21aa" /> Forwarded from axioms #general</blockquote>'),
   `forward attribution: ${fwd}`,
 );
 assert(fwd.includes("<em>point</em>"), `forward body renders markdown: ${fwd}`);
